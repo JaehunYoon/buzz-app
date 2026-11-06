@@ -104,7 +104,9 @@ export function UpdateSettings({
     error: "",
   };
   const label =
-    status.state === "ready" || status.state === "installing"
+    status.state === "ready" ||
+    status.state === "scheduled" ||
+    status.state === "installing"
       ? status.isOlder
         ? "Install older version"
         : "Update now"
@@ -157,18 +159,30 @@ export function UpdateSettings({
             </span>
           }
           action={
-            <Button
-              type="button"
-              loading={pending}
-              disabled={channel.channels.length > 0 && !channel.selected}
-              onClick={() =>
-                void (status.state === "ready"
-                  ? updates.installAndRelaunch(status)
-                  : updates.checkForUpdate())
-              }
-            >
-              {label}
-            </Button>
+            <>
+              <Button
+                type="button"
+                loading={pending}
+                disabled={channel.channels.length > 0 && !channel.selected}
+                onClick={() =>
+                  void (status.state === "ready" || status.state === "scheduled"
+                    ? updates.installAndRelaunch(status)
+                    : updates.checkForUpdate())
+                }
+              >
+                {label}
+              </Button>
+              {status.state === "ready" && updates.idleOptionAvailable() && (
+                <Button type="button" onClick={updates.installWhenIdle}>
+                  Update when agents are idle
+                </Button>
+              )}
+              {status.state === "scheduled" && (
+                <Button type="button" onClick={updates.cancelScheduled}>
+                  Cancel
+                </Button>
+              )}
+            </>
           }
         />
       </div>
