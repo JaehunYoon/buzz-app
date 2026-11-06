@@ -100,6 +100,7 @@ export function UpdateSettings({
           ? `Version ${status.version} is older than your installed version. Buzz will restart.`
           : `Version ${status.version} is ready to install. Buzz will restart.`
         : "",
+    scheduled: "Restarting when agents are idle.",
     error: "",
   };
   const label =
