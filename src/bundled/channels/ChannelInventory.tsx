@@ -105,6 +105,7 @@ import {
   MenuSeparator,
 } from "../../shared/design-system/ui/Menu";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import { MAX_ALL_POSTS_CHANNELS } from "../../features/notifications/preferences";
 import { useChannelRowMenu } from "./useChannelRowMenu";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
@@ -212,6 +213,8 @@ type Inventory = {
 const noSubscription = () => () => {};
 const sameOrder = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((key, index) => key === b[index]);
+const noPosts: readonly string[] = [];
+type AlertLevel = "all" | "mentions" | "mute";
 const emptyContributions: readonly RegisteredSidebarCard[] = [];
 const noSidebarSections = () => emptyContributions;
 const emptyRowContributions: readonly RegisteredSidebarRows[] = [];
@@ -413,6 +416,11 @@ export function ChannelInventory({
   const activityThread = handoff?.activityThread;
   const activityAgent = handoff?.activityAgent;
   const mute = handoff?.session === queries ? handoff.mute : undefined;
+  const alerts = handoff?.alerts;
+  const allPosts = useSyncExternalStore(
+    alerts?.subscribe ?? noSubscription,
+    () => alerts?.snapshot().preferences.allPosts ?? noPosts,
+  );
   const readAction = useChannelReadAction();
   const readWrite = readAction.state;
   const [rowFocus, setRowFocus] = useState<string>();
@@ -1500,11 +1508,76 @@ export function ChannelInventory({
     const muteable =
       queries.sidebarPreferences.muteWritable && !!preferences.data;
     const readable = queries.unread.sync().capability === "frontier-sync";
-    if (muteable && mute) {
-      const intent = mute.intents.get(channel.id);
-      const muted = intent?.pending
-        ? intent.muted
-        : (preferences.data?.muted.includes(channel.id) ?? false);
+    const intent = mute?.intents.get(channel.id);
+    const muted = intent?.pending
+      ? intent.muted
+      : (preferences.data?.muted.includes(channel.id) ?? false);
+    // Every DM message already alerts; Solo chats own their completion alerts.
+    if (
+      alerts &&
+      channel.channelType !== "dm" &&
+      channel.channelType !== "solo"
+    ) {
+      const level: AlertLevel = muted
+        ? "mute"
+        : allPosts.includes(channel.id)
+          ? "all"
+          : "mentions";
+      // Leaving Mute needs the same confirmed write as entering it.
+      const writable = muteable && !!mute;
+      actions.push(
+        <MenuSubmenu key="notifications">
+          <MenuSubmenuTrigger
+            disabled={surface?.pending ?? readWrite?.pending ?? false}
+          >
+            <MenuIcon>
+              {muted ? <BellSlashIcon size={14} /> : <BellIcon size={14} />}
+            </MenuIcon>
+            Notifications
+          </MenuSubmenuTrigger>
+          <MenuSubmenuPopup
+            aria-label={`Notifications for ${channel.name}`}
+            finalFocus={false}
+          >
+            <MenuGroup>
+              <MenuGroupLabel>Notify you about…</MenuGroupLabel>
+            </MenuGroup>
+            <MenuRadioGroup
+              value={level}
+              onValueChange={(next: AlertLevel) =>
+                changeAlertLevel(channel, level, next, surface)
+              }
+            >
+              <MenuRadioItem
+                value="all"
+                closeOnClick={false}
+                disabled={
+                  (muted && !writable) ||
+                  (!allPosts.includes(channel.id) &&
+                    allPosts.length >= MAX_ALL_POSTS_CHANNELS)
+                }
+              >
+                All new posts
+              </MenuRadioItem>
+              <MenuRadioItem
+                value="mentions"
+                closeOnClick={false}
+                disabled={muted && !writable}
+              >
+                Just mentions
+              </MenuRadioItem>
+              <MenuRadioItem
+                value="mute"
+                closeOnClick={false}
+                disabled={!writable}
+              >
+                Mute
+              </MenuRadioItem>
+            </MenuRadioGroup>
+          </MenuSubmenuPopup>
+        </MenuSubmenu>,
+      );
+    } else if (muteable && mute) {
       actions.push(
         <MenuItem
           key="mute"
@@ -1836,6 +1909,35 @@ export function ChannelInventory({
       surface.focus();
     } else {
       setRowFocus(channelId);
+      closeRowMenu();
+    }
+  };
+  /** Mute stays the synced sidebar preference; All new posts is local to
+   * this device's notification preferences, so either half can change alone. */
+  const changeAlertLevel = (
+    channel: ChannelSummary,
+    from: AlertLevel,
+    to: AlertLevel,
+    surface?: ChannelMenuSurface,
+  ) => {
+    if (!alerts || from === to) return;
+    if (to !== "mute") {
+      const posts = alerts.snapshot().preferences.allPosts;
+      const listed = posts.includes(channel.id);
+      if (to === "all" && !listed)
+        alerts.updatePreferences({ allPosts: [...posts, channel.id] });
+      else if (to === "mentions" && listed)
+        alerts.updatePreferences({
+          allPosts: posts.filter((id) => id !== channel.id),
+        });
+    }
+    if (from === "mute" || to === "mute")
+      changeMute(channel.id, channel.name, to === "mute", surface);
+    else if (surface) {
+      surface.close();
+      surface.focus();
+    } else {
+      setRowFocus(channel.id);
       closeRowMenu();
     }
   };
