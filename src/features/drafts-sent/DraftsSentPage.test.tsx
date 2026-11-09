@@ -69,7 +69,7 @@ type FakeView = {
   dispose: ReturnType<typeof vi.fn>;
 };
 
-function harness() {
+function harness({ dmParticipants = [friend] } = {}) {
   let list: {
     status: string;
     channels: import("../relay/contracts").ChannelSummary[];
@@ -83,7 +83,12 @@ function harness() {
         channelType: "solo",
         members: [viewer, scout],
       },
-      { id: "dm", name: "DM", channelType: "dm", participants: [friend] },
+      {
+        id: "dm",
+        name: "DM",
+        channelType: "dm",
+        participants: dmParticipants,
+      },
       { id: "room", name: "Huddle", channelType: "stream", huddle: true },
     ],
   };
@@ -164,7 +169,7 @@ function harness() {
     profiles: {
       snapshot: () => profiles,
       subscribe: () => () => {},
-      ensure: vi.fn(async () => {}),
+      ensure: vi.fn(async (_keys: readonly string[]) => {}),
     },
     names: {
       snapshot: () => 0,
@@ -343,6 +348,27 @@ it("continues a new message's draft, which has no channel yet, on New message", 
           },
         },
       }),
+    ),
+  );
+});
+
+it("reads everyone in a selected DM thread, whose link sorts all their names", async () => {
+  const people = [friend, ..."123".split("").map((digit) => digit.repeat(64))];
+  saved(`draft:dm:thread:${root}`, { text: "Group reply" });
+  const h = harness({ dmParticipants: people });
+  const Page = h.page.component;
+  render(<Page />);
+  const requested = () =>
+    new Set(h.session.profiles.ensure.mock.calls.flatMap(([keys]) => keys));
+  const row = screen.getByRole("button", {
+    name: /Continue draft in .*thread/,
+  });
+  // A thread's row names the people in it, not everyone in the DM.
+  expect(people.filter((key) => requested().has(key))).toEqual([]);
+  fireEvent.click(row);
+  await waitFor(() =>
+    expect(people.filter((key) => requested().has(key))).toEqual(
+      people.slice(1),
     ),
   );
 });
