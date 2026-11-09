@@ -557,6 +557,9 @@ computer running Buzz, then select **Retry upload**.
   check a saved sign-in, it keeps it and tries again, and the notice says when
   secure storage or the clock needs attention. The first **Sign in again**
   checks the saved sign-in once more before it opens the browser.
+- **Asked to sign in again on macOS**: some organization builds tie sign-in to
+  a device key. If that key is missing, sign in again. A request for a recent
+  sign-in before a sensitive action does not end the session.
 
 ### A conversation change didn't send
 

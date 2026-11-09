@@ -103,7 +103,9 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Pin the small upstream Origin rejection fix; released versions accept browser clients.
 tauri-plugin-mcp-bridge = { git = "https://github.com/hypothesi/mcp-server-tauri", rev = "1d5105e72835b28ca05a75bcd612b9127c12fe94", optional = true }
-security-framework = "3.7"
+security-framework = { version = "3.7", features = ["OSX_10_15"] }
+security-framework-sys = "2"
+core-foundation = "0.10"
 block2 = "=0.6.2"
 objc2 = "=0.6.4"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSSharingService", "NSImage", "NSView", "NSApplication", "NSResponder", "NSScreen", "NSWindow", "NSEvent", "NSWorkspace", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSUserInterfaceItemIdentification", "NSAppearance", "NSColor", "NSColorList", "objc2-core-foundation", "block2"] }
