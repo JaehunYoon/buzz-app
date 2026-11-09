@@ -2035,11 +2035,13 @@ export type Agents = {
    * (Rollout 3): publishes each object, reads the set back and compares
    * it. The agent switches only when they are the same; otherwise it stays
    * on this device and the result lists what differs. Its objects here stay
-   * as a backup that `revertAttention` restores. With `prune`, it first
-   * deletes the objects only the community holds, as the owner. */
+   * as a backup that `revertAttention` restores. It also deletes, as the
+   * owner, each slug in `prune` that only the community holds or could not
+   * read: pass the `extra` and `skipped` lists the owner confirmed, so
+   * nothing added since is deleted. */
   migrateAttention(
     agent: AgentKey,
-    options?: Readonly<{ prune?: boolean }>,
+    options?: Readonly<{ prune?: readonly string[] }>,
   ): Promise<AttentionMigration>;
   /** Moves the agent's attention back to this device, as it was when it
    * moved: changes made in the community since then are lost here. */
@@ -9851,7 +9853,7 @@ export class AgentsService extends Service implements Agents {
   }
   async migrateAttention(
     key: AgentKey,
-    options: Readonly<{ prune?: boolean }> = {},
+    options: Readonly<{ prune?: readonly string[] }> = {},
   ): Promise<AttentionMigration> {
     let result: AttentionMigration | undefined;
     await this.change(key, async (saved) => {
