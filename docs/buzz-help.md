@@ -251,6 +251,12 @@ if that desktop app is up and running.
   only the community's results, newest first.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
+- **Drafts & sent** is an optional plugin, enabled in **Settings → Plugins**.
+  Select a draft to edit and send in a conversation preview. After confirmed
+  delivery, its row leaves the list and the preview stays open on the
+  conversation; failed sends keep **Retry**. Sent previews let you reply in
+  place. A thread preview’s **In #channel** link opens it beside its original
+  message in that conversation.
 - **Charts.** With the Charts plugin on, a `buzz-chart` code block of JSON
   draws a chart, for example
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.
