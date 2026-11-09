@@ -10,6 +10,7 @@ import {
   attentionChanges,
   attentionD,
   attentionSet,
+  compared,
   emptySet,
   HEAD_LIMIT,
   mirrored,
@@ -435,6 +436,42 @@ describe("the mirror", () => {
       { slug: "interest/x", value: interest },
     ]);
     expect(Object.keys((await r.set()).attention)).toEqual(["interest/x"]);
+  });
+});
+
+describe("comparing a move", () => {
+  it("names each object that differs or only the community holds", () => {
+    const object = (slug: string, value: AttentionValue) => ({
+      slug,
+      value,
+      modifiedAt: 1,
+    });
+    let device = setAttention(blank, "interest/titled", {
+      type: "interest",
+      title: "PR reviews",
+      instructions: "# Older heading",
+    } as AttentionValue);
+    device = setAttention(device, "watch/t", timer, 1);
+    const result = compared(device.attention, {
+      ...emptySet(channel),
+      attention: {
+        "interest/q3": object("interest/q3", {
+          type: "interest",
+          instructions: "\n## Q3 launch\nShip it.",
+        }),
+        "interest/plain": object("interest/plain", {
+          type: "interest",
+          instructions: "Just text.",
+        }),
+      },
+    });
+    expect(result.names).toEqual({
+      "interest/titled": "PR reviews",
+      // A timer has no name: its id.
+      "watch/t": "t",
+      "interest/q3": "Q3 launch",
+      "interest/plain": "plain",
+    });
   });
 });
 
