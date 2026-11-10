@@ -47,8 +47,6 @@ import {
   CommunityRefusalNotice,
   CommunitySignIn,
   issuerMayAnswerAgain,
-  CommunityRecoveryNotice,
-  SavedSignInTrouble,
 } from "../../features/federated-identity/CommunitySignIn";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
 import type { Membership } from "../../features/communities/service";
@@ -208,6 +206,7 @@ function ScopedSidebar({
           }
           preserveSidebar={preserveSidebar}
           connectionError={connection.error}
+          connectionRetrying={!!connection.retrying}
           render={({
             sidebar,
             workspaceComposition,
@@ -284,16 +283,7 @@ function ScopedSidebar({
                         }
                       >
                         {/* Relay outages for every inventory recover through one
-                    automatic owner; its one notice shows on every page. */}
-                        {!connection.cached && (
-                          <CommunityRecoveryNotice
-                            recovery={connection.session.recovery}
-                            identity={communityIdentity(
-                              props.federatedIdentity,
-                              connection.origin,
-                            )}
-                          />
-                        )}
+                    automatic owner; the app mounts its one notice. */}
                         <LiveSignIn
                           session={connection.session}
                           identity={communityIdentity(
@@ -390,15 +380,6 @@ function ScopedSidebar({
                         ? "Couldn’t load channels."
                         : "Choose a community to see channels."}
                   </p>
-                  {(connection.status === "connecting" ||
-                    connection.retrying) && (
-                    <SavedSignInTrouble
-                      identity={communityIdentity(
-                        props.federatedIdentity,
-                        connection.origin,
-                      )}
-                    />
-                  )}
                   {connection.status === "error" && !connection.retrying && (
                     <>
                       <CommunitySignIn

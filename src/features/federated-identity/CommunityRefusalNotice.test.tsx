@@ -14,15 +14,14 @@ import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { CommunityRefusal } from "../relay/http-admission";
 import { federatedFixture } from "./testing";
+import { ConnectionNotice } from "../relay/ConnectionNotice";
+import type { RelaySnapshot } from "../relay/service";
 import {
   createRecovery,
   RECOVERY_NOTICE_DELAY_MS,
   type RecoverySource,
 } from "../relay/recovery";
-import {
-  CommunityRecoveryNotice,
-  CommunityRefusalNotice,
-} from "./CommunitySignIn";
+import { CommunityRefusalNotice } from "./CommunitySignIn";
 afterEach(cleanup);
 
 function mount(
@@ -327,7 +326,17 @@ it("says when secure storage or the clock holds up a saved sign-in", async () =>
   const recovery = createRecovery([source]);
   render(
     <ToastProvider>
-      <CommunityRecoveryNotice recovery={recovery} identity={h.service} />
+      <ConnectionNotice
+        connection={{
+          status: "ready",
+          session: { recovery } as RelaySnapshot["session"],
+        }}
+        identity={{
+          ...federatedFixture().service,
+          forCommunity: () => h.service,
+        }}
+        origin="wss://relay.example"
+      />
     </ToastProvider>,
   );
   await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS + 100));

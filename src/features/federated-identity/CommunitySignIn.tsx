@@ -12,8 +12,6 @@ import { serverName, useSignInCommunities } from "./community-servers";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import type { CommunityRefusal } from "../relay/http-admission";
-import { RecoveryNotice } from "../relay/RecoveryNotice";
-import type { RelayRecovery } from "../relay/recovery";
 
 /** Native's rejection when the browser step outlasts its wait (`oauth_callback::TIMED_OUT`). */
 export const SIGN_IN_TIMED_OUT = "Sign-in timed out. Try again.";
@@ -54,7 +52,7 @@ function savedSignInTrouble(state: SessionSnapshot | undefined) {
   return undefined;
 }
 /** `savedSignInTrouble` for a community's sign-in server, as it changes. */
-function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
+export function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
   const state = useSyncExternalStore(
     identity?.subscribe ?? noSubscribe,
     identity?.snapshot ?? noSnapshot,
@@ -62,32 +60,6 @@ function useSavedSignInTrouble(identity: FederatedIdentity | undefined) {
   );
   return savedSignInTrouble(state);
 }
-/** The community's relay recovery notice, saying what on this device keeps
- * its saved sign-in from being checked when that is why it retries. */
-export function CommunityRecoveryNotice({
-  recovery,
-  identity,
-}: {
-  recovery: RelayRecovery | undefined;
-  identity: FederatedIdentity | undefined;
-}) {
-  return (
-    <RecoveryNotice
-      recovery={recovery}
-      detail={useSavedSignInTrouble(identity)}
-    />
-  );
-}
-/** While connecting waits on a saved sign-in this device can't check, why. */
-export function SavedSignInTrouble({
-  identity,
-}: {
-  identity: FederatedIdentity | undefined;
-}) {
-  const trouble = useSavedSignInTrouble(identity);
-  return trouble ? <p role="status">{trouble}</p> : null;
-}
-
 /** Issuer refusals native keeps for the session revision (`refused()` in
  * assertion.rs). An automatic retry repeats them; a person's Try again
  * (`askAgain`), a sign-in that installs a new session, or a restart asks the
