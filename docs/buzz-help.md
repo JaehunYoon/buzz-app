@@ -275,10 +275,12 @@ if that desktop app is up and running.
   on this computer. Local harnesses need their sign-in or API key in
   **Settings → Agent setup → Harness defaults**. **Sign out** there signs Codex
   out, including the Codex CLI on this computer, which shares its sign-in.
-  For a pixel avatar drawn from the agent's name, turn on **Bitties** in
-  **Settings → Plugins → Manage plugins** (it is off by default) and use the
-  avatar picker's **Bitties** tab.
-  The avatar is saved as an ordinary image, so later renames don't change it.
+  **Remove key** deletes a Goose or Pi key saved there; keys set in the
+  environment stay. Signing out of Buzz and erasing this device also deletes
+  saved Claude and TypeSafe keys. For a pixel avatar drawn from the agent's
+  name, turn on **Bitties** in **Settings → Plugins → Manage plugins** (it is
+  off by default) and use the avatar picker's **Bitties** tab. The avatar is
+  saved as an ordinary image, so later renames don't change it.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.
