@@ -273,9 +273,11 @@ if that desktop app is up and running.
 - **Create one** from **Agents → New agent**: pick a harness, a model and
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in
-  **Settings → Agent setup → Harness defaults**. For a pixel avatar drawn from
-  the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
-  plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
+  **Settings → Agent setup → Harness defaults**. **Sign out** there signs Codex
+  out, including the Codex CLI on this computer, which shares its sign-in.
+  For a pixel avatar drawn from the agent's name, turn on **Bitties** in
+  **Settings → Plugins → Manage plugins** (it is off by default) and use the
+  avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
