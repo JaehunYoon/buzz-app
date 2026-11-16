@@ -1301,6 +1301,22 @@ it("keeps resolved private channel labels and lock icons for Buzz links", () => 
   expect(html.split(lock)).toHaveLength(3);
 });
 
+it("renders this community's shared https links as Buzz links", () => {
+  const id = "a".repeat(64);
+  const scope = `https://relay.example:${"b".repeat(64)}`;
+  const html = render(
+    `https://relay.example/channel/design/${id} [here](https://relay.example/channel/design) https://other.example/channel/design/${id}`,
+    { scope },
+  );
+  expect(html).toContain(`href="buzz://message?channel=design&amp;id=${id}"`);
+  expect(html).toContain('href="buzz://channel/design"');
+  expect(html).toContain(`href="https://other.example/channel/design/${id}"`);
+  expect(html).not.toContain(' href="https://relay.example');
+  expect(html).toContain(
+    `data-shared-href="https://relay.example/channel/design/${id}"`,
+  );
+});
+
 it("renders tagged agent library names and profile names with the same agent icon", () => {
   const directory = {
     profiles: new Map([[mic, { name: "Fizz" }]]),
