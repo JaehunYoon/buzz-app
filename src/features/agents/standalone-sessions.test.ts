@@ -71,9 +71,13 @@ it("keeps a session for as long as Usage reads back, then drops its day", async 
   expect(sessions.list()).toEqual([]);
   // Its day's value stays until all of that day is past keeping.
   await sessions.add("late");
+  await sessions.expire();
   expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).not.toBeNull();
   now = (STANDALONE_DAYS + 1) * DAY;
   await sessions.add("new");
+  // Adding keeps it; only expiring removes it.
+  expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).not.toBeNull();
+  await sessions.expire();
   expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).toBeNull();
   expect(
     JSON.parse(
@@ -82,6 +86,24 @@ it("keeps a session for as long as Usage reads back, then drops its day", async 
     ),
   ).toEqual({ version: 1, sessions: [["new", now]] });
   expect(sessions.list().map(({ id }) => id)).toEqual(["late", "new"]);
+});
+
+it("expires the days past keeping with nothing added, every agent's of the type", async () => {
+  const storage = memory();
+  let now = 0;
+  await standaloneSessions(storage, "codex", AGENT, () => now).add("a");
+  await standaloneSessions(storage, "codex", OTHER, () => now).add("o");
+  await standaloneSessions(storage, "pi", AGENT, () => now).add("p");
+  now = (STANDALONE_DAYS + 1) * DAY;
+  const dropped: string[][] = [];
+  // As while Usage is off: no turn is recorded, and what is past still goes.
+  await standaloneSessions(storage, "codex", AGENT, () => now).expire(
+    async (ids) => void dropped.push(ids),
+  );
+  expect(dropped.flat().sort()).toEqual(["a", "o"]);
+  expect(
+    storage.keys().filter((key) => key.startsWith(STANDALONE_PREFIX)),
+  ).toEqual([`${STANDALONE_PREFIX}pi:${AGENT}:0`]);
 });
 
 it("removes a past day only once its drop has removed what its sessions left", async () => {
@@ -93,8 +115,9 @@ it("removes a past day only once its drop has removed what its sessions left", a
   now = (STANDALONE_DAYS + 1) * DAY;
   const dropped: string[][] = [];
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  // A failed drop keeps the day, unlisted, for the next add.
-  await sessions.add("new", undefined, async (ids) => {
+  // A failed drop keeps the day, unlisted, for the next try.
+  await sessions.add("new");
+  await sessions.expire(async (ids) => {
     dropped.push(ids);
     throw new Error("busy");
   });
@@ -102,7 +125,8 @@ it("removes a past day only once its drop has removed what its sessions left", a
   error.mockRestore();
   expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).not.toBeNull();
   expect(sessions.list().map(({ id }) => id)).toEqual(["new"]);
-  await sessions.add("newer", undefined, async (ids) => {
+  await sessions.add("newer");
+  await sessions.expire(async (ids) => {
     dropped.push(ids);
   });
   expect(dropped).toEqual([
@@ -246,11 +270,9 @@ it("keeps a removed agent's Codex days until another Codex agent removes them pa
   expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).toBeNull();
   now = (STANDALONE_DAYS + 1) * DAY;
   const dropped: string[][] = [];
-  await standaloneSessions(storage, "codex", OTHER, () => now).add(
-    "mine",
-    undefined,
-    async (ids) => void dropped.push(ids),
-  );
+  const mine = standaloneSessions(storage, "codex", OTHER, () => now);
+  await mine.add("mine");
+  await mine.expire(async (ids) => void dropped.push(ids));
   // Only the type's days past keeping go, every agent's.
   expect(dropped).toEqual([["theirs"]]);
   expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).toBeNull();

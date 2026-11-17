@@ -573,6 +573,9 @@ export const HANDOVER_MS = 2 * 60_000;
  * Each conversation carries its agent's workspace, instructions and tools.
  * Tool calls find their agent by thread and turn. */
 export class CodexRuntime {
+  /** Whether the Usage plugin is on, asked as each one-off turn starts: only
+   * then does Codex keep the turn's thread, named and recorded for Usage. */
+  usageOn: () => boolean = () => false;
   private remote = new Map<
     string,
     {
@@ -630,9 +633,6 @@ export class CodexRuntime {
   /** A failed turn's notice as the thread reads it, such as where to sign
    * Codex in again. */
   explain: (notice: string) => string = (notice) => notice;
-  /** Whether the Usage plugin is on, asked as each one-off turn starts: only
-   * then is the turn's key kept with its thread, for Usage. */
-  usageOn: () => boolean = () => false;
   constructor(
     private readonly spawn: Spawn,
     /** What each agent's turns read of its community, while it can be read. */
@@ -2988,11 +2988,12 @@ export class CodexRuntime {
    * that joins no conversation and is never resumed. Asks for its prompt when
    * admitted and logs failures without posting.
    *
-   * On this device Codex keeps that thread's rollout, in Buzz's own Codex
-   * home, so Usage can count the turn: the thread's name lets Usage find it,
-   * and the agent's standalone sessions record that it is the agent's and
-   * which watch or timer started it. On an execution target it stays
-   * ephemeral, since Usage reads only this device's threads. */
+   * On this device, while Usage is on, Codex keeps that thread's rollout, in
+   * Buzz's own Codex home, so Usage can count the turn: the thread's name
+   * lets Usage find it, and the agent's standalone sessions record that it
+   * is the agent's and which watch or timer started it. With Usage off, or
+   * on an execution target, since Usage reads only this device's threads, it
+   * stays ephemeral. */
   async runOnce(
     turn: StandaloneTurn,
     published?: () => void,
@@ -3206,7 +3207,9 @@ export class CodexRuntime {
       if (text === undefined) return { ok: true };
       const memory = await this.core(agent.key, signal);
       signal.throwIfAborted();
-      const kept = !this.target;
+      // Only this device's threads are read, and only while Usage is on.
+      const local = !this.target;
+      const kept = local && this.usageOn();
       const started = await rpc.request<{ thread: { id: string } }>(
         "thread/start",
         {
@@ -3218,19 +3221,15 @@ export class CodexRuntime {
       once.threadId = started.thread.id;
       bridge?.bind(once.threadId);
       server.threads.set(once.threadId, agent.key);
+      const record = standaloneSessions(this.storage, "codex", agent.key);
+      // Recorded threads past keeping go with their day, Usage on or off:
+      // Codex deletes their rollouts, which Usage no longer reads.
+      if (local) await record.expire((ids) => forget(rpc, ids));
       if (kept) {
-        // Recorded threads past keeping go with their day: Codex deletes
-        // their rollouts, which Usage no longer reads. Its key, in the record
-        // and the thread's name, is kept only while Usage is on.
-        const wake = this.usageOn() ? key : undefined;
-        await standaloneSessions(this.storage, "codex", agent.key).add(
-          once.threadId,
-          wake,
-          (ids) => forget(rpc, ids),
-        );
+        await record.add(once.threadId, key);
         await rpc.request("thread/name/set", {
           threadId: once.threadId,
-          name: onceName(agent, wake),
+          name: onceName(agent, key),
         });
       }
       signal.throwIfAborted();

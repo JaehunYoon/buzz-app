@@ -519,6 +519,9 @@ function fixture(
     undefined,
     routes,
   );
+  /** Whether the Usage plugin is on, as the runtime asks at each one-off turn. */
+  const usage = { on: false };
+  runtime.usageOn = () => usage.on;
   runtimes.push(runtime);
   const events: EventData[] = [];
   const query = vi.fn(async (filters: readonly Record<string, unknown>[]) =>
@@ -790,6 +793,7 @@ function fixture(
     failures,
     delayedInterruptCompletions,
     rollouts,
+    usage,
     held,
     emit,
     emitBatch,
@@ -4518,13 +4522,15 @@ it("describes the session that started: a huddle's room, and a watch's run", asy
   f.huddleChannels.add("channel");
   await f.runtime.run(f.delivery("@Codex work", root));
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  // The conversation's thread starts first, then the watch's run.
-  const started = (nth: number) =>
-    f.sent.filter((wire) => wire.method === "thread/start")[nth]?.params as
-      | { developerInstructions: string }
-      | undefined;
+  const started = (ephemeral: boolean) =>
+    f.sent.find(
+      (wire) =>
+        wire.method === "thread/start" &&
+        ((wire.params as { ephemeral?: boolean }).ephemeral === true) ===
+          ephemeral,
+    )?.params as { developerInstructions: string } | undefined;
   // A thread-scoped agent's huddle is one conversation, not a thread.
-  expect(started(0)?.developerInstructions).toContain(
+  expect(started(false)?.developerInstructions).toContain(
     "This session is one whole conversation",
   );
   await f.complete(0, "");
@@ -4534,8 +4540,8 @@ it("describes the session that started: a huddle's room, and a watch's run", asy
     signal: new AbortController().signal,
     prompt: async () => "check",
   });
-  await vi.waitFor(() => expect(started(1)).toBeDefined());
-  expect(started(1)?.developerInstructions).toContain(
+  await vi.waitFor(() => expect(started(true)).toBeDefined());
+  expect(started(true)?.developerInstructions).toContain(
     "This run joins no conversation",
   );
   await f.complete(1, "");
@@ -6509,7 +6515,7 @@ it("offers the tools plugins add, runs them as the agent here, and starts a new 
 
 it("runs a watch or timer as a one-off turn with the attention tools, joining and saving no conversation", async () => {
   const f = fixture();
-  f.runtime.usageOn = () => true;
+  f.usage.on = true;
   f.attention.on = true;
   f.objects.set("interest/ops", {
     type: "interest",
@@ -6634,23 +6640,25 @@ it("runs a watch or timer as a one-off turn with the attention tools, joining an
   ]);
 });
 
-it("records a one-off thread without its turn's key while Usage is off", async () => {
+it("keeps no one-off thread while Usage is off, and still deletes the expired ones kept before", async () => {
   const f = fixture();
   f.attention.on = true;
-  f.objects.set("interest/ops", {
-    type: "interest",
-    instructions: "Watch ops",
-  });
+  // Kept while Usage was on, long past keeping now.
+  await standaloneSessions(f.store, "codex", pubkey, () => 0).add(
+    "old",
+    "timer/daily",
+  );
+  f.rollouts.add("old");
   const timer = {
     type: "timer",
     enabled: true,
     interest_id: "ops",
     prompt: "Check the deploys",
   };
+  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
   f.objects.set("watch/daily", timer);
-  const base = f.delivery("someone else's message");
   f.wake({
-    ...base,
+    ...f.delivery("tick"),
     trigger: {
       type: "timer",
       slug: "watch/daily",
@@ -6660,20 +6668,23 @@ it("records a one-off thread without its turn's key while Usage is off", async (
   });
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
   await f.complete(0, "");
-  // The thread is still the agent's, so Usage counts it; its key is kept
-  // neither in the record nor in the thread's name.
+  await vi.waitFor(() =>
+    expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({ ok: true }),
+  );
+  const started = f.sent.find((wire) => wire.method === "thread/start")
+    ?.params as { ephemeral?: boolean };
+  // Ephemeral, as before Usage counted these: no rollout, name or record.
+  expect(started.ephemeral).toBe(true);
+  expect(f.sent.some((wire) => wire.method === "thread/name/set")).toBe(false);
+  expect([...f.rollouts]).toEqual([]);
   expect(
-    standaloneSessions(f.store, "codex", pubkey)
-      .list()
-      .map(({ id, wake }) => [id, wake]),
-  ).toEqual([["thread-1", undefined]]);
-  expect(
-    f.sent.find((wire) => wire.method === "thread/name/set")?.params,
-  ).toEqual({ threadId: "thread-1", name: "Buzz one-off · Codex" });
+    [...f.storage.keys()].filter((key) => key.startsWith(STANDALONE_PREFIX)),
+  ).toEqual([]);
 });
 
 it("deletes the one-off threads whose recorded day is past keeping, and no other thread", async () => {
   const f = fixture();
+  f.usage.on = true;
   f.attention.on = true;
   const DAY = 86_400_000;
   // Recorded yesterday, and on days long past keeping, one with a rollout
@@ -6764,6 +6775,7 @@ it("deletes the one-off threads whose recorded day is past keeping, and no other
 
 it("deletes a removed agent's expired one-off threads on another agent's turn, and no other agent's", async () => {
   const f = fixture();
+  f.usage.on = true;
   f.attention.on = true;
   const DAY = 86_400_000;
   // Agent B was removed; its record stays. Agent C is another agent here.
@@ -14672,8 +14684,7 @@ describe("gateway turns", () => {
     });
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
     const started = methods(f, "thread/start")[0];
-    // On this device Codex keeps the thread's rollout, for Usage.
-    expect(started?.params).toMatchObject({ ephemeral: false });
+    expect(started?.params).toMatchObject({ ephemeral: true });
     expect(headersOf(started)).toEqual({
       "x-team": "t",
       ...identity,

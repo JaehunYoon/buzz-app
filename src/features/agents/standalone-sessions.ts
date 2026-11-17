@@ -10,10 +10,10 @@
 // routine spent it.
 //
 // Each day's starts are a value of their own, so a turn rewrites only its
-// day's value, and whole days past keeping are removed, every agent's of the
-// turn's type. Removing an agent removes its days, except of a type whose
-// harness deletes what its sessions left: those stay until past keeping, so
-// it still can. Agent storage takes
+// day's value, and at each one-off turn, Usage on or off, whole days past
+// keeping are removed, every agent's of the turn's type. Removing an agent
+// removes its days, except of a type whose harness deletes what its sessions
+// left: those stay until past keeping, so it still can. Agent storage takes
 // 4 MiB a value: about 70,000 starts in one day, far more than one timer's
 // 1,440 at its shortest interval. A save past that fails and is logged.
 import { validTime } from "../agent-harness/acp/agent-sessions";
@@ -100,33 +100,40 @@ export function standaloneSessions(
         short(wake) ? { id, at, wake } : { id, at },
       ),
     /** Records a one-off turn's new session, and the turn's key when given,
-     * then removes the days past keeping, of every agent of the type. With
-     * `drop`, a day is removed only
-     * once `drop` has removed what its sessions left behind, such as their
-     * transcripts; a day `drop` fails for stays, unlisted, for the next add
-     * to try again. A failed save or drop is logged, never thrown, so the
-     * agent keeps working. */
-    async add(
-      id: string,
-      wake?: string,
-      drop?: (ids: string[]) => Promise<void>,
-    ) {
+     * then removes the agent's days past keeping. A failed save is logged,
+     * never thrown, so the agent keeps working. */
+    async add(id: string, wake?: string) {
       try {
-        // Read, changed and written with no wait between, so adds never
-        // drop each other's sessions.
         if (kept().some(([found]) => found === id)) return;
         const at = now();
         const key = dayKey(type, agent, Math.floor(at / DAY));
+        // Read, changed and written with no wait between, so adds never
+        // drop each other's sessions.
         const sessions = read(storage.get(key));
         sessions.push(short(wake) ? [id, at, wake] : [id, at]);
         const after = cutoff();
-        // Every agent's of the type: a removed agent's record stays until
-        // its days pass, so what they left can still be dropped.
-        const past = days(true).filter(({ day }) => (day + 1) * DAY <= after);
+        const past = days().filter(({ day }) => (day + 1) * DAY <= after);
         await storage.set(
           key,
           JSON.stringify({ version: 1, sessions } satisfies Stored),
         );
+        for (const { key } of past) await storage.set(key, null);
+      } catch (error) {
+        console.error("A one-off turn's session was not recorded", error);
+      }
+    },
+    /** Removes the days past keeping, of every agent of the type: run at each
+     * one-off turn, whether or not Usage is on, so what was kept goes on time.
+     * With `drop`, a day is removed only once `drop` has removed what its
+     * sessions left behind, such as their transcripts; a day `drop` fails for
+     * stays, unlisted, for the next turn to try again. A failure is logged,
+     * never thrown, so the agent keeps working. */
+    async expire(drop?: (ids: string[]) => Promise<void>) {
+      try {
+        const after = cutoff();
+        // Every agent's of the type: a removed agent's record stays until
+        // its days pass, so what they left can still be dropped.
+        const past = days(true).filter(({ day }) => (day + 1) * DAY <= after);
         for (const { key } of past) {
           if (drop) {
             const ids = read(storage.get(key)).map(([found]) => found);
@@ -140,7 +147,7 @@ export function standaloneSessions(
           await storage.set(key, null);
         }
       } catch (error) {
-        console.error("A one-off turn's session was not recorded", error);
+        console.error("Past one-off sessions were not removed", error);
       }
     },
   };
@@ -148,8 +155,9 @@ export function standaloneSessions(
 
 /** Removes a membership's one-off turn sessions, of every agent type but
  * those in `keep`: a type whose harness deletes what its sessions left, as
- * Codex deletes their threads, keeps a removed agent's days, which the next
- * one-off turn of any agent of the type removes once past keeping. */
+ * Codex deletes their threads, keeps a removed agent's days, which `expire`
+ * at the next one-off turn of any agent of the type removes once past
+ * keeping. */
 export async function removeStandaloneSessions(
   storage: AgentStore,
   agent: AgentKey,
