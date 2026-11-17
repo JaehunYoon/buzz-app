@@ -6640,6 +6640,53 @@ it("runs a watch or timer as a one-off turn with the attention tools, joining an
   ]);
 });
 
+it("records a kept one-off thread before it waits on deleting expired ones", async () => {
+  const f = fixture();
+  f.attention.on = true;
+  f.usage.on = true;
+  await standaloneSessions(f.store, "codex", pubkey, () => 0).add("old");
+  f.rollouts.add("old");
+  const timer = {
+    type: "timer",
+    enabled: true,
+    interest_id: "ops",
+    prompt: "Check the deploys",
+  };
+  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
+  f.objects.set("watch/daily", timer);
+  const deleting = deferred<void>();
+  f.held.set("thread/delete", deleting.promise);
+  try {
+    f.wake({
+      ...f.delivery("tick"),
+      trigger: {
+        type: "timer",
+        slug: "watch/daily",
+        timer,
+        spent: false,
+      } as unknown as Delivery["trigger"],
+    });
+    await vi.waitFor(() =>
+      expect(f.sent.some((wire) => wire.method === "thread/delete")).toBe(true),
+    );
+    // The delete is stalled; the new thread's rollout is already recorded,
+    // so a later turn can still delete it.
+    expect(
+      standaloneSessions(f.store, "codex", pubkey)
+        .list()
+        .map(({ id, wake }) => [id, wake]),
+    ).toEqual([["thread-1", "timer/daily"]]);
+  } finally {
+    deleting.resolve();
+  }
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0, "");
+  await vi.waitFor(() =>
+    expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({ ok: true }),
+  );
+  expect([...f.rollouts]).toEqual(["thread-1"]);
+});
+
 it("keeps no one-off thread while Usage is off, and still deletes the expired ones kept before", async () => {
   const f = fixture();
   f.attention.on = true;

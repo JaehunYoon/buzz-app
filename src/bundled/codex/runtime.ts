@@ -3222,16 +3222,17 @@ export class CodexRuntime {
       bridge?.bind(once.threadId);
       server.threads.set(once.threadId, agent.key);
       const record = standaloneSessions(this.storage, "codex", agent.key);
+      // Recorded before any wait, so a kept rollout always has a record to
+      // delete it by.
+      if (kept) await record.add(once.threadId, key);
       // Recorded threads past keeping go with their day, Usage on or off:
       // Codex deletes their rollouts, which Usage no longer reads.
       if (local) await record.expire((ids) => forget(rpc, ids));
-      if (kept) {
-        await record.add(once.threadId, key);
+      if (kept)
         await rpc.request("thread/name/set", {
           threadId: once.threadId,
           name: onceName(agent, key),
         });
-      }
       signal.throwIfAborted();
       if (!delivery.current()) return { ok: true };
       const turnStarted = await rpc.request<{ turn: { id: string } }>(
