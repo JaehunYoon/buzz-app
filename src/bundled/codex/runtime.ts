@@ -87,6 +87,7 @@ import {
   readCanvas,
   worksElsewhere,
 } from "../../features/agent-harness/project";
+import { conversationEnv } from "../../features/agent-harness/conversation-env";
 import {
   referencedFolders,
   referencedSkills,
@@ -1097,7 +1098,10 @@ export class CodexRuntime {
         {},
         undefined,
         home,
-        conversation,
+        {
+          ...conversation,
+          name: this.reads(agent.key)?.channelLabel(place.channelId)?.name,
+        },
       );
       const { bridge } = prepared;
       let { params } = prepared;
@@ -4179,7 +4183,7 @@ export class CodexRuntime {
     // Protected when it has a policy, bound or not yet.
     agent: Pick<
       AgentHandle,
-      "key" | "name" | "pubkey" | "relay" | "promptSections"
+      "key" | "name" | "pubkey" | "relay" | "owner" | "promptSections"
     > & {
       protection?: unknown;
     },
@@ -4190,7 +4194,11 @@ export class CodexRuntime {
     /** The agent's workspace, when `workspace` is the conversation's folder. */
     home?: string,
     /** The conversation the thread is for; none for a one-off turn. */
-    conversation?: Readonly<{ channelId: string; root?: string }>,
+    conversation?: Readonly<{
+      channelId: string;
+      name?: string | undefined;
+      root?: string;
+    }>,
   ) {
     const normalized = await rpc.request<{
       config: ProviderConfig & {
@@ -4243,6 +4251,15 @@ export class CodexRuntime {
       ),
       choices,
     );
+    // Per thread too, as app-server serves every conversation.
+    const context = conversation
+      ? conversationEnv({
+          channelId: conversation.channelId,
+          channelName: conversation.name,
+          root: conversation.root,
+          owner: agent.owner,
+        })
+      : {};
     const params = {
       model,
       cwd: workspace,
@@ -4265,6 +4282,12 @@ export class CodexRuntime {
         ...(compactAt(settings.compactAt) && {
           model_auto_compact_token_limit: compactAt(settings.compactAt),
         }),
+        ...Object.fromEntries(
+          Object.entries(context).map(([name, value]) => [
+            `shell_environment_policy.set.${name}`,
+            value,
+          ]),
+        ),
       },
     };
     // Ask for reasoning summaries unless the user chose a summary mode.
