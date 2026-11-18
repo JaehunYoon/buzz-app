@@ -24,6 +24,7 @@ import { useChannelList } from "../../features/relay/react";
 import { channelIcon } from "../../features/channels/channel-icon";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { PanelDock } from "../../features/panels/PanelDock";
+import { PaneShownScope } from "../../features/panels/pane-shown";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -502,128 +503,132 @@ export function PageTabs({
           >
             {/* Each region is its own card on the window's tint. */}
             <Panel as="div" flat joined>
-              <PanelWorkspace
-                main
-                tabMenu={tabMenu}
-                drag={secondary.drag.main}
-                label={`${label} tabs`}
-                focusOnMount={false}
-                adoptSelection={closes}
-                value={secondary.selectedMain}
-                select={(tab) =>
-                  tabState.selectMain(tab === "conversation" ? undefined : tab)
-                }
-                actions={
-                  hasTabs &&
-                  !showingPanel && (
-                    <span className={panelStyles.paneToggle}>
-                      {paneToggle(
-                        () => tabState.setPaneOpen(true),
-                        secondary.splitTrigger,
-                      )}
-                    </span>
-                  )
-                }
-                items={[
-                  {
-                    id: "conversation",
-                    label,
-                    icon,
-                    toolbar: (workspace?.headerActions ||
-                      !!workspace?.actions?.length) && (
-                      <>
-                        {workspace?.headerActions}
-                        {!!workspace?.actions?.length && (
-                          <MenuRoot>
-                            <MenuTrigger
-                              render={
-                                <IconButton
-                                  hint="familiar"
-                                  size="sm"
-                                  aria-label="Conversation actions"
-                                  title="Conversation actions"
-                                  icon={
-                                    <DotsThreeIcon
-                                      size="1rem"
-                                      aria-hidden="true"
-                                    />
-                                  }
-                                />
-                              }
-                            />
-                            <MenuPopup align="end">
-                              {workspace.actions.map((action) => (
-                                <MenuItem
-                                  key={action.label}
-                                  onClick={() => action.run()}
-                                >
-                                  {action.label}
-                                </MenuItem>
-                              ))}
-                            </MenuPopup>
-                          </MenuRoot>
+              <PaneShownScope shown={!covered}>
+                <PanelWorkspace
+                  main
+                  tabMenu={tabMenu}
+                  drag={secondary.drag.main}
+                  label={`${label} tabs`}
+                  focusOnMount={false}
+                  adoptSelection={closes}
+                  value={secondary.selectedMain}
+                  select={(tab) =>
+                    tabState.selectMain(
+                      tab === "conversation" ? undefined : tab,
+                    )
+                  }
+                  actions={
+                    hasTabs &&
+                    !showingPanel && (
+                      <span className={panelStyles.paneToggle}>
+                        {paneToggle(
+                          () => tabState.setPaneOpen(true),
+                          secondary.splitTrigger,
                         )}
-                      </>
-                    ),
-                    actions: workspace?.actions,
-                    content: workspace ? (
-                      <WorkspaceRow
-                        aside={workspace.aside}
-                        width={workspace.asideWidth}
-                        open={workspace.asideOpen}
-                        onOpenChange={workspace.onAsideOpenChange}
-                        onFloatingChange={workspace.onAsideFloatingChange}
-                      >
-                        {primaryTab &&
-                        primaryChannel &&
-                        secondary.canOpenConversation(primaryChannel.id) ? (
-                          <HeldReplies key={JSON.stringify(primaryTarget)}>
-                            <ConversationReader
-                              tab={primaryTab}
-                              intro={workspace.intro}
-                              trailing={workspace.trailing}
-                              subthreadId={primaryTarget?.subthreadId}
-                              latestRequest={latestRequest}
-                              active={
-                                secondary.selectedMain === "conversation" &&
-                                !covered
-                              }
-                              channel={primaryChannel}
-                              session={session}
-                              scope={scope}
-                              extensions={extensions}
-                              openLink={(url, origin) =>
-                                secondary.openConversationLink(
-                                  primaryChannel.id,
-                                  url,
-                                  origin,
-                                )
-                              }
-                              canOpenLink={secondary.canOpenLink}
-                              openThread={(messageId, rootId, intent) =>
-                                secondary.openConversationThread(
-                                  primaryChannel.id,
-                                  messageId,
-                                  rootId,
-                                  intent,
-                                )
-                              }
-                              close={() => {}}
-                            />
-                          </HeldReplies>
-                        ) : (
-                          <p role="status" className={styles.empty}>
-                            This conversation is no longer available.
-                          </p>
-                        )}
-                      </WorkspaceRow>
-                    ) : (
-                      children(open, close, isOpen)
-                    ),
-                  },
-                  ...secondary.mainItems,
-                ]}
-              />
+                      </span>
+                    )
+                  }
+                  items={[
+                    {
+                      id: "conversation",
+                      label,
+                      icon,
+                      toolbar: (workspace?.headerActions ||
+                        !!workspace?.actions?.length) && (
+                        <>
+                          {workspace?.headerActions}
+                          {!!workspace?.actions?.length && (
+                            <MenuRoot>
+                              <MenuTrigger
+                                render={
+                                  <IconButton
+                                    hint="familiar"
+                                    size="sm"
+                                    aria-label="Conversation actions"
+                                    title="Conversation actions"
+                                    icon={
+                                      <DotsThreeIcon
+                                        size="1rem"
+                                        aria-hidden="true"
+                                      />
+                                    }
+                                  />
+                                }
+                              />
+                              <MenuPopup align="end">
+                                {workspace.actions.map((action) => (
+                                  <MenuItem
+                                    key={action.label}
+                                    onClick={() => action.run()}
+                                  >
+                                    {action.label}
+                                  </MenuItem>
+                                ))}
+                              </MenuPopup>
+                            </MenuRoot>
+                          )}
+                        </>
+                      ),
+                      actions: workspace?.actions,
+                      content: workspace ? (
+                        <WorkspaceRow
+                          aside={workspace.aside}
+                          width={workspace.asideWidth}
+                          open={workspace.asideOpen}
+                          onOpenChange={workspace.onAsideOpenChange}
+                          onFloatingChange={workspace.onAsideFloatingChange}
+                        >
+                          {primaryTab &&
+                          primaryChannel &&
+                          secondary.canOpenConversation(primaryChannel.id) ? (
+                            <HeldReplies key={JSON.stringify(primaryTarget)}>
+                              <ConversationReader
+                                tab={primaryTab}
+                                intro={workspace.intro}
+                                trailing={workspace.trailing}
+                                subthreadId={primaryTarget?.subthreadId}
+                                latestRequest={latestRequest}
+                                active={
+                                  secondary.selectedMain === "conversation" &&
+                                  !covered
+                                }
+                                channel={primaryChannel}
+                                session={session}
+                                scope={scope}
+                                extensions={extensions}
+                                openLink={(url, origin) =>
+                                  secondary.openConversationLink(
+                                    primaryChannel.id,
+                                    url,
+                                    origin,
+                                  )
+                                }
+                                canOpenLink={secondary.canOpenLink}
+                                openThread={(messageId, rootId, intent) =>
+                                  secondary.openConversationThread(
+                                    primaryChannel.id,
+                                    messageId,
+                                    rootId,
+                                    intent,
+                                  )
+                                }
+                                close={() => {}}
+                              />
+                            </HeldReplies>
+                          ) : (
+                            <p role="status" className={styles.empty}>
+                              This conversation is no longer available.
+                            </p>
+                          )}
+                        </WorkspaceRow>
+                      ) : (
+                        children(open, close, isOpen)
+                      ),
+                    },
+                    ...secondary.mainItems,
+                  ]}
+                />
+              </PaneShownScope>
             </Panel>
           </div>
           {secondary.drag.feedback}
