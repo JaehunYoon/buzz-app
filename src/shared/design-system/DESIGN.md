@@ -43,6 +43,10 @@ and token in both themes.
 | A transient result | The shared Toast; a copy button shows its own result, see [Copy feedback](#copy-feedback) |
 | A person or agent | `Avatar`; see [Identity shapes](#identity-shapes) |
 
+For a content-sized form whose fields must not pass under the title and actions,
+use `Dialog bodyLayout="scroll"`. Its body scrolls between them. If they leave
+too little room for one control, the whole dialog can scroll as a fallback.
+
 Use `NavigationSectionHeading` for workspace and channel headings. Its
 `overlay` actions can cover the trailing edge of the label on pointer
 devices. Keep the disclosure caret before the title so it stays clickable.
