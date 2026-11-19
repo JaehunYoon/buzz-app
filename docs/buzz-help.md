@@ -326,6 +326,14 @@ runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
 you or your agents own.
 
+## Reminders
+
+Open **Reminders → New reminder** (+) to write a reminder without a message.
+Pick a time and choose **Set reminder**. To start from a message instead,
+open its menu and choose **Remind me**. Reminder notifications open
+**Reminders** for reminders you wrote, or for message reminders if you no
+longer have access to the channel.
+
 ## Plugins
 
 **Settings → Plugins → Manage plugins** shows which plugins are on, turns them
