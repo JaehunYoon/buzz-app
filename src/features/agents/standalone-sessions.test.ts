@@ -71,13 +71,9 @@ it("keeps a session for as long as Usage reads back, then drops its day", async 
   expect(sessions.list()).toEqual([]);
   // Its day's value stays until all of that day is past keeping.
   await sessions.add("late");
-  await sessions.expire();
   expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).not.toBeNull();
   now = (STANDALONE_DAYS + 1) * DAY;
   await sessions.add("new");
-  // Adding keeps it; only expiring removes it.
-  expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).not.toBeNull();
-  await sessions.expire();
   expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).toBeNull();
   expect(
     JSON.parse(
@@ -109,7 +105,7 @@ it("expires the days past keeping with nothing added, every agent's of the type"
 it("removes a past day only once its drop has removed what its sessions left", async () => {
   const storage = memory();
   let now = 0;
-  const sessions = standaloneSessions(storage, "pi", AGENT, () => now);
+  const sessions = standaloneSessions(storage, "codex", AGENT, () => now);
   await sessions.add("old", "timer/daily");
   await sessions.add("older");
   now = (STANDALONE_DAYS + 1) * DAY;
@@ -123,7 +119,7 @@ it("removes a past day only once its drop has removed what its sessions left", a
   });
   expect(error).toHaveBeenCalledTimes(1);
   error.mockRestore();
-  expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).not.toBeNull();
+  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).not.toBeNull();
   expect(sessions.list().map(({ id }) => id)).toEqual(["new"]);
   await sessions.add("newer");
   await sessions.expire(async (ids) => {
@@ -133,8 +129,28 @@ it("removes a past day only once its drop has removed what its sessions left", a
     ["old", "older"],
     ["old", "older"],
   ]);
-  expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).toBeNull();
+  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).toBeNull();
   expect(sessions.list().map(({ id }) => id)).toEqual(["new", "newer"]);
+});
+
+it("leaves a past day at add only for a type that deletes what its sessions left", async () => {
+  const storage = memory();
+  let now = 0;
+  const codex = standaloneSessions(storage, "codex", AGENT, () => now);
+  const pi = standaloneSessions(storage, "pi", AGENT, () => now);
+  await codex.add("old thread");
+  await pi.add("old pi");
+  now = (STANDALONE_DAYS + 1) * DAY;
+  await codex.add("new thread");
+  await pi.add("new pi");
+  // Pi's past day goes with its add; Codex's waits for its threads' drop.
+  expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).toBeNull();
+  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).not.toBeNull();
+  expect(codex.list().map(({ id }) => id)).toEqual(["new thread"]);
+  const dropped: string[][] = [];
+  await codex.expire(async (ids) => void dropped.push(ids));
+  expect(dropped).toEqual([["old thread"]]);
+  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).toBeNull();
 });
 
 it("keeps every session in the window, however often turns run", async () => {

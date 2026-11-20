@@ -10,12 +10,12 @@
 // routine spent it.
 //
 // Each day's starts are a value of their own, so a turn rewrites only its
-// day's value, and at each one-off turn, Usage on or off, whole days past
-// keeping are removed, every agent's of the turn's type. Removing an agent
-// removes its days, except of a type whose harness deletes what its sessions
-// left: those stay until past keeping, so it still can. Agent storage takes
-// 4 MiB a value: about 70,000 starts in one day, far more than one timer's
-// 1,440 at its shortest interval. A save past that fails and is logged.
+// day's value, and whole days past keeping are removed: the agent's at each
+// of its one-off turns, and every agent's of the type at `expire`. A type in
+// `KEEPS_PAST_DAYS` removes its days only at `expire`, and removing an agent
+// leaves them until then. Agent storage takes 4 MiB a value: about 70,000
+// starts in one day, far more than one timer's 1,440 at its shortest
+// interval. A save past that fails and is logged.
 import { validTime } from "../agent-harness/acp/agent-sessions";
 import type { AgentKey } from "./membership";
 import type { AgentStore } from "./store";
@@ -32,6 +32,11 @@ export const usageOn = (cards: Pick<SettingsCards, "has">) => () =>
 /** Usage reads 30 days back, and a turn can answer a day after it started. */
 export const STANDALONE_DAYS = 32;
 const DAY = 86_400_000;
+/** The agent types whose harness deletes what their one-off sessions leave
+ * behind, as Codex deletes their threads, and then expires the day with
+ * `expire`. Their days stay until then, past keeping or with the agent
+ * removed, so their ids are still there to delete by. */
+export const KEEPS_PAST_DAYS: readonly string[] = ["codex"];
 
 /** `[id, startedAt]`, then the key of the turn that started it when that
  * was kept. Fields past these are kept as they are, unread. */
@@ -100,8 +105,9 @@ export function standaloneSessions(
         short(wake) ? { id, at, wake } : { id, at },
       ),
     /** Records a one-off turn's new session, and the turn's key when given,
-     * then removes the agent's days past keeping. A failed save is logged,
-     * never thrown, so the agent keeps working. */
+     * then removes the days past keeping, unless the type is one of
+     * `KEEPS_PAST_DAYS`. A failed save is logged, never thrown, so the agent
+     * keeps working. */
     async add(id: string, wake?: string) {
       try {
         if (kept().some(([found]) => found === id)) return;
@@ -112,7 +118,9 @@ export function standaloneSessions(
         const sessions = read(storage.get(key));
         sessions.push(short(wake) ? [id, at, wake] : [id, at]);
         const after = cutoff();
-        const past = days().filter(({ day }) => (day + 1) * DAY <= after);
+        const past = KEEPS_PAST_DAYS.includes(type)
+          ? []
+          : days().filter(({ day }) => (day + 1) * DAY <= after);
         await storage.set(
           key,
           JSON.stringify({ version: 1, sessions } satisfies Stored),
@@ -154,18 +162,16 @@ export function standaloneSessions(
 }
 
 /** Removes a membership's one-off turn sessions, of every agent type but
- * those in `keep`: a type whose harness deletes what its sessions left, as
- * Codex deletes their threads, keeps a removed agent's days, which `expire`
- * at the next one-off turn of any agent of the type removes once past
- * keeping. */
+ * those in `KEEPS_PAST_DAYS`, whose days `expire` at the next one-off turn of
+ * any agent of the type removes once past keeping. */
 export async function removeStandaloneSessions(
   storage: AgentStore,
   agent: AgentKey,
-  keep: readonly string[] = ["codex"],
 ) {
   for (const key of storage.keys()) {
     if (!key.startsWith(STANDALONE_PREFIX)) continue;
     const [type = "", owner] = key.slice(STANDALONE_PREFIX.length).split(":");
-    if (owner === agent && !keep.includes(type)) await storage.set(key, null);
+    if (owner === agent && !KEEPS_PAST_DAYS.includes(type))
+      await storage.set(key, null);
   }
 }
