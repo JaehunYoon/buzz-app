@@ -117,6 +117,9 @@ export function createIdentityArchives(
   let lastRead: readonly string[] | undefined;
   let controller: AbortController | undefined;
   let pending: Promise<void> | undefined;
+  // Whether a consumer read the snapshot since the last clear; only then does
+  // a reconnect read it again.
+  let demanded = false;
   // Keep only the ordering fence across cache clears; never revive old contents.
   // This is session-local rollback resistance, not a cross-device durable fence.
   let head: Pick<RelayEvent, "id" | "created_at"> | undefined;
@@ -142,6 +145,7 @@ export function createIdentityArchives(
   }
   function refresh(background = false): Promise<void> {
     if (closed || !available || !authority) return Promise.resolve();
+    demanded = true;
     // An active consumer also claims recovery of an already failed read.
     if (!background) backgroundRead = false;
     if (pending) return pending;
@@ -372,7 +376,27 @@ export function createIdentityArchives(
     }
     // A read started before acceptance cannot confirm it; a failed re-read stays unknown.
     await pending;
-    await refresh();
+    const confirming = refresh();
+    await confirming;
+    // A reconnect restarts that read; within this request's deadline, wait
+    // for the read that replaced it.
+    if (snapshot.status === "loading" && pending && pending !== confirming) {
+      let read = confirming;
+      const deadline = new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      while (
+        !closed &&
+        !signal.aborted &&
+        snapshot.status === "loading" &&
+        pending &&
+        pending !== read
+      ) {
+        read = pending;
+        await Promise.race([read, deadline]);
+      }
+    }
     if (closed) throw new Error("Archive request was interrupted");
     // This read's result, even if a reconnect retired it for other consumers.
     if (lastRead?.includes(target) !== (action === "archive"))
@@ -400,6 +424,7 @@ export function createIdentityArchives(
   }
   /** Forgets known visibility on full cache clear or session retirement. */
   function clear() {
+    demanded = false;
     publish({ status: stop(), archived: empty });
   }
   /** Reconnect retires settled evidence, retaining visibility. A finite HTTP
@@ -415,11 +440,11 @@ export function createIdentityArchives(
   /** Once a dropped connection is back: a snapshot that a view subscribes to
    * is read again, since a change during the drop would otherwise wait for
    * that view's next opening. A read still retrying from the drop starts
-   * over. At most one snapshot read per session with a subscribed view,
-   * beside the session's other reconnect repairs; the drop already left most
-   * snapshots stale, so only one read during the drop adds a read. */
+   * over. Only a session whose consumers read the snapshot since the last
+   * clear reads it again, so startup stays lazy: at most one snapshot read per
+   * reconnect, beside the session's other reconnect repairs. */
   function reconnect() {
-    if (closed || !listeners.size) return;
+    if (closed || !demanded || !listeners.size) return;
     if (snapshot.status === "loading") {
       controller?.abort();
       controller = undefined;
