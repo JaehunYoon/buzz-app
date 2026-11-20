@@ -330,9 +330,11 @@ you or your agents own.
 
 Open **Reminders → New reminder** (+) to write a reminder without a message.
 Pick a time and choose **Set reminder**. To start from a message instead,
-open its menu and choose **Remind me**. Reminder notifications open
-**Reminders** for reminders you wrote, or for message reminders if you no
-longer have access to the channel.
+open its menu and choose **Remind me**. Back hides a new reminder's editor
+without losing its draft, and Forward restores it. Cancel, Close, or saving
+ends that draft. Drafts are kept only in memory for the current session.
+Reminder notifications open **Reminders** for reminders you wrote, or for
+message reminders if you no longer have access to the channel.
 
 ## Plugins
 
