@@ -1,3 +1,4 @@
+import { rankTerms } from "./match";
 import { matchTier, normalizeName, peopleSearch } from "./person-match";
 import { searchOrder, type SearchUsage } from "./usage";
 import { typedPublicKey } from "../../shared/identity/public-key";
@@ -61,20 +62,35 @@ function personMatch(
  * `rank` is the match alone: 0 equal, 1 a shown name starts with the text,
  * 2–3 a later word, 4 the words of a shown name in any order, 5 and up a
  * hidden name only.
+ *
+ * With `terms`, as in Command-K, text of several words that matches no name
+ * whole also finds a person whose names hold every word, each by the name
+ * rule and in any order, so the words may sit in different names of the
+ * person. Those rows follow every whole match (`rankTerms`).
  */
 export function rankPeople<T extends PersonCandidate>(
   people: readonly T[],
   needle: string,
   usage: SearchUsage,
   picked: string | undefined,
+  options?: { terms?: boolean },
 ) {
   // A pasted public key names its person exactly, though no name matches it.
   const key = typedPublicKey(needle);
-  // Fold the query once, not once per person.
-  const folded = needle.trim() ? [...normalizeName(needle)] : undefined;
+  // Fold each text once, not once per person.
+  const folds = new Map<string, readonly string[] | undefined>();
+  const fold = (text: string) => {
+    if (!folds.has(text))
+      folds.set(text, text.trim() ? [...normalizeName(text)] : undefined);
+    return folds.get(text);
+  };
+  const match = (person: T) =>
+    options?.terms
+      ? rankTerms(needle, (text) => personMatch(person, fold(text)))
+      : personMatch(person, fold(needle));
   return people
     .flatMap((person) => {
-      const rank = person.pubkey === key ? 0 : personMatch(person, folded);
+      const rank = person.pubkey === key ? 0 : match(person);
       if (rank === undefined) return [];
       const row = {
         key: personKey(person.pubkey),

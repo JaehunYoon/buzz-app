@@ -157,3 +157,51 @@ it("matches a verified full name like the label", () => {
   // An exact shown name still comes first.
   expect(order(people, "fake")).toEqual(["Fake", "fname"]);
 });
+
+it("finds a person by several words apart only where the caller asks", () => {
+  const people = [
+    person("a", "Alice Fixture", { username: "afix" }),
+    person("b", "Fixture Reader"),
+    person("c", "Alice Chen"),
+    person("d", "Scout", { agentName: "alice-helper" }),
+  ];
+  const terms = (needle: string) =>
+    rankPeople(people, needle, noSearchUsage, undefined, { terms: true }).map(
+      ({ person, score }) => [person.label, score],
+    );
+  // One name's words in any order are a whole match, with or without the
+  // option. Each must be a whole word but the last.
+  expect(terms("fixture alice")).toEqual([["Alice Fixture", 4]]);
+  expect(order(people, "fixture alice")).toEqual(["Alice Fixture"]);
+  expect(order(people, "fix ali")).toEqual([]);
+  // "fix" starts a later word (3) and "ali" starts the name (1), so the row
+  // ranks by the weaker, after every whole match.
+  expect(terms("fix ali")).toEqual([["Alice Fixture", 103]]);
+  // Words may match different names of one person: the label and username.
+  expect(order(people, "afix alice")).toEqual([]);
+  expect(terms("afix alice")).toEqual([["Alice Fixture", 101]]);
+  // Each word keeps the people rule: no match inside a word.
+  expect(terms("ixture alice")).toEqual([]);
+  // A hidden name still ranks after shown names, word by word too.
+  expect(terms("helper scout")).toEqual([["Scout", 107]]);
+  // The whole text and single words rank as they do without the option.
+  for (const needle of ["alice", "fixture", "alice f", "alice fixture", ""])
+    expect(terms(needle).map(([label]) => label)).toEqual(
+      order(people, needle),
+    );
+  expect(terms("alice fixture")).toEqual([["Alice Fixture", -2]]);
+});
+
+it("keeps people found word by word behind whole matches in every band", () => {
+  const people = [
+    // The closest band, found only word by word.
+    person("a", "Alice", { relationship: 0, username: "fixture" }),
+    // The farthest band, found by the whole text.
+    person("b", "Fixture Alice Fan", { relationship: 4 }),
+  ];
+  expect(
+    rankPeople(people, "fixture alice", noSearchUsage, undefined, {
+      terms: true,
+    }).map(({ person }) => person.label),
+  ).toEqual(["Fixture Alice Fan", "Alice"]);
+});

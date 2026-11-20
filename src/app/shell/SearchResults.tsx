@@ -92,7 +92,13 @@ import {
   operatorOf,
   syntaxOf,
 } from "./SearchFilterGuide";
-import { MatchRank, matchName, matchRank } from "../../features/search/match";
+import {
+  MatchRank,
+  matchName,
+  matchedPositions,
+  matchRank,
+  rankTerms,
+} from "../../features/search/match";
 import {
   type SupplementAnswer,
   type SupplementSource,
@@ -1459,15 +1465,20 @@ export function SearchResults({
     }
   }
   // Several passes below rank the same names; rank each once per render.
-  const ranks = new Map<string, MatchRank | undefined>();
+  // The whole typed text, or failing that each of its words (`rankTerms`).
+  const ranks = new Map<string, number | undefined>();
   const rankName = (label: string) => {
-    if (!ranks.has(label)) ranks.set(label, matchRank(label, needle));
+    if (!ranks.has(label))
+      ranks.set(
+        label,
+        rankTerms(needle, (text) => matchRank(label, text)),
+      );
     return ranks.get(label);
   };
   // Typed words split as `matchName` splits them, so "bkay, rjord" (as a DM's
   // name is written) and "@bkay" match a member's name too.
   const typedWords = needle.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
-  const conversationRanks = new Map<string, MatchRank | undefined>();
+  const conversationRanks = new Map<string, number | undefined>();
   /** How a conversation's name matches, or for a group DM, its members'
    * names: a looser match (`MatchRank.words`) than any word match on its
    * name.
@@ -1514,11 +1525,11 @@ export function SearchResults({
     ]),
   );
   // Rank before the limit, so an exact name beyond the first eight still shows.
-  // The store matches public channels by the same rule (`matchRank`).
+  // The store matches public channels by the same rule (`publicRank`).
   // The shared search order, with archived channels half a step behind live
   // ones in the same place.
   const orderOf = (
-    rank: MatchRank | undefined,
+    rank: number | undefined,
     key: string,
     archived?: boolean,
   ) => {
@@ -1538,6 +1549,22 @@ export function SearchResults({
   };
   const rankOf = (label: string, key: string, archived?: boolean) =>
     orderOf(rankName(label), key, archived);
+  // A page comes from PageSearch, which matches its label or its detail. One
+  // found through its detail follows every name. One found only word by word
+  // follows every whole match, by its weakest word (`rankTerms`).
+  const pageRank = ({ key, label, detail }: SearchDestination) =>
+    searchOrder(usage, picked, {
+      key,
+      rank:
+        rankTerms(
+          needle,
+          (text) =>
+            matchRank(label, text) ??
+            (detail && matchRank(detail, text) !== undefined
+              ? MatchRank.words + 1
+              : undefined),
+        ) ?? MatchRank.words + 1,
+    });
   /** Whether a search order is an exact name, live (-2) or archived (-1.5). */
   const exact = (rank: number) => rank < -1;
   const byMatch = <T,>(rows: readonly T[], rank: (row: T) => number) =>
@@ -1570,6 +1597,7 @@ export function SearchResults({
       peopleNeedle,
       usage,
       picked,
+      { terms: true },
     )
       .slice(0, PERSON_ROWS)
       .filter(({ person }) => sessionAgents.has(person.pubkey))
@@ -1606,7 +1634,9 @@ export function SearchResults({
   const pickedPerson = pickedDm?.participants?.[0]
     ? personKey(pickedDm.participants[0])
     : picked;
-  const rankedPeople = rankPeople(people, peopleNeedle, usage, pickedPerson);
+  const rankedPeople = rankPeople(people, peopleNeedle, usage, pickedPerson, {
+    terms: true,
+  });
   // Each person's live one-to-one DM, the one their row opens.
   const liveDms = useMemo(() => {
     const map = new Map<string, ChannelSummary>();
@@ -1802,7 +1832,7 @@ export function SearchResults({
     channel: ChannelSummary,
   ): SearchDestination => {
     const label = names.get(channel.id) ?? channel.name;
-    const matches = needle ? matchName(label, needle)?.positions : undefined;
+    const matches = needle ? matchedPositions(label, needle) : undefined;
     const key = `channel:${channel.id}`;
     return {
       key,
@@ -1945,11 +1975,9 @@ export function SearchResults({
   }: (typeof rankedPeople)[number]): SearchDestination & {
     score: number;
   } => {
-    const matches = matchPerson(
-      person.label,
-      peopleNeedle,
-      peopleSearch,
-    )?.positions;
+    const matches = matchedPositions(person.label, peopleNeedle, (label, text) =>
+      matchPerson(label, text, peopleSearch),
+    );
     const key = personKey(person.pubkey);
     const newSession = !!openAgentSession && sessionAgents.has(person.pubkey);
     const dm = liveDms.get(person.pubkey);
@@ -2755,14 +2783,12 @@ export function SearchResults({
       icon: GearIcon,
       // PageSearch already ranked these by text and underlined them; here
       // usage and earlier choices adjust the order.
-      destinations: byMatch(pages, (page) => rankOf(page.label, page.key)).map(
-        (page) => ({
-          ...page,
-          action: `Open ${page.label}`,
-          run: choose(page.key, page.run),
-        }),
-      ),
-      best: Math.min(...pages.map((page) => rankOf(page.label, page.key))),
+      destinations: byMatch(pages, pageRank).map((page) => ({
+        ...page,
+        action: `Open ${page.label}`,
+        run: choose(page.key, page.run),
+      })),
+      best: Math.min(...pages.map(pageRank)),
     },
     ...pluginGroups,
   ].map(({ exactName, ...group }, index) => {
