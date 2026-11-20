@@ -171,7 +171,7 @@ export function RemindDialog({
   return (
     <Dialog
       size="compact"
-      bodyLayout={message ? "flow" : "scroll"}
+      bodyLayout="scroll"
       open={isOpen}
       visit={visit}
       dismissOnOutsideClick={false}
