@@ -13,6 +13,7 @@ import {
   type CustomEmoji,
 } from "./emoji";
 import { eventDto, newer, type RelayEvent } from "./events";
+import { PublishNotSent, PublishRejected } from "./outbox";
 import type { Priority, RelayReader } from "./reader";
 import type { RelayWriter } from "./transport";
 import { freezeArray } from "../../shared/freeze-array.ts";
@@ -271,7 +272,10 @@ export function createEmojiDirectory(
           ? url === undefined
             ? "Timed out while removing emoji."
             : "Timed out while adding emoji."
-          : failure,
+          : error instanceof PublishRejected &&
+              !(error instanceof PublishNotSent)
+            ? `${failure} ${error.message}`
+            : failure,
       );
     }
   }
