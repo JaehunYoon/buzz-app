@@ -42,11 +42,12 @@ function matchSection(label: string, needle: string) {
   return found && found.rank <= MatchRank.wordRuns ? found : undefined;
 }
 
-/** A match rank that leaves out letters merely in order, for text that is not
- * the row's own name (a section, category, keywords or description). */
-function wordRank(label: string, needle: string) {
+/** The rank of a match no looser than `cap`, else Infinity. Text that is not
+ * the row's own name is capped: a sentence holds most short words, and many
+ * names, as letters merely in order. */
+function rankWithin(label: string, needle: string, cap: MatchRank) {
   const rank = matchRank(label, needle);
-  return rank !== undefined && rank <= MatchRank.words ? rank : undefined;
+  return rank !== undefined && rank <= cap ? rank : Infinity;
 }
 
 function controlDestination(
@@ -160,8 +161,8 @@ export function useSearchSettings({
     if (!(entry.id === "mode" ? appearance : notifications)) return [];
     const rank = Math.min(
       matchRank(entry.label, needle) ?? Infinity,
-      wordRank(entry.section, needle) ?? Infinity,
-      (wordRank(entry.keywords + " settings", needle) ?? Infinity) + 1,
+      matchRank(entry.section, needle) ?? Infinity,
+      rankWithin(entry.keywords + " settings", needle, MatchRank.substring) + 1,
     );
     if (!Number.isFinite(rank)) return [];
     const key = "search-setting-" + entry.id;
@@ -229,9 +230,12 @@ export function useSearchSettings({
               )?.label ?? "Other";
             const rank = Math.min(
               matchRank(plugin.manifest.name, needle) ?? Infinity,
-              (wordRank(category, needle) ?? Infinity) + 1,
-              (wordRank("plugins " + plugin.manifest.description, needle) ??
-                Infinity) + 2,
+              rankWithin(category, needle, MatchRank.wordRuns) + 1,
+              rankWithin(
+                "plugins " + plugin.manifest.description,
+                needle,
+                MatchRank.substring,
+              ) + 2,
             );
             if (!Number.isFinite(rank)) return [];
             const restricted =
