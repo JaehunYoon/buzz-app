@@ -1047,7 +1047,8 @@ it.each(["authorized", "unauthorized", "removed", "workflow"])(
     f.native.query.mockImplementation(dm.query);
     expect(f.session.channels.get?.(privateChannel)).toBeUndefined();
     await vi.advanceTimersByTimeAsync(50_000);
-    expect(f.deliveries).toHaveLength(member ? 1 : 0);
+    // The runner drops a stranger's DM before any delivery.
+    expect(f.deliveries).toHaveLength(owned && member ? 1 : 0);
     if (owned && member) {
       await vi.waitFor(() => expect(f.goose.geese[0]?.turns).toHaveLength(1));
       const text = f.goose.geese[0]?.turns[0]?.text;
@@ -1068,7 +1069,7 @@ it.each(["authorized", "unauthorized", "removed", "workflow"])(
     );
     expect(privateRead(f)).toBe(false);
     await vi.advanceTimersByTimeAsync(50_000);
-    expect(f.deliveries).toHaveLength(member ? 1 : 0);
+    expect(f.deliveries).toHaveLength(owned && member ? 1 : 0);
   },
 );
 
