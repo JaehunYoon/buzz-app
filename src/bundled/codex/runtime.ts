@@ -3209,7 +3209,7 @@ export class CodexRuntime {
       signal.throwIfAborted();
       // Only this device's threads are read, and only while Usage is on.
       const local = !this.target;
-      const kept = local && this.usageOn();
+      let kept = local && this.usageOn();
       const started = await rpc.request<{ thread: { id: string } }>(
         "thread/start",
         {
@@ -3219,12 +3219,27 @@ export class CodexRuntime {
         },
       );
       once.threadId = started.thread.id;
-      bridge?.bind(once.threadId);
-      server.threads.set(once.threadId, agent.key);
       const record = standaloneSessions(this.storage, "codex", agent.key);
       // Recorded before any wait, so a kept rollout always has a record to
-      // delete it by.
-      if (kept) await record.add(once.threadId, key);
+      // delete it by. Unrecorded, it goes, and the turn runs on an ephemeral
+      // thread, as with Usage off.
+      if (kept && !(await record.add(once.threadId, key))) {
+        kept = false;
+        await forget(rpc, [once.threadId]).catch((error) =>
+          console.error("An unrecorded one-off thread was kept", error),
+        );
+        const ephemeral = await rpc.request<{ thread: { id: string } }>(
+          "thread/start",
+          {
+            ...params,
+            ephemeral: true,
+            dynamicTools: dynamicTools(this.added()),
+          },
+        );
+        once.threadId = ephemeral.thread.id;
+      }
+      bridge?.bind(once.threadId);
+      server.threads.set(once.threadId, agent.key);
       // Recorded threads past keeping go with their day, Usage on or off:
       // Codex deletes their rollouts, which Usage no longer reads.
       if (local) await record.expire((ids) => forget(rpc, ids));

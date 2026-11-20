@@ -238,7 +238,7 @@ it("drops damaged entries and reads a damaged value or key as none", async () =>
   expect(standaloneSessions(storage, "pi", AGENT).list()).toEqual([]);
 });
 
-it("logs a failed save rather than throwing", async () => {
+it("logs a failed save rather than throwing, and resolves whether it saved", async () => {
   const storage = memory();
   const failing = {
     ...storage,
@@ -250,8 +250,12 @@ it("logs a failed save rather than throwing", async () => {
   try {
     await expect(
       standaloneSessions(failing, "pi", AGENT).add("s"),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
     expect(error).toHaveBeenCalled();
+    const sessions = standaloneSessions(storage, "pi", AGENT);
+    await expect(sessions.add("s")).resolves.toBe(true);
+    // Already kept, so still saved.
+    await expect(sessions.add("s")).resolves.toBe(true);
   } finally {
     error.mockRestore();
   }

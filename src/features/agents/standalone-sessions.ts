@@ -106,11 +106,11 @@ export function standaloneSessions(
       ),
     /** Records a one-off turn's new session, and the turn's key when given,
      * then removes the days past keeping, unless the type is one of
-     * `KEEPS_PAST_DAYS`. A failed save is logged, never thrown, so the agent
-     * keeps working. */
-    async add(id: string, wake?: string) {
+     * `KEEPS_PAST_DAYS`. Resolves false when that failed: the failure is
+     * logged, never thrown, so the agent keeps working. */
+    async add(id: string, wake?: string): Promise<boolean> {
       try {
-        if (kept().some(([found]) => found === id)) return;
+        if (kept().some(([found]) => found === id)) return true;
         const at = now();
         const key = dayKey(type, agent, Math.floor(at / DAY));
         // Read, changed and written with no wait between, so adds never
@@ -126,8 +126,10 @@ export function standaloneSessions(
           JSON.stringify({ version: 1, sessions } satisfies Stored),
         );
         for (const { key } of past) await storage.set(key, null);
+        return true;
       } catch (error) {
         console.error("A one-off turn's session was not recorded", error);
+        return false;
       }
     },
     /** Removes the days past keeping, of every agent of the type: run at each

@@ -6687,6 +6687,68 @@ it("records a kept one-off thread before it waits on deleting expired ones", asy
   expect([...f.rollouts]).toEqual(["thread-1"]);
 });
 
+it("runs a one-off turn on an ephemeral thread when its kept thread cannot be recorded", async () => {
+  const f = fixture();
+  f.attention.on = true;
+  f.usage.on = true;
+  const timer = {
+    type: "timer",
+    enabled: true,
+    interest_id: "ops",
+    prompt: "Check the deploys",
+  };
+  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
+  f.objects.set("watch/daily", timer);
+  const set = f.storage.set.bind(f.storage);
+  vi.spyOn(f.storage, "set").mockImplementation((key, value) => {
+    if (key.startsWith(STANDALONE_PREFIX)) throw new Error("Disk full");
+    return set(key, value);
+  });
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  f.wake({
+    ...f.delivery("tick"),
+    trigger: {
+      type: "timer",
+      slug: "watch/daily",
+      timer,
+      spent: false,
+    } as unknown as Delivery["trigger"],
+  });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  // The unrecorded kept thread is deleted before the ephemeral one starts,
+  // and the turn runs there, unnamed, as with Usage off.
+  expect(
+    f.sent
+      .filter(
+        ({ method }) => method === "thread/start" || method === "thread/delete",
+      )
+      .map(({ method, params }) => {
+        const { ephemeral, threadId } = params as {
+          ephemeral?: boolean;
+          threadId?: string;
+        };
+        return [method, ephemeral ?? threadId];
+      }),
+  ).toEqual([
+    ["thread/start", false],
+    ["thread/delete", "thread-1"],
+    ["thread/start", true],
+  ]);
+  expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-2" });
+  expect(f.sent.some(({ method }) => method === "thread/name/set")).toBe(false);
+  await f.complete(0, "");
+  await vi.waitFor(() =>
+    expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({ ok: true }),
+  );
+  expect([...f.rollouts]).toEqual([]);
+  expect(standaloneSessions(f.store, "codex", pubkey).list()).toEqual([]);
+  expect(error).toHaveBeenCalledWith(
+    "A one-off turn's session was not recorded",
+    expect.any(Error),
+  );
+  error.mockRestore();
+});
+
 it("keeps no one-off thread while Usage is off, and still deletes the expired ones kept before", async () => {
   const f = fixture();
   f.attention.on = true;
