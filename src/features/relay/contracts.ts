@@ -129,6 +129,25 @@ export type MembershipChange = Readonly<{
   actor: string;
   target: string;
 }>;
+/** Relay-authored notice that a DM was named (it is now a channel) or that
+ * its history moved into another conversation. `history_moved` appears in
+ * both the source (`from`) and the destination (`to`); the row's channel says
+ * which. `count` is the moved messages, and `added` the people the move added. */
+export type ConversationChange = Readonly<
+  | { type: "dm_named"; actor: string; name: string }
+  | {
+      type: "history_moved";
+      actor: string;
+      from: string;
+      to: string;
+      cut: string;
+      count: number;
+      added: readonly string[];
+    }
+>;
+/** Anything the relay says about a conversation as a quiet row, never as a
+ * user message: who joined or left, that it was named, or that history moved. */
+export type SystemChange = MembershipChange | ConversationChange;
 export type ChannelMessage = Readonly<{
   id: string;
   channelId: string;
@@ -180,7 +199,7 @@ export type ChannelMessage = Readonly<{
     description?: string | undefined;
     truncated: boolean;
   }>;
-  membership?: MembershipChange;
+  membership?: SystemChange;
   /** Signed `plugin-request` tag: an agent's plugin change request, by id.
    * Untrusted display metadata; the device that holds the request decides. */
   pluginRequest?: Readonly<{ id: string }>;
