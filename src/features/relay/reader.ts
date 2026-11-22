@@ -7,6 +7,7 @@ import type { ReadFilter, RelayEvent } from "./events";
 import type { ReadTransport } from "./transport";
 import { byteSize } from "./budget";
 import { ReadError } from "./errors";
+import { placeServed } from "./placement";
 import type { AgentLibrary } from "../agents/library";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
@@ -224,6 +225,7 @@ export function createRelayReader(
               transport.viewer,
               transport.relayAuthor,
             );
+            placeServed(job.filters, events);
             finish(job, freezeArray([...events]));
           })
           .catch((error) => failed(job, error));
