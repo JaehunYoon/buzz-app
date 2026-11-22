@@ -729,6 +729,13 @@ details:not([open]) > summary .sectionChevron {
   line-height: var(--text-caption--line-height);
   letter-spacing: var(--text-caption--letter-spacing);
 }
+/* A named conversation's own picture, at the icon's size. */
+.settingsPicture {
+  display: grid;
+  width: 4.5rem;
+  height: 4.5rem;
+}
+
 .settingsIcon {
   display: grid;
   place-items: center;
