@@ -805,11 +805,13 @@ export function createChannelWrites(
       active?: () => boolean,
       labels: readonly string[] = [],
       recovery?: OutboxRecovery,
+      /** False for a conversation with people: no Solo labels. */
+      solo = true,
     ) {
       writer();
       identifier(id);
       // Solo is a channel label, so a relay without NIP-CL cannot hold one.
-      if (!channelIdentity) throw channelIdentityUnsupported();
+      if (solo && !channelIdentity) throw channelIdentityUnsupported();
       if (!title.trim() || [...title].length > 120)
         throw new Error("Use a session title between 1 and 120 characters.");
       if (
@@ -829,11 +831,11 @@ export function createChannelWrites(
             ["visibility", "private"],
             ["channel_type", "stream"],
             ...(ttlSeconds !== undefined ? [["ttl", String(ttlSeconds)]] : []),
-            ...channelLabelTags([
-              SOLO_LABEL,
-              ...(named ? [SOLO_NAMED_LABEL] : []),
-              ...labels,
-            ]),
+            ...channelLabelTags(
+              solo
+                ? [SOLO_LABEL, ...(named ? [SOLO_NAMED_LABEL] : []), ...labels]
+                : labels,
+            ),
             ...[...new Set(members)].map((key) => ["p", key]),
           ],
         },
@@ -859,8 +861,11 @@ export function createChannelWrites(
         labels?: readonly string[];
         active?: () => boolean;
         admins?: readonly string[];
+        /** False starts a conversation with people rather than a Solo chat. */
+        solo?: boolean;
       },
     ) {
+      const solo = options?.solo ?? true;
       const recovery = soloAdminRecovery(id, members, options?.admins);
       if (recovery && (!adminWriter || !relayAuthor))
         throw new Error("This connection cannot set up chat admins.");
@@ -873,17 +878,21 @@ export function createChannelWrites(
         options?.active,
         options?.labels,
         recovery,
+        solo,
       );
       channels.start?.({
         id,
         name: title,
         members,
-        labels: [
-          SOLO_LABEL,
-          ...(named ? [SOLO_NAMED_LABEL] : []),
-          ...(options?.labels ?? []),
-        ],
+        labels: solo
+          ? [
+              SOLO_LABEL,
+              ...(named ? [SOLO_NAMED_LABEL] : []),
+              ...(options?.labels ?? []),
+            ]
+          : [...(options?.labels ?? [])],
         ttlSeconds,
+        ...(solo ? {} : { channelType: "stream" as const }),
       });
       // The relay adds the members in the create, so the chat takes events
       // once the create is OK.
