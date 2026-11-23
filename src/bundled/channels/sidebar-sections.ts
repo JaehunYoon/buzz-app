@@ -13,11 +13,11 @@ export function isChannelSectionKey(key: string) {
 export type SidebarRowKind = "channel" | "dm" | "solo" | "forum";
 
 const anyRow: readonly SidebarRowKind[] = ["solo", "channel", "forum", "dm"];
-// Every conversation lives in the one Messages list (the "solo" key, kept so
-// saved order and sort carry over). Team and Direct messages stay valid keys
-// in saved preferences but list nothing.
+// Chats ("solo") takes named conversations: dropping one there keeps it.
+// Shared with you ("channels") takes no drops: a row leaves it by engaging.
 const homeRows: Partial<Record<string, readonly SidebarRowKind[]>> = {
-  solo: anyRow,
+  solo: ["solo", "channel", "forum"],
+  dms: ["dm"],
 };
 
 export function sidebarDropRowKinds(key: string): readonly SidebarRowKind[] {
@@ -33,9 +33,39 @@ export function sidebarRowKind(channel: ChannelSummary): SidebarRowKind {
     : "channel";
 }
 
-/** Every conversation's home is the one Messages list. */
-export function sidebarHome(_channel: ChannelSummary) {
-  return "solo";
+/** What counts as the viewer having engaged with a named conversation. */
+export type Engagement = Readonly<{
+  /** Pubkeys that count as the viewer: the viewer and their own agents. */
+  mine: ReadonlySet<string>;
+  /** Channels the viewer has posted in; undefined until that read settles. */
+  posted: ReadonlySet<string> | undefined;
+  /** Channels the viewer chose to keep in Chats, saved on this device. */
+  kept: ReadonlySet<string>;
+}>;
+
+/** A named conversation is engaged when the viewer started it (or its creator
+ * is not known yet, so it does not flicker into Shared with you), posted in it
+ * or kept it. Without engagement data every conversation counts as engaged. */
+export function isEngaged(channel: ChannelSummary, engagement?: Engagement) {
+  if (!engagement) return true;
+  const { creator } = channel;
+  return (
+    creator === undefined ||
+    engagement.mine.has(creator) ||
+    engagement.posted === undefined ||
+    engagement.posted.has(channel.id) ||
+    engagement.kept.has(channel.id)
+  );
+}
+
+/** DMs list under DMs; other conversations under Chats once engaged and under
+ * Shared with you until then. */
+export function sidebarHome(channel: ChannelSummary, engagement?: Engagement) {
+  return channel.channelType === "dm"
+    ? "dms"
+    : isEngaged(channel, engagement)
+      ? "solo"
+      : "channels";
 }
 
 export function contributedSidebarSectionKey(key: string) {
@@ -167,9 +197,9 @@ export function compareRecent(a: ChannelSummary, b: ChannelSummary) {
 const titles: Record<string, string> = {
   pages: "Plugins",
   starred: "Favorites",
-  solo: "Messages",
-  channels: "Team",
-  dms: "Direct messages",
+  solo: "Chats",
+  channels: "Shared with you",
+  dms: "DMs",
 };
 
 /** A home card's title, such as Plugins for the pages card. */
@@ -187,6 +217,7 @@ export function sidebarSections<T extends ChannelSummary>(
   dormantAssignments: ReadonlySet<string> = new Set(),
   /** Include the orderable Plugins section for sidebar-placed pages. */
   pages = false,
+  engagement?: Engagement,
 ) {
   const groups = new Map(
     preferences?.sections.map((group) => [group.id, group]),
@@ -209,17 +240,17 @@ export function sidebarSections<T extends ChannelSummary>(
       ? "starred"
       : destination && groups.has(destination)
         ? `group:${destination}`
-        : sidebarHome(channel);
+        : sidebarHome(channel, engagement);
     const rows = rowsBySection.get(key);
     if (rows) rows.push(channel);
     else rowsBySection.set(key, [channel]);
   }
   return workspaceSectionOrder(preferences).flatMap((key) => {
     if (key === SIDEBAR_PAGES_SECTION && !pages) return [];
-    // Their conversations list in Messages now.
-    if (key === "channels" || key === "dms") return [];
     const group = groups.get(key.slice(6));
     const rows = rowsBySection.get(key) ?? [];
+    // Shared with you is a triage pile: nothing to triage, nothing shown.
+    if (key === "channels" && !rows.length) return [];
     // The Solo heading owns New and its keyboard shortcut, even when every
     // chat is filed in a workspace. Plugins stay reachable in Focus.
     if (
