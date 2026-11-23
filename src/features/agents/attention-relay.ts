@@ -647,12 +647,10 @@ export function compared(
     extra,
     skipped: sorted(Object.keys(set.skipped)),
     heads: Object.fromEntries(
-      Object.keys(set.skipped)
-        .concat(extra)
-        .flatMap((slug) => {
-          const id = set.heads[slug]?.id;
-          return id ? [[slug, id]] : [];
-        }),
+      [...different, ...extra, ...Object.keys(set.skipped)].flatMap((slug) => {
+        const id = set.heads[slug]?.id;
+        return id ? [[slug, id]] : [];
+      }),
     ),
     names: Object.fromEntries(
       [...different, ...extra].flatMap((slug) => {
@@ -691,88 +689,152 @@ export type AttentionMigration = Readonly<{
   names: Readonly<Record<string, string>>;
 }>;
 
-/** Publishes each object of `attention` the relay does not already hold
- * (Rollout 3), never over a record it skipped unless the owner confirmed
- * pruning that head, then reads the set back and compares it. It also deletes
- * each object in `prune` (slug to the head the owner saw) that the relay
- * still holds at that head, only there or skipped (Rollback: "deletes them
- * only when asked"). One added or changed since the owner saw it stays, and
- * the move is refused again. Removed watches go first, then Interests,
- * then watches, then removed Interests, so no watch is left without its
- * Interest. */
-export async function publishAll(
+/** What the owner saw of a refused move: the relay head of each object it
+ * found different, extra or skipped, and this device's value of each. A
+ * choice applies only while both are still the same. */
+export type MoveSnapshot = Readonly<{
+  heads: Readonly<Record<string, string>>;
+  device: Readonly<Record<string, string>>;
+}>;
+
+/** The owner's choice after a refused move, and what it was made on. */
+export type MoveChoice = Readonly<{
+  use: "device" | "community";
+  snapshot: MoveSnapshot;
+}>;
+
+const sameRecord = (
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+) => {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => b[key] === a[key])
+  );
+};
+
+/** `found`'s snapshot over `attention`. */
+export function moveSnapshot(
+  attention: AgentRecord["attention"],
+  found: AttentionMigration,
+): MoveSnapshot {
+  const device: Record<string, string> = {};
+  for (const slug of [...found.different, ...found.extra, ...found.skipped]) {
+    const object = attention[slug];
+    if (object) device[slug] = JSON.stringify(object.value);
+  }
+  return { heads: found.heads, device };
+}
+
+export const sameSnapshot = (a: MoveSnapshot, b: MoveSnapshot) =>
+  sameRecord(a.heads, b.heads) && sameRecord(a.device, b.device);
+
+/** What a move did: whether it may switch, what it found last, and, when
+ * the owner must choose, the snapshot that choice is made on. */
+export type MoveOutcome = Readonly<{
+  moved: boolean;
+  set: AttentionSet;
+  found: AttentionMigration;
+  snapshot: MoveSnapshot;
+}>;
+
+/** Moves `attention` to the relay (Turning relay storage on, steps 2 and 3).
+ *
+ * Without a choice it writes only when the relay holds nothing that differs:
+ * each object it lacks is added, then the set is read back. Anything else
+ * is refused with nothing written, so the owner can choose with both sides
+ * intact.
+ *
+ * A choice applies only while the relay heads and this device's values it
+ * was made on are unchanged; otherwise it is refused again, with nothing
+ * written. "device" writes this device's version over each object that
+ * differs, and removes what only the relay holds, each at the head the owner
+ * saw. "community" adds only what the relay lacks, and keeps the relay's
+ * version of the rest. Removed watches go first, then Interests, then
+ * watches, then removed Interests, so no watch is left without its
+ * Interest; an Interest that a watch here still names is kept. */
+export async function moveAttention(
   io: Readonly<{ send: RevisionSender; read: SnapshotRead }>,
   read: () => Promise<AttentionSet>,
   attention: AgentRecord["attention"],
-  options: Readonly<{
-    prune?: Readonly<Record<string, string>>;
-    /** Publish only objects the relay does not hold, so the relay's own
-     * versions stay. */
-    missingOnly?: boolean;
-  }> = {},
-): Promise<Readonly<{ set: AttentionSet; found: AttentionMigration }>> {
+  choice?: MoveChoice,
+): Promise<MoveOutcome> {
   let before = await read();
-  // A record it can't read under a slug this device holds, whose head the
-  // owner confirmed pruning: delete that head first (a changed one is
-  // refused), so the add below restores this device's value over it.
-  // Between the two, a community watch that names a replaced Interest has
-  // none; if the restore fails, until the move is retried. Runtimes using
-  // this reader already treat that record as missing; a client that reads
-  // its newer form does not.
-  const replaced = Object.keys(attention)
-    .filter((slug) => {
-      const confirmed = options.prune?.[slug];
-      return (
-        !!before.skipped[slug] &&
-        confirmed !== undefined &&
-        before.heads[slug]?.id === confirmed
-      );
-    })
-    // Removed watches go before removed Interests, as below.
-    .sort((a, b) => {
-      const ia = a.startsWith("interest/");
-      return ia !== b.startsWith("interest/") ? (ia ? 1 : -1) : a < b ? -1 : 1;
-    });
-  if (replaced.length) {
-    await publishChanges(
-      io,
-      before,
-      replaced.map((slug) => ({ slug, value: null })),
-    );
-    before = await read();
+  const first = compared(attention, before);
+  const snapshot = moveSnapshot(attention, first);
+  const refused = { moved: false, set: before, found: first, snapshot };
+  const differs =
+    first.extra.length ||
+    first.skipped.length ||
+    first.different.some((slug) => before.attention[slug]);
+  if (choice ? !sameSnapshot(choice.snapshot, snapshot) : differs)
+    return refused;
+  if (choice?.use === "community" && first.skipped.length) return refused;
+  if (choice?.use === "device") {
+    // A record it can't read under a slug this device holds: delete that
+    // head first, so the add below restores this device's value over it.
+    // Each at the head the owner saw, as every write below: the set is
+    // not read again in between.
+    const replaced = Object.keys(attention)
+      .filter((slug) => before.skipped[slug])
+      .map((slug) => ({ slug, value: null }))
+      .sort((a, b) => rank(a) - rank(b) || (a.slug < b.slug ? -1 : 1));
+    if (replaced.length) {
+      await publishChanges(io, before, replaced);
+      const gone = new Set(replaced.map(({ slug }) => slug));
+      const keep = <T>(record: Readonly<Record<string, T>>) =>
+        Object.fromEntries(
+          Object.entries(record).filter(([slug]) => !gone.has(slug)),
+        );
+      before = {
+        ...before,
+        skipped: keep(before.skipped),
+        heads: keep(before.heads),
+      };
+    }
   }
-  const rank = ({ slug, value }: AttentionEdit) => {
-    const interest = slug.startsWith("interest/");
-    return value === null ? (interest ? 3 : 0) : interest ? 1 : 2;
-  };
+  // Interests a watch here names stay, even when only the relay holds them.
+  const named = new Set(
+    Object.values(attention).flatMap(({ value }) =>
+      value.type === "interest" ? [] : [`interest/${value.interest_id}`],
+    ),
+  );
   const changes: AttentionEdit[] = [
     ...Object.values(attention)
       .filter(({ slug, value }) => {
         const there = before.attention[slug];
-        // Never over a record it can't read: the move is refused with it
-        // listed, and only a prune the owner confirms replaces it (above).
         if (before.skipped[slug]) return false;
-        if (options.missingOnly) return !there;
+        if (choice?.use !== "device") return !there;
         return !there || !sameValue(there.value, value);
       })
       .map(({ slug, value }) => ({ slug, value })),
-    // A record the relay skipped can be pruned too, by its key there.
-    ...Object.entries(options.prune ?? {})
-      .filter(
-        ([slug, head]) =>
-          before.heads[slug]?.id === head &&
-          (before.attention[slug] || before.skipped[slug]) &&
-          !attention[slug],
-      )
-      .map(([slug]) => ({ slug, value: null })),
+    ...(choice?.use === "device"
+      ? [...Object.keys(before.attention), ...Object.keys(before.skipped)]
+          .filter((slug) => !attention[slug] && !named.has(slug))
+          .map((slug) => ({ slug, value: null }))
+      : []),
   ];
   changes.sort((a, b) =>
     rank(a) !== rank(b) ? rank(a) - rank(b) : a.slug < b.slug ? -1 : 1,
   );
   await publishChanges(io, before, changes);
   const set = await read();
-  return { set, found: compared(attention, set) };
+  const found = compared(attention, set);
+  // The community's versions may differ; each object here must be there.
+  const moved =
+    choice?.use === "community"
+      ? !found.skipped.length &&
+        Object.keys(attention).every((slug) => set.attention[slug])
+      : !found.different.length && !found.extra.length && !found.skipped.length;
+  return { moved, set, found, snapshot: moveSnapshot(attention, found) };
 }
+
+/** Publish order: removed watches, Interests, watches, removed Interests. */
+const rank = ({ slug, value }: AttentionEdit) => {
+  const interest = slug.startsWith("interest/");
+  return value === null ? (interest ? 3 : 0) : interest ? 1 : 2;
+};
 
 /** The sync filter for one attention channel (Writing attention, step 1). */
 export const syncFilter = (channel: string) => ({
@@ -868,9 +930,12 @@ export function relayAttention(input: {
   reported(): void;
   signal: AbortSignal;
   retryMs?: number;
+  /** A complete set already read from the channel, which runs until the
+   * first sync here replaces it (Reader step 5: a kept complete set). */
+  initial?: AttentionSet;
 }): RelayAttention {
   const { signal, retryMs = 30_000 } = input;
-  let set: AttentionSet | undefined;
+  let set: AttentionSet | undefined = input.initial;
   const unsupported = input.artifactSync
     ? undefined
     : "This community can't store attention";
@@ -1025,6 +1090,11 @@ export function relayAttention(input: {
     }
     if (run !== generation || signal.aborted) return;
     close();
+    // A kept set from another channel is not this one's.
+    if (set && set.channel !== id) {
+      set = undefined;
+      input.reported();
+    }
     let opened: ArtifactSyncView;
     try {
       opened = input.sync(syncFilter(id));
