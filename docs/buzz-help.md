@@ -267,8 +267,8 @@ if that desktop app is up and running.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
   Several words find a channel, DM, person, page, setting or plugin that has
-  every word, in any order, each in a different word of its text; matches for
-  the text as typed come first.
+  every word, in any order, each in a different word of its text, and a single
+  letter only at the start of one; matches for the text as typed come first.
 - **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J
   (Shift+Ctrl+J) or the mic beside Search listens through your speech
   provider and opens the plugin page or conversation you name, listing the
