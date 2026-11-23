@@ -194,6 +194,7 @@ export function useConversationTabs({
   isLive,
   openLink,
   fallbackFocus,
+  history,
   eligible,
   threadId,
   onOpenDrawer,
@@ -247,6 +248,9 @@ export function useConversationTabs({
       ) => boolean)
     | undefined;
   fallbackFocus?: RefObject<HTMLElement | null>;
+  /** The conversation history, which takes focus back from a profile opener
+   * that a live row replaced while the profile was open. */
+  history?: RefObject<HTMLElement | null>;
   eligible?(entry: PanelOpening): boolean;
   threadId?: string | undefined;
   onOpenDrawer?(): void;
@@ -654,6 +658,27 @@ export function useConversationTabs({
       panelHistory.current.onVisitPanel?.(opening.current);
     tabState.select(id);
   };
+  // A live row can replace a profile's opener while the profile is shown
+  // (a working row giving way to its activity): focus returns to the newest
+  // control for the same profile, else to the messages it was among.
+  const successor = (trigger: HTMLElement | null | undefined) => {
+    const pubkey = trigger?.dataset.profilePubkey;
+    const scope = history?.current;
+    const live = (element: Element) =>
+      !element.closest('[inert], [hidden], [aria-hidden="true"]');
+    if (!pubkey || !scope?.isConnected || !live(scope)) return undefined;
+    return (
+      [
+        ...scope.querySelectorAll<HTMLElement>(
+          `[data-profile-pubkey="${CSS.escape(pubkey)}"]`,
+        ),
+      ]
+        .filter(live)
+        .at(-1) ??
+      scope.querySelector<HTMLElement>("[data-message-scroller]") ??
+      scope
+    );
+  };
   const afterClose = (id: string, trigger?: HTMLElement | null) => {
     if (id !== selectedTab) return;
     const index = rootTabIds.indexOf(id);
@@ -664,7 +689,9 @@ export function useConversationTabs({
     );
     if (!remaining.length) {
       const resolve = () =>
-        trigger?.isConnected ? trigger : fallbackFocus?.current;
+        trigger?.isConnected
+          ? trigger
+          : (successor(trigger) ?? fallbackFocus?.current);
       const target = resolve();
       if (target?.closest("[inert]")) focusUncovered.current = resolve;
       else if (target) target.focus({ preventScroll: true });
