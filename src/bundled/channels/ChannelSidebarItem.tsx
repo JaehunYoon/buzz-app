@@ -32,12 +32,13 @@ import {
 } from "../../shared/design-system/icons/index";
 import { ChannelActivityPopover } from "./ChannelActivityPopover";
 import { channelDurationLabel } from "./ChannelDurationField";
-import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import { ChannelSidebarRow } from "./ChannelSidebarRow";
 import {
   ConversationRowIdentity,
   ConversationTileIdentity,
   useConversationIdentity,
+  ViewOnlyMark,
+  viewOnlyDescriptionId,
 } from "./ConversationIdentity";
 import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { DmTypingBadge } from "./DmTypingBadge";
@@ -294,6 +295,8 @@ function ChannelSidebarItemCore({
     />
   );
   const solo = channel.channelType === "solo";
+  // Only a solo conversation others can read gets a mark beside its name.
+  const viewOnly = named && mark === "solo-public";
   const plainRow = (
     <ChannelSidebarRow
       channel={channel}
@@ -325,14 +328,7 @@ function ChannelSidebarItemCore({
       rowActionKind={rowActionKind}
       actionMenuOpen={actionsMenuOpen}
       sharedDescription={
-        channel.channelType === "solo"
-          ? soloSharedMarkId(channel.id)
-          : undefined
-      }
-      sharedAction={
-        channel.channelType === "solo" && (
-          <ChatSharedMark session={session} channel={channel} />
-        )
+        viewOnly ? viewOnlyDescriptionId(channel.id) : undefined
       }
       working={agents.length > 0}
       ordinary={ordinary}
@@ -405,6 +401,7 @@ function ChannelSidebarItemCore({
               waiting={waiting}
             />
           </span>
+          {viewOnly && <ViewOnlyMark channelId={channel.id} tile={tiled} />}
           {channel.ttlSeconds !== undefined && agents.length === 0 && (
             <TemporaryMarker ttlSeconds={channel.ttlSeconds} />
           )}

@@ -1854,7 +1854,7 @@ it("names the owner in the header and marks the sidebar row Shared", async () =>
   const f = fixture({ placed: false, ownedBy: person, people: [person] });
   f.mountWithSidebar();
   const user = userEvent.setup();
-  // The header names the owner; the sidebar row shows only the Shared mark.
+  // The header names the owner; the sidebar shows no owner avatar.
   const header = await screen.findByRole("button", {
     name: "Share access to Planning, Teammate’s chat",
   });
@@ -1864,9 +1864,7 @@ it("names the owner in the header and marks the sidebar row Shared", async () =>
     "Teammate’s chat",
   );
   await user.unhover(header);
-  // The mark is not a control; sharing opens from the header or row menu.
-  expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Teammate’s chat" })).toBeNull();
   await user.click(header);
   expect(
     await screen.findByRole("dialog", { name: /Share access/ }),

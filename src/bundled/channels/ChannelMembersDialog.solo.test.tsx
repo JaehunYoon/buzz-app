@@ -27,9 +27,8 @@ import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { matchesEvent } from "../../features/relay/projection";
 import type { RelayEvent } from "../../features/relay/events";
 import { PublishRejected } from "../../features/relay/outbox";
-import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useRef, useState } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import {
   formatPublicKey,
@@ -50,19 +49,11 @@ function SoloShare({
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const list = useSyncExternalStore(
-    session.channels.subscribeList,
-    session.channels.list,
-  );
   return (
     <>
       <button ref={trigger} type="button" onClick={() => setOpen(true)}>
         Access
       </button>
-      <ChatSharedMark
-        session={session}
-        channel={list.channels.find((item) => item.id === channel.id)}
-      />
       {open && (
         <ChannelMembersDialog
           session={session}
@@ -1276,7 +1267,6 @@ it("leaves agents to mentions and shares a view-only link without enrolling or w
   expect(t.published.map((event) => event.kind)).toEqual([9]);
   expect(t.members.get(source)).not.toContain(bot.pubkey);
   expect(t.published[0]?.tags.some(([name]) => name === "p")).toBe(false);
-  expect(document.querySelector("[data-solo-shared]")).toBeNull();
 });
 
 it("shows loading and failed current access with refresh, never an empty roster", async () => {
@@ -1374,12 +1364,8 @@ it("groups agents and people by role while only verified additional humans mark 
   );
   expect(within(dialog).getAllByText("Helper Bot")).toHaveLength(1);
   await user.click(within(dialog).getByRole("button", { name: "Done" }));
-  expect(document.querySelector("[data-solo-shared]")).toBeNull();
   t.addProfile(unknown, "Guest Human");
   await t.session.profiles.ensure([unknown.pubkey], "foreground");
-  await waitFor(() =>
-    expect(document.querySelector("[data-solo-shared]")).not.toBeNull(),
-  );
   await user.click(screen.getByRole("button", { name: "Access" }));
   dialog = screen.getByRole("dialog", { name: "Share access" });
   expect(
@@ -1388,35 +1374,6 @@ it("groups agents and people by role while only verified additional humans mark 
   expect(t.publish).not.toHaveBeenCalled();
 
   await user.click(within(dialog).getByRole("button", { name: "Done" }));
-});
-
-it("shows Shared on cold render from verified members and cached human evidence without administration demand", async () => {
-  const t = fixture();
-  t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
-  await t.ready();
-  await t.session.profiles.ensure([t.aria.pubkey], "foreground");
-  const channel = t.channel();
-  expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
-    "ready",
-  );
-  expect(channel?.cached).not.toBe(true);
-  // The sidebar's mark describes the row; it is a mark, not a control.
-  render(
-    <>
-      <button type="button" aria-describedby={soloSharedMarkId(source)}>
-        Row
-      </button>
-      <ChatSharedMark session={t.session} channel={channel} />
-    </>,
-  );
-  expect(
-    screen.getByRole("button", { name: "Row" }),
-  ).toHaveAccessibleDescription("Shared");
-  expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
-  expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
-    "ready",
-  );
 });
 
 it("offers matching people and channels as labelled results without public keys", async () => {
