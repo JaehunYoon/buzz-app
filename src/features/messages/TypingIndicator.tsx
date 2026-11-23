@@ -328,35 +328,40 @@ function ChooserItems({ items }: { items: () => ReactNode }) {
 
 /** Incoming conversation activity over existing stores. It reads only the
  * missing profiles of the people it names; no capture. */
-export const TypingIndicator = memo(function TypingIndicator({
-  session,
-  channelId,
-  threadRootId,
-  canOpenActivity,
-  openActivity,
-  previousAuthor,
-  latestMessageId,
-  inFlow = false,
-  audience = "all",
-  presented = true,
-}: {
-  audience?: "all" | "humans" | "agents";
-  /** False while a covered tab keeps this mounted: nobody sees the label. */
-  presented?: boolean | undefined;
-  previousAuthor?: string | undefined;
-  /** For a cue in flow, the conversation's latest message. A live bubble on an
-   * earlier message then leaves this cue in place: newer messages sit between
-   * the two. A cue outside the timeline ignores it. */
-  latestMessageId?: string | undefined;
-  inFlow?: boolean;
-  session: ComposerSession & Partial<Pick<RelaySession, "agentActivity">>;
-  channelId: string;
-  threadRootId?: string | undefined;
-  canOpenActivity?: ((target: string) => boolean) | undefined;
-  openActivity?:
-    | ((target: string, origin?: MessageLinkOrigin) => boolean)
-    | undefined;
-}) {
+export const TypingIndicator = memo(function TypingIndicator(
+  props: {
+    /** False while a covered tab keeps this mounted: nobody sees the label. */
+    presented?: boolean | undefined;
+    /** For a cue in flow, the conversation's latest message. A live bubble on an
+     * earlier message then leaves this cue in place: newer messages sit between
+     * the two. A cue outside the timeline ignores it. */
+    latestMessageId?: string | undefined;
+    previousAuthor?: string | undefined;
+    inFlow?: boolean;
+    channelId: string;
+    threadRootId?: string | undefined;
+    canOpenActivity?: ((target: string) => boolean) | undefined;
+    openActivity?:
+      | ((target: string, origin?: MessageLinkOrigin) => boolean)
+      | undefined;
+  } & (
+    | { audience: "humans"; session: AgentSession }
+    // Agent rows preview their profiles, which read the whole session.
+    | { audience?: "all" | "agents"; session: RelaySession }
+  ),
+) {
+  const {
+    session,
+    channelId,
+    threadRootId,
+    canOpenActivity,
+    openActivity,
+    previousAuthor,
+    latestMessageId,
+    presented = true,
+    inFlow = false,
+    audience = "all",
+  } = props;
   const named = useNamedLatestMessage(
     session,
     channelId,
@@ -693,6 +698,21 @@ export const TypingIndicator = memo(function TypingIndicator({
                 session.media,
               )}
               layout={threadRootId ? "thread" : "timeline"}
+              profile={
+                props.audience !== "humans" && openActivity && canOpenActivity
+                  ? {
+                      pubkey: firstAgent,
+                      session: props.session,
+                      channelId,
+                      canOpen: canOpenActivity,
+                      open: (target) =>
+                        openActivity(
+                          target,
+                          threadRootId ? { rootId: threadRootId } : undefined,
+                        ),
+                    }
+                  : undefined
+              }
             >
               <AgentChooser
                 key={`${channelId}:${threadRootId ?? ""}`}
