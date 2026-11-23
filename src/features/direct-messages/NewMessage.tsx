@@ -52,6 +52,7 @@ import { NavigationSection } from "../../shared/design-system/ui/NavigationSecti
 import { Field } from "../../shared/design-system/ui/Field";
 import { Input } from "../../shared/design-system/ui/Input";
 import { startingChatTitle } from "../solo/chat-title";
+import { effectiveLifetime } from "../solo/default-lifetime";
 import { canonicalDetailsName } from "../relay/channel-details-protocol";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import {
@@ -624,7 +625,7 @@ export function NewMessage({
             id,
             canonicalDetailsName(title) || startingChatTitle(draft),
             members,
-            undefined,
+            effectiveLifetime(scope, workspace),
             false,
             undefined,
             { solo: false },
