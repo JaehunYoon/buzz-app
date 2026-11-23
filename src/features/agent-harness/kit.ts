@@ -28,7 +28,7 @@ import type {
   ConversationWake,
   Delivery,
 } from "../agents/service";
-import { soloChat } from "../agents/solo-chat";
+import { answersAtTopLevel, soloChat } from "../agents/solo-chat";
 import type { EventData } from "../relay/events";
 import type { RelayData } from "../relay/service";
 import { threadReference } from "../relay/thread-reference";
@@ -430,7 +430,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         event,
         scope: key === channelId ? "channel" : "thread",
         topLevel,
-        channelLevel: topLevel && !solo,
+        channelLevel: topLevel && !solo && !!wake,
         channel: { id: channelId, ...(name ? { name } : {}), dm },
         ...(conversation.sourceRoot
           ? {

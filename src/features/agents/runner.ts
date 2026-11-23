@@ -1,4 +1,5 @@
 import { interestPaused } from "./attention";
+import { answersAtTopLevel } from "./solo-chat";
 import {
   hasInvocationIntent,
   type AgentSessionAssociation,

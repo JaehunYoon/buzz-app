@@ -35,6 +35,7 @@ import {
 } from "../../features/messages/reply-hold";
 import type { PageNavigation } from "../../features/navigation/service";
 import styles from "./ChannelTabs.module.css";
+import { useConversationReplyPlacement } from "./conversation-reply-placement";
 
 type ConversationTabProps = {
   tab: Tab;
@@ -143,6 +144,7 @@ export function ConversationTab({
     return () => request.abort();
   }, [revealKey]);
   const [sent, setSent] = useState<string>();
+  const answer = useConversationReplyPlacement(session, channel);
   const media = useMediaReview();
   // A retained tab re-renders with its page. Its memoized rows open links and
   // threads through stable openers that consult the latest handlers when chosen.
@@ -265,7 +267,12 @@ export function ConversationTab({
                     <ConversationComposer
                       // Shown follows the tab, not whether showing it visits the chat.
                       shown={active}
-                      onSend={setSent}
+                      replyPlacement={answer.replyPlacement}
+                      sendOption={answer.sendOption}
+                      onSend={(id) => {
+                        answer.sent();
+                        setSent(id);
+                      }}
                       {...(focusRequest ? { focusRequest } : {})}
                     />
                   </MainComposer>

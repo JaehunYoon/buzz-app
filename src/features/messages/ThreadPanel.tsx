@@ -1,5 +1,6 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The thread region supports keyboard scrolling and Escape.
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
+import { ReplyPlacementOption, useReplyPlacement } from "./reply-placement";
 import { hostComposerProvenance } from "./mention-draft";
 import { useComposerScope } from "./composer-overlay";
 import { useSheetReady, useSheetReveal } from "./sheet-reveal";
@@ -2289,9 +2290,7 @@ function ThreadMessages({
             extensions={extensions}
             session={session}
             scope={scope}
-            onReply={
-              snapshot.root && !soloConversation ? targetReply : undefined
-            }
+            onReply={snapshot.root ? targetReply : undefined}
             row={row}
             getThreadRoot={getThreadRoot}
             stackPrevious={inside || continuation}
@@ -2564,7 +2563,6 @@ function ThreadMessages({
   // The reply composer, and the activity lane its TypingIndicator needs.
   const composerRoot =
     !preview &&
-    !soloConversation &&
     (!requireReadyRoot ||
       (snapshot.root?.id === messageId && snapshot.targetStatus === "ready"))
       ? snapshot.root
@@ -2582,7 +2580,6 @@ function ThreadMessages({
     !readingOnly &&
     (!!composerRoot ||
       (!preview &&
-        !soloConversation &&
         (snapshot.status === "idle" ||
           snapshot.status === "loading" ||
           snapshot.targetStatus === "loading")));
@@ -2645,6 +2642,21 @@ function ThreadMessages({
       reveal.ready();
   });
   const sourceRootId = subthreadId ? composerRoot?.threadRootId : undefined;
+  // "Reply in subthread": off in a thread you started, so agents answer in
+  // it; on in someone else's, so they answer under you. Replying to a reply
+  // already starts a subthread, and inside one there is no deeper level.
+  const ownThread =
+    !!composerRoot &&
+    (composerRoot.workflowOwnerId ?? composerRoot.authorId) === session.viewer;
+  const inSubthread =
+    !!sourceRootId ||
+    (!!selectedParent?.replyParentId &&
+      selectedParent.replyParentId !== selectedParent.threadRootId);
+  const answer = useReplyPlacement(
+    channelId,
+    inSubthread ? "subthread" : "thread",
+    !ownThread,
+  );
   const retryThread = () => {
     if (showOlderPageStatus) {
       if (scroller.current) captureOlderAnchor(scroller.current);
@@ -2804,7 +2816,7 @@ function ThreadMessages({
                     extensions={extensions}
                     session={session}
                     scope={scope}
-                    onReply={soloConversation ? undefined : focusReply}
+                    onReply={focusReply}
                     stackNext={
                       joinsLive && snapshot.root.id === lastMessage?.id
                     }
@@ -3001,6 +3013,17 @@ function ThreadMessages({
             replyParentId={
               replyParent ?? (sourceRootId ? composerRoot.id : undefined)
             }
+            replyPlacement={replyParent ? "subthread" : answer.placement}
+            sendOption={
+              <ReplyPlacementOption
+                level={answer.level}
+                checked={!!replyParent || answer.checked}
+                onCheckedChange={(checked) => {
+                  answer.choose(checked);
+                  if (!checked && replyParent) focusReply();
+                }}
+              />
+            }
             disabled={
               disabled ||
               (requireReadyRoot &&
@@ -3050,6 +3073,7 @@ function ThreadMessages({
             onSend={(id) => {
               onSend?.(id);
               restSheet();
+              if (!replyParent) answer.sent();
               targetAnchor.current = undefined;
               positioned.current = true;
               follow.current = !selectedParent;

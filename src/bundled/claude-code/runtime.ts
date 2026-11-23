@@ -1,4 +1,5 @@
 import { readSubthread } from "../../features/relay/subthread";
+import { answersAtTopLevel } from "../../features/agents/solo-chat";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -1561,7 +1562,7 @@ export class ClaudeRuntime {
           const text = turnPrompt({
             ...turn,
             agent: agent.key,
-            channelLevel: topLevel && !solo,
+            channelLevel: topLevel && !solo && !!wake,
             ...(wake
               ? { wake: { ...wake, text: wakePrompt ?? wake.text } }
               : {}),
