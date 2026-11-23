@@ -34,7 +34,7 @@ export function SoloDraftView({
     <section
       className={styles.work}
       data-attachment-drop-zone=""
-      aria-label="New chat"
+      aria-label="New message"
     >
       {header ?? (
         <SoloTitle channel={{ name: "New chat" }}>{actions}</SoloTitle>
