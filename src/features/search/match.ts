@@ -253,19 +253,163 @@ export const searchTerms = (needle: string) =>
  * (field penalties here; relationship bands, ten apart, in people search). */
 export const TERMS_APART = 100;
 
+/** One text a row can be found by, and its own rule for typed text: how well
+ * that text matches a label, and the code points it covers. */
+export type Field = {
+  label: string;
+  match: (
+    label: string,
+    text: string,
+  ) => { rank: number; positions: number[] } | undefined;
+};
+
 /**
- * A row's rank for typed text, or undefined. `rank` is the row's own rule for
- * one piece of text: the best of its fields, with their caps and penalties,
- * and undefined or Infinity for no match.
+ * A field matched by the name rule (`matchName`). Text that is not the row's
+ * own name takes a `cap`, the loosest rank that still matches, and a
+ * `penalty` added to its rank. `rank` gives every match one rank instead.
+ */
+export const nameField = (
+  label: string | undefined,
+  options: { cap?: MatchRank; penalty?: number; rank?: number } = {},
+): Field => ({
+  label: label ?? "",
+  match: (text, needle) => {
+    const found = matchName(text, needle);
+    return found && found.rank <= (options.cap ?? MatchRank.words)
+      ? {
+          rank: options.rank ?? found.rank + (options.penalty ?? 0),
+          positions: found.positions,
+        }
+      : undefined;
+  },
+});
+
+/** The best rank of one piece of text among a row's fields, else Infinity. */
+const bestRank = (fields: readonly Field[]) => (text: string) =>
+  Math.min(
+    ...fields.map(({ label, match }) => match(label, text)?.rank ?? Infinity),
+  );
+
+/** Stands in for a code point another word holds. It is not a letter, so it
+ * ends words as a separator does, and nothing typed matches it. */
+const HELD = "\u0000";
+/** How many places `placeTerms` tries for one row. A few typed words need a
+ * handful. The bound is for text such as one letter typed many times. */
+const PLACE_TRIES = 200;
+
+type Place = {
+  rank: number;
+  field: number;
+  positions: number[];
+  fragments: string[];
+};
+
+/**
+ * A place in the row for each typed word, no two in the same fragment, or
+ * undefined. A fragment is a run of letters, marks and digits in one field:
+ * "team-ops" has two, "quality" one. A word holds every fragment its match
+ * touches, so initials hold each word they start. The result is the
+ * assignment whose weakest word ranks best, from `from` up, and among those
+ * the one that keeps each word in the earliest field that can hold it.
+ */
+function placeTerms(
+  terms: readonly string[],
+  fields: readonly Field[],
+  from: number,
+): { rank: number; places: Place[] } | undefined {
+  const texts = fields.map(({ label, match }, field) => {
+    // Lowercased as the rules compare it, so every match has its positions.
+    const chars = [...label.toLowerCase()];
+    let fragment = -1;
+    return {
+      match,
+      chars,
+      aligned: chars.length === [...label].length,
+      fragments: chars.map((char, at) =>
+        isWordChar(char)
+          ? `${field}:${isWordChar(chars[at - 1]) ? fragment : ++fragment}`
+          : undefined,
+      ),
+    };
+  });
+  let tries = PLACE_TRIES;
+  // The next rank worth allowing: the best one a search turned down.
+  let next = Infinity;
+  // Each field's rule finds its best match in what is left of the label, so
+  // the first field that matches within `limit` gives the word's place.
+  const find = (term: string, closed: ReadonlySet<string>, limit: number) => {
+    for (const [field, text] of texts.entries()) {
+      const found = text.match(
+        text.chars
+          .map((char, at) =>
+            closed.has(text.fragments[at] ?? "") ? HELD : char,
+          )
+          .join(""),
+        term,
+      );
+      if (!found) continue;
+      if (found.rank > limit) next = Math.min(next, found.rank);
+      else
+        return {
+          rank: found.rank,
+          field,
+          positions: text.aligned ? found.positions : [],
+          fragments: [
+            ...new Set(
+              found.positions.flatMap((at) => text.fragments[at] ?? []),
+            ),
+          ],
+        };
+    }
+    return undefined;
+  };
+  // `taken` fragments hold earlier words. `avoid` holds the ones this word
+  // gave up so that a later word could have them.
+  const place = (
+    index: number,
+    taken: readonly string[],
+    avoid: readonly string[],
+    limit: number,
+  ): Place[] | undefined => {
+    const term = terms[index];
+    if (term === undefined) return [];
+    if (tries-- <= 0) return undefined;
+    const here = find(term, new Set([...taken, ...avoid]), limit);
+    if (!here) return undefined;
+    const rest = place(index + 1, [...taken, ...here.fragments], [], limit);
+    if (rest) return [here, ...rest];
+    // Any other place that helps leaves one of these fragments free.
+    for (const fragment of here.fragments) {
+      const moved = place(index, taken, [...avoid, fragment], limit);
+      if (moved) return moved;
+    }
+    return undefined;
+  };
+  for (let limit = from; Number.isFinite(limit); limit = next) {
+    next = Infinity;
+    const places = place(0, [], [], limit);
+    if (places) return { rank: limit, places };
+  }
+  return undefined;
+}
+
+/**
+ * A row's rank for typed text, or undefined. `fields` are the texts the row
+ * can be found by, each with its own rule, cap and penalty. `rank` is the
+ * row's rule for one piece of text, by default the best of its fields, and
+ * undefined or Infinity for no match.
  *
  * The whole text is tried first, so a row it matches ranks as before. Failing
- * that, text of several words matches when every word does, in any order and
- * each in any of the row's fields. Such a row ranks by its weakest word,
- * `TERMS_APART` later. One word is only ever the whole text.
+ * that, text of several words matches when every word does, in any order,
+ * each in any of the row's fields and no two in the same fragment
+ * (`placeTerms`): a typed space says the words are different words of the
+ * row. Such a row ranks by its weakest word, `TERMS_APART` later. One word is
+ * only ever the whole text.
  */
 export function rankTerms(
   needle: string,
-  rank: (text: string) => number | undefined,
+  fields: readonly Field[],
+  rank: (text: string) => number | undefined = bestRank(fields),
 ): number | undefined {
   const found = (text: string) => {
     const value = rank(text);
@@ -281,29 +425,35 @@ export function rankTerms(
     if (value === undefined) return undefined;
     weakest = Math.max(weakest, value);
   }
-  return TERMS_APART + weakest;
+  const placed = placeTerms(terms, fields, weakest);
+  return placed && TERMS_APART + placed.rank;
 }
 
 /**
- * The code points of a shown label to underline for typed text: where the
- * whole text matches it or, failing that, where each typed word does. A word
- * the row holds in another field underlines nothing. `match` is the label's
- * own rule, `matchName` unless the caller caps it or matches people.
+ * The code points of a row's shown label, its first field, to underline for
+ * typed text: where the whole text matches it or, failing that, the places
+ * in it that the row's words were found through (`placeTerms`). A word placed
+ * in another field underlines nothing, and a word no field holds is left out,
+ * as when a chat is listed for its agent. A match looser than `cap` is not
+ * underlined.
  */
 export function matchedPositions(
-  label: string,
   needle: string,
-  match: (
-    label: string,
-    text: string,
-  ) => { positions: number[] } | undefined = matchName,
+  fields: readonly Field[],
+  cap = Infinity,
 ): number[] | undefined {
-  const whole = match(label, needle);
-  if (whole) return whole.positions;
+  const [shown] = fields;
+  const whole = shown?.match(shown.label, needle);
+  if (whole && whole.rank <= cap) return whole.positions;
   const terms = searchTerms(needle);
   if (terms.length < 2) return undefined;
+  const rank = bestRank(fields);
+  const held = terms.filter((term) => Number.isFinite(rank(term)));
+  const placed = placeTerms(held, fields, Math.max(0, ...held.map(rank)));
   const positions = new Set(
-    terms.flatMap((term) => match(label, term)?.positions ?? []),
+    placed?.places.flatMap((place) =>
+      place.field === 0 && place.rank <= cap ? place.positions : [],
+    ),
   );
   return positions.size ? [...positions].sort((a, b) => a - b) : undefined;
 }
