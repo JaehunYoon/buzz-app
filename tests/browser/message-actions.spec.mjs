@@ -320,7 +320,9 @@ test("message actions reveal, copy, restore focus and reply across responsive la
     row.getByRole("status").filter({ hasText: /^Copied$/ }),
   ).toHaveCount(1);
   const copiedLink = await page.evaluate(() => window.copiedMessages.at(-1));
-  expect(copiedLink).toBe(`https://primary.example/channel/alpha/${event.id}`);
+  expect(copiedLink).toBe(
+    `https://primary.example/open/message?channel=alpha&id=${event.id}`,
+  );
   await page.clock.runFor(1500);
   await expect(copyLink.locator(".tabler-icon-link")).toBeVisible();
   // The clock a toast mounts on has run. The click dismissed the menu's
@@ -919,7 +921,7 @@ test("copied Buzz links and the desktop alias reveal their destination from a co
   );
   await hoverMessage(row);
   await row.getByRole("button", { name: "Copy link", exact: true }).click();
-  const copiedLink = `https://primary.example/channel/alpha/${event.id}`;
+  const copiedLink = `https://primary.example/open/message?channel=alpha&id=${event.id}`;
   await expect
     .poll(() => page.evaluate(() => window.copiedMessageLink))
     .toBe(copiedLink);
