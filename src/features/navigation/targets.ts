@@ -619,6 +619,15 @@ export function parseOpenTarget(input: unknown): OpenTarget {
   }
 }
 
+export function canStoreOpenTarget(target: OpenTarget): boolean {
+  try {
+    parseOpenTarget(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function targetKey(target: OpenTarget): string {
   const normalized = parseOpenTarget(target);
   if (normalized.kind === "conversation" && normalized.messageLink) {

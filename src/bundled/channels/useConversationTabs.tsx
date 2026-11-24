@@ -84,6 +84,7 @@ export function useConversationTabs({
   navigationSignal,
   isLive,
   openLink,
+  openPluginLink,
   fallbackFocus,
   eligible,
   threadId,
@@ -129,6 +130,12 @@ export function useConversationTabs({
   isLive(): boolean;
   /** `pane` is the pane of the tab the link was chosen in. */
   openLink(url: string, pane?: TabPane): boolean;
+  openPluginLink?(
+    url: string,
+    channelId: string,
+    origin?: MessageLinkOrigin,
+    pane?: TabPane,
+  ): boolean;
   /** Opens a panel as a dialog on the view its link was in, when its
    * placement says so; false when it opens as a tab instead. */
   openInView?:
@@ -719,6 +726,8 @@ export function useConversationTabs({
     )
       return false;
     const parsed = parseBuzzLink(url);
+    if (parsed?.format === "plugin" && openPluginLink)
+      return openPluginLink(url, channelId, origin, pane);
     if (
       parsed?.format === "legacy" &&
       !parsed.messageId &&

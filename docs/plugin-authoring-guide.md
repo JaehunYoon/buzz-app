@@ -272,8 +272,10 @@ Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`
 - Avoid fixed widths; pages can be narrow.
 - The legacy `buzz.relay-notes/notes` page uses the host's Notes icon even when installed as an external plugin.
 - A canonical plugin page link can open beside a conversation if the named
-  plugin registers a matching panel with `addressable: true`. Links fall back
-  to the plugin page if the panel does not qualify.
+  plugin registers a matching panel with `addressable: true`. A panel opened
+  from a thread keeps that thread as its origin. Links fall back to the plugin
+  page when no eligible panel matches or the conversation history entry
+  cannot store the link.
 - A registered panel can set `linkMenu: { label, icon? }` to add an
   action below the standard link actions when a web link in a draft or sent
   message resolves to that panel. Use a plain-text label of up to 120 characters.
