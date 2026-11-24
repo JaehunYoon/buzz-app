@@ -1,5 +1,6 @@
 import { viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
+import { isSoloConversation } from "./conversation-people";
 import { workflowOwner } from "./workflow-attribution";
 import { agentAudience, detailsBrief, messageAudience } from "./audience";
 import {
@@ -361,11 +362,13 @@ const order = (a: RelayEvent, b: RelayEvent) =>
 const contentKind = (event: RelayEvent) =>
   event.kind === 9 || event.kind === 40002 || event.kind === 40008;
 /** One channel's contribution to the Inbox, valid while what it was computed
- * from holds: the index generation, the channel's type and evidence count, and
- * the span of read floors that leave every evidence entry's side of it alone. */
+ * from holds: the index generation, the channel's type, whether only you and
+ * your agents post there, its evidence count, and the span of read floors that
+ * leave every evidence entry's side of it alone. */
 type InboxChannel = {
   generation: number;
   type: string | undefined;
+  session: boolean;
   count: number;
   floorFrom: number;
   floorBefore: number;
@@ -1776,6 +1779,14 @@ export function createUnread({
         const channelEvidence = byChannel.get(channel.id);
         if (!channelEvidence?.length) continue;
         visited.add(channel.id);
+        // Only you and your agents post here: their top-level answers are
+        // yours to read, as in a DM. Who is in it can change with no new
+        // evidence, so it keys the cached rows too.
+        const session = isSoloConversation(
+          channel,
+          viewer,
+          profiles?.snapshot?.() ?? new Map(),
+        );
         const previous = inboxChannels.get(channel.id);
         if (
           previous &&
@@ -1784,6 +1795,7 @@ export function createUnread({
           !readStale.has(channel.id) &&
           previous.generation === indexGeneration &&
           previous.type === channel.channelType &&
+          previous.session === session &&
           previous.count === channelEvidence.length &&
           previous.floorFrom <= floor &&
           floor < previous.floorBefore
@@ -1813,6 +1825,7 @@ export function createUnread({
           inboxChannels.set(channel.id, {
             generation: indexGeneration,
             type: channel.channelType,
+            session,
             count: channelEvidence.length,
             floorFrom,
             floorBefore,
@@ -1821,7 +1834,6 @@ export function createUnread({
           items.push(...stable);
         };
         const dm = channel.channelType === "dm";
-        const session = channel.channelType === "solo";
         const evidence = channelEvidence.filter((entry) => {
           want(entry, dm);
           return (
