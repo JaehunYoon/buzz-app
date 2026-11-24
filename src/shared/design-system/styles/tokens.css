@@ -1580,6 +1580,8 @@
      inset and a 4px gap. */
   --space-chip-inset: 0.1875rem;
   --space-chip-gap: var(--space-1);
+  /* App-wide floating controls, such as a moved + button, stay below dialogs. */
+  --layer-floating-action: 900;
   --layer-dialog-backdrop: 1000;
   --layer-dialog: 1001;
   /* Feedback raised from a dialog must stay visible above it. */
