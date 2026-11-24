@@ -8176,6 +8176,19 @@ it("previews a draft's links for renderers that opt in and sends a removed one a
   );
 });
 
+it("converts a just-typed trailing emoticon when Enter sends, never a pasted one", async () => {
+  const h = mount();
+  await h.user.click(h.input());
+  await h.user.paste("pasted :)");
+  await h.user.keyboard("{Enter}");
+  await h.user.type(h.input(), "nice :)");
+  await h.user.keyboard("{Enter}");
+  expect(h.messages.send.mock.calls.map((call) => call[1])).toEqual([
+    "pasted :)",
+    "nice 🙂",
+  ]);
+});
+
 it("sends with Ctrl+Enter and adds lines with Enter once that is chosen", async () => {
   const h = mount();
   try {
