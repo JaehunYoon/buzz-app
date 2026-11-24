@@ -561,6 +561,10 @@ computer running Buzz, then select **Retry upload**.
   check a saved sign-in, it keeps it and tries again, and the notice says when
   secure storage or the clock needs attention. The first **Sign in again**
   checks the saved sign-in once more before it opens the browser.
+- **Asked to sign in again often**: **Settings → Identity** lists why recent
+  sign-ins ended, such as expired, ended by the sign-in server, or signed out,
+  and when Buzz couldn't check a saved sign-in. It holds times and reasons
+  only, and erasing everything Buzz stores clears it.
 
 ### A conversation change didn't send
 

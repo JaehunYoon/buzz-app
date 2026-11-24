@@ -643,6 +643,10 @@ impl FederatedIdentity {
                     if !state.closed && state.snapshot.revision == revision {
                         if failure.session_denied {
                             self.signal(super::SessionChange::Expired);
+                            let reason = super::denial_reason(&session.record);
+                            let code = (reason == super::endings::Reason::EndedByServer)
+                                .then_some(failure.code);
+                            self.note_ending(&mut state, reason, code);
                             let retired = self.retire_state(
                                 &mut state,
                                 Status::ReauthenticationRequired,
@@ -2410,7 +2414,8 @@ mod tests {
     /// A session past its fixed lifetime still signs out: the request goes
     /// unsigned, so the relay's refusal reads as sign-in required.
     #[tokio::test]
-    async fn an_expired_session_still_signs_out() {
+    async fn an_expired_session_still_signs_out_and_says_why() {
+        use super::super::endings::Reason;
         use super::super::tests::{host, record, Memory};
         let store = Arc::new(Memory::default());
         let mut expired = record();
@@ -2433,12 +2438,14 @@ mod tests {
         assert_eq!(unsigned.refusal(401), Some(SIGNED_OUT));
         let snapshot = host.snapshot();
         assert!(snapshot.status == Status::ReauthenticationRequired);
+        assert_eq!(snapshot.endings.last().unwrap().reason, Reason::Expired);
         assert!(store.raw.lock().unwrap().is_none());
     }
     /// The issuer ending the session still signs out, whatever this device
-    /// last saw.
+    /// last saw, and the ending names the server.
     #[tokio::test]
-    async fn a_session_the_server_ended_still_signs_out() {
+    async fn a_session_the_server_ended_still_signs_out_and_says_why() {
+        use super::super::endings::Reason;
         use super::super::tests::{adapter_with_status, at_adapter, record, Memory};
         let store = Arc::new(Memory::default());
         *store.raw.lock().unwrap() = Some(record().raw.clone());
@@ -2453,6 +2460,9 @@ mod tests {
         let snapshot = host.snapshot();
         assert!(snapshot.status == Status::ReauthenticationRequired);
         assert_eq!(snapshot.failure, Some("reauthentication-required"));
+        let ending = snapshot.endings.last().unwrap();
+        assert_eq!(ending.reason, Reason::EndedByServer);
+        assert_eq!(ending.failure.as_deref(), Some("reauthentication-required"));
         assert!(store.raw.lock().unwrap().is_none());
         server.await.unwrap();
     }
