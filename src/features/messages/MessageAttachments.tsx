@@ -263,6 +263,11 @@ export function MessageAttachments({
                 compact={group.length >= 4}
                 overlayCount={collapsed && index === 3 ? group.length - 3 : 0}
                 keepMounted={keepMounted}
+                name={
+                  group.length > 1
+                    ? `image ${index + 1} of ${group.length}`
+                    : undefined
+                }
                 label={
                   collapsed && index === 3
                     ? `View all ${group.length} ${mediaLabel}, starting at ${imageOnly ? "image" : "item"} 4`
