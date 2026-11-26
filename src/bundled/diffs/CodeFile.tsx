@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   File,
+  type FileOptions,
+  VirtualizedFile,
+  Virtualizer,
   getFiletypeFromFileName,
   getHighlighterIfLoaded,
   preloadHighlighter,
 } from "@pierre/diffs";
 import { useColorMode } from "../../shared/color-mode";
-import { theme } from "./DiffViewer";
+import { textKey, theme } from "./DiffViewer";
 import { bundledLanguages } from "./grammars";
+import { useHighlightWorker } from "./highlight-worker";
 import styles from "./Diffs.module.css";
 
 export type LineRange = Readonly<{ start: number; end: number }>;
@@ -16,6 +20,18 @@ export type LineRange = Readonly<{ start: number; end: number }>;
 export function codeLanguage(name: string) {
   const language = getFiletypeFromFileName(name);
   return Object.hasOwn(bundledLanguages, language) ? language : "text";
+}
+
+const tokenizeMaxLineLength = 2_000;
+
+/** The element `node` scrolls inside, if any. Unlike DiffViewer's
+ * scrollParent, this runs before the file's lines are mounted, so the
+ * container does not overflow yet. */
+function scrollContainer(node: Element) {
+  for (let el = node.parentElement; el; el = el.parentElement) {
+    if (/(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY)) return el;
+  }
+  return undefined;
 }
 
 /** A highlighted file with its line numbers: all of it, or only `lines`.
@@ -30,6 +46,7 @@ export function CodeFile({
   onSelect,
   marked,
   scrollToSelected = false,
+  windowed = false,
 }: {
   name: string;
   contents: string;
@@ -41,6 +58,8 @@ export function CodeFile({
   marked?: readonly number[] | undefined;
   /** Bring the selection into view when the file first draws. */
   scrollToSelected?: boolean;
+  /** Draw only the lines near the screen of the element it scrolls in. */
+  windowed?: boolean;
 }) {
   const language = codeLanguage(name);
   // A final newline ends the last line; it does not start another.
@@ -48,28 +67,39 @@ export function CodeFile({
   const themeType = useColorMode();
   const wrapper = useRef<HTMLElement>(null);
   const instance = useRef<File | undefined>(undefined);
+  const scroller = useRef<Virtualizer | undefined>(undefined);
   const select = useRef(onSelect);
   select.current = onSelect;
   const shown = useRef(selected);
   shown.current = selected;
-  const [ready, setReady] = useState(
-    () => !!getHighlighterIfLoaded({ theme, langs: [language] }),
+  const cacheKey = useMemo(() => `${name}:${textKey(text)}`, [name, text]);
+  // With the shared worker, the file draws as plain text once it starts, and
+  // its colors arrive from the worker. If the worker fails, `pool` becomes
+  // undefined and this effect re-creates the file on the main thread.
+  const pool = useHighlightWorker();
+  const [ready, setReady] = useState(() =>
+    pool?.isInitialized()
+      ? true
+      : !!getHighlighterIfLoaded({ theme, langs: [language] }),
   );
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
-    void preloadHighlighter({
-      themes: [theme.light, theme.dark],
-      langs: [language],
-      preferredHighlighter: "shiki-js",
-    }).then(
+    const preload = () =>
+      preloadHighlighter({
+        themes: [theme.light, theme.dark],
+        langs: [language],
+        preferredHighlighter: "shiki-js",
+      });
+    // Workers that fail to start leave the highlighting to this thread.
+    void (pool ? pool.initialize().catch(preload) : preload()).then(
       () => active && setReady(true),
       () => active && setFailed(true),
     );
     return () => {
       active = false;
     };
-  }, [language]);
+  }, [pool, language]);
   const selectable = !!onSelect;
   // The dots draw inside the renderer's shadow root, so they are its CSS.
   const marks = (marked ?? [])
@@ -81,13 +111,17 @@ export function CodeFile({
   useEffect(() => {
     const container = wrapper.current;
     if (!ready || failed || !container) return;
-    const file = new File({
+    const root = windowed ? scrollContainer(container) : undefined;
+    const virtualizer = root ? new Virtualizer() : undefined;
+    if (root) virtualizer?.setup(root);
+    const options: FileOptions<undefined, undefined> = {
       theme,
       themeType,
       disableFileHeader: true,
-      disableVirtualizationBuffers: true,
+      // The lines not drawn keep their height.
+      disableVirtualizationBuffers: !virtualizer,
       overflow: "scroll",
-      tokenizeMaxLineLength: 2_000,
+      tokenizeMaxLineLength,
       ...(marks && {
         unsafeCSS: `:is(${marks}){position:relative}:is(${marks})::before{content:"";position:absolute;inset-inline-start:4px;top:50%;translate:0 -50%;width:6px;height:6px;border-radius:50%;background:var(--text-link)}`,
       }),
@@ -110,9 +144,12 @@ export function CodeFile({
           code.setAttribute("aria-label", label);
         }
       },
-    });
+    };
+    const file = virtualizer
+      ? new VirtualizedFile(options, virtualizer, undefined, pool)
+      : new File(options, pool);
     file.render({
-      file: { name, contents: text, lang: language },
+      file: { name, contents: text, lang: language, cacheKey },
       containerWrapper: container,
       ...(start !== undefined &&
         end !== undefined && {
@@ -127,9 +164,12 @@ export function CodeFile({
     const selection = shown.current;
     if (selection) file.setSelectedLines(selection);
     instance.current = file;
+    scroller.current = virtualizer;
     return () => {
       instance.current = undefined;
+      scroller.current = undefined;
       file.cleanUp();
+      virtualizer?.cleanUp();
     };
   }, [
     ready,
@@ -137,12 +177,15 @@ export function CodeFile({
     name,
     text,
     language,
+    cacheKey,
+    pool,
     label,
     themeType,
     selectable,
     marks,
     start,
     end,
+    windowed,
   ]);
   useEffect(() => {
     instance.current?.setSelectedLines(selected ?? null);
@@ -152,6 +195,16 @@ export function CodeFile({
   useEffect(() => {
     if (!scrollToSelected || scrolled.current || !ready || !selected) return;
     scrolled.current = true;
+    // A windowed file may not have drawn the line yet, so it goes by position.
+    const file = instance.current;
+    const root = scroller.current?.getRoot();
+    if (file instanceof VirtualizedFile && root instanceof HTMLElement) {
+      const line = file.getLinePosition(selected.start);
+      if (line)
+        root.scrollTop =
+          (file.top ?? 0) + line.top - (root.clientHeight - line.height) / 2;
+      return;
+    }
     wrapper.current
       ?.querySelector("diffs-container")
       // The number, not the line: a long line would scroll the code sideways.
