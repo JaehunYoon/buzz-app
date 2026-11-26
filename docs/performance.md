@@ -25,6 +25,10 @@ bin/pnpm perf --scenario channel-open --repeat 5 --cpu 4 --out results.json
 - `--browser webkit`: only for the `thread-scroll` cases. Everything else is
   Chromium only.
 
+The `code-links` cases answer GitHub from this checkout. Run them with
+`PERF_PLAIN_LINKS=1` on a build without the code viewer, such as `main`, for a
+reference; only the channel cases apply there.
+
 Each run writes to a fresh `test-results/perf/run-*` directory, or to `--out`.
 The JSON has every sample and each metric's median, min and max. Only wholly
 passing samples count toward the summary, so check each run's status and
@@ -50,6 +54,9 @@ errors before trusting a number.
 | `background-traffic-large-sidebar` | The same, with 128 DMs and 1,001 participants |
 | `pull-changes-open` | A pull request panel's Changes tab, opened the first time: a 24-file, 1,424-line diff that `gh` answers after 500ms |
 | `pull-changes-reopen` | Closing that panel and opening it again, back on Changes |
+| `code-links-open-cold`, `-warm` | Opening a channel of short rows, every other one with a GitHub line link drawn as code; warm reopens it with the grammar and file loaded |
+| `code-links-scroll` | A 2,400px gesture through those rows |
+| `code-links-panel-open` | Opening a 2,753-line file link in the side panel |
 
 A case that can't finish its work (paging stalls, or the expected messages
 never arrive) fails instead of reporting a fast time.
@@ -69,6 +76,7 @@ never arrive) fails instead of reporting a fast time.
 | `heapGrowthKBPerMessage`, `nodesDelta`, `listenersDelta` | Background traffic growth, measured after a forced GC |
 | `firstContentMs`, `highlightedMs`, `allHighlightedMs` | Changes: until a file's diff is on screen, until every file on screen that can be highlighted is, and until every such file is (absent when some never are) |
 | `jsHeapMB`, `domNodes`, `rendererRssMB` | Changes: main-thread JS heap after a forced GC, DOM nodes, and the page's renderer process memory, which includes its workers |
+| `highlightedMs` | Code links: from the action until every code link on screen shows highlighted code |
 
 The task categories overlap, so don't add them up or read them as CPU
 percentages. Frame gaps show main-thread stalls, not compositor frame rate.
