@@ -26,7 +26,7 @@ import { useColorMode } from "../../shared/color-mode";
 import { gitPatch, type FileData } from "./parse";
 import styles from "./Diffs.module.css";
 
-const theme = { light: "pierre-light", dark: "pierre-dark" } as const;
+export const theme = { light: "pierre-light", dark: "pierre-dark" } as const;
 
 /** The grammar that highlights a file: "text" keeps the diff view without
  * tokens. @pierre/diffs stores partial patches compactly, so absolute line
