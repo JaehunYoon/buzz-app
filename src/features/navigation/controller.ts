@@ -93,9 +93,20 @@ export type Navigation = Readonly<{
   ): Promise<OpenResult>;
   back(): void;
   forward(): void;
+  /** A page that shows several independent views lets Back and Forward act
+   * on the focused view's own history while registered; the latest
+   * registration wins. Report that history's state through `update`;
+   * `release` returns Back and Forward to the page history. */
+  delegateHistory(local: LocalHistory): HistoryDelegation;
   /** Explicit dismissal retires content visits; passive traversal retains them. */
   dismiss(visits: DismissedVisits, fallback: OpenTarget): void;
   retry(): Promise<OpenResult>;
+}>;
+
+export type LocalHistory = Readonly<{ back(): void; forward(): void }>;
+export type HistoryDelegation = Readonly<{
+  update(state: Readonly<{ canGoBack: boolean; canGoForward: boolean }>): void;
+  release(): void;
 }>;
 
 /** The host alone receives completion/cancellation authority. Plugins get Navigation. */
@@ -422,8 +433,34 @@ export function createNavigationController(
     });
   });
   transaction(start);
+  // Back and Forward handed to a page's focused view (delegateHistory). The
+  // published snapshot carries that view's history and stays the same object
+  // until either side changes, as external-store readers require.
+  let delegate:
+    | {
+        local: LocalHistory;
+        state: Readonly<{ canGoBack: boolean; canGoForward: boolean }>;
+      }
+    | undefined;
+  let delegated:
+    | { from: NavigationSnapshot; state: object; published: NavigationSnapshot }
+    | undefined;
+  const published = () => {
+    if (!delegate) return snapshot;
+    if (delegated?.from !== snapshot || delegated.state !== delegate.state)
+      delegated = {
+        from: snapshot,
+        state: delegate.state,
+        published: Object.freeze({
+          ...snapshot,
+          canGoBack: delegate.state.canGoBack,
+          canGoForward: delegate.state.canGoForward,
+        }),
+      };
+    return delegated.published;
+  };
   const navigation: Navigation = Object.freeze({
-    snapshot: () => snapshot,
+    snapshot: published,
     subscribe(listener: () => void) {
       if (disposed) return () => {};
       listeners.add(listener);
@@ -584,14 +621,48 @@ export function createNavigationController(
       });
     },
     back() {
+      if (delegate) return delegate.local.back();
       transaction(() => {
         if (!disposed) history.back();
       });
     },
     forward() {
+      if (delegate) return delegate.local.forward();
       transaction(() => {
         if (!disposed) history.forward();
       });
+    },
+    delegateHistory(local: LocalHistory) {
+      const registration = {
+        local,
+        state: { canGoBack: false, canGoForward: false },
+      };
+      transaction(() => {
+        delegate = registration;
+        emit();
+      });
+      return {
+        update(state) {
+          if (
+            delegate !== registration ||
+            (state.canGoBack === registration.state.canGoBack &&
+              state.canGoForward === registration.state.canGoForward)
+          )
+            return;
+          transaction(() => {
+            registration.state = { ...state };
+            emit();
+          });
+        },
+        release() {
+          if (delegate !== registration) return;
+          transaction(() => {
+            delegate = undefined;
+            delegated = undefined;
+            emit();
+          });
+        },
+      };
     },
     dismiss(visits, fallback) {
       transaction(() => {

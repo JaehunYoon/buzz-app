@@ -95,6 +95,16 @@ export const sidebarCollisions: CollisionDetection = (args) => {
   return [];
 };
 
+/** Where the pointer that started a drag is now. */
+function pointerAt(start: Event, delta: Readonly<{ x: number; y: number }>) {
+  return "clientX" in start && "clientY" in start
+    ? {
+        x: Number(start.clientX) + delta.x,
+        y: Number(start.clientY) + delta.y,
+      }
+    : undefined;
+}
+
 // A click must still select the row; only a deliberate pull starts a move.
 // useSensor memoizes on this object, so an inline literal would rebuild the
 // sensors, and re-render every draggable row, on each sidebar render.
@@ -128,12 +138,21 @@ export function ChannelSidebarDnd({
   writable,
   onMove,
   onReorder,
+  onOutside,
   overlay,
   children,
 }: {
   writable: boolean;
   onMove: (channelId: string, sectionKey: string) => void;
   onReorder: (sectionKey: string, overKey: string) => void;
+  /** A row dragged past every sidebar section: where the pointer is, so the
+   * caller can accept it elsewhere on the page. `point` is undefined once the
+   * row is back over the sidebar or the drag ends; `dropped` marks a release. */
+  onOutside?: (
+    channelId: string,
+    point: Readonly<{ x: number; y: number }> | undefined,
+    dropped: boolean,
+  ) => void;
   overlay: (id: string, group: boolean) => ReactNode;
   children: ReactNode;
 }) {
@@ -158,9 +177,26 @@ export function ChannelSidebarDnd({
           headerless: !!active.data.current?.headerless,
         })
       }
-      onDragCancel={() => setDragging(undefined)}
-      onDragEnd={({ active, over }) => {
+      onDragMove={({ active, over, activatorEvent, delta }) => {
+        if (!onOutside || active.data.current?.group) return;
+        onOutside(
+          String(active.id),
+          over ? undefined : pointerAt(activatorEvent, delta),
+          false,
+        );
+      }}
+      onDragCancel={({ active }) => {
         setDragging(undefined);
+        if (!active.data.current?.group)
+          onOutside?.(String(active.id), undefined, false);
+      }}
+      onDragEnd={({ active, over, activatorEvent, delta }) => {
+        setDragging(undefined);
+        if (onOutside && !active.data.current?.group) {
+          const point = over ? undefined : pointerAt(activatorEvent, delta);
+          if (point) onOutside(String(active.id), point, true);
+          onOutside(String(active.id), undefined, false);
+        }
         if (!over) return;
         if (active.data.current?.group) {
           if (over.id !== active.id)

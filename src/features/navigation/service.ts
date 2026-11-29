@@ -8,7 +8,11 @@ import {
   type NavigationFocus,
 } from "./controller";
 import { createBrowserHistory } from "./browser-history";
-import { createMemoryHistory, type NavigationEntry } from "./history";
+import {
+  createMemoryHistory,
+  type NavigationEntry,
+  type NavigationHistory,
+} from "./history";
 import {
   coversWorkspace,
   targetKey,
@@ -82,21 +86,26 @@ export function provideNavigation(
   ctx: Context,
   host = typeof window === "undefined" ? undefined : window,
 ) {
-  const controller = createNavigationController(
+  const navigation = createNavigationHost(
     host ? createBrowserHistory(host) : createMemoryHistory(),
   );
-  ctx.provide("navigation", controller.navigation);
+  ctx.provide("navigation", navigation.navigation);
+  ctx.effect(() => () => navigation.dispose());
+  return navigation;
+}
+
+/** A navigation history with its own presentations, as the app has one and a
+ * view that keeps its own Back and Forward, such as a conversation card,
+ * has another. */
+export type NavigationHost = ReturnType<typeof createNavigationHost>;
+export function createNavigationHost(history: NavigationHistory) {
+  const controller = createNavigationController(history);
   const positions = new Map<string, JsonValue>();
   type ReloadRegistration = {
     invoke(): boolean;
   };
   const reloadHandlers: ReloadRegistration[] = [];
   let reloading = false;
-  ctx.effect(() => () => {
-    controller.dispose();
-    positions.clear();
-    reloadHandlers.length = 0;
-  });
   const position = (id: string) => positions.get(id);
   function savePosition(id: string, value: JsonValue) {
     positions.delete(id);
@@ -108,6 +117,11 @@ export function provideNavigation(
   }
   return {
     ...controller,
+    dispose() {
+      controller.dispose();
+      positions.clear();
+      reloadHandlers.length = 0;
+    },
     position,
     savePosition,
     /** Host-only: let the currently visible page handle an explicit Reload. */

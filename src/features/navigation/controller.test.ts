@@ -926,3 +926,29 @@ describe("reopening a visit refused for missing sign-in", () => {
     expect(nav.snapshot().entry.target).toEqual(settings);
   });
 });
+
+describe("history delegation", () => {
+  it("hands Back and Forward to a focused view until it releases them", () => {
+    const { navigation: nav } = setup();
+    void nav.open(page);
+    const local = { back: vi.fn(), forward: vi.fn() };
+    const delegation = nav.delegateHistory(local);
+    expect(nav.snapshot()).toMatchObject({
+      canGoBack: false,
+      canGoForward: false,
+    });
+    delegation.update({ canGoBack: true, canGoForward: false });
+    const delegated = nav.snapshot();
+    expect(delegated.canGoBack).toBe(true);
+    // External-store readers see one object until something changes.
+    expect(nav.snapshot()).toBe(delegated);
+    nav.back();
+    expect(local.back).toHaveBeenCalledOnce();
+    expect(nav.snapshot().entry.target).toEqual(page);
+    delegation.release();
+    expect(nav.snapshot().canGoBack).toBe(true);
+    nav.back();
+    expect(nav.snapshot().entry.target).toEqual(homeTarget);
+    expect(local.back).toHaveBeenCalledOnce();
+  });
+});

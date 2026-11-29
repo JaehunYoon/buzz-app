@@ -56,6 +56,18 @@ function dockGeometry(dock: HTMLElement): CSSProperties {
   } as CSSProperties;
 }
 
+/** A view this short, such as one of several conversations stacked in a
+ * window, drops the sheet's distance from the window's top as a short window
+ * does. */
+const SHORT_VIEW_REM = 32;
+function isShortView(dock: HTMLElement) {
+  const view = dock.parentElement ?? dock;
+  const rem = Number.parseFloat(
+    getComputedStyle(document.documentElement).fontSize,
+  );
+  return view.getBoundingClientRect().height <= SHORT_VIEW_REM * rem;
+}
+
 /** The top-level scrim dims the conversation's panel, which is not the
  * dock's containing block, so it is placed in the window: over the panel's
  * outer surface, clipped to the panel's own region. Joined panels share
@@ -97,6 +109,7 @@ function scrimGeometry(dock: HTMLElement): CSSProperties {
 function useDockGeometry(dock: HTMLElement, mounted: boolean) {
   const measure = () => ({
     sheet: dockGeometry(dock),
+    short: isShortView(dock),
     scrim: dock.parentElement?.closest("[data-details-sheet-surface]")
       ? {}
       : scrimGeometry(dock),
@@ -787,6 +800,7 @@ export function ComposerSheet({
           data-contained-composer={containsComposer || undefined}
           data-reader-only={readerOnly || undefined}
           data-tall={tall || undefined}
+          data-short-view={style.short || undefined}
           data-quick={quick ? "" : undefined}
           // Threads and details fit their content and grow with it, up to the
           // maximum; a panel takes the full height (`data-reader-only`).

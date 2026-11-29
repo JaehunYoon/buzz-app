@@ -73,6 +73,9 @@
     --sheet-top: calc(var(--view-top) + var(--space-4));
   }
 }
+.sheet[data-short-view] {
+  --sheet-top: calc(var(--view-top) + var(--space-4));
+}
 @media (max-width: 30rem) {
   .sheet {
     --dialog-padding: var(--space-4);

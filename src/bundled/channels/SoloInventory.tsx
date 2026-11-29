@@ -60,6 +60,7 @@ import {
   MenuItem,
 } from "../../shared/design-system/ui/Menu";
 import creationStyles from "./SoloInventory.module.css";
+import { conversationPanes } from "./conversation-panes";
 import {
   DotsThreeIcon,
   ChatCircleIcon,
@@ -235,7 +236,10 @@ export function SoloInventory({
         selected={selected === item.id}
         working={workingChannels.has(item.id)}
         Icon={ChatIcon}
-        onSelect={() => void open(item.id)}
+        onSelect={() => {
+          // Side by side, a choice fills the focused conversation.
+          if (!conversationPanes.route(scope, item.id)) void open(item.id);
+        }}
         onRename={rename}
         onOpenThread={(thread) => openMessage(thread.channelId, thread.rootId)}
         onOpenMention={(mention) =>
@@ -258,6 +262,7 @@ export function SoloInventory({
       openMessage,
       openAgentActivity,
       pendingClick,
+      scope,
     ],
   );
   const renderChatMenu = useCallback(

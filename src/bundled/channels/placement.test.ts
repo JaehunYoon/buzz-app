@@ -29,6 +29,22 @@ describe("placeOpening", () => {
     }
   });
 
+  it("opens inline under every setting among several conversations", () => {
+    for (const setting of ["side", "main"] as const) {
+      setThreadPlacementPreference(setting);
+      expect(placeOpening({ kind: "thread" }, { ...open, several: true })).toBe(
+        "inline",
+      );
+      // An existing tab or a view that can't hold it still wins.
+      expect(
+        placeOpening(
+          { kind: "thread" },
+          { ...open, several: true, hasTab: true },
+        ),
+      ).toBe("tab");
+    }
+  });
+
   it("opens threads, panels and chat links inline under inline", () => {
     setThreadPlacementPreference("inline");
     expect(placeOpening({ kind: "thread" }, open)).toBe("inline");

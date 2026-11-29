@@ -18,6 +18,12 @@ import { SoloDraft } from "../../features/solo/SoloDraft";
 import { useChannelNavigation } from "../../features/channel-navigation/ChannelNavigationState";
 import { soloSuccessor } from "../../features/channel-navigation/solo-successor";
 import { historyPanel, useConversationTabs } from "./useConversationTabs";
+import {
+  conversationPanes,
+  MAIN_PANE,
+  MAX_CONVERSATION_PANES,
+  NEW_PANE,
+} from "./conversation-panes";
 import type { MessageLinkOrigin } from "../../features/messages/MessageRow";
 import { useComposerWrites } from "../../features/messages/composer-writes";
 import { focusDock, useCoveredByDock } from "./useCoveredByDock";
@@ -106,8 +112,10 @@ import {
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
 import {
   messageLinkOffer,
+  type NavigationHost,
   type PageNavigation,
 } from "../../features/navigation/service";
+import type { OpenAttempt } from "../../features/navigation/controller";
 import type { Navigation } from "../../features/navigation/controller";
 import { targetKey, type OpenTarget } from "../../features/navigation/targets";
 import {
@@ -144,10 +152,11 @@ import {
   LockIcon,
   ChatCircleIcon,
   GearIcon,
+  XIcon,
 } from "../../shared/design-system/icons/index";
 import { channelIcon, channelText } from "../../features/channels/channel-icon";
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
-import type { RelayData } from "../../features/relay/service";
+import type { RelayData, RelaySnapshot } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import {
   useChannelList,
@@ -366,10 +375,11 @@ export function ChannelsPage({
           )}
         </PanelFrame>
       ) : (
-        <ChannelWorkspace
+        <ConversationPanes
           chatMenus={chatMenus}
           extensions={extensions}
           key={`${session.scope ?? "disconnected"}:${session.generation}`}
+          connection={session}
           scope={session.scope ?? "disconnected"}
           cached={!!session.cached}
           queries={session.session}
@@ -390,6 +400,154 @@ export function ChannelsPage({
     </section>
   );
 }
+
+type WorkspaceProps = React.ComponentProps<typeof ChannelWorkspace>;
+
+/**
+ * Conversations side by side, each a pane on the workspace sheet holding a
+ * whole conversation: its own header, menus, panels and links. The main pane
+ * is the routed one; each extra pane presents its own navigation history (see
+ * `conversationPanes`). Two sit in a row; three or four make a two-by-two
+ * grid, placed by slot, and with three the last cell waits for a fourth.
+ */
+function ConversationPanes({
+  connection,
+  ...props
+}: WorkspaceProps & { connection: RelaySnapshot }) {
+  const { scope, viewer, navigator, relay, archive, read } = props;
+  const panes = useSyncExternalStore(
+    conversationPanes.subscribe,
+    conversationPanes.snapshot,
+  );
+  useLayoutEffect(
+    () => conversationPanes.reset(scope, viewer),
+    [scope, viewer],
+  );
+  const extras = panes.scope === scope ? panes.extras : [];
+  const active = extras.length ? panes.active : MAIN_PANE;
+  // Back and Forward act on the focused extra pane; the main pane's history
+  // is the page's own, as is Settings or a dialog opened over the panes.
+  const showingConversation = useSyncExternalStore(
+    navigator.subscribe,
+    () => navigator.snapshot().entry?.target?.kind === "conversation",
+  );
+  const activeHost = extras.find((pane) => pane.id === active)?.host;
+  useEffect(() => {
+    if (!activeHost || !showingConversation) return;
+    const delegation = navigator.delegateHistory(conversationPanes);
+    const sync = () => delegation.update(conversationPanes.history());
+    sync();
+    const stop = activeHost.navigation.subscribe(sync);
+    return () => {
+      stop();
+      delegation.release();
+    };
+  }, [activeHost, showingConversation, navigator]);
+  const target = (channelId: string) =>
+    viewer && {
+      version: 1 as const,
+      kind: "conversation" as const,
+      scope: {
+        viewer,
+        communityOrigin: scope.slice(0, -(viewer.length + 1)),
+      },
+      channelId,
+    };
+  const frame = (id: string, slot: number) => ({
+    className: styles.pane,
+    "data-pane-slot": slot,
+    "data-conversation-pane": id,
+    "data-pane-active": (extras.length > 0 && active === id) || undefined,
+    "data-pane-drop": panes.dropTarget === id || undefined,
+    onPointerDownCapture: () => conversationPanes.focus(id),
+    onFocusCapture: () => conversationPanes.focus(id),
+  });
+  const next = extras[0];
+  const nextTarget = next && target(next.channelId);
+  return (
+    <div
+      className={styles.panes}
+      data-panes={extras.length ? "several" : undefined}
+      data-pane-layout={extras.length >= 2 ? "grid" : undefined}
+    >
+      <div {...frame(MAIN_PANE, 0)}>
+        <ChannelWorkspace
+          {...props}
+          several={extras.length > 0}
+          focused={active === MAIN_PANE}
+          // Closing the main pane brings the next pane's conversation, with
+          // its tabs, into its place.
+          close={nextTarget ? () => void navigator.open(nextTarget) : undefined}
+        />
+      </div>
+      {extras.map((pane, index) => (
+        <div key={pane.id} {...frame(pane.id, index + 1)}>
+          <ExtraPane
+            {...props}
+            several
+            host={pane.host}
+            connection={connection}
+            pane={pane.id}
+            focused={active === pane.id}
+            close={() => conversationPanes.close(pane.id)}
+            navigator={
+              conversationPanes.navigator(pane.id, navigator) ?? navigator
+            }
+            // The page's shortcuts follow the focused pane; the companion
+            // stays with the main one.
+            archive={active === pane.id ? archive : undefined}
+            read={active === pane.id ? read : undefined}
+            companion={undefined}
+            relay={relay}
+          />
+        </div>
+      ))}
+      {extras.length >= 2 && extras.length + 1 < MAX_CONVERSATION_PANES && (
+        <div
+          className={`${styles.pane} ${styles.paneDropZone}`}
+          data-pane-slot={extras.length + 1}
+          data-conversation-pane={NEW_PANE}
+          data-pane-drop={panes.dropTarget === NEW_PANE || undefined}
+        >
+          <p className="text-caption">Drag a conversation here to open it</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** An extra pane presents its own navigation's visits, as the app's host
+ * presents the main pane's. */
+function ExtraPane({
+  host,
+  connection,
+  relay,
+  ...props
+}: WorkspaceProps & { host: NavigationHost; connection: RelaySnapshot }) {
+  const shown = useSyncExternalStore(
+    host.navigation.subscribe,
+    host.navigation.snapshot,
+  );
+  const { attempt } = shown;
+  const [presented, setPresented] = useState<{
+    attempt: OpenAttempt;
+    request: PageNavigation;
+  }>();
+  useLayoutEffect(() => {
+    if (attempt.signal.aborted) return;
+    const presentation = host.request(attempt, cardOwner);
+    setPresented({ attempt, request: presentation.request });
+    return () => presentation.dispose();
+  }, [host, attempt]);
+  const request =
+    presented?.attempt === attempt
+      ? presented.request.forSession(relay, connection)
+      : undefined;
+  return request ? (
+    <ChannelWorkspace {...props} relay={relay} navigation={request} />
+  ) : null;
+}
+const cardOwner = { valid: () => true, subscribe: () => () => {} };
 
 /** Recent ordering reads activity, which the workspace's roster ignores. */
 function LiveNewMessage(
@@ -417,9 +575,22 @@ function ChannelWorkspace({
   read,
   membership,
   seen,
+  pane = MAIN_PANE,
+  several = false,
+  focused = true,
+  close,
 }: {
   extensions?: ConversationExtensions | undefined;
   chatMenus?: Conversation["chatMenus"] | undefined;
+  /** The pane this conversation fills, side by side; the main pane's is routed. */
+  pane?: string;
+  /** Several conversations are side by side: openings read inline in their
+   * own pane rather than in a tab pane beside it. */
+  several?: boolean;
+  /** The focused pane visits its conversation and marks what it shows read. */
+  focused?: boolean;
+  /** Closes this pane, while several are open. */
+  close?: (() => void) | undefined;
   agents?: Agents | undefined;
   membership?: CommunityMembership | undefined;
   companion?: ReactNode;
@@ -436,6 +607,19 @@ function ChannelWorkspace({
   read?: ReadShortcut | undefined;
   seen?: Seen | undefined;
 }) {
+  // Only the routed pane saves the page's selection and takes its handoffs.
+  const primary = pane === MAIN_PANE;
+  const closePane = close && (
+    <IconButton
+      hint="familiar"
+      variant="subtle"
+      size="toolbar"
+      aria-label="Close conversation"
+      title="Close conversation"
+      onClick={close}
+      icon={<XIcon size="1rem" aria-hidden="true" />}
+    />
+  );
   const messageDraft =
     navigation?.target.kind === "page"
       ? newMessage(navigation.target.route?.params)
@@ -511,7 +695,7 @@ function ChannelWorkspace({
   const navigate = useCallback(
     (id: string) => {
       setSelected(id);
-      writeView(scope, "selected-channel", id);
+      if (primary) writeView(scope, "selected-channel", id);
       if (navigator && viewer) {
         void navigator.open({
           version: 1,
@@ -524,7 +708,7 @@ function ChannelWorkspace({
         });
       }
     },
-    [navigator, viewer, scope],
+    [navigator, viewer, scope, primary],
   );
   // A send or open that finishes behind the Settings modal must not navigate
   // away from Settings, which would discard its unsaved edits.
@@ -768,8 +952,8 @@ function ChannelWorkspace({
   useEffect(() => {
     if (navigation?.target.kind !== "conversation" || !current) return;
     setSelected(current.id);
-    writeView(scope, "selected-channel", current.id);
-  }, [navigation?.target, current, scope]);
+    if (primary) writeView(scope, "selected-channel", current.id);
+  }, [navigation?.target, current, scope, primary]);
   useEffect(() => {
     if (!joiningChannel || !current) return;
     if (current.id !== joiningChannel) setJoiningChannel(undefined);
@@ -1572,6 +1756,7 @@ function ChannelWorkspace({
     channelId: currentId,
     composes: !!composes && current?.channelType !== "solo",
     threadsInPane: !!threadPane,
+    several,
   };
   // Panels a thread tab's links open can become dialogs on that tab's view;
   // `openInView`, below, decides.
@@ -1583,6 +1768,8 @@ function ChannelWorkspace({
       ) => boolean
     >(undefined);
   const secondary = useConversationTabs({
+    // An unfocused pane's tabs show without visiting, so they mark nothing read.
+    visits: focused,
     openInView: (opening, view) => inView.current?.(opening, view) ?? false,
     state: tabState,
     relay,
@@ -1769,13 +1956,17 @@ function ChannelWorkspace({
     closeAll: closeAllTabs,
     closeOthers: closeOtherTabs,
   };
-  // The channel owns this command, including Solo chats without a main tab strip.
+  // The channel owns this command, including Solo chats without a main tab
+  // strip; side by side, the focused pane's.
+  const focusedPane = useRef(focused);
+  focusedPane.current = focused;
   useLayoutEffect(() => {
     const close = (event: Event) => {
       const workspace = historyContainer.current?.closest(
         "[data-channel-workspace]",
       );
       if (
+        !focusedPane.current ||
         event.defaultPrevented ||
         !workspace?.isConnected ||
         workspace.closest('[hidden], [inert], [aria-hidden="true"]') ||
@@ -2022,6 +2213,7 @@ function ChannelWorkspace({
     }
     const activity = handoff?.activityThread.current;
     if (
+      primary &&
       activity &&
       activity.channelId === requestedChannel &&
       activity.messageId === requestedMessage &&
@@ -2033,7 +2225,7 @@ function ChannelWorkspace({
       handoff.activityThread.current = undefined;
     }
     const activityAgent = handoff?.activityAgent.current;
-    if (activityAgent && activityAgent.channelId === currentId) {
+    if (primary && activityAgent && activityAgent.channelId === currentId) {
       const { transcript } = activityAgent;
       const target = profileActivityViewTarget(activityAgent.agent);
       const panel = target && panels.resolve(target);
@@ -2079,6 +2271,7 @@ function ChannelWorkspace({
     tabState.getSelected,
     tabState.getMainSelected,
     handoff?.activityAgent,
+    primary,
     currentId,
     panels,
     panelTrigger,
@@ -2650,6 +2843,9 @@ function ChannelWorkspace({
     (settings || secondary.items.length > 0 || drawer.side);
   const hasPanel = companion || hasChannelPanel;
   const showingChannelPanel = tabState.paneOpen && hasChannelPanel;
+  // Side by side, Close ends the pane: in its open tab pane's header, else its own.
+  const closeInDock =
+    !!showingChannelPanel && !!(settings || secondary.items.length > 0);
   const showingPanel = companion || showingChannelPanel;
   const highlightedThread =
     showingChannelPanel && !companion
@@ -2665,6 +2861,7 @@ function ChannelWorkspace({
   // conversation that holds focus. A link to a message or thread, passive
   // restoration and another channel’s retained tab do not.
   const readingThread =
+    focused &&
     showingChannelPanel &&
     !companion &&
     !requestedMessage &&
@@ -2678,6 +2875,10 @@ function ChannelWorkspace({
         tab.id === selectedTab &&
         tab.channelId === currentId,
     );
+  // Side by side, the routed conversation is the main pane's.
+  useLayoutEffect(() => {
+    if (primary) conversationPanes.setMain(currentId);
+  }, [primary, currentId]);
   // The companion shares its saved width with other pages; threads keep their own split.
   const split = usePanelSplit(
     scope,
@@ -3002,6 +3203,7 @@ function ChannelWorkspace({
             revealMessageId={
               sent?.channelId === current.id ? sent.id : undefined
             }
+            marksRead={focused}
           />
         ) : removed ? null : (
           <div
@@ -3327,6 +3529,7 @@ function ChannelWorkspace({
                     chooseLifecycle(current, action, trigger)
                   }
                   onMove={(move) => trackSoloMove(current.id, move)}
+                  close={!closeInDock && closePane}
                   paneToggle={
                     hasChannelPanel &&
                     !showingChannelPanel && (
@@ -3480,6 +3683,7 @@ function ChannelWorkspace({
                             />
                           </span>
                         )}
+                        {!closeInDock && closePane}
                       </>
                     }
                     items={[
@@ -3552,20 +3756,23 @@ function ChannelWorkspace({
                   <PanelWorkspace
                     key={currentId}
                     actions={
-                      <IconButton
-                        hint="familiar"
-                        data-tab-pane-toggle=""
-                        data-highlight-expanded="false"
-                        variant="subtle"
-                        size="toolbar"
-                        aria-label="Toggle tab pane"
-                        title="Close tab pane"
-                        aria-expanded={true}
-                        onClick={secondary.closePane}
-                        icon={
-                          <SidebarRightIcon size="1rem" aria-hidden="true" />
-                        }
-                      />
+                      <>
+                        <IconButton
+                          hint="familiar"
+                          data-tab-pane-toggle=""
+                          data-highlight-expanded="false"
+                          variant="subtle"
+                          size="toolbar"
+                          aria-label="Toggle tab pane"
+                          title="Close tab pane"
+                          aria-expanded={true}
+                          onClick={secondary.closePane}
+                          icon={
+                            <SidebarRightIcon size="1rem" aria-hidden="true" />
+                          }
+                        />
+                        {closeInDock && closePane}
+                      </>
                     }
                     tabMenu={tabMenu}
                     drag={secondary.drag.side}

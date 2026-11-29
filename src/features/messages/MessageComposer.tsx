@@ -5378,16 +5378,40 @@ function RecipientAvatars({
 }
 
 /** In a view, the composer sits in a dock that sheets opened from its rows
- * are drawn inside, around it; elsewhere it stands alone. */
+ * are drawn inside, around it; elsewhere it stands alone. The dock publishes
+ * its height (`--composer-dock-height`) so a layout can fold it away. */
 function ComposerDockSlot({
   dockRef,
   children,
 }: {
-  dockRef: ((element: HTMLElement | null) => void) | undefined;
+  dockRef:
+    | ((element: HTMLElement | null) => (() => void) | undefined)
+    | undefined;
   children: ReactNode;
 }) {
+  const ref = useCallback(
+    (element: HTMLElement | null) => {
+      const detach = dockRef?.(element);
+      if (!element) return detach;
+      const observer =
+        typeof ResizeObserver === "undefined"
+          ? undefined
+          : new ResizeObserver(() =>
+              element.style.setProperty(
+                "--composer-dock-height",
+                `${element.offsetHeight}px`,
+              ),
+            );
+      observer?.observe(element);
+      return () => {
+        observer?.disconnect();
+        if (typeof detach === "function") detach();
+      };
+    },
+    [dockRef],
+  );
   return dockRef ? (
-    <div ref={dockRef} className={styles.composerDock} data-composer-dock="">
+    <div ref={ref} className={styles.composerDock} data-composer-dock="">
       {children}
     </div>
   ) : (

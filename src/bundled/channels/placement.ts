@@ -19,21 +19,26 @@ export type Opening =
  * Under any setting but inline everything opens as a tab. Under inline, an
  * opening that already has a tab focuses that tab, so nothing is inline and
  * in a tab at once; a view that can't hold a dialog, and a panel that
- * declares `inline: false`, open tabs too.
+ * declares `inline: false`, open tabs too. Among several conversations side
+ * by side (`several`), openings read inline in their own conversation under
+ * every setting, so none lands in a tab pane beside it.
  */
 export function placeOpening(
   opening: Opening,
   {
     hasTab,
     canHold,
+    several = false,
   }: Readonly<{
     /** A tab already shows it. */
     hasTab: boolean;
     /** The page addresses dialogs on the view it was opened from. */
     canHold: boolean;
+    /** The view is one of several conversations side by side. */
+    several?: boolean;
   }>,
 ): "inline" | "tab" {
-  if (threadPlacementPreference() !== "inline") return "tab";
+  if (!several && threadPlacementPreference() !== "inline") return "tab";
   if (hasTab || !canHold) return "tab";
   if (opening.kind === "panel" && opening.panel.inline === false) return "tab";
   return "inline";
@@ -63,6 +68,8 @@ export type InlineHost = Readonly<{
   composes: boolean;
   /** Its threads open in a pane of their own, as a Solo chat's do. */
   threadsInPane: boolean;
+  /** It is one of several conversations side by side. */
+  several?: boolean;
 }>;
 
 /** Where in the page an opening would read: the conversation of `channelId`,
@@ -111,4 +118,5 @@ export const placeIn = (
   placeOpening(opening, {
     hasTab,
     canHold: canHoldInline(opening, host, view),
+    several: !!host.several,
   });

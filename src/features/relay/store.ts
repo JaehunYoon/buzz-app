@@ -760,10 +760,15 @@ export function createChannelStore(
     state.snapshot = idleWindow(state.channelId);
     notify(windowListeners.get(state.channelId));
   }
-  function trim() {
+  /** Drop the oldest windows past the limit, never `opening`: a reader
+   * ensures its window before it subscribes, so while every older window has
+   * a mounted reader, the newest would otherwise be the first one free. */
+  function trim(opening?: WindowState) {
     while (windows.size > maxWindows) {
       const oldest = [...windows.values()].find(
-        (state) => !prepared || !windowListeners.get(state.channelId)?.size,
+        (state) =>
+          state !== opening &&
+          (!prepared || !windowListeners.get(state.channelId)?.size),
       );
       if (!oldest) break; // Never discard a mounted reader's anchor for speculation.
       evict(oldest);
@@ -799,7 +804,7 @@ export function createChannelStore(
       generation: 0,
     };
     windows.set(channelId, state);
-    trim();
+    trim(state);
     return state;
   }
   const authorized = (id: string) => discovery?.canAccess(id) ?? false;

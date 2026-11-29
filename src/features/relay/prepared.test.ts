@@ -117,6 +117,26 @@ describe("prepared channel working sets", () => {
     release();
     store.dispose();
   });
+  it("opens a new reader's window while every other window has a reader", async () => {
+    const { queries, next, store } = setup();
+    queries.ensureList();
+    next().respond(discovery(["a", "b"]));
+    await flush();
+    const release = queries.subscribeWindow("a", () => {});
+    queries.ensure("a");
+    next().respond(empty("a"));
+    await flush();
+    // A reader ensures its window before it subscribes to it.
+    queries.ensure("b");
+    const releaseB = queries.subscribeWindow("b", () => {});
+    next().respond(empty("b"));
+    await flush();
+    expect(queries.window("b").status).toBe("ready");
+    expect(queries.window("a").status).toBe("ready");
+    releaseB();
+    release();
+    store.dispose();
+  });
   it("hydrates only currently authorized signed records and reconciles deleted rows from a fresh response", async () => {
     const disk = memoryDisk([
       {

@@ -1668,8 +1668,10 @@
     gap: var(--space-row-gap);
   }
 
+  /* The title truncates down to a short floor before the actions wrap to
+     their own row, so a narrow pane keeps its actions beside its name. */
   .panel-header-title {
-    flex: 1 1 auto;
+    flex: 1 1 min(100%, var(--space-16));
     overflow: hidden;
   }
 

@@ -55,6 +55,8 @@ type SoloToolbarProps = {
   children?: ReactNode;
   /** The tab pane toggle, owned by the conversation page; it ends the header. */
   paneToggle?: ReactNode;
+  /** Closes the card, side by side; it follows the toggle. */
+  close?: ReactNode;
   /** Shows the chat in the main view, from a host that shows it elsewhere. */
   onOpen?: (() => void) | undefined;
   /** Absent where no host can finish a conversion. */
@@ -100,6 +102,7 @@ export function SoloToolbar({
   signal,
   children,
   paneToggle,
+  close,
   onOpen,
   onConvert,
   onLifecycle,
@@ -221,6 +224,7 @@ export function SoloToolbar({
         </MenuRoot>
       )}
       {!channel.archived && paneToggle}
+      {close}
       {sharing && (
         <ChannelMembersDialog
           key={channel.id}
