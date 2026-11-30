@@ -194,6 +194,10 @@ if that desktop app is up and running.
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
+- **Moderation.** Community owners, admins and moderators can **Remove
+  message** or **Time out member** from a message's More menu. A timed-out
+  member can still read until the timeout ends. Moderators can't act on owners,
+  admins or other moderators, and every action is recorded with who took it.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
   menu adds it to the pin list, up to 250. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the

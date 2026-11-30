@@ -204,6 +204,7 @@ it("keeps the Membership card registered in a native build", () => {
     relay: data,
     adminAccess: { membership },
     settingsCards,
+    conversation: { registerMessageAction: vi.fn() },
     effect: vi.fn(),
   } as unknown as Parameters<typeof apply>[0]);
   expect(settingsCards.register).toHaveBeenCalledExactlyOnceWith(
@@ -319,7 +320,7 @@ it("offers a native admin only member removal and surfaces the relay's refusal",
   await user.click(actions(member) as HTMLElement);
   expect(
     (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
-  ).toEqual(["Remove"]);
+  ).toEqual(["Make moderator", "Remove"]);
   await user.click(screen.getByRole("menuitem", { name: "Remove" }));
   await user.click(
     within(await screen.findByRole("alertdialog")).getByRole("button", {
