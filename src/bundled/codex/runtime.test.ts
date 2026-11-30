@@ -6644,8 +6644,14 @@ it("records a kept one-off thread before it waits on deleting expired ones", asy
   const f = fixture();
   f.attention.on = true;
   f.usage.on = true;
+  // The expired thread is this agent's own, kept on an earlier turn.
   await standaloneSessions(f.store, "codex", pubkey, () => 0).add("old");
   f.rollouts.add("old");
+  expect(
+    standaloneSessions(f.store, "codex", pubkey, () => 0)
+      .list()
+      .map(({ id }) => id),
+  ).toEqual(["old"]);
   const timer = {
     type: "timer",
     enabled: true,
@@ -6669,6 +6675,12 @@ it("records a kept one-off thread before it waits on deleting expired ones", asy
     await vi.waitFor(() =>
       expect(f.sent.some((wire) => wire.method === "thread/delete")).toBe(true),
     );
+    // The stalled delete is of that same agent's expired thread.
+    expect(
+      f.sent
+        .filter((wire) => wire.method === "thread/delete")
+        .map((wire) => wire.params),
+    ).toEqual([{ threadId: "old" }]);
     // The delete is stalled; the new thread's rollout is already recorded,
     // so a later turn can still delete it.
     expect(
