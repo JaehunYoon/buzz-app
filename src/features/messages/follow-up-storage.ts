@@ -230,16 +230,6 @@ export function followUpStorage(scope: string) {
         run,
       );
     },
-    async tryLock(id: string, run: () => void | Promise<void>) {
-      if (!navigator.locks) return;
-      await navigator.locks.request(
-        `buzz-follow-up:${scope}:${id}`,
-        { ifAvailable: true },
-        (lock) => {
-          if (lock) return run();
-        },
-      );
-    },
     async lock<T>(id: string, run: () => Promise<T>) {
       if (!navigator.locks)
         throw new Error(

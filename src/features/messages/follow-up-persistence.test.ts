@@ -515,10 +515,13 @@ it("durably removes a restored row, and retains it if removal fails", async () =
       throw new Error("Disk unavailable");
     });
   restarted.queue.remove(id);
-  expect(restarted.queue.snapshot()[0]?.error).toBe("Disk unavailable");
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.error).toBe("Disk unavailable"),
+  );
   expect(followUpStorage(scope).load()).toHaveLength(1);
   remove.mockRestore();
   restarted.queue.remove(id);
+  await vi.waitFor(() => expect(restarted.queue.snapshot()).toEqual([]));
   expect(fixture().queue.snapshot()).toEqual([]);
   expect(restarted.send).not.toHaveBeenCalled();
 });
@@ -904,7 +907,7 @@ it("cancels a local queued send while membership validation is pending", async (
   try {
     await vi.waitFor(() => expect(first.refresh).toHaveBeenCalledOnce());
     screen.getByRole("button", { name: "Remove queued message" }).click();
-    expect(first.queue.snapshot()).toEqual([]);
+    await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
     expect(followUpStorage(scope).has(id)).toBe(false);
   } finally {
     release();
@@ -1115,6 +1118,97 @@ it("cancels a deferred manual Send when its row is removed", async () => {
   await followUpStorage(scope).lockChat("chat", async () => {});
   expect(restarted.queue.snapshot()).toEqual([]);
   expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("never sends a row removed while its release is in flight", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  await first.owner.ready;
+  let reached!: () => void;
+  const inFlight = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+    reached();
+    await gate;
+    return undefined;
+  });
+  Object.assign(first.session, { outbox });
+  // The agent finishes: the release holds the chat and row locks, then waits
+  // on the outbox before its final checks.
+  first.finish();
+  await inFlight;
+  first.queue.remove(id);
+  open();
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  // A later restore from storage does not bring it back or send it.
+  window.dispatchEvent(new StorageEvent("storage"));
+  await releasesSettled(scope);
+  expect(first.queue.snapshot()).toEqual([]);
+  expect(first.send).not.toHaveBeenCalled();
+});
+
+it("removes a row once another holder of its lock lets go, and never sends it", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const holder = followUpStorage(scope).lock(id, () => gate);
+  first.queue.remove(id);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Remove waits for the holder instead of being dropped.
+  expect(first.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  open();
+  await holder;
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  first.finish();
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+});
+
+it("keeps a row removed while its admission waits for the chat lock gone", async () => {
+  const first = fixture();
+  let release!: () => void;
+  let held!: () => void;
+  const holding = new Promise<void>((resolve) => {
+    held = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const holder = followUpStorage(scope).lockChat("chat", async () => {
+    held();
+    await gate;
+  });
+  await holding;
+  const id = first.enqueue();
+  expect(first.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  first.queue.remove(id);
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  release();
+  await holder;
+  await admitted();
+  // The admission finds the row gone and saves nothing.
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  window.dispatchEvent(new StorageEvent("storage"));
+  await releasesSettled(scope);
+  expect(first.queue.snapshot()).toEqual([]);
+  first.finish();
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
 });
 
 it("unlocks Remove in an already-open window after the sending window abandons its handoff", async () => {

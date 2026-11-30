@@ -277,6 +277,9 @@ function createQueue(session: RelaySession) {
     else window.removeEventListener("storage", onStorage);
   }
   const publishing = new Set<string>();
+  // Rows the user removed, until the removal holds the row's lock. A release
+  // already past its awaits honors this before it publishes.
+  const removing = new Set<string>();
   // Rows checking their recipients before they take the chat lock.
   const releasing = new Set<string>();
   // Rows whose old delivery evidence is gone: they leave the locks and
@@ -584,6 +587,7 @@ function createQueue(session: RelaySession) {
         admitting.has(entry.id) ||
         releasing.has(entry.id) ||
         publishing.has(entry.id) ||
+        removing.has(entry.id) ||
         edits.has(entry.id)
       )
         return;
@@ -654,6 +658,7 @@ function createQueue(session: RelaySession) {
     if (
       !entries.includes(entry) ||
       publishing.has(entry.id) ||
+      removing.has(entry.id) ||
       edits.has(entry.id)
     )
       return;
@@ -749,7 +754,7 @@ function createQueue(session: RelaySession) {
       const livePredecessor = !!heldBy;
       // Ownership queries can yield to pauses, removals, and new activity.
       // Keep the final publication guards and claim in one synchronous step.
-      if (!entries.includes(entry)) return;
+      if (!entries.includes(entry) || removing.has(entry.id)) return;
       if (
         !requested.has(entry.id) &&
         (entry.restored ||
@@ -1254,11 +1259,21 @@ function createQueue(session: RelaySession) {
       }
       if (entry?.deliveryId || (entry?.sending && publishing.has(id))) return;
       if (entry?.message && storage && navigator.locks && !locked) {
-        await storage.tryLock(id, async () => {
-          await remove(id, true);
-          reconcileDelivery();
-          pump();
-        });
+        // A release or another window may hold the row's lock; wait for it
+        // rather than drop the click. Marking the row first keeps a release
+        // that is already past its awaits from publishing it meanwhile.
+        removing.add(id);
+        try {
+          await storage.lock(id, async () => {
+            await remove(id, true);
+            reconcileDelivery();
+            pump();
+          });
+        } finally {
+          removing.delete(id);
+        }
+        // A row the removal left in place may release again.
+        pump();
         return;
       }
       if (entry?.message && storage?.isSending(id)) {
