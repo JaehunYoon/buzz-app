@@ -17063,6 +17063,8 @@ it.each([
             screen.getByRole("button", { name: "Remove notes.txt" }),
           ).toBeVisible(),
         );
+      expect(h.input().readOnly).toBe(false);
+      expect(screen.queryByText("Saving…")).toBeNull();
       expect(h.messages.send).not.toHaveBeenCalled();
       expect(
         screen.queryByRole("region", { name: "Queued follow-ups" }),
@@ -20110,4 +20112,58 @@ it("unlocks a queued draft whose save fails, with its text still in place", asyn
   expect(
     await screen.findByText("Could not save the queued message."),
   ).toBeInTheDocument();
+});
+
+it("keeps the submitted draft locked when the composer reopens before admission", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  expect(h.input().readOnly).toBe(true);
+  h.remount();
+  expect(h.input()).toHaveValue("Keep typing");
+  const stillLocked = h.input().readOnly;
+  h.submit();
+  await act(async () => settle(true));
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  const saved = followUpStorage(h.session.scope as string).load();
+  expect(saved.map((row) => row.text)).toEqual(["Keep typing"]);
+  expect(stillLocked).toBe(true);
+});
+
+it("unlocks a reopened composer when the held save fails, with the draft still there", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.remount();
+  expect(h.input().readOnly).toBe(true);
+  expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
+  await act(async () => settle(false));
+  await waitFor(() => expect(h.input().readOnly).toBe(false));
+  expect(screen.queryByText("Saving…")).toBeNull();
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(followUpStorage(h.session.scope as string).load()).toEqual([]);
+});
+
+it("unlocks the composer once a background attachment has queued", async () => {
+  const { h, settle } = queuedDmSave();
+  const upload = deferred<ReturnType<typeof uploadDescriptor>>();
+  const startUpload = vi.fn(() => upload.promise);
+  Object.assign(h.session, { attachments: { upload: startUpload } });
+  h.remount();
+  attachByPaste(h.input());
+  await waitFor(() => expect(startUpload).toHaveBeenCalled());
+  act(() => h.commands().insertText("Draft with attachment"));
+  h.submit();
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  upload.resolve(uploadDescriptor());
+  const queue = await screen.findByRole("region", {
+    name: "Queued follow-ups",
+  });
+  expect(queue).toHaveTextContent("Draft with attachment");
+  settle(true);
+  await waitFor(() => expect(followUpStorage("scope").load()).toHaveLength(1));
+  await waitFor(() => expect(h.input().readOnly).toBe(false));
+  expect(screen.queryByText("Saving…")).toBeNull();
 });

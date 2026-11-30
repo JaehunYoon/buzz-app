@@ -266,6 +266,43 @@ const acceptedDrafts = new WeakMap<
   ComposerSession,
   Map<string, AcceptedDraft>
 >();
+// Queued follow-up saves still in flight, by session and draft. A composer
+// that mounts while its draft is saving starts locked, so the draft on screen
+// cannot be queued twice. Memory only: a reload never leaves "Saving…" stuck.
+const savingDrafts = new WeakMap<ComposerSession, Map<string, number>>();
+const savingListeners = new Set<() => void>();
+function subscribeSaving(listener: () => void) {
+  savingListeners.add(listener);
+  return () => {
+    savingListeners.delete(listener);
+  };
+}
+function draftSaving(session: ComposerSession, key: string) {
+  return !!savingDrafts.get(session)?.get(key);
+}
+/** Marks a draft as saving until `save` settles, mounted composer or not. */
+function holdWhileSaving<T>(
+  session: ComposerSession,
+  key: string,
+  save: Promise<T>,
+) {
+  let byKey = savingDrafts.get(session);
+  if (!byKey) {
+    byKey = new Map();
+    savingDrafts.set(session, byKey);
+  }
+  const held = byKey;
+  held.set(key, (held.get(key) ?? 0) + 1);
+  for (const listener of savingListeners) listener();
+  const release = () => {
+    const left = (held.get(key) ?? 1) - 1;
+    if (left > 0) held.set(key, left);
+    else held.delete(key);
+    for (const listener of savingListeners) listener();
+  };
+  save.then(release, release);
+  return save;
+}
 type RecoveredSend = {
   draft: MentionDraft;
   picks?: DraftPicks;
@@ -640,9 +677,6 @@ function Composer({
   );
   const disabled = requestedDisabled || readOnly;
   const [sending, setSending] = useState(false);
-  // A queued follow-up is saving. The editor is read-only until the save
-  // lands or fails, so nothing typed meanwhile is dropped or replaced.
-  const [savingFollowUp, setSavingFollowUp] = useState(false);
   const sendAttempt = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => sendAttempt.current?.abort(), []);
   useLayoutEffect(() => {
@@ -696,6 +730,12 @@ function Composer({
   const host = fullSession(session);
   const agentChoices = inviteAgents || solo;
   const recoveryKey = `${scope}:${draftKey}`;
+  // A queued follow-up of this draft is saving, from this mount or an earlier
+  // one. The editor is read-only until the save lands or fails, so nothing
+  // typed meanwhile is dropped and the draft on screen is not queued twice.
+  const savingFollowUp = useSyncExternalStore(subscribeSaving, () =>
+    draftSaving(session, recoveryKey),
+  );
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
     if (submission) return;
@@ -3729,6 +3769,7 @@ function Composer({
       const publish = (
         uploaded: readonly UploadedAttachment[],
         validated = false,
+        background = false,
       ) => {
         if (compactingNow(recipients))
           throw new Error("Wait for compaction to finish, or interrupt it.");
@@ -3800,8 +3841,7 @@ function Composer({
             ? { row: forwarded.row, name: forwarded.name }
             : undefined,
         );
-        setSavingFollowUp(true);
-        return followUpQueue(host).submit(
+        const save = followUpQueue(host).submit(
           {
             ...message,
             message,
@@ -3821,6 +3861,11 @@ function Composer({
           },
           validated,
         );
+        // Only a save this submit awaits holds the editor. A background
+        // upload's save comes after its draft was already cleared.
+        return background || !(save instanceof Promise)
+          ? save
+          : holdWhileSaving(session, recoveryKey, save);
       };
       let id: string | undefined;
       if (capturedAttachments.length && !fullSession(session)) {
@@ -3855,7 +3900,7 @@ function Composer({
           capturedAttachments,
           async (uploaded) => {
             // Report a synchronous publication before the new row can render.
-            const result = publish(uploaded);
+            const result = publish(uploaded, false, true);
             const sent = typeof result === "string" ? result : await result;
             if (sent) answered();
             if (sent && live.current) onSend?.(sent);
@@ -4021,7 +4066,6 @@ function Composer({
     } finally {
       admission.current = false;
       if (locked && input.current) input.current.readOnly = false;
-      if (live.current) setSavingFollowUp(false);
       if (sendAttempt.current === attempt) {
         // A change saved elsewhere during an attempt that did not send is a
         // conflict even if its notification arrives after the attempt ends.
