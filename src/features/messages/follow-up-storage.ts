@@ -168,6 +168,22 @@ export function followUpStorage(scope: string) {
     remove(id: string) {
       clearView(scope, key(id));
       clearView(scope, `follow-up-held:${id}`);
+      clearView(scope, `follow-up-removed:${id}`);
+    },
+    /**
+     * A Remove click, saved before it waits for the row's lock. The window
+     * holding the lock reads it at its final publication guard and drops the
+     * row instead of sending it.
+     */
+    requestRemoval(id: string) {
+      if (!writeView(scope, `follow-up-removed:${id}`, true))
+        throw new Error("Could not remove the queued message. Try again.");
+    },
+    removalRequested(id: string) {
+      return readView<unknown>(scope, `follow-up-removed:${id}`, null) === true;
+    },
+    clearRemoval(id: string) {
+      clearView(scope, `follow-up-removed:${id}`);
     },
     /** A row behind an unresolved hand-off waits for its own Send, across restarts. */
     held(id: string) {

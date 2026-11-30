@@ -3660,3 +3660,107 @@ describe("Stop pause, chat-lock admission and recovery", () => {
     });
   });
 });
+
+it("drops a row another window removed while this one held its lock before the handoff", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  await first.owner.ready;
+  let reached!: () => void;
+  const inFlight = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+    reached();
+    await gate;
+    return undefined;
+  });
+  Object.assign(first.session, { outbox });
+  first.finish();
+  await inFlight;
+  const removed = second.queue.remove(id);
+  open();
+  await removed;
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(first.queue.snapshot()).toEqual([]);
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+});
+
+it("tells the user a Remove came too late because another window already handed the message off", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  // The message is in the Outbox, but the row's cleanup fails: the row stays
+  // with the message's delivery behind it.
+  const outbox = { ...first.owner.outbox };
+  vi.spyOn(outbox, "recover").mockImplementation(async () => {
+    await gate;
+    throw new Error("Could not clean up the queue");
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  // This window has not heard of the handoff yet, so Remove is still enabled.
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Remove queued message",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
+  second.queue.remove(id);
+  open();
+  expect((await screen.findByRole("status")).textContent).toBe(
+    "Already sending, so it can’t be removed.",
+  );
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id]);
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+  expect(first.send).toHaveBeenCalledOnce();
+});
+
+it("finishes a Remove another window saved and never completed", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  // The other window saved its Remove and closed before it took the lock.
+  followUpStorage(scope).requestRemoval(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+  first.finish();
+  await releasesSettled(scope);
+  expect(first.send).not.toHaveBeenCalled();
+});

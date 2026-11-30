@@ -29,6 +29,8 @@ type Entry = {
   resumeCancelled?: boolean;
   predecessorRemoved?: boolean;
   sending?: boolean;
+  /** A Remove found the message already handed off, so it stays. */
+  removeDeclined?: true;
   ready?(): boolean;
   beforeRelease?(): Promise<void>;
   beforePublish?(): void;
@@ -245,6 +247,26 @@ function createQueue(session: RelaySession) {
             (!!entry.deliveryId ||
               saved.find((row) => row.id === entry.id)?.sending === true);
       }
+      // A Remove another window saved and never finished, because it closed
+      // first, still ends its row. This window finishes it.
+      const stranded = entries
+        .filter(
+          (entry) =>
+            entry.message &&
+            !admitting.has(entry.id) &&
+            !entry.removeDeclined &&
+            storage.removalRequested(entry.id),
+        )
+        .map((entry) => entry.id);
+      if (stranded.length)
+        queueMicrotask(() => {
+          for (const id of stranded)
+            if (!removing.has(id) && entries.some((item) => item.id === id))
+              void remove(id).then(() => {
+                reconcileDelivery();
+                pump();
+              });
+        });
       restorePauses();
       storageError = undefined;
       refreshSending();
@@ -755,6 +777,15 @@ function createQueue(session: RelaySession) {
       // Ownership queries can yield to pauses, removals, and new activity.
       // Keep the final publication guards and claim in one synchronous step.
       if (!entries.includes(entry) || removing.has(entry.id)) return;
+      // Another window's Remove, saved before this guard, ends the row here.
+      // That window waits for this lock to drop the row; this one holds it.
+      if (storage && entry.message && storage.removalRequested(entry.id)) {
+        storage.remove(entry.id);
+        requested.delete(entry.id);
+        approvals.delete(entry.id);
+        entries = entries.filter((item) => item !== entry);
+        return;
+      }
       if (
         !requested.has(entry.id) &&
         (entry.restored ||
@@ -1257,13 +1288,18 @@ function createQueue(session: RelaySession) {
         }
         if (!(await clearDismissed(entry))) return;
       }
-      if (entry?.deliveryId || (entry?.sending && publishing.has(id))) return;
+      if (entry?.deliveryId || (entry?.sending && publishing.has(id))) {
+        declineRemoval(entry);
+        return;
+      }
       if (entry?.message && storage && navigator.locks && !locked) {
         // A release or another window may hold the row's lock; wait for it
         // rather than drop the click. Marking the row first keeps a release
-        // that is already past its awaits from publishing it meanwhile.
+        // in this window that is already past its awaits from publishing it
+        // meanwhile; the saved request does the same for another window's.
         removing.add(id);
         try {
+          storage.requestRemoval(id);
           await storage.lock(id, async () => {
             await remove(id, true);
             reconcileDelivery();
@@ -1271,6 +1307,12 @@ function createQueue(session: RelaySession) {
           });
         } finally {
           removing.delete(id);
+          // A row that outlived the request no longer has one pending.
+          try {
+            storage.clearRemoval(id);
+          } catch {
+            // Nothing saved to clear.
+          }
         }
         // A row the removal left in place may release again.
         pump();
@@ -1281,8 +1323,7 @@ function createQueue(session: RelaySession) {
         const receipt = await session.outbox.recovery(followUpRecovery(id).key);
         if (receipt) {
           entry.deliveryId = receipt.event.id;
-          entry.sending = true;
-          emit();
+          declineRemoval(entry);
           return;
         }
       }
@@ -1300,6 +1341,13 @@ function createQueue(session: RelaySession) {
           : item,
       );
     }
+    emit();
+  }
+  /** The message is already sent: it stays, and the row says so. */
+  function declineRemoval(entry: Entry) {
+    entry.sending = true;
+    entry.removeDeclined = true;
+    entries = [...entries];
     emit();
   }
   function refreshSending() {

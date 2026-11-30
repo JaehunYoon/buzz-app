@@ -140,7 +140,14 @@ export function QueuedFollowUps({
                 }}
               />
               {entry.sending && !entry.error && (
-                <p className="text-caption">Sending…</p>
+                <p
+                  className="text-caption"
+                  role={entry.removeDeclined ? "status" : undefined}
+                >
+                  {entry.removeDeclined
+                    ? "Already sending, so it can’t be removed."
+                    : "Sending…"}
+                </p>
               )}
               {entry.restored && !pause && !entry.sending && !entry.error && (
                 <p className="text-caption">
