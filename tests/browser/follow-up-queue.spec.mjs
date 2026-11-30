@@ -17,7 +17,7 @@ test.use({
 
 // Real host wiring, keyboard send, queued-row geometry and native agent completion
 // projection. External work and relay identities are controlled test fixtures.
-test("Solo queues follow-ups, keeps typing intact, and offers Send now", async ({
+test("Solo queues follow-ups, locks the draft while one saves, and offers Send now", async ({
   page,
   app,
 }, testInfo) => {
@@ -27,6 +27,12 @@ test("Solo queues follow-ups, keeps typing intact, and offers Send now", async (
   await editor.press("Enter");
   const queue = page.getByRole("region", { name: "Queued follow-ups" });
   await expect(queue).toContainText("Queued follow-up");
+  // The draft is read-only while the queued row saves; typing resumes after.
+  await expect(editor).toHaveAttribute("contenteditable", "true");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Saving…" }),
+  ).toHaveCount(0);
+  await expect(editor).not.toContainText("Queued follow-up");
   await editor.press("End");
   await editor.pressSequentially("Keep typing");
   for (const colorScheme of ["light", "dark"]) {
@@ -158,6 +164,7 @@ test("Solo queues follow-ups, keeps typing intact, and offers Send now", async (
     .toBe(2);
   await editor.press("Enter");
   await expect(queue).toContainText("Keep typing");
+  await expect(editor).toHaveAttribute("contenteditable", "true");
   await editor.pressSequentially("Next keyboard send");
   await editor.press("Enter");
   await expect(queue).toContainText("Next keyboard send");

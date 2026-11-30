@@ -640,6 +640,9 @@ function Composer({
   );
   const disabled = requestedDisabled || readOnly;
   const [sending, setSending] = useState(false);
+  // A queued follow-up is saving. The editor is read-only until the save
+  // lands or fails, so nothing typed meanwhile is dropped or replaced.
+  const [savingFollowUp, setSavingFollowUp] = useState(false);
   const sendAttempt = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => sendAttempt.current?.abort(), []);
   useLayoutEffect(() => {
@@ -1692,6 +1695,7 @@ function Composer({
     disabled ||
     admitting ||
     sending ||
+    savingFollowUp ||
     !!accepted ||
     !!submission?.locked ||
     (editing.target && (editing.locked || editDisabled)) ||
@@ -3379,6 +3383,11 @@ function Composer({
       (ownSoloConversation || !!dmAgent) &&
       !threadRootId &&
       followUpBehaviorPreference() === "queue";
+    // A send that may queue locks the editor now, before anything is awaited:
+    // the draft it captured is cleared only after the save lands, so keys
+    // typed in between would be wiped. The lock lifts when the attempt ends.
+    const locked = queueable && !submission && !!input.current;
+    if (locked && input.current) input.current.readOnly = true;
     try {
       const tokens = draftTokens(captured);
       messageTokenTags(tokens);
@@ -3791,6 +3800,7 @@ function Composer({
             ? { row: forwarded.row, name: forwarded.name }
             : undefined,
         );
+        setSavingFollowUp(true);
         return followUpQueue(host).submit(
           {
             ...message,
@@ -4010,6 +4020,8 @@ function Composer({
         setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       admission.current = false;
+      if (locked && input.current) input.current.readOnly = false;
+      if (live.current) setSavingFollowUp(false);
       if (sendAttempt.current === attempt) {
         // A change saved elsewhere during an attempt that did not send is a
         // conflict even if its notification arrives after the attempt ends.
@@ -4788,6 +4800,11 @@ function Composer({
           {!editing.target && compacting && (
             <p className={styles.composerStatus} role="status">
               Compacting session…
+            </p>
+          )}
+          {savingFollowUp && (
+            <p className={styles.composerStatus} role="status">
+              Saving…
             </p>
           )}
           {pasteTooLong && (

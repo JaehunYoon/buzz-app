@@ -93,6 +93,7 @@ import { registerMessageList } from "./message-selection";
 import { setEditWithUpArrowPreference } from "./edit-key-preference";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import { followUpQueue } from "./follow-up-queue";
+import { followUpStorage } from "./follow-up-storage";
 import { keypair, metadata, roster, signed } from "../relay/testing";
 import type { EventTemplate } from "nostr-tools";
 import type { RelayEvent } from "../relay/events";
@@ -19980,3 +19981,133 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+/** An owner's DM with an agent that is working, so a follow-up queues, and a
+ * chat lock the test holds: the queued row shows while its save waits. */
+function queuedDmSave() {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const choice = { ...first, managed: true };
+  const choices = {
+    ...real.snapshot(),
+    complete: true,
+    identities: [choice],
+    selectable: [choice],
+  };
+  const activity = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => choices },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: () => () => {},
+      snapshot: () => activity,
+    },
+  });
+  let settle!: (saved: boolean) => void;
+  const gate = new Promise<boolean>((resolve) => {
+    settle = resolve;
+  });
+  const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  onTestFinished(() => {
+    if (locks) Object.defineProperty(navigator, "locks", locks);
+    else delete (navigator as { locks?: unknown }).locks;
+  });
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: async (
+        name: string,
+        options: unknown,
+        callback?: (lock: unknown) => unknown,
+      ) => {
+        if (!callback && name.startsWith("buzz-follow-up-chat:")) {
+          if (!(await gate))
+            throw new Error("Could not save the queued message.");
+        }
+        return callback ? callback({}) : (options as () => unknown)();
+      },
+    },
+  });
+  return { h, settle };
+}
+
+it("locks the draft while a queued follow-up saves, then clears it", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  // A key pressed in the same task as Enter, before the composer renders the
+  // send, is refused rather than taken and then wiped when the save lands.
+  let typed: unknown;
+  act(() => {
+    fireEvent.submit(within(h.container).getByRole("form"));
+    typed = h.input().insertText("x");
+  });
+  expect(typed).toBe(false);
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  // The save is still waiting on the chat lock: the draft is read-only and
+  // says so.
+  expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
+  expect(h.input().readOnly).toBe(true);
+  expect(h.input()).toHaveValue("Keep typing");
+  settle(true);
+  await waitFor(() => expect(h.input().readOnly).toBe(false));
+  expect(screen.queryByText("Saving…")).toBeNull();
+  expect(h.input()).toHaveValue("");
+  expect(
+    followUpStorage(h.session.scope as string)
+      .load()
+      .map((row) => row.text),
+  ).toEqual(["Keep typing"]);
+  // The next message types and queues whole.
+  await h.user.type(h.input(), "abcdef");
+  expect(h.input()).toHaveValue("abcdef");
+});
+
+it("unlocks a queued draft whose save fails, with its text still in place", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  expect(h.input().readOnly).toBe(true);
+  settle(false);
+  await waitFor(() => expect(h.input().readOnly).toBe(false));
+  expect(screen.queryByText("Saving…")).toBeNull();
+  expect(
+    screen.queryByRole("region", { name: "Queued follow-ups" }),
+  ).toBeNull();
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(
+    await screen.findByText("Could not save the queued message."),
+  ).toBeInTheDocument();
+});
