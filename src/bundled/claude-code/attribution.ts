@@ -49,7 +49,8 @@ const SOURCES = [
 ] as const;
 const FLAG = "flagSettings";
 const POLICY = "policySettings";
-/** The one flag env key Buzz writes. */
+/** The flag env key attribution writes. Buzz may also keep a conversation's
+ * variables there, which `readSettings` is told are Buzz's too. */
 export const HEADERS = "ANTHROPIC_CUSTOM_HEADERS";
 
 /** What a process's settings say now, read at each new turn. */
@@ -62,9 +63,9 @@ export type Settings = Readonly<{
   provider: boolean;
   /** A managed policy sets custom headers, which outrank Buzz's. */
   policy: boolean;
-  /** The flag layer's env holds any key, or any but Buzz's one. Replacing
-   * it drops every other key, so Buzz writes it only when it holds none
-   * before Buzz's first write, and none but Buzz's after. */
+  /** The flag layer's env holds any key not Buzz's, or any but Buzz's
+   * headers. Replacing it drops every other key, so Buzz writes it only when
+   * it holds none before Buzz's first write, and none but Buzz's after. */
   flag: Readonly<{ any: boolean; others: boolean }>;
   /** Claude's inherited env sets custom headers, which its settings don't
    * report; undefined when that couldn't be checked. */
@@ -88,7 +89,11 @@ export const refused = (message: string) => `${NOTICE}: ${message}`;
 
 /** Claude's `get_settings` answer, read by source; undefined when it failed,
  * isn't shaped as expected or names a source whose rank isn't known. */
-export function readSettings(answer: unknown): Settings | undefined {
+export function readSettings(
+  answer: unknown,
+  /** Other flag env keys Buzz wrote: the conversation's variables. */
+  buzz: readonly string[] = [],
+): Settings | undefined {
   const response = field(answer, "response");
   const effective = field(field(response, "effective"), "env") ?? {};
   const sources = field(response, "sources");
@@ -107,6 +112,9 @@ export function readSettings(answer: unknown): Settings | undefined {
     const value = field(env, name);
     return typeof value === "string" ? value : undefined;
   };
+  const flagKeys = Object.keys(envs.get(FLAG) ?? {}).filter(
+    (name) => !buzz.includes(name),
+  );
   const own = SOURCES.filter((name) => name !== FLAG && name !== POLICY)
     .map((name) => text(envs.get(name), HEADERS))
     .filter((value) => value !== undefined);
@@ -118,10 +126,8 @@ export function readSettings(answer: unknown): Settings | undefined {
     ),
     policy: text(envs.get(POLICY), HEADERS) !== undefined,
     flag: {
-      any: Object.keys(envs.get(FLAG) ?? {}).length > 0,
-      others: Object.keys(envs.get(FLAG) ?? {}).some(
-        (name) => name !== HEADERS,
-      ),
+      any: flagKeys.length > 0,
+      others: flagKeys.some((name) => name !== HEADERS),
     },
   };
 }

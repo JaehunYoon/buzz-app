@@ -54,6 +54,8 @@ function sessions(
     env: Record<string, string>;
     resumed: (sessionId: string, systemPrompt: string) => void;
     agent: Readonly<{ pubkey: string; relay: string }>;
+    /** Each conversation's variables for its commands. */
+    context: Readonly<Record<string, string>>;
     /** The host refuses every process, as at its process limit. */
     full: boolean;
     room: () => Promise<boolean>;
@@ -95,6 +97,7 @@ function sessions(
         model: current,
         ...(options.tools ? { tools: options.tools } : {}),
         ...(options.agent ? { agent: options.agent } : {}),
+        ...(options.context ? { context: options.context } : {}),
       };
     },
     fingerprint: () => model,
@@ -1567,6 +1570,42 @@ it("attributes a new conversation on the adopted spare and saves its binding bes
   // The next turn is given the binding saved beside its session.
   await pool.deliver("c/root", "again", 11, { attribute });
   expect(seen).toEqual([undefined, VECTOR_BINDING]);
+});
+
+it("attributes a spare given its conversation's variables, and keeps them", async () => {
+  const context = { BUZZ_CHANNEL_ID: "channel-1", BUZZ_THREAD_ID: "root-1" };
+  const { pool, spare, claudes } = withSpare({
+    env: {
+      ANTHROPIC_BASE_URL: "https://gateway.example/ai-gateway/anthropic",
+      ANTHROPIC_CUSTOM_HEADERS: "x-keep: configured",
+    },
+    context,
+  });
+  spare.warm({ cwd: "/work", model: "opus" });
+  await flush();
+  const notices: unknown[] = [];
+  const attribute = vi.fn(async (process: ClaudeProcess) => {
+    notices.push(
+      await process.attribute({
+        origin: "https://gateway.example",
+        profile: VECTOR_PROFILE,
+        headers: { [VECTOR_PROFILE.headers.launcher_client]: "client-a" },
+      }),
+    );
+    return VECTOR_BINDING;
+  });
+  await pool.deliver("c/root", "hello", 10, { attribute });
+  await pool.deliver("c/root", "again", 11, { attribute });
+  const [used] = claudes();
+  // The variables Buzz put in the flag layer are not someone else's env, so
+  // attribution goes ahead, and its writes carry them along.
+  expect(notices).toEqual([undefined, undefined]);
+  expect(used?.headers).toEqual([
+    "x-keep: configured\nx-gw-launcher-client: client-a",
+    "x-keep: configured\nx-gw-launcher-client: client-a",
+  ]);
+  expect(used?.flagEnv).toMatchObject(context);
+  expect(used?.shellEnvs).toEqual([context, context]);
 });
 
 it("gives a resumed session only the binding saved beside it", async () => {

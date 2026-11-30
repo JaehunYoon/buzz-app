@@ -242,10 +242,6 @@ export function fakeSpawn(
           typeof level === "string"
         )
           fake.effort = level;
-        const env = (request.settings as Record<string, unknown> | undefined)
-          ?.env as Record<string, string> | undefined;
-        if (request.subtype === "apply_flag_settings" && env)
-          Object.assign(fake.shellEnv, env);
         if (request.subtype === "set_model")
           fake.model = flag("--model") ?? "default";
         if (
@@ -268,6 +264,9 @@ export function fakeSpawn(
             return;
           }
           fake.flagEnv = { ...env };
+          // Its commands keep a value no settings set any more.
+          for (const [name, value] of Object.entries(env))
+            if (name.startsWith("BUZZ_")) fake.shellEnv[name] = value;
         }
         if (request.subtype === "interrupt" && fake.interruptError) {
           fake.emit({
