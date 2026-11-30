@@ -76,7 +76,14 @@ export function QueuedFollowUps({
   const sentAfterStop = !pause && notice?.sentBeforeStop;
   // A Remove that came too late is reported after its row leaves, too.
   const removeTooLate = notice?.removeTooLate;
-  if (!entries.length && !storageError && !sentAfterStop && !removeTooLate)
+  const removeGone = notice?.removeGone;
+  if (
+    !entries.length &&
+    !storageError &&
+    !sentAfterStop &&
+    !removeTooLate &&
+    !removeGone
+  )
     return null;
   return (
     <section
@@ -132,6 +139,11 @@ export function QueuedFollowUps({
       {removeTooLate && (
         <p className="text-caption" role="status">
           Already sending, so it can’t be removed.
+        </p>
+      )}
+      {removeGone && (
+        <p className="text-caption" role="status">
+          This message is no longer queued.
         </p>
       )}
       <ol className={styles.list}>

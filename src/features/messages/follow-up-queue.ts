@@ -53,6 +53,11 @@ export type FollowUpNotice = Readonly<{
   resumeUnsaved?: true;
   /** A Remove came after its message was handed off, so it was sent. */
   removeTooLate?: true;
+  /**
+   * A Remove came after the row had already left the queue in another window,
+   * which may have sent or removed it.
+   */
+  removeGone?: true;
 }>;
 const DM_QUEUE_LIMIT = 20;
 
@@ -119,6 +124,9 @@ function createQueue(session: RelaySession) {
   // The note outlives the row, which leaves once the send lands, until the
   // next message in the chat.
   const removeNotices = new Set<string>();
+  // Chats where a Remove found its row already gone: another window sent it
+  // or removed it, and this one cannot tell which.
+  const goneNotices = new Set<string>();
   let noticeKey = "";
   let noticeView: ReadonlyMap<string, FollowUpNotice> = new Map();
   function notices() {
@@ -129,6 +137,7 @@ function createQueue(session: RelaySession) {
       [...stopNotices].sort(),
       failed.sort(),
       [...removeNotices].sort(),
+      [...goneNotices].sort(),
     ]);
     if (key === noticeKey) return noticeView;
     noticeKey = key;
@@ -139,6 +148,9 @@ function createQueue(session: RelaySession) {
       view.set(channelId, { ...view.get(channelId), resumeUnsaved: true });
     for (const channelId of removeNotices)
       view.set(channelId, { ...view.get(channelId), removeTooLate: true });
+    for (const channelId of goneNotices)
+      if (!removeNotices.has(channelId))
+        view.set(channelId, { ...view.get(channelId), removeGone: true });
     noticeView = view;
     return noticeView;
   }
@@ -1311,6 +1323,9 @@ function createQueue(session: RelaySession) {
         // meanwhile; the saved request does the same for another window's.
         removing.add(id);
         try {
+          // This window may still show a row another window already sent and
+          // cleaned up, or removed, before the change reached it here.
+          const gone = !storage.has(id);
           storage.requestRemoval(id);
           // A window that took the row for sending before the request was
           // saved never reads it. If that send lands while this waits, its
@@ -1318,8 +1333,11 @@ function createQueue(session: RelaySession) {
           // late. A row still marked sending after the wait is judged below.
           const handedOff = storage.isSending(id);
           await storage.lock(id, async () => {
-            if (handedOff && !storage.has(id)) {
-              removeNotices.add(entry.channelId);
+            if ((handedOff || gone) && !storage.has(id)) {
+              // Only a row seen handed off, or with a delivery receipt, is
+              // known to be sent. Otherwise the note stays neutral.
+              const sent = handedOff || (await deliveredReceipt(id));
+              (sent ? removeNotices : goneNotices).add(entry.channelId);
               emit();
             }
             await remove(id, true);
@@ -1363,6 +1381,14 @@ function createQueue(session: RelaySession) {
       );
     }
     emit();
+  }
+  /** Whether the outbox holds a send receipt for this row. */
+  async function deliveredReceipt(id: string) {
+    try {
+      return !!(await session.outbox?.recovery(followUpRecovery(id).key));
+    } catch {
+      return false;
+    }
   }
   /**
    * The message is already sent: its row stays until the send lands, and the
@@ -1473,6 +1499,7 @@ function createQueue(session: RelaySession) {
       const retired = [
         stopNotices.delete(entry.channelId),
         removeNotices.delete(entry.channelId),
+        goneNotices.delete(entry.channelId),
       ];
       if (retired.some(Boolean)) emit();
       if (entry.message && (!storage || storageError))
