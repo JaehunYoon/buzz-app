@@ -1,3 +1,6 @@
+import type { CommunityMembership } from "../moderation/membership";
+import { useSharedChannelCreation } from "../moderation/channel-creation";
+import { communityFromScope } from "../../features/relay/gifs";
 import {
   newMessageTarget,
   starredMessageTarget,
@@ -308,6 +311,7 @@ export function ChannelInventory({
   chatIcons,
   chatMenus,
   pages,
+  membership,
   render,
 }: {
   relay: RelayData;
@@ -330,8 +334,16 @@ export function ChannelInventory({
   chatMenus?: ContributionReader<ChatMenu> | undefined;
   /** Sidebar-placed pages, shown as one orderable Plugins section. */
   pages?: ReactNode;
+  /** The viewer's community roster, for the shared-channel creation policy. */
+  membership?: CommunityMembership | undefined;
   render(inventory: Inventory): ReactNode;
 }) {
+  const sharedCreation = useSharedChannelCreation(
+    communityFromScope(scope) ?? undefined,
+    membership,
+  );
+  const channelAvailable =
+    queries.channelCreation.available && sharedCreation.allowed;
   const registeredSections = useSyncExternalStore(
     contributedSections?.subscribe ?? noSubscription,
     contributedSections?.snapshot ?? noSidebarSections,
@@ -2163,7 +2175,7 @@ export function ChannelInventory({
       scope={scope}
       id={placement.project ?? "starred"}
       name={name}
-      channelAvailable={queries.channelCreation.available}
+      channelAvailable={channelAvailable}
       dmAvailable={queries.directMessages.available}
       menuAnchor={menuAnchor}
       choose={(action, trigger) => {
@@ -2494,7 +2506,7 @@ export function ChannelInventory({
                         createChannel={
                           section.key === "channels"
                             ? {
-                                available: queries.channelCreation.available,
+                                available: channelAvailable,
                                 open: (trigger) => {
                                   createChannelTrigger.current = trigger;
                                   setInitialStarred(false);

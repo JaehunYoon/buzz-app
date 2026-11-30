@@ -1,3 +1,4 @@
+import type { CommunityMembership } from "../moderation/membership";
 import { teamSidebarSlotsReady, teamSidebarSource } from "./TeamSidebarSource";
 import { soloSidebarSource } from "./SoloSidebarSource";
 import { SidebarSectionSlotView } from "../../features/channel-navigation/SidebarSectionSources";
@@ -87,6 +88,8 @@ export type MessagesSidebarProps = Pick<
   federatedIdentity?: FederatedIdentity;
   /** Joined communities, so a sign-in switch names the ones it affects. */
   memberships?: readonly Membership[] | undefined;
+  /** The viewer's community roster, for the shared-channel creation policy. */
+  membership?: CommunityMembership | undefined;
   relay: RelayData;
   navigator: Navigation;
   agents?: Agents | undefined;
@@ -200,6 +203,7 @@ function ScopedSidebar({
           sidebarRows={props.sidebarRows}
           chatIcons={props.chatIcons}
           chatMenus={props.chatMenus}
+          membership={props.membership}
           cached={!!connection.cached}
           chatsOnly={!!restriction}
           layoutReady={committedSlots?.generation === slotGeneration}

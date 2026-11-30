@@ -12,6 +12,7 @@ import { newer, hasTag, tag, type RelayEvent } from "./events";
 import type { ChannelSummary } from "./contracts";
 import { channelIdentity } from "./channel-labels";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import { officialMetadata } from "./official";
 
 const names = new WeakMap<RelayEvent, string | undefined>();
 /** Display name from signed channel metadata; the content body overrides the tag. */
@@ -511,6 +512,11 @@ export class DiscoveryState {
     const event = this.metadata.get(id);
     return !!event && event.tags.some(([name]) => name === "auto_join");
   }
+  /** Relay-published official designation (NIP-32 `buzz.community` label). */
+  official(id: string): boolean {
+    const event = this.metadata.get(id);
+    return !!event && officialMetadata(event);
+  }
   isSolo(id: string): boolean {
     if (this.starting.has(id)) return true;
     const event = this.metadata.get(id);
@@ -610,6 +616,7 @@ export class DiscoveryState {
       ...(this.hidden(id) ? { hidden: true } : {}),
       ...(this.isPrivate(id) ? { private: true } : {}),
       ...(this.autoJoin(id) ? { autoJoin: true } : {}),
+      ...(this.official(id) ? { official: true } : {}),
       ...(channelType ? { channelType } : {}),
       ...(channelType === "solo" && event
         ? { updatedAt: event.created_at }
