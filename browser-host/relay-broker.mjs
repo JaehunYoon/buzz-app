@@ -51,6 +51,7 @@ import {
   adminReason,
   claimReason,
   inviteListPath,
+  communitySettingsCommand,
   inviteRequest,
   memberCommand,
   revokeRequest,
@@ -1417,6 +1418,9 @@ export function relayBrokerPlugin({
                     ? info.name
                     : undefined,
                 icon: info?.icon,
+                ...(info?.channel_creation === "maintainers"
+                  ? { channel_creation: "maintainers" }
+                  : {}),
               });
             const gifSearchPath = relayKlipySearchPath(info);
             if (gifSearchPath)
@@ -2632,6 +2636,7 @@ export function relayBrokerPlugin({
               "/api/relay/invites",
               "/api/relay/invite-revoke",
               "/api/relay/member",
+              "/api/relay/settings",
               "/api/relay/leave",
               "/api/relay/gifs",
               "/api/relay/profile-search",
@@ -2947,7 +2952,10 @@ export function relayBrokerPlugin({
           const invite = route === "/api/relay/invite";
           const inviteList = route === "/api/relay/invites";
           const revoke = route === "/api/relay/invite-revoke";
-          const member = route === "/api/relay/member";
+          const settings = route === "/api/relay/settings";
+          // Community settings travel the member-command path: one signed
+          // owner/admin event whose receipt the relay decides.
+          const member = route === "/api/relay/member" || settings;
           const leave = route === "/api/relay/leave";
           const gifs = route === "/api/relay/gifs";
           const profileSearch = route === "/api/relay/profile-search";
@@ -2981,7 +2989,11 @@ export function relayBrokerPlugin({
                   : inviteList
                     ? undefined
                     : finalizeEvent(
-                        leave ? leaveRequestTemplate() : memberCommand(filters),
+                        leave
+                          ? leaveRequestTemplate()
+                          : settings
+                            ? communitySettingsCommand(filters)
+                            : memberCommand(filters),
                         key,
                       );
             } catch (error) {
