@@ -26,6 +26,8 @@ const params = new URLSearchParams(location.search);
 const width = Number(params.get("width")) || 900;
 const demo = params.has("demo");
 const dock = params.has("rows");
+// `long` gives the first reminder a preview at the 200-character stored limit.
+const long = params.has("long");
 if (dock) {
   document.documentElement.dataset.colorMode = params.get("theme") ?? "dark";
   document.documentElement.dataset.accent = "bee";
@@ -55,7 +57,13 @@ const initialState: RemindersState = Object.freeze({
       // Exercise an older year's full date in the narrow-layout regression.
       notBefore: now - (demo ? 60 : 400 * 86400),
       status: "pending" as const,
-      target: target("b"),
+      target: long
+        ? {
+            ...target("b"),
+            preview:
+              "Can you take a look at the rollout plan before Thursday? I want to confirm the ramp schedule, the holdout size, and who signs off on each step so we are not waiting on approvals at the last…",
+          }
+        : target("b"),
     },
     {
       id: "unbroken",

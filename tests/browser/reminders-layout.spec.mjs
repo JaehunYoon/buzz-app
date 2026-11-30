@@ -158,6 +158,43 @@ for (const width of [480, 390]) {
   });
 }
 
+// A wide window gives the list more room and each message more lines; a
+// narrow pane keeps the one-line, todo-style rows.
+for (const [width, lines] of [
+  [480, 1],
+  [1400, 3],
+]) {
+  test(`a long message preview shows ${lines} line(s) at ${width}px`, async ({
+    page,
+  }) => {
+    const { errors } = watchPageErrors(page);
+    await page.setViewportSize({ width: 1500, height: 900 });
+    await page.goto(`${url}?width=${width}&long`);
+    const row = page.getByRole("listitem").first();
+    const preview = row.getByText(/^Can you take a look/);
+    const geometry = await preview.evaluate((el) => ({
+      lineHeight: Number.parseFloat(getComputedStyle(el).lineHeight),
+      height: el.getBoundingClientRect().height,
+      clamped: el.scrollHeight > el.clientHeight,
+    }));
+    expect(
+      Math.round(geometry.height / geometry.lineHeight),
+      "visible preview lines",
+    ).toBeLessThanOrEqual(lines);
+    if (lines === 1) {
+      expect(geometry.clamped, "narrow rows keep one line").toBe(true);
+    } else {
+      // The preview reads past one line, and the list uses more than the old
+      // 45rem (720px) column.
+      expect(Math.round(geometry.height / geometry.lineHeight)).toBeGreaterThan(
+        1,
+      );
+      expect((await row.boundingBox()).width).toBeGreaterThan(800);
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
 test("completion preserves section alignment and avatar opens its conversation", async ({
   page,
 }) => {

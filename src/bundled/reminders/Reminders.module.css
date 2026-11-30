@@ -24,7 +24,8 @@
   min-height: 0;
   overflow-y: auto;
   width: 100%;
-  max-width: 45rem;
+  /* Matches the Attention page's reading column. */
+  max-width: 56.25rem;
   margin-inline: auto;
   padding: var(--space-6) var(--space-panel-inset);
   container-name: reminders-list;
@@ -140,6 +141,14 @@
   -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* With room to spare, show more of the message so the row says what to
+   follow up on without opening it. Narrow panes keep one line. */
+@container reminders-list (min-width: 40rem) {
+  .preview[data-message] {
+    -webkit-line-clamp: 3;
+  }
 }
 
 .note {
