@@ -74,7 +74,10 @@ export function QueuedFollowUps({
   // A message that went out after Stop is reported even when it was the
   // last queued row.
   const sentAfterStop = !pause && notice?.sentBeforeStop;
-  if (!entries.length && !storageError && !sentAfterStop) return null;
+  // A Remove that came too late is reported after its row leaves, too.
+  const removeTooLate = notice?.removeTooLate;
+  if (!entries.length && !storageError && !sentAfterStop && !removeTooLate)
+    return null;
   return (
     <section
       ref={section}
@@ -126,6 +129,11 @@ export function QueuedFollowUps({
           may still go out.
         </p>
       )}
+      {removeTooLate && (
+        <p className="text-caption" role="status">
+          Already sending, so it can’t be removed.
+        </p>
+      )}
       <ol className={styles.list}>
         {entries.map((entry) => (
           <li key={entry.id} className={styles.row}>
@@ -140,14 +148,7 @@ export function QueuedFollowUps({
                 }}
               />
               {entry.sending && !entry.error && (
-                <p
-                  className="text-caption"
-                  role={entry.removeDeclined ? "status" : undefined}
-                >
-                  {entry.removeDeclined
-                    ? "Already sending, so it can’t be removed."
-                    : "Sending…"}
-                </p>
+                <p className="text-caption">Sending…</p>
               )}
               {entry.restored && !pause && !entry.sending && !entry.error && (
                 <p className="text-caption">

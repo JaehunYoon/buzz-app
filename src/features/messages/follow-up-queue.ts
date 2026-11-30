@@ -51,6 +51,8 @@ export type FollowUpNotice = Readonly<{
   sentBeforeStop?: true;
   /** This window resumed the queue but couldn't save that. */
   resumeUnsaved?: true;
+  /** A Remove came after its message was handed off, so it was sent. */
+  removeTooLate?: true;
 }>;
 const DM_QUEUE_LIMIT = 20;
 
@@ -113,13 +115,21 @@ function createQueue(session: RelaySession) {
   // Chats whose pause ended with no rows left after a message went out
   // past Stop: the note outlives the pause until the next message or Stop.
   const stopNotices = new Set<string>();
+  // Chats where a Remove came too late: the message was already handed off.
+  // The note outlives the row, which leaves once the send lands, until the
+  // next message in the chat.
+  const removeNotices = new Set<string>();
   let noticeKey = "";
   let noticeView: ReadonlyMap<string, FollowUpNotice> = new Map();
   function notices() {
     const failed = [...resumes]
       .filter(([, resume]) => resume.failed)
       .map(([channelId]) => channelId);
-    const key = JSON.stringify([[...stopNotices].sort(), failed.sort()]);
+    const key = JSON.stringify([
+      [...stopNotices].sort(),
+      failed.sort(),
+      [...removeNotices].sort(),
+    ]);
     if (key === noticeKey) return noticeView;
     noticeKey = key;
     const view = new Map<string, FollowUpNotice>();
@@ -127,6 +137,8 @@ function createQueue(session: RelaySession) {
       view.set(channelId, { sentBeforeStop: true });
     for (const channelId of failed)
       view.set(channelId, { ...view.get(channelId), resumeUnsaved: true });
+    for (const channelId of removeNotices)
+      view.set(channelId, { ...view.get(channelId), removeTooLate: true });
     noticeView = view;
     return noticeView;
   }
@@ -1300,7 +1312,16 @@ function createQueue(session: RelaySession) {
         removing.add(id);
         try {
           storage.requestRemoval(id);
+          // A window that took the row for sending before the request was
+          // saved never reads it. If that send lands while this waits, its
+          // cleanup removes the row, and the note says the Remove came too
+          // late. A row still marked sending after the wait is judged below.
+          const handedOff = storage.isSending(id);
           await storage.lock(id, async () => {
+            if (handedOff && !storage.has(id)) {
+              removeNotices.add(entry.channelId);
+              emit();
+            }
             await remove(id, true);
             reconcileDelivery();
             pump();
@@ -1343,10 +1364,14 @@ function createQueue(session: RelaySession) {
     }
     emit();
   }
-  /** The message is already sent: it stays, and the row says so. */
+  /**
+   * The message is already sent: its row stays until the send lands, and the
+   * chat's note says the Remove came too late, after the row is gone too.
+   */
   function declineRemoval(entry: Entry) {
     entry.sending = true;
     entry.removeDeclined = true;
+    removeNotices.add(entry.channelId);
     entries = [...entries];
     emit();
   }
@@ -1443,8 +1468,13 @@ function createQueue(session: RelaySession) {
       )
         throw new Error("This chat is no longer available for sending.");
       if (entry.message) restore();
-      // A new message in the chat retires the note about the last Stop.
-      if (stopNotices.delete(entry.channelId)) emit();
+      // A new message in the chat retires the notes about the last Stop and
+      // a Remove that came too late.
+      const retired = [
+        stopNotices.delete(entry.channelId),
+        removeNotices.delete(entry.channelId),
+      ];
+      if (retired.some(Boolean)) emit();
       if (entry.message && (!storage || storageError))
         throw new Error(
           storageError ?? "Queued message storage is unavailable.",

@@ -3764,3 +3764,56 @@ it("finishes a Remove another window saved and never completed", async () => {
   await releasesSettled(scope);
   expect(first.send).not.toHaveBeenCalled();
 });
+
+it("says a Remove came too late after another window's send cleans up its row", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getByRole("button", { name: "Remove queued message" });
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(remove);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  // The click was not silent, and its answer outlives the row.
+  expect(
+    (
+      await screen.findByText("Already sending, so it can’t be removed.")
+    ).getAttribute("role"),
+  ).toBe("status");
+});
