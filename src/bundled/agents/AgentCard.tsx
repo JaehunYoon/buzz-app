@@ -1,10 +1,14 @@
 // An agent as a card: its portrait large, its name, and one line about it.
-// Pack avatars play their animation; any other picture shows still.
+// Pack avatars play their animation, and an uploaded animated avatar plays its
+// APNG in the large portrait; any other picture shows still.
 import type { ComponentProps, ReactNode } from "react";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { StarFilledIcon } from "../../shared/design-system/icons";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
-import { useAvatarPreview } from "../../features/profiles/use-avatar-preview";
+import {
+  useAvatarAnimation,
+  useAvatarPreview,
+} from "../../features/profiles/use-avatar-preview";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import styles from "./AgentCard.module.css";
@@ -23,20 +27,28 @@ export function useAgentPortraitSource(agent: Portrayed, community?: string) {
   return { pack, src: pack?.preview ?? src };
 }
 
-/** An agent's picture: a pack avatar animates, any other shows through its
- * community's media access. */
+/** An agent's picture: a pack avatar animates; any other shows through its
+ * community's media access. An uploaded animated avatar plays only where
+ * `animated` is set (large portraits, not lists or icons), since it is fetched
+ * full size, and never when motion is reduced. */
 export function AgentPortrait({
   agent,
   community,
+  animated = false,
 }: {
   agent: Portrayed;
   community?: string | undefined;
+  animated?: boolean;
 }) {
   const { pack, src } = useAgentPortraitSource(agent, community);
+  const animation = useAvatarAnimation(
+    pack || !animated ? undefined : agent.picture,
+    community,
+  );
   if (pack) return <PackedAgentAvatar avatar={pack} />;
   return (
     <Avatar
-      src={src}
+      src={animation ?? src}
       alt=""
       fallback={agent.name}
       artworkSurface="transparent"
@@ -160,7 +172,7 @@ export function AgentCard({
       )}
       {menu && <div className={styles.menu}>{menu}</div>}
       <span className={styles.portrait} aria-hidden="true">
-        <AgentPortrait agent={agent} community={community} />
+        <AgentPortrait agent={agent} community={community} animated />
       </span>
       <span className={styles.identity}>
         <span className={`${styles.name} text-label`}>{agent.name}</span>
