@@ -2574,14 +2574,22 @@ export function createUnread({
           continue;
         }
         if (!allowed(channelId)) continue;
+        // A channel's 9005 removes its target whoever signed it, as in
+        // `deletionApplies`; other deletions apply only to their own author.
         const removed = new Set<string>();
         for (const event of [...fetched, ...replies])
           if (event.kind === 5 || event.kind === 9005)
             for (const [name, id] of event.tags)
-              if (name === "e" && id) removed.add(`${event.pubkey}:${id}`);
+              if (name === "e" && id)
+                removed.add(
+                  event.kind === 9005 && channelOf(event) === channelId
+                    ? id
+                    : `${event.pubkey}:${id}`,
+                );
         const live = (event: RelayEvent) =>
           contentKind(event) &&
           channelOf(event) === channelId &&
+          !removed.has(event.id) &&
           !removed.has(`${event.pubkey}:${event.id}`) &&
           !(event.pubkey === viewer && retracted.has(event.id));
         for (const event of fetched) if (live(event)) keep(event);
@@ -2826,12 +2834,14 @@ export function createUnread({
     findingHomes = { generation, done: running };
     return running;
   }
-  /** The viewer's deletions end lookup memberships they were evidence for,
-   * including ones decided before the deletion, and even when the deletion
-   * itself is not retained as counted evidence. */
+  /** The viewer's deletions, and channel removals (9005, which the relay
+   * accepts only for a target in its `h` channel), end lookup memberships they
+   * were evidence for, including ones decided before the deletion, and even
+   * when the deletion itself is not retained as counted evidence. */
   function retract(batch: readonly RelayEvent[]) {
     const ids = batch.flatMap((event) =>
-      (event.kind === 5 || event.kind === 9005) && event.pubkey === viewer
+      (event.kind === 9005 && channelOf(event)) ||
+      ((event.kind === 5 || event.kind === 9005) && event.pubkey === viewer)
         ? event.tags.flatMap(([name, id]) => (name === "e" && id ? [id] : []))
         : [],
     );
