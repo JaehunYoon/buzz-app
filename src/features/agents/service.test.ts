@@ -20589,15 +20589,17 @@ it("creates, renames and removes only the owner's known workspaces", async () =>
   if (!workspace) throw new Error("Missing run workspace capability");
   try {
     const id = await workspace.create("  Credit work ");
-    expect(preferences.createSection).toHaveBeenCalledExactlyOnceWith({
-      id,
-      name: "Credit work",
-    });
+    expect(preferences.createSection).toHaveBeenCalledExactlyOnceWith(
+      { id, name: "Credit work" },
+      expect.any(AbortSignal),
+    );
     await expect(workspace.create(" ")).rejects.toThrow("1 to 256");
     await workspace.rename("work", "Team");
     expect(preferences.renameSection).toHaveBeenCalledExactlyOnceWith(
       "work",
       "Team",
+      undefined,
+      expect.any(AbortSignal),
     );
     await workspace.remove("work");
     expect(preferences.removeSection).toHaveBeenCalledExactlyOnceWith(
@@ -20655,6 +20657,7 @@ it("reads the sidebar order by name and puts listed sections first", async () =>
     expect(preferences.reorderSections).toHaveBeenCalledExactlyOnceWith(
       "pages",
       ["pages", "solo", "dms"],
+      expect.any(AbortSignal),
     );
     expect(moved?.map(({ key }) => key)).toEqual([
       "pages",
