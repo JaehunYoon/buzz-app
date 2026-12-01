@@ -14,3 +14,5 @@ Brings a message back to your attention at a time you choose.
 
 - A reminder in a channel you aren't in still alerts when it's due. Its banner
   opens **Reminders** in that community instead of the message.
+- **Remind me** starts on the time you picked for your last reminder on this
+  device. A custom date and time is never remembered.

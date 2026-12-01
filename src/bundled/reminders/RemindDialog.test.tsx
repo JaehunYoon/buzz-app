@@ -7,7 +7,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import { eventDto } from "../../features/relay/events";
 import { foldMessages } from "../../features/relay/fold";
@@ -16,6 +16,16 @@ import { keypair, signed } from "../../features/relay/testing";
 import userEvent from "@testing-library/user-event";
 import { RemindDialog } from "./RemindDialog";
 
+// Each test starts with no remembered time, so one test's save never sets
+// the next test's default.
+let stored: Map<string, string>;
+beforeEach(() => {
+  stored = new Map();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => void stored.set(key, value),
+  });
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -285,6 +295,70 @@ it("reveals labelled custom fields and saves a future time with the note", async
     new Date("2099-06-20T14:30").getTime() / 1000,
     "Follow up",
   );
+});
+
+const when = () => screen.getByRole("combobox", { name: "When" });
+async function choose(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(when());
+  await user.click(await screen.findByRole("option", { name }));
+  expect(when()).toHaveTextContent(name);
+}
+
+it("starts on the time chosen for the last saved reminder", async () => {
+  const user = userEvent.setup();
+  const create = vi.fn(async () => {});
+  dialog(create);
+  expect(when()).toHaveTextContent("In 30 minutes");
+  await choose(user, "Tomorrow at 9am");
+  await user.click(screen.getByRole("button", { name: "Set reminder" }));
+  expect(create).toHaveBeenCalledOnce();
+  cleanup();
+  dialog(create);
+  expect(when()).toHaveTextContent("Tomorrow at 9am");
+});
+
+it("keeps the previous default after a failed save or a custom time", async () => {
+  const user = userEvent.setup();
+  const failing = vi.fn(async () => {
+    throw new Error("offline");
+  });
+  dialog(failing);
+  await choose(user, "In 3 hours");
+  await user.click(screen.getByRole("button", { name: "Set reminder" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "could not be saved",
+  );
+  cleanup();
+  const create = vi.fn(async () => {});
+  dialog(create);
+  expect(when()).toHaveTextContent("In 30 minutes");
+  // A custom time is a one-off date, so it never becomes the default.
+  await choose(user, "Custom date & time");
+  fireEvent.change(screen.getByLabelText("Reminder date"), {
+    target: { value: "2099-06-20" },
+  });
+  await user.click(screen.getByRole("button", { name: "Set reminder" }));
+  expect(create).toHaveBeenCalledOnce();
+  cleanup();
+  dialog(create);
+  expect(when()).toHaveTextContent("In 30 minutes");
+});
+
+it("falls back to the first time when the remembered one is unknown or unreadable", () => {
+  stored.set("buzz-reminders-last-time.v1", "In 5 years");
+  dialog(vi.fn(async () => {}));
+  expect(when()).toHaveTextContent("In 30 minutes");
+  cleanup();
+  vi.stubGlobal("localStorage", {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+    setItem: () => {
+      throw new Error("blocked");
+    },
+  });
+  dialog(vi.fn(async () => {}));
+  expect(when()).toHaveTextContent("In 30 minutes");
 });
 
 it("stays open after a stray outside click", async () => {
