@@ -494,7 +494,7 @@ pub(super) fn creation(event: &EventTemplate) -> bool {
         || name.trim().is_empty()
         || name.chars().count() > 120
         || !matches!(visibility, "open" | "private")
-        || !matches!(channel_type, "stream" | "system")
+        || !matches!(channel_type, "stream" | "system" | "group")
     {
         return false;
     }
@@ -948,9 +948,11 @@ mod boundary_tests {
             .extend([member(1), vec!["t".into(), "buzz.solo".into()]]);
         assert!(!creation(&event));
         event.tags.truncate(4);
-        event.tags[3][1] = "system".into();
-        assert!(creation(&event));
-        for other in ["dm", "forum", "session", "System", ""] {
+        for hidden in ["system", "group"] {
+            event.tags[3][1] = hidden.into();
+            assert!(creation(&event), "{hidden:?}");
+        }
+        for other in ["dm", "forum", "session", "System", "Group", ""] {
             event.tags[3][1] = other.into();
             assert!(!creation(&event), "{other:?}");
         }
@@ -1038,6 +1040,7 @@ mod boundary_tests {
         assert!(!creation(&create(vec![t("")])));
         for labels in [
             vec![t("system")],
+            vec![t("group")],
             vec![t("Upper")],
             vec![t(&"x".repeat(65))],
             vec![t("a"), t("a")],
@@ -1060,7 +1063,10 @@ pub(super) fn channel_label(label: &str) -> bool {
         && label
             .bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b':' | b'-'))
-        && !matches!(label, "stream" | "forum" | "dm" | "workflow" | "system")
+        && !matches!(
+            label,
+            "stream" | "forum" | "dm" | "workflow" | "system" | "group"
+        )
 }
 
 #[cfg(test)]
