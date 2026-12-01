@@ -1567,6 +1567,13 @@ export function SearchResults({
    * MAX_BOOST, while whole matches and earlier choices stay in single digits. */
   const apartFloor = TERMS_APART - MAX_BOOST;
   const apart = (rank: number) => rank > apartFloor;
+  /** An agent's search order for placing it among groups. The words of its
+   * name in another order (people rank 4) are a whole match for the people
+   * rule, but the agent is found word by word all the same, so it takes that
+   * place: "scout build" must not put Build Scout ahead of a channel that
+   * holds the text. An earlier choice (-1) keeps its place. */
+  const agentScore = ({ rank, score }: { rank: number; score: number }) =>
+    rank === 4 && score > 0 ? TERMS_APART + score : score;
   const byMatch = <T,>(rows: readonly T[], rank: (row: T) => number) =>
     rows
       .map((row) => ({ row, rank: rank(row) }))
@@ -1601,9 +1608,9 @@ export function SearchResults({
     )
       .slice(0, PERSON_ROWS)
       .filter(({ person }) => sessionAgents.has(person.pubkey))
-      .map(({ person, score }) => [
+      .map(({ person, ...row }) => [
         person.pubkey,
-        { score, label: person.label },
+        { score: agentScore(row), label: person.label },
       ]),
   );
   // Whether every shown agent was found only word by word. Such an agent
@@ -2044,7 +2051,7 @@ export function SearchResults({
   const agentRows = rankedPeople
     .filter(({ person }) => person.agent)
     .slice(0, PERSON_ROWS)
-    .map(personDestination);
+    .map((row) => ({ ...personDestination(row), score: agentScore(row) }));
   const bestieShown =
     !!openAgentSession &&
     !!bestieDm &&
