@@ -161,12 +161,16 @@ export type LinkRenderer = Readonly<{
   /** `written` is how the author wrote the link: bare, in angle brackets, or
    * with a label. Angle brackets mean no preview was asked for, so draw the link
    * inline with no card. `messageId` names the message holding the link, absent
-   * outside one. `interactive` is false for a composer decoration or preview.
+   * outside one. `label` is the authored label, as in `[label](url)`, which
+   * the host's anchor copies as; undefined for a bare or angle-bracket link
+   * or one labeled with its own URL, and absent on hosts that predate it. `interactive` is false for a
+   * composer decoration or preview.
    * `dismiss` is present only when the viewer may edit that message and the
    * link can be rewritten to angle brackets; it publishes that single edit. */
   component: ComponentType<{
     url: string;
     written: LinkWritten;
+    label?: string | undefined;
     messageId?: string | undefined;
     interactive: boolean;
     dismiss?: (() => Promise<void>) | undefined;
