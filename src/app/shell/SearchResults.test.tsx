@@ -9288,11 +9288,7 @@ it("finds channels, direct messages and people by typed words in any order", asy
     // The people rule holds for each word: no match inside a word.
     view.rerender(<SearchResults {...props} query="ix ali" />);
     await waitFor(() =>
-      expect(t.people).toHaveBeenLastCalledWith(
-        "ix ali",
-        1,
-        expect.anything(),
-      ),
+      expect(t.people).toHaveBeenLastCalledWith("ix ali", 1, expect.anything()),
     );
     // Carol is gone. Your DM with Alice matches by its name, as a channel
     // does, so it stays.
