@@ -1962,7 +1962,9 @@ export function SearchResults({
     session.unread,
     JSON.stringify(
       suggestions.flatMap(({ id, channelType }) =>
-        unreadIds.has(id) && channelType !== "dm" ? [id] : [],
+        unreadIds.has(id) && (channelType !== "dm" || muted.includes(id))
+          ? [id]
+          : [],
       ),
     ),
   );

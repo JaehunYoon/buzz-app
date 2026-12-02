@@ -788,12 +788,23 @@ it("shows muted mentions and participating replies, and opens the thread a row s
     larry = keypair();
   const discovery = [
     profile(larry, { name: "Larry" }),
-    ...["muted-reply", "aside", "mixed", "two-threads", "picked"].flatMap(
-      (id) => [
-        metadata(relay, id, id),
-        roster(relay, id, [viewer.pubkey, larry.pubkey]),
-      ],
-    ),
+    ...[
+      "muted-reply",
+      "aside",
+      "mixed",
+      "two-threads",
+      "picked",
+      "muted-dm",
+    ].flatMap((id) => [
+      metadata(
+        relay,
+        id,
+        id,
+        undefined,
+        id === "muted-dm" ? [["t", "dm"]] : [],
+      ),
+      roster(relay, id, [viewer.pubkey, larry.pubkey]),
+    ]),
   ];
   let live: LiveCallbacks | undefined;
   let journal: ReadJournal | undefined;
@@ -819,7 +830,7 @@ it("shows muted mentions and participating replies, and opens the thread a row s
         sections: [],
         assignments: {},
         starred: [],
-        muted: ["muted-reply", "picked"],
+        muted: ["muted-reply", "picked", "muted-dm"],
       }),
     },
     {
@@ -845,6 +856,7 @@ it("shows muted mentions and participating replies, and opens the thread a row s
   const ownRoot = message(viewer, "two-threads", "my other root", 10);
   // No mention: an older reply in your thread, then a newer broadcast in a
   // thread you're not in, whose root you've read.
+  const dmRoot = message(viewer, "muted-dm", "My DM topic", 10);
   const pickedRoot = message(viewer, "picked", "my picked root", 10);
   const otherRoot = message(larry, "picked", "their picked root", 11);
   const open = vi.fn();
@@ -882,6 +894,8 @@ it("shows muted mentions and participating replies, and opens the thread a row s
           ["broadcast", "1"],
         ]),
         mutedRoot,
+        dmRoot,
+        message(larry, "muted-dm", "A DM thread reply", 19, [reply(dmRoot)]),
         asideRoot,
         mixedRoot,
         mentionRoot,
@@ -903,9 +917,12 @@ it("shows muted mentions and participating replies, and opens the thread a row s
         message(larry, "two-threads", "newer, in yours", 17, [reply(ownRoot)]),
       ]),
     );
-    await waitFor(() => expect(rowsOf("Unread")).toHaveLength(5));
+    await waitFor(() => expect(rowsOf("Unread")).toHaveLength(6));
     const rows = rowsOf("Unread");
-    const text = rows.map((row) => row.textContent ?? "");
+    expect(rows[0]).toHaveTextContent(/A DM thread reply.*DM$/);
+    fireEvent.click(rows[0] as HTMLElement);
+    expect(open).toHaveBeenLastCalledWith("muted-dm", dmRoot.id, dmRoot.id);
+    const text = rows.slice(1).map((row) => row.textContent ?? "");
     expect(text.slice(0, 2).sort()).toEqual([
       expect.stringMatching(/^muted-reply.*Larry: are you around.*Mentioned$/),
       expect.stringMatching(/^two-threads.*Larry: need you here.*Mentioned$/),
