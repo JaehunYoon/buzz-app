@@ -1,5 +1,6 @@
 import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import { createRelaySession } from "./session";
+import { needsYou } from "./inbox";
 import {
   CapturedReadWouldWidenError,
   createReadState,
@@ -4826,8 +4827,8 @@ it("a DM row is threadOnly only while its representative's thread holds all its 
     return found;
   };
   // A DM reader's dwell reads all of it, through its newest message.
-  const read = async (seen: string) => {
-    const lease = unread.reading("dm");
+  const read = async (seen: string, threadId?: string) => {
+    const lease = unread.reading("dm", threadId);
     await lease.observe([seen]);
     lease.dispose();
   };
@@ -4848,6 +4849,11 @@ it("a DM row is threadOnly only while its representative's thread holds all its 
     unreadCount: 2,
   });
   expect(row().threadOnly).toBeUndefined();
+  const mutedNeedsYou = () => needsYou(unread.inbox(), "dm", true);
+  expect(mutedNeedsYou()).toEqual({ waiting: true, count: 1 });
+  await read(first.id, root.id);
+  expect(row()).toMatchObject({ messageId: top.id, unreadCount: 1 });
+  expect(mutedNeedsYou()).toEqual({ waiting: false, count: 0 });
   // Read, it follows its newest message, which is top-level.
   await read(top.id);
   expect(row()).toMatchObject({ messageId: top.id, unreadCount: 0 });

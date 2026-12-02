@@ -794,7 +794,11 @@ it("shows the channel dot for an unread reply in your thread while muted", () =>
   );
   act(() => state.mute(true));
   const dot = () => view.container.querySelector("[data-channel-needs-you]");
-  act(() => state.inbox([{ unreadCount: 1, participating: true }]));
+  act(() =>
+    state.inbox([
+      { unreadCount: 1, participating: true, participatingUnread: 1 },
+    ]),
+  );
   expect(dot()).toBeInTheDocument();
   expect(screen.getByRole("img", { name: "Muted" })).toBeInTheDocument();
   act(() => state.inbox([{ unreadCount: 0, participating: true }]));

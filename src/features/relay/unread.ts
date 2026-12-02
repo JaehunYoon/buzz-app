@@ -1899,6 +1899,7 @@ export function createUnread({
             const unread = entries.filter((entry) =>
               isUnread(entry, state, dm),
             );
+            const participatingUnread = unread.filter(conversation).length;
             const more = unread.filter((entry) => entry.event.id !== shown.id);
             // Senders with the most unread messages first; ties, the newest.
             // A workflow stays apart from its owner's own messages.
@@ -2011,9 +2012,11 @@ export function createUnread({
                 ),
               ),
               thread: entries.some((entry) => entry.parentId !== undefined),
-              ...(entries.some(conversation)
+              ...(participatingUnread ||
+              (!unread.length && entries.some(conversation))
                 ? { participating: true as const }
                 : {}),
+              ...(participatingUnread ? { participatingUnread } : {}),
               unreadCount: unread.length,
               manual:
                 !!reads.localUnread(targetKey(target)) ||

@@ -48,8 +48,10 @@ export type InboxItem = Readonly<{
   /** The same conversation projected from explicit mention evidence only. */
   mention?: InboxItem | undefined;
   thread: boolean;
-  /** At least one reply belongs to a thread the viewer participates in or follows. */
+  /** An unread participating reply, or a participating reply in a read row. */
   participating?: true;
+  /** Unread replies in threads the viewer participates in or follows. */
+  participatingUnread?: number;
   unreadCount: number;
   manual: boolean;
   /** A session's top-level timeline row: its explicit read is one
@@ -91,13 +93,13 @@ function needsYouByChannel(inbox: InboxSnapshot, muted = false) {
   let channels = cache.get(inbox);
   if (!channels) {
     const counts = new Map<string, number>();
-    for (const item of inbox.items)
-      if (hasUnread(item) && (!muted || item.participating))
-        counts.set(
-          item.channelId,
-          // Marked unread with nothing counted still counts the one marked.
-          (counts.get(item.channelId) ?? 0) + Math.max(item.unreadCount, 1),
-        );
+    for (const item of inbox.items) {
+      const unread = muted ? (item.participatingUnread ?? 0) : item.unreadCount;
+      const marked = item.manual && (!muted || item.participating);
+      const count = unread || (marked ? 1 : 0);
+      if (count)
+        counts.set(item.channelId, (counts.get(item.channelId) ?? 0) + count);
+    }
     channels = new Map(
       [...counts].map(([channelId, count]) => [
         channelId,
