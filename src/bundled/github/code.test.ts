@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCodeReader, MAX_BYTES, parseCodeLink } from "./code";
-import { GhUnavailable, type GitHubCli } from "./gh";
+import { GhUnavailable, type GitHubCli, type GitHubPullBase } from "./gh";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -100,6 +100,28 @@ it("reads a file with gh, finding where a ref with slashes ends", async () => {
     path: "src/a.ts",
     text: "const a;\n",
   });
+  // Branch names with five or more slash-separated segments also resolve.
+  const deep = parseCodeLink(`${base}/blob/org/team/user/feat/v1/src/a.ts#L1`);
+  if (!deep) throw new Error("unparsed");
+  const deepGh = vi.fn(
+    async (_query: string, variables: Record<string, unknown>) => ({
+      repository: Object.fromEntries(
+        Object.entries(variables)
+          .filter(([k]) => k.startsWith("e"))
+          .map(([k, v]) => [
+            `f${k.slice(1)}`,
+            v === "org/team/user/feat/v1:src/a.ts"
+              ? { byteSize: 4, isBinary: false, text: "ok;\n" }
+              : null,
+          ]),
+      ),
+    }),
+  ) as unknown as GitHubCli;
+  await expect(createCodeReader(deepGh).read(deep)).resolves.toEqual({
+    ref: "org/team/user/feat/v1",
+    path: "src/a.ts",
+    text: "ok;\n",
+  });
 });
 
 it("refuses files that are too large or binary, and says why a file is missing", async () => {
@@ -169,8 +191,9 @@ it("reads public files from the API without gh, and keeps what it read", async (
   );
 });
 
-it("finds a pull request's file by its anchor across pages, at head or base, with its open review threads", async () => {
+it("finds a pull request's file by its anchor across pages, at head or merge base (including renames), with its open review threads", async () => {
   const path = "src/b.ts";
+  const renamedPath = "src/new-name.ts";
   const gh = vi.fn(
     async (query: string, variables: Record<string, unknown>) => {
       if (query.includes("files(")) {
@@ -182,7 +205,7 @@ it("finds a pull request's file by its anchor across pages, at head or base, wit
                   baseRefOid: "base1",
                   files: {
                     pageInfo: { hasNextPage: true, endCursor: "c1" },
-                    nodes: [{ path: "src/a.ts" }],
+                    nodes: [{ path: "src/a.ts", changeType: "MODIFIED" }],
                   },
                 },
               },
@@ -196,7 +219,10 @@ it("finds a pull request's file by its anchor across pages, at head or base, wit
                   baseRefName: "main",
                   files: {
                     pageInfo: { hasNextPage: false, endCursor: null },
-                    nodes: [{ path }],
+                    nodes: [
+                      { path, changeType: "MODIFIED" },
+                      { path: renamedPath, changeType: "RENAMED" },
+                    ],
                   },
                 },
               },
@@ -235,6 +261,21 @@ it("finds a pull request's file by its anchor across pages, at head or base, wit
                   },
                 },
                 {
+                  path: renamedPath,
+                  line: 2,
+                  startLine: null,
+                  diffSide: "LEFT",
+                  isOutdated: false,
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: "octo" },
+                        bodyText: "On old side",
+                      },
+                    ],
+                  },
+                },
+                {
                   path,
                   line: 1,
                   startLine: null,
@@ -257,7 +298,13 @@ it("finds a pull request's file by its anchor across pages, at head or base, wit
       };
     },
   );
-  const reader = createCodeReader(gh as unknown as GitHubCli);
+  const pullBase = vi.fn<GitHubPullBase>(
+    async ({ path: filePath, renamed }) => ({
+      commit: "mergebase1",
+      path: renamed ? "src/old-name.ts" : filePath,
+    }),
+  );
+  const reader = createCodeReader(gh as unknown as GitHubCli, pullBase);
   const head = parseCodeLink(`${base}/pull/7/files#diff-${hash(path)}R2`);
   if (!head) throw new Error("unparsed");
   await expect(reader.read(head)).resolves.toEqual({
@@ -267,6 +314,7 @@ it("finds a pull request's file by its anchor across pages, at head or base, wit
     pull: {
       head: "head1",
       branch: "feature",
+      path,
       threads: [
         {
           line: 2,
@@ -285,15 +333,54 @@ it("finds a pull request's file by its anchor across pages, at head or base, wit
       ],
     },
   });
+  expect(pullBase).not.toHaveBeenCalled();
   expect(gh.mock.calls.at(-1)?.[1]).toMatchObject({
     number: 7,
     expression: `head1:${path}`,
   });
+  // Left-side links read from the merge base, not the moving base branch tip.
   const baseLink = parseCodeLink(`${base}/pull/7/files#diff-${hash(path)}L2`);
   if (!baseLink) throw new Error("unparsed");
   await reader.read(baseLink);
+  expect(pullBase).toHaveBeenLastCalledWith(
+    {
+      repository: "example-org/sample",
+      number: 7,
+      base: "base1",
+      head: "head1",
+      path,
+      renamed: false,
+    },
+    expect.any(AbortSignal),
+  );
   expect(gh.mock.calls.at(-1)?.[1]).toMatchObject({
-    expression: `base1:${path}`,
+    expression: `mergebase1:${path}`,
+  });
+  // Left-side links on renamed files read the previous path at the merge base,
+  // while keeping the PR's new path for threads and review comments.
+  const renamedLink = parseCodeLink(
+    `${base}/pull/7/files#diff-${hash(renamedPath)}L2`,
+  );
+  if (!renamedLink) throw new Error("unparsed");
+  await expect(reader.read(renamedLink)).resolves.toMatchObject({
+    ref: "mergebase1",
+    path: "src/old-name.ts",
+    pull: {
+      head: "head1",
+      branch: "main",
+      path: renamedPath,
+      threads: [
+        {
+          line: 2,
+          startLine: 2,
+          side: "LEFT",
+          comments: [{ author: "octo", body: "On old side" }],
+        },
+      ],
+    },
+  });
+  expect(gh.mock.calls.at(-1)?.[1]).toMatchObject({
+    expression: "mergebase1:src/old-name.ts",
   });
 
   const gone = parseCodeLink(`${base}/pull/7/files#diff-${hash("x")}R1`);

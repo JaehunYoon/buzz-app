@@ -69,6 +69,9 @@ function useCode(reader: CodeReader, link: CodeLink) {
 const lineCount = (text: string) =>
   text.replace(/\r?\n$/, "").split("\n").length;
 
+const encodeSegments = (value: string) =>
+  value.split("/").map(encodeURIComponent).join("/");
+
 /** A blob link to `lines` of `path` at `ref`, which the file panel opens. */
 export const blobUrl = (
   repository: string,
@@ -76,7 +79,7 @@ export const blobUrl = (
   path: string,
   lines: LineRange,
 ) =>
-  `https://github.com/${repository}/blob/${ref}/${path}#L${lines.start}${lines.end > lines.start ? `-L${lines.end}` : ""}`;
+  `https://github.com/${repository}/blob/${encodeSegments(ref)}/${encodeSegments(path)}#L${lines.start}${lines.end > lines.start ? `-L${lines.end}` : ""}`;
 
 /** A file's path, cut from the left when narrow so its name stays. */
 function FilePath({ path, repository }: { path: string; repository?: string }) {
@@ -228,7 +231,7 @@ function Excerpt({
             <CommentButton
               link={link}
               head={read.pull.head}
-              path={read.path}
+              path={read.pull.path}
               lines={selected}
               comment={comment}
               posted={reload}

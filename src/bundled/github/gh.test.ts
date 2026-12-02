@@ -6,6 +6,7 @@ import {
   gitHubCli,
   gitHubComment,
   gitHubDiff,
+  gitHubPullBase,
   MAX_DIFF_CHARS,
   OutputTooLarge,
   parseAnswer,
@@ -304,4 +305,89 @@ it("posts a review comment's JSON to the pull request's comments and gives GitHu
     post?.({ repository: "../evil", number: 7 }, comment),
   ).rejects.toThrow("Unsupported pull request");
   expect(spawn).toHaveBeenCalledTimes(2);
+});
+
+it("resolves a pull request's merge base and previous filename for renames", async () => {
+  expect(gitHubPullBase({})).toBeUndefined();
+  const responses: Record<string, { stdout: string; code?: number }> = {
+    "repos/example-org/sample/compare/ba5e123...dead456?per_page=1": {
+      stdout: JSON.stringify({
+        merge_base_commit: { sha: "c0ffee789" },
+        files: [
+          { filename: "src/new.ts", previous_filename: "src/old.ts" },
+          { filename: "src/same.ts" },
+        ],
+      }),
+    },
+    "repos/example-org/sample/pulls/7/files?per_page=100&page=1": {
+      stdout: JSON.stringify(
+        Array.from({ length: 100 }, (_, i) => ({ filename: `f${i}.ts` })),
+      ),
+    },
+    "repos/example-org/sample/pulls/7/files?per_page=100&page=2": {
+      stdout: JSON.stringify([
+        { filename: "src/far-new.ts", previous_filename: "src/far-old.ts" },
+      ]),
+    },
+  };
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    const endpoint = options?.args?.[0] ?? "";
+    const answer = responses[endpoint] ?? {
+      stdout: '{"message":"Not Found"}',
+      code: 1,
+    };
+    let exit!: (code: number) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options?.onStdout?.(answer.stdout);
+        exit(answer.code ?? 0);
+      },
+      kill: vi.fn(async () => {}),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  const pullBase = gitHubPullBase({ spawn });
+  const basePull = {
+    repository: "example-org/sample",
+    number: 7,
+    base: "ba5e123",
+    head: "dead456",
+  };
+  await expect(
+    pullBase?.({ ...basePull, path: "src/same.ts", renamed: false }),
+  ).resolves.toEqual({ commit: "c0ffee789", path: "src/same.ts" });
+  expect(spawn).toHaveBeenLastCalledWith("rest", {
+    args: ["repos/example-org/sample/compare/ba5e123...dead456?per_page=1"],
+    onStdout: expect.any(Function),
+    onStderr: expect.any(Function),
+  });
+  // A renamed file in compare's file list takes no extra request.
+  await expect(
+    pullBase?.({ ...basePull, path: "src/new.ts", renamed: true }),
+  ).resolves.toEqual({ commit: "c0ffee789", path: "src/old.ts" });
+  expect(spawn).toHaveBeenCalledTimes(2);
+  // A renamed file past compare's 300-file cap falls back to pull files.
+  await expect(
+    pullBase?.({ ...basePull, path: "src/far-new.ts", renamed: true }),
+  ).resolves.toEqual({ commit: "c0ffee789", path: "src/far-old.ts" });
+  expect(spawn).toHaveBeenCalledTimes(5);
+  await expect(
+    pullBase?.({
+      ...basePull,
+      base: "main;rm",
+      path: "src/same.ts",
+      renamed: false,
+    }),
+  ).rejects.toThrow("Unsupported pull request");
+  await expect(
+    pullBase?.({
+      ...basePull,
+      repository: "../evil",
+      path: "src/same.ts",
+      renamed: false,
+    }),
+  ).rejects.toThrow("Unsupported pull request");
 });

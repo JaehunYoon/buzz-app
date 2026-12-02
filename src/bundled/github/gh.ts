@@ -168,6 +168,99 @@ export function gitHubDiff(host: Pick<Host, "spawn">): GitHubDiff | undefined {
   };
 }
 
+/** The merge base and path at that commit for a pull request's old-side file. */
+export type GitHubPullBase = (
+  pull: Readonly<{
+    repository: string;
+    number: number;
+    base: string;
+    head: string;
+    path: string;
+    renamed: boolean;
+  }>,
+  signal?: AbortSignal,
+) => Promise<Readonly<{ commit: string; path: string }>>;
+
+const MAX_PULL_FILE_PAGES = 30;
+
+async function restGet<T>(
+  spawn: Spawn,
+  endpoint: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  const { stdout, stderr, code } = await runGh(spawn, "rest", {
+    args: [endpoint],
+    signal,
+  });
+  let answer: unknown;
+  try {
+    answer = stdout.trim() ? JSON.parse(stdout) : undefined;
+  } catch {}
+  if (code === 0 && answer !== undefined) return answer as T;
+  const message =
+    answer &&
+    typeof answer === "object" &&
+    "message" in answer &&
+    typeof answer.message === "string"
+      ? answer.message
+      : undefined;
+  if (message && message !== "Bad credentials")
+    throw new GitHubError(
+      message,
+      message === "Not Found" ? "NOT_FOUND" : undefined,
+    );
+  const reason = stderr.trim().replace(/^gh: /, "");
+  if (/\bHTTP 5\d\d\b/.test(reason)) throw new GitHubError(reason);
+  throw new GhUnavailable(reason || "gh did not answer");
+}
+
+/** Resolves a pull request's merge base (and previous path for renames) through
+ * the manifest's `rest` process, or undefined where processes cannot run. */
+export function gitHubPullBase(
+  host: Pick<Host, "spawn">,
+): GitHubPullBase | undefined {
+  const spawn = host.spawn?.bind(host);
+  if (!spawn) return undefined;
+  return async ({ repository, number, base, head, path, renamed }, signal) => {
+    if (
+      !/^[\w.-]+\/[\w.-]+$/.test(repository) ||
+      repository.split("/").some((part) => /^\.+$/.test(part)) ||
+      !(Number.isSafeInteger(number) && number > 0) ||
+      !/^[0-9a-f]{1,64}$/i.test(base) ||
+      !/^[0-9a-f]{1,64}$/i.test(head)
+    )
+      throw new GitHubError("Unsupported pull request");
+    type RestFile = { filename?: string; previous_filename?: string };
+    const compared = await restGet<{
+      merge_base_commit?: { sha?: string };
+      files?: RestFile[];
+    }>(
+      spawn,
+      `repos/${repository}/compare/${base}...${head}?per_page=1`,
+      signal,
+    );
+    const commit = compared.merge_base_commit?.sha;
+    if (!commit) throw new GitHubError("GitHub did not return a merge base");
+    if (!renamed) return { commit, path };
+    const inCompare = compared.files?.find((file) => file.filename === path);
+    if (inCompare?.previous_filename)
+      return { commit, path: inCompare.previous_filename };
+    for (let page = 1; page <= MAX_PULL_FILE_PAGES; page++) {
+      const files = await restGet<RestFile[]>(
+        spawn,
+        `repos/${repository}/pulls/${number}/files?per_page=100&page=${page}`,
+        signal,
+      );
+      if (!Array.isArray(files) || files.length === 0) break;
+      const found = files.find((file) => file.filename === path);
+      if (found?.previous_filename)
+        return { commit, path: found.previous_filename };
+      if (files.length < 100) break;
+    }
+    return { commit, path };
+  };
+}
+
 /** A review comment on lines of a pull request's diff, as GitHub's REST API
  * takes it. */
 export type ReviewComment = Readonly<{

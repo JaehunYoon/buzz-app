@@ -3,7 +3,12 @@
 // sign-in where there is one; files are also read from the public API.
 import { ReadError, transientStatus } from "../../features/relay/errors";
 import { GitHubRateLimited } from "./data";
-import { GhUnavailable, GitHubError, type GitHubCli } from "./gh";
+import {
+  GhUnavailable,
+  GitHubError,
+  type GitHubCli,
+  type GitHubPullBase,
+} from "./gh";
 import { readable } from "./object";
 
 export type Lines = Readonly<{ start: number; end: number }>;
@@ -44,7 +49,14 @@ export type Code = Readonly<{
   text: string;
   /** For a pull request link: what a review comment names, and the branch
    * the lines are read from. */
-  pull?: Readonly<{ head: string; branch: string; threads: readonly Thread[] }>;
+  pull?: Readonly<{
+    head: string;
+    branch: string;
+    /** The file's path in the pull request diff (differs from `path` on the
+     * old side of a rename). */
+    path: string;
+    threads: readonly Thread[];
+  }>;
 }>;
 
 /** A GitHub avatar address, and nothing else, so a comment can only show
@@ -131,11 +143,14 @@ export function parseCodeLink(value: string): CodeLink | undefined {
   };
 }
 
+/** Maximum ref segments to try when splitting a `/blob/<ref>/<path>` URL. */
+const MAX_REF_SEGMENTS = 20;
+
 /** Where a blob link's ref might end. Git refs can't nest (`a` and `a/b`
  * never both exist), so at most one split names a file. */
 function candidates(segments: readonly string[]) {
   return segments
-    .slice(0, Math.min(segments.length - 1, 4))
+    .slice(0, Math.min(segments.length - 1, MAX_REF_SEGMENTS))
     .map((_, index) => ({
       ref: segments.slice(0, index + 1).join("/"),
       path: segments.slice(index + 1).join("/"),
@@ -244,7 +259,7 @@ type PullPage = {
       baseRefName: string;
       files: {
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
-        nodes: { path: string }[];
+        nodes: { path: string; changeType?: string | null }[];
       } | null;
     } | null;
   } | null;
@@ -277,6 +292,7 @@ const MAX_FILE_PAGES = 30;
 
 async function readPull(
   gh: GitHubCli,
+  pullBase: GitHubPullBase | undefined,
   link: Extract<CodeLink, { kind: "pull" }>,
   signal: AbortSignal,
 ): Promise<Code> {
@@ -286,21 +302,36 @@ async function readPull(
   for (let page = 0; page < MAX_FILE_PAGES; page++) {
     const data: PullPage = await gh<PullPage>(
       `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){
-        headRefOid baseRefOid headRefName baseRefName files(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{path}}}}}`,
+        headRefOid baseRefOid headRefName baseRefName files(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{path changeType}}}}}`,
       { ...variables, after },
       signal,
     );
     const pull = data.repository?.pullRequest;
     if (!pull) throw new GitHubError("Not found", "NOT_FOUND");
-    for (const { path } of pull.files?.nodes ?? []) {
+    for (const { path, changeType } of pull.files?.nodes ?? []) {
       if ((await sha256(path)) !== link.file) continue;
-      const ref = link.side === "RIGHT" ? pull.headRefOid : pull.baseRefOid;
+      const target =
+        link.side === "RIGHT"
+          ? { commit: pull.headRefOid, path }
+          : pullBase
+            ? await pullBase(
+                {
+                  repository: link.repository,
+                  number: link.number,
+                  base: pull.baseRefOid,
+                  head: pull.headRefOid,
+                  path,
+                  renamed: changeType === "RENAMED" || changeType === "COPIED",
+                },
+                signal,
+              )
+            : { commit: pull.baseRefOid, path };
       const file = await gh<PullFile>(
         `query($owner:String!,$name:String!,$number:Int!,$expression:String!){repository(owner:$owner,name:$name){
           object(expression:$expression){${blobFields}}
           pullRequest(number:$number){reviewThreads(last:100){nodes{path line startLine diffSide isOutdated
             comments(first:20){nodes{author{login avatarUrl} bodyText}}}}}}}`,
-        { ...variables, expression: `${ref}:${path}` },
+        { ...variables, expression: `${target.commit}:${target.path}` },
         signal,
       );
       const blob = file.repository?.object;
@@ -311,12 +342,13 @@ async function readPull(
             : "This file is new in this pull request.",
         );
       return {
-        ref,
-        path,
+        ref: target.commit,
+        path: target.path,
         text: blobText(blob),
         pull: {
           head: pull.headRefOid,
           branch: link.side === "RIGHT" ? pull.headRefName : pull.baseRefName,
+          path,
           threads: (file.repository?.pullRequest?.reviewThreads.nodes ?? [])
             .filter(
               (thread) =>
@@ -344,12 +376,13 @@ async function readPull(
 async function readCode(
   link: CodeLink,
   gh: GitHubCli | undefined,
+  pullBase: GitHubPullBase | undefined,
   signal: AbortSignal,
 ): Promise<Code> {
   try {
     if (link.kind === "pull") {
       if (!gh) throw new GhUnavailable("No gh");
-      return await readPull(gh, link, signal);
+      return await readPull(gh, pullBase, link, signal);
     }
     if (gh) return await readBlobSignedIn(gh, link, signal);
   } catch (error) {
@@ -372,7 +405,10 @@ export type CodeReader = Readonly<{
   forget(link: CodeLink): void;
 }>;
 
-export function createCodeReader(gh: GitHubCli | undefined): CodeReader {
+export function createCodeReader(
+  gh: GitHubCli | undefined,
+  pullBase?: GitHubPullBase | undefined,
+): CodeReader {
   const held = new Map<string, Promise<Code>>();
   const key = (link: CodeLink) =>
     link.kind === "blob"
@@ -383,7 +419,7 @@ export function createCodeReader(gh: GitHubCli | undefined): CodeReader {
       const id = key(link);
       const found = held.get(id);
       if (found) return found;
-      const read = readCode(link, gh, AbortSignal.timeout(30_000));
+      const read = readCode(link, gh, pullBase, AbortSignal.timeout(30_000));
       held.set(id, read);
       // A failure is read again next time.
       read.catch(() => {

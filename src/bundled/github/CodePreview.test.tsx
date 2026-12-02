@@ -2,8 +2,8 @@
 import { createHash } from "node:crypto";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Code, CodeReader } from "./code";
-import { CodeExcerpt, CodeLinkLabel, CodePanel } from "./CodePreview";
+import { parseCodeLink, type Code, type CodeReader } from "./code";
+import { blobUrl, CodeExcerpt, CodeLinkLabel, CodePanel } from "./CodePreview";
 import type { GitHubComment } from "./gh";
 
 beforeEach(() => {
@@ -148,6 +148,7 @@ it("posts a review comment on the chosen pull request lines only when asked, and
     pull: {
       head: "head1",
       branch: "feature",
+      path,
       threads: [
         {
           line: 4,
@@ -234,4 +235,20 @@ it("posts a review comment on the chosen pull request lines only when asked, and
   // Read again, to show the new comment.
   expect(code.read).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("textbox", { name: /^Comment on/ })).toBeNull();
+});
+
+it("encodes reserved characters in Open file URLs so they round-trip through parseCodeLink", () => {
+  const url = blobUrl("example-org/sample", "feat/a#1", "src/c#?100% file.ts", {
+    start: 3,
+    end: 5,
+  });
+  expect(url).toBe(
+    "https://github.com/example-org/sample/blob/feat/a%231/src/c%23%3F100%25%20file.ts#L3-L5",
+  );
+  expect(parseCodeLink(url)).toEqual({
+    kind: "blob",
+    repository: "example-org/sample",
+    segments: ["feat", "a#1", "src", "c#?100% file.ts"],
+    lines: { start: 3, end: 5 },
+  });
 });

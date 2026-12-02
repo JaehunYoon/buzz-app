@@ -31,6 +31,7 @@ import {
   gitHubCli,
   gitHubComment,
   gitHubDiff,
+  gitHubPullBase,
   GitHubError,
   type GitHubCli,
   type GitHubDiff,
@@ -178,7 +179,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       />
     ),
   });
-  const code = createCodeReader(gh);
+  const code = createCodeReader(gh, gitHubPullBase(ctx.host));
   const comment = gitHubComment(ctx.host);
   // Line links show their lines in the message; a whole-file link shows none,
   // and opening any file link shows the whole file in the panel.
