@@ -132,7 +132,7 @@ it("removes a disabled plugin action and refuses to open a stale selection", asy
 });
 
 it("offers Edit link for a draft link and hands over the link it opened on", async () => {
-  const onEditLink = vi.fn();
+  const onEditLink = vi.fn(() => true);
   render(
     <Draft onEditLink={onEditLink}>
       <a href="https://docs.example/guide">Guide</a>
@@ -155,4 +155,20 @@ it("leaves Edit link out when the draft can't edit links", async () => {
     await screen.findByRole("menuitem", { name: "Copy link" }),
   ).toBeVisible();
   expect(screen.queryByRole("menuitem", { name: "Edit link" })).toBeNull();
+});
+
+it("returns focus to the draft when the link can no longer be edited", async () => {
+  render(
+    <Draft onEditLink={() => false}>
+      <a href="https://docs.example/guide">Guide</a>
+    </Draft>,
+  );
+  fireEvent.contextMenu(screen.getByText("Guide"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit link" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByText("Guide").parentElement,
+    ),
+  );
 });

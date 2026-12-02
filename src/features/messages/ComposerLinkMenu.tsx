@@ -84,8 +84,8 @@ export function ComposerLinkMenu({
   panels?: Pick<Panels, "resolve" | "subscribe"> | undefined;
   canOpenLink?: ((url: string) => boolean) | undefined;
   onOpenLink?: ((url: string) => boolean) | undefined;
-  /** Opens the link dialog for the link element. */
-  onEditLink?: ((link: Element) => void) | undefined;
+  /** Opens the link dialog for the link element; false when it can't. */
+  onEditLink?: ((link: Element) => boolean) | undefined;
   children: ReactNode;
 }) {
   const [target, setTarget] = useState<
@@ -220,8 +220,13 @@ export function ComposerLinkMenu({
             const requested = opening.current;
             opening.current = undefined;
             if (requested === "edit") {
-              if (editor.current?.contains(target.link))
-                onEditLink?.(target.link);
+              const input = editor.current;
+              // A link that can no longer be edited returns focus to the draft.
+              if (
+                input &&
+                !(input.contains(target.link) && onEditLink?.(target.link))
+              )
+                input.focus({ preventScroll: true });
               return;
             }
             if (

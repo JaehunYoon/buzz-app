@@ -4408,10 +4408,15 @@ function Composer({
               className={styles.composerInput}
               panels={extensions?.linkPanels}
               canOpenLink={canOpenLink}
-              onEditLink={(link) => {
-                const edit = input.current?.editLink(link);
-                if (edit) setLinkEdit(edit);
-              }}
+              onEditLink={
+                editingDisabled
+                  ? undefined
+                  : (link) => {
+                      const edit = input.current?.editLink(link);
+                      if (edit) setLinkEdit(edit);
+                      return !!edit;
+                    }
+              }
               onOpenLink={
                 onOpenLink && threadRootId
                   ? (target) =>

@@ -1795,10 +1795,16 @@ export function EditableInput({
         to = Selection.atEnd(doc).to;
       }
       if (at) {
-        // A link's first position is inside it, as the caret there would be.
+        // The node's whole range, so a link right after another isn't read
+        // as the earlier link at their shared edge.
         if (!editor.dom.contains(at)) return null;
         try {
-          from = to = editor.posAtDOM(at, 0);
+          from = editor.posAtDOM(at, 0);
+          const node = doc.nodeAt(from);
+          to =
+            node?.isInline && node.isAtom
+              ? from + node.nodeSize
+              : Math.max(from, editor.posAtDOM(at, at.childNodes.length));
         } catch {
           return null;
         }
