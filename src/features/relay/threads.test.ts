@@ -377,7 +377,7 @@ it.each([false, true])(
         ["e", card.id, "", "reply"],
       ],
     });
-    // Automatic relay teardown names the room without the new card or thread.
+    // Automatic relay teardown identifies the room without card or thread references.
     const end = signed(relay, {
       kind: 48103,
       created_at: 4,
