@@ -13,6 +13,10 @@ import { decrypt, encrypt, getConversationKey } from "nostr-tools/nip44";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import { hexToBytes } from "nostr-tools/utils";
 import { CANVAS_MAX_EVENT_BYTES } from "../features/channel-templates/canvas-limits.ts";
+import {
+  ARTIFACT_RELAY_CONTENT_BYTES,
+  artifactFrameFits,
+} from "../features/relay/artifact-event-limits.ts";
 import { eventsDto } from "../features/relay/events";
 import {
   effectiveEditDto,
@@ -347,6 +351,13 @@ export function nodeClient(
           CANVAS_MAX_EVENT_BYTES
       )
         throw new Error("The canvas event is too large to publish.");
+      if (
+        signed.kind === 45010 &&
+        (new TextEncoder().encode(signed.content).length >
+          ARTIFACT_RELAY_CONTENT_BYTES ||
+          !artifactFrameFits(signed))
+      )
+        throw new Error("The artifact event is too large to publish.");
       return post(signed);
     },
     async upload(data, mime) {

@@ -34,6 +34,7 @@ and token in both themes.
 | A modal task | `Dialog`; `AlertDialog` for a confirmation. Put the explanation in `description` and Cancel before the action |
 | Actions from a trigger | `Menu`; `tone="danger"` for destructive items |
 | A short form or supporting content | `Popover` |
+| Capacity in use | `Meter` |
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |

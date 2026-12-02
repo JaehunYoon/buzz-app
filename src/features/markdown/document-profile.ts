@@ -17,14 +17,18 @@ export const DOCUMENT_PROFILE: MarkdownProfile = {
  * can still expand to many cells. */
 export const DOCUMENT_RENDER_CELLS = 10_000;
 
+// A single document can use the full size of a saved Docs body.
+export const DOCUMENT_MARKDOWN_LENGTH = 256 * 1024;
+
 /** Shared bounds for viewing document Markdown and rendering its editor grids.
  * A screen with its own profile passes it, so the guard parses its syntax. */
 export function fitsDocumentRenderBudget(
   markdown: string,
   profile: MarkdownProfile = DOCUMENT_PROFILE,
+  maxLength = MAX_MARKDOWN_LENGTH,
 ) {
   return guardDocument(markdown, profile, {
-    chars: MAX_MARKDOWN_LENGTH,
+    chars: Math.min(maxLength, DOCUMENT_MARKDOWN_LENGTH),
     cells: DOCUMENT_RENDER_CELLS,
   });
 }

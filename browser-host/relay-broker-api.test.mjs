@@ -1356,6 +1356,24 @@ test.each([
   },
 );
 
+test.each(["sign", "publish"])(
+  "%s rejects an oversized request before parsing JSON",
+  async (route) => {
+    const h = await harness(success);
+    try {
+      const oversized = Buffer.alloc(2 * 1024 * 1024, "x");
+      expect(
+        await postSplit(h, `/api/relay/${route}`, oversized, 1024),
+      ).toEqual({
+        status: 413,
+        body: { error: "Filter body too large" },
+      });
+    } finally {
+      await h.close();
+    }
+  },
+);
+
 test("each community has its own query capacity", async () => {
   let release;
   const held = new Promise((resolve) => {
@@ -3817,6 +3835,51 @@ test("lifecycle uses dedicated shape-limited host routes, never the message writ
     expect(h.publications).toHaveLength(4);
   } finally {
     live?.dispose();
+    await h.close();
+  }
+});
+
+test("signs and publishes large artifacts within the advertised complete frame", async () => {
+  const h = await harness(success, {
+    artifactSupport: true,
+    artifactFrameBytes: 300 * 1024,
+  });
+  try {
+    await h.start();
+    const template = {
+      kind: 45010,
+      created_at: 1700000000,
+      content: "é".repeat(128 * 1024),
+      tags: [
+        ["ar", "1"],
+        ["d", "7c4f2b1e-3a9d-5e8f-9b6a-2d1c0e4f8a73"],
+        ["h", "a07a0c8a-cfef-43c3-91f7-69bf8d5e32d7"],
+        ["type", "example.doc"],
+        ["op", "create"],
+        ["title", "Fixture"],
+      ],
+    };
+    const signed = await h.post("sign", template);
+    expect(signed.status).toBe(200);
+    const event = await signed.json();
+    expect(verifyEvent(event)).toBe(true);
+    expect((await h.post("publish", event)).status).toBe(200);
+    expect(h.publications).toEqual([JSON.parse(JSON.stringify(event))]);
+
+    const aboveContent = await h.post("sign", {
+      ...template,
+      content: `${template.content}x`,
+    });
+    expect(aboveContent.status).toBe(400);
+
+    const aboveFrame = await h.post("sign", {
+      ...template,
+      content: '"'.repeat(160 * 1024),
+    });
+    expect(aboveFrame.status).toBe(400);
+    expect(await aboveFrame.json()).toMatchObject({ sent: false });
+    expect(h.publications).toHaveLength(1);
+  } finally {
     await h.close();
   }
 });

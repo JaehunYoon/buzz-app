@@ -29,7 +29,7 @@ import {
   documentEditorDraft,
   documentEditorMarkdown,
 } from "./document-editor-markdown";
-import { MAX_MARKDOWN_LENGTH } from "../relay/message-content";
+import { DOCUMENT_MARKDOWN_LENGTH } from "../markdown/document-profile";
 import type { MarkdownImageOptions } from "../markdown/image-options";
 import markdownStyles from "../markdown/Markdown.module.css";
 import styles from "./DocumentEditor.module.css";
@@ -441,7 +441,7 @@ export function DocumentEditor({
                 aria-label={label}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
-                maxLength={Math.min(maxLength, MAX_MARKDOWN_LENGTH)}
+                maxLength={Math.min(maxLength, DOCUMENT_MARKDOWN_LENGTH)}
                 markdownMode="document"
                 images={editing ? images : undefined}
                 preservePlainTextLineBreaks={field}

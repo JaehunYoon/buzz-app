@@ -1,6 +1,8 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
 import {
+  ARTIFACT_MAX_FRAME_BYTES,
+  ARTIFACT_SAVE_LIMIT_ERROR,
   ArtifactFrameTooLarge,
   signArtifactWithinFrame,
 } from "./artifact-event-limits";
@@ -709,7 +711,12 @@ export async function connectBrokerTransport(
       signal,
     });
     if (!result.ok) {
-      if (template.kind === ARTIFACT_KIND && result.status === 413)
+      if (
+        template.kind === ARTIFACT_KIND &&
+        (result.status === 413 ||
+          (result.status === 400 &&
+            (await readApiFailure(result)).error === ARTIFACT_SAVE_LIMIT_ERROR))
+      )
         throw new ArtifactFrameTooLarge();
       throw new Error(`Signing failed (${result.status})`);
     }
@@ -1472,8 +1479,7 @@ export async function connectBrokerTransport(
       : {}),
     // Artifact saves are the viewer's own kind 45010 events, signed and
     // published through the ordinary routes, which admit that kind and leave
-    // write permission to the relay. Unlike the desktop host, which allows
-    // nearly 512 KiB, the broker body and socket frame cap them at 64 KiB.
+    // write permission to the relay. The broker checks the signed frame.
     ...(session.writeKinds?.includes(ARTIFACT_KIND)
       ? {
           configArtifacts: {
@@ -1482,11 +1488,8 @@ export async function connectBrokerTransport(
             async sign(template: EventTemplate, signal: AbortSignal) {
               if (template.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              // Leave space for the frame wrapper under the browser host cap.
-              const limit = Math.min(
-                session.artifactFrameBytes ?? 65536,
-                65536,
-              );
+              const limit =
+                session.artifactFrameBytes ?? ARTIFACT_MAX_FRAME_BYTES;
               const event = await signArtifactWithinFrame(
                 template,
                 limit,

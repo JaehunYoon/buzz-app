@@ -485,7 +485,7 @@ fn signs_only_bounded_kinds_with_the_saved_attestation() {
 }
 
 #[test]
-fn signs_live_canvas_up_to_its_content_and_complete_event_limits() {
+fn signs_canvas_and_artifacts_up_to_their_content_and_complete_event_limits() {
     let dir = tempfile::tempdir().unwrap();
     let credentials = Memory::default();
     let (_, agent) = created(dir.path(), &credentials);
@@ -502,6 +502,16 @@ fn signs_live_canvas_up_to_its_content_and_complete_event_limits() {
     // Within the content limit, but escaping doubles it past the event bound.
     assert!(agent
         .sign(&key, 40100, "\"".repeat(LIVE_CANVAS_BYTES), h())
+        .is_err());
+    let artifact = agent
+        .sign(&key, 45010, "x".repeat(256 * 1024), h())
+        .unwrap();
+    assert_eq!(artifact["content"].as_str().unwrap().len(), 256 * 1024);
+    assert!(agent
+        .sign(&key, 45010, "\"".repeat(256 * 1024), h())
+        .is_err());
+    assert!(agent
+        .sign(&key, 45010, "x".repeat(256 * 1024 + 1), h())
         .is_err());
     // Other kinds keep the ordinary bound.
     assert!(agent.sign(&key, 9, "x".repeat(64 * 1024 + 1), h()).is_err());

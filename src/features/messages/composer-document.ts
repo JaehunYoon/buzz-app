@@ -6,7 +6,8 @@ import {
 } from "prosemirror-model";
 import { bulletList, orderedList, listItem } from "prosemirror-schema-list";
 import { composerLinkUrl } from "./composer-link";
-import { MAX_MARKDOWN_LENGTH, scanMarkdown } from "../relay/message-content";
+import { scanMarkdown } from "../relay/message-content";
+import { DOCUMENT_MARKDOWN_LENGTH } from "../markdown/document-profile";
 import type {
   MentionDraft,
   DraftRecipient,
@@ -691,7 +692,7 @@ function read(
   )
     return;
   const pending = [{ node: value.content, depth: 0 }];
-  const limit = mode === "document" ? MAX_MARKDOWN_LENGTH : 16000;
+  const limit = mode === "document" ? DOCUMENT_MARKDOWN_LENGTH : 16000;
   let count = 0,
     length = 0;
   while (pending.length) {

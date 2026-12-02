@@ -424,6 +424,13 @@ You can keep editing while a save is in progress. If a save fails, use Retry sav
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.
 
+Docs supports up to 256 KiB of Markdown per save, subject to the community's
+relay limit. The Doc's top bar warns at 90% and autosave continues. Open the
+warning to see how much of the limit is in use. If the draft exceeds the
+limit, **Save paused** explains how to get back under it.
+Buzz keeps the unsaved draft for the session. Use
+**Doc actions → Markdown source** to edit the raw Markdown.
+
 The collection shows a page preview for each doc you can read. Each preview
 shows the title, the last editor’s avatar, and the relative save time. Hover
 over the avatar for the editor’s name. Search by title or content.

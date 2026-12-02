@@ -2679,6 +2679,41 @@
     color: var(--text-categorical-green);
   }
 
+  .buzz-badge[data-tone="warning"] {
+    background: var(--affordance-warning);
+    color: var(--text-warning);
+  }
+  .buzz-badge[data-tone="danger"] {
+    background: var(--affordance-danger);
+    color: var(--text-danger);
+  }
+
+  .buzz-meter {
+    display: grid;
+    gap: var(--space-1);
+  }
+  .buzz-meter[data-compact] {
+    inline-size: var(--space-8);
+  }
+  .buzz-meter-value {
+    color: var(--text-standard);
+    font-variant-numeric: tabular-nums;
+  }
+  .buzz-meter-track {
+    height: var(--space-1h);
+    overflow: hidden;
+    border-radius: var(--radius-pill);
+    background: var(--affordance-subtle);
+  }
+  .buzz-meter[data-compact] .buzz-meter-track {
+    height: var(--space-1);
+  }
+  .buzz-meter-indicator {
+    display: block;
+    border-radius: inherit;
+    background: var(--icon-status-progress);
+  }
+
   /* Quiet count: a circle for one digit, a pill for more. */
   .buzz-count-badge {
     @apply text-caption;

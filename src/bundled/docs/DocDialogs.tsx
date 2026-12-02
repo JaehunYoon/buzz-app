@@ -16,7 +16,13 @@ import { DocAuthor, DocTime } from "./DocMetadata";
 import readerStyles from "./DocsPage.module.css";
 import { useDocsUi } from "./ui";
 import { DocImageNotice, useDocImages } from "./doc-images";
-import { DOC_BODY_PAGE, docUrl, type Doc, type DocCard } from "./model";
+import {
+  DOC_BODY_PAGE,
+  MAX_DOC_BYTES,
+  docUrl,
+  type Doc,
+  type DocCard,
+} from "./model";
 import type { DocsWorkspace } from "./workspace";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -289,6 +295,7 @@ export function DocRevisionPreview({
         {revision.markdown ? (
           <Markdown
             content={revision.markdown}
+            maxLength={MAX_DOC_BYTES}
             scale="document"
             images={images}
             session={workspace.session}

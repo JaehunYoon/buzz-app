@@ -40,6 +40,7 @@ export const BASE_UI_PARTS = {
   },
   field: { name: "Field", docs: "field", module: "@base-ui/react/field" },
   input: { name: "Input", docs: "input", module: "@base-ui/react/input" },
+  meter: { name: "Meter", docs: "meter", module: "@base-ui/react/meter" },
   menu: { name: "Menu", docs: "menu", module: "@base-ui/react/menu" },
   select: { name: "Select", docs: "select", module: "@base-ui/react/select" },
   combobox: {
@@ -424,13 +425,27 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     purpose:
       "Present concise, non-interactive metadata such as a search result’s Best match label.",
     behavior:
-      "XS text capsule with neutral and success tones. Not focusable or interactive.",
-    variants: ["xs neutral", "xs success"],
+      "Non-interactive XS text capsule with neutral, success, warning, and danger tones.",
+    variants: ["xs neutral", "xs success", "xs warning", "xs danger"],
     status: "proposed",
     collection: "components",
     owner: "Global search",
     source: "shared/design-system/ui/Badge.tsx",
     baseUi: [],
+    composes: [],
+  },
+  {
+    slug: "meter",
+    name: "Meter",
+    purpose: "Show how much of a known capacity is in use.",
+    behavior:
+      "Displays a filled track with a prominent value in its full view.",
+    variants: ["capacity", "compact"],
+    status: "proposed",
+    collection: "components",
+    owner: "Docs",
+    source: "shared/design-system/ui/Meter.tsx",
+    baseUi: [BASE_UI_PARTS.meter],
     composes: [],
   },
   {

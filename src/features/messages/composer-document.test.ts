@@ -31,7 +31,7 @@ describe("composer document boundary", () => {
     expect(readComposerSnapshot(snapshot, "document")?.eq(original)).toBe(true);
     expect(readComposerSnapshot(snapshot)).toBeUndefined();
     const oversized = projectComposerDocument(
-      doc(paragraph(bold("x".repeat(100001)))),
+      doc(paragraph(bold("x".repeat(262_145)))),
     ).draft.document;
     expect(readComposerSnapshot(oversized, "document")).toBeUndefined();
   });

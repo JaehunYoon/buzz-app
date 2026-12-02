@@ -8,7 +8,7 @@ export function Badge({
 }: {
   children: ReactNode;
   size?: "xs";
-  tone?: "neutral" | "success";
+  tone?: "neutral" | "success" | "warning" | "danger";
 }) {
   return (
     <span

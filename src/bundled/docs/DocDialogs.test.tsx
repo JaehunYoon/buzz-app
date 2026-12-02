@@ -5,6 +5,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
+import { DOC_BODY_PAGE } from "./model";
 import { DocHistoryMenu, DocSharing } from "./DocDialogs";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import {

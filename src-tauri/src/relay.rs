@@ -11,6 +11,7 @@ pub(crate) use agent::{
     relay_agent_resolve,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use buzz_agent_controller::ARTIFACT_MAX_EVENT_BYTES;
 pub(crate) use huddle::{huddle_close, huddle_open, huddle_pcm, huddle_touch, Huddles};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -270,13 +271,6 @@ pub(crate) async fn git_authorization(host: &IdentityHost, url: &Url) -> Result<
         serde_json::to_vec(&auth).map_err(|_| "Could not encode repository authorization")?,
     ))
 }
-
-/// The largest complete signed NIP-AR artifact the relay takes: its default
-/// 512 KiB WebSocket frame (`DEFAULT_MAX_FRAME_BYTES`) less the `["EVENT",…]`
-/// wrapper. A 131,072-byte config snapshot plus the relay's 65,536 tag bytes
-/// fits even fully escaped. Mirrors `ARTIFACT_MAX_EVENT_BYTES` in
-/// `agent-config-artifacts.ts`.
-const ARTIFACT_MAX_EVENT_BYTES: usize = 512 * 1024 - 16;
 
 /// Content of a live channel Canvas, in UTF-8 bytes. Mirrors
 /// `LIVE_CANVAS_BYTES` in `canvas-limits.ts`.

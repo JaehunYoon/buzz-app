@@ -80,6 +80,7 @@ import { useId, useRef, useState } from "react";
 import { KeyboardShortcut } from "../../../../src/shared/design-system/ui/KeyboardShortcut";
 import { CountBadge } from "../../../../src/shared/design-system/ui/CountBadge";
 import { Badge } from "../../../../src/shared/design-system/ui/Badge";
+import { Meter } from "../../../../src/shared/design-system/ui/Meter";
 import { Switch } from "../../../../src/shared/design-system/ui/Switch";
 import {
   Slider,
@@ -2695,6 +2696,24 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
       <Badge size="xs" tone="success">
         Best match
       </Badge>
+      <Badge size="xs" tone="warning">
+        Size limit
+      </Badge>
+      <Badge size="xs" tone="danger">
+        Save paused
+      </Badge>
+    </div>
+  ),
+  meter: () => (
+    <div className="flex w-48 flex-col gap-3">
+      <Meter label="Doc size" value={92} max={100} valueText="92% used" />
+      <Meter
+        label="Doc size"
+        value={92}
+        max={100}
+        valueText="92% used"
+        compact
+      />
     </div>
   ),
   "count-badge": () => (

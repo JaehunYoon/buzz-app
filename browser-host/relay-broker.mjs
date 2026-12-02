@@ -65,8 +65,14 @@ import {
 } from "./direct-messages.mjs";
 import { directMessageRefusal } from "../src/features/relay/direct-message-policy.ts";
 import { SocketRequestError } from "../src/features/relay/socket-requests.ts";
+import {
+  ARTIFACT_RELAY_CONTENT_BYTES,
+  ARTIFACT_MAX_FRAME_BYTES,
+  ARTIFACT_SAVE_LIMIT_ERROR,
+  artifactFrameFits,
+  artifactFrameLimit,
+} from "../src/features/relay/artifact-event-limits.ts";
 import { CANVAS_MAX_EVENT_BYTES } from "../src/features/channel-templates/canvas-limits.ts";
-import { artifactFrameLimit } from "../src/features/relay/artifact-event-limits.ts";
 import {
   ARTIFACT_SYNC_MAX_VIEWS,
   artifactSyncFilter,
@@ -2636,8 +2642,7 @@ export function relayBrokerPlugin({
             return json(res, 404, { error: "Unknown broker route" });
           const memory = route === "/api/relay/agent-memories";
           const presence = route === "/api/relay/presence-snapshot";
-          // Only NIP-AP catalog and Canvas events may exceed the ordinary
-          // body bound, each up to its own complete-event bound.
+          // Catalogs, Canvas and artifacts may use a larger event body.
           const largeWrite =
             route === "/api/relay/sign" || route === "/api/relay/publish";
           let raw = "";
@@ -2653,7 +2658,11 @@ export function relayBrokerPlugin({
                   ? Buffer.byteLength(raw) > 20 * 1024
                   : raw.length >
                     (largeWrite
-                      ? Math.max(CATALOG_EVENT_BYTES, CANVAS_MAX_EVENT_BYTES)
+                      ? Math.max(
+                          CATALOG_EVENT_BYTES,
+                          CANVAS_MAX_EVENT_BYTES,
+                          ARTIFACT_MAX_FRAME_BYTES,
+                        )
                       : 65536)
               )
                 return json(res, 413, { error: "Filter body too large" });
@@ -2676,7 +2685,9 @@ export function relayBrokerPlugin({
                   ? CATALOG_EVENT_BYTES
                   : filters?.kind === 40100
                     ? CANVAS_MAX_EVENT_BYTES
-                    : 0)
+                    : filters?.kind === 45010
+                      ? ARTIFACT_MAX_FRAME_BYTES
+                      : 0)
             )
           )
             return json(res, 413, { error: "Filter body too large" });
@@ -3262,7 +3273,18 @@ export function relayBrokerPlugin({
                   sent: false,
                 });
             } else if (filters?.kind === 45010) {
-              // NIP-AR artifacts; the relay enforces write permission.
+              // The relay enforces NIP-AR shape and write permission.
+              const { artifactFrameBytes } = await getAuthority(relay);
+              if (
+                typeof filters.content !== "string" ||
+                Buffer.byteLength(filters.content) >
+                  ARTIFACT_RELAY_CONTENT_BYTES ||
+                (!signing && !artifactFrameFits(filters, artifactFrameBytes))
+              )
+                return json(res, 400, {
+                  error: ARTIFACT_SAVE_LIMIT_ERROR,
+                  sent: false,
+                });
             } else if (filters?.kind === 1984) {
               if (!validReport(filters))
                 return json(res, 400, {
@@ -3321,6 +3343,17 @@ export function relayBrokerPlugin({
               );
               // The relay limits the complete event, which escaping and the
               // id, pubkey and sig make larger than its content.
+              if (
+                event.kind === 45010 &&
+                !artifactFrameFits(
+                  event,
+                  (await getAuthority(relay)).artifactFrameBytes,
+                )
+              )
+                return json(res, 400, {
+                  error: ARTIFACT_SAVE_LIMIT_ERROR,
+                  sent: false,
+                });
               if (event.kind === 40100 && !canvasEventFits(event))
                 return json(res, 400, {
                   error: "Relay event is too large",

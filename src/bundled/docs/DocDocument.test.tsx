@@ -9,10 +9,10 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
-import { docKey, docTemplate, docUrl } from "./model";
+import { MAX_DOC_BYTES, docKey, docTemplate, docUrl } from "./model";
 import type { RelaySession } from "../../features/relay/session";
 import { ReadError } from "../../features/relay/errors";
 import { eventDto } from "../../features/relay/events";
@@ -66,6 +66,22 @@ it.each([false, true])(
     );
   },
 );
+
+it("keeps formatting when opening a large doc", async () => {
+  const f = await workspaceFixture();
+  const markdown = `## Survey overview\n\n${"Long paragraph. ".repeat(7_000)}\n\n## Field notes`;
+  const doc = f.seed("Long doc", markdown);
+  render(
+    <DocDocument address={doc} workspace={f.workspace} onOpen={vi.fn()} />,
+  );
+  const editor = await screen.findByRole("textbox", { name: "Doc body" });
+  expect(
+    within(editor).getByRole("heading", { name: "Survey overview" }),
+  ).toBeVisible();
+  expect(
+    within(editor).getByRole("heading", { name: "Field notes" }),
+  ).toBeVisible();
+});
 
 it("continues editing a just-created doc while its first refresh is pending", async () => {
   const f = await workspaceFixture();
@@ -172,6 +188,92 @@ async function saved(save: MockInstance<DocsWorkspace["save"]>) {
     await Promise.allSettled([save.mock.results.at(-1)?.value]);
   });
 }
+
+it("warns before the save limit and saves again after an oversized draft is shortened", async () => {
+  const f = await workspaceFixture();
+  const doc = f.seed("Plan", "Saved body");
+  const save = vi.spyOn(f.workspace, "save");
+  function ProjectedDoc() {
+    const [header, setHeader] = useState<HTMLElement | null>(null);
+    return (
+      <>
+        <header ref={setHeader} />
+        <DocDocument
+          address={doc}
+          created={{ doc, focus: undefined, source: true }}
+          headerActionsTarget={header}
+          workspace={f.workspace}
+          onOpen={vi.fn()}
+        />
+      </>
+    );
+  }
+  render(<ProjectedDoc />);
+  const editor = await screen.findByRole("textbox", { name: "Markdown" });
+  await waitFor(() => expect(editor).toBeEnabled());
+  expect(screen.queryByRole("button", { name: /size limit/i })).toBeNull();
+  vi.useFakeTimers();
+  const warningBytes = Math.ceil(MAX_DOC_BYTES * 0.9);
+  const belowWarning = "é".repeat((warningBytes - 2) / 2);
+  fireEvent.change(editor, { target: { value: belowWarning } });
+  expect(screen.queryByRole("button", { name: /size limit/i })).toBeNull();
+  const atWarning = `${belowWarning}é`;
+  fireEvent.change(editor, { target: { value: atWarning } });
+  const header = within(screen.getByRole("banner"));
+  const sizeLimit = header.getByRole("button", { name: "Near size limit" });
+  expect(sizeLimit).toHaveAttribute("aria-description", "90% used");
+  expect(screen.queryByRole("meter")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(sizeLimit);
+  expect(
+    screen.getByRole("dialog", { name: /nearly at its size limit/i }),
+  ).toHaveTextContent(/256 KiB/);
+  const meter = screen.getByRole("meter", { name: "Doc size" });
+  expect(meter).toHaveAttribute("aria-valuetext", "90% used");
+  const largerDraft = `${atWarning}${"é".repeat(MAX_DOC_BYTES / 32)}`;
+  fireEvent.change(editor, { target: { value: largerDraft } });
+  expect(sizeLimit).toHaveAttribute("aria-description", "96% used");
+  expect(meter).toHaveAttribute("aria-valuetext", "96% used");
+  fireEvent.click(sizeLimit);
+  await advance(1500);
+  await saved(save);
+  expect((await f.workspace.open(doc)).markdown).toBe(largerDraft);
+
+  const atLimit = "é".repeat(MAX_DOC_BYTES / 2);
+  fireEvent.change(editor, { target: { value: atLimit } });
+  const fullSizeLimit = header.getByRole("button", { name: "At size limit" });
+  fireEvent.click(fullSizeLimit);
+  expect(screen.getByRole("meter", { name: "Doc size" })).toHaveAttribute(
+    "aria-valuetext",
+    "100% used",
+  );
+  fireEvent.click(fullSizeLimit);
+  expect(header.queryByRole("button", { name: "Save paused" })).toBeNull();
+  await advance(1500);
+  await saved(save);
+  expect((await f.workspace.open(doc)).markdown).toBe(atLimit);
+  const overLimit = `${atLimit}é`;
+  fireEvent.change(editor, { target: { value: overLimit } });
+  expect(header.queryByRole("button", { name: /size limit/i })).toBeNull();
+  fireEvent.click(header.getByRole("button", { name: "Save paused" }));
+  expect(
+    screen.getByRole("dialog", { name: "Autosave paused" }),
+  ).toHaveTextContent(/reload or quit Buzz/);
+  expect(screen.queryByRole("meter")).toBeNull();
+  expect(editor).toHaveValue(overLimit);
+  await advance(1500);
+  expect(save).toHaveBeenCalledTimes(2);
+
+  fireEvent.change(editor, { target: { value: atWarning } });
+  expect(header.queryByRole("button", { name: "Save paused" })).toBeNull();
+  expect(header.getByRole("button", { name: "Near size limit" })).toBeVisible();
+  fireEvent.change(editor, { target: { value: belowWarning } });
+  expect(header.queryByRole("button", { name: /size limit/i })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await advance(1500);
+  await saved(save);
+  expect((await f.workspace.open(doc)).markdown).toBe(belowWarning);
+});
 
 it("auto-saves after idle and skips unchanged content", async () => {
   const f = await fixture();
