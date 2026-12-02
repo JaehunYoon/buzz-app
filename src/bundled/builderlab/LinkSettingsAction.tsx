@@ -12,9 +12,12 @@ export function LinkSettingsAction({
   error,
   outcomes,
   session,
+  close,
   openSettings,
 }: {
   error: unknown;
+  /** Closes a host that would cover Settings. */
+  close?: (() => void) | undefined;
   outcomes: LinkOutcomes;
   /** The sign-in Builderlab settings manages. */
   session: BuilderlabSession;
@@ -29,7 +32,14 @@ export function LinkSettingsAction({
   );
   if (!explained) return null;
   return (
-    <Button variant="link" size="text" onClick={openSettings}>
+    <Button
+      variant="link"
+      size="text"
+      onClick={() => {
+        close?.();
+        openSettings();
+      }}
+    >
       Open Builderlab settings
     </Button>
   );

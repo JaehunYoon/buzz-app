@@ -1345,8 +1345,10 @@ export type AgentType<Config = unknown> = {
     disabled: boolean;
   }>;
   /** Recovery action beside a failed creation or unfinished setup. The host
-   * keeps the error message visible and passes the original failure. */
-  SetupErrorAction?: ComponentType<{ error: unknown }>;
+   * keeps the error message visible and passes the original failure. A host
+   * that would cover where the action navigates, such as a dialog, passes
+   * `close`: call it before navigating away. */
+  SetupErrorAction?: ComponentType<{ error: unknown; close?(): void }>;
   /** Provider-owned account notice, pinned outside the agent's tab content.
    * Return null when no account notice is needed. The active settings view may
    * replace this slot through the AgentSaveFooter context's setPanelNotice(content),

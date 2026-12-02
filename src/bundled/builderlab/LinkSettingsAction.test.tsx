@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { LinkSettingsAction } from "./LinkSettingsAction";
 import { ApiFailure } from "./communities/api";
@@ -10,6 +16,8 @@ import type { BuilderlabSession } from "./session";
 afterEach(cleanup);
 
 it("offers Settings only for a refusal Settings still explains", () => {
+  // The host closes first: Settings opens in place of it, not over it.
+  const steps: string[] = [];
   const credential = {};
   const session = {
     snapshot: () => ({ status: "signed-in" }),
@@ -28,7 +36,8 @@ it("offers Settings only for a refusal Settings still explains", () => {
       error={error}
       outcomes={outcomes}
       session={session}
-      openSettings={() => {}}
+      close={() => steps.push("close")}
+      openSettings={() => steps.push("open")}
     />
   );
   const settings = () => screen.queryByRole("button", { name: /settings/i });
@@ -37,6 +46,8 @@ it("offers Settings only for a refusal Settings still explains", () => {
   view.rerender(action(mine));
   expect(settings()).toBeInTheDocument();
   expect(outcomes.current(session)).toBe(mine);
+  fireEvent.click(screen.getByRole("button", { name: /settings/i }));
+  expect(steps).toEqual(["close", "open"]);
 
   // An attempt that got no answer changes nothing; one that links clears it.
   act(() => outcomes.settled(credential, new Error("Could not reach")));

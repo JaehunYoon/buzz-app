@@ -201,9 +201,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ),
       // Settings manages the build's sign-in, so it can explain only that
       // sign-in's refusals; a community's own server gets no action.
-      SetupErrorAction: ({ error }) => (
+      SetupErrorAction: ({ error, close }) => (
         <LinkSettingsAction
           error={error}
+          close={close}
           outcomes={linkOutcomes}
           session={session}
           openSettings={() => openSettings("block.builderlab/login")}

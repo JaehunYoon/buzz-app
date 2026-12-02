@@ -2077,6 +2077,32 @@ it("shows a failed create's error in view, stays open, and lets it be tried agai
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("closes when a failed create's action asks, so it does not cover where that leads", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const { onClose, dialog, user } = setup(
+    [
+      {
+        ...echo,
+        SetupErrorAction: ({ close }: { close?(): void }) => (
+          <button type="button" onClick={close}>
+            Open account settings
+          </button>
+        ),
+      },
+    ],
+    async () => {
+      throw new Error("Account refused");
+    },
+  );
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  await user.click(createButton());
+  await user.click(
+    await screen.findByRole("button", { name: "Open account settings" }),
+  );
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
 it("clears a shown error when the name changes", async () => {
   Element.prototype.scrollIntoView = vi.fn();
   const { dialog, user } = setup([echo], async () => {
