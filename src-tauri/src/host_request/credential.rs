@@ -3,18 +3,20 @@
 //! Its URL must be spelled one way, at an origin, method and directory its
 //! slot declares; the credential's header can't also come from the plugin.
 //! Admission and the vault's read locks belong to the request's own task
-//! until it really ends, and each blocking step's worker place to that step
-//! until it returns, whether or not its caller is still waiting. The request
-//! is handed to the network only while nothing has retired it, and its answer
-//! comes back only if still nothing has, the release still stands and the
-//! whole response is text the echo scrubber covers. Retirement after the
-//! handoff stops receiving and drops the response. A request handed off is
-//! never recalled or retried: after that, a failure means its outcome is
-//! unknown.
+//! until it really ends, whether or not its caller is still waiting. Reading
+//! the key takes a custody worker's place; checking the response is the
+//! request's own blocking step and takes none, so busy key-store work can't
+//! cost an answer that already arrived. The request is handed to the network
+//! only while nothing has retired it, and its answer comes back only if still
+//! nothing has, the release still stands and the whole response is text the
+//! echo scrubber covers. Retirement after the handoff stops receiving and
+//! drops the response. A failure before the handoff says nothing was sent; a
+//! request handed off is never recalled or retried, and after that a failure
+//! means its outcome is unknown.
 
 use super::scrub::{decode, Refused, Scrubber, Work};
 use super::*;
-use crate::host_secrets::{Credential, HostSecrets, Live, BUSY, LATE_REQUEST};
+use crate::host_secrets::{Credential, HostSecrets, Live, LATE_REQUEST};
 use crate::identity::IdentityHost;
 use buzzodz_plugins::secret_slots::SecretSlot;
 use buzzodz_plugins::Manager;
@@ -38,8 +40,6 @@ const TOO_LARGE: &str = "Host response is too large; outcome unknown";
 const STALE: &str =
     "Plugins or Buzz changed while the request ran, so its response was discarded; outcome unknown";
 const WORKER: &str = "Credential work stopped unexpectedly; outcome unknown";
-const UNCHECKED: &str =
-    "Buzz was too busy to check the response, so it was discarded; outcome unknown";
 /// Response fields that are never returned.
 const PRIVATE: &[&str] = &[
     "set-cookie",
@@ -179,17 +179,21 @@ pub(crate) async fn send(
     request: HostRequest,
     once: Option<Consume>,
 ) -> Result<HostResponse, String> {
-    let deadline = tokio::time::Instant::now() + request_deadline(request.timeout_ms)?;
-    if label != "main" {
-        return Err(MAIN_ONLY.into());
-    }
-    if once.is_some() && request.method != "POST" {
-        return Err("Protected requests require POST".into());
-    }
-    let slot = request.secret_slot.clone().ok_or(UNDECLARED)?;
+    let admitted = (|| {
+        let deadline = tokio::time::Instant::now() + request_deadline(request.timeout_ms)?;
+        if label != "main" {
+            return Err(MAIN_ONLY.to_owned());
+        }
+        if once.is_some() && request.method != "POST" {
+            return Err("Protected requests require POST".into());
+        }
+        let slot = request.secret_slot.clone().ok_or(UNDECLARED)?;
+        let prepared = prepare(&request)?;
+        let (live, waiter) = secrets.admit_request(identity, &id)?;
+        Ok((deadline, slot, prepared, live, waiter))
+    })();
+    let (deadline, slot, prepared, live, waiter) = admitted.map_err(unsent)?;
     let fingerprint = request.fingerprint();
-    let prepared = prepare(&request)?;
-    let (live, waiter) = secrets.admit_request(identity, &id)?;
     let work = run(
         live,
         manager,
@@ -204,7 +208,8 @@ pub(crate) async fn send(
     // what it holds until it ends, and can no longer be sent or delivered.
     match tokio::time::timeout_at(deadline, task).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err(WORKER.into()),
+        Ok(Err(_)) if waiter.issued() => Err(WORKER.into()),
+        Ok(Err(_)) => Err(unsent("Credential work stopped unexpectedly".into())),
         Err(_) if waiter.settle() => Err(TIMED_OUT.into()),
         Err(_) => Err(LATE_REQUEST.into()),
     }
@@ -219,34 +224,38 @@ async fn run(
     deadline: tokio::time::Instant,
     consume: Option<impl FnOnce() -> Result<(), String>>,
 ) -> Result<HostResponse, String> {
-    let prepared = Arc::new(prepared);
-    let check = prepared.clone();
-    let (live, read) = live
-        .read(manager.clone(), id, revision, slot, move |slot| {
-            check.allowed_by(slot)
-        })
-        .await?;
-    let Credential { target, lease } = read?;
-    let (name, value) = credential_header(&target.slot, lease.value())?;
-    let scrubber = Scrubber::new(lease.value());
-    let client = client(true)?;
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let mut headers = prepared.headers.clone();
-    headers.insert(name, value);
-    let mut builder = client
-        .request(prepared.method.clone(), prepared.url.clone())
-        .headers(headers)
-        .timeout(remaining);
-    if let Some(body) = &prepared.body {
-        builder = builder.body(body.clone());
-    }
-    let built = builder.build().map_err(|_| UNDECLARED.to_owned())?;
-    let pending = live.issue(&identity, deadline, || {
-        if let Some(consume) = consume {
-            consume()?;
+    let issued = async {
+        let prepared = Arc::new(prepared);
+        let check = prepared.clone();
+        let (live, read) = live
+            .read(manager.clone(), id, revision, slot, move |slot| {
+                check.allowed_by(slot)
+            })
+            .await?;
+        let Credential { target, lease } = read?;
+        let (name, value) = credential_header(&target.slot, lease.value())?;
+        let scrubber = Scrubber::new(lease.value());
+        let client = client(true)?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let mut headers = prepared.headers.clone();
+        headers.insert(name, value);
+        let mut builder = client
+            .request(prepared.method.clone(), prepared.url.clone())
+            .headers(headers)
+            .timeout(remaining);
+        if let Some(body) = &prepared.body {
+            builder = builder.body(body.clone());
         }
-        Ok(client.execute(built))
-    })?;
+        let built = builder.build().map_err(|_| UNDECLARED.to_owned())?;
+        let pending = live.issue(&identity, deadline, || {
+            if let Some(consume) = consume {
+                consume()?;
+            }
+            Ok(client.execute(built))
+        })?;
+        Ok::<_, String>((live, pending, target, lease, scrubber))
+    };
+    let (live, pending, target, lease, scrubber) = issued.await.map_err(unsent)?;
     // Issued: from here on, a failure can't say what the server did.
     let raw = tokio::select! {
         received = tokio::time::timeout_at(deadline, receive(pending)) => {
@@ -257,18 +266,33 @@ async fn run(
     };
     let viewer = live.viewer().to_owned();
     let (live, (checked, current, lease)) = live
-        .on_worker(move || {
+        .complete(move || {
             let checked = present(raw, &scrubber);
             let current = manager.credential_current(&target, &viewer);
             (checked, current, lease)
         })
         .await
-        .map_err(|error| if error == BUSY { UNCHECKED } else { WORKER }.to_owned())?;
+        .map_err(|_| WORKER.to_owned())?;
     current.map_err(|_| STALE.to_owned())?;
-    live.deliver(&identity, deadline)
-        .map_err(|_| STALE.to_owned())?;
+    live.deliver(&identity, deadline).map_err(|error| {
+        if error == LATE_REQUEST {
+            TIMED_OUT
+        } else {
+            STALE
+        }
+        .to_owned()
+    })?;
     drop((lease, live));
     checked
+}
+
+/// A refusal before the handoff, which says so.
+fn unsent(error: String) -> String {
+    if error.to_ascii_lowercase().ends_with("nothing was sent") {
+        error
+    } else {
+        format!("{error}; nothing was sent")
+    }
 }
 
 /// A response as received: every field, and the whole body.
@@ -309,7 +333,8 @@ async fn receive(
 }
 
 /// Text a scrubber can check: UTF-8 of a text, JSON, XML or form type, sent
-/// without content encoding. A response with no body needs no type.
+/// without content encoding, and declaring no charset or one it reads. A
+/// response with no body needs no type.
 fn checkable(fields: &[(HeaderName, HeaderValue)], body: &[u8]) -> bool {
     let field = |wanted: &HeaderName| {
         fields
@@ -331,18 +356,102 @@ fn checkable(fields: &[(HeaderName, HeaderValue)], body: &[u8]) -> bool {
     let [Some(content_type)] = types.as_slice() else {
         return false;
     };
-    let essence = content_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let Some((kind, subtype)) = essence.split_once('/') else {
+    let Some(MediaType {
+        kind,
+        subtype,
+        parameters,
+    }) = media_type(content_type)
+    else {
         return false;
     };
-    kind == "text"
-        || (kind == "application" && matches!(subtype, "json" | "xml" | "x-www-form-urlencoded"))
-        || (kind == "application" && (subtype.ends_with("+json") || subtype.ends_with("+xml")))
+    let text = kind == "text"
+        || (kind == "application"
+            && matches!(subtype.as_str(), "json" | "xml" | "x-www-form-urlencoded"))
+        || (kind == "application" && (subtype.ends_with("+json") || subtype.ends_with("+xml")));
+    // The body was checked as UTF-8 above, so a declaration may only agree
+    // with that; nothing is ever decoded from another encoding.
+    let charsets: Vec<_> = parameters
+        .iter()
+        .filter(|(name, _)| name == "charset")
+        .map(|(_, value)| value.to_ascii_lowercase())
+        .collect();
+    text && match charsets.as_slice() {
+        [] => true,
+        [charset] if charset == "utf-8" => true,
+        [charset] if charset == "us-ascii" => body.is_ascii(),
+        _ => false,
+    }
+}
+
+/// A Content-Type's type, subtype and parameters, names lowercased and
+/// quoted values unescaped.
+struct MediaType {
+    kind: String,
+    subtype: String,
+    parameters: Vec<(String, String)>,
+}
+
+/// None unless the whole value parses (RFC 9110 §8.3.1).
+fn media_type(value: &str) -> Option<MediaType> {
+    let (essence, mut rest) = value.split_at(value.find(';').unwrap_or(value.len()));
+    let (kind, subtype) = essence.trim_matches([' ', '\t']).split_once('/')?;
+    if !is_token(kind) || !is_token(subtype) {
+        return None;
+    }
+    let mut parameters = Vec::new();
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if rest.is_empty() {
+            break;
+        }
+        rest = rest.strip_prefix(';')?.trim_start_matches([' ', '\t']);
+        if rest.is_empty() || rest.starts_with(';') {
+            continue;
+        }
+        let (name, after) = rest.split_at(rest.find('=')?);
+        if !is_token(name) {
+            return None;
+        }
+        let after = &after[1..];
+        let (parameter, left) = match after.strip_prefix('"') {
+            Some(quoted) => quoted_string(quoted)?,
+            None => {
+                let end = after.find(|c| !is_tchar(c)).unwrap_or(after.len());
+                (after[..end].to_owned(), &after[end..])
+            }
+        };
+        if parameter.is_empty() && !after.starts_with('"') {
+            return None;
+        }
+        parameters.push((name.to_ascii_lowercase(), parameter));
+        rest = left;
+    }
+    Some(MediaType {
+        kind: kind.to_ascii_lowercase(),
+        subtype: subtype.to_ascii_lowercase(),
+        parameters,
+    })
+}
+
+/// A quoted string's value and what follows its closing quote.
+fn quoted_string(quoted: &str) -> Option<(String, &str)> {
+    let mut value = String::new();
+    let mut chars = quoted.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return Some((value, &quoted[at + 1..])),
+            '\\' => value.push(chars.next()?.1),
+            c => value.push(c),
+        }
+    }
+    None
+}
+
+fn is_token(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(is_tchar)
+}
+fn is_tchar(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
 }
 
 /// The response as the plugin may see it: private fields and fields named
@@ -578,5 +687,41 @@ mod tests {
             .as_deref(),
             Some(TOO_LARGE)
         );
+    }
+
+    #[test]
+    fn a_declared_charset_must_name_what_the_body_already_is() {
+        let scrubber = Scrubber::new(b"dummy-secret-value");
+        let shown = |content_type: &str, body: &[u8]| {
+            present(raw(&[("content-type", content_type)], body), &scrubber)
+                .err()
+                .is_none_or(|error| error != UNSUPPORTED)
+        };
+        for content_type in [
+            "text/plain",
+            "TEXT/Plain;CharSet=UTF-8",
+            "application/json; charset=\"utf-8\"",
+            "text/plain ; format=flowed; charset=us-ascii",
+            "text/plain; title=\"a; \\\"b\\\"\"; charset=utf-8",
+        ] {
+            assert!(shown(content_type, b"plain"), "{content_type}");
+        }
+        for (content_type, body) in [
+            ("text/plain; charset=iso-8859-1", &b"plain"[..]),
+            ("text/plain; charset=utf-16", &b"plain"[..]),
+            ("text/plain; charset=utf8", &b"plain"[..]),
+            ("text/plain; charset=utf-8; charset=utf-8", &b"plain"[..]),
+            ("text/plain; charset=utf-8; CHARSET=latin1", &b"plain"[..]),
+            ("text/plain; charset=us-ascii", "caf\u{e9}".as_bytes()),
+            ("text/plain; charset=\"utf-8", &b"plain"[..]),
+            ("text/plain; charset=", &b"plain"[..]),
+            ("text/plain; charset", &b"plain"[..]),
+            ("text/plain; charset=utf-8 x", &b"plain"[..]),
+            ("text/plain; charset=utf-8,latin1", &b"plain"[..]),
+            ("text /plain", &b"plain"[..]),
+            ("text/", &b"plain"[..]),
+        ] {
+            assert!(!shown(content_type, body), "{content_type}");
+        }
     }
 }

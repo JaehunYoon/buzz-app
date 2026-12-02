@@ -895,7 +895,8 @@ impl HostSecrets {
     ) -> Result<(), String> {
         let (viewer, page) = self.admit(identity)?;
         self.retire(Retire::Plugin(&id));
-        // Only the requests just retired: unrelated ones may keep running.
+        // Waits only for the requests just retired. An unrelated one keeps
+        // running, and while it holds its credential this Clear is Busy.
         self.wait_until(|| !self.retiring(&id)).await;
         let (vault, namespace) = self.vault()?;
         let (owner, identity) = (self.clone(), identity.clone());
@@ -1152,6 +1153,21 @@ impl Live {
         .await
         .map_err(|_| FAILED.to_owned())
     }
+    /// Run the request's one blocking step after its response arrives, taking
+    /// the request along and giving it back once it returns. It takes no
+    /// custody worker's place: each request has at most one, so admission's
+    /// [`REQUESTS`] bounds them, and a response never waits on key-store work.
+    pub(crate) async fn complete<T: Send + 'static>(
+        self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<(Live, T), String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let result = work();
+            (self, result)
+        })
+        .await
+        .map_err(|_| FAILED.to_owned())
+    }
     /// Resolves once anything retires this request, including before this
     /// was called.
     pub(crate) fn retired(&self) -> impl Future<Output = ()> + Send + 'static {
@@ -1245,6 +1261,10 @@ impl Drop for Live {
 /// The caller's hold on a request: stopping waiting retires it.
 pub(crate) struct Waiter(HostSecrets, Arc<Ticket>);
 impl Waiter {
+    /// Whether the request was handed to the network.
+    pub(crate) fn issued(&self) -> bool {
+        self.1.issued.load(Ordering::SeqCst)
+    }
     /// Stops waiting: retires the request and says whether it was already
     /// handed to the network. Taken under the issuance gate, so a handoff
     /// either happened before this or never will.

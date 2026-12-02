@@ -642,12 +642,19 @@ main(
       await expect(results(page).last()).toHaveText(shown);
       await idle(one);
     }
-    await expect.poll(() => opened(page)).toEqual(Array(4).fill(target("api")));
-    expect(await page.evaluate(() => window.__results.length)).toBe(4);
+    // A form still open reports to the callback the plugin rendered last.
+    await one.click();
+    await busy(one);
+    await control(page, "one", "Note");
+    await settle(page, { value: "cancelled" });
+    await expect(results(page).last()).toHaveText("api: cancelled · noted");
+    await idle(one);
+    await expect.poll(() => opened(page)).toEqual(Array(5).fill(target("api")));
+    expect(await page.evaluate(() => window.__results.length)).toBe(5);
     await delivered(
       page,
       { type: "click", trusted: true, button: "Connect" },
-      6,
+      7,
     );
     // Plugin two's own button opens its own slot.
     await connect(page, "two").click();
@@ -728,15 +735,29 @@ main(
     await settle(page, { value: "cancelled" });
     await idle(one);
 
-    // Pressed while a form is open, released after it closed: nothing.
+    // Pressed while a form is open, released after it closed: nothing, even
+    // when script presses the key again in between.
     await one.click();
     await busy(one);
     await one.focus();
     await page.keyboard.down("Space");
     await settle(page, { value: "cancelled" });
     await idle(one);
+    await one.evaluate((button) =>
+      button.dispatchEvent(
+        new KeyboardEvent("keydown", { key: " ", bubbles: true }),
+      ),
+    );
     await page.keyboard.up("Space");
     await delivered(page, { type: "keyup", key: " ", trusted: true }, 2);
+    await expect.poll(() => opened(page)).toHaveLength(2);
+    // A press whose focus left and came back doesn't open on its release.
+    await page.keyboard.down("Space");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(one).toBeFocused();
+    await page.keyboard.up("Space");
+    await delivered(page, { type: "keyup", key: " ", trusted: true }, 3);
     await expect.poll(() => opened(page)).toHaveLength(2);
 
     await page.keyboard.press("Space");

@@ -116,9 +116,9 @@ any key; that metadata is only checked for shape until a row is decrypted.
 - Changing a slot's request policy, disabling, uninstalling or recovering a
   plugin removes its saved values before the change applies. Changing only a
   label keeps them. While a credential is in use, including during its whole
-  request, plugin management, Clear and Reset report that it's busy, even for an
-  unrelated plugin. At most four requests run at once; a request waiting on the
-  network doesn't hold up Settings.
+  request, saving, Clear, Reset and plugin management report that it's busy,
+  even for an unrelated plugin. Settings can still show every status. At most
+  four requests run at once.
 - A plugin change, page reload, sign-out, Clear or Reset before a request is
   handed to the network stops it, and nothing is sent. After that, Buzz stops
   waiting for the response and discards it, so the credential is free again; the

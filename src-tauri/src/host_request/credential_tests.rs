@@ -468,7 +468,11 @@ async fn retirement_before_the_handoff_sends_nothing() {
         f.key_waits(1).await;
         tokio::task::block_in_place(|| retire(&f));
         f.keys.hold(false);
-        assert!(running.await.unwrap().is_err(), "{case}");
+        let error = running.await.unwrap().unwrap_err();
+        assert!(
+            error.to_ascii_lowercase().ends_with("nothing was sent"),
+            "{case}: {error}"
+        );
         f.idle().await;
     }
     // Sign-out pauses new work and retires what's running.
@@ -477,7 +481,8 @@ async fn retirement_before_the_handoff_sends_nothing() {
     f.key_waits(1).await;
     let paused = f.secrets.pause().await;
     f.keys.hold(false);
-    assert!(running.await.unwrap().is_err());
+    let error = running.await.unwrap().unwrap_err();
+    assert!(error.ends_with("nothing was sent"), "{error}");
     f.idle().await;
     drop(paused);
     assert!(server.untouched());
@@ -657,19 +662,18 @@ async fn requests_waiting_on_the_network_hold_no_worker() {
     }
     f.idle().await;
 
-    // Checking a response needs a worker; with none free the response is
-    // dropped, its outcome unknown, rather than queued.
+    // A response is checked on the request's own step, so key-store work
+    // holding every worker can't cost a request that already ran its answer.
     let running = start(&f, "main", input(url, "GET", "api"), None);
     let request = server.next().await;
     f.keys.hold(true);
     let stuck: Vec<_> = (0..4).map(|_| f.status_task()).collect();
     f.key_waits(4).await;
-    request.reply.send(json("{}")).unwrap();
-    let error = running.await.unwrap().unwrap_err();
-    assert!(
-        error.contains("too busy") && error.ends_with("outcome unknown"),
-        "{error}"
-    );
+    assert_eq!(f.running(), 4);
+    let echo = format!(r#"{{"echo":"{VALUE}"}}"#);
+    request.reply.send(json(&echo)).unwrap();
+    let response = running.await.unwrap().unwrap();
+    assert_eq!(response.body, r#"{"echo":"[REDACTED]"}"#);
     assert_eq!(f.requests(), 0);
     f.keys.hold(false);
     for status in stuck {

@@ -60,8 +60,9 @@ export function CredentialEntryButton({
     });
   };
   // Settling isn't a key release: a held key's repeats, and the release of a
-  // press made while busy, never activate.
+  // press made while busy, never activate. Script's key events change nothing.
   const keyDown = (event: KeyboardEvent) => {
+    if (!event.nativeEvent.isTrusted) return;
     if (event.key !== "Enter" && event.key !== " ") return;
     if (event.repeat) {
       event.preventDefault();
@@ -71,6 +72,7 @@ export function CredentialEntryButton({
     if (press.current.blocked) event.preventDefault();
   };
   const keyUp = (event: KeyboardEvent) => {
+    if (!event.nativeEvent.isTrusted) return;
     if (event.key !== "Enter" && event.key !== " ") return;
     const pressed =
       press.current?.key === event.key ? press.current : undefined;
@@ -89,6 +91,10 @@ export function CredentialEntryButton({
       onClick={activate}
       onKeyDownCapture={keyDown}
       onKeyUpCapture={keyUp}
+      // A press ends when focus leaves; its release elsewhere isn't seen here.
+      onBlur={() => {
+        press.current = undefined;
+      }}
     >
       {children}
     </Button>
@@ -114,6 +120,12 @@ export function PluginSecretEntryButton({
 }) {
   const { fiber } = caller;
   const { id, revision, slot } = target;
+  // The latest render's callback: a plugin rewrites it every render, and a
+  // form still open reports to what the plugin last gave.
+  const report = useRef(onResult);
+  useLayoutEffect(() => {
+    report.current = onResult;
+  });
   // A new object whenever this button comes to stand for another caller or
   // slot, even one it stood for before, so an older form's result is dropped.
   const scope = useRef<object>(undefined);
@@ -145,7 +157,7 @@ export function PluginSecretEntryButton({
       result = { outcome: "error", error: asError(reason) };
     }
     if (opened && scope.current === opened && fiber.uid === uid)
-      onResult(result);
+      report.current(result);
   };
 
   return (

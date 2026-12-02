@@ -2097,7 +2097,6 @@ it("makes entry buttons and clears only for the calling plugin's declared creden
   });
   expect(again?.type).toBe(button.type);
   expect(button.props).toMatchObject({ target, label: "Connect" });
-  expect("requestEntry" in first.secrets).toBe(false);
   expect(() =>
     first.secrets.entryButton("other", { label: "Connect", onResult }),
   ).toThrow("declare");

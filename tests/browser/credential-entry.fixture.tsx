@@ -55,6 +55,8 @@ function PluginPanel({ name, first }: { name: Name; first: Running }) {
   const [shown, setShown] = useState(true);
   const [disabled, setDisabled] = useState(false);
   const [status, setStatus] = useState<string>();
+  // Plugin state its callback reads, changed without changing the button.
+  const [note, setNote] = useState("");
   const [results, setResults] = useState<string[]>([]);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const connect = useRef<HTMLSpanElement>(null);
@@ -63,8 +65,8 @@ function PluginPanel({ name, first }: { name: Name; first: Running }) {
   const onResult = (result: HostSecretEntryResult) => {
     const text =
       result.outcome === "error"
-        ? `${slot}: error: ${result.error.message}`
-        : `${slot}: ${result.outcome}`;
+        ? `${slot}: error: ${result.error.message}${note}`
+        : `${slot}: ${result.outcome}${note}`;
     window.__results.push({ plugin: name, slot, outcome: result.outcome });
     setResults((results) => [...results, text]);
     // A plugin's own script can't turn a result into another form.
@@ -109,6 +111,9 @@ function PluginPanel({ name, first }: { name: Name; first: Running }) {
           onClick={() => setSlot((slot) => (slot === "api" ? "other" : "api"))}
         >
           Switch slot
+        </Button>
+        <Button size="sm" onClick={() => setNote(" · noted")}>
+          Note
         </Button>
         <Button size="sm" onClick={() => setShown((shown) => !shown)}>
           {shown ? "Hide" : "Show"}

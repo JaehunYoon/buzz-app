@@ -275,7 +275,7 @@ const items = await ctx.host.request({ url: "https://api.example.com/v1/items", 
 
 - The request must match the slot exactly: origin, method and directory, written plainly. Dot segments, doubled slashes, encoded separators, semicolons in the path (plain or encoded) and fragments are refused, and so is a header the slot sets, `Host` or `Cookie`. Buzz checks the URL as written; it can't know how a server rewrites paths.
 - Buzz sends it once: no redirects, retries or request without the credential. `requestOnce` works the same way, with its usual POST and `callId`.
-- Only uncompressed text responses up to 16 MiB come back (`text/*`, JSON, XML or form data). Buzz removes `Set-Cookie` and credential headers and replaces plain and percent-encoded echoes of the value, and base64 echoes of a value of 8 bytes or more, with `[REDACTED]`. Other answers are discarded. This is a finite check for a server you trust, not a way to hide the value from it.
+- Only uncompressed UTF-8 text responses up to 16 MiB come back (`text/*`, JSON, XML or form data, declaring no charset, UTF-8 or US-ASCII). Buzz removes `Set-Cookie` and credential headers and replaces plain and percent-encoded echoes of the value, and base64 echoes of a value of 8 bytes or more, with `[REDACTED]`. Other answers are discarded. This is a finite check for a server you trust, not a way to hide the value from it.
 - An error ending in "outcome unknown" means the request may have reached the server. Don't send it again unless repeating it is safe. "Nothing was sent" means it wasn't.
 
 On desktop, `ctx.host.secrets` offers:
@@ -285,7 +285,7 @@ On desktop, `ctx.host.secrets` offers:
 - `await ctx.host.secrets.clear(slot)` deletes that slot's saved value, for an explicit Disconnect. It also retires your plugin's running credential requests, so it can be refused as busy, and a request already sent finishes with "outcome unknown". It doesn't revoke anything at the provider.
 - `await ctx.host.secrets.openSettings(slot)` opens your plugin's details at that slot. The user chooses whether to set it. Offer it for recovery, such as an unreadable credential.
 
-`entryButton` replaces the earlier preview `requestEntry(slot)`, which a plugin could call at any time. That method is gone: move a Connect handler's call into `onResult`. Older Buzz versions lack `entryButton` and `clear`, so check for them, and offer Settings instead:
+Older Buzz versions lack `entryButton` and `clear`, so check for them, and offer Settings instead:
 
 ```ts
 const secrets = ctx.host.secrets;

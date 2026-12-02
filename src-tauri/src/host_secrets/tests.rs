@@ -398,8 +398,45 @@ async fn clear_waits_for_the_requests_it_retires_and_no_others() {
     assert!(!f.secrets.retiring(PLUGIN));
     clear.await.unwrap().unwrap();
     assert!(f.saved().is_none());
-    // The unrelated request was never retired or waited for.
+    // The unrelated request was never retired or waited for. It holds no
+    // credential; one that does makes the Clear busy, as the next test shows.
     assert!(!unrelated.0.ticket.is_retired());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unrelated_credential_in_use_leaves_status_but_makes_changes_busy() {
+    let f = fixture();
+    f.vault
+        .save(&f.viewer, &f.namespace, PLUGIN, &f.slot, b"value")
+        .unwrap();
+    f.vault
+        .save(&f.viewer, &f.namespace, "example.other", &f.slot, b"other")
+        .unwrap();
+    // What another plugin's running request holds until it ends.
+    let lease = f
+        .vault
+        .read_retained(&f.viewer, &f.namespace, "example.other", &f.slot)
+        .unwrap();
+    assert_eq!(f.status().await, Ok(SlotState::Saved));
+    let clear = || {
+        f.secrets.clear(
+            f.manager.clone(),
+            &f.identity,
+            PLUGIN.into(),
+            f.revision.clone(),
+            "api".into(),
+        )
+    };
+    assert_eq!(clear().await, Err(secret_vault::Error::Busy.to_string()));
+    let (session, context) = f.form().await;
+    assert!(f.submit(&session, &context.token, "new").await.is_err());
+    assert!(f.manager.change("disable", PLUGIN).is_err());
+    assert_eq!(f.saved().as_deref(), Some(&b"value"[..]));
+    // Once that request ends, the same changes go through.
+    drop(lease);
+    clear().await.unwrap();
+    assert_eq!(f.saved(), None);
+    f.manager.change("disable", PLUGIN).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
