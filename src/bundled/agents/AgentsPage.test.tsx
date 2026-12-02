@@ -1282,7 +1282,7 @@ it("saves a reviewed provider change with the destination settings", async () =>
     "Unsaved Settings changes will be discarded when you continue.",
   );
   expect(dialog).toHaveTextContent(
-    "The provider changes when you save settings.",
+    "The provider changes when you save settings, and any reply in progress stops.",
   );
   await user.click(within(dialog).getByRole("button", { name: "Continue" }));
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

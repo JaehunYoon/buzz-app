@@ -2159,7 +2159,7 @@ export type Agents = {
    * identity and attention. Its new config is the type's defaults with
    * whatever the old type carries and the new one adopts, or the reviewed
    * destination draft; returns what of the old config stayed behind.
-   * Refused mid-turn. */
+   * Stops any turn it is working on, in every community. */
   retype(
     agent: AgentKey,
     type: string,
@@ -7304,12 +7304,13 @@ export class AgentsService extends Service implements Agents {
       key,
       type,
       ({ adopted }) => (change ? change.config : adopted),
-      { reviewed: !!change, base, onRevision },
+      { reviewed: !!change, base, onRevision, stop: true },
     );
   }
   /** `retype`, with the new type's config from the plan made inside the
    * change; `configure` may throw to leave the type as it is. A reviewed
-   * change saves against the `base` its editor opened. */
+   * change saves against the `base` its editor opened. With `stop` it stops
+   * the agent's working turns instead of waiting for them. */
   private async changeType(
     key: AgentKey,
     type: string,
@@ -7318,8 +7319,10 @@ export class AgentsService extends Service implements Agents {
       reviewed = false,
       base,
       onRevision,
+      stop = false,
     }: Readonly<{
       reviewed?: boolean;
+      stop?: boolean;
       base?: ConfigBase | undefined;
       onRevision?: ((side: Side, revision: string) => void) | undefined;
     }> = {},
@@ -7359,8 +7362,11 @@ export class AgentsService extends Service implements Agents {
       await this.applyType(identity, type, config);
       return plan.preview.dropped;
     };
-    return this.runners.retype(key, identity.name, () =>
-      this.typeChange(identity, retyped),
+    return this.runners.retype(
+      key,
+      identity.name,
+      () => this.typeChange(identity, retyped),
+      stop,
     );
   }
   /** Runs a change of `identity`'s type once its home's attach in flight
