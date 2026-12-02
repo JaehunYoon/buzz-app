@@ -162,6 +162,10 @@ let discussionRows: ChannelMessage[] = [
   },
 ];
 const discussionListeners = new Set<() => void>();
+const roomAdministration = {
+  ...store.session.memberAdministration.snapshot(roomId),
+  status: "ready" as const,
+};
 const session = {
   ...store.session,
   scope: destination.scope,
@@ -188,10 +192,10 @@ const session = {
         })),
     memberAdministration: {
       ...store.session.memberAdministration,
-      snapshot: (id: string) => ({
-        ...store.session.memberAdministration.snapshot(id),
-        status: "ready" as const,
-      }),
+      snapshot: (id: string) =>
+        id === roomId
+          ? roomAdministration
+          : store.session.memberAdministration.snapshot(id),
       refresh: async () => {},
     },
     memberAdditions: {
