@@ -534,8 +534,11 @@ function createQueue(session: RelaySession) {
         (entry.restored ||
           (holds.has(entry.channelId) && !passing.has(entry.id)) ||
           blockers(entry.channelId))
-      )
+      ) {
+        // Once it waits like a queued message, a hold keeps it like one.
+        passing.delete(entry.id);
         return;
+      }
       if (storage && entry.message && !storage.has(entry.id)) return;
       if (entry.ready?.() === false) {
         awaitingChoices = true;

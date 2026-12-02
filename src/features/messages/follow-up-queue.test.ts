@@ -158,6 +158,26 @@ it("holds only a held chat's automatic release, until every hold ends", async ()
   expect(later.publish).toHaveBeenCalledOnce();
 });
 
+it("holds a revalidating send that a turn started during its check", async () => {
+  const h = fixture(),
+    entry = {
+      ...h.entry("files"),
+      beforeRelease: vi
+        .fn(async () => {})
+        .mockImplementationOnce(async () => h.work("turn", "working")),
+    };
+  const release = h.queue.hold("chat");
+  h.queue.submit(entry);
+  await vi.waitFor(() => expect(entry.beforeRelease).toHaveBeenCalledOnce());
+  await new Promise((done) => setTimeout(done));
+  expect(entry.publish).not.toHaveBeenCalled();
+  h.work("turn", "done");
+  await new Promise((done) => setTimeout(done));
+  expect(entry.publish).not.toHaveBeenCalled();
+  release();
+  await vi.waitFor(() => expect(entry.publish).toHaveBeenCalledOnce());
+});
+
 it("uses explicit remote completion, never a stale unknown state", () => {
   const h = fixture(),
     entry = h.entry("next");
