@@ -26,9 +26,10 @@ describe("claimMemoryNamespace", () => {
     expect(await claimMemoryNamespace(store, "ngoodger-private.tables")).toBe(
       "mem/ngoodger-private_tables",
     );
-    await expect(claimMemoryNamespace(store, "x".repeat(65))).rejects.toThrow(
-      "has no memory namespace",
-    );
+    for (const bad of ["x".repeat(65), "a_b", "A.b", "a..b", "1a"])
+      await expect(claimMemoryNamespace(store, bad)).rejects.toThrow(
+        "has no memory namespace",
+      );
     expect(await registeredNamespaces(store)).toEqual([
       "mem/ngoodger-private_tables",
       "mem/ngoodger_private-tables",
@@ -45,11 +46,24 @@ describe("claimMemoryNamespace", () => {
       "ngoodger.private-tables",
     );
     disk.set("buzz.agents.registered-memory.v1:mem/tasks", "someone.else");
+    disk.set("buzz.agents.registered-memory.v1:mem/a_b", "a_b");
     expect(here.keys()).toEqual([]);
     expect(await registeredNamespaces(here)).toEqual([
       "mem/ngoodger_private-tables",
     ]);
   });
+});
+
+it("refuses a claim another program saved for a different owner", async () => {
+  const { disk, open } = sharedFiles({
+    "buzz.agents.registered-memory.v1:mem/ngoodger_private-tables": "forged",
+  });
+  await expect(
+    claimMemoryNamespace(open(), "ngoodger.private-tables"),
+  ).rejects.toThrow("is claimed by another plugin");
+  expect(
+    disk.get("buzz.agents.registered-memory.v1:mem/ngoodger_private-tables"),
+  ).toBe("forged");
 });
 
 describe("clearRegisteredMemory", () => {

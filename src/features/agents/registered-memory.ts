@@ -20,19 +20,29 @@ export function memoryNamespace(namespace: unknown): namespace is string {
   );
 }
 
+/** An installed plugin's id, as the plugin manager accepts one. */
+const PLUGIN_ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
+
 /** The plugin's own namespace, `mem/<id>` with its id's dots as `_`. Plugin
  * ids have no `_`, so no two plugins share one, and none is another's. */
 export function pluginMemoryNamespace(plugin: string) {
   const namespace = `mem/${plugin.replaceAll(".", "_")}`;
-  if (!memoryNamespace(namespace))
+  if (
+    !PLUGIN_ID.test(plugin) ||
+    plugin.length > 80 ||
+    !memoryNamespace(namespace)
+  )
     throw new Error(`Plugin ${plugin} has no memory namespace`);
   return namespace;
 }
 
+/** Saves the claim only if no program saved one, then checks the one kept
+ * names this plugin. */
 export async function claimMemoryNamespace(store: AgentStore, plugin: string) {
   const namespace = pluginMemoryNamespace(plugin);
-  if (store.get(`${PREFIX}${namespace}`) === null)
-    await store.set(`${PREFIX}${namespace}`, plugin);
+  const owner = await store.add(`${PREFIX}${namespace}`, plugin);
+  if (owner !== plugin)
+    throw new Error(`${namespace} is claimed by another plugin`);
   return namespace;
 }
 
