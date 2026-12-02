@@ -22,7 +22,10 @@ import { communityDestination } from "../communities/destination";
 import { accountConsents } from "../communities/account-consent";
 import { FindCommunity, type JoinConsent } from "../communities/FindCommunity";
 import type { FoundCommunity } from "../communities/find-community";
-import type { JoinRequest } from "../communities/invite-intent";
+import type {
+  createInviteIntent,
+  JoinRequest,
+} from "../communities/invite-intent";
 import {
   type Admission,
   admitCommunity,
@@ -40,6 +43,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { BackupError } from "./backup";
 import { BackupConsent } from "./BackupConsent";
+import { BrowserSignIn } from "./BrowserSignIn";
 import {
   atPublicBuilderlab,
   hostedByThisBuilderlab,
@@ -60,6 +64,7 @@ import { ConnectChoice } from "./ConnectChoice";
 import { FindAccount } from "./FindAccount";
 import { CreateCommunityStep } from "./CreateCommunityStep";
 import { InviteCodeField } from "./InviteCodeField";
+import { Invited } from "./Invited";
 import styles from "./IdentitySetup.module.css";
 import { parseFirstRunAccountSeed } from "./first-run-seed";
 import { JoinCommunity } from "./JoinCommunity";
@@ -75,6 +80,7 @@ import {
 } from "./SwitchIdentity";
 import { LinkedKeyCheck, useSession } from "./LinkedKeyCheck";
 import { useLegacyIdentityOffer } from "./LegacyIdentityOffer";
+import { NextCommunity } from "./NextCommunity";
 import { OnboardingScreen } from "./OnboardingScreen";
 import { OnboardingWordmark } from "./OnboardingWordmark";
 import { ProfileStep } from "./ProfileStep";
@@ -177,9 +183,14 @@ export function Welcome({
   >;
   /**
    * The app's invite intent: a typed address the restore did not admit is
-   * handed to the rail's Add-a-community dialog as the gate lifts.
+   * handed to the rail's Add-a-community dialog as the gate lifts. Through
+   * `firstRun`, where the host has OS links, first run takes an invite link
+   * that arrives before any identity exists.
    */
-  invites: { open(invite: JoinRequest, viewer: string): void };
+  invites: {
+    open(invite: JoinRequest, viewer: string): void;
+    firstRun?: ReturnType<typeof createInviteIntent>["firstRun"];
+  };
   children: ReactNode;
   /**
    * The NIP-FI session as the bundled Builderlab plugin calls it
@@ -204,6 +215,16 @@ export function Welcome({
   // Create account and taken by the sign-in it starts. A restart or a later
   // sign-in usually follows the sign-up, so it signs in.
   const signup = useRef(false);
+  // What the sign-in under way opened, which `signup` no longer says once
+  // taken: the waiting page opens the browser again on the same form.
+  const opened = useRef(false);
+  // The action that began the sign-in under way, marked `data-return-focus`,
+  // which its Cancel focuses again: Continue and Open browser restart it
+  // without changing it.
+  const began = useRef<"sign-in" | "sign-up">("sign-in");
+  // The sign-in under way was started on the connect choice, a pause of
+  // setup, which Cancel returns to; a typed address's own sign-in clears it.
+  const fromChoice = useRef(false);
   // Whether sign-ins ask the browser for credentials over its session, which
   // would finish them as the account just left: armed by Use a different
   // account, kept by every restart, cleared once one completes.
@@ -307,6 +328,15 @@ export function Welcome({
   // (`accountConsents`). Every submit sets it with `finding`; Back from a
   // failed join clears it.
   const [joinAtOnce, setJoinAtOnce] = useState(false);
+  // Set while `finding` came from an OS link first run took, not a typed
+  // address. `arrival` names its lookup, so the same link opened again looks
+  // the community up afresh. `found` is the community once this build's
+  // Builderlab is known to host it: the invited page, which waits for the
+  // person to start the sign-in a typed address starts by itself.
+  const [invited, setInvited] = useState<{
+    arrival: number;
+    found?: FoundCommunity;
+  }>();
   const [joinError, setJoinError] = useState<{
     title: string;
     error: string;
@@ -363,7 +393,10 @@ export function Welcome({
   const requestedSignIn = useRef<(() => void) | undefined>(undefined);
   // The linked key a restart for Replace promised to restore: a sign-in to an
   // account linked to any other key, or to none, stops before setup acts on
-  // it. Cleared on the landing and by Create account.
+  // it. Cleared by Create account, by a link first run takes, and by every
+  // return to the landing that drops what the sign-in was for
+  // (`backToLanding`). The waiting page's Cancel and Back keep it: the next
+  // Sign in is still that restart's.
   const expectedKey = useRef<string | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the landing appearing lets a queued request act.
   useEffect(() => {
@@ -379,7 +412,79 @@ export function Welcome({
     handle();
     return onSignInRequest(handle);
   }, [state.status]);
+  // An OS invite link, offered by the deep-link owner (`invite-intent.ts`).
+  // First run takes it only with nothing under way, in two places. Before
+  // setup: no identity here and none being saved, setup idle and no sign-in
+  // waiting on the browser; the latest link then replaces whatever shows, a
+  // failed sign-in included. After setup: resting on Join a community, where
+  // the link is looked up as an address entered there is. Anywhere else, the
+  // link first run already carries is consumed, so it cannot open the join
+  // dialog later, and any other stays with the deep-link owner, as every
+  // link does once the app is open. Each change to the answer registers it
+  // again, which offers a link still held: one that launched Buzz waits for
+  // the saved identity this way.
+  const noIdentity = state.status === "missing" && !state.busy;
+  const resting =
+    progress.status === "done" &&
+    !finding &&
+    !profileStep &&
+    !joinError &&
+    !creating;
+  useEffect(
+    () =>
+      invites.firstRun?.handle((link) => {
+        if (!resting) {
+          if (progress.status !== "idle" || auth.status !== "signed-out")
+            return finding === link.community && inviteCode === link.code;
+          if (!noIdentity) return false;
+          // The link starts first run over, as returning to the landing
+          // does: a failed sign-in's page gives way, with no sign-in left
+          // to cancel, and a restart's expected key no longer applies.
+          expectedKey.current = undefined;
+          if (auth.error) login.cancel();
+          setOtherOptions(false);
+          // The invited page asks I'm new or I've used Buzz before afresh.
+          setFindingAccount(false);
+        }
+        setFinding(link.community);
+        setInviteCode(link.code);
+        // Opening a link is not Continue: its join always waits for Join.
+        setJoinAtOnce(false);
+        // Only a link taken before sign-in asks on the invited page.
+        setInvited(resting ? undefined : { arrival: ++lookups.current });
+        return true;
+      }),
+    [
+      invites.firstRun,
+      login,
+      noIdentity,
+      resting,
+      progress.status,
+      auth.status,
+      auth.error,
+      finding,
+      inviteCode,
+    ],
+  );
   const discovering = finding && auth.status === "signed-out";
+  // A sign-in is in the browser and setup has not started: the waiting page
+  // replaces the page that started it, through the moment between the
+  // sign-in's answer and setup's first step. Signing a rejected account out
+  // is pending too (`checking`), with no browser to wait on. Let's find your
+  // account is the exception: it waits in place, so its other ways back to an
+  // identity stay offered while the browser is open.
+  const waiting =
+    progress.status === "idle" &&
+    auth.status !== "signed-out" &&
+    !auth.checking &&
+    !(findingAccount && !otherOptions && !keyLanding);
+  // The invited page's community: shown from the lookup's answer until the
+  // person starts a sign-in there, and again if they cancel it.
+  // Let's find your account, opened from it, replaces it until its Back.
+  const invitation =
+    progress.status === "idle" && !auth.error && !waiting && !findingAccount
+      ? invited?.found
+      : undefined;
   /**
    * The page rendered below, keyed in the order the JSX decides it, so a
    * change of key is a page replacing another; `undefined` while nothing of
@@ -398,11 +503,18 @@ export function Welcome({
               ? "auth-timeout"
               : auth.error
                 ? "auth-error"
-                : discovering
-                  ? "discover"
-                  : findingAccount && !otherOptions
-                    ? "find-account"
-                    : "landing"
+                : waiting
+                  ? "auth-waiting"
+                  : invitation
+                    ? "invited"
+                    : findingAccount && !otherOptions && invited?.found
+                      ? "find-account"
+                      : discovering
+                        ? // Each link's lookup is a page of its own.
+                          `discover:${invited?.arrival ?? ""}`
+                        : findingAccount && !otherOptions
+                          ? "find-account"
+                          : "landing"
           : progress.status === "done"
             ? profileStep
               ? "done:profile"
@@ -416,17 +528,50 @@ export function Welcome({
             : progress.status === "paused"
               ? `paused:${progress.at}`
               : progress.status;
-  // Existing identities and restore errors bypass first-run presentation.
-  // Release the parser's hidden-window hold as soon as that outcome is known.
+  // A failed setup that nothing on its page continues: the link was refused
+  // for good, the restart's sign-in reached another account, or the failure
+  // can't be tried again and offers no other way on. Only leaving is offered,
+  // which drops a held community.
+  const stuck =
+    progress.status === "failed" &&
+    (progress.bound ||
+      progress.error === WRONG_ACCOUNT ||
+      (!progress.retryable && !progress.unsupportedBackup));
+  // The community held to join, named as the step after the page showing,
+  // with the lookup's answer when a link kept it, else the host alone. The one
+  // rule for where: the browser step in either state, then every setup page
+  // that still leads to its join, which is setup running, paused past the
+  // connect choice (already about the community), or failed with a way to
+  // continue. Nowhere else, so no page whose only way on drops it promises a
+  // join.
+  const nextCommunity =
+    finding &&
+    (page === "auth-waiting" ||
+      page === "auth-timeout" ||
+      page === "find-account" ||
+      progress.status === "running" ||
+      (progress.status === "paused" && progress.at !== "connect-choice") ||
+      (progress.status === "failed" && !stuck)) ? (
+      <NextCommunity
+        community={invited?.found ?? { host: new URL(finding).host }}
+        failed={progress.status === "failed"}
+      />
+    ) : undefined;
+  // Existing identities, restore errors and a link that launched Buzz bypass
+  // the landing, whose entrance alone uses the parser's hidden-window hold.
+  // Release it as soon as that outcome is known, so no later landing starts
+  // the entrance over a window already in use.
+  const bypassesLanding =
+    state.status === "ready" || (page !== undefined && page !== "landing");
   useEffect(() => {
     if (
-      (state.status === "ready" || state.status === "error") &&
+      bypassesLanding &&
       document.documentElement.dataset.welcomeIntro === "pending"
     ) {
       delete document.documentElement.dataset.welcomeIntro;
       void invoke("plugin:window|show", { label: "main" }).catch(() => {});
     }
-  }, [state.status]);
+  }, [bypassesLanding]);
   // A page replacing another takes focus with it: Back returns it to the
   // choice that opened the page it leaves (`data-return-focus`); otherwise
   // the new heading has it — unless the page focused a field itself, which
@@ -515,6 +660,7 @@ export function Welcome({
    */
   const signIn = async (create = false) => {
     signup.current = create;
+    opened.current = create;
     // A new account can't be the one Replace restarted for.
     if (create) expectedKey.current = undefined;
     const attempt = cancels.current;
@@ -684,6 +830,7 @@ export function Welcome({
    * they're new; picking up an unfinished one (`resume`) keeps what they said.
    */
   const start = (create: boolean, resume = false) => {
+    if (!resume) began.current = create ? "sign-up" : "sign-in";
     if (create) intent.current = "new";
     else if (!resume) intent.current = "returning";
     if (login.snapshot().status === "pending") {
@@ -704,6 +851,7 @@ export function Welcome({
    * resume skip No Buzz identity.
    */
   const communitySignIn = () => {
+    began.current = "sign-in";
     intent.current = undefined;
     void signIn();
   };
@@ -714,6 +862,23 @@ export function Welcome({
   const back = (to: SetupPause, trigger: "import" | "restore" | "lost") => {
     returnFocus.current = trigger;
     pause(to);
+  };
+  /**
+   * The waiting page's Cancel, and its Back once Buzz stopped waiting, which
+   * is no failure: ends the sign-in and returns to the page that started it,
+   * holding what it held, with nothing looked up again. Focus returns to the
+   * action that opens the same sign-in.
+   */
+  const cancelSignIn = () => {
+    cancels.current++;
+    login.cancel();
+    returnFocus.current = began.current;
+    // The landing held no community; the invited page keeps its invite.
+    if (!finding || invited?.found) return;
+    // A typed address returns to its field under Join with an invite link, which a kept
+    // `finding` would look up again.
+    if (fromChoice.current) pause("connect-choice");
+    else setFinding(undefined);
   };
   /**
    * The lifted gate takes over: a pending handoff opens the join dialog for
@@ -730,6 +895,7 @@ export function Welcome({
       );
     handoff.current = undefined;
     setFinding(undefined);
+    setInvited(undefined);
     setInviteCode("");
     setEntered("");
     setCreatable(undefined);
@@ -830,6 +996,7 @@ export function Welcome({
   };
   /** A submitted address or invite link: what to look up, and the code to claim. */
   const find = (origin: string, code = "", justCreated = false) => {
+    setInvited(undefined);
     setFinding(origin);
     setInviteCode(code);
     setJoinAtOnce(justCreated || accountConsents(federatedIdentity, origin));
@@ -840,6 +1007,7 @@ export function Welcome({
     expectedKey.current = undefined;
     setOtherOptions(false);
     setFinding(undefined);
+    setInvited(undefined);
     setInviteCode("");
     setSwitchError(undefined);
     setLinked(undefined);
@@ -1054,11 +1222,12 @@ export function Welcome({
     switch (at) {
       case "connect-choice":
         // Connect is the landing's own sign-in: resetting first lets the
-        // landing stay visible while the browser completes sign-in.
+        // waiting page show while the browser completes sign-in.
         return finding ? (
           <ConnectChoice
             host={new URL(finding).host}
             onConnect={() => {
+              fromChoice.current = true;
               setup.reset();
               communitySignIn();
             }}
@@ -1099,6 +1268,7 @@ export function Welcome({
                   }
                 : undefined
             }
+            next={nextCommunity}
             onLost={
               linked && current
                 ? () =>
@@ -1269,6 +1439,7 @@ export function Welcome({
             recovery={current.recovery}
             email={auth.account?.email}
             expectedPubkey={linked}
+            next={nextCommunity}
             onBack={() => back("welcome-back", "restore")}
             onImport={() => pause("key-import")}
             onLost={() =>
@@ -1295,6 +1466,7 @@ export function Welcome({
         return linked ? (
           <KeyLost
             owned={owned}
+            next={nextCommunity}
             onBack={() =>
               back("welcome-back", restorable ? "restore" : "import")
             }
@@ -1316,12 +1488,16 @@ export function Welcome({
   };
   // Restart sign-in in place of one waiting on an earlier browser tab: the
   // browser's account session finishes it. Setup already under way, or a
-  // community-link lookup, has no sign-in to restart; one that timed out does.
+  // community-link lookup, has no sign-in to restart; one that timed out does,
+  // and the invited page offers the same sign-in.
   requestedSignIn.current =
     state.status === "loading" || state.status === "error"
       ? undefined
       : () => {
-          if (progress.status !== "idle" || (discovering && !auth.error))
+          if (
+            progress.status !== "idle" ||
+            (discovering && !invitation && !auth.error)
+          )
             return;
           // An import owns onboarding until it settles: a sign-in started now
           // could link the imported key to another account.
@@ -1330,7 +1506,6 @@ export function Welcome({
             (state.status === "missing" && state.busy)
           )
             return;
-          setOtherOptions(false);
           resumeSignIn();
         };
   if (state.status === "loading" || state.status === "error")
@@ -1414,11 +1589,26 @@ export function Welcome({
         {null}
       </OnboardingScreen>
     );
+  // The browser has the sign-in, or had it until Buzz stopped waiting: one
+  // page for both, left the same way.
+  const timedOut = page === "auth-timeout";
+  if (waiting || timedOut)
+    return (
+      <WireframeScreen>
+        <BrowserSignIn
+          timedOut={timedOut}
+          next={nextCommunity}
+          onOpen={timedOut ? resumeSignIn : () => start(opened.current, true)}
+          onLeave={cancelSignIn}
+        />
+      </WireframeScreen>
+    );
   // Discovery: the same unauthenticated lookup Join Community runs after
   // setup, so a bad address fails here, before sign-in and before a key
-  // exists. A community hosted by this build's Builderlab signs in at once;
-  // any other asks the user whether to connect at the build portal or bring
-  // a key.
+  // exists. For a community hosted by this build's Builderlab, a typed
+  // address signs in at once and a link asks first, on the invited page; any
+  // other asks the user whether to connect at the build portal or bring a
+  // key.
   if (
     progress.status === "idle" &&
     auth.status !== "pending" &&
@@ -1478,19 +1668,21 @@ export function Welcome({
     cancels.current++;
     login.cancel();
     onboardingTransition(() => {
-      setFinding(undefined);
+      // An invite link held on the invited page stays held: the account found
+      // here joins it afterwards.
+      if (!invited?.found) setFinding(undefined);
       setFindingAccount(true);
     });
   };
   if (
     progress.status === "idle" &&
     !auth.error &&
-    !discovering &&
+    (!discovering || invited?.found) &&
     findingAccount &&
     !keyLanding
   )
     return (
-      <WireframeScreen key="find-account">
+      <WireframeScreen key="find-account" next={nextCommunity}>
         <FindAccount
           legacy={legacyAvailable}
           canFindOnMac={canFindOnMac}
@@ -1539,6 +1731,20 @@ export function Welcome({
         />
       </WireframeScreen>
     );
+  if (invitation)
+    return (
+      <WireframeScreen>
+        <Invited
+          found={invitation}
+          coded={!!inviteCode}
+          returning={returning}
+          restoring={restoring}
+          onStart={start}
+          onFindAccount={findAccount}
+          onDecline={backToLanding}
+        />
+      </WireframeScreen>
+    );
   if (progress.status === "idle" && !auth.error && !discovering)
     return (
       <OnboardingScreen
@@ -1564,6 +1770,7 @@ export function Welcome({
               variant="prominent"
               size="lg"
               disabled={restoring}
+              data-return-focus="sign-up"
               onClick={() => {
                 intent.current = "new";
                 if (connect) start(true);
@@ -1592,6 +1799,7 @@ export function Welcome({
               variant="prominent"
               size="lg"
               disabled={restoring}
+              data-return-focus="sign-in"
               onClick={() => start(false)}
             >
               Sign in
@@ -1619,6 +1827,7 @@ export function Welcome({
                 size="lg"
                 variant="glass-clear"
                 disabled={restoring}
+                data-return-focus="sign-up"
                 onClick={() => start(true)}
               >
                 Create account
@@ -1685,8 +1894,13 @@ export function Welcome({
         }
       />
     );
+  // Couldn’t finish setup and Lost your key? place the next community above
+  // their own actions; the frame adds it under the pages that end without any.
+  const ownActions =
+    progress.status === "failed" ||
+    (progress.status === "paused" && progress.at === "key-lost");
   return (
-    <WireframeScreen>
+    <WireframeScreen next={ownActions ? undefined : nextCommunity}>
       {progress.status === "done" ? (
         profileStep ? (
           <ProfileStep
@@ -1785,11 +1999,9 @@ export function Welcome({
           // with a key from an earlier launch.
           onBack={reads.current ? undefined : backToLanding}
           onSwitchAccount={reads.current ? leaveFailedSetup : undefined}
+          next={nextCommunity}
           onRetry={
-            !progress.retryable ||
-            progress.unsupportedBackup ||
-            progress.bound ||
-            progress.error === WRONG_ACCOUNT
+            progress.unsupportedBackup || stuck
               ? undefined
               : () => void setup.retry()
           }
@@ -1799,8 +2011,6 @@ export function Welcome({
               : undefined
           }
         />
-      ) : auth.error === SIGN_IN_TIMED_OUT ? (
-        <FinishInBrowser onContinue={resumeSignIn} onBack={backToLanding} />
       ) : auth.error ? (
         <Failure
           title={auth.retrySignOut ? "Couldn’t sign out" : "Couldn’t sign in"}
@@ -1812,6 +2022,7 @@ export function Welcome({
         />
       ) : finding ? (
         <FindCommunity
+          key={invited?.arrival}
           onboarding
           url={finding}
           onCancel={backToLanding}
@@ -1821,49 +2032,26 @@ export function Welcome({
             const lookup = ++lookups.current;
             void hostedByThisBuilderlab(found, servers).then((hosted) => {
               if (lookup !== lookups.current) return;
-              if (hosted) communitySignIn();
               // Without a Builderlab sign-in, a key is the only way in.
-              else pause(connect ? "connect-choice" : "key-import");
+              if (!hosted) pause(connect ? "connect-choice" : "key-import");
+              // A link asks before it opens the browser; a typed address
+              // signs in at once.
+              else if (invited)
+                setInvited((current) =>
+                  current?.arrival === invited.arrival
+                    ? { ...current, found }
+                    : current,
+                );
+              else {
+                fromChoice.current = false;
+                communitySignIn();
+              }
             });
           }}
           titleId="welcome-title"
         />
       ) : null}
     </WireframeScreen>
-  );
-}
-
-/**
- * The app stopped waiting on the browser, though the person may still be
- * signing up or verifying their email there: not a failure.
- */
-function FinishInBrowser({
-  onContinue,
-  onBack,
-}: {
-  onContinue: () => void;
-  onBack: () => void;
-}) {
-  return (
-    <>
-      <h1
-        id="welcome-title"
-        tabIndex={-1}
-        className="text-heading text-standard"
-      >
-        Finish in your browser
-      </h1>
-      <p className="text-body text-subtle">
-        Finish signing in there, then come back and choose Continue.
-      </p>
-      {/* Footer order: secondary first, primary last. */}
-      <div data-onboarding-actions="">
-        <OnboardingBack onClick={onBack} aria-label="Back" />
-        <Button variant="prominent" size="lg" onClick={onContinue}>
-          Continue
-        </Button>
-      </div>
-    </>
   );
 }
 
@@ -1906,6 +2094,7 @@ function Failure({
   error,
   reference,
   note,
+  next,
   onBack,
   backLabel = "Back",
   publicKey,
@@ -1922,6 +2111,8 @@ function Failure({
   reference?: string | undefined;
   /** Setup failed after the key was saved: say it is not lost, and what is undone. */
   note?: string | undefined;
+  /** What first run does once the failure is past, shown above the actions. */
+  next?: ReactNode;
   /** The way back or on; absent where the failure blocks and only Try again is offered. */
   onBack?: (() => void) | undefined;
   backLabel?: string | undefined;
@@ -1976,6 +2167,7 @@ function Failure({
         />
       )}
       {publicKey && <PublicKeyPanel publicKey={publicKey} />}
+      {next}
       {/* Footer order: secondary first, primary last. */}
       <div data-onboarding-actions="">
         {onBack && (

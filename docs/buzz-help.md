@@ -153,6 +153,15 @@ if that desktop app is up and running.
   computer, Buzz asks whether to keep this computer's identity or switch to
   your account's. Switching restarts Buzz, and communities tied to this
   computer's identity stop showing until you bring its private key back.
+- **Invited before signing in.** An invite link opened before you have an
+  identity opens Buzz on that community. It names the community and asks the
+  same first question: **I’m new to Buzz**, **I’ve used Buzz before** or **Not
+  now**. The link never joins by itself; you join after signing in.
+- **While the browser is open.** Buzz shows **Continue in your browser** and
+  carries on by itself when you finish there. **Open browser** opens the page
+  again and the back arrow cancels. If Buzz stops waiting it shows **Finish in
+  your browser**: finish there, then choose **Continue**. A community you were
+  invited to stays named until you reach **Join Community**.
 - **Keep a copy of your key.** Your identity is a private key. Buzz shows
   whether it's backed up in **Settings → Buzz → Identity**, and **Copy private key**
   makes a copy for a password manager. Without a copy, a lost key means a lost
