@@ -470,13 +470,22 @@ const BUSY = "Saved plugin credentials are in use";
 /** Native's stand-in: a form stays open until the test settles it, unless
  * `instant` answers at once. It records each real event that reaches a
  * button, as the browser made it. */
-async function openButtons(page, buttons, { mode = "light" } = {}) {
+async function openButtons(
+  page,
+  buttons,
+  { mode = "light", viewer = "ready" } = {},
+) {
   const errors = watchPageErrors(page);
   await page.addInitScript(() => {
     window.isTauri = true;
     window.__calls = [];
     window.__held = [];
     window.__instant = {};
+    window.__status = { api: "missing", other: "saved" };
+    // How many listen attempts native refuses before one succeeds.
+    window.__refuseListen = Number(
+      new URLSearchParams(location.search).get("refuseListen") ?? 0,
+    );
     window.__unexpected = [];
     window.__events = [];
     for (const type of ["keydown", "keyup", "click"])
@@ -518,12 +527,16 @@ async function openButtons(page, buttons, { mode = "light" } = {}) {
       invoke: (command, args) => {
         window.__calls.push({ command, args });
         if (command === "plugin:event|listen") {
+          if (window.__refuseListen > 0) {
+            window.__refuseListen -= 1;
+            return Promise.reject("Buzz couldn’t listen for changes");
+          }
           window.__listeners.set(++next, args.handler);
           return Promise.resolve(next);
         }
         if (command === "plugin:event|unlisten") return Promise.resolve();
         if (command === "plugin_host_secret_status")
-          return Promise.resolve(args.slot === "other" ? "saved" : "missing");
+          return Promise.resolve(window.__status[args.slot] ?? "missing");
         if (
           command === "plugin_host_secret_request_entry" ||
           command === "plugin_host_secret_open_entry"
@@ -539,11 +552,15 @@ async function openButtons(page, buttons, { mode = "light" } = {}) {
       },
     };
   });
-  await page.goto(`${buttons}?mode=${mode}`);
-  await expect(page.getByRole("button", { name: "Set API key" })).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Replace Other key" }),
-  ).toBeVisible();
+  await page.goto(`${buttons}?mode=${mode}&viewer=${viewer}`);
+  if (viewer === "ready") {
+    await expect(
+      page.getByRole("button", { name: "Set API key" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Replace Other key" }),
+    ).toBeVisible();
+  }
   return errors;
 }
 const opened = (page, command = ENTRY) =>
@@ -928,3 +945,173 @@ main(
     expect(errors.unexplained()).toEqual([]);
   },
 );
+
+const settingsRows = (page) => page.getByRole("region", { name: "Settings" });
+const statusReads = (page, slot) =>
+  page.evaluate(
+    (slot) =>
+      window.__calls.filter(
+        (call) =>
+          call.command === "plugin_host_secret_status" &&
+          call.args.slot === slot,
+      ).length,
+    slot,
+  );
+/** Native's notice that a slot's status changed, for plugin one by default. */
+const notify = (page, change = {}) =>
+  page.evaluate(
+    (change) =>
+      window.__notify({
+        viewer: "a".repeat(64),
+        id: "example.one",
+        revision: "rev",
+        slot: "api",
+        ...change,
+      }),
+    change,
+  );
+const listeners = (page) => page.evaluate(() => window.__listeners.size);
+const setStatus = (page, state) =>
+  page.evaluate((state) => {
+    window.__status.api = state;
+  }, state);
+
+main(
+  "Settings reads a slot again when native says it changed, wherever its form opened",
+  async ({ page, buttons }) => {
+    const errors = await openButtons(page, buttons);
+    const settings = settingsRows(page);
+    const set = settings.getByRole("button", { name: "Set API key" });
+    const replace = settings.getByRole("button", { name: "Replace API key" });
+    await expect.poll(() => listeners(page)).toBe(1);
+
+    // A plugin's own form: Settings stays usable, and native's notice is the
+    // only thing that tells it the slot changed.
+    await connect(page).click();
+    await busy(connect(page));
+    await expect(set).toBeEnabled();
+    await setStatus(page, "saved");
+    await settle(page, { value: "saved" });
+    await expect(results(page)).toHaveText(["api: saved"]);
+    await expect(set).toBeVisible();
+    await notify(page);
+    await expect(replace).toBeVisible();
+
+    // Another identity, plugin, revision or slot reads nothing. A notice
+    // for the other slot, sent after them, shows they were all handled.
+    await setStatus(page, "missing");
+    const api = await statusReads(page, "api");
+    const other = await statusReads(page, "other");
+    for (const change of [
+      { viewer: "b".repeat(64) },
+      { id: "example.two" },
+      { revision: "old" },
+      { slot: "undeclared" },
+    ])
+      await notify(page, change);
+    await notify(page, { slot: "other" });
+    await expect.poll(() => statusReads(page, "other")).toBe(other + 1);
+    expect(await statusReads(page, "api")).toBe(api);
+    await expect(replace).toBeVisible();
+    await notify(page);
+    await expect(set).toBeVisible();
+
+    // A form already open elsewhere: Settings' press only brings it forward
+    // and reports nothing; that form's own ending still reaches Settings.
+    await connect(page).click();
+    await busy(connect(page));
+    await page.evaluate(() => {
+      window.__instant.plugin_host_secret_open_entry = null;
+    });
+    await set.click();
+    await expect.poll(() => opened(page, OPEN)).toEqual([target("api")]);
+    await idle(set);
+    await expect(settings.getByText("Not set", { exact: true })).toBeVisible();
+    await setStatus(page, "saved");
+    await settle(page, { value: "saved" });
+    await notify(page);
+    await expect(replace).toBeVisible();
+
+    // Settings opened after a form began still hears how it ended.
+    await settings.getByRole("button", { name: "Close Settings" }).click();
+    await expect.poll(() => listeners(page)).toBe(0);
+    await connect(page).click();
+    await busy(connect(page));
+    await settings.getByRole("button", { name: "Open Settings" }).click();
+    await expect(replace).toBeVisible();
+    await expect.poll(() => listeners(page)).toBe(1);
+    await setStatus(page, "missing");
+    await settle(page, { value: "cancelled" });
+    await notify(page);
+    await expect(set).toBeVisible();
+
+    // A remounted view listens once; the old view's listener is gone.
+    await settings.getByRole("button", { name: "Remount Settings" }).click();
+    await expect(set).toBeVisible();
+    await expect.poll(() => listeners(page)).toBe(1);
+    await setStatus(page, "saved");
+    await notify(page);
+    await expect(replace).toBeVisible();
+    await expect(results(page)).toHaveText([
+      "api: saved",
+      "api: saved",
+      "api: cancelled",
+    ]);
+    expect(await page.evaluate(() => window.__unexpected)).toEqual([]);
+    expect(errors.unexplained()).toEqual([]);
+  },
+);
+
+for (const colorScheme of ["light", "dark"]) {
+  main(
+    `shows Settings' identity, listening and action failures (${colorScheme})`,
+    async ({ page, buttons }, testInfo) => {
+      const preview = (name) =>
+        settingsRows(page).screenshot({
+          path: testInfo.outputPath(`settings-${name}-${colorScheme}.png`),
+        });
+      const errors = await openButtons(page, buttons, {
+        mode: colorScheme,
+        viewer: "none",
+      });
+      const settings = settingsRows(page);
+      // No identity yet: nothing is read or offered.
+      await expect(
+        settings.getByText("Set up your identity first"),
+      ).toHaveCount(2);
+      await expect(settings.getByRole("button", { name: /^Set / })).toHaveCount(
+        0,
+      );
+      expect(await statusReads(page, "api")).toBe(0);
+      await preview("identity");
+
+      // Native refuses to listen once: Settings says so, still reads, and
+      // Try again listens.
+      await page.goto(
+        `${buttons}?mode=${colorScheme}&viewer=ready&refuseListen=1`,
+      );
+      const alert = settings.getByRole("alert");
+      await expect(alert).toHaveText(
+        "Changes from credential forms won’t show here: Buzz couldn’t listen for changes",
+      );
+      await expect(
+        settings.getByRole("button", { name: "Set API key" }),
+      ).toBeVisible();
+      await preview("unobserved");
+      await settings.getByRole("button", { name: "Try again" }).click();
+      await expect(alert).toHaveCount(0);
+      await expect.poll(() => listeners(page)).toBe(1);
+
+      // A form's failure stays beside the status read after it.
+      const set = settings.getByRole("button", { name: "Set API key" });
+      await set.click();
+      await busy(set);
+      await settle(page, { error: BUSY });
+      await expect(settings.getByText(`${BUSY} · Not set`)).toBeVisible();
+      await idle(set);
+      await preview("action-error");
+      expect(await page.evaluate(() => window.__unexpected)).toEqual([]);
+      expect(errors.unexplained()).toEqual([]);
+    },
+  );
+}

@@ -20,7 +20,10 @@ declare global {
   }
 }
 
-const mode = new URLSearchParams(location.search).get("mode");
+const query = new URLSearchParams(location.search);
+const mode = query.get("mode");
+// Settings before the native identity is ready shows no viewer.
+const VIEWER = query.get("viewer") === "none" ? undefined : "a".repeat(64);
 document.documentElement.dataset.colorMode = mode === "dark" ? "dark" : "light";
 window.__results = [];
 
@@ -152,6 +155,51 @@ function PluginPanel({ name, first }: { name: Name; first: Running }) {
   );
 }
 
+/** Settings' rows for plugin one, which can be closed, reopened or remounted
+ * as a user leaving and returning to its details would. */
+function SettingsPanel() {
+  const [shown, setShown] = useState(true);
+  const [mount, remount] = useReducer((n: number) => n + 1, 0);
+  return (
+    <section aria-label="Settings" className="ui-card">
+      <div style={{ display: "flex", gap: "var(--space-2)" }}>
+        <Button size="sm" onClick={() => setShown((shown) => !shown)}>
+          {shown ? "Close Settings" : "Open Settings"}
+        </Button>
+        <Button size="sm" onClick={remount}>
+          Remount Settings
+        </Button>
+      </div>
+      {shown && (
+        <PluginCredentials
+          key={mount}
+          id={PLUGINS.one.id}
+          revision={REVISION}
+          slots={[
+            {
+              id: "api",
+              label: "API key",
+              origins: ["https://api.example.test"],
+              header: "Authorization",
+              scheme: "Bearer",
+            },
+            {
+              id: "other",
+              label: "Other key",
+              origins: ["https://api.example.test"],
+              header: "Authorization",
+              scheme: "Bearer",
+            },
+          ]}
+          viewer={VIEWER}
+          credentials={savedCredentials}
+          onRevealed={() => {}}
+        />
+      )}
+    </section>
+  );
+}
+
 const [one, two] = await Promise.all([start("one"), start("two")]);
 createRoot(document.getElementById("root") as HTMLElement).render(
   <main
@@ -164,28 +212,6 @@ createRoot(document.getElementById("root") as HTMLElement).render(
   >
     <PluginPanel name="one" first={one} />
     <PluginPanel name="two" first={two} />
-    <PluginCredentials
-      id={PLUGINS.one.id}
-      revision={REVISION}
-      slots={[
-        {
-          id: "api",
-          label: "API key",
-          origins: ["https://api.example.test"],
-          header: "Authorization",
-          scheme: "Bearer",
-        },
-        {
-          id: "other",
-          label: "Other key",
-          origins: ["https://api.example.test"],
-          header: "Authorization",
-          scheme: "Bearer",
-        },
-      ]}
-      viewer={"a".repeat(64)}
-      credentials={savedCredentials}
-      onRevealed={() => {}}
-    />
+    <SettingsPanel />
   </main>,
 );
