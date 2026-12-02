@@ -59,8 +59,11 @@ export const savedCredentials = {
   clear: (target: Slot) => invoke<void>("plugin_host_secret_clear", target),
   /** Deletes the current identity's saved plugin credentials. */
   reset: () => invoke<void>("plugin_host_secret_reset"),
-  /** Resolves once native's invalidations reach `on`; the result stops them. */
-  observeStatus: (on: (notice: StatusInvalidated) => void) =>
+  /** Resolves once native's invalidations reach `on`; the result stops them.
+   * Its declared type keeps Tauri out of the plugin author package. */
+  observeStatus: (
+    on: (notice: StatusInvalidated) => void,
+  ): Promise<() => void> =>
     listen<StatusInvalidated>("plugin-credential-status-invalidated", (event) =>
       on(event.payload),
     ),
