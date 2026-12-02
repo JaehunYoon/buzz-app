@@ -260,6 +260,9 @@ if that desktop app is up and running.
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
   **Load earlier activity** to see more history.
+- **Harness** in an agent's settings moves a local agent to another harness
+  when you save. Saving stops any reply it is writing, in every community, and
+  its next message starts on the new harness.
 - **Settings → Agent details → Environment variables** sets variables one local
   Claude Code, Codex, Goose or Pi agent starts with, such as API keys. They're
   kept in the OS credential store on this computer, never synced, and values
