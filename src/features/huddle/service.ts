@@ -473,6 +473,8 @@ export function createHuddles(
       for (const key of participants) present.delete(key);
       participants.push(...present);
       attempt.audio?.participants(participants);
+      for (const [peer, route] of attempt.localPlayout)
+        if (!participants.includes(peer)) route.playing = false;
       for (const peer of speakers.keys())
         if (!participants.includes(peer)) speakers.delete(peer);
       if (event.type === "connected") requests?.dismiss(event.room);

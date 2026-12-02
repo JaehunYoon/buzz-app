@@ -201,6 +201,14 @@ describe("Huddle lifetime", () => {
         ["agent", [0.1]],
         ["guest", [0.3]],
       ]);
+      h.receive({ type: "participants", participants: ["guest"] });
+      local?.play([0.31]);
+      h.receive({ type: "audio", peer: "agent", samples: [0.32] });
+      expect(h.audio.play).toHaveBeenLastCalledWith("agent", [0.32]);
+      h.receive({ type: "participants", participants: ["agent", "guest"] });
+      local?.play([0.33]);
+      h.receive({ type: "audio", peer: "agent", samples: [0.34] });
+      expect(h.audio.play).toHaveBeenLastCalledWith("agent", [0.33]);
       h.service.setRouting("directAudio", false);
       local?.play([0.4]);
       h.receive({ type: "audio", peer: "agent", samples: [0.45] });
@@ -211,7 +219,7 @@ describe("Huddle lifetime", () => {
       local?.close();
       local?.play([0.4]);
       h.receive({ type: "audio", peer: "agent", samples: [0.5] });
-      expect(h.audio.play).toHaveBeenCalledTimes(5);
+      expect(h.audio.play).toHaveBeenCalledTimes(7);
       expect(h.audio.play).toHaveBeenLastCalledWith("agent", [0.5]);
     } finally {
       h.service.setRouting("directAudio", true);
