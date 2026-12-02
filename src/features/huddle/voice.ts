@@ -29,12 +29,7 @@ export function createHuddleVoices(
     Huddles,
     "snapshot" | "subscribe" | "voiceListening" | "voiceThinking"
   > &
-    Partial<
-      Pick<
-        Huddles,
-        "subscribePeerAudio" | "openLocalPlayout" | "subscribeLocalMicrophone"
-      >
-    > & {
+    Partial<Pick<Huddles, "openLocalPlayout" | "subscribeLocalMicrophone">> & {
       voiceAgent?(): string | undefined;
       endedByOwner?(call: string): boolean;
     },
@@ -62,7 +57,9 @@ export function createHuddleVoices(
     const id = crypto.randomUUID();
     const callSession = session;
     const remoteCall = huddles.voiceAgent?.() === agent.pubkey;
+    const mixesPeers = agent.type === "buzz.codex/codex";
     let ownerPresent = false;
+    let singleOwnerDevice = false;
     let ownerLeft = false;
     const abort = new AbortController();
     let connection: AgentVoiceConnection | undefined;
@@ -144,12 +141,18 @@ export function createHuddleVoices(
                 return void stop();
               }
               ownerPresent = true;
+              // Native rosters retain one entry per device. The audio bridge
+              // mixes relay frames by pubkey before emitting them to this seat.
+              singleOwnerDevice =
+                event.participants.indexOf(agent.owner) ===
+                event.participants.lastIndexOf(agent.owner);
             }
             // Defense in depth; privacy tests count at the native decode site.
             if (
               event.type === "audio" &&
               event.peer === agent.owner &&
-              (!stopLocalMicrophone ||
+              (!singleOwnerDevice ||
+                !stopLocalMicrophone ||
                 huddles.snapshot().routing?.directAudio === false)
             )
               input(event.samples);
@@ -275,13 +278,36 @@ export function createHuddleVoices(
             // The owner's local copy avoids the relay round trip. The relay
             // still carries the same frames to every other device in the room.
             localPlayout?.play(samples);
+            const current = huddles.snapshot();
+            if (
+              mixesPeers &&
+              !remoteCall &&
+              current.id === call &&
+              current.phase === "connected" &&
+              current.routing?.agentCrossTalk === true &&
+              current.participants.includes(agent.pubkey) &&
+              current.listening?.includes(agent.pubkey)
+            )
+              for (const seat of seats.values())
+                if (
+                  seat.agent.pubkey !== agent.pubkey &&
+                  seat.mixesPeers &&
+                  seat.call === call &&
+                  current.participants.includes(seat.agent.pubkey)
+                )
+                  seat.input(samples, agent.pubkey);
             return sender.send(samples);
           },
         });
         if (abort.signal.aborted) await opened.close();
         else {
           connection = opened;
-          stopLocalMicrophone = huddles.subscribeLocalMicrophone?.(call, input);
+          stopLocalMicrophone = huddles.subscribeLocalMicrophone?.(
+            call,
+            (samples) => {
+              if (singleOwnerDevice) input(samples);
+            },
+          );
           huddles.voiceListening(call, agent.pubkey, true);
         }
       })
@@ -292,7 +318,7 @@ export function createHuddleVoices(
       voice,
       stop,
       input,
-      mixesPeers: agent.type === "buzz.codex/codex",
+      mixesPeers,
     };
   }
   function sync() {
@@ -421,20 +447,6 @@ export function createHuddleVoices(
         );
     }
   }
-  // The human connection already receives playback. Mix only the other
-  // authorized Codex seats on this device into each agent's microphone track.
-  const stopPeerAudio = huddles.subscribePeerAudio?.((call, peer, samples) => {
-    const source = seats.get(peer);
-    if (
-      !source?.mixesPeers ||
-      source.call !== call ||
-      !huddles.snapshot().listening?.includes(peer)
-    )
-      return;
-    for (const seat of seats.values())
-      if (seat !== source && seat.mixesPeers && seat.call === call)
-        seat.input(samples, peer);
-  });
   const stops = [
     huddles.subscribe(sync),
     agents.subscribe(sync),
@@ -444,7 +456,6 @@ export function createHuddleVoices(
   return async () => {
     disposed = true;
     offMembers();
-    stopPeerAudio?.();
     for (const stop of stops) stop();
     await Promise.all([...seats.values()].map((seat) => seat.stop()));
     seats.clear();

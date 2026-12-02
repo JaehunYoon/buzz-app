@@ -158,9 +158,6 @@ function setup(owner = "owner") {
   const report = vi.fn();
   const listening = vi.fn();
   const thinking = vi.fn();
-  let audioListener:
-    | ((id: string, peer: string, samples: number[]) => void)
-    | undefined;
   const start = (
     openLocalPlayout?: Parameters<
       typeof createHuddleVoices
@@ -172,12 +169,6 @@ function setup(owner = "owner") {
         subscribe: h.subscribe,
         voiceListening: listening,
         voiceThinking: thinking,
-        subscribePeerAudio(listener) {
-          audioListener = listener;
-          return () => {
-            audioListener = undefined;
-          };
-        },
         ...(openLocalPlayout && { openLocalPlayout }),
       },
       agents,
@@ -203,8 +194,6 @@ function setup(owner = "owner") {
     thinking,
     resolveRoom,
     start,
-    peerAudio: (id: string, peer: string, samples: number[]) =>
-      audioListener?.(id, peer, samples),
     registerCodex() {
       types = [
         { key: "buzz.codex/codex", voice },
@@ -681,7 +670,13 @@ it.each(["origin", "off"] as const)(
     const h = setup();
     const transcript = { channelId: "parent", root: "b".repeat(64) };
     h.registerCodex();
+    const routing = {
+      directAudio: false,
+      agentCrossTalk: false,
+      liveTranscript: true,
+    };
     h.call({
+      routing,
       listening: ["a", "b"],
       participants: ["owner", "a", "b", "stranger"],
     });
@@ -707,14 +702,21 @@ it.each(["origin", "off"] as const)(
       "room",
     ]);
     const samples = [0.1, 0.2];
-    h.peerAudio("old-huddle", "a", samples);
-    h.peerAudio("human", "stranger", samples);
-    h.peerAudio("human", "a", samples);
+    const seat = required(h.seatArgs.get("a"));
+    await seat.output(samples);
+    expect(h.connections.get("b")?.input).not.toHaveBeenCalled();
+
+    h.call({ routing: { ...routing, agentCrossTalk: true } });
+    const send = deferred<void>();
+    h.bridge.send.mockReturnValueOnce(send.promise);
+    const output = seat.output(samples);
     expect(h.connections.get("a")?.input).not.toHaveBeenCalled();
     expect(h.connections.get("b")?.input).toHaveBeenCalledExactlyOnceWith(
       samples,
       "a",
     );
+    send.resolve();
+    await output;
   },
 );
 

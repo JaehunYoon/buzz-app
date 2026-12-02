@@ -37,7 +37,6 @@ function harness() {
     },
     voiceListening() {},
     voiceThinking() {},
-    subscribePeerAudio: () => () => {},
     snapshot: () => snapshot,
     subscribe(fn) {
       listeners.add(fn);

@@ -226,26 +226,6 @@ describe("Huddle lifetime", () => {
       await h.dispose();
     }
   });
-  it("forwards participant audio with transcription off", async () => {
-    const h = harness();
-    const peerAudio = vi.fn();
-    const room = "00000000-0000-4000-8000-000000000002";
-    try {
-      await h.service.join({ ...destination, transcription: "off" }, room);
-      h.receive({ type: "connected", room, participants: ["agent"] });
-      const call = h.service.snapshot();
-      expect(call.transcriptDestination).toBeUndefined();
-      h.service.subscribePeerAudio(peerAudio);
-      h.receive({ type: "audio", peer: "agent", samples: [0.1] });
-      expect(peerAudio).toHaveBeenCalledExactlyOnceWith(
-        call.id,
-        "agent",
-        [0.1],
-      );
-    } finally {
-      await h.dispose();
-    }
-  });
   it("keeps arrival order across unordered roster snapshots and treats rejoining as new", async () => {
     const h = harness();
     await h.service.join(destination);
@@ -369,6 +349,11 @@ describe("Huddle lifetime", () => {
         expect(h.service.snapshot().listening).toContain(botKey.pubkey),
       );
 
+      receive({
+        type: "connected",
+        room: "room",
+        participants: [destination.viewer, botKey.pubkey],
+      });
       const delayedFrame = Array<number>(960).fill(0.01);
       const frames = [
         delayedFrame,
@@ -389,14 +374,36 @@ describe("Huddle lifetime", () => {
       });
       expect(input).toHaveBeenCalledTimes(frames.length);
 
-      h.service.mute();
-      h.send(Array(960).fill(0.5));
+      receive({
+        type: "participants",
+        participants: [destination.viewer, destination.viewer, botKey.pubkey],
+      });
+      const otherDevice = Array<number>(960).fill(0.5);
+      h.send(delayedFrame);
+      expect(input).toHaveBeenCalledTimes(frames.length);
       receive({
         type: "audio",
         peer: destination.viewer,
-        samples: delayedFrame,
+        samples: otherDevice,
       });
-      expect(input).toHaveBeenCalledTimes(frames.length);
+      expect(input).toHaveBeenLastCalledWith(otherDevice);
+
+      h.service.mute();
+      h.send(delayedFrame);
+      receive({
+        type: "audio",
+        peer: destination.viewer,
+        samples: otherDevice,
+      });
+      expect(input).toHaveBeenCalledTimes(frames.length + 2);
+
+      h.service.mute();
+      receive({
+        type: "participants",
+        participants: [destination.viewer, botKey.pubkey],
+      });
+      h.send(delayedFrame);
+      expect(input).toHaveBeenLastCalledWith(delayedFrame);
 
       await h.service.leave();
       h.send(delayedFrame);
@@ -405,7 +412,7 @@ describe("Huddle lifetime", () => {
         peer: destination.viewer,
         samples: delayedFrame,
       });
-      expect(input).toHaveBeenCalledTimes(frames.length);
+      expect(input).toHaveBeenCalledTimes(frames.length + 3);
       expect(report).not.toHaveBeenCalled();
     } finally {
       stalled.resolve();
@@ -1429,15 +1436,6 @@ it.each([
       const speech = new Array<number>(960).fill(0.05);
       const silence = new Array<number>(960).fill(0);
       for (let i = 0; i < 10; i++) h.send(speech);
-      const peerAudio = vi.fn();
-      h.service.subscribePeerAudio(peerAudio);
-      h.service.setRouting("agentCrossTalk", false);
-      h.receive({ type: "audio", peer: botKey.pubkey, samples: speech });
-      expect(peerAudio).not.toHaveBeenCalled();
-      expect(h.audio.play).toHaveBeenLastCalledWith(botKey.pubkey, speech);
-      h.service.setRouting("agentCrossTalk", true);
-      h.receive({ type: "audio", peer: botKey.pubkey, samples: speech });
-      expect(peerAudio).toHaveBeenCalledOnce();
       h.reconnect();
       expect(h.service.snapshot().phase).toBe("connected");
       for (let i = 0; i < 35; i++) h.send(silence);
