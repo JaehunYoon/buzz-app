@@ -127,14 +127,20 @@ it("waits for existing work, survives lost evidence, and permits Send now", () =
   expect(entry.publish).toHaveBeenCalledOnce();
 });
 
-it("holds only a held chat's automatic release, until every hold ends", () => {
+it("holds only a held chat's automatic release, until every hold ends", async () => {
   const h = fixture(),
+    files = { ...h.entry("files"), beforeRelease: vi.fn(async () => {}) },
     independent = h.entry("independent"),
     entry = h.entry("next"),
     later = h.entry("later");
   const first = h.queue.hold("chat"),
     second = h.queue.hold("chat");
-  // A confirmed view of the same chat still sends.
+  // A confirmed view of the same chat still sends, also a send that
+  // revalidates its recipients first, as one with files does.
+  h.queue.submit(files);
+  await vi.waitFor(() => expect(files.publish).toHaveBeenCalledOnce());
+  h.work("files", "working");
+  h.work("files", "done");
   expect(h.queue.submit(independent, true)).toBe("independent");
   h.work("independent", "working");
   h.queue.submit(entry);

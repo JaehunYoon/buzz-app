@@ -8,17 +8,31 @@ import { ReplyHold } from "./reply-hold";
 afterEach(cleanup);
 
 it("a held workspace keeps its chat's queued messages while its reader swaps composers", async () => {
+  // The message queues behind the agent's turn.
+  let state = "working";
+  const listeners = new Set<() => void>();
   const session = {
     channels: { list: () => ({ channels: [{ id: "chat" }] }) },
     agentActivity: {
       activate: () => () => {},
       snapshot: () => ({
         local: [],
-        turns: [],
+        turns: [
+          {
+            agent: "agent",
+            channelId: "chat",
+            turnId: "t",
+            timestamp: 1,
+            state,
+          },
+        ],
         typing: [],
         status: "listening",
       }),
-      subscribe: () => () => {},
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
     },
   } as unknown as RelaySession;
   const publish = vi.fn(() => "next");
@@ -42,7 +56,10 @@ it("a held workspace keeps its chat's queued messages while its reader swaps com
     beforeRelease: async () => {},
   });
   mounted.rerender(view(true, "Thread composer"));
-  await act(async () => {});
+  await act(async () => {
+    state = "ended";
+    for (const listener of listeners) listener();
+  });
   expect(publish).not.toHaveBeenCalled();
   mounted.rerender(view(false, "Thread composer"));
   await waitFor(() => expect(publish).toHaveBeenCalledOnce());
