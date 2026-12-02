@@ -368,6 +368,7 @@ function setup(
       throw new Error("No operation provider in this fixture");
     }),
     addInstructions: vi.fn(),
+    addMemoryNamespace: vi.fn(async () => {}),
     tools: () => [],
     create: vi.fn(async () => {
       // `shown: false`: it was made for a community no longer selected.

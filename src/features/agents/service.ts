@@ -175,6 +175,12 @@ import { ownerChoices } from "./prompt-sections";
 // records with its type as the `runtime` tag, so every device of the owner's
 // can show it: as here, hosted, or on another device.
 import { migrateAgentStorage } from "./migrate-storage";
+import {
+  clearRegisteredMemory,
+  pluginMemoryLeft,
+  registerMemoryNamespace,
+  registeredNamespaces,
+} from "./registered-memory";
 import { migrateWatchFilters } from "./migrate-filter";
 import { migrateWatchKeywords } from "./migrate-keywords";
 import { agentStorage, executionStorage, type AgentStore } from "./state";
@@ -1899,6 +1905,11 @@ export type Agents = {
    * app runs, or of those `when` accepts, while the plugin is on. Each turn
    * shows them in a `<plugin-instructions>` section that names the plugin. */
   addInstructions(instructions: AgentInstructions): void;
+  /** Declares a `mem/<name>` memory namespace as the plugin's data. Deleting
+   * an agent deletes its entries there, and confirms none is left, before
+   * its key is forgotten; a failure keeps the agent to Delete again. The
+   * declaration stays on this device after the plugin is off or removed. */
+  addMemoryNamespace(namespace: string): Promise<void>;
   /** Bundled plugins only: gives this launch's recommended agent setup in
    * place of the build's `BUZZ_RECOMMENDED_AGENT` (docs/configuration.md).
    * Call it while the plugin starts: `source` is asked once, at once, and its
@@ -4760,6 +4771,11 @@ export class AgentsService extends Service implements Agents {
       this.ctx,
       when ? { id, text, when } : { id, text },
     );
+  }
+  async addMemoryNamespace(namespace: string) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner) throw new Error("Only a plugin declares a memory namespace");
+    await registerMemoryNamespace(this.storage, owner.id, namespace);
   }
   /** The instructions active plugins give this agent's turns now, ordered by
    * plugin and id so the order plugins start in does not change a prompt. */
@@ -7823,6 +7839,8 @@ export class AgentsService extends Service implements Agents {
           binding.controller.signal,
           AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
         ]);
+        // Only its key can delete its memory, so plugin data goes first.
+        if (deleting) await this.clearPluginMemory(member, binding, signal);
         // Only an owner proves ownership with a proof issued now; its key,
         // still here, force-republishes its own profile naming that owner.
         await leaveCommunity(
@@ -7875,6 +7893,51 @@ export class AgentsService extends Service implements Agents {
     return "done";
   }
 
+  /** Tombstones its entries under every plugin's declared namespace, as
+   * itself, and confirms none is left; throws, keeping what is left, when
+   * that can't be confirmed. */
+  private async clearPluginMemory(
+    member: Member,
+    binding: Binding,
+    signal: AbortSignal,
+  ) {
+    const native = this.native;
+    if (!native) throw new Error("Its key isn't available here");
+    await clearRegisteredMemory(
+      {
+        namespaces: registeredNamespaces(this.storage),
+        list: (signal) =>
+          binding.session.agentMemories.read(member.pubkey, signal),
+        remove: (slug, after) => native.remember(member, slug, null, after),
+      },
+      signal,
+    );
+  }
+  /** A deleted membership's key is gone, so plugin data it left, as one
+   * deleted before plugins declared theirs may have, can't be deleted. */
+  private async reportPluginMemoryLeft(
+    member: Member,
+    binding: Binding,
+    signal: AbortSignal,
+  ) {
+    const namespaces = registeredNamespaces(this.storage);
+    if (!namespaces.length) return;
+    try {
+      const left = pluginMemoryLeft(
+        namespaces,
+        await binding.session.agentMemories.read(member.pubkey, signal),
+      );
+      if (left)
+        console.warn(
+          `Deleted agent ${member.name} left ${left} plugin memory entries its forgotten key can't delete`,
+        );
+    } catch (error) {
+      console.warn(
+        `Deleted agent ${member.name} plugin data is unknown`,
+        error,
+      );
+    }
+  }
   memberships(pubkey: string) {
     return this.liveRows(pubkey).map((member) => ({
       key: member.key,
@@ -7891,6 +7954,30 @@ export class AgentsService extends Service implements Agents {
       throw new Error("Only an agent whose Delete started can be forgotten");
     await native.holdRemoval(member);
     try {
+      // Removing it loses the only key that can delete plugin data, so that
+      // goes first, and an unreachable community keeps the key.
+      if (registeredNamespaces(this.storage).length) {
+        const binding = this.bindingOf(member);
+        const kept = `${member.name}'s key is kept, as only it can delete its plugin data. Delete it again`;
+        if (!binding)
+          throw new Error(`${kept} once ${hostOf(member)} is connected.`);
+        try {
+          await this.clearPluginMemory(
+            member,
+            binding,
+            AbortSignal.any([
+              binding.controller.signal,
+              AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+            ]),
+          );
+        } catch (error) {
+          console.warn(
+            `Agent ${member.name} plugin data was not deleted`,
+            error,
+          );
+          throw new Error(`${kept}.`);
+        }
+      }
       await native.remove(member);
       this.setArchiveUnchecked(key, false);
       this.unlist(originOf(member.relay) ?? "", member.pubkey);
@@ -9532,6 +9619,7 @@ export class AgentsService extends Service implements Agents {
     };
     try {
       await stillDeleted();
+      await this.reportPluginMemoryLeft(member, binding, signal);
       await deleteAgentRecord(
         binding.session,
         binding.viewer,

@@ -61,6 +61,7 @@ import {
   describe,
   expect,
   it,
+  type Mock,
   type MockInstance,
   onTestFinished,
   vi,
@@ -123,6 +124,8 @@ import {
 } from "./interrupted";
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
+import type { MemoryEntry } from "./memory";
+import { registerMemoryNamespace } from "./registered-memory";
 import { memoryStorage } from "./test-fakes";
 import { SyncedTeams } from "./team-config";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
@@ -304,6 +307,8 @@ async function setup({
   /** The base prompt sections the example plugin's manifest declares. */
   promptSections = [] as readonly string[],
   sessions = undefined as AgentType<Config>["sessions"],
+  /** Memory entries the community holds besides `core`, from the start. */
+  memoryEntries = [] as MemoryEntry[],
 } = {}) {
   const ctx = new Context();
   let settled = false;
@@ -332,6 +337,17 @@ async function setup({
     settled: () => settled,
   });
   const fake = fakeRelay();
+  if (memoryEntries.length) {
+    const reader = vi.mocked(fake.session.agentMemories.read);
+    const read = reader.getMockImplementation();
+    reader.mockImplementation(async (pubkey, signal) => {
+      const listing = await read?.(pubkey, signal);
+      return {
+        entries: [...(listing?.entries ?? []), ...memoryEntries],
+        partial: false,
+      };
+    });
+  }
   const second = fakeRelay("https://other.example.test");
   const client = fakeCommunities(fake, second);
   const native = fakeNative(identities);
@@ -10029,6 +10045,72 @@ it("after a relaunch, only drops the record and row of an agent left deleted", a
   );
 });
 
+it("after a relaunch, reports plugin data an agent deleted without it left, which its forgotten key can't delete", async () => {
+  const storage: AgentStore = memoryStorage();
+  await registerMemoryNamespace(storage, "tables", "mem/tables");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { native } = await setup({
+    storage,
+    identities: [{ ...here(bot), name: "Echo", deleted: true }],
+    memoryEntries: [
+      { slug: "mem/tables/t/0a", body: "{}", eventId: "a", createdAt: 1 },
+    ],
+  });
+  await vi.waitFor(() =>
+    expect(native.forget).toHaveBeenCalledWith(member(bot)),
+  );
+  expect(native.remember).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledWith(
+    "Deleted agent Echo left 1 plugin memory entries its forgotten key can't delete",
+  );
+  warn.mockRestore();
+});
+
+it("resumes a Delete stopped after its key went with its plugin data already deleted", async () => {
+  const identities: AgentIdentity[] = [];
+  const storage: AgentStore = memoryStorage();
+  const { service, native, session, ctx } = await setup({
+    identities,
+    storage,
+  });
+  await service.create({ type: "example/echo", name: "Echo" });
+  await ctx
+    .extend({ pluginOwner: Object.freeze({ id: "tables", revision: "one" }) })
+    .agents.addMemoryNamespace("mem/tables");
+  const stored = new Map(
+    ["core", "mem/tables/t/0a"].map((slug) => [
+      slug,
+      { slug, body: "{}", eventId: slug, createdAt: 1 },
+    ]),
+  );
+  const listing = async () => ({
+    entries: [...stored.values()],
+    partial: false,
+  });
+  vi.mocked(session.agentMemories.read).mockImplementation(listing);
+  (
+    native.remember as unknown as Mock<
+      (member: unknown, slug: string, body: string | null) => Promise<unknown>
+    >
+  ).mockImplementation(async (_member, slug, body) => {
+    if (body === null) stored.delete(slug);
+    return {};
+  });
+  native.forget.mockRejectedValueOnce(new Error("quit"));
+  await expect(service.remove(bot)).rejects.toThrow("quit");
+  expect([...stored.keys()]).toEqual(["core"]);
+  // Relaunched: the row is left deleted, its key already gone.
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const relaunched = await setup({ identities, storage });
+  vi.mocked(relaunched.session.agentMemories.read).mockImplementation(listing);
+  await vi.waitFor(() => expect(relaunched.native.forget).toHaveBeenCalled());
+  expect(relaunched.native.remember).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalledWith(
+    expect.stringContaining("plugin memory"),
+  );
+  warn.mockRestore();
+});
+
 it("refuses a re-import while a Delete runs, from this copy of the app or another sharing its agents", async () => {
   const identities: AgentIdentity[] = [];
   const { service } = await setup({ identities });
@@ -10286,6 +10368,65 @@ it("no picker offers an agent whose Delete started or finished, whatever source 
   expect(offered().selectable).toBe(false);
 });
 
+it("Forget deletes plugin data before the key, and keeps the key while it can't", async () => {
+  const { service, native, session, archives, ctx, connect } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  await ctx
+    .extend({ pluginOwner: Object.freeze({ id: "tables", revision: "one" }) })
+    .agents.addMemoryNamespace("mem/tables");
+  const stored = new Map(
+    ["core", "mem/tables/t/0a"].map((slug) => [
+      slug,
+      { slug, body: "{}", eventId: slug, createdAt: 1 },
+    ]),
+  );
+  let partial = false;
+  vi.mocked(session.agentMemories.read).mockImplementation(async () => ({
+    entries: [...stored.values()],
+    partial,
+  }));
+  (
+    native.remember as unknown as Mock<
+      (member: unknown, slug: string, body: string | null) => Promise<unknown>
+    >
+  ).mockImplementation(async (_member, slug, body) => {
+    if (body === null) stored.delete(slug);
+    return {};
+  });
+  // Delete stops after its data step, as when the community refuses it.
+  archives.request.mockRejectedValueOnce(new Error("refused"));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await expect(service.remove(bot)).rejects.toThrow(UNFINISHED);
+  warn.mockRestore();
+  stored.set("mem/tables/t/0b", {
+    slug: "mem/tables/t/0b",
+    body: "{}",
+    eventId: "0b",
+    createdAt: 2,
+  });
+
+  connect(false);
+  await expect(service.forget(bot)).rejects.toThrow(
+    "Echo's key is kept, as only it can delete its plugin data. Delete it again once relay.example.test is connected.",
+  );
+  connect(true);
+  await settle();
+  partial = true;
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await expect(service.forget(bot)).rejects.toThrow(
+    "Echo's key is kept, as only it can delete its plugin data. Delete it again.",
+  );
+  warned.mockRestore();
+  expect(native.remove).not.toHaveBeenCalled();
+  expect(service.find(bot)?.deleting).toBe(true);
+
+  partial = false;
+  await service.forget(bot);
+  expect([...stored.keys()]).toEqual(["core"]);
+  expect(native.remove).toHaveBeenCalledOnce();
+  expect(service.find(bot)).toBeUndefined();
+});
+
 it("Forget refreshes the community's agent choices", async () => {
   const { service, archives, session } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
@@ -10374,6 +10515,65 @@ it("deletes nothing outside the agent's community, and leaves it stopped for Del
   expect(leaveChannels).not.toHaveBeenCalled();
   expect(archives.request).not.toHaveBeenCalled();
   expect(native.forget).not.toHaveBeenCalled();
+});
+
+it("deletes a plugin's declared memory before its key, and keeps the agent to Delete again until none is left", async () => {
+  const { service, native, session, ctx } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const tables = ctx.extend({
+    pluginOwner: Object.freeze({
+      id: "ngoodger.private-tables",
+      revision: "one",
+    }),
+  });
+  await expect(tables.agents.addMemoryNamespace("core")).rejects.toThrow(
+    "A memory namespace is one `mem/<name>` segment",
+  );
+  await tables.agents.addMemoryNamespace("mem/tables");
+  const stored = new Map(
+    [
+      "core",
+      "mem/tables/projects/0a",
+      "mem/tables/projects/rows/r/0b",
+      "mem/tasks/1",
+    ].map((slug, at) => [
+      slug,
+      { slug, body: "{}", eventId: `${at}`, createdAt: at + 10 },
+    ]),
+  );
+  vi.mocked(session.agentMemories.read).mockImplementation(async () => ({
+    entries: [...stored.values()],
+    partial: false,
+  }));
+  // The fake's own signature names only the membership.
+  const remember = native.remember as unknown as Mock<
+    (member: unknown, slug: string, body: string | null) => Promise<unknown>
+  >;
+  remember.mockRejectedValueOnce(new Error("relay refused"));
+  remember.mockImplementation(async (_member, slug, body) => {
+    if (body === null) stored.delete(slug);
+    return {};
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await expect(service.remove(bot)).rejects.toThrow(UNFINISHED);
+  warn.mockRestore();
+  expect(leaveChannels).not.toHaveBeenCalled();
+  expect(native.remove).not.toHaveBeenCalled();
+  expect(service.find(bot)?.deleting).toBe(true);
+
+  await service.remove(bot);
+  expect([...stored.keys()]).toEqual(["core", "mem/tasks/1"]);
+  expect(native.remember).toHaveBeenCalledWith(
+    expect.objectContaining({ pubkey: bot }),
+    "mem/tables/projects/rows/r/0b",
+    null,
+    12,
+  );
+  const [removed = 0] = native.remove.mock.invocationCallOrder;
+  expect(Math.max(...native.remember.mock.invocationCallOrder)).toBeLessThan(
+    removed,
+  );
+  expect(service.find(bot)).toBeUndefined();
 });
 
 it("does not archive later when the session closes while its Delete reads archive state", async () => {
