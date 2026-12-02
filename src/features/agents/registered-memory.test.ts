@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { memoryStorage } from "./test-fakes";
 import {
+  claimMemoryNamespace,
   clearRegisteredMemory,
-  registerMemoryNamespace,
   registeredNamespaces,
 } from "./registered-memory";
 import type { AgentStore } from "./store";
@@ -14,27 +14,25 @@ const entry = (slug: string) => ({
   createdAt: 1,
 });
 
-describe("registerMemoryNamespace", () => {
-  it("keeps a namespace for the first plugin that declares it", async () => {
+describe("claimMemoryNamespace", () => {
+  it("gives each plugin the namespace its own id names", async () => {
     const store: AgentStore = memoryStorage();
-    await registerMemoryNamespace(
-      store,
-      "ngoodger.private-tables",
-      "mem/tables",
+    expect(await claimMemoryNamespace(store, "ngoodger.private-tables")).toBe(
+      "mem/ngoodger_private-tables",
     );
-    await registerMemoryNamespace(
-      store,
-      "ngoodger.private-tables",
-      "mem/tables",
+    expect(await claimMemoryNamespace(store, "ngoodger.private-tables")).toBe(
+      "mem/ngoodger_private-tables",
     );
-    await expect(
-      registerMemoryNamespace(store, "someone.else", "mem/tables"),
-    ).rejects.toThrow("mem/tables belongs to another plugin");
-    await expect(registerMemoryNamespace(store, "x", "core")).rejects.toThrow();
-    await expect(
-      registerMemoryNamespace(store, "x", "mem/a/b"),
-    ).rejects.toThrow();
-    expect(registeredNamespaces(store)).toEqual(["mem/tables"]);
+    expect(await claimMemoryNamespace(store, "ngoodger-private.tables")).toBe(
+      "mem/ngoodger-private_tables",
+    );
+    await expect(claimMemoryNamespace(store, "x".repeat(65))).rejects.toThrow(
+      "has no memory namespace",
+    );
+    expect(registeredNamespaces(store)).toEqual([
+      "mem/ngoodger-private_tables",
+      "mem/ngoodger_private-tables",
+    ]);
   });
 });
 

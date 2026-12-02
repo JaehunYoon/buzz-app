@@ -1,4 +1,4 @@
-// Memory namespaces plugins declare as theirs. Delete tombstones an agent's
+// Memory namespaces plugins claim, each one derived from its plugin's id. Delete tombstones an agent's
 // entries under every declared namespace before it leaves its community and
 // its key is forgotten, as only that key can delete them. Declarations are
 // kept on this device after the plugin is turned off or removed, because its
@@ -20,18 +20,20 @@ export function memoryNamespace(namespace: unknown): namespace is string {
   );
 }
 
-/** Claims the namespace for the plugin. The first plugin to declare one
- * keeps it, so a plugin cannot have another plugin's data deleted. */
-export async function registerMemoryNamespace(
-  store: AgentStore,
-  plugin: string,
-  namespace: string,
-) {
+/** The plugin's own namespace, `mem/<id>` with its id's dots as `_`. Plugin
+ * ids have no `_`, so no two plugins share one, and none is another's. */
+export function pluginMemoryNamespace(plugin: string) {
+  const namespace = `mem/${plugin.replaceAll(".", "_")}`;
   if (!memoryNamespace(namespace))
-    throw new Error("A memory namespace is one `mem/<name>` segment");
-  const owner = await store.add(`${PREFIX}${namespace}`, plugin);
-  if (owner !== plugin)
-    throw new Error(`${namespace} belongs to another plugin`);
+    throw new Error(`Plugin ${plugin} has no memory namespace`);
+  return namespace;
+}
+
+export async function claimMemoryNamespace(store: AgentStore, plugin: string) {
+  const namespace = pluginMemoryNamespace(plugin);
+  if (store.get(`${PREFIX}${namespace}`) === null)
+    await store.set(`${PREFIX}${namespace}`, plugin);
+  return namespace;
 }
 
 export function registeredNamespaces(store: AgentStore): readonly string[] {

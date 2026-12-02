@@ -125,7 +125,7 @@ import {
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
 import type { MemoryEntry } from "./memory";
-import { registerMemoryNamespace } from "./registered-memory";
+import { claimMemoryNamespace } from "./registered-memory";
 import { memoryStorage } from "./test-fakes";
 import { SyncedTeams } from "./team-config";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
@@ -10047,7 +10047,7 @@ it("after a relaunch, only drops the record and row of an agent left deleted", a
 
 it("after a relaunch, reports plugin data an agent deleted without it left, which its forgotten key can't delete", async () => {
   const storage: AgentStore = memoryStorage();
-  await registerMemoryNamespace(storage, "tables", "mem/tables");
+  await claimMemoryNamespace(storage, "tables");
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const { native } = await setup({
     storage,
@@ -10076,7 +10076,7 @@ it("resumes a Delete stopped after its key went with its plugin data already del
   await service.create({ type: "example/echo", name: "Echo" });
   await ctx
     .extend({ pluginOwner: Object.freeze({ id: "tables", revision: "one" }) })
-    .agents.addMemoryNamespace("mem/tables");
+    .agents.claimMemoryNamespace();
   const stored = new Map(
     ["core", "mem/tables/t/0a"].map((slug) => [
       slug,
@@ -10368,12 +10368,12 @@ it("no picker offers an agent whose Delete started or finished, whatever source 
   expect(offered().selectable).toBe(false);
 });
 
-it("Forget deletes plugin data before the key, and keeps the key while it can't", async () => {
+it("Forget keeps the key, writing nothing, while plugin data may be left, and Delete again deletes it", async () => {
   const { service, native, session, archives, ctx, connect } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await ctx
     .extend({ pluginOwner: Object.freeze({ id: "tables", revision: "one" }) })
-    .agents.addMemoryNamespace("mem/tables");
+    .agents.claimMemoryNamespace();
   const stored = new Map(
     ["core", "mem/tables/t/0a"].map((slug) => [
       slug,
@@ -10398,6 +10398,7 @@ it("Forget deletes plugin data before the key, and keeps the key while it can't"
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   await expect(service.remove(bot)).rejects.toThrow(UNFINISHED);
   warn.mockRestore();
+  vi.mocked(native.remember).mockClear();
   stored.set("mem/tables/t/0b", {
     slug: "mem/tables/t/0b",
     body: "{}",
@@ -10411,19 +10412,24 @@ it("Forget deletes plugin data before the key, and keeps the key while it can't"
   );
   connect(true);
   await settle();
-  partial = true;
-  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-  await expect(service.forget(bot)).rejects.toThrow(
-    "Echo's key is kept, as only it can delete its plugin data. Delete it again.",
+  for (const unreadable of [true, false]) {
+    partial = unreadable;
+    await expect(service.forget(bot)).rejects.toThrow(
+      "Echo's key is kept, as only it can delete its plugin data. Delete it again.",
+    );
+  }
+  vi.mocked(session.agentMemories.read).mockRejectedValueOnce(
+    new Error("down"),
   );
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await expect(service.forget(bot)).rejects.toThrow("Delete it again.");
   warned.mockRestore();
+  expect(native.remember).not.toHaveBeenCalled();
   expect(native.remove).not.toHaveBeenCalled();
   expect(service.find(bot)?.deleting).toBe(true);
 
-  partial = false;
-  await service.forget(bot);
+  await service.remove(bot);
   expect([...stored.keys()]).toEqual(["core"]);
-  expect(native.remove).toHaveBeenCalledOnce();
   expect(service.find(bot)).toBeUndefined();
 });
 
@@ -10526,15 +10532,15 @@ it("deletes a plugin's declared memory before its key, and keeps the agent to De
       revision: "one",
     }),
   });
-  await expect(tables.agents.addMemoryNamespace("core")).rejects.toThrow(
-    "A memory namespace is one `mem/<name>` segment",
+  expect(await tables.agents.claimMemoryNamespace()).toBe(
+    "mem/ngoodger_private-tables",
   );
-  await tables.agents.addMemoryNamespace("mem/tables");
   const stored = new Map(
     [
       "core",
-      "mem/tables/projects/0a",
-      "mem/tables/projects/rows/r/0b",
+      "mem/ngoodger_private-tables/projects/0a",
+      "mem/ngoodger_private-tables/projects/rows/r/0b",
+      "mem/tables/unclaimed",
       "mem/tasks/1",
     ].map((slug, at) => [
       slug,
@@ -10562,13 +10568,21 @@ it("deletes a plugin's declared memory before its key, and keeps the agent to De
   expect(service.find(bot)?.deleting).toBe(true);
 
   await service.remove(bot);
-  expect([...stored.keys()]).toEqual(["core", "mem/tasks/1"]);
+  expect([...stored.keys()]).toEqual([
+    "core",
+    "mem/tables/unclaimed",
+    "mem/tasks/1",
+  ]);
   expect(native.remember).toHaveBeenCalledWith(
     expect.objectContaining({ pubkey: bot }),
-    "mem/tables/projects/rows/r/0b",
+    "mem/ngoodger_private-tables/projects/rows/r/0b",
     null,
     12,
   );
+  // Unclaimed memory, a lookalike namespace included, is never written.
+  expect(
+    new Set(remember.mock.calls.map(([, slug]) => slug.split("/")[1])),
+  ).toEqual(new Set(["ngoodger_private-tables"]));
   const [removed = 0] = native.remove.mock.invocationCallOrder;
   expect(Math.max(...native.remember.mock.invocationCallOrder)).toBeLessThan(
     removed,
