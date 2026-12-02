@@ -24,6 +24,8 @@ type InterruptedEntry =
       channel: string;
       placement?: "pending";
       mention?: InterruptedMention;
+      /** A change of harness stopped it, so any harness takes it again. */
+      switched?: true;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
 export type Interrupted = Readonly<Record<string, InterruptedTurns>>;
@@ -56,6 +58,7 @@ function interruptedEntry(value: unknown): value is InterruptedEntry {
       "channel" in value &&
       typeof value.channel === "string" &&
       (!("placement" in value) || value.placement === "pending") &&
+      (!("switched" in value) || value.switched === true) &&
       (!("mention" in value) || interruptedMention(value.mention)))
   );
 }
@@ -63,6 +66,14 @@ function interruptedEntry(value: unknown): value is InterruptedEntry {
 /** Whether the turn kept its native placement. */
 export const interruptedNative = (entry: InterruptedEntry | undefined) =>
   typeof entry === "string" || (!!entry && entry.placement !== "pending");
+/** Whether a change of harness stopped the turn. */
+export const interruptedBySwitch = (entry: InterruptedEntry | undefined) =>
+  typeof entry === "object" && entry.switched === true;
+/** The entry, marked as stopped by a change of harness. */
+export const switchedEntry = (entry: InterruptedEntry): InterruptedEntry =>
+  typeof entry === "string"
+    ? { channel: entry, switched: true }
+    : { ...entry, switched: true };
 /** What a plugin gave the mention's turn, when anything. */
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;

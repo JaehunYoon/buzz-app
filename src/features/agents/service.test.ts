@@ -7908,6 +7908,15 @@ describe("an agent in several communities", () => {
       });
     await f.service.retype(bot, "plain/plain");
     expect(interruptedKeys(f.service)).toEqual([bot, away].sort());
+    // Saved as switch-stopped, so a reopen offers them the same way.
+    expect(
+      Object.values(readInterrupted(f.storage)).flatMap((turns) =>
+        Object.values(turns),
+      ),
+    ).toEqual([
+      expect.objectContaining({ switched: true }),
+      expect.objectContaining({ switched: true }),
+    ]);
     f.service.resumeInterrupted();
     f.service.resumeInterrupted();
     await vi.waitFor(() => expect(plain).toHaveBeenCalledTimes(2));
@@ -12316,6 +12325,31 @@ describe("a turn closing or reloading the app stopped", () => {
     await settle();
     expect(dismissed.run).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    "after a reopen, a harness that can't resume takes a switch-stopped mention (%s) and forgets one Buzz stopped",
+    async (switched) => {
+      const asked = mention();
+      const storage = memoryStorage() as AgentStore;
+      await writeInterrupted(storage, bot, {
+        [asked.id]: switched ? { channel, switched: true } : channel,
+      });
+      const app = await setup({
+        storage,
+        identities: [echo],
+        history: [asked],
+      });
+      await settle();
+      expect(names(app.service.snapshot().interrupted)).toEqual(["Echo"]);
+      app.service.resumeInterrupted();
+      await settle();
+      await settle();
+      expect(resumedOf(app.run)).toEqual(
+        switched ? ["Echo, go on (resumed)"] : [],
+      );
+      expect(readInterrupted(storage)).toEqual({});
+    },
+  );
 
   it("resumes or forgets only the agents the notice names", async () => {
     const asked = mention();
