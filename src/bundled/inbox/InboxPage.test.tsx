@@ -5589,22 +5589,27 @@ it("keeps a participating thread marked unread when its channel is muted", async
 
 it("opens a muted mention at the mention rather than an ordinary reply", async () => {
   const h = fixture({ withMutes: true });
+  const threadMention = message(h.alice, "room", "Mention in your thread", 23, [
+    ["e", h.root?.id ?? "", "", "reply"],
+    ["p", h.viewer.pubkey],
+  ]);
+  h.addEvent(threadMention);
   const preferences = h.session.sidebarPreferences;
   await preferences.ensure();
   render(h.view);
-  await screen.findByText("Please review this");
+  await screen.findByText("Mention in your thread");
   await act(async () => {
     await preferences.setMute("room", true);
   });
   const mentionRow = rows().find((row) =>
-    row.textContent?.includes("Please review this"),
+    row.textContent?.includes("Mention in your thread"),
   );
   if (!mentionRow) throw new Error("Missing muted mention row");
   fireEvent.click(within(mentionRow).getByRole("button", { name: /^Open / }));
   const detail = await findReader();
   await waitFor(() =>
     expect(
-      detail.querySelector(`[data-message-id="${h.mention.id}"]`),
+      detail.querySelector(`[data-message-id="${threadMention.id}"]`),
     ).toHaveFocus(),
   );
 });

@@ -1270,19 +1270,21 @@ function InboxList({
                               tabTarget(item, channel).threadId
                                 ? opened
                                 : undefined;
+                            // Muted mention rows contain only direct mentions.
+                            // Open their exact message before consuming that read.
+                            const exactMention =
+                              item.target.kind !== "channel" &&
+                              muted.has(item.channelId) &&
+                              item.messages.every(({ mentioned }) => mentioned);
+                            const firstUnread =
+                              unread &&
+                              activity !== "mentions" &&
+                              !exactMention &&
+                              selectedId !== item.id;
                             if (
                               reselect
                                 ? !openTab(reselect)
-                                : !openRow(
-                                    item,
-                                    channel,
-                                    unread &&
-                                      activity !== "mentions" &&
-                                      (item.target.kind === "channel" ||
-                                        item.participating ||
-                                        !muted.has(item.channelId)) &&
-                                      selectedId !== item.id,
-                                  )
+                                : !openRow(item, channel, firstUnread)
                             )
                               void navigator.open({
                                 version: 1,
