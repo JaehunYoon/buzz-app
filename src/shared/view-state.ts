@@ -20,13 +20,17 @@ export function draftCoordinates(key: string) {
 }
 const newMessageDraftKey =
   /^direct-message:draft:([0-9a-f]{64}(?:\.[0-9a-f]{64}){0,7})$/;
-/** Earlier builds' single New message draft, to whoever To held; now only
- * a draft to nobody yet, which those builds could leave. */
+/** The New message draft to nobody yet: written before anyone is chosen, and
+ * the one an earlier build kept for whoever To held. */
 export const NEW_MESSAGE_DRAFT = "direct-message:new-draft";
 /** Whom the New message page's shown draft is for, which names where it is
  * kept: its To, or while To is emptied to replace someone, the recipients
  * it last had. */
 export const NEW_MESSAGE_DRAFT_FOR = "direct-message:draft-for";
+/** The channel To holds, in place of people. */
+export const NEW_MESSAGE_CHANNEL = "direct-message:channel";
+/** The channel the shown draft is for, as `NEW_MESSAGE_DRAFT_FOR` names people. */
+export const NEW_MESSAGE_DRAFT_FOR_CHANNEL = "direct-message:draft-for-channel";
 /** Where a new direct message's draft is kept: under its recipients, since
  * it has no channel until its first send. */
 export const newMessageDraftKeyFor = (
@@ -36,11 +40,22 @@ export const newMessageDraftKeyFor = (
 export function newMessageDraftRecipients(key: string) {
   return newMessageDraftKey.exec(key)?.[1]?.split(".");
 }
+const newMessageChannelDraftKey =
+  /^direct-message:channel-draft:([a-zA-Z0-9][a-zA-Z0-9._-]{0,255})$/;
+/** Where a New message draft to a channel is kept. It is not the channel's own
+ * draft: the page holds it until its send is delivered, so the channel's
+ * composer never offers it to be sent twice. */
+export const newMessageChannelDraftKeyFor = (channelId: string) =>
+  `direct-message:channel-draft:${channelId}`;
+/** The channel a New message draft is to, when it is to one. */
+export const newMessageDraftChannel = (key: string) =>
+  newMessageChannelDraftKey.exec(key)?.[1];
 /** Drafts that Drafts & sent lists: a conversation's, or a new message's. */
 export const listedDraftKey = (key: string) =>
   key === NEW_MESSAGE_DRAFT ||
   !!draftCoordinates(key) ||
-  !!newMessageDraftRecipients(key);
+  !!newMessageDraftRecipients(key) ||
+  !!newMessageDraftChannel(key);
 // `key` names the one key that changed; undefined means any key may have.
 const changed = (
   scope: string,

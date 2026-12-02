@@ -11,8 +11,17 @@ const personKey = /^[0-9a-f]{64}$/;
 const workspaceId = (value: unknown): value is string =>
   typeof value === "string" && !!value.trim() && value.length <= 256;
 
-/** Choosing to message people: who, and when it was chosen. */
-export type MessageIntent = Readonly<{ to: readonly string[]; at: number }>;
+const channelKey = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/;
+/** Whether `value` can name a channel, as a conversation's draft key does. */
+export const validChannelKey = (value: string) => channelKey.test(value);
+
+/** Choosing to message people, or one channel: who, and when it was chosen. */
+export type MessageIntent = Readonly<{
+  to: readonly string[];
+  /** A channel to post in, never together with people. */
+  channel?: string;
+  at: number;
+}>;
 
 // One person, as links and profiles address them, or a new message's draft
 // to several, as Drafts & sent continues it.
@@ -26,15 +35,15 @@ function recipients(to: JsonValue | undefined) {
     : undefined;
 }
 
-/** A new direct message, addressed to one person when opened from them, or
- * to several when continuing a draft. A choice of nobody starts a new one.
- * Nothing exists on the relay until its first send. */
+/** A new message, addressed to one person when opened from them, to several
+ * when continuing a draft, or to a channel. A choice of nobody starts a new
+ * one. Nothing exists on the relay until its first send. */
 export function newMessage(
   params: JsonValue | undefined,
 ): { intent?: MessageIntent; workspace?: string; starred?: true } | undefined {
   if (params === "new-message") return {};
   if (!params || typeof params !== "object" || Array.isArray(params)) return;
-  const { kind, to, at, workspace, starred, ...rest } = params as {
+  const { kind, to, at, workspace, starred, channel, ...rest } = params as {
     readonly [key: string]: JsonValue;
   };
   if (kind !== "new-message" || Object.keys(rest).length) return;
@@ -47,6 +56,18 @@ export function newMessage(
       : starred === true && workspace === undefined
         ? { starred }
         : undefined;
+  if (channel !== undefined) {
+    // A channel is the whole address: no people, and no sidebar placement,
+    // which only files a DM this page creates.
+    return typeof channel === "string" &&
+      channelKey.test(channel) &&
+      to === undefined &&
+      workspace === undefined &&
+      starred === undefined &&
+      chosenAt
+      ? { intent: { to: [], channel, at } }
+      : undefined;
+  }
   if (place && to === undefined) {
     if (at === undefined) return place;
     if (chosenAt) return { ...place, intent: { to: [], at } };
@@ -106,6 +127,23 @@ export function newMessageTarget(
     },
   };
 }
+
+/** A New message draft addressed to the channel `channelId`. */
+export const channelMessageTarget = (
+  scope: NavigationScope,
+  channelId: string,
+  at = nextMessageIntent(),
+): OpenTarget => ({
+  version: 1,
+  kind: "page",
+  pluginId: "buzz.channels",
+  pageId: "channels",
+  scope,
+  route: {
+    version: 1,
+    params: { kind: "new-message", channel: channelId, at },
+  },
+});
 
 /** A new message in `workspace`, so an addressed draft waits as from any
  * other New DM. */

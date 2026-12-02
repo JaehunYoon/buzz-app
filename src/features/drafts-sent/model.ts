@@ -8,8 +8,12 @@ export type Entry = {
   channelId: string;
   threadRootId?: string;
   subthreadId?: string;
-  /** A new direct message's draft: who it is to, with no channel yet. */
+  /** A new message's draft to people: who it is to, with no channel yet. Empty
+   * when it is not to anyone yet. */
   recipients?: readonly string[];
+  /** A new message's draft to the channel `channelId`, held by the New message
+   * page rather than the channel's composer, until it is sent. */
+  channelDraft?: true;
   text: string;
   /** Sent: relay time. Draft: when this device last saw it change. */
   createdAt?: number;

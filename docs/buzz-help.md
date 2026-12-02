@@ -175,8 +175,12 @@ if that desktop app is up and running.
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
   draft** or **Load saved draft**.
-  A new direct message keeps a draft for each set of recipients, listed in
-  **Drafts & sent** until you send it. **New DM** starts an empty one.
+  A new message keeps a draft for each set of recipients, or for a channel,
+  listed in **Drafts & sent** until you send it. In **New DM** you can write
+  before choosing who it goes to; the draft goes to whoever you choose, and
+  **Send** waits until you choose someone. **To** also finds channels you can
+  post in (type `#` or part of a name). A channel is the only recipient, and
+  sending posts there and opens it. **New DM** starts an empty one.
 - **File downloads.** In the desktop app, a file card
   that downloads when chosen saves to Downloads once and then opens that copy;
   right-click it to **Show in Finder** (or **Show in folder**) or **Download

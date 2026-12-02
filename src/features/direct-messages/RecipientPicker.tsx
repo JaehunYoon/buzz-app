@@ -68,6 +68,7 @@ export function RecipientPicker({
   maxRecipients = 8,
   appearance = "header",
   channelOptions = noChannels,
+  channelsOnSearch = false,
   selectedChannel,
   onChannelChange,
   onChange,
@@ -90,6 +91,9 @@ export function RecipientPicker({
   /** A panel's header row, or a filled control inside a dialog form. */
   appearance?: "header" | "field";
   channelOptions?: readonly RecipientChannel[];
+  /** List channels only once something is typed, so the people list opens as
+   * it does without them. */
+  channelsOnSearch?: boolean;
   selectedChannel?: RecipientChannel | undefined;
   onChannelChange?(channel: RecipientChannel | undefined): void;
   onChange(people: Recipient[]): void;
@@ -353,7 +357,7 @@ export function RecipientPicker({
   const label = (person: Recipient) =>
     [person.name, discriminator(person)].filter(Boolean).join(" ");
   const matchingChannels =
-    selected.length || selectedChannel
+    selected.length || selectedChannel || (channelsOnSearch && !needle)
       ? []
       : channelOptions.filter(
           (channel) =>
@@ -653,7 +657,7 @@ export function RecipientPicker({
                 event.key === "Tab" &&
                 !event.shiftKey &&
                 !query.trim() &&
-                selected.length > 0
+                (selected.length > 0 || !!selectedChannel)
               ) {
                 event.preventDefault();
                 setOpen(false);

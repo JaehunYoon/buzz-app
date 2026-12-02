@@ -12,7 +12,10 @@ import {
   resumeSoloDraftTarget,
   starredMessageTarget,
 } from "./routes";
-import { workspaceMessageTarget } from "./new-message-route";
+import {
+  channelMessageTarget,
+  workspaceMessageTarget,
+} from "./new-message-route";
 
 const viewer = "c".repeat(64);
 const scope = { viewer, communityOrigin: "https://relay.test" };
@@ -127,6 +130,43 @@ it("addresses a New message draft to people by key", () => {
     { kind: "new-message", to: agent, at: 0 },
     { kind: "new-message", to: agent, at: 1.5 },
     { kind: "new-message", to: agent, at: "1" },
+  ]) {
+    expect(newMessage(invalid), JSON.stringify(invalid)).toBeUndefined();
+    expect(isChannelRoute(invalid)).toBe(false);
+  }
+});
+
+it("addresses a New message draft to one channel, and nothing else", () => {
+  const target = channelMessageTarget(scope, "general", 1700000000000);
+  const params = target.kind === "page" ? target.route?.params : undefined;
+  expect(newMessage(params)).toEqual({
+    intent: { to: [], channel: "general", at: 1700000000000 },
+  });
+  expect(isChannelRoute(params ?? null)).toBe(true);
+  // A UUID channel id is a channel too.
+  expect(
+    newMessage({
+      kind: "new-message",
+      channel: "11111111-1111-4111-8111-111111111111",
+      at: 1,
+    }),
+  ).toEqual({
+    intent: {
+      to: [],
+      channel: "11111111-1111-4111-8111-111111111111",
+      at: 1,
+    },
+  });
+  for (const invalid of [
+    { kind: "new-message", channel: "general" },
+    { kind: "new-message", channel: "general", at: 0 },
+    { kind: "new-message", channel: "", at: 1 },
+    { kind: "new-message", channel: "not a channel", at: 1 },
+    { kind: "new-message", channel: 7, at: 1 },
+    { kind: "new-message", channel: "general", to: agent, at: 1 },
+    { kind: "new-message", channel: "general", workspace: "work", at: 1 },
+    { kind: "new-message", channel: "general", starred: true, at: 1 },
+    { kind: "new-message", channel: "general", at: 1, text: "private draft" },
   ]) {
     expect(newMessage(invalid), JSON.stringify(invalid)).toBeUndefined();
     expect(isChannelRoute(invalid)).toBe(false);

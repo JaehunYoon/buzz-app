@@ -20,7 +20,10 @@ import {
 } from "../../features/relay/react";
 import { messageAuthor } from "../../features/relay/fold";
 import type { Navigation } from "../../features/navigation/controller";
-import { newMessageTarget } from "../channel-navigation/new-message-route";
+import {
+  channelMessageTarget,
+  newMessageTarget,
+} from "../channel-navigation/new-message-route";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { dmNamedParticipants } from "../../features/identity-names/participant-order";
 import { channelIcon } from "../channels/channel-icon";
@@ -253,7 +256,8 @@ function ScopedPage({
     () => new Map(channels.map((channel) => [channel.id, channel])),
     [channels],
   );
-  // A new message's draft has no channel yet, so only its recipients list it.
+  // A new message's draft to people has no channel yet, so it is listed by
+  // its recipients, or by having none; one to a channel by that channel.
   const shown = (entry: Entry) =>
     !!entry.recipients || listed(byId.get(entry.channelId));
   const selectedExcluded = selected && !shown(selected.entry);
@@ -284,6 +288,14 @@ function ScopedPage({
     );
   }
   function place(channelId: string, recipients?: readonly string[]): Place {
+    // A draft written before anyone is chosen is to nobody yet.
+    if (recipients && !recipients.length)
+      return {
+        title: "New message",
+        kind: "unknown",
+        members: [],
+        available: true,
+      };
     if (recipients)
       return {
         title: dmTitle(recipients),
@@ -457,7 +469,7 @@ function ScopedPage({
       shape,
       placeholder: "placeholder" in entry ? entry.placeholder : undefined,
       activity:
-        shape === "post" || entry.recipients
+        shape === "post" || entry.recipients || entry.channelDraft
           ? undefined
           : activityOf(unsent, shape, index, viewer, where.members),
     };
@@ -509,25 +521,30 @@ function ScopedPage({
     setNotice(undefined);
     try {
       const result = await navigator.open(
-        entry.recipients
-          ? newMessageTarget(
+        entry.channelDraft
+          ? channelMessageTarget(
               { viewer, communityOrigin: origin },
-              entry.recipients,
+              entry.channelId,
             )
-          : {
-              version: 1,
-              kind: "conversation",
-              scope: { viewer, communityOrigin: origin },
-              channelId: entry.channelId,
-              ...(entry.threadRootId
-                ? { threadRootId: entry.threadRootId }
-                : {}),
-              ...(draft
-                ? entry.threadRootId
-                  ? { messageId: entry.subthreadId ?? entry.threadRootId }
-                  : {}
-                : { messageId: entry.id }),
-            },
+          : entry.recipients
+            ? newMessageTarget(
+                { viewer, communityOrigin: origin },
+                entry.recipients,
+              )
+            : {
+                version: 1,
+                kind: "conversation",
+                scope: { viewer, communityOrigin: origin },
+                channelId: entry.channelId,
+                ...(entry.threadRootId
+                  ? { threadRootId: entry.threadRootId }
+                  : {}),
+                ...(draft
+                  ? entry.threadRootId
+                    ? { messageId: entry.subthreadId ?? entry.threadRootId }
+                    : {}
+                  : { messageId: entry.id }),
+              },
       );
       if (result.status === "failed")
         setNotice(
@@ -616,7 +633,7 @@ function ScopedPage({
           if (visit.current?.entry.id === entry.id) return;
           // A new message's draft has no conversation to preview it in, so
           // it continues on its New message page.
-          if (entry.recipients) {
+          if (entry.recipients || entry.channelDraft) {
             void open(entry, true);
             return;
           }

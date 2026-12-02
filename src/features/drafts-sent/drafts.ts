@@ -13,6 +13,8 @@ import {
   listDraftViews,
   listedDraftKey,
   NEW_MESSAGE_DRAFT,
+  NEW_MESSAGE_DRAFT_FOR,
+  newMessageDraftChannel,
   newMessageDraftRecipients,
   readView,
   parseDraftView,
@@ -85,9 +87,13 @@ const newestFirst = (a: DraftEntry, b: DraftEntry) =>
   (b.createdAt ?? 0) - (a.createdAt ?? 0) || a.id.localeCompare(b.id);
 
 /** Whom an earlier build's single New message draft is to, until the page
- * moves it under them; one to nobody yet isn't listed. */
+ * moves it under them. From this build the page names whom each draft is for
+ * (`direct-message:draft-for`), so the draft kept under no recipient is then
+ * one to nobody yet, even while someone else is chosen in To. */
 const NEW_MESSAGE_RECIPIENTS = "direct-message:recipients";
 function newMessageRecipients(scope: string) {
+  if (readView<unknown>(scope, NEW_MESSAGE_DRAFT_FOR, null) !== null)
+    return undefined;
   const saved = readView<unknown>(scope, NEW_MESSAGE_RECIPIENTS, []);
   const keys = Array.isArray(saved)
     ? saved.flatMap((person: unknown) => {
@@ -108,13 +114,16 @@ function draftEntry(
   activity: ActivityRecord,
   nowSeconds: number,
 ) {
+  const channel = newMessageDraftChannel(key);
   const recipients =
     key === NEW_MESSAGE_DRAFT
-      ? newMessageRecipients(session.scope)
+      ? (newMessageRecipients(session.scope) ?? [])
       : newMessageDraftRecipients(key);
-  const where = recipients
-    ? { channelId: "", recipients }
-    : draftCoordinates(key);
+  const where = channel
+    ? { channelId: channel, channelDraft: true as const }
+    : recipients
+      ? { channelId: "", recipients }
+      : draftCoordinates(key);
   if (!where) return undefined;
   const draft = mentionDraft(value);
   const count = attachmentDraftCount(
@@ -249,7 +258,10 @@ export function useDrafts(session: Session | undefined) {
         if (key === undefined) refresh();
         else show(rereadDraft(session, current, key) ?? readDrafts(session));
       },
-      (key) => listedDraftKey(key) || key === NEW_MESSAGE_RECIPIENTS,
+      (key) =>
+        listedDraftKey(key) ||
+        key === NEW_MESSAGE_RECIPIENTS ||
+        key === NEW_MESSAGE_DRAFT_FOR,
     );
     const stopFiles = subscribeAttachmentDraftCounts(
       session as Parameters<typeof subscribeAttachmentDraftCounts>[0],

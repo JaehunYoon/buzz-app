@@ -95,10 +95,49 @@ it("lists new direct messages' drafts by recipients, with no channel yet", () =>
       text: "To Scout",
     },
   ]);
-  // A draft to nobody yet has no one to list it under.
-  saved("direct-message:recipients", []);
+  // Once the page names whom its draft is for, the draft kept under no
+  // recipient is to nobody yet, whoever To holds.
+  saved("direct-message:draft-for", [{ pubkey: scout, name: "Scout" }]);
+  expect(
+    readDrafts(session, NOW).entries.find(
+      ({ id }) => id === "direct-message:new-draft",
+    ),
+  ).toMatchObject({ channelId: "", recipients: [], text: "To Scout" });
+});
+
+it("lists a draft written before anyone is chosen, and one to a channel", () => {
+  saved("direct-message:new-draft", "Write first");
+  saved("direct-message:channel-draft:general", "To the channel");
+  expect(
+    readDrafts(session, NOW)
+      .entries.map(({ id, channelId, recipients, channelDraft, text }) => ({
+        id,
+        channelId,
+        recipients,
+        channelDraft,
+        text,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  ).toEqual([
+    {
+      id: "direct-message:channel-draft:general",
+      channelId: "general",
+      recipients: undefined,
+      channelDraft: true,
+      text: "To the channel",
+    },
+    {
+      id: "direct-message:new-draft",
+      channelId: "",
+      recipients: [],
+      channelDraft: undefined,
+      text: "Write first",
+    },
+  ]);
+  // Nothing written is nothing listed.
+  saved("direct-message:new-draft", "");
   expect(readDrafts(session, NOW).entries.map(({ id }) => id)).toEqual([
-    `direct-message:draft:${scout}.${other}`,
+    "direct-message:channel-draft:general",
   ]);
 });
 

@@ -34,6 +34,7 @@ import {
   RecipientPicker,
   type RecipientChannel,
 } from "../direct-messages/RecipientPicker";
+import { postableChannel } from "../direct-messages/channel-targets";
 import { recipientView, type Recipient } from "../direct-messages/usePeople";
 import {
   useVerifiedNames,
@@ -41,7 +42,7 @@ import {
 } from "../profiles/useVerifiedNames";
 import type { Navigation } from "../navigation/controller";
 import type { OpenTarget } from "../navigation/targets";
-import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
+import type { ChannelMessage } from "../relay/contracts";
 import type { OutgoingEvent } from "../relay/outbox";
 import { splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
@@ -61,14 +62,6 @@ const noSnapshot = () => undefined;
 const emptyOperations: readonly OutgoingEvent[] = [];
 const noOperations = () => emptyOperations;
 
-const writableDestination = (item: ChannelSummary) =>
-  (item.channelType === "stream" || item.channelType === "forum") &&
-  !item.huddle &&
-  !item.metadataPending &&
-  !item.pending &&
-  !item.cached &&
-  !item.readOnly &&
-  !item.archived;
 const recoveryKey = "message:forward";
 const hex64 = /^[0-9a-f]{64}$/;
 type PendingForward = {
@@ -395,7 +388,7 @@ function ForwardMessageDialog({
     session.channels.subscribeList,
     session.channels.list,
   );
-  const destinations = channels.channels.filter(writableDestination);
+  const destinations = channels.channels.filter(postableChannel);
   const destinationName = channel
     ? `#${channel.name}`
     : named.length > 2
@@ -458,7 +451,7 @@ function ForwardMessageDialog({
             !session.channels
               .list()
               .channels.some(
-                (item) => item.id === channel.id && writableDestination(item),
+                (item) => item.id === channel.id && postableChannel(item),
               )
           )
             throw new Error(
