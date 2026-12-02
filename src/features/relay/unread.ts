@@ -1043,11 +1043,6 @@ export function createUnread({
     const rootId = earlier === undefined ? entry.rootId : undefined;
     const own = effectiveFrontier(state, `msg:${event.id}`, channelId, rootId);
     const frontier = earlier === undefined ? own : Math.max(own ?? -1, earlier);
-    // Only whole-channel groups sync; message and thread unread is local.
-    const forced = overrideActive(
-      ownValue(state.overrides, channelId),
-      effectiveFrontier(state, channelId),
-    );
     // Channel catch-up writes the channel frontier, so replies and mentions
     // older than its cut are read too. An `activity:` frontier still covers
     // ordinary top-level messages only.
@@ -1057,7 +1052,7 @@ export function createUnread({
     const thread = rootId
       ? state.frontiers[`thread-activity:${rootId}`]
       : undefined;
-    // Past the retention window everything is read; overrides still force.
+    // Past the retention window everything is read.
     const caughtUp = Math.max(
       frontier ?? -1,
       ordinary ?? -1,
@@ -1065,7 +1060,22 @@ export function createUnread({
       seen,
       reads.floor(),
     );
-    return event.created_at > caughtUp || !!forced;
+    return event.created_at > caughtUp;
+  }
+  function afterFrontier(
+    entry: Evidence,
+    state: ReadState,
+    dm: boolean,
+    seen = -1,
+    threadReadThrough?: number,
+  ) {
+    const { channelId } = entry;
+    // Only whole-channel groups sync; message and thread unread is local.
+    const forced = overrideActive(
+      ownValue(state.overrides, channelId),
+      effectiveFrontier(state, channelId),
+    );
+    return !!forced || afterReadCut(entry, state, dm, seen, threadReadThrough);
   }
   /** Through when the channel's row has seen this entry; seeing reads nothing.
    * Ordinary messages go by the channel's `seen:` cut. Attention goes only by
