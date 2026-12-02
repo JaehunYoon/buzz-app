@@ -168,7 +168,9 @@ if that desktop app is up and running.
 - **Composer.** **#** links a channel. On desktop, **!** gives your agents a
   folder and **/** a skill. Right-click a link to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**. Attach files by
-  pasting or dragging them in. Markdown formats as you type.
+  pasting or dragging them in. Markdown formats as you type. Text pasted from
+  Slack, Google Docs or a web page keeps its bold, italics, strikethrough,
+  code, quotes, lists and links.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
 - **Drafts.** Every message box open on a conversation shares its draft. A box

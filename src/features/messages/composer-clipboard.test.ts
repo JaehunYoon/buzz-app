@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import {
   buzzCopyDocument,
   composerClipboard,
+  externalCopyDocument,
   externalLinkMarkdown,
   pastedFiles,
 } from "./composer-clipboard";
@@ -495,4 +496,34 @@ it("skips external links whose labels align ambiguously across extra UI text", (
       "Read: extra guide foo guide bar and save",
     ),
   ).toBeUndefined();
+});
+
+it("reads external rich text as this app's own copy, in chat and documents", () => {
+  const html =
+    '<h2 style="color:red">Plan</h2><p class="x"><span style="font-weight:bold">Ship</span> <a href="https://example.com/a" data-profile-target="fake">notes</a></p><ul><li>one</li></ul>';
+  const plain = "Plan\nShip notes\none";
+  const chat = externalCopyDocument(html, plain);
+  expect(chat?.firstChild?.type).toBe(paragraph);
+  expect(chat?.firstChild?.firstChild?.marks[0]?.type.name).toBe("bold");
+  expect(chat?.textContent).toContain("[notes](https://example.com/a)");
+  const document = externalCopyDocument(html, plain, "document");
+  expect(document?.firstChild?.type.name).toBe("heading");
+  expect(document?.lastChild?.type).toBe(bullet_list);
+  expect(document?.lastChild?.firstChild?.type).toBe(list_item);
+});
+
+it("leaves this app's copies, unformatted HTML and other words to the other paste paths", () => {
+  expect(
+    externalCopyDocument('<div data-buzz-copy="composer"><b>x</b></div>', "x"),
+  ).toBeUndefined();
+  expect(
+    externalCopyDocument(
+      '<p>Read <a href="https://example.com">guide</a></p>',
+      "Read guide",
+    ),
+  ).toBeUndefined();
+  expect(externalCopyDocument("<p><b>other</b></p>", "words")).toBeUndefined();
+  expect(externalCopyDocument("<p><b>no plain</b></p>")?.textContent).toBe(
+    "no plain",
+  );
 });

@@ -4710,9 +4710,15 @@ it("keeps external linked text literal in code blocks and enforces the paste lim
   expect(limited.markdown()).toBe("guide");
 });
 
-it.each(["ul", "ol", "blockquote", "pre", "h1"])(
-  "pastes external %s as linked text without importing block formatting",
-  (tag) => {
+it.each([
+  ["ul", "- [guide](https://example.com/)\n- notes"],
+  ["ol", "1. [guide](https://example.com/)\n2. notes"],
+  ["blockquote", "> [guide](https://example.com/)\n> notes"],
+  ["pre", "```\nguide\nnotes\n```"],
+  ["h1", "**[guide](https://example.com/)\nnotes**"],
+])(
+  "pastes external %s with its block formatting and links",
+  (tag, expected) => {
     const h = mount();
     const linked = '<a href="https://example.com/">guide</a>';
     const inner =
@@ -4720,10 +4726,69 @@ it.each(["ul", "ol", "blockquote", "pre", "h1"])(
         ? `<li>${linked}</li><li>notes</li>`
         : `${linked}<br>notes`;
     paste(h.input, "guide\nnotes", `<${tag}>${inner}</${tag}>`);
-    expect(h.markdown()).toBe("[guide](https://example.com/)\nnotes");
-    expect(h.input.querySelector("ul, ol, blockquote, pre")).toBeNull();
+    expect(h.markdown()).toBe(expected);
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe("");
   },
 );
+
+it("pastes a Slack message's emphasis, code, list and links as formatting", () => {
+  const h = mount("", { links: true });
+  paste(
+    h.input,
+    "Ship it today, not later\n\n• run check\n• read the guide",
+    [
+      "<meta charset='utf-8'>",
+      '<b data-stringify-type="bold">Ship</b> it <i data-stringify-type="italic">today</i>, <s data-stringify-type="strike">not later</s>',
+      '<span data-stringify-type="paragraph-break"></span>',
+      '<ul data-stringify-type="unordered-list" data-indent="0" class="p-rich_text_list">',
+      '<li data-stringify-indent="0">run <code data-stringify-type="code">check</code></li>',
+      '<li data-stringify-indent="0">read <a href="https://example.com/guide" target="_blank">the guide</a></li>',
+      "</ul>",
+    ].join(""),
+  );
+  expect(h.markdown()).toBe(
+    "**Ship** it _today_, ~~not later~~\n\n- run `check`\n- read [the guide](https://example.com/guide)",
+  );
+  act(() => h.input.undo(false));
+  expect(h.markdown()).toBe("");
+});
+
+it("pastes Google Docs styled text as formatting, not its whole-copy bold wrapper", () => {
+  const h = mount();
+  paste(
+    h.input,
+    "Plan and risks\nfirst\nsecond",
+    [
+      '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1">',
+      '<p dir="ltr"><span style="font-weight:700;">Plan</span><span style="font-weight:400;"> and </span>',
+      '<span style="font-style:italic;text-decoration:line-through;">risks</span></p>',
+      '<ol><li dir="ltr" aria-level="1"><p><span>first</span></p></li><li aria-level="1"><p><span>second</span></p></li></ol>',
+      "</b>",
+    ].join(""),
+  );
+  expect(h.markdown()).toBe("**Plan** and _~~risks~~_\n\n1. first\n2. second");
+});
+
+it.each([
+  ["click here", "<p><b>pay</b> evil</p>"],
+  ["visible", '<span style="display: none"><b>hidden</b></span>visible'],
+  ["safe", '<b>safe</b><span hidden>extra</span><b onclick="x">!</b>'],
+])(
+  "keeps the plain text when formatted HTML shows other words: %s",
+  (plain, html) => {
+    const h = mount();
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(plain);
+  },
+);
+
+it("keeps formatted external HTML literal inside a code block", () => {
+  const h = mount();
+  act(() => h.input.toggleFormat("code_block"));
+  paste(h.input, "bold\nitem", "<b>bold</b><ul><li>item</li></ul>");
+  expect(h.markdown()).toBe("```\nbold\nitem\n```");
+});
 
 it("drops external rules and checkboxes that this app's copies keep as source", () => {
   const h = mount();

@@ -690,12 +690,10 @@ function boundaryIsBlock(
   return false;
 }
 
-/** External HTML contributes web links, never Buzz identity metadata or styling. */
-export function externalLinkMarkdown(
-  html: string,
-  plain?: string,
-): string | undefined {
-  if (!html) return;
+/** External clipboard HTML without its non-content, hidden or scripted
+ * markup, and with Slack's paragraph breaks and emoji as the text its plain
+ * flavor shows. */
+function externalBody(html: string, plain?: string): HTMLElement {
   const body = new DOMParser().parseFromString(
     /<(?:html|head|body)\b/i.test(html) ? html : `<body>${html}</body>`,
     "text/html",
@@ -735,6 +733,146 @@ export function externalLinkMarkdown(
         emojiNode.replaceWith(body.ownerDocument.createTextNode(emoji));
     }
   }
+  return body;
+}
+
+const externalMarks: Record<string, string> = {
+  STRONG: "strong",
+  B: "strong",
+  EM: "em",
+  I: "em",
+  S: "s",
+  DEL: "s",
+  STRIKE: "s",
+  CODE: "code",
+};
+const externalBlocks =
+  /^(P|UL|OL|LI|BLOCKQUOTE|TABLE|THEAD|TBODY|TFOOT|TR|TD|TH)$/;
+const externalLayout =
+  /^(DIV|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|DL|DT|DD|FIGCAPTION)$/;
+
+/** The marks an element's inline style states, as Google Docs and other web
+ * editors write them; `null` for a bold tag whose style cancels it, as the
+ * wrapper Docs puts around a whole copy does. */
+function styleMarks(element: Element): string[] | null {
+  const style = element.getAttribute("style") ?? "";
+  const weight = /(?:^|;)\s*font-weight\s*:\s*([^;!]+)/i
+    .exec(style)?.[1]
+    ?.trim()
+    .toLowerCase();
+  const bold = weight
+    ? weight === "bold" || weight === "bolder" || Number(weight) >= 600
+    : undefined;
+  if (/^(B|STRONG)$/.test(element.tagName) && bold === false) return null;
+  const marks: string[] = [];
+  if (bold) marks.push("strong");
+  if (/(?:^|;)\s*font-style\s*:\s*italic/i.test(style)) marks.push("em");
+  if (/(?:^|;)\s*text-decoration(?:-line)?\s*:[^;]*line-through/i.test(style))
+    marks.push("s");
+  return marks;
+}
+
+/** One external node as the semantic HTML this app copies. */
+function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
+  const html = node.ownerDocument;
+  if (!html) return [];
+  if (node.nodeType === Node.TEXT_NODE)
+    return [html.createTextNode((node as Text).data)];
+  if (!(node instanceof Element)) return [];
+  const tag = node.tagName.toUpperCase();
+  if (tag === "BR") return [html.createElement("br")];
+  if (tag === "PRE") {
+    // Code is its visible text, a line break included, without links or marks.
+    const lines = node.cloneNode(true) as Element;
+    for (const br of lines.querySelectorAll("br")) br.replaceWith("\n");
+    const pre = html.createElement("pre");
+    const code = html.createElement("code");
+    code.textContent = `${(lines.textContent ?? "").replace(/\n$/, "")}\n`;
+    pre.append(code);
+    return [pre];
+  }
+  let children = [...node.childNodes].flatMap((child) =>
+    externalSemantic(child, mode),
+  );
+  const element = (name: string) => {
+    const created = html.createElement(name);
+    created.append(...children);
+    return created;
+  };
+  if (/^H[1-6]$/.test(tag)) {
+    // Chat has no headings; a heading reads as its bold line.
+    if (mode === "document") return [element(tag.toLowerCase())];
+    children = [element("strong")];
+    return [element("p")];
+  }
+  if (externalBlocks.test(tag)) {
+    const block = element(tag.toLowerCase());
+    const start = Number(node.getAttribute("start"));
+    if (tag === "OL" && Number.isInteger(start) && start > 1)
+      block.setAttribute("start", String(start));
+    return [block];
+  }
+  if (externalLayout.test(tag)) return [element("div")];
+  if (tag === "A") {
+    const href = safeLinkUrl(node.getAttribute("href") ?? "");
+    if (href && node.textContent?.trim()) {
+      const anchor = element("a");
+      anchor.setAttribute("href", href);
+      children = [anchor];
+    }
+  }
+  if (!node.textContent?.trim()) return children;
+  const marks = styleMarks(node);
+  if (marks === null) return children;
+  const own = externalMarks[tag];
+  for (const mark of own ? [own, ...marks] : marks) children = [element(mark)];
+  return children;
+}
+
+const externalFormatting =
+  "strong, em, s, code, blockquote, pre, ul, ol, h1, h2, h3, h4, h5, h6";
+
+/** Rich text copied from another app (Slack, Google Docs, a web page) as the
+ * editor document this app's own copy of it would be: emphasis, inline code,
+ * code blocks, quotes, lists and web links. Attributes, styling and identity
+ * metadata never survive. Undefined when the copy adds no formatting to its
+ * links, or its words differ from the plain flavor's, so that paste keeps
+ * its plain-text path. */
+export function externalCopyDocument(
+  html: string,
+  plain?: string,
+  mode: ComposerMarkdownMode = "chat",
+  renderImages = false,
+): EditorNode | undefined {
+  if (!html || html.includes("data-buzz-copy")) return;
+  const body = externalBody(html, plain);
+  const copy = body.ownerDocument.createElement("div");
+  copy.setAttribute("data-buzz-copy", "composer");
+  copy.append(
+    ...[...body.childNodes].flatMap((child) => externalSemantic(child, mode)),
+  );
+  if (!copy.querySelector(externalFormatting)) return;
+  if (plain) {
+    const words = (value: string) => value.replace(/\s+/g, "");
+    const lists = !!copy.querySelector("ul, ol");
+    const shown = lists
+      ? plain.replace(
+          /^[ \t]*(?:[-*+\u2022\u25cf\u25cb\u25e6\u25aa\u00b7]|\d+[.)])[ \t]+/gm,
+          "",
+        )
+      : plain;
+    if (words(copy.textContent ?? "") !== words(shown)) return;
+  }
+  return buzzCopyDocument(copy.outerHTML, mode, renderImages);
+}
+
+/** External HTML contributes web links, never Buzz identity metadata or styling. */
+export function externalLinkMarkdown(
+  html: string,
+  plain?: string,
+): string | undefined {
+  if (!html) return;
+  const body = externalBody(html, plain);
   const rawHrefs = new WeakMap<Element, string>();
   let linked = false;
   for (const element of body.querySelectorAll("*")) {

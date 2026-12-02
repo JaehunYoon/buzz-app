@@ -125,6 +125,7 @@ import {
 } from "./composer-annotations";
 import {
   buzzCopyDocument,
+  externalCopyDocument,
   externalLinkMarkdown,
   composerClipboard,
   identityLink,
@@ -2809,7 +2810,8 @@ export function EditableInput({
               current.current.onSemanticPaste?.(event.clipboardData)
             )
               return true;
-            // Code takes visible text verbatim; prose preserves copied web links.
+            // Code takes visible text verbatim; prose preserves copied web links
+            // and, from other apps, their emphasis, code, quotes and lists.
             const html = event.clipboardData?.getData("text/html") ?? "";
             if (
               current.current.preservePlainTextLineBreaks &&
@@ -2823,11 +2825,17 @@ export function EditableInput({
               !!plain || event.clipboardData?.types?.includes("text/plain");
             const copy = code
               ? undefined
-              : buzzCopyDocument(
+              : (buzzCopyDocument(
                   html,
                   current.current.markdownMode,
                   !!current.current.images,
-                );
+                ) ??
+                externalCopyDocument(
+                  html,
+                  hasPlain ? plain : undefined,
+                  current.current.markdownMode,
+                  !!current.current.images,
+                ));
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.
             const paragraph = copy?.childCount === 1 ? copy.firstChild : null;
