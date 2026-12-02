@@ -1162,8 +1162,9 @@ export type ConfigBinding = Readonly<{
 export type AgentVoiceSeat<Config = unknown> = Readonly<
   {
     agent: Agent<Config>;
-    /** Always channel-scoped, regardless of the harness setting; never invent a root. */
-    conversation: Readonly<{ channelId: string }>;
+    conversation: Readonly<{ channelId: string; root?: string }>;
+    resumeOnClose?(): boolean;
+    speakText?(text: string): void;
     signal: AbortSignal;
     /** Final lines only: h-tag-only agent posts; own events never trigger this agent. */
     transcript(speaker: "owner" | "agent", text: string): Promise<void>;
@@ -1181,7 +1182,7 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
 export type AgentVoicePipe = Omit<
   AgentVoiceSeat,
   "config" | "revisions" | "synced" | "team" | "transcript"
->;
+> & { transcriptChannel?: string };
 type HostedAgentType = Omit<AgentType, "voice"> & {
   voice?(seat: AgentVoicePipe): Promise<AgentVoiceConnection>;
 };

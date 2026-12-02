@@ -25,6 +25,7 @@ export type HuddleSnapshot = Readonly<{
   listening?: readonly string[];
   thinking?: readonly string[];
   error?: string;
+  cleanHangup?: true;
 }>;
 type Attempt = {
   id: string;
@@ -167,6 +168,7 @@ export function createHuddles(
       ...activitySnapshot(),
       phase: "leaving",
       participants: [],
+      ...(ending && { cleanHangup: true as const }),
     });
     closing = Promise.resolve().then(async () => {
       try {
