@@ -799,6 +799,12 @@ function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
     created.append(...children);
     return created;
   };
+  // A block's own style marks its text, as a paragraph styled bold in Docs.
+  const styleText = () => {
+    if (!node.textContent?.trim() || node.querySelector(externalBlockChild))
+      return;
+    for (const mark of styleMarks(node) ?? []) children = [element(mark)];
+  };
   if (/^H[1-6]$/.test(tag)) {
     // Chat has no headings; a heading reads as its bold line.
     if (mode === "document") return [element(tag.toLowerCase())];
@@ -806,19 +812,35 @@ function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
     return [element("p")];
   }
   if (externalBlocks.test(tag)) {
+    if (!/^(UL|OL)$/.test(tag)) styleText();
     const block = element(tag.toLowerCase());
     const start = Number(node.getAttribute("start"));
     if (tag === "OL" && Number.isInteger(start) && start > 1)
       block.setAttribute("start", String(start));
     return [block];
   }
-  if (externalLayout.test(tag)) return [element("div")];
+  if (externalLayout.test(tag)) {
+    styleText();
+    return [element("div")];
+  }
   if (tag === "A") {
     const href = safeLinkUrl(node.getAttribute("href") ?? "");
     if (href && node.textContent?.trim()) {
+      // A link's label is source text here, so marks over its whole label
+      // move outside it: <a><b>x</b></a> reads as <b><a>x</a></b> does.
+      const outer: string[] = [];
+      for (
+        let only = children.length === 1 ? children[0] : undefined;
+        only instanceof Element && /^(STRONG|EM|S)$/.test(only.tagName);
+        only = children.length === 1 ? children[0] : undefined
+      ) {
+        outer.push(only.tagName.toLowerCase());
+        children = [...only.childNodes];
+      }
       const anchor = element("a");
       anchor.setAttribute("href", href);
       children = [anchor];
+      for (const mark of outer.reverse()) children = [element(mark)];
     }
   }
   if (!node.textContent?.trim()) return children;
@@ -827,6 +849,100 @@ function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
   const own = externalMarks[tag];
   for (const mark of own ? [own, ...marks] : marks) children = [element(mark)];
   return children;
+}
+
+const externalBlockChild =
+  "p, div, ul, ol, li, blockquote, pre, table, h1, h2, h3, h4, h5, h6";
+const listMarker =
+  /(?:[-*+\u2022\u25cf\u25cb\u25e6\u25aa\u00b7]|\d+[.)]|[a-z]{1,4}[.)])[ \t]+/iy;
+
+/** Whether the rebuilt copy shows the plain flavor's words, in order and with
+ * its word breaks, allowing a list marker only before a list item's first
+ * word and requiring code verbatim. Where the plain text has a blank line
+ * between two paragraphs, chat keeps it as an empty paragraph. */
+function showsPlain(
+  copy: Element,
+  plain: string,
+  mode: ComposerMarkdownMode,
+): boolean {
+  const text = plain.replace(/\r\n?/g, "\n");
+  for (const code of copy.querySelectorAll("pre"))
+    if (!text.includes((code.textContent ?? "").replace(/\n$/, "")))
+      return false;
+  const item = "\u0001";
+  const tokens: (string | Element)[] = [];
+  let run = "";
+  const flush = () => {
+    tokens.push(...run.split(/\s+/).filter(Boolean));
+    run = "";
+  };
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) run += (node as Text).data;
+    if (!(node instanceof Element)) return;
+    const block = /^(BR|P|DIV|LI|UL|OL|BLOCKQUOTE|PRE|TR|TD|TH|H[1-6])$/.test(
+      node.tagName,
+    );
+    if (block) run += "\n";
+    if (node.tagName === "LI") {
+      flush();
+      tokens.push(item);
+    }
+    for (const child of node.childNodes) walk(child);
+    if (block) run += "\n";
+  };
+  for (const child of copy.childNodes) {
+    if (child instanceof Element && /^(P|DIV)$/.test(child.tagName)) {
+      flush();
+      tokens.push(child);
+    }
+    walk(child);
+  }
+  flush();
+  let cursor = 0;
+  let marker = false;
+  let first = true;
+  let paragraph: { element: Element; after: number } | undefined;
+  const blank: Element[] = [];
+  for (const token of tokens) {
+    if (token === item) {
+      marker = true;
+      continue;
+    }
+    if (token instanceof Element) {
+      paragraph = { element: token, after: cursor };
+      continue;
+    }
+    const start = cursor;
+    while (cursor < text.length && /\s/.test(text[cursor] ?? "")) cursor++;
+    const line = text.lastIndexOf("\n", cursor - 1) + 1;
+    if (marker && !text.slice(line, cursor).trim()) {
+      listMarker.lastIndex = cursor;
+      if (listMarker.test(text)) cursor = listMarker.lastIndex;
+    }
+    marker = false;
+    // Words the copy separates are separate in the plain text, and back.
+    if (!first && cursor === start) return false;
+    if (!text.startsWith(token, cursor)) return false;
+    const next = text[cursor + token.length];
+    if (next !== undefined && !/\s/.test(next)) return false;
+    if (paragraph) {
+      const previous = paragraph.element.previousElementSibling;
+      if (
+        mode === "chat" &&
+        previous &&
+        /^(P|DIV)$/.test(previous.tagName) &&
+        /\n[ \t]*\n/.test(text.slice(paragraph.after, cursor))
+      )
+        blank.push(paragraph.element);
+      paragraph = undefined;
+    }
+    cursor += token.length;
+    first = false;
+  }
+  if (text.slice(cursor).trim()) return false;
+  for (const element of blank)
+    element.before(copy.ownerDocument.createElement("p"));
+  return true;
 }
 
 const externalFormatting =
@@ -852,17 +968,7 @@ export function externalCopyDocument(
     ...[...body.childNodes].flatMap((child) => externalSemantic(child, mode)),
   );
   if (!copy.querySelector(externalFormatting)) return;
-  if (plain) {
-    const words = (value: string) => value.replace(/\s+/g, "");
-    const lists = !!copy.querySelector("ul, ol");
-    const shown = lists
-      ? plain.replace(
-          /^[ \t]*(?:[-*+\u2022\u25cf\u25cb\u25e6\u25aa\u00b7]|\d+[.)])[ \t]+/gm,
-          "",
-        )
-      : plain;
-    if (words(copy.textContent ?? "") !== words(shown)) return;
-  }
+  if (plain !== undefined && !showsPlain(copy, plain, mode)) return;
   return buzzCopyDocument(copy.outerHTML, mode, renderImages);
 }
 

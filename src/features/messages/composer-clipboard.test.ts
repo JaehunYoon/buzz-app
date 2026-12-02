@@ -523,6 +523,7 @@ it("leaves this app's copies, unformatted HTML and other words to the other past
     ),
   ).toBeUndefined();
   expect(externalCopyDocument("<p><b>other</b></p>", "words")).toBeUndefined();
+  expect(externalCopyDocument("<p><b>shown</b></p>", "")).toBeUndefined();
   expect(externalCopyDocument("<p><b>no plain</b></p>")?.textContent).toBe(
     "no plain",
   );

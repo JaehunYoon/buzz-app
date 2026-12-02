@@ -4783,6 +4783,51 @@ it.each([
   },
 );
 
+it.each([
+  ["North west", "<p><b>North</b>west</p>"],
+  ["Northwest", "<p><b>North</b> west</p>"],
+  ["def f():\n    return 1", "<pre>def f():\nreturn 1</pre>"],
+  ["1. step bold\n• a", "<p>step <b>bold</b></p><ul><li>a</li></ul>"],
+])(
+  "keeps the plain text when formatted HTML breaks words or code differently: %j",
+  (plain, html) => {
+    const h = mount();
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(plain);
+  },
+);
+
+it.each([
+  [
+    "One two\n\nThree",
+    "<p>One <b>two</b></p><p>Three</p>",
+    "One **two**\n\nThree",
+  ],
+  [
+    "Bold\nplain",
+    '<p style="font-weight:700">Bold</p><p>plain</p>',
+    "**Bold**\nplain",
+  ],
+  [
+    "guide notes",
+    '<a href="https://example.com/"><b>guide</b></a> notes',
+    "**[guide](https://example.com/)** notes",
+  ],
+])(
+  "keeps external blank lines, block styles and bold links: %j",
+  (plain, html, expected) => {
+    const h = mount();
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(expected);
+  },
+);
+
+it("pastes external text without its formatting when only the formatting is too long", () => {
+  const h = mount("", { maxLength: 2 });
+  paste(h.input, "OK", "<b>OK</b>");
+  expect(h.markdown()).toBe("OK");
+});
+
 it("keeps formatted external HTML literal inside a code block", () => {
   const h = mount();
   act(() => h.input.toggleFormat("code_block"));
