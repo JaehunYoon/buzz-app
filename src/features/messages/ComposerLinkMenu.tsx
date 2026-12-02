@@ -4,6 +4,7 @@ import {
   ArrowUpRightIcon,
   BrowserIcon,
   CopyIcon,
+  PencilSimpleIcon,
 } from "../../shared/design-system/icons";
 import {
   MenuIcon,
@@ -74,6 +75,7 @@ export function ComposerLinkMenu({
   panels,
   canOpenLink,
   onOpenLink,
+  onEditLink,
   children,
 }: {
   active: boolean;
@@ -82,6 +84,8 @@ export function ComposerLinkMenu({
   panels?: Pick<Panels, "resolve" | "subscribe"> | undefined;
   canOpenLink?: ((url: string) => boolean) | undefined;
   onOpenLink?: ((url: string) => boolean) | undefined;
+  /** Opens the link dialog for the link element. */
+  onEditLink?: ((link: Element) => void) | undefined;
   children: ReactNode;
 }) {
   const [target, setTarget] = useState<
@@ -90,7 +94,7 @@ export function ComposerLinkMenu({
     }
   >();
   const [open, setOpen] = useState(false);
-  const opening = useRef<"link" | RegisteredPanel>(undefined);
+  const opening = useRef<"link" | "edit" | RegisteredPanel>(undefined);
   const beforePress = useRef<{
     link: Element;
     range: Range;
@@ -215,6 +219,11 @@ export function ComposerLinkMenu({
             setTarget(undefined);
             const requested = opening.current;
             opening.current = undefined;
+            if (requested === "edit") {
+              if (editor.current?.contains(target.link))
+                onEditLink?.(target.link);
+              return;
+            }
             if (
               !requested ||
               (requested !== "link" &&
@@ -263,6 +272,18 @@ export function ComposerLinkMenu({
                 </MenuIcon>
                 Open in browser
               </MenuLinkItem>
+            )}
+            {onEditLink && (
+              <MenuItem
+                onClick={() => {
+                  opening.current = "edit";
+                }}
+              >
+                <MenuIcon>
+                  <PencilSimpleIcon size={16} />
+                </MenuIcon>
+                Edit link
+              </MenuItem>
             )}
             <MenuItem
               onClick={async () => {

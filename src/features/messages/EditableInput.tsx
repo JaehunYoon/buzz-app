@@ -1777,7 +1777,7 @@ export function EditableInput({
       })(editor.state, (tr) => editor.dispatch(closeHistory(tr)));
       editor.focus();
     };
-    const editLink = (): ComposerLinkEdit | null => {
+    const editLink = (at?: Node): ComposerLinkEdit | null => {
       if (
         !editable() ||
         composing.current ||
@@ -1793,6 +1793,15 @@ export function EditableInput({
       if (editor.state.selection instanceof AllSelection) {
         from = Selection.atStart(doc).from;
         to = Selection.atEnd(doc).to;
+      }
+      if (at) {
+        // A link's first position is inside it, as the caret there would be.
+        if (!editor.dom.contains(at)) return null;
+        try {
+          from = to = editor.posAtDOM(at, 0);
+        } catch {
+          return null;
+        }
       }
       if (doc.resolve(from).parent.type.spec.code) return null;
       const link = composerSchema.marks.link;
