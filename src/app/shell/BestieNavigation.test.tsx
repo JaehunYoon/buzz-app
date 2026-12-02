@@ -555,16 +555,10 @@ it("honors the promoted DM's mute and unread state through reads and Bestie repl
     ).not.toBeNull(),
   );
   expect(dmRow()).toBeNull();
-  const root = message(me, first, "Question", 1_700_000_004);
   act(() => {
-    live?.receive([
-      root,
-      message(agent, first, "Thread reply", 1_700_000_005, [
-        ["e", root.id, "", "reply"],
-      ]),
-    ]);
+    live?.receive([message(agent, first, "A DM", 1_700_000_005)]);
   });
-  // Muted, the row keeps its observed evidence but never needs you.
+  // A muted row keeps the observed count for an ordinary DM.
   await waitFor(() =>
     expect(row()).toHaveAccessibleName(/1 observed unread messages/),
   );
