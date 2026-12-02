@@ -22,6 +22,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Field } from "../../shared/design-system/ui/Field";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
+import { publicKeyLabels } from "../../shared/identity/public-key";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { useForwardSource } from "./use-forward-source";
@@ -50,7 +51,10 @@ import {
   mentionQuery,
   noteCandidates,
   noteMentions,
+  placeMention,
+  shiftMentions,
   type NoteMention,
+  type PlacedMention,
 } from "./forward-note-mentions";
 import type { RelaySession } from "../relay/session";
 import styles from "./ForwardMessage.module.css";
@@ -337,8 +341,13 @@ function ForwardMessageDialog({
     recovered?.channel,
   );
   const [note, setNote] = useState(() => recovered?.note ?? "");
-  // People picked from the note's @ list; only those it still names are sent.
-  const [picked, setPicked] = useState<readonly NoteMention[]>([]);
+  // People picked from the note's @ list, by where each label sits; only
+  // labels still intact are sent.
+  const [picked, setPicked] = useState<readonly PlacedMention[]>([]);
+  const editNote = (next: string) => {
+    setPicked((placed) => shiftMentions(note, next, placed));
+    setNote(next);
+  };
   const [typing, setTyping] = useState<{
     start: number;
     query: string;
@@ -352,6 +361,7 @@ function ForwardMessageDialog({
     setPeople(recovered.people);
     setChannel(recovered.channel);
     setNote(recovered.note);
+    setPicked([]);
   }
   const [typed, setTyped] = useState(false);
   const [pending, setPending] = useState(false);
@@ -424,6 +434,29 @@ function ForwardMessageDialog({
       }),
     [members, profiles, session.viewer],
   );
+  // Members without a cached profile have no name to offer yet.
+  useEffect(() => {
+    const missing = (members ?? []).filter(
+      (pubkey) => pubkey !== session.viewer && !profiles.get(pubkey)?.name,
+    );
+    if (missing.length)
+      void session.profiles.ensure(missing, "background").catch(() => {});
+  }, [members, profiles, session]);
+  // Namesakes show their public key so the right one can be picked.
+  const namesakes = useMemo(() => {
+    const groups = new Map<string, string[]>();
+    for (const person of mentionable)
+      groups.set(person.name, [
+        ...(groups.get(person.name) ?? []),
+        person.pubkey,
+      ]);
+    const labels = new Map<string, string>();
+    for (const keys of groups.values())
+      if (keys.length > 1)
+        for (const [key, value] of publicKeyLabels(keys))
+          labels.set(key, value);
+    return labels;
+  }, [mentionable]);
   const suggestions = typing ? noteCandidates(mentionable, typing.query) : [];
   const showSuggestions = !pending && !recovered && suggestions.length > 0;
   const updateTyping = (text: string, caret: number) => {
@@ -433,17 +466,11 @@ function ForwardMessageDialog({
   const pick = (person: NoteMention) => {
     if (!typing) return;
     const field = noteField.current;
-    const end = typing.start + 1 + typing.query.length;
-    const label = `@${person.name} `;
-    const next = `${note.slice(0, typing.start)}${label}${note.slice(end)}`;
-    setNote(next);
-    setPicked((items) =>
-      items.some((item) => item.pubkey === person.pubkey)
-        ? items
-        : [...items, person],
-    );
+    const placed = placeMention(note, picked, typing, person);
+    setNote(placed.note);
+    setPicked(placed.placed);
     setTyping(undefined);
-    const caret = typing.start + label.length;
+    const caret = placed.caret;
     queueMicrotask(() => {
       field?.focus();
       field?.setSelectionRange(caret, caret);
@@ -555,17 +582,19 @@ function ForwardMessageDialog({
         validateRecipient();
         if (!forwardRow)
           throw new Error("Couldn’t load this message. Try again.");
-        // Mentions count only for the members of a channel destination.
-        const mentions = channel
-          ? noteMentions(note, picked).filter((person) =>
-              members?.includes(person.pubkey),
+        // Mentions count only for current members of a channel destination.
+        const roster = channel
+          ? session.channels
+              .list()
+              .channels.find((item) => item.id === channel.id)?.members
+          : undefined;
+        const mentions = roster
+          ? noteMentions(note, picked).filter((mention) =>
+              roster.includes(mention.pubkey),
             )
           : [];
         const forwardNote = mentions.length
-          ? literalNote(
-              note.trim(),
-              mentions.map((person) => person.name),
-            )
+          ? literalNote(note, mentions)
           : note;
         sent = saved ?? {
           id: session.messages.forward(
@@ -592,7 +621,13 @@ function ForwardMessageDialog({
               }),
             },
             ...(mentions.length
-              ? [{ mentions: mentions.map((person) => person.pubkey) }]
+              ? [
+                  {
+                    mentions: [
+                      ...new Set(mentions.map((mention) => mention.pubkey)),
+                    ],
+                  },
+                ]
               : []),
           ),
           channelId,
@@ -765,9 +800,8 @@ function ForwardMessageDialog({
               maxLength={4096}
               value={note}
               disabled={locked}
-              role={mentionable.length ? "combobox" : undefined}
               aria-autocomplete={mentionable.length ? "list" : undefined}
-              aria-expanded={mentionable.length ? showSuggestions : undefined}
+              aria-haspopup={showSuggestions ? "listbox" : undefined}
               aria-controls={showSuggestions ? suggestionsId : undefined}
               aria-activedescendant={
                 showSuggestions
@@ -775,7 +809,7 @@ function ForwardMessageDialog({
                   : undefined
               }
               onChange={(event) => {
-                setNote(event.target.value);
+                editNote(event.target.value);
                 updateTyping(
                   event.target.value,
                   event.target.selectionStart ?? event.target.value.length,
@@ -790,7 +824,13 @@ function ForwardMessageDialog({
               }
               onBlur={() => setTyping(undefined)}
               onKeyDown={(event) => {
-                if (!showSuggestions || !typing) return;
+                if (
+                  !showSuggestions ||
+                  !typing ||
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                )
+                  return;
                 const count = suggestions.length;
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                   event.preventDefault();
@@ -799,7 +839,13 @@ function ForwardMessageDialog({
                     ...typing,
                     active: (typing.active + step) % count,
                   });
-                } else if (event.key === "Enter" || event.key === "Tab") {
+                } else if (
+                  (event.key === "Enter" || event.key === "Tab") &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey
+                ) {
                   const person = suggestions[typing.active];
                   if (!person) return;
                   event.preventDefault();
@@ -831,6 +877,10 @@ function ForwardMessageDialog({
                   aria-selected={index === typing?.active}
                   aria-current={false}
                   label={person.name}
+                  trailing={namesakes.get(person.pubkey)}
+                  aria-label={[person.name, namesakes.get(person.pubkey)]
+                    .filter(Boolean)
+                    .join(" ")}
                   // Keeps focus in the note while the pointer picks.
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => pick(person)}

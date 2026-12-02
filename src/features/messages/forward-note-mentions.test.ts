@@ -4,10 +4,13 @@ import {
   mentionQuery,
   noteCandidates,
   noteMentions,
+  placeMention,
+  shiftMentions,
 } from "./forward-note-mentions";
 
 const sam = { pubkey: "1".repeat(64), name: "Sam" };
 const samLee = { pubkey: "2".repeat(64), name: "Sam Lee" };
+const otherSamLee = { pubkey: "4".repeat(64), name: "Sam Lee" };
 const avery = { pubkey: "3".repeat(64), name: "Avery Chen" };
 
 it("reads the @word before the caret, not an email address", () => {
@@ -23,18 +26,27 @@ it("ranks names that start with the query before later words", () => {
   expect(noteCandidates([samLee, avery, sam], "sa")).toEqual([sam, samLee]);
 });
 
-it("keeps only picked people the note still names, preferring longer names", () => {
-  expect(noteMentions("ask @Sam Lee", [sam, samLee])).toEqual([samLee]);
-  expect(noteMentions("@Sam and @Sam Lee", [sam, samLee])).toEqual([
-    samLee,
-    sam,
+it("ties each label to the person picked there, through later edits", () => {
+  let state = placeMention("@sa", [], { start: 0, query: "sa" }, samLee);
+  expect(state.note).toBe("@Sam Lee ");
+  const typed = `${state.note}and @sa`;
+  let placed = shiftMentions(state.note, typed, state.placed);
+  state = placeMention(typed, placed, { start: 13, query: "sa" }, otherSamLee);
+  expect(state.note).toBe("@Sam Lee and @Sam Lee ");
+  // Deleting the first label keeps the second person, now earlier in the note.
+  const edited = state.note.slice(9);
+  placed = shiftMentions(state.note, edited, state.placed);
+  expect(noteMentions(edited, placed)).toEqual([
+    { ...otherSamLee, start: 4, end: 12 },
   ]);
-  expect(noteMentions("@Samuel", [sam])).toEqual([]);
-  expect(noteMentions("x@Sam", [sam])).toEqual([]);
+  // Typing inside a label drops it.
+  expect(shiftMentions(edited, "and @Sam XLee ", placed)).toEqual([]);
+  // Typing before it moves it.
+  expect(shiftMentions(edited, `Hi ${edited}`, placed)[0]?.start).toBe(7);
 });
 
-it("escapes the note except the mention labels", () => {
-  expect(literalNote("@Sam.Lee: see *this*", ["Sam.Lee"])).toBe(
-    "@Sam.Lee: see \\*this\\*",
-  );
+it("escapes the note except the labels at picked positions", () => {
+  expect(
+    literalNote(" @Sam.Lee: see *this* and @Sam.Lee ", [{ start: 1, end: 9 }]),
+  ).toBe("@Sam.Lee: see \\*this\\* and @Sam\\.Lee");
 });
