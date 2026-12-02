@@ -286,7 +286,7 @@ if that desktop app is up and running.
 - **A refused Builderlab identity link** means this device’s identity is linked
   to another Builderlab account or was previously unlinked. Creating an agent
   or finishing its setup then offers **Open Builderlab settings**, which keeps
-  the explanation visible and offers **Sign out**. Sign in with the account
+  the explanation visible and offers **Sign out in Identity**. Sign in with the account
   used to set up the identity; contact support if it still fails.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.

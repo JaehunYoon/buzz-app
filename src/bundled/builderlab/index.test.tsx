@@ -2081,7 +2081,9 @@ it("explains a refused sign-in link in Settings until a later link succeeds", as
     );
     // Recovery stays reachable inside a management section, and ends the
     // shared sign-in where Identity confirms it.
-    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Sign out in Identity" }),
+    );
     expect(open).toHaveBeenCalledWith(
       expect.objectContaining({ section: "identity" }),
     );
@@ -2094,7 +2096,7 @@ it("explains a refused sign-in link in Settings until a later link succeeds", as
       expect(screen.queryByText(PUBKEY_ALREADY_BOUND)).not.toBeInTheDocument(),
     );
     expect(
-      screen.queryByRole("button", { name: "Sign out" }),
+      screen.queryByRole("button", { name: "Sign out in Identity" }),
     ).not.toBeInTheDocument();
   } finally {
     refused.resolve(reply({}));

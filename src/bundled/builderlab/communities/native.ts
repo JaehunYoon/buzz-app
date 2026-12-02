@@ -13,6 +13,7 @@ import {
 import type { LinkOutcomes } from "../link-outcomes";
 import {
   ApiFailure,
+  IDENTITY_ALREADY_BOUND,
   PUBKEY_ALREADY_BOUND,
   boundKey,
   type Account,
@@ -153,10 +154,20 @@ export function createNativeBackend(
     const expected = origin();
     const settle = (result: { status: number; value: object }) => {
       const error = (result.value as { error?: { code?: unknown } }).error;
-      if (error?.code === "pubkey_already_bound")
+      // As in the agent client: an identity conflict is an answer, which
+      // sets or clears the standing refusal; any other failure says nothing.
+      if (
+        error?.code === "pubkey_already_bound" ||
+        error?.code === "identity_already_bound"
+      )
         outcomes?.settled(
           credential,
-          new ApiFailure(error.code, PUBKEY_ALREADY_BOUND),
+          new ApiFailure(
+            error.code,
+            error.code === "pubkey_already_bound"
+              ? PUBKEY_ALREADY_BOUND
+              : IDENTITY_ALREADY_BOUND,
+          ),
         );
       else if (!error && result.status >= 200 && result.status < 300)
         outcomes?.settled(credential);

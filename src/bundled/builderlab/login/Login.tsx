@@ -24,7 +24,7 @@ export function Login({
 }: {
   session: BuilderlabSession;
   /** Builderlab's standing refusal to link this device's key to this
-   * sign-in: its guidance and Sign out replace the signed-in summary. */
+   * sign-in: its guidance and sign-out replace the signed-in summary. */
   linkRefusal?: Error | undefined;
   available: boolean;
   active(): boolean;
@@ -54,8 +54,9 @@ export function Login({
   const action = useRef(false);
   const identityLink = useRef<HTMLButtonElement>(null);
   const linkRefused = state.status === "signed-in" && !!linkRefusal;
-  // A refusal's recovery is another account, so it offers Sign out outright
-  // rather than a pointer to where the account is managed.
+  // A refusal's recovery is another account, so its action names the sign-out
+  // rather than account management. The shared native sign-in ends in
+  // Identity, so there the label says so; elsewhere it signs out directly.
   const showsIdentity =
     nativeBuilderlab() &&
     state.status === "signed-in" &&
@@ -125,7 +126,9 @@ export function Login({
         : state.status === "pending"
           ? "Cancel sign-in"
           : state.status === "signed-in"
-            ? "Sign out"
+            ? nativeBuilderlab()
+              ? "Sign out in Identity"
+              : "Sign out"
             : `Sign in with ${provider}`}
     </Button>
   );
