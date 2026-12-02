@@ -3559,25 +3559,26 @@ it("routes a Solo owner's person and agent additions through their own paths", a
   const input = screen.getByRole("searchbox", {
     name: "Search people, agents and channels",
   });
-  await t.user.type(input, "Morgan");
-  await t.user.click(
-    await screen.findByRole("button", { name: /^Add Morgan/ }),
-  );
-  await screen.findByText(/Morgan is in the chat\./);
-  await t.user.clear(input);
+  // The agent first: a person added makes the chat a channel.
   await t.user.type(input, "Fixture agent");
   await t.user.click(
     await screen.findByRole("button", { name: /Add Fixture agent/ }),
   );
   await screen.findByText("Fixture agent added.");
+  await t.user.clear(input);
+  await t.user.type(input, "Morgan");
+  await t.user.click(
+    await screen.findByRole("button", { name: /^Add Morgan/ }),
+  );
+  await screen.findByText(/Morgan is in the chat\./);
   expect(
     t.publish.mock.calls.map(([event]) => [
       event.kind,
       event.tags.find(([tag]) => tag === "p")?.[1],
     ]),
   ).toEqual([
-    [9000, t.person.pubkey],
     [9000, t.agent.pubkey],
+    [9000, t.person.pubkey],
   ]);
 });
 

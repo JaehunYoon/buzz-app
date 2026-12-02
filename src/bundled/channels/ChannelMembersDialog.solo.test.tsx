@@ -694,17 +694,22 @@ it("adds a person at once under the chat's share rule, by Add or Enter", async (
   );
   expect(t.published[0]?.tags).toContainEqual(["p", t.aria.pubkey]);
   expect(await within(dialog).findByText("Aria is in the chat.")).toBeVisible();
-  await user.clear(search(dialog));
+  // A person in it makes the chat a channel, so the same dialog now manages
+  // its members.
+  const members = await screen.findByRole("dialog", { name: "Manage members" });
+  const field = () =>
+    within(members).getByRole("searchbox", { name: /^Search people/ });
+  await user.clear(field());
   expect(
-    await within(dialog).findByRole("region", { name: "People" }),
+    await within(members).findByRole("region", { name: "People" }),
   ).toHaveTextContent("Aria");
-  await user.type(search(dialog), "Dev");
+  await user.type(field(), "Dev");
   await user.click(
-    await within(dialog).findByRole("button", { name: /^Add Dev/ }),
+    await within(members).findByRole("button", { name: /^Add Dev/ }),
   );
   await waitFor(() => expect(t.members.get(source)).toContain(t.dev.pubkey));
   // People are added; nothing waits for a footer Share.
-  expect(within(dialog).getByRole("button", { name: "Done" })).toBeEnabled();
+  expect(within(members).getByRole("button", { name: "Done" })).toBeEnabled();
 });
 
 it("Copy alone neither saves selections nor grants access", async () => {
