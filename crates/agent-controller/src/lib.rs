@@ -8,19 +8,21 @@ mod create;
 mod credentials;
 mod import;
 mod legacy;
+mod memory_fence;
 mod port;
 mod profile;
 mod secret;
 
 pub use app_agent::{
-    bounded, framed, AppAgent, AppAgents, NewAppAgent, Published, Removal, CANVAS_MAX_EVENT_BYTES,
-    JOINED, LIVE_CANVAS_BYTES,
+    bounded, framed, AppAgent, AppAgents, NewAppAgent, Published, Removal, WriteGuard,
+    CANVAS_MAX_EVENT_BYTES, JOINED, LIVE_CANVAS_BYTES,
 };
 mod protection;
 pub use create::CreationProfile;
 pub use credentials::{LegacyHumanError, PlatformCredentials, BUSY as CREDENTIALS_BUSY};
 pub use import::LegacySource;
 pub use legacy::delete_local_agent_keys;
+pub use memory_fence::{lock_memory_claims, JournalEntry, MemoryJournal, WriteKind, WriteState};
 pub use port::{
     inline_picture, Carry, OldMember, OldStores, OldTeam, PortSource, Portable, Portables,
 };

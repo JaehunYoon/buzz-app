@@ -23,6 +23,10 @@ const VALUE_LIMIT: usize = 4 * 1024 * 1024;
 /// The longest file name macOS, Linux and Windows all allow, in bytes.
 const NAME_LIMIT: usize = 255;
 const TEMPORARY: &str = ".tmp";
+/// Starts the key of each namespace a plugin claims for its memory, whose
+/// value is that plugin's id. Saving one waits for the memory writes in
+/// flight, so a claim and a write are never ordered both ways.
+const CLAIM_PREFIX: &str = "buzz.agents.registered-memory.v1:";
 /// Starts the name of a file that holds its key. `encode` never writes `~`.
 const HASHED: char = '~';
 
@@ -33,6 +37,7 @@ struct Hashed<'a> {
     value: std::borrow::Cow<'a, str>,
 }
 
+#[derive(Clone)]
 pub(crate) struct AgentState {
     dir: Result<PathBuf, String>,
 }
@@ -93,6 +98,12 @@ impl AgentState {
         Ok(items)
     }
 
+    /// The plugin that claimed `namespace` (`mem/<name>`), read from saved
+    /// state now rather than from any copy held in memory.
+    pub(crate) fn claim_owner(&self, namespace: &str) -> Result<Option<String>, String> {
+        self.read(&format!("{CLAIM_PREFIX}{namespace}"))
+    }
+
     /// Reads one key. Only a missing file is absent; other failures stop the read.
     pub(crate) fn read(&self, key: &str) -> Result<Option<String>, String> {
         if key.is_empty() {
@@ -131,6 +142,14 @@ impl AgentState {
         if key.is_empty() {
             return Err("Invalid agent state key".into());
         }
+        let _claims = if key.starts_with(CLAIM_PREFIX) {
+            Some(buzz_agent_controller::lock_memory_claims(
+                self.agents_root()?,
+                true,
+            )?)
+        } else {
+            None
+        };
         let dir = self.dir()?;
         let (name, other) = names(dir, key);
         let path = dir.join(&name);

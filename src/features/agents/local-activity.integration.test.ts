@@ -93,6 +93,8 @@ it("carries a verified mention through host handover into all three scopes witho
     searchProfiles: vi.fn(async () => undefined),
     upload: vi.fn(),
     remember: vi.fn(),
+    memoryJournal: vi.fn(async () => []),
+    tombstoneMemory: vi.fn(),
     publishProfile: vi.fn(async () => {}),
     claim: vi.fn(async () => true),
     release: vi.fn(async () => {}),

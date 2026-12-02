@@ -1208,8 +1208,19 @@ impl AppAgents {
     /// once its row goes none can start, nor reach a membership added there
     /// again since. Held until the returned value is dropped, or its process
     /// ends. Refused while another holds it for the agent in any community.
-    #[allow(clippy::incompatible_msrv)] // `File` locking, as `lock` does.
     pub fn hold_removal(&self, pubkey: &str, relay: &str) -> Result<Removal> {
+        self.hold_removal_within(pubkey, relay, REMOVAL_WAIT)
+    }
+    /// As `hold_removal`, waiting up to `wait` for memory writes in flight,
+    /// which hold the lock shared, to finish. Refused at once while another
+    /// copy holds the removal.
+    #[allow(clippy::incompatible_msrv)] // `File` locking, as `lock` does.
+    pub fn hold_removal_within(
+        &self,
+        pubkey: &str,
+        relay: &str,
+        wait: std::time::Duration,
+    ) -> Result<Removal> {
         let relay = canonical_relay(relay)?;
         let removing = || -> Result<AppAgent> {
             let agent = self
@@ -1226,27 +1237,40 @@ impl AppAgents {
             Ok(agent)
         };
         let agent = removing()?;
-        let dir = self.path.parent().ok_or("Invalid agent identity storage")?;
-        let dir = dir.join("removals");
-        std::fs::create_dir_all(&dir).map_err(|_| "Could not create agent identity storage")?;
-        // The pubkey is a row's, so hex: a plain file name.
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join(format!("{}.lock", agent.pubkey)))
-            .map_err(|_| "Could not open agent identity lock")?;
-        match held.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(format!(
-                    "{} is being removed in another copy of the app. Try again once it's done.",
-                    agent.name
-                ));
-            }
-            Err(std::fs::TryLockError::Error(_)) => {
-                return Err("Could not lock agent identities".into());
+        let held = self.removal_lock(&agent.pubkey)?;
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            match held.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    // Writers share the lock, so a shared lock is refused only
+                    // while another removal holds it exclusively.
+                    match held.try_lock_shared() {
+                        Ok(()) => {
+                            held.unlock()
+                                .map_err(|_| "Could not lock agent identities")?;
+                        }
+                        Err(std::fs::TryLockError::WouldBlock) => {
+                            return Err(format!(
+                                "{} is being removed in another copy of the app. Try again once it's done.",
+                                agent.name
+                            ));
+                        }
+                        Err(std::fs::TryLockError::Error(_)) => {
+                            return Err("Could not lock agent identities".into());
+                        }
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!(
+                            "A memory write by {} is in flight. Try again in a moment.",
+                            agent.name
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(std::fs::TryLockError::Error(_)) => {
+                    return Err("Could not lock agent identities".into());
+                }
             }
         }
         // Read again under it, as another copy may have finished meanwhile.
@@ -1256,6 +1280,61 @@ impl AppAgents {
             relay,
             _held: held,
         })
+    }
+    /// The lock file that `hold_removal` takes exclusively and memory writes
+    /// take shared.
+    fn removal_lock(&self, pubkey: &str) -> Result<std::fs::File> {
+        let dir = self.path.parent().ok_or("Invalid agent identity storage")?;
+        let dir = dir.join("removals");
+        std::fs::create_dir_all(&dir).map_err(|_| "Could not create agent identity storage")?;
+        // The pubkey is a row's, so hex: a plain file name.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(format!("{pubkey}.lock")))
+            .map_err(|_| "Could not open agent identity lock".into())
+    }
+    /// Admits one memory write of the agent in the community at `relay`: held
+    /// shared until the returned guard drops, so no removal starts meanwhile,
+    /// and refused once its Delete or leaving started, checked under the lock.
+    #[allow(clippy::incompatible_msrv)] // `File` locking, as `lock` does.
+    pub fn admit_write(&self, pubkey: &str, relay: &str) -> Result<WriteGuard> {
+        let relay = canonical_relay(relay)?;
+        let held = self.removal_lock(pubkey)?;
+        match held.try_lock_shared() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err("It is being removed, so it can't write memory now".into());
+            }
+            Err(std::fs::TryLockError::Error(_)) => {
+                return Err("Could not lock agent identities".into());
+            }
+        }
+        let agent = self.get(pubkey, &relay)?;
+        if agent.deleting {
+            return Err(format!(
+                "{} is being removed, so it can't write memory now",
+                agent.name
+            ));
+        }
+        Ok(WriteGuard { _held: held })
+    }
+    /// The agent's journaled memory writes, in the community at `relay` only
+    /// when given.
+    pub fn memory_entries(
+        &self,
+        pubkey: &str,
+        relay: Option<&str>,
+    ) -> Result<Vec<crate::memory_fence::JournalEntry>> {
+        let relay = relay.map(canonical_relay).transpose()?;
+        self.memory_journal()?.entries(pubkey, relay.as_deref())
+    }
+    /// The journal of this device's agents' memory writes.
+    pub fn memory_journal(&self) -> Result<crate::memory_fence::MemoryJournal> {
+        let root = self.path.parent().ok_or("Invalid agent identity storage")?;
+        Ok(crate::memory_fence::MemoryJournal::new(root))
     }
     /// Deletes its key in the community `removal` holds, then marks that row
     /// deleted, so a failed deletion can be retried. Its rows in other
@@ -1300,7 +1379,13 @@ impl AppAgents {
                 agent.deleted = true;
             }
             Ok(())
-        })
+        })?;
+        if last {
+            if let Ok(journal) = self.memory_journal() {
+                journal.forget(pubkey);
+            }
+        }
+        Ok(())
     }
     /// Whether removing it from the community at `relay` leaves it in none:
     /// as `remove` decides, so unfinished joins elsewhere don't count.
@@ -1332,6 +1417,15 @@ fn last_membership(rows: &[AppAgent], pubkey: &str, relay: &str) -> bool {
     !rows
         .iter()
         .any(|other| other.relay != relay && other.live(pubkey, &other.relay))
+}
+
+/// How long `hold_removal` waits for memory writes in flight.
+const REMOVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A memory write admitted by `AppAgents::admit_write`. Dropping it lets go.
+#[derive(Debug)]
+pub struct WriteGuard {
+    _held: std::fs::File,
 }
 
 /// One copy of the app taking an agent out of a community: see

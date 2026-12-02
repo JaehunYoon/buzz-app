@@ -600,6 +600,10 @@ export function fakeNative(identities: AgentIdentity[] = []) {
     remember: vi.fn(async ({ pubkey }: Membership) =>
       event(`m${++published}`, { pubkey }),
     ),
+    memoryJournal: vi.fn<AgentsNative["memoryJournal"]>(async () => []),
+    tombstoneMemory: vi.fn<AgentsNative["tombstoneMemory"]>(
+      async ({ pubkey }) => event(`t${++published}`, { pubkey }),
+    ),
     claim: vi.fn(async (_: string) => true),
     release: vi.fn(async (_: string) => {}),
     keepAwake: vi.fn(async (_: boolean) => {}),

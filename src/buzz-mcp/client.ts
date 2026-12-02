@@ -201,8 +201,14 @@ export interface BuzzClient {
   /** The agent's memory entries, decrypted; only entry `slug` when given. */
   memories(slug?: string): Promise<Memories>;
   /** Writes entry `slug`, newer than the one it replaces (`after`, or 0);
-   * a `null` body deletes it. */
-  remember(slug: string, body: string | null, after: number): Promise<void>;
+   * a `null` body deletes it. `writer` is the plugin whose tool writes: only
+   * it writes in a namespace it claimed. */
+  remember(
+    slug: string,
+    body: string | null,
+    after: number,
+    writer?: string,
+  ): Promise<void>;
   /** The owner's sidebar workspaces, in a local run: their list, defaults,
    * one-use placement of a newly published conversation, and moves. */
   workspaces?: Readonly<{

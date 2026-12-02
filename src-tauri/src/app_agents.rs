@@ -3,9 +3,9 @@
 //! event, read, upload or memory write at a time, and native signs and sends it
 //! to the agent's community.
 use buzz_agent_controller::{
-    inline_picture, AppAgent, AppAgents, Carry, Credentials, OldStores, PlatformCredentials,
-    PortSource, Portables, ProtectionBinding, ProtectionDefaults, Published, Removal, Secret,
-    CREDENTIALS_BUSY,
+    inline_picture, lock_memory_claims, AppAgent, AppAgents, Carry, Credentials, JournalEntry,
+    OldStores, PlatformCredentials, PortSource, Portables, ProtectionBinding, ProtectionDefaults,
+    Published, Removal, Secret, WriteGuard, WriteKind, WriteState, CREDENTIALS_BUSY,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::agent_state::AgentState;
 use crate::federated_identity::{
     agent::{Admission, AgentTokens, Stamp},
     assertion,
@@ -572,7 +573,7 @@ fn open_lock(path: &Path) -> Result<File, String> {
 struct Removals {
     /// Counts page loads, so a hold taken for an earlier page is let go.
     page: u64,
-    held: HashMap<String, Removal>,
+    held: HashMap<String, Arc<Removal>>,
 }
 
 /// Runs blocking file and credential work off the async runtime.
@@ -939,7 +940,7 @@ pub(crate) async fn app_agent_hold_removal(
         if removals.page != page {
             return Err("The app reloaded while it was being removed".into());
         }
-        removals.held.insert(pubkey, removal);
+        removals.held.insert(pubkey, Arc::new(removal));
         Ok(())
     })
     .await
@@ -1508,22 +1509,311 @@ async fn save_media_admitted(
     })
 }
 
+/// The namespace a memory slug is in: `mem/<name>`. None for `core`.
+fn memory_namespace(slug: &str) -> Option<String> {
+    let mut parts = slug.split('/');
+    (parts.next() == Some("mem")).then(|| parts.next().map(|name| format!("mem/{name}")))?
+}
+
+/// What stands before a memory write is sent: it holds the agent's removal
+/// off, was refused if a plugin claimed its namespace and it isn't that
+/// plugin's, and, with a body, is journaled first. Holds the claims lock
+/// shared only until it is journaled, so a claim lands either before it was
+/// admitted or after it was recorded.
+struct Admitted {
+    _guard: WriteGuard,
+    signed: Value,
+    journaled: bool,
+}
+
+/// One memory write to admit.
+struct Write<'a> {
+    slug: &'a str,
+    body: Option<&'a str>,
+    after: u64,
+    /// The plugin whose tool writes it.
+    writer: Option<&'a str>,
+}
+
+fn admit_memory_write(
+    agents: &AppAgents,
+    claims: &AgentState,
+    agent: &AppAgent,
+    key: &Secret,
+    Write {
+        slug,
+        body,
+        after,
+        writer,
+    }: Write,
+) -> Result<Admitted, String> {
+    let _claims = lock_memory_claims(claims.agents_root()?, false)?;
+    let guard = agents.admit_write(&agent.pubkey, &agent.relay)?;
+    let namespace = memory_namespace(slug);
+    let owner = match &namespace {
+        Some(namespace) => claims.claim_owner(namespace)?,
+        None => None,
+    };
+    if let Some(owner) = &owner {
+        if writer != Some(owner.as_str()) {
+            return Err(format!(
+                "{} belongs to another plugin; only its own tools write there",
+                namespace.as_deref().unwrap_or_default()
+            ));
+        }
+    }
+    let signed = agent.memory(key, slug, body, after)?;
+    let journaled = body.is_some() && namespace.is_some();
+    if journaled {
+        let (Some(event_id), Some(created_at)) = (
+            signed.get("id").and_then(Value::as_str),
+            signed.get("created_at").and_then(Value::as_u64),
+        ) else {
+            return Err("Invalid agent event".into());
+        };
+        agents.memory_journal()?.record(JournalEntry {
+            relay: agent.relay.clone(),
+            pubkey: agent.pubkey.clone(),
+            slug: slug.to_owned(),
+            plugin: owner,
+            event_id: event_id.to_owned(),
+            created_at,
+            kind: WriteKind::Data,
+            state: WriteState::Pending,
+            event: None,
+        })?;
+    }
+    Ok(Admitted {
+        _guard: guard,
+        signed,
+        journaled,
+    })
+}
+
 /// Writes one memory entry, encrypted to the agent's owner; a null body
 /// deletes it. `after` is the `created_at` of the entry it replaces, or 0.
+/// A slug in a namespace a plugin claimed is written only by that plugin's
+/// own tools, which pass its id as `writer`.
+#[allow(clippy::too_many_arguments)] // Tauri passes each IPC field as an argument.
 #[tauri::command]
 pub(crate) async fn app_agent_remember(
     state: tauri::State<'_, AppAgentHost>,
+    claims: tauri::State<'_, AgentState>,
     pubkey: String,
     relay: String,
     slug: String,
     body: Option<String>,
     after: u64,
+    writer: Option<String>,
 ) -> Result<Value, String> {
     let (agent, key, evidence) = state.signer(pubkey, relay).await?;
-    let signed = agent.memory(&key, &slug, body.as_deref(), after)?;
-    evidence
-        .run(true, post(&agent, &key, evidence.header(), signed))
-        .await
+    let agents = state.agents.clone()?;
+    let admitted = {
+        let (agents, claims, agent, key, slug, body, writer) = (
+            agents.clone(),
+            claims.inner().clone(),
+            agent.clone(),
+            key.clone(),
+            slug.clone(),
+            body.clone(),
+            writer.clone(),
+        );
+        blocking(move || {
+            admit_memory_write(
+                &agents,
+                &claims,
+                &agent,
+                &key,
+                Write {
+                    slug: &slug,
+                    body: body.as_deref(),
+                    after,
+                    writer: writer.as_deref(),
+                },
+            )
+        })
+        .await?
+    };
+    let event_id = admitted.signed["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let started = std::sync::atomic::AtomicBool::new(false);
+    let settle = |state: WriteState| {
+        let (agents, pubkey, event_id) = (agents.clone(), agent.pubkey.clone(), event_id.clone());
+        async move {
+            if admitted.journaled {
+                let _ =
+                    blocking(move || agents.memory_journal()?.settle(&pubkey, &event_id, state))
+                        .await;
+            }
+        }
+    };
+    let result = evidence
+        .run(true, async {
+            started.store(true, std::sync::atomic::Ordering::SeqCst);
+            let sent = post_event(&agent, &key, evidence.header(), &admitted.signed).await;
+            match &sent {
+                Ok(_) => settle(WriteState::Confirmed).await,
+                Err(failed) if failed.refused => settle(WriteState::Refused).await,
+                Err(_) => {}
+            }
+            sent.map(|_| admitted.signed.clone())
+                .map_err(|failed| failed.message)
+        })
+        .await;
+    // Never sent, so no later landing to wait for.
+    if result.is_err() && !started.load(std::sync::atomic::Ordering::SeqCst) {
+        settle(WriteState::Refused).await;
+    }
+    result
+}
+
+fn held_removal(host: &AppAgentHost, pubkey: &str, relay: &str) -> Result<Arc<Removal>, String> {
+    host.removals()
+        .held
+        .get(pubkey)
+        .filter(|removal| removal.is(pubkey, relay))
+        .cloned()
+        .ok_or_else(|| "Its removal from that community isn't held by this app".into())
+}
+
+/// The memory entries this app has written, or may have, for the agent in
+/// the community at `relay`, or in every community without one.
+#[tauri::command]
+pub(crate) async fn app_agent_memory_journal(
+    state: tauri::State<'_, AppAgentHost>,
+    pubkey: String,
+    relay: Option<String>,
+) -> Result<Vec<JournalEntry>, String> {
+    let agents = state.agents.clone()?;
+    blocking(move || agents.memory_entries(&pubkey, relay.as_deref())).await
+}
+
+/// What stands at one memory address on the community.
+#[derive(Debug, PartialEq)]
+enum Head {
+    Absent,
+    Live(String),
+    Deleted,
+}
+
+/// The newest event at `address` among `events`, by NIP-01 order, and whether
+/// it holds an entry or deletes it.
+fn memory_head(key: &Secret, owner: &str, pubkey: &str, address: &str, events: &Value) -> Head {
+    let newest = events
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| {
+            event["kind"] == 30174
+                && event["pubkey"] == pubkey
+                && event["tags"].as_array().is_some_and(|tags| {
+                    tags.iter()
+                        .any(|tag| tag[0] == "d" && tag[1].as_str() == Some(address))
+                })
+        })
+        .min_by(|a, b| {
+            b["created_at"]
+                .as_u64()
+                .cmp(&a["created_at"].as_u64())
+                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        });
+    let Some(event) = newest else {
+        return Head::Absent;
+    };
+    let id = event["id"].as_str().unwrap_or_default().to_owned();
+    let live = event["content"]
+        .as_str()
+        .and_then(|content| key.nip44_decrypt(owner, content).ok())
+        .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
+        .is_none_or(|plain| !plain["value"].is_null() || plain.get("profile").is_some());
+    if live {
+        Head::Live(id)
+    } else {
+        Head::Deleted
+    }
+}
+
+/// Refuses unless the address still stands as the cleanup read it: the entry
+/// with id `expected`, or, with none, nothing live.
+fn check_head(head: &Head, expected: Option<&str>) -> Result<(), String> {
+    match (head, expected) {
+        (Head::Live(id), Some(expected)) if id == expected => Ok(()),
+        (Head::Absent | Head::Deleted, None) => Ok(()),
+        _ => Err("Its memory entry changed while it was being deleted. Delete it again".into()),
+    }
+}
+
+/// Deletes one memory entry as the agent, while this page holds its removal.
+/// `head` is the id of the live entry read there, or none where nothing is
+/// live and the deletion only covers writes that may still land. The relay
+/// is read again under the removal, so a write that is not the entry read is
+/// never overwritten, and the deletion is newer than `after` and every write
+/// journaled at the slug. Sent as recorded: after a crash, the same event.
+#[tauri::command]
+pub(crate) async fn app_agent_tombstone_memory(
+    state: tauri::State<'_, AppAgentHost>,
+    pubkey: String,
+    relay: String,
+    slug: String,
+    head: Option<String>,
+    after: u64,
+) -> Result<Value, String> {
+    let removal = held_removal(&state, &pubkey, &relay)?;
+    let (agent, key, evidence) = state.signer(pubkey.clone(), relay).await?;
+    let agents = state.agents.clone()?;
+    let address = key.memory_d_tag(&agent.owner, &slug)?;
+    let filter = serde_json::json!({
+        "kinds": [30174], "authors": [agent.pubkey], "#d": [address], "limit": 8,
+    });
+    let events = evidence
+        .run(false, read(&agent, &key, evidence.header(), &[filter]))
+        .await?;
+    check_head(
+        &memory_head(&key, &agent.owner, &agent.pubkey, &address, &events),
+        head.as_deref(),
+    )?;
+    let signed = {
+        let (agents, agent, key, slug) = (agents.clone(), agent.clone(), key.clone(), slug.clone());
+        blocking(move || {
+            if let Some(id) = head {
+                agents
+                    .memory_journal()?
+                    .settle(&agent.pubkey, &id, WriteState::Confirmed)?;
+            }
+            agents.memory_journal()?.prepare_tombstone(
+                &agent.pubkey,
+                &agent.relay,
+                &slug,
+                after,
+                |after| agent.memory(&key, &slug, None, after),
+            )
+        })
+        .await?
+    };
+    let event_id = signed["id"].as_str().unwrap_or_default().to_owned();
+    let settle = |state: WriteState| {
+        let (agents, pubkey, event_id) = (agents.clone(), agent.pubkey.clone(), event_id.clone());
+        async move {
+            let _ =
+                blocking(move || agents.memory_journal()?.settle(&pubkey, &event_id, state)).await;
+        }
+    };
+    let result = evidence
+        .run(true, async {
+            let sent = post_event(&agent, &key, evidence.header(), &signed).await;
+            match &sent {
+                Ok(_) => settle(WriteState::Confirmed).await,
+                Err(failed) if failed.refused => settle(WriteState::Refused).await,
+                Err(_) => {}
+            }
+            sent.map(|_| signed.clone())
+                .map_err(|failed| failed.message)
+        })
+        .await;
+    drop(removal);
+    result
 }
 
 /// Adds the agent's NIP-FI assertion, beside its NIP-98 `Authorization`, for
@@ -1580,50 +1870,90 @@ fn reason(status: reqwest::StatusCode, body: &[u8]) -> String {
         .unwrap_or_else(|| format!("status {}", status.as_u16()))
 }
 
+/// Why an event was not confirmed, and whether the community definitely
+/// refused it, so it can never be stored later.
+struct PostFailed {
+    message: String,
+    refused: bool,
+}
+
+/// Whether a status is the community refusing the event, rather than
+/// something that may have happened after it stored it.
+fn refusal(status: reqwest::StatusCode) -> bool {
+    status.is_client_error() && !matches!(status.as_u16(), 408 | 425 | 429)
+}
+
 async fn post(
     agent: &AppAgent,
     key: &Secret,
     evidence: Option<&str>,
     signed: Value,
 ) -> Result<Value, String> {
+    post_event(agent, key, evidence, &signed)
+        .await
+        .map(|_| signed)
+        .map_err(|failed| failed.message)
+}
+
+async fn post_event(
+    agent: &AppAgent,
+    key: &Secret,
+    evidence: Option<&str>,
+    signed: &Value,
+) -> Result<(), PostFailed> {
+    let unconfirmed = |event_id: &str| PostFailed {
+        message: format!(
+            "Agent event {event_id} unconfirmed; it may or may not have been accepted"
+        ),
+        refused: false,
+    };
+    let failed = |message: String| PostFailed {
+        message,
+        refused: false,
+    };
     let event_id = signed
         .get("id")
         .and_then(Value::as_str)
-        .ok_or("Invalid agent event")?
+        .ok_or_else(|| failed("Invalid agent event".into()))?
         .to_owned();
-    let bytes = serde_json::to_vec(&signed).map_err(|_| "Could not encode agent event")?;
-    let response = attach(client()?.post(agent.events_url()), evidence)
+    let bytes =
+        serde_json::to_vec(signed).map_err(|_| failed("Could not encode agent event".into()))?;
+    let client = client().map_err(&failed)?;
+    let url = agent.events_url();
+    let authorization =
+        authorization(agent.http_auth(key, &url, &bytes).map_err(&failed)?).map_err(&failed)?;
+    let response = attach(client.post(&url), evidence)
         .timeout(Duration::from_secs(20))
         .header("Content-Type", "application/json")
-        .header(
-            "Authorization",
-            authorization(agent.http_auth(key, &agent.events_url(), &bytes)?)?,
-        )
+        .header("Authorization", authorization)
         .header("x-auth-tag", &agent.auth)
         .body(bytes)
         .send()
         .await
-        .map_err(|_| {
-            format!("Agent event {event_id} unconfirmed; it may or may not have been accepted")
-        })?;
+        .map_err(|_| unconfirmed(&event_id))?;
     let status = response.status();
     let body = response.bytes().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(format!(
-            "The community refused the agent event: {}",
-            reason(status, &body)
-        ));
+        return Err(PostFailed {
+            message: format!(
+                "The community refused the agent event: {}",
+                reason(status, &body)
+            ),
+            refused: refusal(status),
+        });
     }
     let receipt: Value =
         serde_json::from_slice(&body[..body.len().min(16 * 1024)]).unwrap_or(Value::Null);
+    let receipt_id = receipt.get("event_id").and_then(Value::as_str);
     if receipt.get("accepted").and_then(Value::as_bool) != Some(true)
-        || receipt.get("event_id").and_then(Value::as_str) != Some(event_id.as_str())
+        || receipt_id != Some(event_id.as_str())
     {
-        return Err(format!(
-            "Agent event {event_id} unconfirmed; it may or may not have been accepted"
-        ));
+        let mut failure = unconfirmed(&event_id);
+        failure.refused = receipt.get("accepted").and_then(Value::as_bool) == Some(false)
+            && receipt_id == Some(event_id.as_str());
+        return Err(failure);
     }
-    Ok(signed)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1871,7 +2201,7 @@ mod tests {
         host.keys().insert(agent.pubkey.clone(), Arc::new(key));
         host.removals().held.insert(
             agent.pubkey.clone(),
-            agents.hold_removal(&agent.pubkey, &agent.relay).unwrap(),
+            Arc::new(agents.hold_removal(&agent.pubkey, &agent.relay).unwrap()),
         );
         let turn = host.profile_turn(&agent.pubkey);
         let publishing = turn.lock().await;
@@ -1885,7 +2215,7 @@ mod tests {
         host.page_load();
         host.removals().held.insert(
             agent.pubkey.clone(),
-            agents.hold_removal(&agent.pubkey, &agent.relay).unwrap(),
+            Arc::new(agents.hold_removal(&agent.pubkey, &agent.relay).unwrap()),
         );
         drop(publishing);
         assert_eq!(
@@ -1970,7 +2300,9 @@ mod tests {
         let agents = host.agents().unwrap();
         agents.begin_delete(&agent.pubkey).unwrap();
         let removal = agents.hold_removal(&agent.pubkey, &agent.relay).unwrap();
-        host.removals().held.insert(agent.pubkey.clone(), removal);
+        host.removals()
+            .held
+            .insert(agent.pubkey.clone(), Arc::new(removal));
     }
 
     #[tokio::test]
@@ -2116,7 +2448,9 @@ mod tests {
         // Leaving one of two communities keeps it.
         agents.begin_leave(&other.pubkey, &other.relay).unwrap();
         let removal = agents.hold_removal(&other.pubkey, &other.relay).unwrap();
-        host.removals().held.insert(other.pubkey.clone(), removal);
+        host.removals()
+            .held
+            .insert(other.pubkey.clone(), Arc::new(removal));
         host.delete(other.pubkey.clone(), other.relay.clone(), &envs)
             .await
             .unwrap();
@@ -2173,7 +2507,9 @@ mod tests {
 
         agents.begin_leave(&other.pubkey, &other.relay).unwrap();
         let removal = agents.hold_removal(&other.pubkey, &other.relay).unwrap();
-        host.removals().held.insert(other.pubkey.clone(), removal);
+        host.removals()
+            .held
+            .insert(other.pubkey.clone(), Arc::new(removal));
         host.delete(
             other.pubkey.clone(),
             other.relay.clone(),
@@ -2327,6 +2663,217 @@ mod tests {
             joining: false,
             protection: None,
             protection_revision: 0,
+        }
+    }
+
+    const CLAIM: &str = "buzz.agents.registered-memory.v1:mem/ngoodger_private-tables";
+    const TABLES: &str = "ngoodger.private-tables";
+
+    /// An agent saved under `root`, and the state beside it.
+    fn writer_fixture(root: &Path) -> (AppAgents, AgentState, AppAgent, Arc<Secret>) {
+        let key = Arc::new(Secret::generate().unwrap());
+        let owner = Secret::generate().unwrap();
+        let agent = AppAgent {
+            owner: owner.pubkey().into(),
+            ..agent_at("wss://relay.example".into(), &key)
+        };
+        let path = root.join("agents/identities.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&[&agent]).unwrap()).unwrap();
+        let state = AgentState::new(Ok(root.join("agents/state")));
+        (AppAgents::open(path), state, agent, key)
+    }
+    fn admit(
+        (agents, state, agent, key): &(AppAgents, AgentState, AppAgent, Arc<Secret>),
+        slug: &str,
+        body: Option<&str>,
+        writer: Option<&str>,
+    ) -> Result<Admitted, String> {
+        admit_memory_write(
+            agents,
+            state,
+            agent,
+            key,
+            Write {
+                slug,
+                body,
+                after: 0,
+                writer,
+            },
+        )
+    }
+
+    #[test]
+    fn a_write_in_a_claimed_namespace_is_admitted_only_for_its_plugin_and_is_journaled_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = writer_fixture(dir.path());
+        let slug = "mem/ngoodger_private-tables/a";
+        let journal = || fixture.0.memory_entries(&fixture.2.pubkey, None).unwrap();
+
+        // Before the claim, any write is admitted, and no plugin owns it.
+        let before = admit(&fixture, slug, Some("{}"), None).unwrap();
+        assert!(before.journaled);
+        let [first] = journal().try_into().unwrap();
+        assert_eq!(
+            (
+                first.plugin.as_deref(),
+                first.state,
+                first.event_id.as_str()
+            ),
+            (
+                None,
+                WriteState::Pending,
+                before.signed["id"].as_str().unwrap()
+            )
+        );
+        assert_eq!(first.relay, "wss://relay.example");
+        assert!(!admit(&fixture, "core", Some("{}"), None).unwrap().journaled);
+
+        fixture.1.add(CLAIM, TABLES).unwrap();
+        for writer in [None, Some("someone.else")] {
+            let error = admit(&fixture, slug, Some("{}"), writer)
+                .err()
+                .expect("refused");
+            assert!(error.contains("belongs to another plugin"), "{error}");
+            assert!(admit(&fixture, slug, None, writer).is_err());
+        }
+        // Another namespace is not claimed.
+        assert!(admit(&fixture, "mem/other/a", Some("{}"), None).is_ok());
+        let owned = admit(&fixture, slug, Some("{}"), Some(TABLES)).unwrap();
+        let written = journal();
+        let last = written.iter().find(|entry| entry.plugin.is_some()).unwrap();
+        assert_eq!(
+            (last.plugin.as_deref(), last.event_id.as_str()),
+            (Some(TABLES), owned.signed["id"].as_str().unwrap())
+        );
+        // Refused writes left nothing journaled.
+        assert_eq!(written.len(), 3);
+        // A deletion by the plugin is a write too, but needs no journal.
+        assert!(!admit(&fixture, slug, None, Some(TABLES)).unwrap().journaled);
+    }
+
+    #[test]
+    fn a_write_is_refused_once_its_agent_is_being_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = writer_fixture(dir.path());
+        fixture.0.begin_delete(&fixture.2.pubkey).unwrap();
+        let error = admit(&fixture, "mem/a", Some("{}"), None).err().unwrap();
+        assert!(error.contains("being removed"), "{error}");
+        assert!(fixture
+            .0
+            .memory_entries(&fixture.2.pubkey, None)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn saving_a_claim_waits_for_a_write_being_admitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = writer_fixture(dir.path());
+        let admitting = lock_memory_claims(fixture.1.agents_root().unwrap(), false).unwrap();
+        let claim = {
+            let state = fixture.1.clone();
+            std::thread::spawn(move || state.add(CLAIM, TABLES))
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!claim.is_finished());
+        assert_eq!(
+            fixture
+                .1
+                .claim_owner("mem/ngoodger_private-tables")
+                .unwrap(),
+            None
+        );
+        drop(admitting);
+        claim.join().unwrap().unwrap();
+        assert_eq!(
+            fixture
+                .1
+                .claim_owner("mem/ngoodger_private-tables")
+                .unwrap()
+                .as_deref(),
+            Some(TABLES)
+        );
+    }
+
+    #[test]
+    fn a_deletion_checks_the_entry_it_read_and_is_never_taken_for_one_it_did_not() {
+        let agent = Secret::generate().unwrap();
+        let owner = Secret::generate().unwrap();
+        let address = agent.memory_d_tag(owner.pubkey(), "mem/a/x").unwrap();
+        let event = |body: Option<&str>, at: u64| {
+            agent
+                .memory_event(owner.pubkey(), "mem/a/x", body, at)
+                .unwrap()
+        };
+        let id = |event: &Value| event["id"].as_str().unwrap().to_owned();
+        let (live, deleted) = (event(Some("x"), 10), event(None, 11));
+        let head = |events: Vec<Value>| {
+            memory_head(
+                &agent,
+                owner.pubkey(),
+                agent.pubkey(),
+                &address,
+                &Value::Array(events),
+            )
+        };
+        assert_eq!(head(vec![]), Head::Absent);
+        assert_eq!(head(vec![live.clone()]), Head::Live(id(&live)));
+        assert_eq!(head(vec![live.clone(), deleted.clone()]), Head::Deleted);
+        assert_eq!(head(vec![deleted.clone(), live.clone()]), Head::Deleted);
+        // Another address, or another author, is not this one.
+        let other = Secret::generate().unwrap();
+        let elsewhere = other
+            .memory_event(owner.pubkey(), "mem/a/x", Some("x"), 50)
+            .unwrap();
+        assert_eq!(head(vec![live.clone(), elsewhere]), Head::Live(id(&live)));
+
+        let entry = Head::Live("a".into());
+        assert!(check_head(&entry, Some("a")).is_ok());
+        assert!(check_head(&entry, Some("b")).is_err());
+        assert!(check_head(&entry, None).is_err());
+        for none in [Head::Absent, Head::Deleted] {
+            assert!(check_head(&none, None).is_ok());
+            assert!(check_head(&none, Some("a")).is_err());
+        }
+    }
+
+    #[test]
+    fn a_deletion_of_memory_needs_the_removal_this_app_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = Secret::generate().unwrap();
+        let agent = agent_at("wss://relay.example".into(), &key);
+        let host = AppAgentHost::holding(
+            dir.path().join("identities.json"),
+            &agent,
+            key,
+            AgentTokens::unconfigured(),
+        );
+        assert!(held_removal(&host, &agent.pubkey, &agent.relay).is_err());
+        hold_removal(&host, &agent);
+        let held = held_removal(&host, &agent.pubkey, &agent.relay).unwrap();
+        assert!(held_removal(&host, &agent.pubkey, "wss://other.example").is_err());
+        // Held by the deletion even if the page lets go of it meanwhile.
+        host.removals().held.remove(&agent.pubkey);
+        assert!(host
+            .agents()
+            .unwrap()
+            .admit_write(&agent.pubkey, &agent.relay)
+            .is_err());
+        assert!(AppAgents::open(dir.path().join("identities.json"))
+            .hold_removal_within(&agent.pubkey, &agent.relay, Duration::ZERO)
+            .is_err());
+        drop(held);
+    }
+
+    #[test]
+    fn only_a_definite_refusal_settles_a_write_as_refused() {
+        use reqwest::StatusCode;
+        for status in [400, 401, 403, 413, 422] {
+            assert!(refusal(StatusCode::from_u16(status).unwrap()), "{status}");
+        }
+        for status in [408, 425, 429, 500, 502, 503, 504] {
+            assert!(!refusal(StatusCode::from_u16(status).unwrap()), "{status}");
         }
     }
 
@@ -2742,7 +3289,9 @@ mod tests {
             let agents = host.agents().unwrap();
             agents.begin_leave(&old.pubkey, &old.relay).unwrap();
             let removal = agents.hold_removal(&old.pubkey, &old.relay).unwrap();
-            host.removals().held.insert(old.pubkey.clone(), removal);
+            host.removals()
+                .held
+                .insert(old.pubkey.clone(), Arc::new(removal));
             host.delete(
                 old.pubkey.clone(),
                 old.relay.clone(),

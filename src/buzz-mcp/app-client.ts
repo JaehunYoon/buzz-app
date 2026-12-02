@@ -308,9 +308,9 @@ export function appClient(
       check();
       return result;
     },
-    remember: async (slug, body, after) => {
+    remember: async (slug, body, after, writer) => {
       check();
-      await agent.remember(slug, body, after);
+      await agent.remember(slug, body, after, writer);
       check();
       options.remembered?.();
     },

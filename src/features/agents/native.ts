@@ -123,6 +123,21 @@ export type AgentMedia = Readonly<{
 }>;
 /** A repository's URL and the `Authorization` header Git sends there. */
 export type GitAuth = Readonly<{ url: string; header: string }>;
+/** One memory write the app signed for an agent, recorded before it was sent.
+ * `data` is an entry a tool or the agent wrote, by `plugin` when that plugin
+ * claimed its namespace; `tombstone` a deletion Delete signed itself.
+ * `state` is what the community answered: `pending` when nothing is known,
+ * as after a lost reply or a crash, so the event may still land. */
+export type MemoryWrite = Readonly<{
+  relay: string;
+  pubkey: string;
+  slug: string;
+  plugin: string | null;
+  eventId: string;
+  createdAt: number;
+  kind: "data" | "tombstone";
+  state: "pending" | "confirmed" | "refused";
+}>;
 export type AgentsNative = {
   list(): Promise<readonly AgentIdentity[]>;
   /** Generates a key, has the signed-in owner attest it, and saves both. */
@@ -221,11 +236,32 @@ export type AgentsNative = {
    * authorizes it there as the agent for a minute. */
   gitAuth(member: Membership, owner: string, repo: string): Promise<GitAuth>;
   /** Writes memory entry `slug`, encrypted to the owner, newer than `after`;
-   * a `null` body deletes it. */
+   * a `null` body deletes it. A slug in a namespace a plugin claimed is
+   * written only with that plugin's id as `writer`. */
   remember(
     member: Membership,
     slug: string,
     body: string | null,
+    after: number,
+    writer?: string,
+  ): Promise<RelayEvent>;
+  /** The memory writes it has made, or may have, in one community, or in
+   * every one without it: each recorded before it was sent, with what the
+   * community answered. */
+  memoryJournal(
+    pubkey: string,
+    relay?: string,
+  ): Promise<readonly MemoryWrite[]>;
+  /** Deletes memory entry `slug` while this app holds its removal from the
+   * community. `head` is the event id of the live entry that was read, or
+   * `null` where nothing is live and the deletion only covers writes that
+   * may still land. Refused if the community's entry is not that one. Its
+   * event is newer than `after` and every journaled write there, and is
+   * recorded before it is sent, so a retry resends the same event. */
+  tombstoneMemory(
+    member: Membership,
+    slug: string,
+    head: string | null,
     after: number,
   ): Promise<RelayEvent>;
   /** Publishes its name and picture as its profile in one community unless
@@ -358,8 +394,42 @@ export const nativeAgents = (): AgentsNative | undefined =>
           invoke("app_agent_media", { pubkey, relay, url }),
         gitAuth: ({ pubkey, relay }, owner, repo) =>
           invoke("app_agent_git_auth", { pubkey, relay, owner, repo }),
-        remember: ({ pubkey, relay }, slug, body, after) =>
-          invoke("app_agent_remember", { pubkey, relay, slug, body, after }),
+        remember: ({ pubkey, relay }, slug, body, after, writer) =>
+          invoke("app_agent_remember", {
+            pubkey,
+            relay,
+            slug,
+            body,
+            after,
+            writer: writer ?? null,
+          }),
+        memoryJournal: async (pubkey, relay) =>
+          (
+            await invoke<
+              readonly {
+                relay: string;
+                pubkey: string;
+                slug: string;
+                plugin: string | null;
+                event_id: string;
+                created_at: number;
+                kind: MemoryWrite["kind"];
+                state: MemoryWrite["state"];
+              }[]
+            >("app_agent_memory_journal", { pubkey, relay: relay ?? null })
+          ).map(({ event_id, created_at, ...write }) => ({
+            ...write,
+            eventId: event_id,
+            createdAt: created_at,
+          })),
+        tombstoneMemory: ({ pubkey, relay }, slug, head, after) =>
+          invoke("app_agent_tombstone_memory", {
+            pubkey,
+            relay,
+            slug,
+            head,
+            after,
+          }),
         publishProfile: ({ pubkey, relay }, force) =>
           invoke("app_agent_publish_profile", { pubkey, relay, force }),
         claim: (pubkey, revision) =>

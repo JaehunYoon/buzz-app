@@ -151,6 +151,8 @@ function provideAgents(
     media: vi.fn(),
     gitAuth: vi.fn(),
     remember: vi.fn(),
+    memoryJournal: vi.fn(async () => []),
+    tombstoneMemory: vi.fn(),
     claim: async () => true,
     release: vi.fn(),
     keepAwake: vi.fn(async () => {}),

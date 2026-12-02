@@ -1903,3 +1903,89 @@ fn the_last_membership_ignores_unfinished_joins_and_counts_live_ones() {
     assert!(!agents.is_last_membership(&agent.pubkey, RELAY).unwrap());
     assert!(!agents.is_last_membership(&agent.pubkey, OTHER).unwrap());
 }
+
+#[test]
+fn a_removal_waits_for_writes_in_flight_and_refuses_new_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    let short = std::time::Duration::from_millis(100);
+
+    // Not yet deleting: a write is admitted, and Delete can't start.
+    let write = agents.admit_write(&agent.pubkey, RELAY).unwrap();
+    agents.begin_delete(&agent.pubkey).unwrap();
+    let started = std::time::Instant::now();
+    let busy = agents
+        .hold_removal_within(&agent.pubkey, RELAY, short)
+        .unwrap_err();
+    assert!(started.elapsed() >= short);
+    assert!(busy.contains("memory write"), "{busy}");
+
+    // It waits for the write to finish, rather than failing, if it does so in time.
+    let waiting = {
+        let agents = agents.clone();
+        let pubkey = agent.pubkey.clone();
+        std::thread::spawn(move || {
+            agents.hold_removal_within(&pubkey, RELAY, std::time::Duration::from_secs(10))
+        })
+    };
+    std::thread::sleep(short);
+    assert!(!waiting.is_finished());
+    drop(write);
+    let removal = waiting.join().unwrap().unwrap();
+
+    // Held, it admits no write; deleting ones are refused with it released too.
+    assert!(agents.admit_write(&agent.pubkey, RELAY).is_err());
+    drop(removal);
+    assert!(agents.admit_write(&agent.pubkey, RELAY).is_err());
+}
+
+#[test]
+fn another_copys_removal_is_refused_without_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    agents.begin_delete(&agent.pubkey).unwrap();
+    let _held = agents.hold_removal(&agent.pubkey, RELAY).unwrap();
+    let started = std::time::Instant::now();
+    let error = AppAgents::open(dir.path().join("agents/identities.json"))
+        .hold_removal(&agent.pubkey, RELAY)
+        .unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(error.contains("another copy"), "{error}");
+}
+
+#[test]
+fn the_journal_goes_with_the_last_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    agents
+        .memory_journal()
+        .unwrap()
+        .record(crate::JournalEntry {
+            relay: RELAY.into(),
+            pubkey: agent.pubkey.clone(),
+            slug: "mem/a/x".into(),
+            plugin: Some("a".into()),
+            event_id: "1".into(),
+            created_at: 5,
+            kind: crate::WriteKind::Data,
+            state: crate::WriteState::Pending,
+            event: None,
+        })
+        .unwrap();
+    assert_eq!(
+        agents
+            .memory_entries(&agent.pubkey, Some(RELAY))
+            .unwrap()
+            .len(),
+        1
+    );
+    agents.begin_delete(&agent.pubkey).unwrap();
+    remove(&agents, &agent.pubkey, RELAY, &credentials).unwrap();
+    assert!(agents
+        .memory_entries(&agent.pubkey, None)
+        .unwrap()
+        .is_empty());
+}

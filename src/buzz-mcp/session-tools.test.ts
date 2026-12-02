@@ -288,3 +288,38 @@ it("never hands a plugin's tool or operation the owner's workspaces", async () =
   expect(seen).toHaveLength(2);
   for (const plugin of seen) expect(plugin).not.toHaveProperty("workspaces");
 });
+
+it("saves a plugin tool's memory as that plugin, whatever the tool passes", async () => {
+  const remember = vi.fn(async () => {});
+  const client = { remember } as unknown as import("./client").BuzzClient;
+  const save = async (added: AddedTool) => {
+    await callSessionTool(client, {}, "plugin_write", {}, [added]);
+  };
+  await save({
+    ...tool("plugin_write"),
+    plugin: "ngoodger.private-tables",
+    call: async (buzz) => {
+      await (buzz.remember as (...args: unknown[]) => Promise<void>)(
+        "mem/ngoodger_private-tables/a",
+        "x",
+        3,
+        "someone.else",
+      );
+      return "done";
+    },
+  });
+  expect(remember).toHaveBeenLastCalledWith(
+    "mem/ngoodger_private-tables/a",
+    "x",
+    3,
+    "ngoodger.private-tables",
+  );
+  await save({
+    ...tool("plugin_write"),
+    call: async (buzz) => {
+      await buzz.remember("mem/a", null, 0);
+      return "done";
+    },
+  });
+  expect(remember).toHaveBeenLastCalledWith("mem/a", null, 0, undefined);
+});

@@ -49,6 +49,9 @@ export type AddedTool = Readonly<{
   inputSchema: Readonly<Record<string, unknown>>;
   /** A provider operation checked with these exact tool arguments. */
   operation?: AgentToolOperation;
+  /** The installed plugin that added it, set by the app, never by the plugin:
+   * the writer of the memory its calls save. */
+  plugin?: string;
   /** Runs as the agent in `context`. Use `client.signal` to cancel waits and
    * check it before external writes. A throw is a tool error for the agent. */
   call(
@@ -254,7 +257,15 @@ async function dispatchSessionTool(
     // A plugin's tool doesn't get the agent's device settings, Bestie or
     // the owner's workspaces.
     const { settings: _, bestie: __, workspaces: ___, ...plugin } = client;
-    return tool.call(plugin, context, args);
+    return tool.call(
+      {
+        ...plugin,
+        remember: (slug, body, after) =>
+          client.remember(slug, body, after, tool.plugin),
+      },
+      context,
+      args,
+    );
   }
   if (isSoloWorkerTool(name)) return callSoloWorkerTool(client, name, args);
   if (isPluginTool(name)) return callPluginTool(client, context, name, args);

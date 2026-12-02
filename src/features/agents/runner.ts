@@ -4205,9 +4205,20 @@ export class AgentRunners {
           lifetime.throwIfAborted();
           return this.require().gitAuth(agent, owner, repo);
         },
-        remember: async (slug: string, body: string | null, after: number) => {
+        remember: async (
+          slug: string,
+          body: string | null,
+          after: number,
+          writer?: string,
+        ) => {
           lifetime.throwIfAborted();
-          const event = await this.require().remember(agent, slug, body, after);
+          const event = await this.require().remember(
+            agent,
+            slug,
+            body,
+            after,
+            ...(writer === undefined ? [] : [writer]),
+          );
           this.host.remembered(agent.key, slug, body);
           return event;
         },
