@@ -2544,7 +2544,10 @@ export function relayBrokerPlugin({
             }
             const headers = {
               "Content-Type": download ? "application/octet-stream" : mediaType,
-              "Cache-Control": "private, max-age=3600",
+              "Cache-Control":
+                url.searchParams.get("cache") === "no-store"
+                  ? "no-store"
+                  : "private, max-age=3600",
               "X-Content-Type-Options": "nosniff",
               ...(download ? { "Content-Disposition": "attachment" } : {}),
               ...(upstream.headers.get("content-length")

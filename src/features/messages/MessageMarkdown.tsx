@@ -725,6 +725,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           onOpen={clickable ? onOpenLink : undefined}
           signed={signed}
           handles={frozenHandles}
+          media={media}
         />
       );
     };

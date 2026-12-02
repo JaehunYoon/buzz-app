@@ -28,6 +28,7 @@ import {
   type LiveSubscription,
 } from "./live";
 import { yieldToHost } from "./yield";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const MAX_FRAME = 8 * 1024 * 1024;
 const MAX_RETRY_MS = 30_000;
@@ -975,7 +976,7 @@ function liveSnapshot(value: unknown): LiveSnapshot {
   }
   return Object.freeze({
     ...snapshot,
-    routes: Object.freeze(
+    routes: freezeArray(
       snapshot.routes.map((route) => Object.freeze({ ...route })),
     ),
   });

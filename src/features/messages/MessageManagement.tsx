@@ -213,9 +213,11 @@ export function useMessageKeyActions(session: RelaySession) {
 }
 
 /** Your own messages and coordination between agents are never unread, so
- * they have no read state. */
+ * they have no read state. A workflow you own posts as you but isn't you, so
+ * its output keeps read state like anyone else's. */
 const readable = (row: ChannelMessage, session: RelaySession) =>
-  row.audience !== "agents" && row.authorId !== session.viewer;
+  row.audience !== "agents" &&
+  (row.authorId !== session.viewer || !!row.workflowOwnerId);
 
 /** A failed or unconfirmed send is still this device's outbox intent. */
 const unsent = (row: ChannelMessage) =>

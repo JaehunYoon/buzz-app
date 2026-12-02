@@ -447,7 +447,6 @@ const BUILDERLAB_FI_ROUTES: &[&str] = &[
     "v1/buzz/communities",
     "v1/buzz/communities/archive",
     "v1/buzz/communities/unarchive",
-    "v1/buzz/communities/delete",
     "v1/buzz/communities/transfer",
     "v1/buzz/known-communities/list",
     "v1/buzz/known-communities/add",
@@ -3213,6 +3212,8 @@ mod tests {
                 "POST {base}v3/beekeeper/get-agent-session-messages"
             )));
             assert!(operations.contains(&format!("POST {base}v1/buzz/nsec-backups/status")));
+            // Plugins act with the native session, so community deletion stays on the web.
+            assert!(!operations.contains(&format!("POST {base}v1/buzz/communities/delete")));
             assert_eq!(operations.len(), super::BUILDERLAB_FI_ROUTES.len());
         }
         assert!(grants.commands.is_empty());

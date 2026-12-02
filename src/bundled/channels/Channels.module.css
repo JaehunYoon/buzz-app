@@ -125,6 +125,10 @@
   flex: 0 0 1.125rem;
   place-items: center;
 }
+.contributionCardBody {
+  max-height: min(24rem, 50vh);
+  overflow-y: auto;
+}
 .contributionNavigationItem {
   width: 100%;
   min-width: 0;

@@ -187,7 +187,6 @@ it("keeps permissions at most a minute old as the session is read, without retir
         capabilities: {
           can_use_remote_agents: false,
           can_use_builderlab_decisions: true,
-          can_delete_buzz_communities: true,
         },
       }),
     });

@@ -177,6 +177,7 @@ import {
   projectEvents,
   type VisibleEvent,
 } from "./projection";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type EventViewSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -1383,7 +1384,7 @@ export function createRelaySession(
           (channel, index) => channel === snapshot.channels[index],
         )
           ? snapshot.channels
-          : Object.freeze(projected),
+          : freezeArray(projected),
       });
       return activityChannelList;
     },
@@ -1632,7 +1633,7 @@ export function createRelaySession(
   const liveListeners = new Set<() => void>();
   let liveSnapshot: LiveSnapshot = Object.freeze({
     status: transport?.subscribe ? "connecting" : "unavailable",
-    routes: Object.freeze([]),
+    routes: freezeArray([]),
   });
   type Catchup = {
     generation: number;
@@ -1661,7 +1662,7 @@ export function createRelaySession(
   let liveView: LiveView = Object.freeze({
     ...liveSnapshot,
     roster: channels.roster(),
-    heads: Object.freeze([]),
+    heads: freezeArray([]),
   });
   const publishLive = () => {
     if (closed) return;
@@ -1674,7 +1675,7 @@ export function createRelaySession(
           }
         : {}),
       roster: channels.roster(),
-      heads: Object.freeze(
+      heads: freezeArray(
         [...catchups].map(([channelId, { state, error, transient }]) =>
           Object.freeze({
             channelId,
@@ -1711,7 +1712,7 @@ export function createRelaySession(
    * later echo of the same event. */
   function hearStarting(event: RelayEvent, channelId: string) {
     if (closed) return;
-    const batch = Object.freeze({ events: Object.freeze([event]), channelId });
+    const batch = Object.freeze({ events: freezeArray([event]), channelId });
     for (const listener of [...liveEventListeners, ...replayListeners]) {
       try {
         listener(batch);
@@ -2661,7 +2662,7 @@ export function createRelaySession(
           ? { ttlSeconds: input.ttlSeconds }
           : {}),
         ...(input.labels?.length
-          ? { labels: Object.freeze([...new Set(input.labels)]) }
+          ? { labels: freezeArray([...new Set(input.labels)]) }
           : {}),
         ...(input.system ? { system: true as const } : {}),
         migration: input.migration,
@@ -3386,7 +3387,7 @@ export function createRelaySession(
     agentActivity: activity.queries,
     agentMemories: memories.capability,
     archives: archives.queries,
-    media: (url: string, size?: "small", channel?: string) =>
+    media: (url: string, size?: "small", channel?: string | null) =>
       transport?.media(url, size, channel),
     /** A plugin may request writes from this same interface when the host supports them. */
     outbox: writes?.outbox,
@@ -4226,7 +4227,7 @@ export function createRelaySession(
         generation === liveGeneration
       ) {
         const batch = Object.freeze({
-          events: Object.freeze([...visible]),
+          events: freezeArray([...visible]),
           ...(provenance?.channelId ? { channelId: provenance.channelId } : {}),
           ...(replay ? { replay: true as const } : {}),
         });
@@ -4249,7 +4250,7 @@ export function createRelaySession(
       )
         return;
       const delivered = new Set<string>();
-      const incoming: readonly IncomingMessage[] = Object.freeze(
+      const incoming: readonly IncomingMessage[] = freezeArray(
         visible.flatMap((event) => {
           if (!candidates.has(event.id) || delivered.has(event.id)) return [];
           delivered.add(event.id);

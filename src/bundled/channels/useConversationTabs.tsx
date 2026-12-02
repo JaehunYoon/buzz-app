@@ -30,9 +30,11 @@ import {
 } from "../../features/conversation/ConfirmedChannel";
 import {
   BrowserIcon,
+  SidebarBottomIcon,
   ThreadIcon,
   InfoIcon,
 } from "../../shared/design-system/icons";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { parseBuzzLink } from "../../features/navigation/buzz-links";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { dmLabel } from "../inbox/dm-label";
@@ -95,6 +97,7 @@ export function useConversationTabs({
   navigation,
   routed,
   onCloseThread,
+  moveThreadInline,
   onRetryNavigation,
   conversationToolbar,
   onVisitPanel,
@@ -161,6 +164,14 @@ export function useConversationTabs({
     active: boolean,
     last: boolean,
   ): void;
+  /** Move inline: the thread's tab closes and the thread reads inline over
+   * its conversation. `can` says whether this page can hold it there now. */
+  moveThreadInline?:
+    | {
+        can(tab: Extract<Tab, { kind: "thread" }>): boolean;
+        run(tab: Extract<Tab, { kind: "thread" }>): void;
+      }
+    | undefined;
   onRetryNavigation?(): void;
   onVisitPanel?(entry: PanelOpening): void;
   onClosePanel?(entry: PanelOpening, remaining: PanelOpening[]): void;
@@ -559,7 +570,8 @@ export function useConversationTabs({
       else focusSplit.current = true;
     }
   };
-  const closeConversationTab = (id: string) => {
+  /** `inline`: the thread moves inline instead of closing. */
+  const closeConversationTab = (id: string, inline = false) => {
     const closing = tabState.tabs.find((tab) => tab.id === id);
     const wasActive =
       closing && tabPane(closing) === "main"
@@ -569,8 +581,9 @@ export function useConversationTabs({
     // Once its pane empties, the page's own focus return (to the opener) is
     // the last word; until then focus stays with the remaining tabs.
     const notify = (last: boolean) => {
-      if (closing?.kind === "thread")
-        onCloseThread?.(closing, !!wasActive, last);
+      if (closing?.kind !== "thread") return;
+      if (inline && moveThreadInline) moveThreadInline.run(closing);
+      else onCloseThread?.(closing, !!wasActive, last);
     };
     if (closing && tabPane(closing) === "main") {
       // The conversation remains; neighbours keep their order.
@@ -858,6 +871,14 @@ export function useConversationTabs({
   function tabItem(tab: Tab) {
     const target = tabChannel(tab);
     const openChannel = openInChannel(tab, target);
+    const moveInline =
+      tab.kind === "thread" && target && moveThreadInline?.can(tab)
+        ? () => closeConversationTab(tab.id, true)
+        : undefined;
+    const actions = [
+      ...(moveInline ? [{ label: "Move inline", run: moveInline }] : []),
+      ...(openChannel ? [{ label: "Open in channel", run: openChannel }] : []),
+    ];
     return {
       id: tab.id,
       label:
@@ -875,14 +896,25 @@ export function useConversationTabs({
       close: () => closeConversationTab(tab.id),
       ...(tab.kind === "conversation" &&
         target && { toolbar: conversationToolbar?.(target, openChannel) }),
+      // The way back from Move to side panel, where it was.
+      ...(moveInline && {
+        toolbar: (
+          <IconButton
+            hint="familiar"
+            size="toolbar"
+            aria-label="Move inline"
+            title="Move inline"
+            icon={<SidebarBottomIcon size="1rem" aria-hidden="true" />}
+            onClick={moveInline}
+          />
+        ),
+      }),
       ...(tab.kind === "thread" && {
         attentionRequest: tab.attentionRequest,
         move: (delta: -1 | 1) => moveBy(tab, delta),
         rename: (name: string) => tabState.renameTab(tab.id, name),
       }),
-      ...(openChannel && {
-        actions: [{ label: "Open in channel", run: openChannel }],
-      }),
+      ...(actions.length && { actions }),
       content: (
         <ConfirmedChannel
           session={queries}

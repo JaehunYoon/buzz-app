@@ -68,7 +68,7 @@ import { useMentionArchives } from "../../features/messages/use-mention-archives
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
 import type {
-  RegisteredSidebarSection,
+  RegisteredSidebarCard,
   SidebarSections,
 } from "../../features/channel-navigation/sidebar-sections-service";
 import {
@@ -149,7 +149,7 @@ import {
   recentAt,
 } from "./sidebar-sections";
 import { activityTranscript } from "./working-agents";
-import { SidebarContributionSection } from "../../features/channel-navigation/SidebarContributionSection";
+import { SidebarCard } from "../../features/channel-navigation/SidebarCard";
 import {
   ContributionBoundary,
   contributionKey,
@@ -208,7 +208,7 @@ type Inventory = {
 };
 
 const noSubscription = () => () => {};
-const emptyContributions: readonly RegisteredSidebarSection[] = [];
+const emptyContributions: readonly RegisteredSidebarCard[] = [];
 const noSidebarSections = () => emptyContributions;
 const emptyRowContributions: readonly RegisteredSidebarRows[] = [];
 const noSidebarRows = () => emptyRowContributions;
@@ -2520,7 +2520,7 @@ export function ChannelInventory({
                 title: entry.title,
                 defaultPosition: shownSections.length + index,
                 element: (
-                  <SidebarContributionSection
+                  <SidebarCard
                     key={entry.key}
                     entry={entry}
                     registry={contributedSections ?? emptySidebarSections}

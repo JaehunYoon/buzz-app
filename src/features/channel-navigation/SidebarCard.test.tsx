@@ -6,11 +6,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Navigation } from "../navigation/controller";
 import type { OpenTarget } from "../navigation/targets";
 import type {
-  RegisteredSidebarSection,
+  RegisteredSidebarCard,
+  SidebarSectionContribution,
   SidebarSectionRow,
   SidebarSections,
 } from "./sidebar-sections-service";
-import { SidebarContributionSection } from "./SidebarContributionSection";
+import { SidebarCard } from "./SidebarCard";
+import { sidebarRowsCard } from "./SidebarRowsCard";
 import { ChannelSidebarDnd } from "./ChannelSidebarDnd";
 
 const target: OpenTarget = { version: 1, kind: "home" };
@@ -36,15 +38,18 @@ function ThrowingIcon(): never {
 
 function makeEntry(
   id: string,
-  rows: RegisteredSidebarSection["rows"],
-): RegisteredSidebarSection {
+  rows: SidebarSectionContribution["rows"],
+  select: SidebarSectionContribution["select"] = () => target,
+): RegisteredSidebarCard {
   return {
-    version: 1,
-    id,
-    title: id === "good" ? "Good section" : "Broken section",
-    icon: "★",
-    rows,
-    select: () => target,
+    ...sidebarRowsCard({
+      version: 1,
+      id,
+      title: id === "good" ? "Good section" : "Broken section",
+      icon: "★",
+      rows,
+      select,
+    }),
     key: `fixture/${id}`,
     pluginId: "fixture",
     revision: "one",
@@ -65,7 +70,7 @@ it("isolates a contribution render failure and keeps sibling section actions usa
   const action = vi.fn().mockRejectedValue(new Error("fixture action failed"));
   let goodRows: readonly SidebarSectionRow[] = [row];
   const rowListeners = new Set<() => void>();
-  const good: RegisteredSidebarSection = {
+  const good: RegisteredSidebarCard = {
     ...makeEntry("good", {
       snapshot: () => goodRows,
       subscribe(listener) {
@@ -99,7 +104,7 @@ it("isolates a contribution render failure and keeps sibling section actions usa
       overlay={() => null}
     >
       {[broken, good].map((entry, index) => (
-        <SidebarContributionSection
+        <SidebarCard
           key={entry.key}
           entry={entry}
           registry={registry}
@@ -139,7 +144,7 @@ it("isolates a contribution render failure and keeps sibling section actions usa
 it("keeps failed header-action feedback visible while the section is collapsed", async () => {
   const action = vi.fn().mockRejectedValue(new Error("fixture action failed"));
   const rows: readonly SidebarSectionRow[] = [];
-  const entry: RegisteredSidebarSection = {
+  const entry: RegisteredSidebarCard = {
     ...makeEntry("good", {
       snapshot: () => rows,
       subscribe: () => () => {},
@@ -167,7 +172,7 @@ it("keeps failed header-action feedback visible while the section is collapsed",
       onReorder={() => {}}
       overlay={() => null}
     >
-      <SidebarContributionSection
+      <SidebarCard
         entry={entry}
         registry={registry}
         navigator={navigatorAt(target)}
@@ -232,16 +237,16 @@ it("selects an unscoped page row in its current community only", () => {
       scope: { ...scope, communityOrigin: "https://other.example" },
     },
   };
-  const entry: RegisteredSidebarSection = {
-    ...makeEntry("good", {
-      snapshot: () => rows,
-      subscribe: () => () => {},
-    }),
-    select: (item) => {
-      const destination = destinations[item.id];
-      if (!destination) throw new Error("Missing fixture destination");
-      return destination;
-    },
+  const entry: RegisteredSidebarCard = {
+    ...makeEntry(
+      "good",
+      { snapshot: () => rows, subscribe: () => () => {} },
+      (item) => {
+        const destination = destinations[item.id];
+        if (!destination) throw new Error("Missing fixture destination");
+        return destination;
+      },
+    ),
   };
   const registry: SidebarSections = {
     version: 1,
@@ -257,7 +262,7 @@ it("selects an unscoped page row in its current community only", () => {
       onReorder={() => {}}
       overlay={() => null}
     >
-      <SidebarContributionSection
+      <SidebarCard
         entry={entry}
         registry={registry}
         navigator={navigatorAt(target)}
@@ -312,13 +317,16 @@ it("keeps conversation-level rows selected through in-conversation navigation", 
       scope: { ...scope, communityOrigin: "https://other.example" },
     },
   };
-  const entry: RegisteredSidebarSection = {
-    ...makeEntry("good", { snapshot: () => rows, subscribe: () => () => {} }),
-    select: (item) => {
-      const destination = destinations[item.id];
-      if (!destination) throw new Error("Missing fixture destination");
-      return destination;
-    },
+  const entry: RegisteredSidebarCard = {
+    ...makeEntry(
+      "good",
+      { snapshot: () => rows, subscribe: () => () => {} },
+      (item) => {
+        const destination = destinations[item.id];
+        if (!destination) throw new Error("Missing fixture destination");
+        return destination;
+      },
+    ),
   };
   const registry: SidebarSections = {
     version: 1,
@@ -350,7 +358,7 @@ it("keeps conversation-level rows selected through in-conversation navigation", 
       onReorder={() => {}}
       overlay={() => null}
     >
-      <SidebarContributionSection
+      <SidebarCard
         entry={entry}
         registry={registry}
         navigator={navigator}
@@ -414,7 +422,7 @@ it("keeps conversation-level rows selected through in-conversation navigation", 
 });
 
 it("preserves the receiver for an external row store", () => {
-  const store: RegisteredSidebarSection["rows"] & {
+  const store: SidebarSectionContribution["rows"] & {
     rows: readonly SidebarSectionRow[];
     listeners: Set<() => void>;
   } = {
@@ -443,7 +451,7 @@ it("preserves the receiver for an external row store", () => {
       onReorder={() => {}}
       overlay={() => null}
     >
-      <SidebarContributionSection
+      <SidebarCard
         entry={entry}
         registry={registry}
         navigator={navigatorAt(target)}
@@ -463,4 +471,108 @@ it("preserves the receiver for an external row store", () => {
     for (const listener of store.listeners) listener();
   });
   expect(screen.getByRole("button", { name: "Later item" })).toBeVisible();
+});
+
+it("draws a plugin's own card body in the host frame, with host rows", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  const page: OpenTarget = {
+    version: 1,
+    kind: "page",
+    pluginId: "fixture",
+    pageId: "chart",
+  };
+  let fail = true;
+  const refresh = {
+    id: "refresh",
+    label: "Refresh",
+    icon: <span aria-hidden="true">↻</span>,
+    count: 0,
+    onSelect() {
+      this.count += 1;
+    },
+  };
+  const card = (
+    id: string,
+    component: RegisteredSidebarCard["component"],
+  ): RegisteredSidebarCard => ({
+    id,
+    title: id,
+    icon: "C",
+    component,
+    key: `fixture/${id}`,
+    pluginId: "fixture",
+    revision: "one",
+  });
+  const chart: RegisteredSidebarCard = {
+    ...card("Chart", ({ Row, open }) => {
+      if (fail) throw new Error("fixture body failed");
+      return (
+        <>
+          <svg role="img" aria-label="Weekly chart" />
+          <button type="button" onClick={() => open(page)}>
+            Open chart
+          </button>
+          <Row label="Today" trailing="3" destination={target} />
+        </>
+      );
+    }),
+    actions: [refresh],
+  };
+  const pending = card("Pending", () => {
+    throw new Promise(() => {});
+  });
+  const registry: SidebarSections = {
+    version: 1,
+    snapshot: () => [pending, chart],
+    subscribe: () => () => {},
+    register: () => {},
+  };
+  const open = vi.fn().mockResolvedValue({ status: "opened" });
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      {[pending, chart].map((entry, index) => (
+        <SidebarCard
+          key={entry.key}
+          entry={entry}
+          registry={registry}
+          navigator={navigatorAt(target, open)}
+          target={target}
+          open
+          onToggle={() => {}}
+          groupIndex={index}
+          reorderable={false}
+          move={{}}
+        />
+      ))}
+    </ChannelSidebarDnd>,
+  );
+
+  // A body that never resolves leaves its frame and its siblings in place.
+  expect(screen.getByText("Pending")).toBeVisible();
+  expect(screen.getByText(/Chart is unavailable/)).toBeVisible();
+  fail = false;
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(screen.getByRole("img", { name: "Weekly chart" })).toBeVisible();
+  const today = screen.getByRole("button", { name: /Today/ });
+  expect(today).toHaveAttribute("aria-current", "page");
+  await user.click(today);
+  expect(open).toHaveBeenLastCalledWith(target);
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(refresh.count).toBe(1);
+  expect(
+    screen.queryByText("This sidebar action couldn’t finish."),
+  ).not.toBeInTheDocument();
+  open.mockResolvedValueOnce({ status: "failed", reason: "not-found" });
+  await user.click(screen.getByRole("button", { name: "Open chart" }));
+  expect(open).toHaveBeenLastCalledWith(page);
+  expect(
+    await screen.findByText("This sidebar action couldn’t finish."),
+  ).toBeInTheDocument();
+  consoleError.mockRestore();
 });

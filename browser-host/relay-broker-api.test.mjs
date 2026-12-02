@@ -153,76 +153,6 @@ const filters = [{ kinds: [0], limit: 1 }];
 const MAX_INFLIGHT = 10;
 const QUEUED_LIMIT = 99;
 
-test.each([
-  [202, { status: "aborted" }],
-  [409, { error: { code: "must_archive" } }],
-])(
-  "Builderlab HTTP forwards structured deletion status %s",
-  async (status, result) => {
-    let openLogin;
-    const loginOpened = new Promise((resolve) => {
-      openLogin = resolve;
-    });
-    const request = {
-      community_id: "11111111-1111-4111-8111-111111111111",
-      host: "north.communities.buzz.xyz",
-      request_id: "22222222-2222-4222-8222-222222222222",
-      acknowledgement_version: 1,
-    };
-    const upstream = [];
-    const h = await harness(() => Response.json([]), {}, fixtureRelayUrl, {
-      open: async (url) => openLogin(url),
-      fetch: async (url, init) => {
-        const path = new URL(url).pathname;
-        if (path.endsWith("/v1/auth/login/exchange"))
-          return Response.json({
-            session_credential: "fixture-only",
-            expires_at: "2030",
-          });
-        if (path.endsWith("/v1/auth/me"))
-          return Response.json({
-            subject: "auth0|owner",
-            email: "fixture@example.com",
-            expires_at: "2030",
-          });
-        if (path.endsWith("/v1/buzz/communities/delete")) {
-          upstream.push(JSON.parse(init.body));
-          return Response.json({ ...request, ...result }, { status });
-        }
-        throw new Error(`Unexpected fixture request: ${path}`);
-      },
-    });
-    try {
-      const login = fetch(`${h.base}/api/builderlab/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const opened = new URL(await loginOpened);
-      const callback = opened.searchParams.get("redirect_uri");
-      expect(callback).toBeTruthy();
-      expect(
-        (
-          await fetch(
-            `${callback}?state=${opened.searchParams.get("state")}&code=fixture`,
-          )
-        ).status,
-      ).toBe(200);
-      expect((await login).status).toBe(200);
-      const response = await fetch(`${h.base}/api/builderlab/delete`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
-      });
-      expect(response.status).toBe(status);
-      expect(await response.json()).toEqual({ ...request, ...result });
-      expect(upstream).toEqual([request]);
-    } finally {
-      await h.close();
-    }
-  },
-);
-
 const success = (call) =>
   Response.json(
     call.url.endsWith("/events")
@@ -743,29 +673,36 @@ test("media proxy neutralizes missing or empty content types as downloads", asyn
   }
 });
 
-test("media proxy keeps raster images inline with exact bytes", async () => {
-  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const h = await harness(
-    () =>
-      new Response(bytes, {
-        headers: {
-          "Content-Type": "image/png",
-          "Content-Length": String(bytes.length),
-        },
-      }),
-  );
-  try {
-    const response = await fetch(
-      `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.png`)}`,
+test.each([
+  ["", "private, max-age=3600"],
+  ["&cache=no-store", "no-store"],
+])(
+  "media proxy keeps raster images inline with exact bytes (%s)",
+  async (cache, cacheControl) => {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const h = await harness(
+      () =>
+        new Response(bytes, {
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Length": String(bytes.length),
+          },
+        }),
     );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("image/png");
-    expect(response.headers.get("content-disposition")).toBeNull();
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
-  } finally {
-    await h.close();
-  }
-});
+    try {
+      const response = await fetch(
+        `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.png`)}${cache}`,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("cache-control")).toBe(cacheControl);
+      expect(response.headers.get("content-disposition")).toBeNull();
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+    } finally {
+      await h.close();
+    }
+  },
+);
 
 test.each([
   ["application/zip", 100],
@@ -1264,7 +1201,7 @@ test.each(profileSplits)(
 );
 
 test.each([
-  ["/api/builderlab/delete", 4096, "chars", "Request too large"],
+  ["/api/builderlab/archive", 4096, "chars", "Request too large"],
   ["/api/relay/register", 4096, "chars", "Relay URL too large"],
   [
     "/api/relay/prepare-remote-agent-authorization",
@@ -4628,7 +4565,6 @@ test("Builderlab HTTP accepts full agent instructions and isolates the fixed nat
       capabilities: {
         can_use_remote_agents: true,
         can_use_builderlab_decisions: false,
-        can_delete_buzz_communities: false,
         can_use_hosted_transcription: false,
       },
     });

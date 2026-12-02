@@ -363,6 +363,7 @@ export function PreviewText({
         viewer={session?.viewer}
         resolveName={resolveName}
         signed
+        media={session?.media}
       />
     );
     return positions?.length ? (

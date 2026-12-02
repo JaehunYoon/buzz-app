@@ -144,6 +144,7 @@ import {
   unattributedNotice,
 } from "./gateway/route";
 import { turnContextFor } from "./gateway/turn";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** Jobs waiting in each lane: mentions, and watch work (catch-up included),
  * so watches can never fill the room mentions need, as in Janet. */
@@ -4876,7 +4877,7 @@ function guarded<T extends object>(target: T, live: () => void): T {
         typeof value !== "function"
           ? value && typeof value === "object"
             ? Array.isArray(value)
-              ? Object.freeze(
+              ? freezeArray(
                   value.map((item) =>
                     item && typeof item === "object"
                       ? guarded(item, live)

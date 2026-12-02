@@ -64,6 +64,7 @@ import { locate, SEEK_PAGE, type SeekRead } from "./history-seek";
 import type { WindowPage } from "./window";
 import { MatchRank, matchRank } from "../search/match";
 import { RESUME_READ_AGE } from "./live";
+import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
 
 type Listener = () => void;
 type WindowState = {
@@ -198,6 +199,9 @@ export type ChannelStoreOptions = {
   notifyListener?: (listener: () => void) => void;
 };
 const EMPTY_ROWS: readonly ChannelMessage[] = Object.freeze([]);
+const noOpenDirectory: ReturnType<
+  NonNullable<ChannelQueries["openDirectory"]>
+> = Object.freeze([]);
 
 const sameKeys = (a?: readonly string[], b?: readonly string[]) =>
   a === b ||
@@ -438,7 +442,7 @@ export function createChannelStore(
   }>;
   let rosterRefresh: RosterRefresh = Object.freeze({ state: "idle" });
   let list: ChannelList = transport
-    ? Object.freeze({ status: "idle", channels: Object.freeze([]) })
+    ? Object.freeze({ status: "idle", channels: freezeArray([]) })
     : unavailableReason
       ? Object.freeze({ ...UNAVAILABLE, error: unavailableReason })
       : UNAVAILABLE;
@@ -593,7 +597,7 @@ export function createChannelStore(
       return;
     list = Object.freeze({
       ...next,
-      channels: sameChannels ? list.channels : Object.freeze(channels),
+      channels: sameChannels ? list.channels : freezeArray(channels),
     });
     if (!sameChannels)
       directory.protect(
@@ -1152,7 +1156,7 @@ export function createChannelStore(
         );
         if (!added.length) continue;
         const fold = (events: readonly RelayEvent[]) =>
-          Object.freeze(
+          freezeArray(
             foldChannelMessages(channelId, source.relayAuthor, events),
           );
         let merged: readonly RelayEvent[] = [...state.events, ...added];
@@ -1341,7 +1345,7 @@ export function createChannelStore(
       setList(
         {
           ...list,
-          channels: Object.freeze(
+          channels: freezeArray(
             list.channels.filter((channel) => channel.id !== channelId),
           ),
         },
@@ -1421,7 +1425,7 @@ export function createChannelStore(
       const retained = heads.peek(channelId);
       if (retained?.events === events) return retained;
       head = {
-        rows: Object.freeze(
+        rows: freezeArray(
           foldChannelMessages(channelId, transport.relayAuthor, page.events),
         ),
         cursor: page.cursor,
@@ -1559,7 +1563,7 @@ export function createChannelStore(
       for (const event of page.events) combined.set(event.id, event);
       let retained = [...combined.values()];
       const fold = (events: readonly RelayEvent[]) =>
-        Object.freeze(
+        freezeArray(
           foldChannelMessages(state.channelId, transport.relayAuthor, events),
         );
       const over = (events: readonly RelayEvent[], folded = fold(events)) =>
@@ -1928,7 +1932,7 @@ export function createChannelStore(
           transport.relayAuthor,
           accessibleEvents,
         );
-        const rows = Object.freeze(
+        const rows = freezeArray(
           foldChannelMessages(
             record.channelId,
             transport.relayAuthor,
@@ -2386,7 +2390,7 @@ export function createChannelStore(
         discovery.canAccess(channel.id),
     );
     const readable = discovery.readable();
-    const channels = Object.freeze(discovery.channels(readable));
+    const channels = freezeArray(discovery.channels(readable));
     // A system channel never lists but stays readable: its saved history is
     // kept and restored like any other channel's.
     const nextAllowed = new Set(readable.map((channel) => channel.id));
@@ -2874,7 +2878,7 @@ export function createChannelStore(
           void options.channelMedia?.retain([]).catch(() => {});
           setList({
             status: "error",
-            channels: Object.freeze([]),
+            channels: freezeArray([]),
             coverage: "partial",
             error: describe(error),
           });
@@ -3133,9 +3137,6 @@ export function createChannelStore(
         pages?: ReturnType<NonNullable<ChannelQueries["openDirectory"]>>;
       }
     | undefined;
-  const noOpenDirectory: ReturnType<
-    NonNullable<ChannelQueries["openDirectory"]>
-  > = Object.freeze([]);
   function latestPublicMetadata(
     events: readonly RelayEvent[],
     previous?: ReadonlyMap<string, RelayEvent>,
@@ -3166,7 +3167,7 @@ export function createChannelStore(
     });
   }
   function openDirectoryChannels(events: readonly RelayEvent[]) {
-    return Object.freeze(
+    return freezeArray(
       [...latestPublicMetadata(events).entries()].flatMap(([id, event]) => {
         const channel = directoryChannel(id, event);
         return channel ? [channel] : [];
@@ -3190,7 +3191,7 @@ export function createChannelStore(
         channels.set(id, directoryChannel(id, next));
       }
       folded = events.length;
-      return Object.freeze(
+      return freezeArray(
         [...channels.values()].filter(
           (channel): channel is DirectoryChannel => !!channel,
         ),
@@ -4242,7 +4243,7 @@ export function createChannelStore(
         id: channel.id,
         name: channel.name,
         channelType: "solo",
-        members: Object.freeze(
+        members: publishStable(
           [...new Set([transport.viewer, ...channel.members])].sort(),
         ),
         labels: channel.labels,
@@ -4622,7 +4623,7 @@ export function createChannelStore(
       if (ownersChanged(foldOwners.get(head.rows)))
         heads.replace(id, {
           ...head,
-          rows: Object.freeze(
+          rows: freezeArray(
             foldChannelMessages(id, transport.relayAuthor, head.events),
           ),
         });
@@ -4868,7 +4869,7 @@ export function createChannelStore(
         heads.set(id, {
           ...head,
           events,
-          rows: Object.freeze(
+          rows: freezeArray(
             foldChannelMessages(id, transport.relayAuthor, events),
           ),
         });

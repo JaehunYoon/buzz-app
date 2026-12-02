@@ -82,7 +82,6 @@ const signedIn = {
     body: {
       email: "a@example.com",
       expires_at: "2030",
-      capabilities: { can_delete_buzz_communities: true },
     },
   },
 };
@@ -108,7 +107,6 @@ it("signs in through the shared session and keeps its credential out of results"
     auth: {
       email: "a@example.com",
       expiresAt: "2030",
-      capabilities: { can_delete_buzz_communities: true },
     },
   });
   expect(JSON.stringify(value)).not.toContain("token");
@@ -157,9 +155,15 @@ it("forwards only allowlisted fields to the configured Builderlab", async () => 
   await expect(backend.send("archive", {})).rejects.toThrow(
     "Missing community_id",
   );
-  await expect(backend.send("unknown")).rejects.toThrow(
-    "Unknown Builderlab route",
-  );
+  for (const action of ["unknown", "delete"])
+    await expect(backend.send(action)).rejects.toThrow(
+      "Unknown Builderlab route",
+    );
+});
+
+it("names the configured web console as its origin", () => {
+  vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://app.builderlabstaging.xyz");
+  expect(setup({}).backend.origin).toBe("https://app.builderlabstaging.xyz");
 });
 
 it("passes structured errors through with their status and rejects others", async () => {

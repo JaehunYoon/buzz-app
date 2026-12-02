@@ -23,10 +23,6 @@ const ROUTES: Record<string, readonly [string, readonly string[]]> = {
   create: ["/v1/buzz/communities", ["name"]],
   archive: ["/v1/buzz/communities/archive", ["community_id"]],
   unarchive: ["/v1/buzz/communities/unarchive", ["community_id"]],
-  delete: [
-    "/v1/buzz/communities/delete",
-    ["community_id", "host", "request_id", "acknowledgement_version"],
-  ],
   // Builderlab's transfer endpoint takes camelCase keys.
   transfer: [
     "/v1/buzz/communities/transfer",
@@ -127,12 +123,10 @@ export function createNativeBackend(
       throw new Error(
         `Builderlab session check failed with HTTP ${response.status}`,
       );
-    const { email, name, expires_at, capabilities } = (parse(response.body) ??
-      {}) as {
+    const { email, name, expires_at } = (parse(response.body) ?? {}) as {
       email?: unknown;
       name?: unknown;
       expires_at?: unknown;
-      capabilities?: { can_delete_buzz_communities?: unknown };
     };
     if (typeof expires_at !== "string")
       throw new Error("Builderlab returned an invalid response");
@@ -140,10 +134,6 @@ export function createNativeBackend(
       ...(typeof email === "string" ? { email } : {}),
       ...(typeof name === "string" ? { name } : {}),
       expiresAt: expires_at,
-      capabilities: {
-        can_delete_buzz_communities:
-          capabilities?.can_delete_buzz_communities === true,
-      },
     };
   };
   const bind = async () => {
@@ -198,14 +188,9 @@ export function createNativeBackend(
     const route = Object.hasOwn(ROUTES, action) ? ROUTES[action] : undefined;
     if (!route) throw new Error("Unknown Builderlab route");
     const [path, fields] = route;
-    const body: Record<string, string | number> = {};
+    const body: Record<string, string> = {};
     for (const field of fields) {
       const value = input?.[field];
-      if (field === "acknowledgement_version") {
-        if (!Number.isInteger(value)) throw new Error(`Missing ${field}`);
-        body[field] = value as number;
-        continue;
-      }
       if (typeof value !== "string" || !value || value.length > 253)
         throw new Error(`Missing ${field}`);
       body[field] = value;

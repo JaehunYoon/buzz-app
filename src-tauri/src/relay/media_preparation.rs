@@ -149,9 +149,14 @@ fn spawn_conversion(cmd: &mut Command) -> Result<tokio::process::Child, Preparat
         if err.kind() == std::io::ErrorKind::NotFound {
             PreparationError::Ffmpeg
         } else {
-            io_error(err)
+            conversion_error("ffmpeg spawn", err)
         }
     })
+}
+
+fn conversion_error(stage: &str, error: std::io::Error) -> PreparationError {
+    eprintln!("Media preparation I/O error ({stage}): {error}");
+    PreparationError::Io
 }
 
 fn io_error(error: std::io::Error) -> PreparationError {
@@ -172,7 +177,7 @@ async fn wait_for_conversion(
     let mut monitor = tokio::time::interval(Duration::from_millis(250));
     let status = loop {
         tokio::select! {
-            status = child.wait() => break status.map_err(io_error),
+            status = child.wait() => break status.map_err(|err| conversion_error("ffmpeg wait", err)),
             _ = &mut *cancelled => { child.kill().await.ok(); return Err(PreparationError::Cancelled); },
             _ = &mut deadline => { child.kill().await.ok(); return Err(if image { PreparationError::Image } else { PreparationError::Video }); },
             _ = monitor.tick() => if output_size(output, limit).is_err() { child.kill().await.ok(); return Err(PreparationError::Size); },

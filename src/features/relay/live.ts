@@ -38,6 +38,7 @@ import {
   type ArtifactSyncFilter,
   type ArtifactSyncSink,
 } from "./artifact-sync-filter.ts";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const LIVE_CHANNEL_CAPACITY = 1022;
 export const LIVE_BATCH_SIZE = 2048; // Relay limit for explicit channel IDs per REQ.
@@ -221,9 +222,7 @@ export function liveProvenance(value: unknown): LiveProvenance {
   )
     throw new Error("Invalid live source scope");
   return Object.freeze({
-    ...(sourceChannels
-      ? { sourceChannels: Object.freeze(sourceChannels) }
-      : {}),
+    ...(sourceChannels ? { sourceChannels: freezeArray(sourceChannels) } : {}),
     phase: input.phase,
     ...(typeof input.channelId === "string"
       ? { channelId: input.channelId }
@@ -660,7 +659,7 @@ export function subscribeRelayTraffic(
       Object.freeze({
         status:
           renewing && connection === "connecting" ? "connected" : connection,
-        routes: Object.freeze([...next.values()]),
+        routes: freezeArray([...next.values()]),
         ...(connectionError ? { error: connectionError } : {}),
       }),
     );

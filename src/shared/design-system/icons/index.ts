@@ -343,6 +343,8 @@ import TablerSidebarIcon from "@tabler/icons-react/dist/esm/icons/IconLayoutSide
 export const SidebarIcon = defineIcon("tabler", TablerSidebarIcon);
 import TablerSidebarRightIcon from "@tabler/icons-react/dist/esm/icons/IconLayoutSidebarRight.mjs";
 export const SidebarRightIcon = defineIcon("tabler", TablerSidebarRightIcon);
+import TablerSidebarBottomIcon from "@tabler/icons-react/dist/esm/icons/IconLayoutBottombar.mjs";
+export const SidebarBottomIcon = defineIcon("tabler", TablerSidebarBottomIcon);
 import TablerSlackLogoIcon from "@tabler/icons-react/dist/esm/icons/IconBrandSlack.mjs";
 export const SlackLogoIcon = defineIcon("tabler", TablerSlackLogoIcon);
 import TablerSmileyIcon from "@tabler/icons-react/dist/esm/icons/IconMoodSmile.mjs";

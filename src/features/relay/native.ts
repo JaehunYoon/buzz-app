@@ -193,8 +193,9 @@ function nativeResponse(result: {
 /** Relay media through the native `buzz-media` scheme (`src-tauri/src/relay.rs`),
  * which signs each Blossom `get`, including every `Range` request. An image is
  * saved with its `channel`, which forgets it when the channel's messages go. */
-export function nativeMediaUrl(url: string, channel?: string): string {
+export function nativeMediaUrl(url: string, channel?: string | null): string {
   const source = convertFileSrc(url, "buzz-media");
+  if (channel === null) return `${source}?cache=no-store`;
   return channel ? `${source}?channel=${encodeURIComponent(channel)}` : source;
 }
 
