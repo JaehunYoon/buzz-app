@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { memoryStorage } from "./test-fakes";
+import { memoryStorage, sharedFiles } from "./test-fakes";
 import {
   claimMemoryNamespace,
   clearRegisteredMemory,
@@ -29,8 +29,24 @@ describe("claimMemoryNamespace", () => {
     await expect(claimMemoryNamespace(store, "x".repeat(65))).rejects.toThrow(
       "has no memory namespace",
     );
-    expect(registeredNamespaces(store)).toEqual([
+    expect(await registeredNamespaces(store)).toEqual([
       "mem/ngoodger-private_tables",
+      "mem/ngoodger_private-tables",
+    ]);
+  });
+
+  it("counts another program's saved claims, and none its plugin id doesn't name", async () => {
+    const { disk, open } = sharedFiles();
+    const other = open();
+    const here = open();
+    await claimMemoryNamespace(other, "ngoodger.private-tables");
+    disk.set(
+      "buzz.agents.registered-memory.v1:mem/tables",
+      "ngoodger.private-tables",
+    );
+    disk.set("buzz.agents.registered-memory.v1:mem/tasks", "someone.else");
+    expect(here.keys()).toEqual([]);
+    expect(await registeredNamespaces(here)).toEqual([
       "mem/ngoodger_private-tables",
     ]);
   });

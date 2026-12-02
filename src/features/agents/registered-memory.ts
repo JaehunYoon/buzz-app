@@ -36,12 +36,22 @@ export async function claimMemoryNamespace(store: AgentStore, plugin: string) {
   return namespace;
 }
 
-export function registeredNamespaces(store: AgentStore): readonly string[] {
-  return store
-    .keys()
-    .filter((key) => key.startsWith(PREFIX))
-    .map((key) => key.slice(PREFIX.length))
-    .filter(memoryNamespace)
+/** Every namespace a plugin claimed on this device, read from saved state
+ * so another copy of the app's claims count. A claim counts only when its
+ * plugin's id derives its namespace. */
+export async function registeredNamespaces(
+  store: AgentStore,
+): Promise<readonly string[]> {
+  const saved = await store.scan(PREFIX);
+  return Object.entries(saved)
+    .flatMap(([key, plugin]) => {
+      const namespace = key.slice(PREFIX.length);
+      try {
+        return pluginMemoryNamespace(plugin) === namespace ? [namespace] : [];
+      } catch {
+        return [];
+      }
+    })
     .sort();
 }
 

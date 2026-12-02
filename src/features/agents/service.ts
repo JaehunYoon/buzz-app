@@ -7906,7 +7906,7 @@ export class AgentsService extends Service implements Agents {
     if (!native) throw new Error("Its key isn't available here");
     await clearRegisteredMemory(
       {
-        namespaces: registeredNamespaces(this.storage),
+        namespaces: await registeredNamespaces(this.storage),
         list: (signal) =>
           binding.session.agentMemories.read(member.pubkey, signal),
         remove: (slug, after) => native.remember(member, slug, null, after),
@@ -7917,7 +7917,7 @@ export class AgentsService extends Service implements Agents {
   /** Throws, keeping its key, unless a complete listing shows it has no
    * entries under any plugin's namespace. Reads only. */
   private async refuseWithPluginMemory(member: Member) {
-    const namespaces = registeredNamespaces(this.storage);
+    const namespaces = await registeredNamespaces(this.storage);
     if (!namespaces.length) return;
     const kept = `${member.name}'s key is kept, as only it can delete its plugin data. Delete it again`;
     const binding = this.bindingOf(member);
@@ -7948,7 +7948,7 @@ export class AgentsService extends Service implements Agents {
     binding: Binding,
     signal: AbortSignal,
   ) {
-    const namespaces = registeredNamespaces(this.storage);
+    const namespaces = await registeredNamespaces(this.storage).catch(() => []);
     if (!namespaces.length) return;
     try {
       const left = pluginMemoryLeft(
