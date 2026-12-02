@@ -221,8 +221,10 @@ test.describe("thread activity", () => {
     await expect(
       alpha.getByRole("img", { name: "Muted", exact: true }),
     ).toBeVisible();
+    await expect(alpha.locator("[data-channel-needs-you]")).toBeVisible();
     await summary.click();
-    await expect(title).toHaveCSS("font-weight", "500");
+    await expect(alpha).toBeHidden();
+    await expect(title).toHaveCSS("font-weight", "600");
   });
 
   test("a broadcast reply in a peer's thread bolds the row without a dot", async ({
