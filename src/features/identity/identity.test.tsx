@@ -6061,7 +6061,7 @@ it("a link never joins at once, even after a typed address that the signed-in ac
   }
 });
 
-it("a failed sign-in from the invited page leaves through Back to the plain landing, and the invite opened again over the failure starts afresh", async () => {
+it("a failed sign-in from the invited page leaves through Back to the invited page with the invite held, and the invite opened again over the failure starts afresh", async () => {
   const relay = landingRelay(design);
   relay.info.resolve();
   const connect = vi
@@ -6075,7 +6075,8 @@ it("a failed sign-in from the invited page leaves through Back to the plain land
   expect(
     await screen.findByRole("heading", { name: "Couldn’t sign in" }),
   ).toBeVisible();
-  // Its only way on drops the invite, so the page promises no join.
+  // Its only way on is Back, which no longer reaches the join, so the page
+  // promises none.
   expect(screen.queryByText(JOIN_NEXT)).toBeNull();
   // Opened again over the failure: looked up again, and asks again.
   links.arrive(link);
@@ -6086,12 +6087,106 @@ it("a failed sign-in from the invited page leaves through Back to the plain land
   await user.click(screen.getByRole("button", { name: SIGN_IN }));
   await screen.findByRole("heading", { name: "Couldn’t sign in" });
   await user.click(screen.getByRole("button", { name: "Back" }));
+  // The invited page as it was: nothing looked up again, and its actions
+  // still start the sign-in for the same invite.
+  expect(await invitedHeading("design")).toBeVisible();
+  expect(landingButtons()).toEqual([SIGN_IN, RETURNING, "Not now"]);
+  expect(relay.relayCalls).toEqual([...relay.lookup, ...relay.lookup]);
+  expect(links.requests.snapshot()).toBeUndefined();
+  expect(identity.snapshot().status).toBe("missing");
+  await user.click(screen.getByRole("button", { name: SIGN_IN }));
+  expect(connect).toHaveBeenCalledTimes(3);
+  // Not now is still the way to drop it.
+  await user.click(await screen.findByRole("button", { name: "Back" }));
+  await user.click(await screen.findByRole("button", { name: "Not now" }));
   expect(welcomeHeading()).toBeVisible();
   expect(landingButtons()).toEqual([
     SIGN_IN,
     RETURNING,
     "Join with an invite link",
   ]);
+});
+
+it("I’ve used Buzz before on the invited page finds the account with the invite held: Try another email keeps it, and the account found joins it with its code only on Join", async () => {
+  const member = keypair();
+  const relay = nativeRelay(member);
+  relay.admitted = false;
+  const connect = vi
+    .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
+    .mockResolvedValue(credential);
+  const { identity, links, container } = firstRunWithLinks({
+    launch: [osInvite(relay.origin)],
+    connect,
+    servers: hostingServers,
+  });
+  const user = userEvent.setup();
+  await invitedHeading("relay.example.com:8443");
+  await user.click(screen.getByRole("button", { name: RETURNING }));
+  expect(await findAccountHeading()).toBeVisible();
+  // The account found here joins the invite next.
+  expectNext(container, "an invite link");
+  // Back is the invited page again, with nothing looked up again.
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(await invitedHeading("relay.example.com:8443")).toBeVisible();
+  expect(relay.calls).toEqual(lookupCalls(relay));
+  await user.click(screen.getByRole("button", { name: RETURNING }));
+  await user.click(await screen.findByRole("button", { name: CONNECT_ROW }));
+  expect(
+    await screen.findByRole("heading", {
+      name: "No Buzz identity on this account yet",
+    }),
+  ).toBeVisible();
+  // Use a different account's way here: the invite is still held.
+  await user.click(screen.getByRole("button", { name: "Try another email" }));
+  expect(await findAccountHeading()).toBeVisible();
+  expectNext(container, "an invite link");
+  await user.click(screen.getByRole("button", { name: CONNECT_ROW }));
+  expect(connect.mock.calls.map(([, sent]) => sent)).toEqual([
+    plainSignIn,
+    switchedSignIn,
+  ]);
+  await user.click(await screen.findByRole("button", { name: CREATE_ANYWAY }));
+  expect(
+    await screen.findByRole("heading", { name: "Join Community" }),
+  ).toBeVisible();
+  expect(screen.getByText(relay.origin)).toBeVisible();
+  expect(claims(relay)).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Join" }));
+  await completeRequiredProfile(user);
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(claims(relay)).toEqual([claimOf(relay)]);
+  expect(links.requests.snapshot()).toBeUndefined();
+  expect(identity.snapshot().status).toBe("ready");
+});
+
+it("Back on the connect choice an invite link led to keeps the link under Join with an invite link, entered as it was opened, and Continue looks it up again", async () => {
+  const relay = landingRelay();
+  relay.info.resolve();
+  const connect = vi.fn();
+  const { identity, links } = firstRunWithLinks({
+    launch: [osInvite("https://relay.example.com:8443")],
+    connect,
+  });
+  const user = userEvent.setup();
+  // A community this build's Builderlab does not host has no invited page.
+  expect(
+    await screen.findByRole("heading", { name: "Connect to your community" }),
+  ).toBeVisible();
+  expect(relay.relayCalls).toEqual(relay.lookup);
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(
+    screen.getByRole("heading", { name: "Join a community" }),
+  ).toBeVisible();
+  expect(urlField()).toHaveValue(
+    `https://relay.example.com:8443/invite/${inviteCode}`,
+  );
+  expect(relay.relayCalls).toEqual(relay.lookup);
+  await user.click(urlContinue());
+  expect(
+    await screen.findByRole("heading", { name: "Connect to your community" }),
+  ).toBeVisible();
+  expect(relay.relayCalls).toEqual([...relay.lookup, ...relay.lookup]);
+  expect(connect).not.toHaveBeenCalled();
   expect(links.requests.snapshot()).toBeUndefined();
   expect(identity.snapshot().status).toBe("missing");
 });
@@ -6852,9 +6947,9 @@ it.each(HELD)(
 );
 
 it.each(HELD)(
-  "%s is not named on a failed setup that only leaving is left for: Builderlab refused the link for good, and Use a different account drops it",
+  "%s is not named on a failed setup that only leaving is left for: Builderlab refused the link for good, and Use a different account keeps only an invite link",
   async (how) => {
-    const { identity, user } = await signedInHolding(
+    const { identity, user, relay, links } = await signedInHolding(
       how,
       unlinkedWith(() =>
         Promise.reject(new ApiFailure("identity_already_bound", "Refused.")),
@@ -6872,8 +6967,35 @@ it.each(HELD)(
     await user.click(
       screen.getByRole("button", { name: "Use a different account" }),
     );
-    expect(welcomeHeading()).toBeVisible();
-    expectNoNext();
+    if (how === "a typed address") {
+      // A typed address is dropped for the landing, which can still open the
+      // app with the key setup saved.
+      expect(welcomeHeading()).toBeVisible();
+      expectNoNext();
+      expect(
+        screen.getByRole("button", { name: "Continue without signing in" }),
+      ).toBeVisible();
+    } else {
+      // The invite is held: its invited page, for the key saved here, signs
+      // in to another account or opens the app with the key, where the join
+      // dialog takes the invite with its code.
+      expect(await invitedHeading("relay.example.com:8443")).toBeVisible();
+      expect(landingButtons()).toEqual([
+        SESSION_SIGN_IN,
+        "Create account",
+        "Continue without signing in",
+        "Not now",
+      ]);
+      expect(links.requests.snapshot()).toBeUndefined();
+      await user.click(
+        screen.getByRole("button", { name: "Continue without signing in" }),
+      );
+      expect(await screen.findByText("Signed in")).toBeVisible();
+      expect(links.requests.snapshot()).toMatchObject({
+        community: relay.origin,
+        code: inviteCode,
+      });
+    }
     identity.dispose();
   },
 );

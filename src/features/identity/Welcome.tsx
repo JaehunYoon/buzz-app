@@ -480,9 +480,13 @@ export function Welcome({
     !(findingAccount && !otherOptions && !keyLanding);
   // The invited page's community: shown from the lookup's answer until the
   // person starts a sign-in there, and again if they cancel it.
-  // Let's find your account, opened from it, replaces it until its Back.
+  // Let's find your account, opened from it, replaces it until its Back,
+  // except on a key landing, which never shows that page.
   const invitation =
-    progress.status === "idle" && !auth.error && !waiting && !findingAccount
+    progress.status === "idle" &&
+    !auth.error &&
+    !waiting &&
+    (!findingAccount || keyLanding)
       ? invited?.found
       : undefined;
   /**
@@ -1002,13 +1006,32 @@ export function Welcome({
     setJoinAtOnce(justCreated || accountConsents(federatedIdentity, origin));
   };
   /** Every way back to the landing, so a kept `finding` cannot re-enter discovery. */
-  const backToLanding = () => {
+  const backToLanding = () => leaveFor(false);
+  /**
+   * A way back that keeps an invite or community link first run holds, as
+   * Use a different account, Back on Couldn't sign in and Back on the connect
+   * choice do: a link this build's Builderlab hosts returns to its invited
+   * page, or to Let's find your account when that is where it was; any other
+   * link waits under Join with an invite link, entered as it was opened, for
+   * Continue to look it up again. A typed address returns to the landing.
+   */
+  const backHoldingLink = () => leaveFor(true);
+  const leaveFor = (holdLink: boolean) => {
+    const held = holdLink && finding && invited ? finding : undefined;
     lookups.current++;
     expectedKey.current = undefined;
-    setOtherOptions(false);
-    setFinding(undefined);
-    setInvited(undefined);
-    setInviteCode("");
+    setOtherOptions(!!held && !invited?.found);
+    if (!held || !invited?.found) {
+      setFinding(undefined);
+      setInvited(undefined);
+      setInviteCode("");
+    }
+    if (held && !invited?.found)
+      setEntered(
+        inviteCode
+          ? `${held}/invite/${encodeURIComponent(inviteCode)}`
+          : new URL(held).host,
+      );
     setSwitchError(undefined);
     setLinked(undefined);
     setOwned(undefined);
@@ -1030,7 +1053,7 @@ export function Welcome({
   const switchAccount = () => {
     switching.current = true;
     void login.signOut();
-    backToLanding();
+    backHoldingLink();
   };
   /**
    * The failed page's way out after a Builderlab sign-in: signs out of it and
@@ -1232,7 +1255,7 @@ export function Welcome({
               communitySignIn();
             }}
             onImport={() => pause("key-import")}
-            onBack={backToLanding}
+            onBack={backHoldingLink}
           />
         ) : null;
       case "key-import":
@@ -1741,6 +1764,18 @@ export function Welcome({
           restoring={restoring}
           onStart={start}
           onFindAccount={findAccount}
+          onContinue={
+            keyLanding
+              ? () => {
+                  // The key already here opens the app, and the join dialog
+                  // takes the link from there.
+                  cancels.current++;
+                  login.cancel();
+                  handoff.current = finding;
+                  enterApp();
+                }
+              : undefined
+          }
           onDecline={backToLanding}
         />
       </WireframeScreen>
@@ -2015,7 +2050,7 @@ export function Welcome({
         <Failure
           title={auth.retrySignOut ? "Couldn’t sign out" : "Couldn’t sign in"}
           error={auth.error}
-          onBack={backToLanding}
+          onBack={backHoldingLink}
           onRetry={
             auth.retrySignOut ? () => void login.retrySignOut() : undefined
           }

@@ -156,10 +156,14 @@ if that desktop app is up and running.
 - **Invited before signing in.** An invite link opened before you have an
   identity opens Buzz on that community. It names the community and asks the
   same first question: **I’m new to Buzz**, **I’ve used Buzz before** or **Not
-  now**. The link never joins by itself; you join after signing in.
+  now**. The link never joins by itself; you join after signing in. **Use a
+  different account** and **Back** after a sign-in that didn't work return to
+  the invite instead of dropping it; with a key already on this computer, the
+  invite's page also offers **Continue without signing in**, which opens Buzz
+  and its join dialog.
 - **While the browser is open.** Buzz shows **Continue in your browser** and
   carries on by itself when you finish there. **Open browser** opens the page
-  again and the back arrow cancels. If Buzz stops waiting it shows **Finish in
+  again and **Cancel** returns to where you started. If Buzz stops waiting it shows **Finish in
   your browser**: finish there, then choose **Continue**. A community you were
   invited to stays named until you reach **Join Community**.
 - **Keep a copy of your key.** Your identity is a private key. Buzz shows

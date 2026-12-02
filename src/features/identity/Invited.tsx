@@ -20,6 +20,7 @@ export function Invited({
   restoring,
   onStart,
   onFindAccount,
+  onContinue,
   onDecline,
 }: {
   found: Pick<FoundCommunity, "host" | "name" | "icon">;
@@ -33,6 +34,11 @@ export function Invited({
   onStart: (create: boolean) => void;
   /** I've used Buzz before: Let's find your account, with the link held. */
   onFindAccount: () => void;
+  /**
+   * A key from an earlier launch is here: opens the app with it, where the
+   * join dialog takes the link.
+   */
+  onContinue?: (() => void) | undefined;
   /** Drops the link and returns to the landing. */
   onDecline: () => void;
 }) {
@@ -93,6 +99,11 @@ export function Invited({
               I’ve used Buzz before
             </Button>
           </>
+        )}
+        {onContinue && (
+          <Button size="lg" variant="ghost" onClick={onContinue}>
+            Continue without signing in
+          </Button>
         )}
         <Button size="lg" variant="ghost" onClick={onDecline}>
           Not now
