@@ -26,6 +26,8 @@ export async function openVoice(
   const destination = context.createMediaStreamDestination();
   const playout = createPlayout(context, destination, 0.02);
   const peers = new Map<string, ReturnType<typeof createPlayout>>();
+  const peerTrackLimit = 16;
+  let reportedPeerTrackLimit = false;
   let capture: AudioWorkletNode | undefined;
   let remote: MediaStreamAudioSourceNode | undefined;
   let decoder: HTMLAudioElement | undefined;
@@ -179,10 +181,18 @@ export async function openVoice(
         if (!source) return playout.play(samples);
         let peer = peers.get(source);
         if (!peer) {
-          if (peers.size >= 16) {
+          if (peers.size >= peerTrackLimit) {
             // Reclaim a drained track without stopping another agent mid-frame.
             const idle = [...peers].find(([, track]) => track.idle);
-            if (!idle) return;
+            if (!idle) {
+              if (!reportedPeerTrackLimit) {
+                reportedPeerTrackLimit = true;
+                console.warn(
+                  `Codex Huddle dropped peer audio because all ${peerTrackLimit} playback tracks were busy`,
+                );
+              }
+              return;
+            }
             idle[1].close();
             peers.delete(idle[0]);
           }

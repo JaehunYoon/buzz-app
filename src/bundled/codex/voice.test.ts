@@ -267,16 +267,25 @@ it("keeps owner frames contiguous while audio remains queued", async () => {
   expect(f.source.start.mock.calls[1]?.[0]).toBeCloseTo(0.03);
   await connection.close();
 });
-it("plays a new peer after hearing sixteen previous peers", async () => {
+it("reports saturated peer playback once and admits a new peer when a track drains", async () => {
   const f = fixture();
   const connection = await f.open();
-  const samples = Array(480).fill(0.2);
-  for (let index = 0; index < 17; index++) {
-    f.context.currentTime = index;
-    connection.input(samples, `peer-${index}`);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const samples = Array(480).fill(0.2);
+    for (let index = 0; index < 18; index++)
+      connection.input(samples, `peer-${index}`);
+    expect(f.source.start).toHaveBeenCalledTimes(16);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "Codex Huddle dropped peer audio because all 16 playback tracks were busy",
+    );
+    f.context.currentTime = 1;
+    connection.input(samples, "peer-17");
+    expect(f.source.start).toHaveBeenCalledTimes(17);
+  } finally {
+    warn.mockRestore();
+    await connection.close();
   }
-  expect(f.source.start).toHaveBeenCalledTimes(17);
-  await connection.close();
 });
 it("rejects empty and oversized owner frames before allocating audio", async () => {
   const f = fixture();
