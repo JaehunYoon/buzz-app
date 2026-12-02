@@ -102,6 +102,10 @@ export type AttachmentRendererProps = Readonly<{
   onRemove?: (() => void) | undefined;
 }> &
   TargetOpener;
+/** Attachment presentation inside a message or composer. Message rows are
+ * virtualized and unmount freely offscreen; keep durable state outside the row
+ * component. Inline `<audio>`/`<video>` elements stay mounted only while
+ * actively playing under global single-slot playback arbitration. */
 export type AttachmentRenderer = Readonly<{
   id: string;
   title: string;
@@ -194,7 +198,9 @@ export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
  * web card; a component that renders nothing leaves the link without a card.
- * Links written `<url>`, in code, or naming an attachment get no card. */
+ * Links written `<url>`, in code, or naming an attachment get no card.
+ * Message rows are virtualized and unmount offscreen, so keep durable state
+ * outside the row component. */
 export type LinkPreviewRenderer = Readonly<{
   id: string;
   title: string;
@@ -282,7 +288,9 @@ export type ComposerAccessory = Readonly<{
   order?: number;
   component: ComponentType<ComposerAccessoryProps>;
 }>;
-/** A whole message body, not an inline Markdown segment. No data or delivery ownership. */
+/** A whole message body, not an inline Markdown segment. No data or delivery
+ * ownership. Message rows are virtualized and unmount freely offscreen; do not
+ * rely on row-local React state or row-mounted modals surviving scroll. */
 export type MessageRenderer = Readonly<{
   id: string;
   title: string;
@@ -297,7 +305,10 @@ export type MessageRenderer = Readonly<{
   ): boolean;
   component: ComponentType<TargetOpener & { message: ChannelMessage }>;
 }>;
-/** A message action. The host owns placement, focus and row lifetime. */
+/** A message action. The host owns placement, focus and row lifetime.
+ * Non-`menu` action components mount in the list's overlay slot outside the
+ * virtualized row, receive live message updates, and survive the originating
+ * row scrolling offscreen until closed or retired. */
 export type MessageAction = Readonly<{
   id: string;
   title: string;

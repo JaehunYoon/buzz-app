@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { test, expect, repeats, timeline } from "./runner.mjs";
+import { expectThreadOwners } from "../thread-owners.mjs";
 import { anchor, expectAnchor, settle, virtuaIdle } from "../timeline.mjs";
 
 // Browser-only: rich content reflows while the real dock animates. The existing
@@ -192,19 +193,29 @@ for (const phase of ["open", "close", "reopen"])
         name: "Reply to thread",
         exact: true,
       });
+      let mountedRows = 0;
       async function open() {
         await trigger.click();
         await expect(history).not.toHaveAttribute("data-positioning");
-        await expect(history.locator("[data-message-id]")).toHaveCount(101);
-        await expect(
-          history.getByRole("link", {
-            name: "Open image attachment",
-            exact: true,
-          }),
-        ).toHaveCount(15);
-        await expect(
-          history.getByRole("button", { name: /^View 1 reply/ }),
-        ).toHaveCount(20);
+        await expectThreadOwners(history, 100);
+        mountedRows = await history.locator("[data-message-id]").count();
+        expect(mountedRows).toBeGreaterThan(0);
+        expect(mountedRows).toBeLessThan(101);
+        await expect
+          .poll(() =>
+            history
+              .getByRole("link", {
+                name: "Open image attachment",
+                exact: true,
+              })
+              .count(),
+          )
+          .toBeGreaterThan(0);
+        await expect
+          .poll(() =>
+            history.getByRole("button", { name: /^View 1 reply/ }).count(),
+          )
+          .toBeGreaterThan(0);
         // Dwell observes visible replies. The thread-wide frontier stays behind
         // the oldest reply, so reopening also pages back to the unread line.
         await expect(
@@ -229,12 +240,10 @@ for (const phase of ["open", "close", "reopen"])
           .poll(() =>
             history
               .locator("video")
-              .evaluateAll(
-                (videos) =>
-                  videos.length === 10 &&
-                  videos.every(
-                    (video) => video.readyState >= 2 && video.videoWidth > 0,
-                  ),
+              .evaluateAll((videos) =>
+                videos.every(
+                  (video) => video.readyState >= 2 && video.videoWidth > 0,
+                ),
               ),
           )
           .toBe(true);
@@ -291,7 +300,7 @@ for (const phase of ["open", "close", "reopen"])
         work: {
           phase,
           replyCount,
-          mountedRows: 101,
+          topLevelReplies: 100,
           participants: 12,
           agentParticipants: 8,
           collapsedNestedReplies: 20,
@@ -304,6 +313,7 @@ for (const phase of ["open", "close", "reopen"])
           channelBefore,
         },
       });
+      sample.work.mountedRows = mountedRows;
       if (phase === "close") {
         sample.work.channelAtEnd = await channelGeometry();
         await virtuaIdle(page, channel);

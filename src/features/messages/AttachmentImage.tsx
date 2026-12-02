@@ -3,6 +3,7 @@ import { prepareReviewEntrance } from "./use-review-entrance";
 import { useMediaCorners } from "./use-media-corners";
 import { MediaViewer } from "./MediaAttachment";
 import { MediaContextMenu } from "./MediaContextMenu";
+import { useMessageListOverlay } from "./MessageListOverlay";
 import {
   useCallback,
   useEffect,
@@ -34,7 +35,6 @@ export function AttachmentImage({
   overlayCount = 0,
   onOpenReview,
   onOpenLink,
-  keepMounted,
   label = "Open image attachment",
 }: {
   label?: string;
@@ -49,20 +49,24 @@ export function AttachmentImage({
   overlayCount?: number;
   onOpenReview?: (attachment: Attachment, seconds: number) => void;
   onOpenLink?: ((url: string) => boolean) | undefined;
-  /** Pins the owning row in a virtualized list; returns the release. */
-  keepMounted?: (() => () => void) | undefined;
 }) {
   const active = useConversationPresentation();
+  const overlay = useMessageListOverlay();
   const corners = useMediaCorners();
+  const linkRef = useRef<HTMLAnchorElement | null>(null);
+  const setLinkRef = useCallback(
+    (node: HTMLAnchorElement | null) => {
+      linkRef.current = node;
+      const cleanup = corners(node);
+      return () => {
+        linkRef.current = null;
+        cleanup?.();
+      };
+    },
+    [corners],
+  );
   const [viewerOpen, setViewerOpen] = useState(false);
   if (!active && viewerOpen) setViewerOpen(false);
-  // The viewer portal and its opener live in this row; eviction closes it.
-  useEffect(() => {
-    const release = viewerOpen ? keepMounted?.() : undefined;
-    // The modal boundary restores focus on the next frame; releasing after it
-    // lets the restored preview keep the row mounted instead.
-    return release && (() => void requestAnimationFrame(release));
-  }, [viewerOpen, keepMounted]);
   const [decoded, setDecoded] = useState<{
     source: string | undefined;
     session: RelaySession | undefined;
@@ -113,9 +117,21 @@ export function AttachmentImage({
             : `${dimensions.width} / ${dimensions.height}`,
         }
       : undefined;
-  const viewImage = () => {
+  const viewImage = (trigger?: HTMLElement | null) => {
     if (onOpenReview) onOpenReview(attachment, 0);
-    else if (!onOpenLink?.(attachment.url)) setViewerOpen(true);
+    else if (!onOpenLink?.(attachment.url)) {
+      if (overlay && source) {
+        overlay.openMediaViewer({
+          kind: "image",
+          attachment,
+          source,
+          alt: "Attachment preview",
+          trigger: trigger ?? linkRef.current,
+        });
+      } else {
+        setViewerOpen(true);
+      }
+    }
   };
   if (!source && !overlayCount)
     return cached ? (
@@ -142,10 +158,10 @@ export function AttachmentImage({
         url={attachment.url}
         source={source}
         name={attachment.name}
-        onView={viewImage}
+        onView={() => viewImage(linkRef.current)}
       >
         <a
-          ref={corners}
+          ref={setLinkRef}
           className={styles.attachmentImage}
           style={style}
           href={source ?? attachment.url}
@@ -160,7 +176,7 @@ export function AttachmentImage({
             // intent, and no browser tab holds the app's credentials.
             event.preventDefault();
             prepareReviewEntrance(event);
-            viewImage();
+            viewImage(event.currentTarget);
           }}
         >
           {/* Retargeting retires both the DOM pixels and all pending callbacks before

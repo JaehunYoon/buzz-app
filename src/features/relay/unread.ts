@@ -178,8 +178,14 @@ export type ReadingHandle = Readonly<{
   /** Only message IDs actually visible to the active consumer; no caller timestamps. */
   observe(messageIds: readonly string[]): Promise<void>;
   /** Bottom dwell through verified evidence; channel catch-up reads the
-   * timeline's mentions and broadcasts by message, never other replies. */
-  catchUp(messageId: string, rootId?: string): Promise<void>;
+   * timeline's mentions and broadcasts by message, never other replies.
+   * `ignoredIds` names permanently hidden settled orphans in a thread so they
+   * do not block catching up through the newest visible reply. */
+  catchUp(
+    messageId: string,
+    rootId?: string,
+    ignoredIds?: ReadonlySet<string>,
+  ): Promise<void>;
   dispose(): void;
 }>;
 export interface UnreadCapability {
@@ -3375,7 +3381,11 @@ export function createUnread({
             visible: (id, measured) => valid() && visible(id, measured),
           });
         },
-        async catchUp(id: string, rootId?: string) {
+        async catchUp(
+          id: string,
+          rootId?: string,
+          ignoredIds?: ReadonlySet<string>,
+        ) {
           if (!valid()) return;
           const target = rootId
             ? { kind: "thread" as const, channelId, rootId }
@@ -3400,7 +3410,7 @@ export function createUnread({
             (entry) =>
               entry.event.created_at > event.created_at &&
               (rootId
-                ? entry.rootId === rootId
+                ? entry.rootId === rootId && !ignoredIds?.has(entry.event.id)
                 : !threadReference(entry.event)),
           );
           if (newer) return;

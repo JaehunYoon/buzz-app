@@ -73,3 +73,85 @@ it("keeps an unavailable uploaded draft removable without falling back to buzz-m
   fireEvent.click(screen.getByRole("button", { name: "Remove voice note" }));
   expect(onRemove).toHaveBeenCalledOnce();
 });
+
+it("releases the global active media slot when cancelling a voice note while still loading", async () => {
+  vi.mocked(invoke).mockResolvedValue("http://127.0.0.1:4321/token/");
+  let rejectPlay!: (reason?: unknown) => void;
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectPlay = reject;
+      }),
+  );
+  const { getActiveMedia, releaseMedia } = await import(
+    "../../shared/audio-playback"
+  );
+  const { VoiceNoteCard } = await import("./VoiceNoteCard");
+  const { container } = render(
+    <VoiceNoteCard source={source} duration={3} messageId="msg-loading" />,
+  );
+
+  try {
+    const play = await screen.findByRole("button", { name: "Play voice note" });
+    await waitFor(() => expect(play).toBeEnabled());
+    fireEvent.click(play);
+
+    const audio = container.querySelector("audio");
+    expect(audio).not.toBeNull();
+    expect(getActiveMedia()).toEqual({
+      element: audio,
+      messageId: "msg-loading",
+    });
+
+    // Cancel while still loading (audio remains paused so no pause event fires).
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel loading voice note" }),
+    );
+    expect(getActiveMedia()).toBeUndefined();
+    rejectPlay(new Error("aborted"));
+  } finally {
+    releaseMedia(getActiveMedia()?.element ?? null);
+  }
+});
+
+it("keeps the active media claim when retrying playback after an error triggers emptied on load()", async () => {
+  vi.mocked(invoke).mockResolvedValue("http://127.0.0.1:4321/token/");
+  const playSpy = vi
+    .spyOn(HTMLMediaElement.prototype, "play")
+    .mockRejectedValueOnce(new Error("decode failed"))
+    .mockImplementationOnce(() => new Promise<void>(() => {}));
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    this.dispatchEvent(new Event("emptied"));
+  });
+
+  const { getActiveMedia, releaseMedia } = await import(
+    "../../shared/audio-playback"
+  );
+  const { VoiceNoteCard } = await import("./VoiceNoteCard");
+  const { container } = render(
+    <VoiceNoteCard source={source} duration={3} messageId="msg-retry" />,
+  );
+
+  try {
+    const play = await screen.findByRole("button", { name: "Play voice note" });
+    await waitFor(() => expect(play).toBeEnabled());
+    fireEvent.click(play);
+
+    const retry = await screen.findByRole("button", {
+      name: "Retry voice note",
+    });
+    expect(getActiveMedia()).toBeUndefined();
+
+    fireEvent.click(retry);
+    const audio = container.querySelector("audio");
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(getActiveMedia()).toEqual({
+      element: audio,
+      messageId: "msg-retry",
+    });
+  } finally {
+    releaseMedia(getActiveMedia()?.element ?? null);
+  }
+});

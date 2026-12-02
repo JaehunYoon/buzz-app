@@ -217,11 +217,14 @@ async function openReport(row: HTMLElement) {
   if (more) await user.click(trigger);
   else fireEvent.contextMenu(trigger);
   await user.click(await screen.findByRole("menuitem", { name: "Report" }));
-  await screen.findByRole("dialog", { name: "Report message" });
+  const dialog = await screen.findByRole("dialog", { name: "Report message" });
+  await waitFor(() =>
+    expect(dialog.contains(document.activeElement)).toBe(true),
+  );
   return { user, trigger };
 }
 
-it("keeps the reporting row mounted through a held submission and its notice, then releases it", async () => {
+it("keeps a report draft, in-flight submission, and confirmation toast alive when the row scrolls offscreen", async () => {
   let settle!: () => void;
   const publish = vi.fn(
     () => new Promise<void>((resolve) => (settle = resolve)),
@@ -229,10 +232,15 @@ it("keeps the reporting row mounted through a held submission and its notice, th
   const h = await mount(publish);
   const row = h.row();
   if (!row) throw new Error("Missing target row");
+  const scroller = screen.getByRole("region", {
+    name: "Channel message history",
+  });
   const { user } = await openReport(row);
   h.evict();
   expect(h.neighborRow()).not.toBeNull();
-  expect(h.row()).toBe(row);
+  // The lifted list overlay keeps the dialog alive without pinning the row.
+  expect(h.row()).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Report message" })).toBeVisible();
   await user.click(screen.getByRole("radio", { name: "Spam" }));
   await user.type(
     screen.getByRole("textbox", { name: "Additional context (optional)" }),
@@ -240,25 +248,30 @@ it("keeps the reporting row mounted through a held submission and its notice, th
   );
   await user.click(screen.getByRole("button", { name: "Submit report" }));
   await waitFor(() => expect(publish).toHaveBeenCalledOnce());
-  h.evict();
-  expect(h.row()).toBe(row);
+  expect(h.row()).toBeNull();
   act(() => settle());
   expect(
     await screen.findByText("Report submitted to community moderators"),
   ).toBeTruthy();
-  h.evict();
-  expect(h.row()).toBe(row);
+  await waitFor(() => expect(document.activeElement).toBe(scroller));
+  expect(h.row()).toBeNull();
   await user.click(screen.getByRole("button", { name: /dismiss/i }));
-  // Once the notice and focus are gone, the virtualizer may evict the row.
-  await waitFor(() => expect(h.row()).toBeNull());
+  await waitFor(() =>
+    expect(
+      screen.queryByText("Report submitted to community moderators"),
+    ).toBeNull(),
+  );
   expect(h.neighborRow()).not.toBeNull();
 });
 
-it("releases on cancel, pins again on reopen, and unmounts cleanly while open", async () => {
+it("restores focus to the trigger when visible or the scroller when evicted, starts fresh on reopen, and unmounts cleanly while open", async () => {
   const error = vi.spyOn(console, "error");
   const h = await mount(async () => {});
   const row = h.row();
   if (!row) throw new Error("Missing target row");
+  const scroller = screen.getByRole("region", {
+    name: "Channel message history",
+  });
   const { user, trigger } = await openReport(row);
   await user.click(screen.getByRole("radio", { name: "Other" }));
   await user.click(screen.getByRole("button", { name: "Cancel" }));
@@ -268,13 +281,9 @@ it("releases on cancel, pins again on reopen, and unmounts cleanly while open", 
     screen.getByRole("radio", { name: "Other" }).getAttribute("aria-checked"),
   ).toBe("false");
   h.evict();
-  expect(h.row()).toBe(row);
+  expect(h.row()).toBeNull();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-  // Restored focus keeps the row; once focus leaves, the pin must be gone.
-  act(() => trigger.blur());
-  h.evict();
-  await waitFor(() => expect(h.row()).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(scroller));
 
   h.show();
   const remounted = h.row();
@@ -286,11 +295,14 @@ it("releases on cancel, pins again on reopen, and unmounts cleanly while open", 
   expect(error).not.toHaveBeenCalled();
 });
 
-it("keeps an image row mounted while its fullscreen viewer is open, then releases it after restoring focus", async () => {
+it("keeps the fallback fullscreen image viewer alive across row eviction and restores focus appropriately", async () => {
   const user = userEvent.setup();
   const h = await mount(async () => {});
   const row = h.row();
   if (!row) throw new Error("Missing target row");
+  const scroller = screen.getByRole("region", {
+    name: "Channel message history",
+  });
   const thumbnail = within(row).getByRole("link", {
     name: "Open image attachment",
   });
@@ -298,24 +310,27 @@ it("keeps an image row mounted while its fullscreen viewer is open, then release
   const dialog = await screen.findByRole("dialog", {
     name: "Image attachment",
   });
-  // Focus inside the portal leaves the timeline's focused row unset.
   h.evict();
-  expect(h.row()).toBe(row);
+  expect(h.row()).toBeNull();
   expect(dialog.isConnected).toBe(true);
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();
-  await waitFor(() => expect(document.activeElement).toBe(thumbnail));
-  h.evict();
-  expect(h.row()).toBe(row);
-  // Restored focus keeps the row; once focus leaves, the pin must be gone.
-  act(() => thumbnail.blur());
-  h.evict();
-  await waitFor(() => expect(h.row()).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(scroller));
+
+  h.show();
+  const visibleRow = h.row();
+  if (!visibleRow) throw new Error("Missing remounted row");
+  const visibleThumbnail = within(visibleRow).getByRole("link", {
+    name: "Open image attachment",
+  });
+  await user.click(visibleThumbnail);
+  await screen.findByRole("dialog", { name: "Image attachment" });
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(visibleThumbnail));
 });
 
-// The report notice and the image viewer hold the same row; releasing either
-// must leave the other's pin in place.
-it("a report notice expiring behind the image viewer keeps the row pinned for the viewer", async () => {
+it("runs report confirmation toasts and the fallback image viewer independently without pinning the row", async () => {
   let settle!: () => void;
   const publish = vi.fn(
     () => new Promise<void>((resolve) => (settle = resolve)),
@@ -323,13 +338,13 @@ it("a report notice expiring behind the image viewer keeps the row pinned for th
   const h = await mount(publish);
   const row = h.row();
   if (!row) throw new Error("Missing target row");
+  const scroller = screen.getByRole("region", {
+    name: "Channel message history",
+  });
   const { user } = await openReport(row);
   await user.click(screen.getByRole("radio", { name: "Spam" }));
   await user.click(screen.getByRole("button", { name: "Submit report" }));
   await waitFor(() => expect(publish).toHaveBeenCalledOnce());
-  // The notice's five seconds start when the submission settles. Testing
-  // Library's async helpers wait on real timers, so from here events are fired
-  // directly and the clock is advanced explicitly.
   vi.useFakeTimers();
   await act(async () => settle());
   const notice = () =>
@@ -342,50 +357,17 @@ it("a report notice expiring behind the image viewer keeps the row pinned for th
   fireEvent.click(thumbnail);
   await act(() => vi.advanceTimersByTimeAsync(50));
   const dialog = screen.getByRole("dialog", { name: "Image attachment" });
-  await act(() => vi.advanceTimersByTimeAsync(0));
-  expect(notice()).not.toBeNull();
-  await act(() => vi.advanceTimersByTimeAsync(5000));
-  expect(notice()?.closest("[inert]")).toBeTruthy();
-  await act(() => vi.advanceTimersByTimeAsync(200));
-  expect(notice()).toBeNull();
-  // The notice's deferred release has run; the viewer's hold must remain.
-  await act(() => vi.runOnlyPendingTimersAsync());
   h.evict();
-  expect(h.row()).toBe(row);
+  expect(h.row()).toBeNull();
+  expect(dialog.isConnected).toBe(true);
+  expect(notice()).not.toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(5500));
+  expect(notice()).toBeNull();
   expect(dialog.isConnected).toBe(true);
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
-  // Focus restoration and the viewer's release each take a frame.
   await act(() => vi.advanceTimersByTimeAsync(50));
-  expect(document.activeElement).toBe(thumbnail);
-  act(() => thumbnail.blur());
-  h.evict();
-  expect(h.row()).toBeNull();
-});
-
-it("closing the image viewer before the report notice ends keeps the row pinned for the notice", async () => {
-  const h = await mount(async () => {});
-  const row = h.row();
-  if (!row) throw new Error("Missing target row");
-  const { user } = await openReport(row);
-  await user.click(screen.getByRole("radio", { name: "Spam" }));
-  await user.click(screen.getByRole("button", { name: "Submit report" }));
-  await screen.findByText("Report submitted to community moderators");
-  const thumbnail = within(row).getByRole("link", {
-    name: "Open image attachment",
-  });
-  await user.click(thumbnail);
-  await screen.findByRole("dialog", { name: "Image attachment" });
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(document.activeElement).toBe(thumbnail));
-  // The viewer releases a frame after close; wait for that frame to pass.
-  await act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
-  act(() => thumbnail.blur());
-  h.evict();
-  expect(h.row()).toBe(row);
-  await user.click(screen.getByRole("button", { name: /dismiss/i }));
-  await waitFor(() => expect(h.row()).toBeNull());
-  expect(h.neighborRow()).not.toBeNull();
+  expect(document.activeElement).toBe(scroller);
 });
 
 // Inline audio plays only from the relay proxy; other sources are file cards.
@@ -703,3 +685,110 @@ it.each([
     expect(h.row()).toBeInTheDocument();
   },
 );
+
+it("pauses the previous playing row when another row starts playing and releases it for eviction", async () => {
+  const first = message(other, "c", "First audio", 1, [
+    ["imeta", "url https://relay.test/media/first.mp3", "m audio/mpeg"],
+  ]);
+  const second = message(other, "c", "Second video", 2, [
+    ["imeta", "url https://relay.test/media/second.mp4", "m video/mp4"],
+  ]);
+  const h = await mount(
+    async () => {},
+    first,
+    [first, second, neighbor],
+    undefined,
+    { media: proxied },
+  );
+  const firstRow = h.row();
+  const secondRow = document.querySelector<HTMLElement>(
+    `[data-message-id="${second.id}"]`,
+  );
+  const audio = firstRow?.querySelector("audio");
+  const video = secondRow?.querySelector("video");
+  if (!firstRow || !secondRow || !audio || !video)
+    throw new Error("Missing media elements");
+
+  let audioPaused = false;
+  Object.defineProperty(audio, "paused", {
+    configurable: true,
+    get: () => audioPaused,
+  });
+  const pauseSpy = vi.spyOn(audio, "pause").mockImplementation(() => {
+    audioPaused = true;
+    audio.dispatchEvent(new Event("pause"));
+  });
+  let videoPaused = false;
+  Object.defineProperty(video, "paused", {
+    configurable: true,
+    get: () => videoPaused,
+  });
+  fireEvent.play(audio);
+  h.evict();
+  expect(h.row()).toBe(firstRow);
+
+  // Starting playback in another row pauses the first and transfers the single
+  // active media slot to the second row.
+  h.show();
+  const remountedSecond = document.querySelector<HTMLElement>(
+    `[data-message-id="${second.id}"]`,
+  );
+  const activeVideo = remountedSecond?.querySelector("video");
+  if (!activeVideo) throw new Error("Missing remounted video");
+  Object.defineProperty(activeVideo, "paused", {
+    configurable: true,
+    get: () => videoPaused,
+  });
+  fireEvent.play(activeVideo);
+  expect(pauseSpy).toHaveBeenCalledOnce();
+  h.evict();
+  await waitFor(() => expect(h.row()).toBeNull());
+  expect(
+    document.querySelector(`[data-message-id="${second.id}"]`),
+  ).not.toBeNull();
+  videoPaused = true;
+  fireEvent.pause(activeVideo);
+  await waitFor(() =>
+    expect(
+      document.querySelector(`[data-message-id="${second.id}"]`),
+    ).toBeNull(),
+  );
+});
+
+it("keeps rows inside a live text selection mounted across eviction until the selection clears", async () => {
+  const first = message(other, "c", "Alpha selectable text", 1);
+  const middle = message(other, "c", "Middle selectable text", 2);
+  const h = await mount(async () => {}, first, [first, middle, neighbor]);
+  const firstRow = h.row();
+  const middleRow = document.querySelector<HTMLElement>(
+    `[data-message-id="${middle.id}"]`,
+  );
+  const firstText = firstRow?.querySelector("p")?.firstChild;
+  const middleText = middleRow?.querySelector("p")?.firstChild;
+  if (!firstRow || !middleRow || !firstText || !middleText)
+    throw new Error("Missing selectable text nodes");
+
+  const selection = document.getSelection();
+  if (!selection) throw new Error("Missing document selection");
+  const range = document.createRange();
+  range.setStart(firstText, 0);
+  range.setEnd(middleText, 6);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  act(() => {
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+
+  h.evict();
+  expect(h.row()).toBe(firstRow);
+  expect(document.querySelector(`[data-message-id="${middle.id}"]`)).toBe(
+    middleRow,
+  );
+
+  selection.removeAllRanges();
+  act(() => {
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await waitFor(() => expect(h.row()).toBeNull());
+  expect(document.querySelector(`[data-message-id="${middle.id}"]`)).toBeNull();
+});

@@ -341,11 +341,12 @@ it("keeps completed feedback after its source leaves and dismisses by its return
     </ToastProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: "Copy" }));
-  expect(await screen.findByText("Copied")).toBeVisible();
+  expect(await screen.findByRole("dialog", { name: "Copied" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   act(() => {
     dismiss(id);
   });
+  expect(screen.queryByRole("dialog", { name: "Copied" })).toBeNull();
   await waitFor(() => expect(screen.queryByText("Copied")).toBeNull());
   view.unmount();
 });
@@ -426,4 +427,26 @@ it("cancels a dismissed toast's pending removal when its host unmounts", async (
   expect(vi.getTimerCount()).toBeGreaterThan(0);
   view.unmount();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("removes a notice dismissed before Sonner finishes mounting it", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const twoFrames = () =>
+    new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  const { rerender } = render(
+    <ToastProvider>
+      <ToastNotice title="Checking status" tone="info" />
+    </ToastProvider>,
+  );
+  // Dismiss before Sonner's deferred setTimeout adds the item to state, and
+  // let Sonner's rAF-scheduled dismissal run first against the empty list.
+  rerender(<ToastProvider>{null}</ToastProvider>);
+  await act(twoFrames);
+  // Now let Sonner's deferred setTimeout mount the already-dismissed notice.
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  await act(twoFrames);
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(0);
 });

@@ -11,7 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createAgentLibrary } from "../agents/library";
 import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
@@ -90,12 +90,8 @@ vi.stubGlobal(
   },
 );
 
-beforeEach(() => {
-  HTMLElement.prototype.scrollIntoView = vi.fn();
-});
 afterEach(() => {
   cleanup();
-  delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
 });
 function row(id: string, replyParentId?: string): ChannelMessage {
   return {
@@ -462,8 +458,8 @@ it("targets a child, cancels on repeated Reply, resets after send and reveals th
   fireEvent.click(screen.getByRole("button", { name: "Send fixture reply" }));
   h.update([row("parent", "root"), row("new", "parent")]);
   expect(screen.getByText("new")).toBeVisible();
+  expect(branchOf("new")).toBe(branchOf("parent"));
   expect(composer).not.toHaveAttribute("data-parent");
-  expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
 });
 it("continues a branch when replying to a nested reply", () => {
   const h = setup();
@@ -507,34 +503,37 @@ it("keeps a reply target chosen while a background send is still publishing", ()
   act(() => heldSend?.("new"));
   expect(composer).toHaveAttribute("data-parent", "child");
 });
-it("says an earlier reply is unavailable only once no history that could hold it is left to read", () => {
-  const h = setup();
-  const orphan = [row("orphan", "missing")];
-  const note = () =>
-    screen.queryByText("Earlier reply unavailable in loaded history.");
-  h.update(orphan, { seeking: true });
-  expect(screen.getByText("orphan")).toBeVisible();
-  expect(note()).not.toBeInTheDocument();
-  h.update(orphan, { seeking: undefined });
-  expect(note()).toBeVisible();
-  // Every reply answers a root that is still loading.
-  h.update([row("orphan", "root")], { root: undefined });
-  expect(screen.getByText("orphan")).toBeVisible();
-  expect(note()).not.toBeInTheDocument();
+it("hides unresolved orphans with a loading state while seeking and keeps direct root replies visible", () => {
+  vi.useFakeTimers();
+  try {
+    const h = setup();
+    const orphan = [row("orphan", "missing")];
+    h.update(orphan, { seeking: true });
+    expect(screen.queryByText("orphan")).not.toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByText("Loading replies…")).toBeVisible();
+    h.update(orphan, { seeking: undefined });
+    expect(screen.queryByText("orphan")).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading replies…")).not.toBeInTheDocument();
+    // Every direct reply answers a root that is still loading.
+    h.update([row("orphan", "root")], { root: undefined });
+    expect(screen.getByText("orphan")).toBeVisible();
+    expect(screen.queryByText("Loading replies…")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
 });
-it("reveals all available ancestors for a selected descendant, including late history", () => {
+it("hides a selected descendant until its ancestor chain loads, then reveals its branch", () => {
   const h = setup("grandchild");
   expect(screen.getByText("grandchild")).toBeVisible();
   h.update([row("grandchild", "missing")]);
-  expect(
-    screen.getByText("Earlier reply unavailable in loaded history."),
-  ).toBeVisible();
-  expect(screen.getByText("grandchild")).toBeVisible();
+  expect(screen.queryByText("grandchild")).not.toBeInTheDocument();
   h.update([row("grandchild", "missing"), row("missing", "root")]);
+  expect(screen.getByText("missing")).toBeVisible();
   expect(screen.getByText("grandchild")).toBeVisible();
-  expect(
-    screen.queryByText("Earlier reply unavailable in loaded history."),
-  ).not.toBeInTheDocument();
+  expect(branchOf("grandchild")).toBe(branchOf("missing"));
   // A deep reply whose chain arrives late still lands in the top-level branch.
   h.update([
     row("missing", "root"),
@@ -669,7 +668,6 @@ it("an own ordinary reply stays visible without opening a nested branch", () => 
   expect(screen.getByText("new")).toBeVisible();
   expect(screen.getByText("parent")).toBeVisible();
   expect(screen.queryByText("child")).not.toBeInTheDocument();
-  expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
 });
 
 it("does not offer collapse controls for an empty thread", () => {

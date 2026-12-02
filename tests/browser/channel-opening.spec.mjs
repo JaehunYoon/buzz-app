@@ -1,6 +1,7 @@
 import { openChannelDetails } from "./channel-details.mjs";
 import { readFile } from "node:fs/promises";
 import { test, expect } from "./fixture.mjs";
+import { expectThreadOwners } from "./thread-owners.mjs";
 import { open } from "./timeline.mjs";
 
 test.use({
@@ -270,7 +271,8 @@ test.describe("large thread opening", () => {
               firstPaint = performance.now() - start;
             if (
               !visible ||
-              rows.length !== 301 ||
+              panel.querySelector("ol[data-total-top-level]")?.dataset
+                .totalTopLevel !== "300" ||
               panel.textContent.includes("Loading thread…")
             )
               return requestAnimationFrame(check);
@@ -291,7 +293,10 @@ test.describe("large thread opening", () => {
         phase,
         ...timing,
       });
-      await expect(history.locator("[data-message-id]")).toHaveCount(301);
+      await expectThreadOwners(history, 300);
+      expect(await history.locator("[data-message-id]").count()).toBeLessThan(
+        301,
+      );
       // Every reply is unread, so each opening starts at the first unread one.
       await expect(
         history.locator("[data-new-messages-boundary]"),

@@ -712,7 +712,8 @@
     opacity: 1;
   }
 }
-.buzz-toast-viewport [data-sonner-toast][data-removed="true"] {
+.buzz-toast-viewport [data-sonner-toast][data-removed="true"],
+.buzz-toast-viewport [data-sonner-toast]:has(.buzz-toast[inert]) {
   pointer-events: none;
 }
 /* Pressing inside a notice, for example on an action's label, starts a Sonner

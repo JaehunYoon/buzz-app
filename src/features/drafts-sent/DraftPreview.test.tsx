@@ -384,7 +384,7 @@ it("edits and sends from the real channel composer, then focuses a surviving row
 
 it("opens a verified thread draft with the real reply composer and origin action", async () => {
   const h = fixture();
-  h.seedSent(true, "room", "Reply with an unloaded parent", 25, "f".repeat(64));
+  h.seedSent(true, "room", "Existing thread reply", 25);
   const key = `draft:room:thread:${h.root.id}`;
   writeView(h.session.scope, key, "Thread draft");
   h.render();
@@ -395,7 +395,7 @@ it("opens a verified thread draft with the real reply composer and origin action
   const editor = await within(region).findByRole("textbox");
   await waitFor(() => expect(editor).toHaveTextContent("Thread draft"));
   expect(
-    await within(region).findByText("Reply with an unloaded parent"),
+    await within(region).findByText("Existing thread reply"),
   ).toBeInTheDocument();
   fireEvent.click(
     within(region).getByRole("button", { name: "Open conversation" }),
@@ -1083,23 +1083,27 @@ it("reveals and highlights an off-screen Sent reply in its visible preview", asy
   const h = fixture();
   const sent = h.seedSent(true);
   h.seedHistory(true);
-  let scrolled = false;
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.dataset.messageScroller === "true" ? 3000 : 100;
+    },
+  );
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
-      const isTarget = this.dataset.messageId === sent.id;
+      const isTarget =
+        this.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ===
+        sent.id;
+      const scroller = isTarget
+        ? this.closest<HTMLElement>('[data-message-scroller="true"]')
+        : null;
       return new DOMRect(
         0,
-        isTarget && !scrolled ? 2000 : 0,
+        isTarget ? 2000 - (scroller?.scrollTop ?? 0) : 0,
         800,
         isTarget ? 100 : 600,
       );
     },
   );
-  vi.mocked(HTMLElement.prototype.scrollIntoView).mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    if (this.dataset.messageId === sent.id) scrolled = true;
-  });
   h.render();
   fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
   fireEvent.click(
@@ -1108,7 +1112,13 @@ it("reveals and highlights an off-screen Sent reply in its visible preview", asy
   const region = screen.getByRole("region", {
     name: "Sent message in #Design",
   });
-  await waitFor(() => expect(scrolled).toBe(true));
+  await waitFor(() => {
+    const scroller = region.querySelector<HTMLElement>(
+      '[data-message-scroller="true"]',
+    );
+    expect(scroller).not.toBeNull();
+    expect(scroller?.scrollTop ?? 0).toBeGreaterThan(0);
+  });
   await waitFor(() =>
     expect(
       region.querySelector(

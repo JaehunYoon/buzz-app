@@ -8,11 +8,16 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Messages.module.css";
 
+function nativeNearest(element: HTMLElement) {
+  element.scrollIntoView({ block: "nearest" });
+}
+
 /**
  * A reply with its nested replies. The branch opens from its summary and folds
  * back from its thread line.
  */
 export function ReplyBranch({
+  scrollNearest = nativeNearest,
   message,
   layout,
   summary,
@@ -25,6 +30,7 @@ export function ReplyBranch({
   onCollapse,
   children,
 }: {
+  scrollNearest?: ((row: HTMLElement) => void) | undefined;
   message: ReactNode;
   layout: "thread" | "continuation";
   summary: ReactNode;
@@ -46,8 +52,8 @@ export function ReplyBranch({
     if (open || !focusSummary.current) return;
     focusSummary.current = false;
     summaryButton.current?.focus({ preventScroll: true });
-    summaryButton.current?.scrollIntoView({ block: "nearest" });
-  }, [open]);
+    if (summaryButton.current) scrollNearest(summaryButton.current);
+  }, [open, scrollNearest]);
   useLayoutEffect(() => {
     if (!open || !focusRevealed.current) return;
     focusRevealed.current = false;
@@ -55,9 +61,9 @@ export function ReplyBranch({
     if (row) {
       row.tabIndex = -1;
       row.focus({ preventScroll: true });
-      row.scrollIntoView({ block: "nearest" });
+      scrollNearest(row);
     }
-  }, [open]);
+  }, [open, scrollNearest]);
   const messageRef = useCallback((element: HTMLDivElement | null) => {
     if (!element) return;
     return () => {

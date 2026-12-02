@@ -20,7 +20,7 @@ export function useMessageLinkOffer(
       // A reply can be ready independently of its root on older relays.
       const timeout = setTimeout(
         () => setSettled(() => offer),
-        Math.min(250, offer.remaining()),
+        Math.min(1000, offer.remaining()),
       );
       return () => clearTimeout(timeout);
     }

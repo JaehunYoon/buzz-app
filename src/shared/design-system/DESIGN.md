@@ -189,6 +189,23 @@ one is missing, add a named `defineIcon("tabler", …)` export there from its
 single Tabler module; no approval is needed. Other icon libraries, and Tabler
 imports anywhere else, fail the checks.
 
+## Virtualized overlays and notices
+
+Message lists virtualize rows and unmount them freely once scrolled offscreen,
+so UI triggered from a row that must outlive scrolling belongs outside the row:
+
+- **Toasts**: Emit confirmations and action errors imperatively with
+  `useToastNotification()` (`ToastProvider`) instead of rendering `<ToastNotice>`
+  inside a row.
+- **Dialogs**: Host row-triggered dialogs in the list's overlay slot
+  (`MessageListOverlayProvider` and `MessageListOverlaySlot`) rather than inside
+  the row. Pass `resolveOverlayFinalFocus(trigger, scroller)` for `finalFocus`
+  so closing returns focus to the trigger only while connected and inside the
+  scroller viewport, and otherwise to the list scroller without jolt-scrolling.
+- **Menus**: Keep right-click context menus one-per-list (`MessageContextMenus`)
+  and keep modal overflow menus (`⋯`) anchored to their trigger without pinning
+  rows offscreen.
+
 ## Checks
 
 `bin/pnpm design:check` runs the guards in `scripts/design-system/`. They fail on

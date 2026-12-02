@@ -1,4 +1,5 @@
 import { activityRow } from "./navigation.mjs";
+import { expectThreadOwners } from "./thread-owners.mjs";
 import { readFileSync } from "node:fs";
 import { test, expect } from "./fixture.mjs";
 import {
@@ -182,7 +183,7 @@ for (const reading of [false, true]) {
     await virtuaIdle(page);
     await activate(trigger);
     // Paging back to the held broadcast reply loads its collapsed branch too.
-    await expect(region.locator("[data-message-id]")).toHaveCount(58);
+    await expectThreadOwners(region, 57);
     await expect(
       region.getByText("Broadcast descendant", { exact: true }),
     ).toHaveCount(0);
@@ -204,9 +205,7 @@ for (const reading of [false, true]) {
       position = await region.evaluate((el) => el.scrollTop);
     }
     const live = app.reply(root.id);
-    await expect(
-      region.locator(`[data-message-id="${live.id}"]`),
-    ).toBeVisible();
+    await expectThreadOwners(region, 58);
     if (reading) {
       expect(await region.evaluate((el) => el.scrollTop)).toBe(position);
       const jumpToLatest = region.locator("button[data-jump-to-latest]");
@@ -257,14 +256,16 @@ for (const reading of [false, true]) {
         region.locator(`[data-message-id="${live.id}"]`),
       ).toBeInViewport();
     }
-    // Expansion changes visibility, not the loaded-history count.
+    // Return to the parent at the beginning of the thread to expand it.
+    // Expansion changes visibility, not the loaded top-level count.
+    await region.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     await region.getByRole("button", { name: /^View 1 reply/ }).click();
     await expect(
       region.getByText("Broadcast descendant", { exact: true }),
     ).toBeInViewport();
-    await expect(region.locator("[data-message-id]")).toHaveCount(
-      reading ? 61 : 60,
-    );
+    await expectThreadOwners(region, reading ? 59 : 58);
   });
 }
 

@@ -2,6 +2,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useDetailsDisplayPreference } from "./details-preference";
 import styles from "./Messages.module.css";
+import { useDetailsRowDisclosure } from "./row-disclosures";
 
 const HEADING = /^H[1-6]$/;
 
@@ -74,18 +75,20 @@ export function DetailsMessage({
   latestOwn?: boolean | undefined;
 }) {
   const opens = useDetailsDisplayPreference().display === "open";
-  const saved = kept?.get(messageId);
+  const [saved, setSaved] = useDetailsRowDisclosure(messageId, kept);
   // Once the latest, it stays open: a newer message never folds the one
   // being read.
-  const [wasLatest, setWasLatest] = useState(latestOwn || !!saved?.wasLatest);
-  if (latestOwn && !wasLatest) setWasLatest(true);
+  const wasLatest = latestOwn || !!saved?.wasLatest;
   // Until it is folded or expanded, it follows the setting.
-  const [toggled, setToggled] = useState(saved?.toggled);
+  const toggled = saved?.toggled;
   const expanded = toggled ?? (opens && wasLatest);
   useLayoutEffect(() => {
-    if (wasLatest || toggled !== undefined)
-      kept?.set(messageId, { toggled, wasLatest });
-  }, [kept, messageId, toggled, wasLatest]);
+    if (
+      (wasLatest || toggled !== undefined) &&
+      (saved?.wasLatest !== wasLatest || saved?.toggled !== toggled)
+    )
+      setSaved({ toggled, wasLatest });
+  }, [saved?.toggled, saved?.wasLatest, setSaved, toggled, wasLatest]);
   const autoOpen = expanded && toggled === undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the list places it once each time it opens on its own.
   useLayoutEffect(() => {
@@ -93,7 +96,7 @@ export function DetailsMessage({
   }, [autoOpen, messageId]);
   const toggle = (next: boolean) => {
     onExpand?.();
-    setToggled(next);
+    setSaved({ toggled: next, wasLatest });
   };
   const clip = useRef<HTMLDivElement>(null);
   const [clipped, setClipped] = useState(false);

@@ -2,6 +2,7 @@ import { hoverMessage } from "./message-actions.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
+import { expectThreadOwners } from "./thread-owners.mjs";
 import { open, end, settle, wheel } from "./timeline.mjs";
 import {
   holdReadingFocus,
@@ -33,12 +34,22 @@ async function openTarget(page, value) {
   return page.evaluate((value) => window.fixtureNavigation.open(value), value);
 }
 
+const threadOwners = (region) =>
+  region
+    .locator("ol[data-total-top-level]")
+    .evaluate((list) => Number(list.dataset.totalTopLevel ?? "0"));
+
 async function expectThreadWindowLoaded(region) {
   await expect(region).toHaveAttribute("aria-busy", "false");
   await expect(region.getByText("Loading thread…")).toHaveCount(0);
+  await expect.poll(() => threadOwners(region)).toBeGreaterThanOrEqual(10);
   await expect
-    .poll(() => region.locator("[data-message-id]").count())
-    .toBeGreaterThanOrEqual(11);
+    .poll(() =>
+      region.evaluate(
+        (el) => el.scrollHeight - el.clientHeight >= el.clientHeight,
+      ),
+    )
+    .toBe(true);
 }
 
 test("old root and its newest reply open exactly; reclick and Back reveal again", async ({
@@ -366,103 +377,169 @@ test("an accessible exact reply stays visible without its root or a thread compo
   ).toBeVisible();
 });
 
-// Real browsers own focus when a keyed row is removed and mounted under late ancestry.
+// Real browsers own focus across surrounding traversal and late nested ancestry.
 const traversalTest = test.extend({ productionBroker: true, readState: true });
-for (const nested of [false, true])
-  traversalTest.describe(nested ? "late ancestry" : "direct ancestry", () => {
-    traversalTest.use({ exactMessages: nested ? "nested" : true });
-    for (const moveFocus of [false, true])
-      traversalTest(
-        `exact ${nested ? "nested" : "direct"} reply reveals before slow surrounding traversal and ${moveFocus ? "preserves moved focus" : "retains target focus"} afterwards`,
-        async ({ page, app }) => {
-          await open(page, app);
-          let release;
-          const held = new Promise((resolve) => {
-            release = resolve;
-          });
-          let intercepted;
-          const seen = new Promise((resolve) => {
-            intercepted = resolve;
-          });
-          let first = true;
-          await page.route("**/api/relay/primary/query", async (route) => {
-            if (
-              !first ||
-              !route
-                .request()
-                .postDataJSON()
-                .some((filter) => filter.thread_window)
-            )
-              return route.continue();
-            first = false;
-            intercepted();
-            await held;
-            await route.continue().catch(() => {});
-          });
-          const row = thread(page).locator(
-            `[data-message-id="${app.exact.target.id}"]`,
-          );
-          const close = page.locator(
-            '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "], button[aria-label="Close thread"]',
-          );
-          let originalRow;
-          try {
-            await page.evaluate((value) => {
-              window.exactResult = window.fixtureNavigation.open(value);
-            }, target(app));
-            await seen;
-            await expect.poll(() => status(page)).toBe("opened");
-            await expect(row).toBeFocused();
-            await expect(row).toBeInViewport();
-            // The held read may still bring the parent: nothing calls it gone.
-            if (nested)
-              await expect(
-                thread(page).getByText(
-                  "Earlier reply unavailable in loaded history.",
-                  { exact: true },
-                ),
-              ).toHaveCount(0);
-            originalRow = await row.elementHandle();
-            if (moveFocus) await close.focus();
-          } finally {
-            release();
-          }
-          try {
-            await expectThreadWindowLoaded(thread(page));
-            if (nested)
-              await expect(
-                thread(page).getByText(
-                  "Earlier reply unavailable in loaded history.",
-                  { exact: true },
-                ),
-              ).toHaveCount(0);
-            await expect(row).toBeInViewport();
-            expect(
-              await row.evaluate(
-                (element, original) => element === original,
-                originalRow,
-              ),
-            ).toBe(!nested);
-            await expect(moveFocus ? close : row).toBeFocused();
-            if (nested && !moveFocus) {
-              // A later arrival cannot close or refocus an already revealed branch.
-              await close.focus();
-              app.reply(app.exact.root.id);
-              await expect(
-                thread(page).getByText("New peer reply", { exact: true }),
-              ).toBeVisible();
-              await expect(row).toBeVisible();
-              await expect(close).toBeFocused();
-              await expect(
-                page.getByRole("button", { name: "Hide replies", exact: true }),
-              ).toHaveCount(0);
-            }
-          } finally {
-            await originalRow?.dispose();
-          }
-        },
+traversalTest.describe("direct ancestry", () => {
+  traversalTest.use({ exactMessages: true });
+  for (const moveFocus of [false, true])
+    traversalTest(
+      `exact direct reply reveals before slow surrounding traversal and ${moveFocus ? "preserves moved focus" : "retains target focus"} afterwards`,
+      async ({ page, app }) => {
+        await open(page, app);
+        let release;
+        const held = new Promise((resolve) => {
+          release = resolve;
+        });
+        let intercepted;
+        const seen = new Promise((resolve) => {
+          intercepted = resolve;
+        });
+        let first = true;
+        await page.route("**/api/relay/primary/query", async (route) => {
+          if (
+            !first ||
+            !route
+              .request()
+              .postDataJSON()
+              .some((filter) => filter.thread_window)
+          )
+            return route.continue();
+          first = false;
+          intercepted();
+          await held;
+          await route.continue().catch(() => {});
+        });
+        const row = thread(page).locator(
+          `[data-message-id="${app.exact.target.id}"]`,
+        );
+        const close = page.locator(
+          '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "], button[aria-label="Close thread"]',
+        );
+        let originalRow;
+        try {
+          await page.evaluate((value) => {
+            window.exactResult = window.fixtureNavigation.open(value);
+          }, target(app));
+          await seen;
+          await expect.poll(() => status(page)).toBe("opened");
+          await expect(row).toBeFocused();
+          await expect(row).toBeInViewport();
+          originalRow = await row.elementHandle();
+          if (moveFocus) await close.focus();
+        } finally {
+          release();
+        }
+        try {
+          await expectThreadWindowLoaded(thread(page));
+          await expect(row).toBeInViewport();
+          expect(
+            await row.evaluate(
+              (element, original) => element === original,
+              originalRow,
+            ),
+          ).toBe(true);
+          await expect(moveFocus ? close : row).toBeFocused();
+        } finally {
+          await originalRow?.dispose();
+        }
+      },
+    );
+});
+
+traversalTest.describe("late ancestry", () => {
+  traversalTest.use({ exactMessages: "nested" });
+  traversalTest(
+    "exact nested reply stays hidden until its parent loads, then reveals inside its branch and preserves later moved focus",
+    async ({ page, app }) => {
+      await open(page, app);
+      let release;
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+      let intercepted;
+      const seen = new Promise((resolve) => {
+        intercepted = resolve;
+      });
+      let first = true;
+      await page.route("**/api/relay/primary/query", async (route) => {
+        if (
+          !first ||
+          !route
+            .request()
+            .postDataJSON()
+            .some((filter) => filter.thread_window)
+        )
+          return route.continue();
+        first = false;
+        intercepted();
+        await held;
+        await route.continue().catch(() => {});
+      });
+      const row = thread(page).locator(
+        `[data-message-id="${app.exact.target.id}"]`,
       );
-  });
+      const parent = thread(page).locator(
+        `[data-message-id="${app.exact.replies.at(-2).id}"]`,
+      );
+      const close = page.locator(
+        '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "], button[aria-label="Close thread"]',
+      );
+      try {
+        await page.evaluate((value) => {
+          window.exactResult = window.fixtureNavigation.open(value);
+        }, target(app));
+        await seen;
+        // Strict orphan hiding: never promote the nested reply before its parent loads.
+        await expect(
+          thread(page).getByText("Loading replies…", { exact: true }),
+        ).toBeVisible();
+        await expectThreadOwners(thread(page), 0);
+        await expect(row).toHaveCount(0);
+        await expect(
+          thread(page).getByText(
+            "Earlier reply unavailable in loaded history.",
+            { exact: true },
+          ),
+        ).toHaveCount(0);
+      } finally {
+        release();
+      }
+      expect(await page.evaluate(() => window.exactResult)).toEqual({
+        status: "opened",
+      });
+      await expectThreadWindowLoaded(thread(page));
+      const ownersBeforeLive = await threadOwners(thread(page));
+      await expect(
+        thread(page).getByText("Earlier reply unavailable in loaded history.", {
+          exact: true,
+        }),
+      ).toHaveCount(0);
+      await expect(parent).toBeVisible();
+      await expect(row).toBeInViewport();
+      await expect(row).toBeFocused();
+      expect(
+        await parent.evaluate(
+          (element, childId) =>
+            Boolean(
+              element
+                .closest("li[data-owner]")
+                ?.querySelector(`[data-message-id="${childId}"]`),
+            ),
+          app.exact.target.id,
+        ),
+      ).toBe(true);
+      // A later arrival cannot close or refocus an already revealed branch.
+      await close.focus();
+      app.reply(app.exact.root.id);
+      await expectThreadOwners(thread(page), ownersBeforeLive + 1);
+      await expect(row).toBeVisible();
+      await expect(close).toBeFocused();
+      await expect(
+        page.getByRole("button", { name: "Hide replies", exact: true }),
+      ).toHaveCount(0);
+    },
+  );
+});
 
 test("unknown target fails without channel-head success and retries in the same visit", async ({
   page,
@@ -1145,21 +1222,24 @@ liveTest(
     // Read back through the older windows, then stay midway through the
     // retained range while the relay disconnects.
     for (;;) {
-      const beforeCount = await region.locator("[data-message-id]").count();
-      if (beforeCount >= 81) break;
+      const beforeCount = await threadOwners(region);
+      if (beforeCount >= 80) break;
       await region.evaluate((el) => {
         el.scrollTop = 0;
       });
       await region.dispatchEvent("wheel", { deltaY: -1 });
       await expect
-        .poll(() => region.locator("[data-message-id]").count())
+        .poll(() => threadOwners(region))
         .toBeGreaterThan(beforeCount);
       await expect(region).toHaveAttribute("aria-busy", "false");
     }
-    await expect(region.locator("[data-message-id]")).toHaveCount(81);
+    await expectThreadOwners(region, 80);
     const readingRow = region.locator(
       `[data-message-id="${app.exact.replies[40].id}"]`,
     );
+    await region.evaluate((el) => {
+      el.scrollTop = el.scrollHeight / 2;
+    });
     await readingRow.scrollIntoViewIfNeeded();
     const composer = page.getByRole("textbox", {
       name: "Reply to thread",
@@ -1205,17 +1285,14 @@ liveTest(
         .toBe(true);
       publicationGate = undefined;
       pendingPublication.resolve();
-      await expect(region.locator("[data-message-id]")).toHaveCount(81);
+      await expectThreadOwners(region, 80);
       await expect(composer).toBeFocused();
       expect(await region.evaluate((element) => element.scrollTop)).toBeCloseTo(
         before,
         0,
       );
       held.resolve();
-      await expect(
-        region.locator(`[data-message-id="${missedReply.id}"]`),
-      ).toBeAttached();
-      await expect(region.locator("[data-message-id]")).toHaveCount(82);
+      await expectThreadOwners(region, 81);
       // The missed reply is new. Older context restored by the repair is not.
       await expect(
         region.getByRole("button", { name: "1 new message", exact: true }),
@@ -1232,6 +1309,10 @@ liveTest(
         0,
       );
       await expect(readingRow).toBeInViewport();
+      await region.locator("button[data-jump-to-latest]").click();
+      await expect(
+        region.locator(`[data-message-id="${missedReply.id}"]`),
+      ).toBeInViewport();
     } finally {
       publicationGate = undefined;
       pendingPublication.resolve();
@@ -1325,6 +1406,7 @@ test("opening another message in the same thread keeps the reply editor mounted"
       threadRootId: app.exact.root.id,
     }),
   ).toEqual({ status: "opened" });
+  await expectThreadWindowLoaded(thread(page));
   const replyRow = thread(page).locator(
     `[data-message-id="${app.exact.replies.at(-2).id}"]`,
   );

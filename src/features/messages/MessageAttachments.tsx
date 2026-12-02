@@ -1,9 +1,16 @@
 import {
-  type Ref,
   type SyntheticEvent,
+  useCallback,
   useLayoutEffect,
+  useRef,
   useSyncExternalStore,
 } from "react";
+import {
+  claimMedia,
+  getActiveMedia,
+  releaseMedia,
+  subscribeActiveMedia,
+} from "../../shared/audio-playback";
 import { AttachmentView } from "../conversation/AttachmentView";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -23,6 +30,67 @@ import { briefOf, quietBriefs } from "./live-media";
 type Attachment = ChannelMessage["attachments"][number];
 const none: readonly never[] = [];
 const noSubscribe = () => () => {};
+
+const lentCounts = new Map<string, number>();
+let lentSnapshot: ReadonlySet<string> = new Set();
+const lentListeners = new Set<() => void>();
+
+function trackLentMedia(messageId: string, held: boolean) {
+  const nextCount = (lentCounts.get(messageId) ?? 0) + (held ? 1 : -1);
+  const had = lentCounts.has(messageId);
+  if (nextCount > 0) lentCounts.set(messageId, nextCount);
+  else lentCounts.delete(messageId);
+  const has = lentCounts.has(messageId);
+  if (had === has) return;
+  lentSnapshot = new Set(lentCounts.keys());
+  for (const listener of [...lentListeners]) listener();
+}
+
+/** Message ids whose brief player is currently borrowed by a details reader. */
+export function getLentMediaMessageIds(): ReadonlySet<string> {
+  return lentSnapshot;
+}
+
+export function subscribeLentMedia(listener: () => void): () => void {
+  lentListeners.add(listener);
+  return () => {
+    lentListeners.delete(listener);
+  };
+}
+
+let stopWatchingActiveMedia: (() => void) | undefined;
+
+/** Releases an active player removed from its attachment list without a pause
+ * event (e.g., third-party plugin players edited out, claimed, or collapsed). */
+function watchActiveMediaRemoval(
+  list: HTMLDivElement,
+  target: HTMLMediaElement,
+) {
+  stopWatchingActiveMedia?.();
+  if (typeof MutationObserver === "undefined") return;
+  const disconnect = () => {
+    observer.disconnect();
+    unsubscribe();
+    if (stopWatchingActiveMedia === disconnect) {
+      stopWatchingActiveMedia = undefined;
+    }
+  };
+  const observer = new MutationObserver(() => {
+    if (getActiveMedia()?.element !== target) {
+      disconnect();
+      return;
+    }
+    if (!target.isConnected) {
+      disconnect();
+      releaseMedia(target);
+    }
+  });
+  const unsubscribe = subscribeActiveMedia(() => {
+    if (getActiveMedia()?.element !== target) disconnect();
+  });
+  observer.observe(list, { childList: true, subtree: true });
+  stopWatchingActiveMedia = disconnect;
+}
 
 /** A message's attachments as its row lists them: grouped, without those a
  * message renderer claims, and which of them a plugin draws itself. */
@@ -88,15 +156,11 @@ export function MessageAttachments({
   onOpenLink,
   canOpenLink,
   cached = false,
-  keepMounted,
   mode,
   seekTo,
   seekRequest,
   onPlayback,
   onOpenMediaReview,
-  onLent,
-  list,
-  onMedia,
 }: {
   row: ChannelMessage;
   /** The groups to list, from `useAttachmentGroups`. */
@@ -112,8 +176,6 @@ export function MessageAttachments({
   canOpenLink?: ((target: string) => boolean) | undefined;
   /** The channel is saved for offline reading. */
   cached?: boolean;
-  /** Pins the owning row in a virtualized list; returns the release. */
-  keepMounted?: (() => () => void) | undefined;
   mode?: "inline" | "thread" | undefined;
   seekTo?: number | undefined;
   seekRequest?: number | undefined;
@@ -127,12 +189,6 @@ export function MessageAttachments({
         attachments?: ChannelMessage["attachments"],
       ) => void)
     | undefined;
-  /** Whether a reader holds playback it took from this row. */
-  onLent?: ((lent: boolean) => void) | undefined;
-  /** The row's own list, which its action bar and its media tracking find. */
-  list?: Ref<HTMLDivElement> | undefined;
-  /** Media events from the list's players, plugin ones included. */
-  onMedia?: ((event: SyntheticEvent<HTMLDivElement>) => void) | undefined;
 }) {
   // A details message's reader takes the playback of its videos and audio
   // clips over from its row, and hands it back. A gallery's tiles never play,
@@ -142,6 +198,50 @@ export function MessageAttachments({
     : row.audience === "details"
       ? { messageId: row.id }
       : undefined;
+  const handleLent = useCallback(
+    (held: boolean) => trackLentMedia(row.id, held),
+    [row.id],
+  );
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const setListRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node && listRef.current && !reader) {
+        const active = getActiveMedia();
+        if (
+          active &&
+          active.messageId === row.id &&
+          (listRef.current.contains(active.element) ||
+            !active.element.isConnected)
+        ) {
+          stopWatchingActiveMedia?.();
+          releaseMedia(active.element);
+        }
+      }
+      listRef.current = node;
+    },
+    [reader, row.id],
+  );
+  const onPlayMedia = (event: SyntheticEvent<HTMLDivElement>) => {
+    if (reader) return;
+    const target = event.target;
+    if (
+      !(target instanceof HTMLMediaElement) ||
+      !event.currentTarget.contains(target)
+    )
+      return;
+    claimMedia(target, undefined, { messageId: row.id });
+    watchActiveMediaRemoval(event.currentTarget, target);
+  };
+  const onStopMedia = (event: SyntheticEvent<HTMLDivElement>) => {
+    if (reader) return;
+    const target = event.target;
+    if (
+      !(target instanceof HTMLMediaElement) ||
+      !event.currentTarget.contains(target)
+    )
+      return;
+    releaseMedia(target);
+  };
   // What its players do not take over, a plugin's player in the row, stops:
   // nothing in the row plays on under a reader on screen.
   const active = useConversationPresentation();
@@ -149,17 +249,18 @@ export function MessageAttachments({
     if (reader && active) quietBriefs(row.id);
   }, [reader, active, row.id]);
   if (!groups.length) return null;
+  const ownerMessageId = reader ? undefined : row.id;
   return (
     <div
       className={styles.messageAttachments}
       data-message-attachments={reader ? undefined : true}
       {...(handoff && !reader ? { [briefOf]: row.id } : {})}
-      ref={list}
-      onPlay={onMedia}
-      onPause={onMedia}
-      onEnded={onMedia}
-      onEmptied={onMedia}
-      onError={onMedia}
+      ref={setListRef}
+      onPlay={onPlayMedia}
+      onPause={onStopMedia}
+      onEnded={onStopMedia}
+      onEmptied={onStopMedia}
+      onError={onStopMedia}
     >
       {groups.map((group) => {
         const images = group[0]?.kind === "image" || group[0]?.kind === "video";
@@ -214,7 +315,13 @@ export function MessageAttachments({
                       <AudioAttachment
                         attachment={{ ...attachment, url }}
                         source={source}
-                        {...(handoff ? { handoff, onLent } : {})}
+                        messageId={ownerMessageId}
+                        {...(handoff
+                          ? {
+                              handoff,
+                              ...(reader ? {} : { onLent: handleLent }),
+                            }
+                          : {})}
                       />
                     }
                   />
@@ -224,7 +331,13 @@ export function MessageAttachments({
                   key={url}
                   attachment={{ ...attachment, url }}
                   source={source}
-                  {...(handoff ? { handoff, onLent } : {})}
+                  messageId={ownerMessageId}
+                  {...(handoff
+                    ? {
+                        handoff,
+                        ...(reader ? {} : { onLent: handleLent }),
+                      }
+                    : {})}
                 />
               );
             return (
@@ -262,7 +375,6 @@ export function MessageAttachments({
                 cached={cached}
                 compact={group.length >= 4}
                 overlayCount={collapsed && index === 3 ? group.length - 3 : 0}
-                keepMounted={keepMounted}
                 label={
                   collapsed && index === 3
                     ? `View all ${group.length} ${mediaLabel}, starting at ${imageOnly ? "image" : "item"} 4`
@@ -304,6 +416,7 @@ export function MessageAttachments({
               key={url}
               attachment={{ ...attachment, url }}
               media={attachmentMedia}
+              messageId={ownerMessageId}
               compact={images && group.length >= 4 && !!onOpenMediaReview}
               overlayCount={collapsed && index === 3 ? group.length - 3 : 0}
               label={
@@ -312,7 +425,12 @@ export function MessageAttachments({
                   : `Open video ${index + 1} of ${group.length}`
               }
               {...(mode ? { mode } : {})}
-              {...(handoff ? { handoff, onLent } : {})}
+              {...(handoff
+                ? {
+                    handoff,
+                    ...(reader ? {} : { onLent: handleLent }),
+                  }
+                : {})}
               {...(attachment.kind === "video" && seekTo !== undefined
                 ? {
                     seekTo,

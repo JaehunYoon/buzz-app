@@ -8,16 +8,22 @@ const available = (target: HTMLElement | undefined) =>
   !!target?.isConnected &&
   !target.closest('[hidden], [inert], [aria-hidden="true"]');
 
+export type ModalRestoreFocus =
+  | RefObject<HTMLElement | null>
+  | (() => HTMLElement | false | null);
+
 /** Makes a portalled viewer a real modal and restores its available opener. */
 export function useModalBoundary(
   backdrop: RefObject<HTMLElement | null>,
   initialFocus: RefObject<HTMLElement | null>,
   close: () => void,
-  restoreFocus?: RefObject<HTMLElement | null>,
+  restoreFocus?: ModalRestoreFocus,
 ) {
   const closeRef = useRef(close);
+  const restoreFocusRef = useRef(restoreFocus);
   const openerRef = useRef<HTMLElement | undefined>(undefined);
   closeRef.current = close;
+  restoreFocusRef.current = restoreFocus;
   useEffect(() => {
     const container = backdrop.current;
     if (!container) return;
@@ -99,7 +105,11 @@ export function useModalBoundary(
           state.element.removeAttribute("aria-hidden");
         else state.element.setAttribute("aria-hidden", state.ariaHidden);
       }
-      const target = restoreFocus?.current ?? opener;
+      const restore = restoreFocusRef.current;
+      const resolved =
+        typeof restore === "function" ? restore() : restore?.current;
+      const target = resolved === false ? undefined : (resolved ?? opener);
+      const explicit = resolved !== false && resolved != null;
       let handoffFocus: Element | null = null;
       const mayRestore = () =>
         available(target) &&
@@ -109,7 +119,7 @@ export function useModalBoundary(
       if (mayRestore()) {
         // An explicit handoff wins over mount effects (e.g. ThreadHeader focus)
         // in this commit, but not a later focus move before the queued frame.
-        if (restoreFocus?.current)
+        if (explicit)
           queueMicrotask(() => {
             handoffFocus = document.activeElement;
           });
@@ -118,5 +128,5 @@ export function useModalBoundary(
         });
       }
     };
-  }, [backdrop, initialFocus, restoreFocus]);
+  }, [backdrop, initialFocus]);
 }

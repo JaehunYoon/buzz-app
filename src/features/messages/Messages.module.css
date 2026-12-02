@@ -1219,7 +1219,8 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 }
 /* Measure loaded rows without painting a scroll position we will replace,
    then fade them in once positioned. */
-.threadHistory > [data-thread-rows] {
+.threadHistory > [data-thread-rows],
+.threadHistory [data-thread-tail-content] {
   width: min(100%, var(--timeline-measure));
   margin-inline: auto;
   transition: opacity var(--duration-state) var(--easing-state);
@@ -1228,7 +1229,8 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
      jump control and composer stay outside it and keep their order. */
   isolation: isolate;
 }
-.threadHistory[data-positioning] > [data-thread-rows] {
+.threadHistory[data-positioning] > [data-thread-rows],
+.threadHistory[data-positioning] [data-thread-tail-content] {
   opacity: 0;
 }
 /* Fills whichever message area is waiting. A thread draws nothing in it; a
@@ -1245,7 +1247,8 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   animation: thread-loading-in var(--duration-state) var(--easing-enter)
     var(--duration-state) both;
 }
-.threadHistory > .threadLoading {
+.threadHistory > .threadLoading,
+.threadHistory [data-thread-tail] > .threadLoading {
   position: absolute;
   inset: 0;
 }
@@ -1257,7 +1260,7 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   min-height: calc(var(--sheet-header-height) + 4 * var(--space-16));
 }
 [data-details-sheet-surface][data-height="content"]
-  .threadHistory:has(> .threadLoading) {
+  .threadHistory:has(> .threadLoading, [data-thread-tail] > .threadLoading) {
   min-height: calc(var(--sheet-header-height) + 4 * var(--space-16));
 }
 /* A thread sheet's reader runs under its header; so do its placeholders. */
@@ -1283,6 +1286,18 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+.threadList[data-total-top-level] {
+  position: relative;
+}
+.threadList > [data-owner] {
+  position: absolute;
+  inset-inline: 0;
+}
+/* Absolute owners establish a formatting context. The first unread line's
+   leading margin used to collapse against the header in normal flow. */
+[data-first-owner] > .newMessages:first-child {
+  margin-block-start: 0;
 }
 /* A thread notice keeps its recovery aligned beneath its text. */
 .threadNotice {

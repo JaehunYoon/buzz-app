@@ -29,6 +29,7 @@ type Props = {
   downloadName?: string | undefined;
   duration?: number;
   waveform?: readonly number[];
+  messageId?: string | undefined;
   onRemove?: () => void;
 };
 
@@ -55,6 +56,7 @@ function Player({
   unavailable,
   duration: taggedDuration = 0,
   waveform,
+  messageId,
   onRemove,
 }: Omit<Props, "source"> & {
   source: string | undefined;
@@ -62,10 +64,16 @@ function Player({
   unavailable: boolean;
 }) {
   const audio = useRef<HTMLAudioElement>(null);
+  const ownerMeta = messageId !== undefined ? { messageId } : undefined;
+  const setAudio = useCallback((element: HTMLAudioElement | null) => {
+    releaseAudio(audio.current);
+    audio.current = element;
+  }, []);
   const active = useConversationPresentation();
   useEffect(() => {
     if (!active) {
       attempt.current++;
+      releaseAudio(audio.current);
       audio.current?.pause();
       setLoading(false);
     }
@@ -84,6 +92,7 @@ function Player({
   const { recover: recoverMedia, cancel: cancelMedia } = useMediaReadRecovery(
     active ? source : undefined,
     () => {
+      releaseAudio(audio.current);
       setError(true);
       setLoading(false);
       setPlaying(false);
@@ -151,17 +160,22 @@ function Player({
     const operation = ++attempt.current;
     if (loading || !element.paused) {
       cancelMedia();
+      releaseAudio(element);
       element.pause();
       setLoading(false);
       return;
     }
-    claimAudio(element, () => {
-      cancelMedia();
-      attempt.current++;
-      element.pause();
-      setLoading(false);
-    });
     if (error) element.load();
+    claimAudio(
+      element,
+      () => {
+        cancelMedia();
+        attempt.current++;
+        element.pause();
+        setLoading(false);
+      },
+      ownerMeta,
+    );
     setError(false);
     setLoading(true);
     try {
@@ -303,7 +317,7 @@ function Player({
       )}
       {/* biome-ignore lint/a11y/useMediaCaption: user-recorded voice notes do not include a transcript. */}
       <audio
-        ref={audio}
+        ref={setAudio}
         src={source}
         preload="none"
         onLoadedMetadata={(event) => {
@@ -312,10 +326,17 @@ function Player({
           if (Number.isFinite(value) && value > 0) setDuration(value);
           applyVoiceNotePlaybackRate(event.currentTarget, rate);
         }}
-        onEmptied={() => setMetadataReady(false)}
+        onEmptied={(event) => {
+          releaseAudio(event.currentTarget);
+          setMetadataReady(false);
+          setPlaying(false);
+        }}
         onTimeUpdate={(event) => {
           setTime(event.currentTarget.currentTime);
           paintProgress(event.currentTarget.currentTime, duration);
+        }}
+        onPlay={(event) => {
+          claimAudio(event.currentTarget, undefined, ownerMeta);
         }}
         onPlaying={() => {
           setPlaying(true);

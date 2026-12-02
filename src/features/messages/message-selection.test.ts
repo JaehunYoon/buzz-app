@@ -7,9 +7,11 @@ import {
   moveMessageSelection,
   reactionTrigger,
   registerMessageList,
+  replyTrigger,
   selectedMessage,
   selectNewestMessage,
   type MessageList,
+  type MessageListNavigation,
 } from "./message-selection";
 
 const cleanups: (() => void)[] = [];
@@ -182,4 +184,208 @@ it("leaves keys native while the newest message is scrolled out of the window", 
   box("two")?.focus();
   expect(key(list, "ArrowDown")).toBe(false);
   expect(document.activeElement).toBe(box("two"));
+});
+
+function createRow(id: string) {
+  const row = document.createElement("div");
+  row.dataset.messageId = id;
+  row.innerHTML =
+    `<div data-layout="timeline"><span>${id}</span>` +
+    `<div role="group">` +
+    `<span data-reaction-tool><button aria-haspopup="dialog">React</button></span>` +
+    `<button aria-label="Reply">Reply</button>` +
+    `</div></div>`;
+  return row;
+}
+
+function virtualFixture({
+  displayed,
+  mountedIds = [],
+  newest,
+  selectableIds = displayed,
+  mount,
+  scrollNearest,
+}: {
+  displayed: readonly string[];
+  mountedIds?: readonly string[];
+  newest?: string | undefined;
+  selectableIds?: readonly string[];
+  mount?: MessageListNavigation["mount"];
+  scrollNearest?: (row: HTMLElement) => void;
+}) {
+  const list = document.createElement("section");
+  const rows = new Map<string, HTMLElement>();
+  const ensureMounted = (id: string) => {
+    const existing = rows.get(id);
+    if (existing?.isConnected) return existing;
+    const row = createRow(id);
+    rows.set(id, row);
+    list.append(row);
+    return row;
+  };
+  for (const id of mountedIds) ensureMounted(id);
+  const composer = document.createElement("textarea");
+  document.body.append(list, composer);
+  const controller: MessageList = {
+    row: (id) => (selectableIds.includes(id) ? message(id) : undefined),
+    newest: () => newest ?? displayed.at(-1),
+    canEdit: () => false,
+    edit: vi.fn(),
+    canDelete: () => false,
+    remove: vi.fn(),
+    canMarkUnread: () => false,
+    markUnread: vi.fn(),
+    composer: () => composer,
+    canQuote: () => false,
+    quote: vi.fn(),
+    navigation: {
+      displayed,
+      newest,
+      mount: mount ?? ((id) => ensureMounted(id)),
+    },
+    scrollNearest,
+  };
+  cleanups.push(registerMessageList(list, controller));
+  const box = (id: string) =>
+    list.querySelector<HTMLElement>(
+      `[data-message-id="${id}"] > [data-layout]`,
+    );
+  return { list, composer, controller, box, ensureMounted };
+}
+
+it("steps in logical display order rather than mounted DOM order and returns to composer past the end", () => {
+  // Mounted DOM is intentionally out of order and missing middle rows (virtualized).
+  const scrollNearest = vi.fn();
+  const { list, composer, box } = virtualFixture({
+    displayed: ["m1", "m2", "joined", "m3", "m4"],
+    mountedIds: ["m4", "m1"],
+    selectableIds: ["m1", "m2", "m3", "m4"],
+    scrollNearest,
+  });
+
+  // Empty-composer Up selects the logical newest and uses scrollNearest.
+  composer.focus();
+  expect(selectNewestMessage(list)).toBe(true);
+  expect(document.activeElement).toBe(box("m4"));
+  expect(scrollNearest).toHaveBeenLastCalledWith(box("m4")?.parentElement);
+
+  // Up steps to unmounted logical neighbor m3, then skips membership notice to m2, then m1.
+  expect(key(list, "ArrowUp")).toBe(true);
+  expect(document.activeElement).toBe(box("m3"));
+  expect(key(list, "ArrowUp")).toBe(true);
+  expect(document.activeElement).toBe(box("m2"));
+  expect(key(list, "ArrowUp")).toBe(true);
+  expect(document.activeElement).toBe(box("m1"));
+  // Up at oldest logical item stays native so older history can load.
+  expect(key(list, "ArrowUp")).toBe(false);
+  expect(document.activeElement).toBe(box("m1"));
+
+  // Down steps forward through logical order and returns focus to composer past m4.
+  expect(key(list, "ArrowDown")).toBe(true);
+  expect(document.activeElement).toBe(box("m2"));
+  expect(key(list, "ArrowDown")).toBe(true);
+  expect(document.activeElement).toBe(box("m3"));
+  expect(key(list, "ArrowDown")).toBe(true);
+  expect(document.activeElement).toBe(box("m4"));
+  expect(key(list, "ArrowDown")).toBe(true);
+  expect(document.activeElement).toBe(composer);
+});
+
+it("selectNewestMessage returns true synchronously for async offscreen mounts and keeps message triggers usable", async () => {
+  let resolveMount!: (row: HTMLElement | null) => void;
+  const scrollNearest = vi.fn();
+  const h = virtualFixture({
+    displayed: ["m1", "newer-branch", "older-sibling"],
+    mountedIds: ["m1"],
+    newest: "newer-branch",
+    scrollNearest,
+    mount: () =>
+      new Promise<HTMLElement | null>((resolve) => {
+        resolveMount = resolve;
+      }),
+  });
+  h.composer.focus();
+  // Returns true synchronously so empty-composer ArrowUp never falls through to edit.
+  expect(selectNewestMessage(h.list)).toBe(true);
+  expect(document.activeElement).toBe(h.composer);
+
+  const mounted = h.ensureMounted("newer-branch");
+  resolveMount(mounted);
+  await Promise.resolve();
+
+  expect(document.activeElement).toBe(h.box("newer-branch"));
+  expect(scrollNearest).toHaveBeenCalledExactlyOnceWith(mounted);
+  const selected = selectedMessage();
+  expect(selected?.row.id).toBe("newer-branch");
+  expect(selected && reactionTrigger(selected.element)).toBeTruthy();
+  expect(selected && replyTrigger(selected.element)).toBeTruthy();
+});
+
+it("ignores stale async mounts when focus moves elsewhere, Escape is pressed, or rapid stepping supersedes them", async () => {
+  const resolvers = new Map<string, (row: HTMLElement | null) => void>();
+  const h = virtualFixture({
+    displayed: ["m1", "m2", "m3", "m4"],
+    mountedIds: ["m4"],
+    mount: (id) =>
+      new Promise<HTMLElement | null>((resolve) => {
+        resolvers.set(id, resolve);
+      }),
+  });
+  const other = document.createElement("button");
+  document.body.append(other);
+
+  // 1. Focus moves away while async mount is pending -> stale mount must not steal focus.
+  h.composer.focus();
+  expect(selectNewestMessage(h.list)).toBe(true);
+  other.focus();
+  resolvers.get("m4")?.(h.ensureMounted("m4"));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(other);
+
+  // 2. Rapid ArrowUp steps advance logically from m4 -> m3 -> m2; stale m3 completion is ignored.
+  h.box("m4")?.setAttribute("tabindex", "-1");
+  h.box("m4")?.focus();
+  expect(key(h.list, "ArrowUp")).toBe(true);
+  expect(key(h.list, "ArrowUp")).toBe(true);
+  resolvers.get("m3")?.(h.ensureMounted("m3"));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(h.box("m4"));
+  resolvers.get("m2")?.(h.ensureMounted("m2"));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(h.box("m2"));
+
+  // 3. Escape cancels an in-flight async mount.
+  expect(key(h.list, "ArrowUp")).toBe(true);
+  expect(key(h.list, "Escape")).toBe(true);
+  expect(document.activeElement).toBe(h.composer);
+  resolvers.get("m1")?.(h.ensureMounted("m1"));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(h.composer);
+});
+
+it("still focuses an async target when scrolling unmounts the previously focused row", async () => {
+  let resolveMount!: (row: HTMLElement | null) => void;
+  const h = virtualFixture({
+    displayed: ["m1", "m2"],
+    mountedIds: ["m2"],
+    mount: () =>
+      new Promise<HTMLElement | null>((resolve) => {
+        resolveMount = resolve;
+      }),
+  });
+  const m2Row = h.box("m2")?.parentElement;
+  h.box("m2")?.setAttribute("tabindex", "-1");
+  h.box("m2")?.focus();
+  expect(key(h.list, "ArrowUp")).toBe(true);
+  // Virtualizer evicts m2 while scrolling to m1, dropping activeElement to body.
+  m2Row?.remove();
+  expect(document.activeElement).toBe(document.body);
+  resolveMount(h.ensureMounted("m1"));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(h.box("m1"));
+});
+
+it("returns false from selectNewestMessage when logical navigation has no selectable target", () => {
+  const h = virtualFixture({ displayed: [], mountedIds: [] });
+  expect(selectNewestMessage(h.list)).toBe(false);
 });

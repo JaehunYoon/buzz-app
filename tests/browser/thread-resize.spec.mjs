@@ -1,4 +1,5 @@
 import { test, expect } from "./fixture.mjs";
+import { expectThreadOwners } from "./thread-owners.mjs";
 import { frames, open, settle, wheel } from "./timeline.mjs";
 import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools";
 import { animationsSettled } from "./animations.mjs";
@@ -344,7 +345,7 @@ test("thread preserves bottom and reading position through activity and composer
     animationsSettled(row.locator("[data-message-activity]"));
   const left = (row) =>
     expect(row.locator("[data-message-activity]")).toHaveCount(0);
-  await expect(history.locator("[data-message-id]")).toHaveCount(33);
+  await expectThreadOwners(history, 32);
   await expect.poll(gap).toBeLessThan(4);
   await settled();
 
@@ -654,12 +655,22 @@ test.describe("exact history resize ownership", () => {
         anchor = history.locator(`[data-message-id="${id}"]`);
       }
       if (shift === "contraction after reading") {
-        await anchor.evaluate((el) => {
+        // A change in the scrolling header changes the browser's legal range
+        // immediately, even while the virtual list retains its explicit height.
+        const before = await history.evaluate((el) => el.scrollTop);
+        const growth = await history.evaluate((el) => {
+          const size = el.scrollHeight;
           const spacer = document.createElement("div");
           spacer.dataset.contraction = "";
-          spacer.style.height = "700px";
-          el.before(spacer);
+          spacer.style.height = `${size}px`;
+          el.querySelector(
+            "[data-total-top-level]",
+          ).previousElementSibling.append(spacer);
+          return size;
         });
+        await expect
+          .poll(() => history.evaluate((el) => el.scrollTop))
+          .toBeGreaterThanOrEqual(before + growth - 2);
         await settle(page, history);
       }
       const y = () =>

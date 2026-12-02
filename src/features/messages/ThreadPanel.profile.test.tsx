@@ -79,16 +79,28 @@ function mount(session: RelaySession, channelId: string, messageId: string) {
     view: owned,
     async rendered() {
       const ready = () => {
-        const rows = container.querySelectorAll("[data-message-id]");
-        const expected = [owned.snapshot().root, ...owned.snapshot().replies];
-        if (rows.length !== expected.length) return false;
-        if (
-          !expected.every(
-            (row, i) =>
-              row && rows[i]?.getAttribute("data-message-id") === row.id,
-          )
-        )
+        const snap = owned.snapshot();
+        if (!snap.root) return false;
+        const list = container.querySelector<HTMLElement>(
+          "ol[data-total-top-level]",
+        );
+        if (list?.dataset.totalTopLevel !== String(snap.replies.length))
           return false;
+        const rows = [...container.querySelectorAll("[data-message-id]")].map(
+          (row) => row.getAttribute("data-message-id"),
+        );
+        if (rows[0] !== snap.root.id) return false;
+        if (snap.replies.length > 0 && rows.length <= 1) return false;
+        const expected = new Map(
+          [snap.root, ...snap.replies].map((row, index) => [row.id, index]),
+        );
+        let prev = -1;
+        for (const id of rows) {
+          const index = id ? expected.get(id) : undefined;
+          if (index === undefined || index <= prev) return false;
+          prev = index;
+        }
+        // Profiles for all 8 authors in the mounted virtual window have resolved.
         return container.textContent?.includes("Author 7") === true;
       };
       if (ready()) return;
@@ -108,6 +120,8 @@ function mount(session: RelaySession, channelId: string, messageId: string) {
           subtree: true,
           childList: true,
           characterData: true,
+          attributes: true,
+          attributeFilter: ["data-total-top-level"],
         });
       });
     },

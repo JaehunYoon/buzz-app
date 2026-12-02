@@ -129,7 +129,7 @@ it.each([false, true])(
       ]),
     );
     expect(await screen.findByText("Alice")).toBeInTheDocument();
-    expect(screen.getByText("Bob")).toBeInTheDocument();
+    expect(await screen.findByText("Bob")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.queryByText("Loading thread…")).not.toBeInTheDocument(),
     );

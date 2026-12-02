@@ -58,6 +58,14 @@ type Reading = {
   /** The top of content covering the rows' bottom: rows below it aren't
    * shown. */
   trailing?: (() => number | undefined) | undefined;
+  /** True while hidden orphan replies are still waiting on unresolved parents
+   * (seeking, loading, recovering, or read error): protects unread state so
+   * waiting hidden orphans are never swept (including DM read cutoffs). */
+  protectHiddenOrphans?: boolean | undefined;
+  /** Hidden orphan reply IDs once parent search has settled (parent deleted,
+   * history exhausted, or history capped); swept once the visible thread's
+   * bottom is read so permanently hidden orphans never leave phantom unreads. */
+  settledOrphanIds?: readonly string[] | undefined;
 };
 /** Boxes of content floating over the rows below: a row any of them overlaps
  * isn't shown. Its provider wakes dwell, with `readingPositioned`, when they
@@ -84,6 +92,8 @@ export function useReading({
   restoring,
   enabled = true,
   trailing,
+  protectHiddenOrphans,
+  settledOrphanIds,
 }: Reading) {
   const composer = useMessageEditScope()?.input;
   const covers = useContext(ReadingCovers);
@@ -91,6 +101,8 @@ export function useReading({
   // already remeasures in the next frame, so it must not restart observation.
   const latestId = useEffectEvent(() => latestMessageId);
   const catchUpId = useEffectEvent(() => catchUpMessageId ?? latestMessageId);
+  const protectOrphans = useEffectEvent(() => Boolean(protectHiddenOrphans));
+  const settledOrphans = useEffectEvent(() => settledOrphanIds ?? []);
   // A ref, not an effect event: unread attention asks whether a row is shown
   // while it renders.
   const trailingEdge = useRef(trailing);
@@ -99,6 +111,25 @@ export function useReading({
     trailingEdge.current = trailing;
     covering.current = covers;
   });
+  // Wake dwell within the same visit when orphan protection lifts/activates or
+  // new settled orphans become eligible for sweep, without tearing down visit
+  // state or manual-unread shielding.
+  const settledKey = settledOrphanIds?.length
+    ? settledOrphanIds.join("\0")
+    : "";
+  const orphanWake = useRef({
+    protect: Boolean(protectHiddenOrphans),
+    settled: settledKey,
+  });
+  useEffect(() => {
+    const previous = orphanWake.current;
+    const protect = Boolean(protectHiddenOrphans);
+    orphanWake.current = { protect, settled: settledKey };
+    if (previous.protect === protect && previous.settled === settledKey) return;
+    if (!enabled) return;
+    if (previous.protect !== protect || (!protect && settledKey))
+      readingPositioned(scroller.current);
+  }, [enabled, protectHiddenOrphans, settledKey, scroller]);
   useEffect(() => {
     if (!enabled || !scroller.current) return;
     const element: HTMLElement = scroller.current;
@@ -306,13 +337,9 @@ export function useReading({
       ].find((row) => row.dataset.messageId === id);
       return !!row && shown(row, element.getBoundingClientRect());
     };
-    function bottomId() {
-      const latest = latestId();
-      if (
-        !latest ||
-        element.scrollHeight - element.clientHeight - element.scrollTop > 1
-      )
-        return;
+    function rowAtBottom(targetId: string) {
+      if (element.scrollHeight - element.clientHeight - element.scrollTop > 1)
+        return false;
       const viewport = element.getBoundingClientRect();
       // A folded preview that shows the latest message stands in for its row
       // here only: what it folds is not observed as individually read.
@@ -322,10 +349,11 @@ export function useReading({
         ),
       ].find(
         (row) =>
-          (row.dataset.messageId ?? row.dataset.previewMessageId) === latest,
+          (row.dataset.messageId ?? row.dataset.previewMessageId) === targetId,
       );
       const bounds = row?.getBoundingClientRect();
-      return bounds &&
+      return (
+        !!bounds &&
         !covered(bounds, covering.current()) &&
         bounds.height > 0 &&
         bounds.width > 0 &&
@@ -333,8 +361,21 @@ export function useReading({
         bounds.bottom <= Math.min(shownBottom(viewport), window.innerHeight) &&
         bounds.left >= Math.max(viewport.left, 0) &&
         bounds.right <= Math.min(viewport.right, window.innerWidth)
-        ? latest
-        : undefined;
+      );
+    }
+    function bottomId() {
+      const latest = latestId();
+      return latest && rowAtBottom(latest) ? latest : undefined;
+    }
+    // A thread whose only replies are settled hidden orphans has no latest
+    // visible reply; dwelling at the bottom of its root still sweeps them.
+    function settledRootBottom() {
+      return (
+        !latestId() &&
+        !!rootId &&
+        settledOrphans().length > 0 &&
+        rowAtBottom(rootId)
+      );
     }
     // A discrete action (focus, pointer, key, visibility, settling) starts
     // dwell at once. Scroll, list mutations and resizes arrive many times per
@@ -387,7 +428,8 @@ export function useReading({
       }
       const ids = visibleIds();
       const bottom = bottomId();
-      if (!ids.length && !bottom) {
+      const sweepRoot = !bottom && settledRootBottom();
+      if (!ids.length && !bottom && !sweepRoot) {
         // A completed measurement that shows no row, unlike a handoff's.
         const empty = lease ?? (showing ? acquire() : undefined);
         try {
@@ -407,18 +449,25 @@ export function useReading({
         cancel();
         return;
       }
+      // Hidden orphans are still waiting on unresolved parents (seeking /
+      // recovering / read error): keep viewing evidence for visible rows, but
+      // never commit read frontiers or DM cutoffs that would sweep them.
+      if (protectOrphans()) return;
       timer = setTimeout(() => {
         timer = undefined;
         if (!active()) {
           cancel();
           return;
         }
+        if (protectOrphans()) return;
         const visible = new Set(visibleIds());
         // A row appearing only at the end of the interval has not had a dwell.
         const remained = ids.filter((id) => visible.has(id));
-        const caughtUp = bottom && bottom === bottomId() && !restoring?.();
+        const caughtUp = !!bottom && bottom === bottomId() && !restoring?.();
+        const sweptRoot = sweepRoot && settledRootBottom() && !restoring?.();
+        const settledToSweep = caughtUp || sweptRoot ? settledOrphans() : [];
         if (
-          (remained.length || caughtUp) &&
+          (remained.length || caughtUp || settledToSweep.length) &&
           session.unread.sync().capability === "frontier-sync" &&
           handle
         ) {
@@ -439,9 +488,26 @@ export function useReading({
             handle = undefined;
           }
           const through = caughtUp ? catchUpId() : undefined;
+          const ignored = settledToSweep.length
+            ? new Set(settledToSweep)
+            : undefined;
           void (async () => {
-            if (through) await observed.catchUp(through, rootId);
-            await observed.observe(remained);
+            if (through) {
+              if (ignored) await observed.catchUp(through, rootId, ignored);
+              else await observed.catchUp(through, rootId);
+            }
+            if (remained.length || !settledToSweep.length)
+              await observed.observe(remained);
+            for (let i = 0; i < settledToSweep.length; i += 128) {
+              const batch = settledToSweep.slice(i, i + 128);
+              try {
+                await observed.observe(batch);
+              } catch {
+                for (const id of batch) {
+                  await observed.observe([id]).catch(() => {});
+                }
+              }
+            }
           })()
             .catch(() => {})
             .finally(() => {

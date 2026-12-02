@@ -502,6 +502,7 @@ test("branch hooks land on each reply's avatar across sides and row shapes", asy
     ownAgentsStart,
     emoji,
   ]) {
+    await expect(row(branch)).toBeVisible();
     const summary = row(branch)
       .locator("xpath=ancestor::*[@data-depth][1]")
       .locator(":scope > div [data-thread-summary]");
@@ -686,7 +687,7 @@ test("branch summaries match the channel thread summary's type", async ({
   });
 });
 
-test("an exact linked reply stays readable when its parent is outside loaded history", async ({
+test("an exact linked reply settles as unavailable when its parent is outside loaded history", async ({
   page,
   app,
 }) => {
@@ -719,14 +720,16 @@ test("an exact linked reply stays readable when its parent is outside loaded his
     name: "Thread",
     exact: true,
   });
-  const orphan = panel.locator(`[data-message-id="${child.id}"]`);
-  await expect(orphan).toBeFocused();
-  await expect(orphan).toBeInViewport();
+  await expect(panel.locator(`[data-message-id="${root.id}"]`)).toBeVisible();
+  await expect(
+    panel.getByText("Selected message unavailable.", { exact: true }),
+  ).toBeVisible();
+  await expect(panel.locator(`[data-message-id="${child.id}"]`)).toHaveCount(0);
   await expect(
     panel.getByText("Earlier reply unavailable in loaded history.", {
       exact: true,
     }),
-  ).toBeVisible();
+  ).toHaveCount(0);
 });
 
 test.describe("touch branch controls", () => {

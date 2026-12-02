@@ -355,13 +355,17 @@ function setup({
       });
     }
     key = scoped.key;
-    // The feed renders inside the list's message context menu host, before
-    // the trailing sheet.
-    const [menus] = (
+    // The feed renders inside the list's disclosure, overlay and context menu
+    // hosts, before the overlay slot and trailing sheet.
+    const disclosures = (
       scoped.type as (props: typeof scoped.props) => ReactElement<{
-        children: [ReactElement<{ children: Section }>, unknown];
+        children: ReactElement<{
+          children: [ReactElement<{ children: Section }>, unknown, unknown];
+        }>;
       }>
-    )(scoped.props).props.children;
+    )(scoped.props);
+    const overlays = disclosures.props.children;
+    const [menus] = overlays.props.children;
     section = menus.props.children;
     section.props.ref.current = element;
     const edge = section.props.children[0] as ReactElement<{

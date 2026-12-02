@@ -198,8 +198,10 @@ export function ToastProvider({
   useEffect(
     () => () => {
       for (const notice of toast.getToasts()) {
-        if ("toasterId" in notice && notice.toasterId === id)
+        if ("toasterId" in notice && notice.toasterId === id) {
+          exitingNotifications.get(String(notice.id))?.();
           toast.dismiss(notice.id);
+        }
       }
     },
     [id],
@@ -340,11 +342,19 @@ function noticeContent(initial: ToastCardProps) {
 }
 
 function NoticeContent({
+  id,
   source,
 }: {
+  id: string;
   source: ReturnType<typeof noticeContent>;
 }) {
   const content = useSyncExternalStore(source.subscribe, source.getSnapshot);
+  // If a notice dismissed before Sonner's deferred setTimeout mounted this
+  // item, the earlier rAF dismiss missed it; re-dismiss now that it exists.
+  const mountedExiting = useRef(content.exiting);
+  useEffect(() => {
+    if (mountedExiting.current) toast.dismiss(id);
+  }, [id]);
   return <ToastCard {...content} />;
 }
 
@@ -391,7 +401,7 @@ export function ToastNotice({
       dismissed();
     };
     closeNotice.current = onClose;
-    toast.custom(() => <NoticeContent source={source} />, {
+    toast.custom(() => <NoticeContent id={id} source={source} />, {
       id,
       toasterId,
       duration: Infinity,
@@ -406,7 +416,7 @@ export function ToastNotice({
     };
   }, [id, toasterId, source]);
   useEffect(() => {
-    toast.custom(() => <NoticeContent source={source} />, {
+    toast.custom(() => <NoticeContent id={id} source={source} />, {
       id,
       toasterId,
       duration: timeout > 0 ? timeout : Infinity,
@@ -446,9 +456,18 @@ export function ToastNotice({
   return null;
 }
 
+/** Marks a dismissed notification exiting immediately, before Sonner removes it. */
+const exitingNotifications = new Map<string, () => void>();
+
+function dismissToast(id?: string | number) {
+  if (id !== undefined) exitingNotifications.get(String(id))?.();
+  else for (const exit of [...exitingNotifications.values()]) exit();
+  return toast.dismiss(id);
+}
+
 /** Close host-owned feedback when its action is no longer valid. */
 export function useToastDismiss() {
-  return toast.dismiss;
+  return dismissToast;
 }
 
 /** Completed actions outlive their originating row. */
@@ -457,48 +476,74 @@ export function useToastNotification() {
   return (
     title: string,
     tone: "success" | "error" | "info",
-    action?: {
-      label: string;
-      onClick(): void;
-      timeout?: number;
-      /** Let people reach the action when the source is a modal. */
-      reachableOverModal?: boolean;
-    },
+    action?:
+      | {
+          label: string;
+          onClick(): void;
+          timeout?: number;
+          /** Let people reach the action when the source is a modal. */
+          reachableOverModal?: boolean;
+        }
+      | {
+          timeout?: number;
+          label?: undefined;
+          onClick?: undefined;
+          reachableOverModal?: boolean;
+        },
   ) => {
+    const button =
+      action && "label" in action && action.label !== undefined
+        ? action
+        : undefined;
+    const timeout = action?.timeout;
+    const duration =
+      timeout !== undefined
+        ? timeout > 0
+          ? timeout
+          : Number.POSITIVE_INFINITY
+        : button
+          ? 8000
+          : 4000;
+    const id = crypto.randomUUID();
     // The card stays focusable while Sonner animates it out; act once.
     let acted = false;
-    return String(
-      toast.custom(
-        (id) => (
-          <ToastCard
-            title={title}
-            tone={tone}
-            reachableOverModal={action?.reachableOverModal}
-            onClose={() => {
-              toast.dismiss(id);
-            }}
-          >
-            {action && (
-              <Button
-                size="compact"
-                onClick={() => {
-                  if (acted) return;
-                  acted = true;
-                  toast.dismiss(id);
-                  action.onClick();
-                }}
-              >
-                {action.label}
-              </Button>
-            )}
-          </ToastCard>
-        ),
-        {
-          id: crypto.randomUUID(),
-          toasterId,
-          duration: action ? (action.timeout ?? 8000) : 4000,
-        },
+    let source: ReturnType<typeof noticeContent> | undefined;
+    const markExiting = () => {
+      exitingNotifications.delete(id);
+      source?.update(null);
+    };
+    source = noticeContent({
+      title,
+      tone,
+      reachableOverModal: action?.reachableOverModal,
+      onClose: () => {
+        markExiting();
+        toast.dismiss(id);
+      },
+      children: button && (
+        <Button
+          size="compact"
+          onClick={() => {
+            if (acted) return;
+            acted = true;
+            markExiting();
+            toast.dismiss(id);
+            button.onClick();
+          }}
+        >
+          {button.label}
+        </Button>
       ),
+    });
+    exitingNotifications.set(id, markExiting);
+    return String(
+      toast.custom(() => <NoticeContent id={id} source={source} />, {
+        id,
+        toasterId,
+        duration,
+        onDismiss: markExiting,
+        onAutoClose: markExiting,
+      }),
     );
   };
 }

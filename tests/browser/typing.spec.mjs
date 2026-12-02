@@ -1,4 +1,5 @@
 import { test, expect } from "./fixture.mjs";
+import { expectThreadOwners } from "./thread-owners.mjs";
 import { open, end, edge, keyScroll } from "./timeline.mjs";
 
 test.use({
@@ -140,12 +141,11 @@ for (const scope of ["channel", "thread"]) {
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
         .getByRole("button", { name: /^View thread:/ })
         .click();
-      // One nested descendant is collapsed; the root plus 32 direct replies mount.
-      await expect(
-        page
-          .getByRole("region", { name: "Thread messages", exact: true })
-          .locator("[data-message-id]"),
-      ).toHaveCount(33);
+      // One nested descendant is collapsed; 32 direct replies load.
+      await expectThreadOwners(
+        page.getByRole("region", { name: "Thread messages", exact: true }),
+        32,
+      );
     } else {
       await end(page);
     }
@@ -308,7 +308,7 @@ for (const scope of ["channel", "thread"]) {
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
         .getByRole("button", { name: /^View thread:/ })
         .click();
-      await expect(history.locator("[data-message-id]")).toHaveCount(33);
+      await expectThreadOwners(history, 32);
     }
     await edge(page, 1, history);
     // Created after the app's observers, so it reports each resize as painted.

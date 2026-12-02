@@ -36,7 +36,10 @@ import {
   MenuSeparator,
   type MenuPosition,
 } from "../../shared/design-system/ui/Menu";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import {
+  useToastDismiss,
+  useToastNotification,
+} from "../../shared/design-system/ui/Toast";
 import styles from "./Messages.module.css";
 import {
   useFloatingActionBar,
@@ -234,7 +237,23 @@ function MessageActionBarControls({
     open || toolbarLink.pending || toolbarLink.copied,
   );
   const [copying, setCopying] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; error: boolean }>();
+  const notify = useToastNotification();
+  const dismissToast = useToastDismiss();
+  const noticeId = useRef<string | undefined>(undefined);
+  const clearNotice = () => {
+    if (noticeId.current) {
+      dismissToast(noticeId.current);
+      noticeId.current = undefined;
+    }
+  };
+  const showNotice = (text: string, error: boolean) => {
+    clearNotice();
+    noticeId.current = notify(
+      text,
+      error ? "error" : "success",
+      error ? { timeout: 0 } : undefined,
+    );
+  };
   const busy = useRef(false);
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const removed = !!host && !messageId;
@@ -284,12 +303,9 @@ function MessageActionBarControls({
     if (busy.current) return;
     busy.current = true;
     setCopying(true);
-    setNotice(undefined);
+    clearNotice();
     const refused = () =>
-      setNotice({
-        text: "Couldn’t copy. Try again from the message menu.",
-        error: true,
-      });
+      showNotice("Couldn’t copy. Try again from the message menu.", true);
     if (label)
       try {
         await (html === undefined
@@ -297,7 +313,7 @@ function MessageActionBarControls({
           : writeClipboardRichText(text(), html, {
               fallbackToPlainText: true,
             }));
-        setNotice({ text: `${label} copied`, error: false });
+        showNotice(`${label} copied`, false);
       } catch {
         refused();
       }
@@ -361,10 +377,10 @@ function MessageActionBarControls({
                     const target = contextFocus.current;
                     if (target?.isConnected)
                       target.focus({ preventScroll: true });
-                    setNotice({
-                      text: "Couldn’t quote. Select the text and try again.",
-                      error: true,
-                    });
+                    showNotice(
+                      "Couldn’t quote. Select the text and try again.",
+                      true,
+                    );
                   }
                 };
               }}
@@ -403,15 +419,14 @@ function MessageActionBarControls({
             onClick={() => {
               try {
                 onSendToChannel();
-                setNotice({ text: "Sending to channel", error: false });
+                showNotice("Sending to channel", false);
               } catch (error) {
-                setNotice({
-                  text:
-                    error instanceof Error
-                      ? error.message
-                      : "Couldn’t send to channel",
-                  error: true,
-                });
+                showNotice(
+                  error instanceof Error
+                    ? error.message
+                    : "Couldn’t send to channel",
+                  true,
+                );
               }
             }}
           >
@@ -726,14 +741,6 @@ function MessageActionBarControls({
             </MenuRoot>
           </div>
         </div>
-      )}
-      {notice && (
-        <ToastNotice
-          title={notice.text}
-          tone={notice.error ? "error" : "success"}
-          timeout={notice.error ? 0 : 4000}
-          onDismiss={() => setNotice(undefined)}
-        />
       )}
     </>
   );

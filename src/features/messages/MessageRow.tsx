@@ -71,7 +71,6 @@ import {
   type ReactNode,
   type ReactElement,
   type RefObject,
-  type SyntheticEvent,
 } from "react";
 import { useListedChannel } from "../relay/listed-channel";
 import type { RelaySession } from "../relay/session";
@@ -103,7 +102,7 @@ import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
 import { EditedMarker, MessageMarkdown } from "./MessageMarkdown";
-import { type DetailsState, DetailsMessage } from "./DetailsMessage";
+import { DetailsMessage } from "./DetailsMessage";
 import { MessageAttachments, useAttachmentGroups } from "./MessageAttachments";
 import { useComposerScope } from "./composer-overlay";
 import {
@@ -139,8 +138,17 @@ import {
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
 } from "../../shared/design-system/ui/Menu";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { ReportMessageDialog } from "./ReportMessageDialog";
+import {
+  resolveOverlayFinalFocus,
+  useIsMessageReporting,
+  useMessageListOverlay,
+} from "./MessageListOverlay";
+import {
+  useAgentsRowDisclosure,
+  useRelayedRowDisclosure,
+} from "./row-disclosures";
 import { messageCopyLink, messageCopyText } from "./message-copy";
 import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
@@ -180,15 +188,10 @@ export type MessageRowProps = {
   onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
   day: boolean;
   retry: ((id: string) => void) | undefined;
-  /** Pins this row in a virtualized list; returns the release. */
-  keepMounted?: ((messageId: string) => () => void) | undefined;
   /** A details message in this row expanded or folded in place. */
   onExpandDetails?: (() => void) | undefined;
   /** A details message in this row drew itself expanded as the latest. */
   onAutoOpenDetails?: ((messageId: string) => void) | undefined;
-  /** Where a list that unmounts rows keeps whether each details message is
-   * expanded. */
-  detailsState?: Map<string, DetailsState> | undefined;
   /** The conversation's latest public message, which opens whole when it is a
    * details message from one of the viewer's agents. */
   latest?: boolean | undefined;
@@ -315,10 +318,8 @@ function MessageRowContent({
   canOpenLink,
   day,
   retry,
-  keepMounted,
   onExpandDetails,
   onAutoOpenDetails,
-  detailsState,
   latest = false,
   onOpenThread,
   onReply,
@@ -646,16 +647,33 @@ function MessageRowContent({
     });
   }, []);
   const active = useConversationPresentation();
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const forward = useForwardMessage();
   const replyHeld = useReplyHold().held;
-  const [reporting, setReporting] = useState<"open" | "sent">();
+  const overlay = useMessageListOverlay();
+  const overlayReporting = useIsMessageReporting(row.id);
+  const notify = useToastNotification();
+  const [localReporting, setLocalReporting] = useState(false);
+  const [pendingReportToast, setPendingReportToast] = useState<object>();
+  const announcedReportToast = useRef<object | undefined>(undefined);
+  useEffect(() => {
+    if (!active || !pendingReportToast) return;
+    if (announcedReportToast.current === pendingReportToast) return;
+    announcedReportToast.current = pendingReportToast;
+    setPendingReportToast(undefined);
+    notify("Report submitted to community moderators", "success", {
+      timeout: 5000,
+    });
+  }, [active, pendingReportToast, notify]);
+  const reporting = overlay ? overlayReporting : localReporting;
   // The instance, not its key: a reinstalled plugin must not reopen a dialog.
   const [openAction, setOpenAction] = useState<{
     action: RowAction;
     session: RelaySession;
     messageId: string;
   }>();
-  const openedAction = openAction?.action;
+  const openedAction = overlay ? undefined : openAction?.action;
   const [stillOpen] = useRowActions(
     openedAction && extensions?.actions,
     row,
@@ -663,6 +681,7 @@ function MessageRowContent({
     (action) => action === openedAction,
   );
   const opened =
+    !overlay &&
     openAction &&
     openAction.session === session &&
     openAction.messageId === row.id &&
@@ -672,54 +691,6 @@ function MessageRowContent({
   useEffect(() => {
     if (openAction && !opened) setOpenAction(undefined);
   }, [openAction, opened]);
-  // Media events from attachment players, plugin ones included, reach the
-  // attachment list through React, but only players inside its DOM count: a
-  // plugin player portalled elsewhere never pins the row. load() and src swaps
-  // pause with only an emptied event.
-  const [mediaPlaying, setMediaPlaying] = useState(false);
-  const attachmentLists = useRef(new Set<HTMLDivElement>());
-  const trackMedia = (_event: SyntheticEvent<HTMLDivElement>) =>
-    setMediaPlaying([...attachmentLists.current].some(playingIn));
-  // React drops the pause a player fires once removed. While one plays,
-  // recheck when the list's tree changes: a player edited out, claimed by a
-  // message renderer or swapped by its plugin's boundary. Whatever unmounts
-  // the list itself (a claim of its last group, an agents row folding) clears
-  // the flag. A stable ref, so re-renders never detach it.
-  const observeAttachments = useCallback((list: HTMLDivElement) => {
-    attachmentLists.current.add(list);
-    const observer = new MutationObserver(() =>
-      setMediaPlaying([...attachmentLists.current].some(playingIn)),
-    );
-    observer.observe(list, { childList: true, subtree: true });
-    return () => {
-      observer.disconnect();
-      attachmentLists.current.delete(list);
-      setMediaPlaying([...attachmentLists.current].some(playingIn));
-    };
-  }, []);
-  // A reader that borrowed this row's player gives it back here when it
-  // closes. Meanwhile the player plays in the reader, outside the row's DOM.
-  const [lent, setLent] = useState(0);
-  const trackLent = useCallback((held: boolean) => {
-    setLent((count) => count + (held ? 1 : -1));
-    // Given back, the player is in the row's DOM again; reading it now leaves
-    // no moment unpinned between the two.
-    setMediaPlaying([...attachmentLists.current].some(playingIn));
-  }, []);
-  const keepAlive =
-    reporting !== undefined || !!opened || mediaPlaying || lent > 0;
-  // The dialog, pending submit, notice, playing media and the playback a
-  // reader will hand back live in this row; eviction loses them.
-  useEffect(() => {
-    const release = keepAlive ? keepMounted?.(row.id) : undefined;
-    // Dialog focus restoration runs in a microtask after unmount; releasing a
-    // task later lets restored focus keep the row mounted instead.
-    return release && (() => void setTimeout(release));
-  }, [keepAlive, keepMounted, row.id]);
-  const keepRowMounted = useMemo(
-    () => keepMounted && (() => keepMounted(row.id)),
-    [keepMounted, row.id],
-  );
   const report =
     !row.membership &&
     !row.huddle &&
@@ -730,8 +701,18 @@ function MessageRowContent({
     <>
       <MenuSeparator />
       <MenuItem
-        disabled={reporting === "open"}
-        onClick={() => setReporting("open")}
+        disabled={reporting}
+        onClick={() => {
+          if (overlay && session) {
+            overlay.openReport({
+              messageId: row.id,
+              session,
+              trigger: menuTrigger.current,
+            });
+          } else {
+            setLocalReporting(true);
+          }
+        }}
       >
         <MenuIcon>
           <FlagIcon />
@@ -740,7 +721,7 @@ function MessageRowContent({
       </MenuItem>
     </>
   );
-  const activateAction = (action: RowAction) => {
+  const activateAction = (action: RowAction, trigger?: HTMLElement | null) => {
     if (
       !session ||
       !active ||
@@ -748,8 +729,24 @@ function MessageRowContent({
     )
       return;
     try {
-      if (action.matches(row, session))
-        setOpenAction({ action, session, messageId: row.id });
+      if (action.matches(row, session)) {
+        if (overlay) {
+          overlay.openPluginAction({
+            action,
+            session,
+            messageId: row.id,
+            trigger:
+              trigger ??
+              menuTrigger.current ??
+              (document.activeElement instanceof HTMLElement &&
+              rowRef.current?.contains(document.activeElement)
+                ? document.activeElement
+                : null),
+          });
+        } else {
+          setOpenAction({ action, session, messageId: row.id });
+        }
+      }
     } catch {
       // A failed matcher makes this action unavailable.
     }
@@ -780,7 +777,10 @@ function MessageRowContent({
             </TargetOpenerProvider>
           </ContributionBoundary>
         ) : (
-          <MenuItem key={action.key} onClick={() => activateAction(action)}>
+          <MenuItem
+            key={action.key}
+            onClick={() => activateAction(action, menuTrigger.current)}
+          >
             {action.icon && (
               <MenuIcon>
                 <ContributionBoundary
@@ -859,7 +859,6 @@ function MessageRowContent({
     onOpenLink: openLink,
     canOpenLink,
     cached,
-    keepMounted: keepRowMounted,
     onOpenMediaReview,
   };
   const attachmentContent = (copied = false) =>
@@ -875,9 +874,6 @@ function MessageRowContent({
         seekTo={mediaSeekTo}
         seekRequest={mediaSeekRequest}
         onPlayback={onMediaPlayback}
-        onLent={trackLent}
-        list={observeAttachments}
-        onMedia={trackMedia}
       />
     );
   const forwardProjection = useMemo(
@@ -968,7 +964,6 @@ function MessageRowContent({
         messageId={row.id}
         onExpand={onExpandDetails}
         onAutoOpen={onAutoOpenDetails}
-        kept={detailsState}
         latestOwn={latestDetails && !!viewer && owner?.id === viewer}
         preview={
           <MessageMarkdown
@@ -1085,7 +1080,11 @@ function MessageRowContent({
       rowRef={rowRef}
       menuTriggerRef={menuTrigger}
       messageId={row.id}
-      onForward={forward ? () => forward(row) : undefined}
+      onForward={
+        forward
+          ? () => forward(row, { scroller: overlay?.scroller.current })
+          : undefined
+      }
       onReply={
         (onReply ? () => onReply(row.id) : undefined) ??
         (onOpenThread && startsThreads
@@ -1145,7 +1144,7 @@ function MessageRowContent({
               }
               onClick={(event) => {
                 event.currentTarget.focus({ preventScroll: true });
-                activateAction(action);
+                activateAction(action, event.currentTarget);
               }}
             />
           )}
@@ -1188,7 +1187,11 @@ function MessageRowContent({
         <>
           {overflowItems ??
             (session ? (
-              <MessageManagementItems row={row} session={session} />
+              <MessageManagementItems
+                row={row}
+                session={session}
+                triggerRef={menuTrigger}
+              />
             ) : undefined)}
           {actionItems(!!target)}
           {activityItem}
@@ -1199,7 +1202,7 @@ function MessageRowContent({
       {target}
     </MessageActionBar>
   );
-  const overlays = (
+  const overlays = !overlay ? (
     <>
       {opened && session && extensions?.actions && (
         <ContributionBoundary key={contributionKey(opened)} fallback={null}>
@@ -1215,23 +1218,26 @@ function MessageRowContent({
           />
         </ContributionBoundary>
       )}
-      {report && reporting === "open" && (
+      {report && localReporting && (
         <ReportMessageDialog
           report={(type, note) => report(row.id, type, note)}
-          close={(submitted) => setReporting(submitted ? "sent" : undefined)}
-          finalFocus={menuTrigger}
-        />
-      )}
-      {active && reporting === "sent" && (
-        <ToastNotice
-          tone="success"
-          timeout={5000}
-          title="Report submitted to community moderators"
-          onDismiss={() => setReporting(undefined)}
+          close={(submitted) => {
+            setLocalReporting(false);
+            if (submitted) {
+              if (activeRef.current) {
+                notify("Report submitted to community moderators", "success", {
+                  timeout: 5000,
+                });
+              } else {
+                setPendingReportToast({});
+              }
+            }
+          }}
+          finalFocus={() => resolveOverlayFinalFocus(menuTrigger.current)}
         />
       )}
     </>
-  );
+  ) : null;
   // Accessories may only point at a thread the row could open or start.
   const summaryThread =
     startsThreads || row.replyCount > 0 ? onOpenThread : undefined;
@@ -1851,7 +1857,7 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
   } = props;
   const flat = useMessageDensity() === "compact";
   const references = props.references ?? session;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useAgentsRowDisclosure(row.id);
   const activity = failure ? undefined : props.recordedActivity;
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   const inExpandedGroup = useContext(ExpandedActivityGroupContext);
@@ -1884,10 +1890,6 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
       : undefined,
     active && !!activity?.requestId && !activity.followed,
   );
-  const keepMounted = props.keepMounted;
-  useEffect(() => {
-    if (open) return keepMounted?.(row.id);
-  }, [open, keepMounted, row.id]);
   // Changing container replaces the entry. A reader whose focus was in it
   // stays on the same stop in its replacement, or else on its line, so Tab
   // continues from this row. Focus that had left the entry is not moved.
@@ -1976,7 +1978,7 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
           <div data-message-id={row.id} data-message-notice="execution-failure">
             <ActivityDisclosure
               expanded={open}
-              onToggle={() => setOpen((value) => !value)}
+              onToggle={() => setOpen(!open)}
               trigger={trigger}
               label={`${open ? "Collapse" : "Show"} activity history: ${author.name}: Couldn’t finish`}
               summary={<ActivityOutcome state="error" />}
@@ -2146,11 +2148,7 @@ function RelayedMessageRow(props: MessageRowProps) {
   const { row, session, media, participantProfiles, agentPubkeys } = props;
   const source = row.relayedFrom;
   const references = props.references ?? session;
-  const [open, setOpen] = useState(false);
-  const keepMounted = props.keepMounted;
-  useEffect(() => {
-    if (open) return keepMounted?.(row.id);
-  }, [open, keepMounted, row.id]);
+  const [open, setOpen] = useRelayedRowDisclosure(row.id);
   const resolveName = useChannelIdentityNames(references, row.channelId);
   const directory = useReferenceDirectory(references, participantProfiles);
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
@@ -2567,11 +2565,6 @@ function RowActions({
   return useRowActions(registry, row, session, select).map(render);
 }
 const noLibrary = () => undefined;
-// A failed player can still report paused false.
-const playingIn = (list: Element) =>
-  [...list.querySelectorAll<HTMLMediaElement>("audio, video")].some(
-    (player) => !player.paused && !player.error,
-  );
 // Confirmed lifecycle evidence wins; legacy agents retain public typing fallback.
 // A joined-key snapshot keeps unrelated typing from re-rendering the row. Like
 // the sidebar, only the viewer's own agents count: the library is read while

@@ -6,6 +6,7 @@ import {
   THREAD_REPLIES,
 } from "./thread-corpus.mjs";
 import { hoverMessage } from "../message-actions.mjs";
+import { expectThreadOwners } from "../thread-owners.mjs";
 import { settle } from "../timeline.mjs";
 
 // Browser-only: scrolling the thread history once every reply the strict window
@@ -22,7 +23,10 @@ test.use({
 });
 
 const historySelector = '[aria-label="Thread messages"]';
-const topLevel = ":scope > [data-thread-rows] > ol > li[data-layout]";
+const loadedTopLevel = (element) =>
+  element
+    .locator("ol[data-total-top-level]")
+    .evaluate((list) => Number(list.dataset.totalTopLevel));
 // Upward is positive in Chromium's gesture distance, negative in wheel deltas.
 const gestures = {
   "thread-scroll-fling": [[6000, 6000]],
@@ -74,9 +78,9 @@ async function loadHistory(page, app) {
   await page.mouse.move(box.x + box.width - 12, box.y + box.height / 2);
   let released = app.pending.length;
   for (
-    let before = await element.locator(topLevel).count();
+    let before = await loadedTopLevel(element);
     before < expected;
-    before = await element.locator(topLevel).count()
+    before = await loadedTopLevel(element)
   ) {
     await element.evaluate((node) => {
       node.scrollTop = 0;
@@ -87,12 +91,15 @@ async function loadHistory(page, app) {
       .toBeGreaterThan(released);
     while (released < app.pending.length) app.pending[released++].release();
     await expect
-      .poll(() => element.locator(topLevel).count(), {
+      .poll(() => loadedTopLevel(element), {
         message: "older page rendered",
       })
       .toBeGreaterThan(before);
   }
-  await expect(element.locator(topLevel)).toHaveCount(expected);
+  await expectThreadOwners(element, expected);
+  expect(await element.locator("[data-message-id]").count()).toBeLessThan(
+    expected,
+  );
   await settle(page, element);
   return expected;
 }

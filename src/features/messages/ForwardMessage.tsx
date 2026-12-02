@@ -45,13 +45,17 @@ import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import type { OutgoingEvent } from "../relay/outbox";
 import { splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
+import { resolveOverlayFinalFocus } from "./MessageListOverlay";
 import styles from "./ForwardMessage.module.css";
 
 type Source = Extract<OpenTarget, { kind: "conversation" }> & {
   forward: string;
 };
+type ForwardOrigin = Readonly<{
+  scroller?: HTMLElement | null | undefined;
+}>;
 const ForwardMessageContext = createContext<
-  ((row: ChannelMessage) => void) | undefined
+  ((row: ChannelMessage, origin?: ForwardOrigin) => void) | undefined
 >(undefined);
 /** Set by the provider that renders the dialog and owns pending forwards. */
 const ForwardOwnerContext = createContext(false);
@@ -190,16 +194,22 @@ export function ForwardMessageProvider({
   )
     setSource(requested);
   const trigger = useRef<HTMLElement | null>(null);
+  const scroller = useRef<HTMLElement | null>(null);
   const [blocked, setBlocked] = useState(false);
   const open = useCallback(
-    (channelId: string, id: string) => {
+    (channelId: string, id: string, origin?: ForwardOrigin) => {
       const scopeParts = splitPartition(scope);
       if (!navigation || !scopeParts) return;
       const current = navigation.snapshot().entry.target;
-      trigger.current =
+      const opener =
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
+      trigger.current = opener;
+      scroller.current =
+        origin?.scroller ??
+        opener?.closest<HTMLElement>("[data-message-scroller]") ??
+        null;
       void navigation.open({
         ...(current.kind === "conversation" && current.channelId === channelId
           ? current
@@ -214,7 +224,7 @@ export function ForwardMessageProvider({
     [navigation, scope],
   );
   const forward = useCallback(
-    (row: ChannelMessage) => {
+    (row: ChannelMessage, origin?: ForwardOrigin) => {
       if (!active || !session.directMessages.available) return;
       const target = { channelId: row.channelId, forward: row.id };
       if (
@@ -226,7 +236,7 @@ export function ForwardMessageProvider({
         setBlocked(true);
         return;
       }
-      open(row.channelId, row.id);
+      open(row.channelId, row.id, origin);
     },
     [active, open, pending, session, source],
   );
@@ -272,6 +282,7 @@ export function ForwardMessageProvider({
             }
             close={() => close(source)}
             finalFocus={trigger}
+            finalScroller={scroller}
             lock={(value) => {
               locked.current = value;
             }}
@@ -310,6 +321,7 @@ function ForwardMessageDialog({
   open,
   close,
   finalFocus,
+  finalScroller,
   lock,
 }: {
   session: RelaySession;
@@ -320,6 +332,7 @@ function ForwardMessageDialog({
   open: boolean;
   close(): void;
   finalFocus: React.RefObject<HTMLElement | null>;
+  finalScroller: React.RefObject<HTMLElement | null>;
   lock(value: boolean): void;
 }) {
   const [people, setPeople] = useState<Recipient[]>(
@@ -606,7 +619,7 @@ function ForwardMessageDialog({
           ) ?? null
         }
         finalFocus={() =>
-          finalFocus.current?.isConnected ? finalFocus.current : false
+          resolveOverlayFinalFocus(finalFocus.current, finalScroller.current)
         }
         actions={
           <>

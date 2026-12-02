@@ -6,13 +6,31 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { XIcon } from "../icons";
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useRef,
+  useState,
+  type ComponentProps,
+  type Context,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { IconButton } from "./IconButton";
 import { ScrollEdgeMaterial } from "./ScrollEdgeMaterial";
 import { useFinalFocusUnlessMoved } from "./finalFocus";
 
 type PopupProps = ComponentProps<typeof BaseDialog.Popup>;
+
+export type DialogFinalFocus =
+  | boolean
+  | RefObject<HTMLElement | null>
+  | (() => boolean | HTMLElement | null | undefined);
+
+/** Optional host-supplied default `finalFocus` for dialogs that do not pass one. */
+export const DialogFinalFocusContext: Context<DialogFinalFocus | undefined> =
+  createContext<DialogFinalFocus | undefined>(undefined);
 export type DialogProps = {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -99,7 +117,11 @@ export function Dialog({
   const [instantClose, setInstantClose] = useState(false);
   const windowDrag = useModalWindowDrag();
   const detail = useRef<HTMLDivElement>(null);
-  const focus = useFinalFocusUnlessMoved(finalFocus, undefined);
+  const defaultFinalFocus = useContext(DialogFinalFocusContext);
+  const focus = useFinalFocusUnlessMoved(
+    finalFocus === undefined ? defaultFinalFocus : finalFocus,
+    undefined,
+  );
   const transition =
     motion === "none" || (!open && instantClose) ? "none" : "default";
   const contents = (
@@ -282,7 +304,7 @@ export function Dialog({
           finalFocus={focus.finalFocus}
         >
           {step ? (
-            <>
+            <DialogFinalFocusContext value={undefined}>
               {/* One stable accessible label, even while two visual steps crossfade. */}
               <BaseDialog.Title className="sr-only">{title}</BaseDialog.Title>
               {description && (
@@ -301,9 +323,11 @@ export function Dialog({
                   {contents}
                 </DialogStep>
               </AnimatePresence>
-            </>
+            </DialogFinalFocusContext>
           ) : (
-            contents
+            <DialogFinalFocusContext value={undefined}>
+              {contents}
+            </DialogFinalFocusContext>
           )}
         </BaseDialog.Popup>
       </BaseDialog.Portal>

@@ -18,6 +18,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
   type MouseEvent,
 } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -40,6 +41,10 @@ import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
 import { useAfterMessageMenuClose } from "./MessageActionBar";
 import { lastEditableMessage, useCloseAfterPaint } from "./useMessageEdit";
 import { readingDocumentActive } from "./use-reading";
+import {
+  resolveOverlayFinalFocus,
+  useMessageListOverlay,
+} from "./MessageListOverlay";
 import styles from "./Messages.module.css";
 
 // A channel tab and its thread can coexist, but unread state owns one visit.
@@ -96,6 +101,7 @@ type Deletion = {
   authorization?: AgentOwnerAuthorization | undefined;
   done?: ((focus: boolean) => void) | undefined;
   focus?: (() => HTMLElement | null) | undefined;
+  returnFocus?: (() => HTMLElement | boolean) | undefined;
 };
 const Management = createContext<
   | {
@@ -104,6 +110,7 @@ const Management = createContext<
         done?: (focus: boolean) => void,
         focus?: () => HTMLElement | null,
         authorization?: AgentOwnerAuthorization,
+        returnFocus?: () => HTMLElement | boolean,
       ): void;
       report(error: string | undefined): void;
       operations: readonly OutgoingEvent[];
@@ -156,6 +163,7 @@ export function useMessageDeletion() {
 export function useMessageKeyActions(session: RelaySession) {
   const management = useContext(Management);
   const editor = useMessageEditScope();
+  const overlay = useMessageListOverlay();
   return useMemo(() => {
     if (!management) return undefined;
     const joined = (row: ChannelMessage) => {
@@ -184,7 +192,24 @@ export function useMessageKeyActions(session: RelaySession) {
         );
       },
       remove(row: ChannelMessage) {
-        management.remove(row, undefined, () => editor?.focusTarget() ?? null);
+        const trigger =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        const scroller =
+          overlay?.scroller.current ??
+          editor?.list.current ??
+          trigger?.closest<HTMLElement>("[data-message-scroller]") ??
+          null;
+        management.remove(
+          row,
+          undefined,
+          () => editor?.focusTarget() ?? null,
+          undefined,
+          scroller
+            ? () => resolveOverlayFinalFocus(trigger, scroller)
+            : undefined,
+        );
       },
       canMarkUnread(row: ChannelMessage) {
         // Your own messages and coordination between agents are never unread,
@@ -209,7 +234,7 @@ export function useMessageKeyActions(session: RelaySession) {
           );
       },
     };
-  }, [management, editor, session]);
+  }, [management, editor, overlay, session]);
 }
 
 /** Your own messages and coordination between agents are never unread, so
@@ -371,8 +396,9 @@ export function MessageManagement({
         done?: (focus: boolean) => void,
         focus?: () => HTMLElement | null,
         authorization?: AgentOwnerAuthorization,
+        returnFocus?: () => HTMLElement | boolean,
       ) {
-        setSelection({ row, done, focus, authorization });
+        setSelection({ row, done, focus, authorization, returnFocus });
       },
     }),
     [session, channelId, operations, visit],
@@ -528,14 +554,16 @@ export function MessageReadStateItem({
 export function MessageManagementItems({
   row,
   session,
+  triggerRef,
 }: {
   row: ChannelMessage;
   session: RelaySession;
+  triggerRef?: RefObject<HTMLElement | null> | undefined;
 }) {
   return unsent(row) ? (
-    <UnsentMessageItems row={row} session={session} />
+    <UnsentMessageItems row={row} session={session} triggerRef={triggerRef} />
   ) : (
-    <ManagedMessageItems row={row} session={session} />
+    <ManagedMessageItems row={row} session={session} triggerRef={triggerRef} />
   );
 }
 
@@ -545,12 +573,15 @@ export function MessageManagementItems({
 function UnsentMessageItems({
   row,
   session,
+  triggerRef,
 }: {
   row: ChannelMessage;
   session: RelaySession;
+  triggerRef?: RefObject<HTMLElement | null> | undefined;
 }) {
   const management = useContext(Management);
   const editor = useMessageEditScope();
+  const overlay = useMessageListOverlay();
   const afterClose = useAfterMessageMenuClose();
   if (
     !management ||
@@ -565,8 +596,19 @@ function UnsentMessageItems({
       ))
   )
     return null;
-  const remove = () =>
-    management.remove(row, undefined, () => editor?.focusTarget() ?? null);
+  const remove = () => {
+    const trigger = triggerRef?.current ?? null;
+    const scroller = overlay?.scroller.current ?? editor?.list.current ?? null;
+    management.remove(
+      row,
+      undefined,
+      () => editor?.focusTarget() ?? null,
+      undefined,
+      trigger || scroller
+        ? () => resolveOverlayFinalFocus(trigger, scroller)
+        : undefined,
+    );
+  };
   return (
     <MenuItem onClick={() => (afterClose ? afterClose(remove) : remove())}>
       <MenuIcon>
@@ -582,12 +624,15 @@ function UnsentMessageItems({
 function ManagedMessageItems({
   row,
   session,
+  triggerRef,
 }: {
   row: ChannelMessage;
   session: RelaySession;
+  triggerRef?: RefObject<HTMLElement | null> | undefined;
 }) {
   const management = useManagedMessage(row, session);
   const editor = useMessageEditScope();
+  const overlay = useMessageListOverlay();
   const afterClose = useAfterMessageMenuClose();
   const archived = useListedChannel(
     session.channels,
@@ -716,14 +761,20 @@ function ManagedMessageItems({
             )
           }
           onClick={() =>
-            act(() =>
+            act(() => {
+              const trigger = triggerRef?.current ?? null;
+              const scroller =
+                overlay?.scroller.current ?? editor?.list.current ?? null;
               management.remove(
                 row,
                 undefined,
                 () => editor?.focusTarget() ?? null,
                 authorization,
-              ),
-            )
+                trigger || scroller
+                  ? () => resolveOverlayFinalFocus(trigger, scroller)
+                  : undefined,
+              );
+            })
           }
         >
           <MenuIcon>
@@ -856,7 +907,9 @@ function DeleteMessageDialog({
       }
       pending={pending}
       finalFocus={() =>
-        operationId || discarding ? (selection.focus?.() ?? true) : true
+        operationId || discarding
+          ? (selection.focus?.() ?? true)
+          : (selection.returnFocus?.() ?? true)
       }
       onClose={close}
       actions={

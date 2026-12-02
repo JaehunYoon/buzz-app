@@ -7,6 +7,7 @@ import {
   selectSettingsSection,
 } from "./navigation.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
+import { expectThreadOwners } from "./thread-owners.mjs";
 import { activate, open } from "./timeline.mjs";
 
 test.use({
@@ -320,7 +321,11 @@ test("an explicit root link waits for fresh proof when a closed thread has a res
   try {
     await activate(3);
     await read.started;
-    await expect(row(page, reply.id)).toBeVisible();
+    const thread = page.getByRole("region", { name: "Thread messages" });
+    await expect(
+      thread.locator(`[data-message-id="${root.id}"]`),
+    ).toBeVisible();
+    await expectThreadOwners(thread, 1);
     expect((await state(page)).status).toBe("opening");
     expect(await offers(page)).toEqual([]);
   } finally {

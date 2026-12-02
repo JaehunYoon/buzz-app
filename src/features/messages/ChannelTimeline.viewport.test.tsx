@@ -12,6 +12,11 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 stubAvatarBrowserApis();
+import {
+  claimMedia,
+  getActiveMedia,
+  releaseMedia,
+} from "../../shared/audio-playback";
 import { ChannelTimeline } from "./ChannelTimeline";
 import styles from "./Messages.module.css";
 import { createRelaySession } from "../relay/session";
@@ -104,14 +109,12 @@ vi.mock("./MessageRow", () => ({
     row,
     stackPrevious,
     stackNext,
-    keepMounted,
     repliedAgents,
     stoppedRequest,
   }: {
     row: ChannelMessage;
     stackPrevious: boolean;
     stackNext: boolean;
-    keepMounted: (id: string) => () => void;
     repliedAgents?: readonly string[];
     stoppedRequest?: ChannelMessage;
   }) => (
@@ -123,7 +126,14 @@ vi.mock("./MessageRow", () => ({
       data-stack-next={stackNext}
     >
       {row.content}
-      <button type="button" onClick={() => keepMounted(row.id)}>
+      <button
+        type="button"
+        onClick={() =>
+          claimMedia(document.createElement("audio"), undefined, {
+            messageId: row.id,
+          })
+        }
+      >
         Retain {row.id}
       </button>
     </li>
@@ -131,6 +141,7 @@ vi.mock("./MessageRow", () => ({
 }));
 
 afterEach(() => {
+  releaseMedia(getActiveMedia()?.element ?? null);
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

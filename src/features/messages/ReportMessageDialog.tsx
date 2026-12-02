@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import { FlagIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
-import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { Dialog, type DialogProps } from "../../shared/design-system/ui/Dialog";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Radio, RadioGroup } from "../../shared/design-system/ui/RadioGroup";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
@@ -27,10 +27,17 @@ export function ReportMessageDialog({
 }: {
   report(type: ReportType, note: string): Promise<void>;
   close(submitted: boolean): void;
-  finalFocus?: RefObject<HTMLElement | null>;
+  finalFocus?: DialogProps["finalFocus"];
 }) {
   const formId = useId();
   const reason = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const active = useConversationPresentation();
   const [present, setPresent] = useState(true);
   if (!active && present) setPresent(false);
@@ -48,10 +55,12 @@ export function ReportMessageDialog({
     setError("");
     try {
       await report(category, note);
-      close(true);
+      if (mounted.current) close(true);
     } catch {
-      setError("Failed to submit report. Try again.");
-      setPending(false);
+      if (mounted.current) {
+        setError("Failed to submit report. Try again.");
+        setPending(false);
+      }
     }
   };
   if (!active) return null;

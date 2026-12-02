@@ -11,6 +11,7 @@ export function useMessageReveal({
   ready,
   complete,
   prepare,
+  place,
   placed,
   hold,
   focus = true,
@@ -25,6 +26,8 @@ export function useMessageReveal({
   prepare?(): void;
   /** Align a virtualizer's retained request with the exact native placement. */
   placed?(): void;
+  /** Delegates placement scrolling to a single-owner scroll controller. */
+  place?: ((row: HTMLElement) => void) | undefined;
   /** A covering modal owns focus; the underlying target still verifies/reveals. */
   focus?: boolean;
   /** Whether the reader sees this arrival; a reveal beside the reader that
@@ -84,11 +87,13 @@ export function useMessageReveal({
       ].find((element) => element.dataset.messageId === messageId);
       if (!row) return; // Virtual rows mount asynchronously; observe the real mount.
       row.tabIndex = -1;
-      row.scrollIntoView({
-        block: "start",
-        inline: "nearest",
-        behavior: "instant",
-      });
+      if (place) place(row);
+      else
+        row.scrollIntoView({
+          block: "start",
+          inline: "nearest",
+          behavior: "instant",
+        });
       placed?.();
       settled.current = true;
       // A replacement may recover lost focus, but must not take it from another
@@ -174,6 +179,7 @@ export function useMessageReveal({
     ready,
     complete,
     prepare,
+    place,
     placed,
     focus,
     mark,

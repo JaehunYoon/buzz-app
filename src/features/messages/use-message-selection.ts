@@ -5,8 +5,14 @@ import type { RelaySession } from "../relay/session";
 import { useMessageEditScope } from "./MessageEditScope";
 import { useMessageKeyActions } from "./MessageManagement";
 import type { ComposerInputElement } from "./composer-dom";
-import { registerMessageList } from "./message-selection";
+import {
+  registerMessageList,
+  type MessageListNavigation,
+  type MessageSelectionOptions,
+} from "./message-selection";
 import { lastEditableMessage } from "./useMessageEdit";
+
+export type { MessageListNavigation, MessageSelectionOptions };
 
 /** Makes a rendered message list keyboard-selectable within its edit scope. */
 export function useMessageSelection(
@@ -14,12 +20,13 @@ export function useMessageSelection(
   rows: readonly ChannelMessage[],
   session: RelaySession,
   conversationId: string | undefined,
+  options?: MessageSelectionOptions,
 ) {
   const editScope = useMessageEditScope();
   const actions = useMessageKeyActions(session);
-  // Action availability changes with outbox state, not the list's lifetime.
-  const latest = useRef({ rows, actions, conversationId });
-  latest.current = { rows, actions, conversationId };
+  // Action availability and logical navigation change with state, not the list's lifetime.
+  const latest = useRef({ rows, actions, conversationId, options });
+  latest.current = { rows, actions, conversationId, options };
   useLayoutEffect(() => {
     const element = list.current;
     if (!element) return;
@@ -41,14 +48,17 @@ export function useMessageSelection(
       scope: session.scope,
       row: (id) =>
         latest.current.rows.find((row) => row.id === id && !row.membership),
-      newest: () =>
-        latest.current.rows.reduce<ChannelMessage | undefined>(
+      newest: () => {
+        const navigation = latest.current.options?.navigation;
+        if (navigation) return navigation.newest ?? navigation.displayed.at(-1);
+        return latest.current.rows.reduce<ChannelMessage | undefined>(
           (newest, row) =>
             !row.membership && (!newest || compareMessages(row, newest) > 0)
               ? row
               : newest,
           undefined,
-        )?.id,
+        )?.id;
+      },
       canEdit: (row) =>
         !!editScope?.current && !!lastEditableMessage(session, [row]),
       edit: (row) => editScope?.current?.(row),
@@ -60,6 +70,12 @@ export function useMessageSelection(
       canQuote: () => !!quoteTarget(),
       quote: (html, sourceLinks) =>
         !!quoteTarget()?.insertQuote(html, sourceLinks),
+      get navigation() {
+        return latest.current.options?.navigation;
+      },
+      get scrollNearest() {
+        return latest.current.options?.scrollNearest;
+      },
     });
     return () => {
       unregister();
@@ -69,17 +85,23 @@ export function useMessageSelection(
 }
 
 /** For lists that render their own edit scope provider. */
-export function MessageSelection(props: {
-  list: RefObject<HTMLElement | null>;
-  rows: readonly ChannelMessage[];
-  session: RelaySession;
-  conversationId: string | undefined;
-}) {
+export function MessageSelection(
+  props: {
+    list: RefObject<HTMLElement | null>;
+    rows: readonly ChannelMessage[];
+    session: RelaySession;
+    conversationId: string | undefined;
+    options?: MessageSelectionOptions | undefined;
+  } & MessageSelectionOptions,
+) {
+  const navigation = props.navigation ?? props.options?.navigation;
+  const scrollNearest = props.scrollNearest ?? props.options?.scrollNearest;
   useMessageSelection(
     props.list,
     props.rows,
     props.session,
     props.conversationId,
+    navigation || scrollNearest ? { navigation, scrollNearest } : undefined,
   );
   return null;
 }

@@ -327,6 +327,7 @@ Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`
   its tab title. Optional `{ label, run }` actions appear in its context menu
   while the panel is mounted. Keep the actions array stable across renders.
 - For `ctx.agents.ui.Transcript`, set `endedAt` on a finished turn, or supply `outcome` if its end time is unknown. Use `at: 0` for an unknown item timestamp. Omit `completedAt` when a tool's start time is unknown.
+- Message lists are virtualized, so rows unmount freely when scrolled offscreen. Never assume React state, open modals, or timers inside `registerMessage`, `registerAttachment`, `registerLinkPreview`, or `registerInline` components survive scrolling. Keep durable state in your plugin store, use `registerMessageAction` for row-triggered dialogs (the host mounts non-`menu` actions in a list-level overlay slot outside the row), use `notices` for durable notifications, and expect inline `<audio>`/`<video>` players to remain mounted only while actively playing under single-slot playback arbitration.
 
 ## Sidebar cards
 

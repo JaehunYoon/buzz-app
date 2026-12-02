@@ -254,7 +254,19 @@ function messagesHarness(
     },
   );
   HTMLElement.prototype.scrollIntoView = vi.fn();
-  HTMLElement.prototype.scrollTo = vi.fn();
+  HTMLElement.prototype.scrollTo = vi.fn(function (
+    this: HTMLElement,
+    options?: ScrollToOptions | number,
+    y?: number,
+  ) {
+    if (typeof options === "number") {
+      if (typeof y === "number") this.scrollTop = y;
+      return;
+    }
+    if (options?.top !== undefined && options.behavior !== "smooth") {
+      this.scrollTop = options.top;
+    }
+  });
   // Controlled dimensions exercise positioning policy, not browser layout.
   // Install before mount so the first real layout effect sees the same geometry.
   let height = 4000,
@@ -1092,7 +1104,7 @@ it("shows the loaded page while the read for the first unread reply waits on rec
   expect(screen.getByRole("separator", { name: "New messages" })).toBeVisible();
   expect(h.view.loadMore).toHaveBeenCalledOnce();
 });
-it("keeps the first unread reply and its line showing when a page brings the reply's parent", () => {
+it("waits on a seeking unread orphan, then places the line on its parent branch when the parent arrives", () => {
   const h = messagesHarness(ordinaryNavigation());
   const { reply, unread, read: thread } = unreadReplies(h);
   const parent = reply("parent", 1);
@@ -1111,19 +1123,22 @@ it("keeps the first unread reply and its line showing when a page brings the rep
   const row = (id: string) =>
     h.element.querySelector(`[data-message-id="${id}"]`);
   const line = () => screen.getByRole("separator", { name: "New messages" });
-  expect(
-    line().compareDocumentPosition(row(first.id) as Node) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
+  expect(row(first.id)).toBeNull();
+  expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
 
   // The page read for the parent lands with no gesture.
   h.snapshot.seeking = undefined;
   h.snapshot.replies = [parent, read, first, later];
   h.render();
-  // The reply shows in its parent's branch, under the line.
+  // The line sits on the parent's branch and expanding it reveals the unread reply.
   const branch = row(parent.id)?.closest("li");
-  expect(branch).toContainElement(row(first.id) as HTMLElement);
   expect(branch).toContainElement(line());
+  fireEvent.click(
+    within(branch as HTMLElement).getByRole("button", {
+      name: /^View 1 reply/,
+    }),
+  );
+  expect(branch).toContainElement(row(first.id) as HTMLElement);
   expect(h.view.loadMore).not.toHaveBeenCalled();
 });
 it("pages past an own or individually read reply until history or a thread-wide read reaches it", () => {
@@ -1775,7 +1790,9 @@ it("keeps older-page loading quiet and retry between root and replies", () => {
   expect(
     alert.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+  const retry = within(section).getByRole("button", { name: "Try again" });
+  fireEvent.pointerDown(retry, { button: 0 });
+  fireEvent.click(retry);
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
   expect(h.view.refresh).toHaveBeenCalledOnce();
 
@@ -1783,6 +1800,10 @@ it("keeps older-page loading quiet and retry between root and replies", () => {
   h.snapshot.error = undefined;
   h.render();
   expect(within(section).queryByText("Loading older replies…")).toBeNull();
+  // Clicking Try again consumes its pointer-down demand; a post-recovery scroll
+  // near the top must not immediately request another older page.
+  h.scroll(200);
+  expect(h.view.loadMore).toHaveBeenCalledTimes(2);
 });
 it("keeps retained-range repair quiet and retry after the replies", () => {
   const h = messagesHarness();
@@ -1980,10 +2001,6 @@ it("uses the resolved root with the shared composer and reveals an own send even
   expect(h.element.scrollTop).toBe(4200);
   const reply = screen.getByText("own reply").closest("article");
   expect(reply).toHaveAttribute("data-scope", "scope");
-  expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
-  expect(
-    vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts,
-  ).toContain(reply);
   fireEvent.click(screen.getByRole("button", { name: "Retry own-reply" }));
   expect(h.session.messages.retry).toHaveBeenCalledWith("own-reply");
   h.snapshot.root = undefined;
@@ -2016,9 +2033,7 @@ it("does not count an own nested reply sent while reading above as a new message
   h.resize(4800);
   h.render();
   expect(h.element.scrollTop).toBe(500);
-  expect(
-    vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts,
-  ).toContain(screen.getByText("own reply").closest("article"));
+  expect(screen.getByText("own reply")).toBeVisible();
   expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
   h.snapshot.replies = [
     parent,
@@ -2120,18 +2135,28 @@ it("passes no seed until the first page lands", () => {
   expect(composerSeed()).toBe("d".repeat(64));
 });
 it.each([
-  { gap: 79, follows: true },
-  { gap: 80, follows: false },
+  { gap: 2, follows: true, showsJump: false },
+  { gap: 79, follows: false, showsJump: false },
+  { gap: 80, follows: false, showsJump: true },
 ])(
-  "uses the main timeline's near-bottom threshold: gap=$gap",
-  ({ gap, follows }) => {
-    const h = messagesHarness();
-    h.render();
-    h.scroll(3400 - gap);
-    h.snapshot.replies = [{ ...row, id: "new" }];
-    h.resize(4800);
-    h.render();
-    expect(h.element.scrollTop).toBe(follows ? 4200 : 3400 - gap);
+  "cancels following on upward movement beyond 2px while gating Jump to latest at 80px: gap=$gap",
+  ({ gap, follows, showsJump }) => {
+    vi.useFakeTimers();
+    try {
+      const h = messagesHarness();
+      h.render();
+      h.scroll(3400 - gap);
+      expect(h.element.hasAttribute("data-jump-visible")).toBe(showsJump);
+      h.snapshot.replies = [{ ...row, id: "new" }];
+      h.resize(4800);
+      h.render();
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(h.element.scrollTop).toBe(follows ? 4200 : 3400 - gap);
+    } finally {
+      vi.useRealTimers();
+    }
   },
 );
 it.each(
@@ -2928,14 +2953,10 @@ it("a retained reader reveals its exact selected message, again for each new req
     exact: true,
     reading: true,
   });
-  const revealedReply = () =>
-    vi
-      .mocked(HTMLElement.prototype.scrollIntoView)
-      .mock.contexts.some(
-        (context) => (context as HTMLElement).dataset.messageId === reply.id,
-      );
-  await waitFor(() => expect(revealedReply()).toBe(true));
-  vi.mocked(HTMLElement.prototype.scrollIntoView).mockClear();
+  const replyRow = () =>
+    h.element.querySelector(`[data-message-id="${reply.id}"]`);
+  await waitFor(() => expect(replyRow()).toHaveFocus());
+  h.element.focus();
   // The same message again: the retained reader selects it and reveals anew.
   props.revealRequest = 2;
   h.rerenderProps();
@@ -2945,13 +2966,13 @@ it("a retained reader reveals its exact selected message, again for each new req
       expect.any(AbortSignal),
     ),
   );
-  await waitFor(() => expect(revealedReply()).toBe(true));
+  await waitFor(() => expect(replyRow()).toHaveFocus());
   expect(h.thread).toHaveBeenCalledOnce();
   // A rerender without a new request does not reveal again.
-  vi.mocked(HTMLElement.prototype.scrollIntoView).mockClear();
+  h.element.focus();
   h.rerenderProps();
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(revealedReply()).toBe(false);
+  expect(replyRow()).not.toHaveFocus();
 });
 
 it("an open relayed group stays open when paging adds an earlier member", async () => {
@@ -3058,15 +3079,6 @@ it("a new reveal request reopens a branch the reader collapsed, and live updates
   };
   const revealed = async (message: ChannelMessage) => {
     await waitFor(() => expect(shown(message)).toHaveFocus());
-    expect(
-      vi
-        .mocked(HTMLElement.prototype.scrollIntoView)
-        .mock.contexts.some(
-          (context) =>
-            (context as HTMLElement).dataset.messageId === message.id,
-        ),
-    ).toBe(true);
-    vi.mocked(HTMLElement.prototype.scrollIntoView).mockClear();
   };
   await revealed(first);
   collapse();
@@ -3400,11 +3412,7 @@ it.each([
   }
   const root = h.element.querySelector(`[data-message-id="${row.id}"]`);
   await waitFor(() => expect(root).toHaveFocus());
-  expect(
-    vi
-      .mocked(HTMLElement.prototype.scrollIntoView)
-      .mock.contexts.includes(root),
-  ).toBe(true);
+  expect(h.element.scrollTop).toBe(0);
 });
 
 it("records a visit's place only once that visit was presented", async () => {
@@ -3709,84 +3717,252 @@ it("reveals a completed step selected by an exact thread link", async () => {
 });
 
 it("anchors older pages on a visible top-level reply when an earlier branch is expanded", () => {
-  const h = messagesHarness();
-  const branchParent = {
-    ...row,
-    id: "reply-branch",
-    content: "branch parent",
-    createdAt: 10,
-    createdAtMs: 10_000,
-    threadRootId: row.id,
-    replyParentId: row.id,
-  };
-  const branchChild = {
-    ...row,
-    id: "reply-child",
-    content: "branch child",
-    createdAt: 11,
-    createdAtMs: 11_000,
-    threadRootId: row.id,
-    replyParentId: branchParent.id,
-  };
-  const topLevel = {
-    ...row,
-    id: "reply-top",
-    content: "top level reply",
-    createdAt: 12,
-    createdAtMs: 12_000,
-    threadRootId: row.id,
-    replyParentId: row.id,
-  };
-  const olderReply = {
-    ...row,
-    id: "reply-older",
-    content: "older reply",
-    createdAt: 5,
-    createdAtMs: 5_000,
-    threadRootId: row.id,
-    replyParentId: row.id,
-  };
-  h.snapshot.direction = "older";
-  h.snapshot.canLoadMore = true;
-  h.snapshot.replies = [branchParent, branchChild, topLevel];
-  const section = h.render();
+  vi.useFakeTimers();
+  try {
+    const h = messagesHarness();
+    const branchParent = {
+      ...row,
+      id: "reply-branch",
+      content: "branch parent",
+      createdAt: 10,
+      createdAtMs: 10_000,
+      threadRootId: row.id,
+      replyParentId: row.id,
+    };
+    const branchChild = {
+      ...row,
+      id: "reply-child",
+      content: "branch child",
+      createdAt: 11,
+      createdAtMs: 11_000,
+      threadRootId: row.id,
+      replyParentId: branchParent.id,
+    };
+    const topLevel = {
+      ...row,
+      id: "reply-top",
+      content: "top level reply",
+      createdAt: 12,
+      createdAtMs: 12_000,
+      threadRootId: row.id,
+      replyParentId: row.id,
+    };
+    const olderReply = {
+      ...row,
+      id: "reply-older",
+      content: "older reply",
+      createdAt: 5,
+      createdAtMs: 5_000,
+      threadRootId: row.id,
+      replyParentId: row.id,
+    };
+    const rect = (top: number, height: number) =>
+      new DOMRect(0, top, 400, height);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this === h.element) return rect(0, 600);
+        const scrollTop = h.element?.scrollTop ?? 0;
+        const olTop = 100 - scrollTop;
+        if (this.tagName === "OL") return rect(olTop, 1200);
+        const owner = this.closest<HTMLElement>("li[data-owner]");
+        const id =
+          this.dataset.messageId ??
+          (this.tagName === "LI"
+            ? this.querySelector<HTMLElement>("[data-message-id]")?.dataset
+                .messageId
+            : undefined);
+        const itemTop = owner
+          ? olTop + (Number.parseFloat(owner.style.top) || 0)
+          : -500;
+        if (id === olderReply.id) return rect(itemTop, 300);
+        if (id === branchParent.id)
+          return rect(itemTop, this.tagName === "LI" ? 350 : 120);
+        if (id === branchChild.id) return rect(itemTop + 150, 100);
+        if (id === topLevel.id) return rect(itemTop, 120);
+        return rect(-500, 80);
+      },
+    );
 
-  fireEvent.click(
-    within(section).getByRole("button", { name: "View 1 reply" }),
+    h.snapshot.direction = "older";
+    h.snapshot.canLoadMore = true;
+    h.snapshot.replies = [branchParent, branchChild, topLevel];
+    const section = h.render();
+
+    fireEvent.click(
+      within(section).getByRole("button", { name: "View 1 reply" }),
+    );
+    expect(within(section).getByText("branch child")).toBeVisible();
+
+    const topLevelRow = h.element.querySelector<HTMLElement>(
+      `[data-message-id="${topLevel.id}"]`,
+    );
+    expect(topLevelRow).not.toBeNull();
+
+    fireEvent.wheel(section, { deltaY: -1 });
+    h.scroll(450);
+    expect(h.view.loadMore).toHaveBeenCalledOnce();
+    const anchoredTop = topLevelRow?.getBoundingClientRect().top;
+    expect(anchoredTop).toBe(0);
+
+    h.resize(4300);
+    h.snapshot.replies = [olderReply, branchParent, branchChild, topLevel];
+    h.render();
+    // During an active wheel gesture the prepend keeps the visible reply pinned
+    // on screen without mutating scrollTop, then flushes once scrolling settles.
+    expect(h.element.scrollTop).toBe(450);
+    expect(topLevelRow?.getBoundingClientRect().top).toBe(anchoredTop);
+
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(h.element.scrollTop).toBe(750);
+    expect(topLevelRow?.getBoundingClientRect().top).toBe(anchoredTop);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("marks replies read after dwelling when an opening unread divider mounts on the second virtualized commit", async () => {
+  const self = keypair();
+  const alice = keypair();
+  const relay = keypair();
+  let journal: ReadJournal | undefined;
+  let incoming: (events: readonly RelayEvent[]) => void = () => {};
+  const owner = createRelaySession(
+    {
+      viewer: self.pubkey,
+      relayAuthor: relay.pubkey,
+      query: async () => [],
+      media: () => undefined,
+      readState: {
+        decode: async (events: readonly RelayEvent[]) =>
+          decodeReadState(events, self.secret),
+        sign: async (intent: ReadStateSigning) =>
+          signReadState(intent, self.secret),
+        publish: async () => {},
+      },
+      subscribe(callbacks) {
+        incoming = callbacks.receive;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      readStateFloor: () => 0,
+      readStateStorage: {
+        capture: async () => structuredClone(journal),
+        async update(change) {
+          journal = readJournal(change(journal), self.pubkey);
+          return journal;
+        },
+        close() {},
+      },
+      readPublisherLock: async (_signal, work) => work(),
+    },
   );
-  expect(within(section).getByText("branch child")).toBeVisible();
+  onTestFinished(owner.dispose);
 
-  let shifted = 0;
-  const rect = (top: number, height: number) =>
-    new DOMRect(0, top, 400, height);
+  const channelId = "channel";
+  const rootEvent = message(self, channelId, "Thread root", 10);
+  const firstUnreadEvent = message(alice, channelId, "First unread", 20, [
+    ["e", rootEvent.id, "", "reply"],
+  ]);
+  const secondUnreadEvent = message(alice, channelId, "Second unread", 30, [
+    ["e", rootEvent.id, "", "reply"],
+  ]);
+  incoming([
+    roster(relay, channelId, [self.pubkey, alice.pubkey], 1),
+    metadata(relay, channelId, "General", 1),
+    rootEvent,
+    firstUnreadEvent,
+    secondUnreadEvent,
+  ]);
+  await owner.session.unread.ensure();
+
+  const nav = ordinaryNavigation();
+  nav.target.messageId = rootEvent.id;
+  nav.target.threadRootId = rootEvent.id;
+  const h = messagesHarness(nav);
+  Object.assign(h.session, {
+    viewer: self.pubkey,
+    unread: owner.session.unread,
+  });
+  const toRow = (
+    event: ReturnType<typeof message>,
+    reply = false,
+  ): ChannelMessage => ({
+    ...row,
+    id: event.id,
+    channelId,
+    authorId: event.pubkey,
+    content: event.content,
+    createdAt: event.created_at,
+    createdAtMs: event.created_at * 1000,
+    ...(reply
+      ? { threadRootId: rootEvent.id, replyParentId: rootEvent.id }
+      : {}),
+  });
+  h.snapshot.root = toRow(rootEvent);
+  h.snapshot.replies = [
+    toRow(firstUnreadEvent, true),
+    toRow(secondUnreadEvent, true),
+  ];
+  h.snapshot.direction = "older";
+  Object.assign(h.props as ThreadPanelProps, { messageId: rootEvent.id });
+  h.resize(500);
+
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([
+    new DOMRect(0, 0, 500, 500),
+  ] as unknown as DOMRectList);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
-      if (this === h.element) return rect(0, 600);
-      if (this.tagName === "OL") return rect(-400 + shifted, 1200);
-      const id =
-        this.dataset.messageId ??
-        (this.tagName === "LI"
-          ? this.querySelector<HTMLElement>("[data-message-id]")?.dataset
-              .messageId
-          : undefined);
-      if (id === olderReply.id) return rect(-700 + shifted, 300);
-      if (id === branchParent.id)
-        return rect(-400 + shifted, this.tagName === "LI" ? 300 : 120);
-      if (id === branchChild.id) return rect(-250 + shifted, 100);
-      if (id === topLevel.id) return rect(100 + shifted, 120);
-      return rect(-500, 80);
+      if (this === h.element) return new DOMRect(0, 0, 500, 500);
+      if (this.tagName === "OL") return new DOMRect(0, 100, 500, 200);
+      if (this.hasAttribute("data-new-messages-boundary"))
+        return new DOMRect(0, 100, 500, 20);
+      if (this.dataset.messageId === firstUnreadEvent.id)
+        return new DOMRect(0, 120, 500, 60);
+      if (this.dataset.messageId === secondUnreadEvent.id)
+        return new DOMRect(0, 190, 500, 60);
+      return new DOMRect(0, 0, 500, 80);
     },
   );
 
-  fireEvent.wheel(section, { deltaY: -1 });
-  h.scroll(500);
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
-
-  shifted = 300;
-  h.resize(4300);
-  h.snapshot.replies = [olderReply, branchParent, branchChild, topLevel];
-  h.render();
-  expect(h.element.scrollTop).toBe(800);
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+    ],
+  });
+  try {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    h.render();
+    expect(
+      screen.getByRole("separator", { name: "New messages" }),
+    ).toBeVisible();
+    await act(async () => h.element.focus());
+    for (
+      let elapsed = 0;
+      (journal?.state.frontiers[`thread:${rootEvent.id}`] ?? -1) <
+      secondUnreadEvent.created_at;
+      elapsed += 50
+    ) {
+      if (elapsed >= 2000)
+        throw new Error("Unread replies were never marked read.");
+      await act(() => vi.advanceTimersByTimeAsync(50));
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(
+    owner.session.unread.attention(channelId, firstUnreadEvent.id).unread,
+  ).toBe(false);
+  expect(
+    owner.session.unread.attention(channelId, secondUnreadEvent.id).unread,
+  ).toBe(false);
 });
 it.each([
   ["first loads without its parent", true],
@@ -3823,7 +3999,12 @@ it.each([
   h.render();
   h.element.parentElement?.setAttribute("inert", "");
   await act(async () => vi.advanceTimersByTime(128));
-  expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
+  if (missing) {
+    // Under strict orphan hiding, the nested reply stays hidden while seeking its parent.
+    expect(
+      h.element.querySelector(`[data-message-id="${selected.id}"]`),
+    ).toBeNull();
+  }
   // The first page lands still reading for the missing parent, then finds it.
   Object.assign(h.snapshot, {
     status: "ready",
@@ -3842,3 +4023,60 @@ it.each([
   const row = h.element.querySelector(`[data-message-id="${selected.id}"]`);
   expect(document.activeElement).toBe(row);
 });
+
+it.each([
+  ["foreground", true],
+  ["background", false],
+] as const)(
+  "settles a %s direct link to a permanently parentless nested reply as unavailable instead of hanging",
+  (_label, active) => {
+    const orphan: ChannelMessage = {
+      ...row,
+      id: "d".repeat(64),
+      content: "Orphaned nested reply",
+      createdAt: 20,
+      createdAtMs: 20_000,
+      threadRootId: row.id,
+      replyParentId: "e".repeat(64),
+      replyCount: 0,
+    };
+    const nav: PageNavigation = {
+      ...ordinaryNavigation(),
+      target: {
+        version: 1,
+        kind: "conversation",
+        channelId: "channel",
+        messageId: orphan.id,
+        threadRootId: row.id,
+        scope: {
+          viewer: row.authorId,
+          communityOrigin: "https://fixture.invalid",
+        },
+      },
+    };
+    const h = messagesHarness(nav);
+    h.props.active = active;
+    h.props.messageId = orphan.id;
+    h.snapshot.direction = "older";
+    h.snapshot.replies = [orphan];
+    h.snapshot.target = orphan;
+    h.snapshot.targetStatus = "ready";
+    h.snapshot.seeking = true;
+
+    h.render();
+    // While still seeking the missing parent, navigation must neither open nor fail.
+    expect(nav.complete).not.toHaveBeenCalled();
+    expect(screen.queryByText("Selected message unavailable.")).toBeNull();
+    expect(screen.queryByText("Orphaned nested reply")).toBeNull();
+
+    // Once seeking settles without the parent, the link settles as unavailable.
+    h.snapshot.seeking = undefined;
+    h.render();
+    expect(screen.getByText("Selected message unavailable.")).toBeVisible();
+    expect(nav.complete).toHaveBeenCalledExactlyOnceWith({
+      status: "failed",
+      reason: "not-found",
+      presented: true,
+    });
+  },
+);

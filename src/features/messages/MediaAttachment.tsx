@@ -9,6 +9,8 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
+  useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -17,6 +19,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { claimMedia, releaseMedia } from "../../shared/audio-playback";
 import {
   ArrowsOutIcon,
   PlayIcon,
@@ -33,7 +36,8 @@ import {
   takeDecodedImage,
 } from "../relay/media";
 import styles from "./Messages.module.css";
-import { useModalBoundary } from "./useModalBoundary";
+import { useModalBoundary, type ModalRestoreFocus } from "./useModalBoundary";
+import { useMessageListOverlay } from "./MessageListOverlay";
 import { useMediaElementSource } from "./use-media-element-source";
 import { isNativeMediaSource } from "./attachment-source";
 import { MediaContextMenu } from "./MediaContextMenu";
@@ -63,6 +67,8 @@ type MediaAttachmentProps = {
   compact?: boolean;
   overlayCount?: number;
   label?: string;
+  /** Owning message row id for active-media arbitration. */
+  messageId?: string | undefined;
   /** A details message's video: its brief's player is the one live player,
    * and its reader borrows it rather than load the video again. */
   handoff?: PlaybackHandoff | undefined;
@@ -114,16 +120,50 @@ export function MediaAttachment({
   compact = false,
   overlayCount = 0,
   label = "Open video fullscreen",
+  messageId,
   handoff,
   onLent,
 }: MediaAttachmentProps) {
   const active = useConversationPresentation();
+  const overlay = useMessageListOverlay();
   const corners = useMediaCorners();
+  const imageTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const expandTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const setImageTriggerRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      imageTriggerRef.current = node;
+      const cleanup = corners(node);
+      return () => {
+        imageTriggerRef.current = null;
+        cleanup?.();
+      };
+    },
+    [corners],
+  );
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const ownerMeta =
+    messageId !== undefined
+      ? { messageId }
+      : handoff?.reader
+        ? { messageId: undefined }
+        : handoff
+          ? { messageId: handoff.messageId }
+          : undefined;
   const source = media(attachment.url);
   const preview = attachment.previewUrl
     ? media(attachment.previewUrl)
     : undefined;
   const video = useRef<HTMLVideoElement>(null);
+  const setVideo = useCallback((element: HTMLVideoElement | null) => {
+    if (video.current && video.current !== element) releaseMedia(video.current);
+    video.current = element;
+  }, []);
   const expandedVideo = useRef<HTMLVideoElement>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
   if (!active && viewerOpen) setViewerOpen(false);
@@ -217,10 +257,45 @@ export function MediaAttachment({
       borrowed instanceof HTMLVideoElement ? { current: borrowed } : video,
     [borrowed],
   );
-  const viewMedia = (seconds: number) => {
+  const viewMedia = (seconds: number, trigger?: HTMLElement | null) => {
     (borrowed ?? video.current)?.pause();
-    if (onOpenReview) onOpenReview(attachment, seconds);
-    else setViewerOpen(true);
+    if (onOpenReview) {
+      onOpenReview(attachment, seconds);
+      return;
+    }
+    if (overlay && source) {
+      if (attachment.kind === "image") {
+        overlay.openMediaViewer({
+          kind: "image",
+          attachment,
+          source,
+          alt: imageDescription,
+          trigger: trigger ?? imageTriggerRef.current,
+        });
+      } else if (attachment.kind === "video") {
+        overlay.openMediaViewer({
+          kind: "video",
+          attachment,
+          source,
+          poster: visiblePreview,
+          initialTime: seconds,
+          onError: () => {
+            if (mounted.current) setFailed(true);
+          },
+          onTime: (nextSeconds) => {
+            if (mounted.current) setCurrentTime(nextSeconds);
+            if (video.current) video.current.currentTime = nextSeconds;
+            onPlayback?.({
+              attachmentUrl: attachment.url,
+              seconds: nextSeconds,
+            });
+          },
+          trigger: trigger ?? expandTriggerRef.current,
+        });
+      }
+      return;
+    }
+    setViewerOpen(true);
   };
 
   if (!source && !compact)
@@ -252,7 +327,7 @@ export function MediaAttachment({
           onView={() => viewMedia(0)}
         >
           <button
-            ref={corners}
+            ref={setImageTriggerRef}
             className={`${styles.mediaPreview} ${mode === "thread" ? styles.mediaPreviewThread : ""}`}
             style={previewStyle}
             type="button"
@@ -261,7 +336,7 @@ export function MediaAttachment({
             data-media-preview=""
             onClick={(event) => {
               prepareReviewEntrance(event);
-              viewMedia(0);
+              viewMedia(0, event.currentTarget);
             }}
           >
             <span className={styles.mediaPreviewPixels}>
@@ -337,7 +412,7 @@ export function MediaAttachment({
   const videoElement = (
     // biome-ignore lint/a11y/useMediaCaption: signed attachment metadata has no caption track URL.
     <video
-      ref={video}
+      ref={setVideo}
       className={styles.mediaVideo}
       // The native listener is another origin; without CORS its frames taint
       // the canvas, so no opening frame is captured and every remount starts
@@ -433,10 +508,23 @@ export function MediaAttachment({
         }
       }}
       onError={(event) => {
+        releaseMedia(event.currentTarget);
         if (!recoverMedia(event.currentTarget)) setFailed(true);
       }}
-      onPause={() => setPlaying(false)}
-      onPlay={() => {
+      onPause={(event) => {
+        releaseMedia(event.currentTarget);
+        setPlaying(false);
+      }}
+      onEnded={(event) => {
+        releaseMedia(event.currentTarget);
+        setPlaying(false);
+      }}
+      onEmptied={(event) => {
+        releaseMedia(event.currentTarget);
+        setPlaying(false);
+      }}
+      onPlay={(event) => {
+        claimMedia(event.currentTarget, undefined, ownerMeta);
         setStarted(true);
         setPlaying(true);
       }}
@@ -548,13 +636,14 @@ export function MediaAttachment({
             {active && !lent && <VideoControls videoRef={controlled} inline />}
             <span className={styles.mediaExpand}>
               <IconButton
+                ref={expandTriggerRef}
                 size="compact"
                 variant="media"
                 type="button"
                 aria-label="Open video fullscreen"
                 onClick={(event) => {
                   prepareReviewEntrance(event);
-                  viewMedia(currentTime);
+                  viewMedia(currentTime, event.currentTarget);
                 }}
                 icon={<ArrowsOutIcon size={16} aria-hidden="true" />}
               />
@@ -626,15 +715,17 @@ function CapturedPoster({ frame }: { frame: string }) {
 export function MediaViewer({
   title,
   close,
+  restoreFocus,
   children,
 }: {
   title: string;
   close(): void;
+  restoreFocus?: ModalRestoreFocus | undefined;
   children: ReactNode;
 }) {
   const backdrop = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  useModalBoundary(backdrop, closeButton, close);
+  useModalBoundary(backdrop, closeButton, close, restoreFocus);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: backdrop click is a pointer-only shortcut; the dialog has an explicit close button and Escape behavior.
     <div

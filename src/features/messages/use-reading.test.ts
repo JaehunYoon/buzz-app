@@ -34,6 +34,8 @@ function setup({
   focus = "element" as "element" | "composer" | "parent" | "outside" | "header",
   trailing = undefined as (() => number | undefined) | undefined,
   covers = (() => []) as () => readonly DOMRect[],
+  protectHiddenOrphans = undefined as boolean | undefined,
+  settledOrphanIds = undefined as readonly string[] | undefined,
 } = {}) {
   vi.useFakeTimers();
   vi.spyOn(document, "hasFocus").mockReturnValue(focused);
@@ -133,6 +135,8 @@ function setup({
       rootId,
       enabled,
       trailing,
+      protectHiddenOrphans,
+      settledOrphanIds,
     },
     reactStrictMode: strict,
     wrapper: ({ children }: { children: ReactNode }) =>
@@ -209,6 +213,8 @@ function setup({
         rootId,
         enabled,
         trailing,
+        protectHiddenOrphans,
+        settledOrphanIds,
       }),
     setLatest: (id: string) =>
       view.rerender({
@@ -221,6 +227,27 @@ function setup({
         rootId,
         enabled,
         trailing,
+        protectHiddenOrphans,
+        settledOrphanIds,
+      }),
+    setOrphans: (next: {
+      protectHiddenOrphans?: boolean | undefined;
+      settledOrphanIds?: readonly string[] | undefined;
+      latestMessageId?: string | undefined;
+    }) =>
+      view.rerender({
+        session,
+        channelId: "room",
+        scroller,
+        settled: position,
+        latestMessageId:
+          "latestMessageId" in next ? next.latestMessageId : latestMessageId,
+        catchUpMessageId,
+        rootId,
+        enabled,
+        trailing,
+        protectHiddenOrphans: next.protectHiddenOrphans,
+        settledOrphanIds: next.settledOrphanIds,
       }),
     unmount: view.unmount,
   };
@@ -1038,4 +1065,18 @@ it("losing its layout box cancels reading but keeps the visit; concealment ends 
   expect(h.dwelled()?.observe).toHaveBeenCalledExactlyOnceWith(["visible"]);
   h.unmount();
   expect(h.disconnected).toHaveBeenCalled();
+});
+
+it("cancels an in-flight dwell without leaving the visit if a new waiting orphan arrives", async () => {
+  const h = setup({ latestMessageId: "visible", rootId: "root" });
+  const visit = h.reading.mock.calls[0]?.[2];
+  await vi.advanceTimersByTimeAsync(150);
+  h.setOrphans({ protectHiddenOrphans: true });
+  await vi.advanceTimersByTimeAsync(500);
+  for (const lease of h.leases) {
+    expect(lease.catchUp).not.toHaveBeenCalled();
+    expect(lease.observe).not.toHaveBeenCalled();
+  }
+  expect(h.session.unread.leave).not.toHaveBeenCalled();
+  expect(h.reading.mock.calls.at(-1)?.[2]).toBe(visit);
 });

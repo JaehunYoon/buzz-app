@@ -10,6 +10,7 @@ import {
   useState,
   type ComponentProps,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { ChannelSummary } from "../relay/contracts";
 import {
@@ -25,6 +26,7 @@ import {
   MessageManagementStatus,
 } from "../messages/MessageManagement";
 import { MediaReviewViewer } from "../messages/MediaReviewViewer";
+import { resolveOverlayFinalFocus } from "../messages/MessageListOverlay";
 import { ThreadPanel, type ThreadPanelProps } from "../messages/ThreadPanel";
 import { ComposerScopeProvider } from "../messages/composer-overlay";
 import { useListedChannel } from "../relay/listed-channel";
@@ -64,11 +66,24 @@ export type MediaReview = Pick<
 >;
 
 /** A fullscreen review that opens over its page and returns focus to its
- * opener. */
+ * opener, or its originating message scroller if the opener left view. */
 export function useMediaReview() {
   const [media, setMedia] =
     useState<Omit<MediaReview, "restoreFocus" | "close">>();
   const trigger = useRef<HTMLElement | null>(null);
+  const scroller = useRef<HTMLElement | null>(null);
+  const restoreFocus = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        const target = resolveOverlayFinalFocus(
+          trigger.current,
+          scroller.current,
+        );
+        return target || null;
+      },
+    }),
+    [],
+  );
   // Stable, so memoized rows reading it do not re-render with the page.
   const open = useCallback<ConversationInteractions["onOpenMediaReview"]>(
     (
@@ -78,10 +93,13 @@ export function useMediaReview() {
       hasComments = false,
       initialAttachments,
     ) => {
-      trigger.current =
+      const opener =
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
+      trigger.current = opener;
+      scroller.current =
+        opener?.closest<HTMLElement>("[data-message-scroller]") ?? null;
       setMedia({
         messageId,
         attachment,
@@ -94,7 +112,7 @@ export function useMediaReview() {
   );
   const review: MediaReview | undefined = media && {
     ...media,
-    restoreFocus: trigger,
+    restoreFocus,
     close: () => setMedia(undefined),
   };
   return { open, review };

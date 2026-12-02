@@ -1,4 +1,5 @@
 import { test, expect } from "./playwright-test.mjs";
+import { expectThreadOwners } from "./thread-owners.mjs";
 import { createServer } from "./vite-server.mjs";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
@@ -411,7 +412,7 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       history.evaluate(
         (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
       );
-    await expect(history.locator("[data-message-id]")).toHaveCount(11);
+    await expectThreadOwners(history, 10);
     // Loading belongs to history; the composer retains its live region idle.
     // A message's toolbar keeps an empty status for its copy; none speaks.
     await expect(
@@ -478,12 +479,6 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     await expect(threadRoot.locator("[data-avatar-shape]")).toHaveAttribute(
       "data-avatar-shape",
       "circle",
-    );
-    const firstReply = history
-      .getByText("Reply with image", { exact: true })
-      .locator("xpath=ancestor::*[@data-message-id][1]");
-    await expect(firstReply.locator("[data-layout]")).not.toHaveAttribute(
-      "data-stack-previous",
     );
     // Replies still group together, with the avatar on their final human row.
     const threadHumanAvatar = history
@@ -642,13 +637,19 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       el.scrollTop = 100;
       el.dispatchEvent(new Event("scroll"));
     });
+    const firstReply = history
+      .getByText("Reply with image", { exact: true })
+      .locator("xpath=ancestor::*[@data-message-id][1]");
+    await expect(firstReply.locator("[data-layout]")).not.toHaveAttribute(
+      "data-stack-previous",
+    );
     await page.evaluate(() => window.messagesFixture.live());
-    await expect(history.locator("[data-message-id]")).toHaveCount(12);
+    await expectThreadOwners(history, 11);
     await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(100);
     await draft.fill("keep first draft");
     await choose("Second root");
     await expect(draft).toHaveJSProperty("value", "");
-    await expect(history.locator("[data-message-id]")).toHaveCount(10);
+    await expectThreadOwners(history, 9);
     await expect.poll(gap).toBeLessThan(2);
     await draft.fill("reject second reply");
     await draft.press("Enter");
@@ -694,9 +695,7 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     await expect(draft).toHaveJSProperty("value", "keep first draft");
     for (const [index, kind] of [9, 40002].entries()) {
       await page.evaluate((value) => window.messagesFixture.deep(value), kind);
-      await expect(history.locator("[data-message-id]")).toHaveCount(
-        13 + index,
-      );
+      await expectThreadOwners(history, 12 + index);
       const literal = history
         .getByText("literal deep message", { exact: false })
         .last();

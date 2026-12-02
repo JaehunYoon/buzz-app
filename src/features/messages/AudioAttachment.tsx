@@ -1,4 +1,4 @@
-import { claimAudio, releaseAudio } from "../../shared/audio-playback";
+import { claimMedia, releaseMedia } from "../../shared/audio-playback";
 import {
   useCallback,
   useLayoutEffect,
@@ -46,12 +46,15 @@ export function AudioAttachment({
   attachment,
   source,
   allowDownload = true,
+  messageId,
   handoff,
   onLent,
 }: {
   attachment: Attachment;
   source: string;
   allowDownload?: boolean;
+  /** Owning message row id for active-media arbitration. */
+  messageId?: string | undefined;
   /** A details message's clip: its brief's player is the one live player,
    * and its reader plays it rather than load the clip again. */
   handoff?: PlaybackHandoff | undefined;
@@ -59,6 +62,14 @@ export function AudioAttachment({
    * back. Must be stable. */
   onLent?: ((lent: boolean) => void) | undefined;
 }) {
+  const ownerMeta =
+    messageId !== undefined
+      ? { messageId }
+      : handoff?.reader
+        ? { messageId: undefined }
+        : handoff
+          ? { messageId: handoff.messageId }
+          : undefined;
   const active = useConversationPresentation();
   const audio = useRef<HTMLAudioElement>(null);
   useLayoutEffect(() => {
@@ -123,7 +134,7 @@ export function AudioAttachment({
 
   const setAudio = useCallback((element: HTMLAudioElement | null) => {
     // Callback refs are required because React detaches refs before passive effect cleanup, so cleanup cannot release playback ownership.
-    releaseAudio(audio.current);
+    releaseMedia(audio.current);
     audio.current = element;
   }, []);
 
@@ -177,12 +188,16 @@ export function AudioAttachment({
             setCurrentTime(event.currentTarget.currentTime)
           }
           onPlay={(event) => {
-            claimAudio(event.currentTarget);
+            claimMedia(event.currentTarget, undefined, ownerMeta);
             setCurrentTime(event.currentTarget.currentTime);
             setIsPlaying(true);
           }}
           onPause={(event) => {
-            releaseAudio(event.currentTarget);
+            releaseMedia(event.currentTarget);
+            setIsPlaying(false);
+          }}
+          onEmptied={(event) => {
+            releaseMedia(event.currentTarget);
             setIsPlaying(false);
           }}
           onEnded={(event) => {
@@ -205,11 +220,11 @@ export function AudioAttachment({
               setDuration(measured);
             }
             if (nextDuration !== undefined) setCurrentTime(nextDuration);
-            releaseAudio(event.currentTarget);
+            releaseMedia(event.currentTarget);
             setIsPlaying(false);
           }}
           onError={(event) => {
-            releaseAudio(event.currentTarget);
+            releaseMedia(event.currentTarget);
             setFailedSource(source);
           }}
         />

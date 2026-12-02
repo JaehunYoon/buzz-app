@@ -9,8 +9,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { getActiveMedia, releaseMedia } from "../../shared/audio-playback";
 import type { ChannelMessage } from "../relay/contracts";
 import { MediaAttachment } from "./MediaAttachment";
+import { getLentMediaMessageIds } from "./MessageAttachments";
 import { MessageRow } from "./MessageRow";
 
 const setPaused = (video: HTMLMediaElement, paused: boolean) =>
@@ -34,6 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  releaseMedia(getActiveMedia()?.element ?? null);
   cleanup();
   vi.restoreAllMocks();
 });
@@ -102,16 +105,13 @@ it("keeps a details message's attachments under it as it expands in place", () =
   expect(document.querySelectorAll('img[src*="one.png"]')).toHaveLength(1);
 });
 
-it("keeps a row mounted while a reader plays its video, to take it back", async () => {
-  const release = vi.fn();
-  const keepMounted = vi.fn(() => release);
-  const chat = render(row([video], { keepMounted }));
+it("holds active playback and lent handoff identity while a reader borrows the row's video", () => {
+  const chat = render(row([video]));
   const brief = document.querySelector("video");
   if (!brief) throw new Error("Missing brief video");
   fireEvent.click(screen.getByRole("button", { name: "Play video" }));
-  expect(keepMounted).toHaveBeenCalledExactlyOnceWith("root");
-  // A pin is released a task after it is dropped.
-  const later = () => act(() => new Promise((resolve) => setTimeout(resolve)));
+  expect(getActiveMedia()).toEqual({ element: brief, messageId: "root" });
+  expect(getLentMediaMessageIds().has("root")).toBe(false);
 
   // The sheet over the composer draws the reader outside the row.
   const reader = render(
@@ -121,18 +121,24 @@ it("keeps a row mounted while a reader plays its video, to take it back", async 
       handoff={{ messageId: "root", reader: true }}
     />,
   );
-  // The reader shows the row's own player, which plays on.
+  // The reader shows the row's own player, which plays on and keeps the row's
+  // lent handoff active even if playback pauses inside the reader.
   expect(reader.container.querySelector("video")).toBe(brief);
   expect(chat.container.contains(brief)).toBe(false);
   expect(brief.paused).toBe(false);
-  await later();
-  expect(release).not.toHaveBeenCalled();
+  expect(getLentMediaMessageIds().has("root")).toBe(true);
+  act(() => brief.pause());
+  expect(getActiveMedia()).toBeUndefined();
+  expect(getLentMediaMessageIds().has("root")).toBe(true);
+
+  act(() => {
+    void brief.play();
+  });
   reader.unmount();
   expect(chat.container.contains(brief)).toBe(true);
   expect(brief.paused).toBe(false);
-  await later();
-  expect(release).not.toHaveBeenCalled();
-  expect(keepMounted).toHaveBeenCalledOnce();
+  expect(getLentMediaMessageIds().has("root")).toBe(false);
+  expect(getActiveMedia()).toEqual({ element: brief, messageId: "root" });
 });
 
 it("lends a reader the video the chat plays, with the message also shown as its thread's root", () => {
@@ -193,4 +199,70 @@ it("opens the reader's media menu on a right-click of the video it borrows", () 
   expect(
     screen.getByRole("menuitem", { name: "Copy video URL" }),
   ).toBeInTheDocument();
+});
+
+it("releases a plugin player's active media claim when MessageAttachments unmounts, without releasing a lent reader player", () => {
+  const emptyList: never[] = [];
+  const attachmentRenderers = [
+    {
+      key: "test-plugin:audio-card",
+      pluginId: "test-plugin",
+      revision: "1",
+      id: "audio-card",
+      title: "Audio card",
+      matches: (item: ChannelMessage["attachments"][number]) =>
+        item.kind === "audio",
+      component: ({ source }: { source: string }) => (
+        // biome-ignore lint/a11y/useMediaCaption: synthetic plugin media element in test.
+        <audio src={source} controls />
+      ),
+    },
+  ];
+  const pluginExtensions = {
+    tools: { snapshot: () => emptyList, subscribe: () => () => {} },
+    inline: { snapshot: () => emptyList, subscribe: () => () => {} },
+    attachments: {
+      snapshot: () => attachmentRenderers,
+      subscribe: () => () => {},
+    },
+  };
+
+  const view = render(row([audio], { extensions: pluginExtensions }));
+  const pluginAudio = view.container.querySelector("audio");
+  if (!pluginAudio) throw new Error("Missing plugin audio");
+  act(() => {
+    void pluginAudio.play();
+  });
+  expect(getActiveMedia()).toEqual({
+    element: pluginAudio,
+    messageId: "root",
+  });
+
+  // Unmounting the whole row/MessageAttachments must immediately release the slot.
+  view.unmount();
+  expect(getActiveMedia()).toBeUndefined();
+
+  // By contrast, unmounting a second MessageAttachments for the same message
+  // (e.g. closing a thread whose root is also playing in the channel or borrowed
+  // by a reader outside this list) keeps that active claim intact.
+  const chat = render(row([video]));
+  const threadRoot = render(row([video]));
+  const brief = chat.container.querySelector("video");
+  if (!brief) throw new Error("Missing brief video");
+  fireEvent.click(
+    within(chat.container).getByRole("button", { name: "Play video" }),
+  );
+  const reader = render(
+    <MediaAttachment
+      attachment={video}
+      media={media}
+      handoff={{ messageId: "root", reader: true }}
+    />,
+  );
+  expect(reader.container.contains(brief)).toBe(true);
+  expect(getActiveMedia()).toEqual({ element: brief, messageId: "root" });
+  threadRoot.unmount();
+  expect(getActiveMedia()).toEqual({ element: brief, messageId: "root" });
+  reader.unmount();
+  chat.unmount();
 });

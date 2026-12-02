@@ -1215,3 +1215,87 @@ it("hides a revealed floating toolbar when a side workspace mounts over it", asy
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps a thread root floating action bar revealed while its top scrolls above the viewport", async () => {
+  pointerMedia();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  HTMLElement.prototype.showPopover = vi.fn();
+  HTMLElement.prototype.hidePopover = vi.fn();
+
+  let rootBottom = 260;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      if (this.hasAttribute("data-message-scroller"))
+        return new DOMRect(0, 100, 500, 400);
+      if (this.closest('[data-message-id="root"]'))
+        return new DOMRect(20, 40, 300, rootBottom - 40);
+      if (this.closest('[data-message-id="reply"]'))
+        return new DOMRect(20, 40, 300, 220);
+      return new DOMRect(20, 40, 200, 30);
+    },
+  );
+
+  function ThreadRow({
+    id,
+    text,
+    root,
+  }: {
+    id: string;
+    text: string;
+    root?: boolean;
+  }) {
+    const rowRef = useRef<HTMLDivElement>(null);
+    const content = (
+      <div data-message-id={id}>
+        <div ref={rowRef} data-testid={`row-${id}`}>
+          <div data-message-action-anchor="">{text}</div>
+          <MessageActionBar rowRef={rowRef} copyText={() => text} />
+        </div>
+      </div>
+    );
+    return root ? <div data-thread-root="">{content}</div> : content;
+  }
+
+  try {
+    render(
+      <section data-message-scroller="">
+        <div data-thread-rows="">
+          <div>
+            <ThreadRow id="root" text="Root body" root />
+          </div>
+          <ThreadRow id="reply" text="Reply body" />
+        </div>
+      </section>,
+    );
+
+    const rootRow = screen.getByTestId("row-root");
+    const replyRow = screen.getByTestId("row-reply");
+
+    fireEvent.pointerEnter(rootRow.parentElement as HTMLElement);
+    fireEvent.pointerOver(screen.getByText("Root body"));
+    expect(rootRow.hasAttribute("data-actions-revealed")).toBe(true);
+
+    // Non-root row hides once its content top scrolls past the viewport top.
+    fireEvent.pointerEnter(replyRow.parentElement as HTMLElement);
+    fireEvent.pointerOver(screen.getByText("Reply body"));
+    expect(replyRow.hasAttribute("data-actions-revealed")).toBe(false);
+
+    // Once the thread root's bottom also scrolls past the viewport top, it hides.
+    rootBottom = 80;
+    fireEvent.scroll(document);
+    await act(async () => {
+      const pending = frames.splice(0);
+      for (const callback of pending) callback(16);
+    });
+    expect(rootRow.hasAttribute("data-actions-revealed")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+    Reflect.deleteProperty(HTMLElement.prototype, "hidePopover");
+    vi.unstubAllGlobals();
+  }
+});

@@ -3,6 +3,8 @@ import { createServer } from "./vite-server.mjs";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { watchPageErrors } from "./page-errors.mjs";
+import { expectThreadOwners } from "./thread-owners.mjs";
+import { settle } from "./timeline.mjs";
 
 // Opens the fixture's thread again at the height that leaves its newest
 // replies overflowing their reader by `overflow` px, in a window that holds it.
@@ -48,8 +50,7 @@ test("reconnect repair failure keeps retry reachable at the newest replies", asy
       `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
     );
     const history = page.getByRole("region", { name: "Thread messages" });
-    const replies = history.locator("ol [data-message-id]");
-    await expect(replies).toHaveCount(10);
+    await expectThreadOwners(history, 10);
     await expect
       .poll(() =>
         history.evaluate(
@@ -83,7 +84,7 @@ test("reconnect repair failure keeps retry reachable at the newest replies", asy
     // The notice says what happened; the read error stays a diagnostic.
     await expect(error).toHaveText("This thread didn’t load.");
     await expect(retry).toBeInViewport();
-    await expect(replies).toHaveCount(10);
+    await expectThreadOwners(history, 10);
     await retry.click();
     await expect(error).toHaveCount(0);
     // The click can scroll to the button and legitimately demand an older page;
@@ -117,11 +118,10 @@ test("older-page retry repeats the failed continuation at the scrollback cue", a
       `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1`,
     );
     const history = page.getByRole("region", { name: "Thread messages" });
-    const replies = history.locator("ol [data-message-id]");
-    await expect(replies).toHaveCount(10);
+    await expectThreadOwners(history, 10);
     await history.hover();
     await page.mouse.wheel(0, -4000);
-    await expect(replies).toHaveCount(60);
+    await expectThreadOwners(history, 60);
     await page.evaluate(() => {
       window.messagesFixture.failOlderPages(2);
       window.messagesFixture.holdOlderPage();
@@ -141,8 +141,12 @@ test("older-page retry repeats the failed continuation at the scrollback cue", a
       .toBe(3);
     // The full-image root can fill the viewport. Read the reply cue before
     // releasing the request so recovery is measured from that position.
-    await replies.first().scrollIntoViewIfNeeded();
-    await expect(replies.first()).toBeInViewport();
+    await settle(page, history);
+    const first = history
+      .locator("li[data-first-owner] [data-message-id]")
+      .first();
+    await first.scrollIntoViewIfNeeded();
+    await expect(first).toBeInViewport();
     await page.evaluate(() => window.messagesFixture.releaseOlderPage());
     const error = history.getByRole("alert");
     const retry = history.getByRole("button", { name: "Try again" });
@@ -162,7 +166,7 @@ test("older-page retry repeats the failed continuation at the scrollback cue", a
         page.evaluate(() => window.messagesFixture.report.filters.length),
       )
       .toBe(5);
-    await expect(replies).toHaveCount(110);
+    await expectThreadOwners(history, 110);
     await expect(retry).toHaveCount(0);
     const filters = await page.evaluate(
       () => window.messagesFixture.report.filters,
@@ -200,12 +204,11 @@ test("older-page loading adds no row or layout shift while the request is held, 
     const viewport = page.viewportSize();
     await page.goto(url);
     const history = page.getByRole("region", { name: "Thread messages" });
-    const replies = history.locator("ol [data-message-id]");
-    await expect(replies).toHaveCount(10);
+    await expectThreadOwners(history, 10);
     // The newest replies fit their reader, so the opening reads the next page
     // without a gesture and still shows the latest reply.
     await reopen(page, 0);
-    await expect(replies).toHaveCount(60);
+    await expectThreadOwners(history, 60);
     await expect
       .poll(() =>
         history.evaluate(
@@ -225,10 +228,13 @@ test("older-page loading adds no row or layout shift while the request is held, 
       el.dispatchEvent(new Event("scroll"));
     });
     await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(history.locator("li[data-first-owner]")).toHaveCount(1);
     await page.evaluate(() => document.fonts.ready);
     const before = await history.evaluate((el) => ({
       height: el.scrollHeight,
-      top: el.querySelector("ol [data-message-id]").getBoundingClientRect().top,
+      top: el
+        .querySelector("li[data-first-owner] [data-message-id]")
+        .getBoundingClientRect().top,
     }));
     await page.evaluate(() => window.messagesFixture.holdOlderPage());
     await history.hover();
@@ -244,13 +250,14 @@ test("older-page loading adds no row or layout shift while the request is held, 
     expect(
       await history.evaluate((el) => ({
         height: el.scrollHeight,
-        top: el.querySelector("ol [data-message-id]").getBoundingClientRect()
-          .top,
+        top: el
+          .querySelector("li[data-first-owner] [data-message-id]")
+          .getBoundingClientRect().top,
       })),
     ).toEqual(before);
-    expect(await replies.count()).toBe(60);
+    await expectThreadOwners(history, 60);
     await page.evaluate(() => window.messagesFixture.releaseOlderPage());
-    await expect(replies).toHaveCount(110);
+    await expectThreadOwners(history, 110);
     await expect(cue).toHaveCount(0);
     // A reader who asked for a page and scrolls back to the latest reply
     // before it lands follows a live reply, and still follows after it lands.
@@ -258,9 +265,9 @@ test("older-page loading adds no row or layout shift while the request is held, 
     // them alone.
     await page.setViewportSize(viewport);
     await page.goto(url);
-    await expect(replies).toHaveCount(10);
+    await expectThreadOwners(history, 10);
     await reopen(page, 40);
-    await expect(replies).toHaveCount(60);
+    await expectThreadOwners(history, 60);
     const gap = () =>
       history.evaluate(
         (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
@@ -286,10 +293,10 @@ test("older-page loading adds no row or layout shift while the request is held, 
     await expect.poll(gap).toBeLessThan(1);
     await settled(page);
     await page.evaluate(() => window.messagesFixture.live());
-    await expect(replies).toHaveCount(61);
+    await expectThreadOwners(history, 61);
     await expect.poll(gap).toBeLessThan(2);
     await page.evaluate(() => window.messagesFixture.releaseOlderPage());
-    await expect(replies).toHaveCount(111);
+    await expectThreadOwners(history, 111);
     await settled(page);
     await expect.poll(gap).toBeLessThan(2);
   } finally {
@@ -323,11 +330,11 @@ test("newest window positions immediately; scrollback holds the visible reply in
     });
     const history = panel.getByRole("region", { name: "Thread messages" });
     const replies = history.locator("ol [data-message-id]");
-    await expect(replies).toHaveCount(10);
+    await expectThreadOwners(history, 10);
     // The newest replies overflow their reader by less than a screen, so the
     // opening reads the next page too, still at the latest reply.
     await reopen(page, 40);
-    await expect(replies).toHaveCount(60);
+    await expectThreadOwners(history, 60);
     // Loading belongs to history; the composer retains its live region idle.
     await expect(history.getByRole("status")).toHaveCount(0);
     await expect(
@@ -392,24 +399,25 @@ test("newest window positions immediately; scrollback holds the visible reply in
     const readingTop = () =>
       readingReply.evaluate((row) => row.getBoundingClientRect().top);
     const top = await readingTop();
+    const ownerTopBefore = await readingReply.evaluate((row) =>
+      Number.parseFloat(row.closest("li[data-owner]").style.top),
+    );
     await page.evaluate(() => window.messagesFixture.releaseOlderPage());
-    await expect(replies).toHaveCount(110);
+    await expectThreadOwners(history, 110);
     await expect(history.getByText("Loading older replies…")).toHaveCount(0);
     await settled(page);
     expect(Math.abs((await readingTop()) - top)).toBeLessThan(1);
-    // The page was prepended, not substituted for the reply being read.
+    // The page was prepended above the reply being read, not substituted for it.
+    expect(await history.evaluate((el) => el.scrollTop)).toBeGreaterThan(500);
     expect(
-      await replies.evaluateAll(
-        (rows, id) => rows.findIndex((row) => row.dataset.messageId === id),
-        readingId,
+      await readingReply.evaluate((row) =>
+        Number.parseFloat(row.closest("li[data-owner]").style.top),
       ),
-    ).toBeGreaterThanOrEqual(50);
+    ).toBeGreaterThan(ownerTopBefore + 500);
+    // The same message survives the prepend and a live append outside its window.
     await page.evaluate(() => window.messagesFixture.live());
-    await expect(replies).toHaveCount(111);
+    await expectThreadOwners(history, 111);
     await expect(readingReply).toBeInViewport();
-    await expect(
-      history.getByText("Live reply", { exact: true }),
-    ).toBeVisible();
     // Demand each remaining older page. No automatic full-history waterfall.
     for (const count of [161, 211, 261, 305]) {
       await history.evaluate((el) => {
@@ -418,13 +426,25 @@ test("newest window positions immediately; scrollback holds the visible reply in
       });
       await history.hover();
       await page.mouse.wheel(0, -300);
-      await expect(replies).toHaveCount(count);
+      await expectThreadOwners(history, count);
     }
-    expect(await history.locator("ol [data-message-id]").count()).toBe(305);
+    expect(await replies.count()).toBeLessThan(305);
     const ids = await history
       .locator("ol [data-message-id]")
       .evaluateAll((rows) => rows.map((r) => r.dataset.messageId));
-    expect(new Set(ids).size).toBe(305);
+    expect(new Set(ids).size).toBe(ids.length);
+    await history
+      .getByRole("button", { name: /Jump to latest|new message/ })
+      .click();
+    await expect(
+      history.getByText("Live reply", { exact: true }),
+    ).toBeInViewport();
+    await expect.poll(gap).toBeLessThan(2);
+    expect(
+      (await page.evaluate(() => window.messagesFixture.report.filters)).every(
+        (f) => f.thread_window,
+      ),
+    ).toBe(true);
     expect(errors.unexplained()).toEqual([]);
   } finally {
     await page
@@ -434,7 +454,7 @@ test("newest window positions immediately; scrollback holds the visible reply in
   }
 });
 
-test("older-page retry reparents a visible reply under its late parent", async ({
+test("older-page retry reveals a hidden nested reply under its late parent", async ({
   page,
 }) => {
   const server = await createServer({
@@ -451,16 +471,22 @@ test("older-page retry reparents a visible reply under its late parent", async (
       `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/messages.html?threadWindow=1&nestedWindow=1&failOlderPages=2`,
     );
     const history = page.getByRole("region", { name: "Thread messages" });
-    const replies = history.locator("ol [data-message-id]");
     const child = history.getByText("Nested window child", { exact: true });
     const note = history.getByText(
       "Earlier reply unavailable in loaded history.",
     );
-    await expect(replies).toHaveCount(10);
-    // No gesture: the thread reads the page that holds the child's parent.
-    // Nobody asked for that read, so its failure shows only on the reply.
-    await expect(note).toBeVisible();
+    // Strict orphan hiding: the nested reply whose parent is in page 2 stays
+    // hidden instead of promoting to top level, and never shows an orphan note.
+    await expectThreadOwners(history, 9);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.messagesFixture.report.filters.length),
+      )
+      .toBe(2);
+    // No gesture: the background seek failed quietly without an alert or orphan promotion.
     await expect(history.getByRole("alert")).toHaveCount(0);
+    await expect(child).toHaveCount(0);
+    await expect(note).toHaveCount(0);
     // The page the reader scrolls for fails as theirs.
     await history.evaluate((el) => {
       el.scrollTop = 0;
@@ -470,8 +496,7 @@ test("older-page retry reparents a visible reply under its late parent", async (
     await page.mouse.wheel(0, -300);
     const retry = history.getByRole("button", { name: "Try again" });
     await expect(history.getByRole("alert")).toContainText("Older page failed");
-    await child.scrollIntoViewIfNeeded();
-    await expect(child).toBeInViewport();
+    await expect(child).toHaveCount(0);
     await page.evaluate(() => window.messagesFixture.holdOlderPage());
     await retry.click();
     await expect
@@ -479,21 +504,26 @@ test("older-page retry reparents a visible reply under its late parent", async (
         page.evaluate(() => window.messagesFixture.report.filters.length),
       )
       .toBe(4);
-    await child.scrollIntoViewIfNeeded();
-    await expect(child).toBeInViewport();
+    await expect(child).toHaveCount(0);
     await page.evaluate(() => window.messagesFixture.releaseOlderPage());
-    const parent = history.getByText("First root reply 292", { exact: true });
-    await expect(parent).toBeVisible();
-    await expect(child).toBeInViewport();
-    await expect(replies).toHaveCount(60);
+    await expectThreadOwners(history, 59);
     await expect(note).toHaveCount(0);
-    // The missing parent must reparent this child without losing it from the
-    // reader's viewport; the exact Y coordinate is not the user contract.
+    // Once its parent loads, the nested reply lives collapsed inside the parent's branch.
+    const parent = history.getByText("First root reply 292", { exact: true });
+    await parent.scrollIntoViewIfNeeded();
+    await expect(parent).toBeVisible();
+    await expect(child).toHaveCount(0);
+    await parent
+      .locator("xpath=ancestor::li[@data-owner][1]")
+      .getByRole("button", { name: /^View 1 reply/ })
+      .click();
+    await expect(child).toBeInViewport();
     expect(
       await parent.evaluate((el) =>
         el.closest("li")?.textContent.includes("Nested window child"),
       ),
     ).toBe(true);
+    await expect(note).toHaveCount(0);
   } finally {
     await page
       .evaluate(() => window.messagesFixture.releaseOlderPage())
@@ -503,7 +533,7 @@ test("older-page retry reparents a visible reply under its late parent", async (
 });
 
 for (const reading of [false, true, "exact"])
-  test(`a thread shows its first page while it reads the page that holds a loaded reply's parent, then nests the reply ${reading === "exact" ? "where a link to it opened it" : reading ? "where it is read" : "behind the newest reply"}`, async ({
+  test(`a thread keeps a parentless nested reply hidden while seeking its parent, then attaches it ${reading === "exact" ? "and reveals it for a direct link" : reading ? "without moving the reply being read" : "behind the newest reply"}`, async ({
     page,
   }) => {
     const server = await createServer({
@@ -525,54 +555,83 @@ for (const reading of [false, true, "exact"])
       const history = page.getByRole("region", { name: "Thread messages" });
       const child = history.getByText("Nested window child", { exact: true });
       const newest = history.getByText("First root reply 302", { exact: true });
-      // Whoever reads the child keeps it where it is; otherwise the newest
-      // reply stays put.
-      const held = reading ? child : newest;
-      const top = () => held.evaluate((el) => el.getBoundingClientRect().top);
+      const parent = history.getByText("First root reply 292", { exact: true });
+      const orphanNote = history.getByText(
+        "Earlier reply unavailable in loaded history.",
+      );
       // With no gesture the thread reads the page that holds the child's parent
-      // behind its first window. That read is held: the first page is positioned
-      // and readable, and nothing calls the parent unavailable.
-      await expect(history.locator("ol [data-message-id]")).toHaveCount(10);
+      // behind its first window. While held, the parentless child stays hidden.
+      await expectThreadOwners(history, 9);
       await expect
         .poll(() =>
           page.evaluate(() => window.messagesFixture.report.filters.length),
         )
         .toBe(2);
+      await expect(child).toHaveCount(0);
+      await expect(orphanNote).toHaveCount(0);
+      if (reading === "exact") {
+        await page.evaluate(() => window.messagesFixture.releaseOlderPage());
+        await expectThreadOwners(history, 59);
+        await expect(parent).toBeVisible();
+        await expect(child).toBeInViewport();
+        await expect(
+          child.locator("xpath=ancestor::*[@data-message-id][1]"),
+        ).toBeFocused();
+        expect(
+          await parent.evaluate((el) =>
+            el.closest("li")?.textContent.includes("Nested window child"),
+          ),
+        ).toBe(true);
+        await expect(orphanNote).toHaveCount(0);
+        return;
+      }
       await expect(history).not.toHaveAttribute("data-positioning");
-      await expect(held).toBeInViewport({ ratio: 1 });
-      await expect(child).toBeVisible();
-      await expect(
-        history.getByText("Earlier reply unavailable in loaded history."),
-      ).toHaveCount(0);
+      let held = newest;
       if (reading === true) {
-        // The reader leaves the newest reply for the child.
+        // The reader leaves the newest reply to read an earlier visible reply.
         await history.evaluate((el) => {
           el.scrollTop -= 120;
         });
-      }
-      if (reading) {
         await expect(history).toHaveAttribute("data-jump-visible");
-        await expect(child).toBeInViewport({ ratio: 1 });
+        const visibleId = await history.evaluate((el) => {
+          const viewport = el.getBoundingClientRect();
+          const visible = [
+            ...el.querySelectorAll("ol [data-message-id]"),
+          ].filter((row) => {
+            const bounds = row.getBoundingClientRect();
+            return (
+              bounds.top >= viewport.top && bounds.bottom <= viewport.bottom
+            );
+          });
+          return visible[0]?.dataset.messageId;
+        });
+        expect(visibleId).toBeTruthy();
+        held = history.locator(`ol [data-message-id="${visibleId}"]`);
       }
+      const top = () => held.evaluate((el) => el.getBoundingClientRect().top);
+      await expect(held).toBeInViewport({ ratio: 1 });
       const before = await top();
       await page.evaluate(() => window.messagesFixture.releaseOlderPage());
-      const parent = history.getByText("First root reply 292", { exact: true });
-      // The page lands with no gesture. The child moves into its parent's
-      // branch and stays shown, and the reader stays where they were.
-      await expect(parent).toBeVisible();
-      await expect(history.locator("ol [data-message-id]")).toHaveCount(60);
+      // The page lands with no gesture. The reader stays where they were and
+      // the child attaches collapsed under its parent's branch.
+      await expectThreadOwners(history, 59);
       await expect
         .poll(async () => Math.abs((await top()) - before))
         .toBeLessThan(2);
+      await expect(child).toHaveCount(0);
+      await parent.scrollIntoViewIfNeeded();
+      await expect(parent).toBeVisible();
+      await parent
+        .locator("xpath=ancestor::li[@data-owner][1]")
+        .getByRole("button", { name: /^View 1 reply/ })
+        .click();
       await expect(child).toBeVisible();
       expect(
         await parent.evaluate((el) =>
           el.closest("li")?.textContent.includes("Nested window child"),
         ),
       ).toBe(true);
-      await expect(
-        history.getByText("Earlier reply unavailable in loaded history."),
-      ).toHaveCount(0);
+      await expect(orphanNote).toHaveCount(0);
     } finally {
       await page
         .evaluate(() => window.messagesFixture.releaseOlderPage())
