@@ -856,90 +856,131 @@ const externalBlockChild =
 const listMarker =
   /(?:[-*+\u2022\u25cf\u25cb\u25e6\u25aa\u00b7]|\d+[.)]|[a-z]{1,4}[.)])[ \t]+/iy;
 
-/** Whether the rebuilt copy shows the plain flavor's words, in order and with
- * its word breaks, allowing a list marker only before a list item's first
- * word and requiring code verbatim. Where the plain text has a blank line
- * between two paragraphs, chat keeps it as an empty paragraph. */
+type CopyMark = {
+  kind: "block" | "item" | "open" | "close";
+  element?: Element;
+};
+type CopyWord = { gap: string; marks: CopyMark[]; word: string };
+
+/** The rebuilt copy's words, each with the whitespace and structure before it. */
+function copyWords(copy: Element): CopyWord[] {
+  const words: CopyWord[] = [];
+  let current: CopyWord = { gap: "", marks: [], word: "" };
+  const emit = () => {
+    if (!current.word) return;
+    words.push(current);
+    current = { gap: "", marks: [], word: "" };
+  };
+  const mark = (value: CopyMark) => {
+    emit();
+    current.marks.push(value);
+  };
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      for (const character of (node as Text).data) {
+        if (/\s/.test(character)) {
+          emit();
+          current.gap += character;
+        } else current.word += character;
+      }
+      return;
+    }
+    if (!(node instanceof Element)) return;
+    if (node.tagName === "BR") {
+      emit();
+      current.gap += "\n";
+      return;
+    }
+    const block = /^(P|DIV|LI|UL|OL|BLOCKQUOTE|PRE|TR|TD|TH|H[1-6])$/.test(
+      node.tagName,
+    );
+    if (
+      node.tagName === "PRE" ||
+      (node.parentElement === copy && /^(P|DIV)$/.test(node.tagName))
+    )
+      mark({ kind: "open", element: node });
+    if (block) mark({ kind: "block" });
+    if (node.tagName === "LI") mark({ kind: "item" });
+    for (const child of node.childNodes) walk(child);
+    if (block) mark({ kind: "block" });
+    if (node.tagName === "PRE") mark({ kind: "close" });
+  };
+  for (const child of copy.childNodes) walk(child);
+  emit();
+  if (current.marks.length) words.push(current);
+  return words;
+}
+
+const newlines = (value: string) => value.split("\n").length - 1;
+
+/** Whether the rebuilt copy shows the plain flavor's text: its words in order,
+ * with the same word and line breaks inside each block, a list marker only
+ * before a list item's first word, and each code block exactly as the plain
+ * text has it there. Where the plain text has a blank line between two
+ * paragraphs, chat keeps it as an empty paragraph. */
 function showsPlain(
   copy: Element,
   plain: string,
   mode: ComposerMarkdownMode,
 ): boolean {
   const text = plain.replace(/\r\n?/g, "\n");
-  for (const code of copy.querySelectorAll("pre"))
-    if (!text.includes((code.textContent ?? "").replace(/\n$/, "")))
-      return false;
-  const item = "\u0001";
-  const tokens: (string | Element)[] = [];
-  let run = "";
-  const flush = () => {
-    tokens.push(...run.split(/\s+/).filter(Boolean));
-    run = "";
-  };
-  const walk = (node: Node) => {
-    if (node.nodeType === Node.TEXT_NODE) run += (node as Text).data;
-    if (!(node instanceof Element)) return;
-    const block = /^(BR|P|DIV|LI|UL|OL|BLOCKQUOTE|PRE|TR|TD|TH|H[1-6])$/.test(
-      node.tagName,
-    );
-    if (block) run += "\n";
-    if (node.tagName === "LI") {
-      flush();
-      tokens.push(item);
-    }
-    for (const child of node.childNodes) walk(child);
-    if (block) run += "\n";
-  };
-  for (const child of copy.childNodes) {
-    if (child instanceof Element && /^(P|DIV)$/.test(child.tagName)) {
-      flush();
-      tokens.push(child);
-    }
-    walk(child);
-  }
-  flush();
   let cursor = 0;
-  let marker = false;
+  let wordEnd = 0;
   let first = true;
-  let paragraph: { element: Element; after: number } | undefined;
+  let code: { element: Element; from?: number } | undefined;
   const blank: Element[] = [];
-  for (const token of tokens) {
-    if (token === item) {
-      marker = true;
-      continue;
+  // A code block is the plain text from its first line's start to its last
+  // word, exactly.
+  const closeCode = () => {
+    if (!code) return true;
+    const value = (code.element.textContent ?? "")
+      .replace(/^\n+/, "")
+      .trimEnd();
+    const shown = code.from === undefined ? "" : text.slice(code.from, wordEnd);
+    code = undefined;
+    return shown === value;
+  };
+  for (const { gap, marks, word } of copyWords(copy)) {
+    let paragraph: Element | undefined;
+    for (const { kind, element } of marks) {
+      if (kind === "close" && !closeCode()) return false;
+      if (kind === "open" && element?.tagName === "PRE") code = { element };
+      else if (kind === "open") paragraph = element;
     }
-    if (token instanceof Element) {
-      paragraph = { element: token, after: cursor };
-      continue;
-    }
+    if (!word) break;
     const start = cursor;
     while (cursor < text.length && /\s/.test(text[cursor] ?? "")) cursor++;
-    const line = text.lastIndexOf("\n", cursor - 1) + 1;
-    if (marker && !text.slice(line, cursor).trim()) {
+    const between = text.slice(start, cursor);
+    // Words the copy separates are separate in the plain text, and back;
+    // within a block, so are its line breaks.
+    if (!first && !between) return false;
+    if (!first && !marks.length && newlines(between) !== newlines(gap))
+      return false;
+    const previous = paragraph?.previousElementSibling;
+    if (
+      paragraph &&
+      mode === "chat" &&
+      previous &&
+      /^(P|DIV)$/.test(previous.tagName) &&
+      /\n[ \t]*\n/.test(between)
+    )
+      blank.push(paragraph);
+    if (marks.some((mark) => mark.kind === "item")) {
+      const line = text.lastIndexOf("\n", cursor - 1) + 1;
       listMarker.lastIndex = cursor;
-      if (listMarker.test(text)) cursor = listMarker.lastIndex;
+      if (!text.slice(line, cursor).trim() && listMarker.test(text))
+        cursor = listMarker.lastIndex;
     }
-    marker = false;
-    // Words the copy separates are separate in the plain text, and back.
-    if (!first && cursor === start) return false;
-    if (!text.startsWith(token, cursor)) return false;
-    const next = text[cursor + token.length];
-    if (next !== undefined && !/\s/.test(next)) return false;
-    if (paragraph) {
-      const previous = paragraph.element.previousElementSibling;
-      if (
-        mode === "chat" &&
-        previous &&
-        /^(P|DIV)$/.test(previous.tagName) &&
-        /\n[ \t]*\n/.test(text.slice(paragraph.after, cursor))
-      )
-        blank.push(paragraph.element);
-      paragraph = undefined;
-    }
-    cursor += token.length;
+    if (code && code.from === undefined)
+      code.from = text.lastIndexOf("\n", cursor - 1) + 1;
+    if (!text.startsWith(word, cursor)) return false;
+    const after = text[cursor + word.length];
+    if (after !== undefined && !/\s/.test(after)) return false;
+    cursor += word.length;
+    wordEnd = cursor;
     first = false;
   }
-  if (text.slice(cursor).trim()) return false;
+  if (!closeCode() || text.slice(cursor).trim()) return false;
   for (const element of blank)
     element.before(copy.ownerDocument.createElement("p"));
   return true;

@@ -4788,6 +4788,9 @@ it.each([
   ["Northwest", "<p><b>North</b> west</p>"],
   ["def f():\n    return 1", "<pre>def f():\nreturn 1</pre>"],
   ["1. step bold\n• a", "<p>step <b>bold</b></p><ul><li>a</li></ul>"],
+  ["    indented\nindented", "<pre>indented</pre><p><b>indented</b></p>"],
+  ["one\ntwo", "<p><b>one</b> two</p>"],
+  ["one\n\ntwo", "<p><b>one</b><br>two</p>"],
 ])(
   "keeps the plain text when formatted HTML breaks words or code differently: %j",
   (plain, html) => {
