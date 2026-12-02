@@ -1,6 +1,9 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
-import { useDetailsDisplayPreference } from "./details-preference";
+import {
+  useDetailsDisplayPreference,
+  useSoloDetailsPreference,
+} from "./details-preference";
 import styles from "./Messages.module.css";
 
 const HEADING = /^H[1-6]$/;
@@ -51,7 +54,7 @@ export type DetailsState = {
 /** A details message reads in the chat as its opening brief, and expands and
  * folds in place, in a channel as in a thread. The latest one from the
  * viewer's own agent starts expanded unless the setting says otherwise, and
- * stays so as newer messages arrive. */
+ * stays so as newer messages arrive. In Solo, every one can start expanded. */
 export function DetailsMessage({
   messageId,
   preview,
@@ -59,6 +62,7 @@ export function DetailsMessage({
   onAutoOpen,
   kept,
   latestOwn = false,
+  solo = false,
 }: {
   messageId: string;
   /** The whole message as the chat renders it; only its brief shows until it
@@ -72,8 +76,11 @@ export function DetailsMessage({
   kept?: Map<string, DetailsState> | undefined;
   /** The conversation's latest message, from one of the viewer's agents. */
   latestOwn?: boolean | undefined;
+  /** In a Solo chat, where the setting can open every one. */
+  solo?: boolean | undefined;
 }) {
   const opens = useDetailsDisplayPreference().display === "open";
+  const soloOpens = useSoloDetailsPreference().display === "open" && solo;
   const saved = kept?.get(messageId);
   // Once the latest, it stays open: a newer message never folds the one
   // being read.
@@ -81,7 +88,7 @@ export function DetailsMessage({
   if (latestOwn && !wasLatest) setWasLatest(true);
   // Until it is folded or expanded, it follows the setting.
   const [toggled, setToggled] = useState(saved?.toggled);
-  const expanded = toggled ?? (opens && wasLatest);
+  const expanded = toggled ?? ((opens && wasLatest) || soloOpens);
   useLayoutEffect(() => {
     if (wasLatest || toggled !== undefined)
       kept?.set(messageId, { toggled, wasLatest });

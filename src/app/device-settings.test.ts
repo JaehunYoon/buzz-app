@@ -40,6 +40,11 @@ it("offers appearance and the message and agent preferences, and nothing else", 
       saved: true,
     },
     {
+      key: "conversations.solo_details",
+      value: "collapsed",
+      saved: true,
+    },
+    {
       key: "conversations.follow_up_behavior",
       value: "immediate",
       saved: true,

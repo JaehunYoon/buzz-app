@@ -33,7 +33,9 @@ import {
 
 import {
   setDetailsDisplayPreference,
+  setSoloDetailsPreference,
   useDetailsDisplayPreference,
+  useSoloDetailsPreference,
 } from "../features/messages/details-preference";
 import {
   useFollowUpBehaviorPreference,
@@ -115,6 +117,7 @@ export function AppearanceSettings({
 }) {
   const followUp = useFollowUpBehaviorPreference();
   const details = useDetailsDisplayPreference();
+  const soloDetails = useSoloDetailsPreference();
   const autocorrect = useMessageAutocorrectPreference();
   const markdownAsTyped = useMarkdownAsTypedPreference();
   const unreadFirst = useUnreadFirstPreference();
@@ -520,6 +523,30 @@ export function AppearanceSettings({
               }
             />
             <PreferenceRow
+              title="Longer messages in Solo"
+              subtitle="In Solo, show every longer message as its opening summary with Show more, or open them all in full."
+              trailing={
+                <Select
+                  variant="compact"
+                  label="Longer messages in Solo"
+                  value={soloDetails.display}
+                  groups={[
+                    {
+                      label: "Show",
+                      options: [
+                        { value: "collapsed", label: "Collapsed" },
+                        { value: "open", label: "Open" },
+                      ],
+                    },
+                  ]}
+                  onValueChange={(value) => {
+                    if (value === "collapsed" || value === "open")
+                      setSoloDetailsPreference(value);
+                  }}
+                />
+              }
+            />
+            <PreferenceRow
               title="Follow-up behavior"
               subtitle="In Solo, send follow-ups immediately or queue them until the agent finishes its previous response."
               trailing={
@@ -642,6 +669,19 @@ export function AppearanceSettings({
               onClick={() => setDetailsDisplayPreference(details.display)}
             >
               Retry saving latest message preference
+            </Button>
+          </ToastNotice>
+        )}
+        {active && soloDetails.unsaved && (
+          <ToastNotice
+            title="Solo message preference wasn’t saved"
+            description="This choice is active, but could not be saved on this device."
+          >
+            <Button
+              size="sm"
+              onClick={() => setSoloDetailsPreference(soloDetails.display)}
+            >
+              Retry saving Solo message preference
             </Button>
           </ToastNotice>
         )}

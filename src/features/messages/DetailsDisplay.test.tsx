@@ -10,7 +10,10 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { RelaySession } from "../relay/session";
 import { type DetailsState, DetailsMessage } from "./DetailsMessage";
-import { setDetailsDisplayPreference } from "./details-preference";
+import {
+  setDetailsDisplayPreference,
+  setSoloDetailsPreference,
+} from "./details-preference";
 import { MessageRow } from "./MessageRow";
 import styles from "./Messages.module.css";
 
@@ -19,17 +22,20 @@ afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
   setDetailsDisplayPreference("open");
+  setSoloDetailsPreference("collapsed");
 });
 
 const details = (
   content: string,
   latestOwn: boolean,
   kept?: Map<string, DetailsState>,
+  solo?: boolean,
 ) => (
   <DetailsMessage
     messageId="root"
     kept={kept}
     latestOwn={latestOwn}
+    solo={solo}
     preview={
       <div>
         {content.split("\n\n").map((block) => (
@@ -91,6 +97,19 @@ it("comes back as it was left when a list remounts it", () => {
   expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
 });
 
+it("opens every details message in Solo when set to, and only there", () => {
+  const view = render(details(long, false, undefined, true));
+  expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
+  act(() => setSoloDetailsPreference("open"));
+  const less = screen.getByRole("button", { name: "Show less" });
+  fireEvent.click(less);
+  expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
+  view.unmount();
+  // Outside Solo, an earlier one still folds.
+  render(details(long, false));
+  expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
+});
+
 it("offers no toggle on an open details message that is only its brief", () => {
   render(details("Only a brief.", true));
   expect(screen.getByText("Only a brief.")).toBeInTheDocument();
@@ -99,10 +118,13 @@ it("offers no toggle on an open details message that is only its brief", () => {
 
 const subscribe = () => () => {};
 const noProfiles = new Map();
-const session = (owner: string) =>
+const session = (owner: string, channelType = "stream") =>
   ({
     channels: {
-      list: () => ({ channels: [], status: "ready" }),
+      list: () => ({
+        channels: [{ id: "channel", channelType }],
+        status: "ready",
+      }),
       subscribeList: subscribe,
     },
     messages: {},
@@ -113,7 +135,12 @@ const session = (owner: string) =>
       ensure: async () => {},
     },
   }) as unknown as RelaySession;
-const row = (viewer: string, latest: boolean, content = long) => (
+const row = (
+  viewer: string,
+  latest: boolean,
+  content = long,
+  channelType?: string,
+) => (
   <MessageRow
     row={{
       id: "root",
@@ -129,7 +156,7 @@ const row = (viewer: string, latest: boolean, content = long) => (
       replyCount: 0,
     }}
     profile={{ name: "Quinn", isAgent: true }}
-    session={session("owner")}
+    session={session("owner", channelType)}
     viewer={viewer}
     latest={latest}
     stackPrevious
@@ -321,4 +348,10 @@ it("offers Show less on open text that a narrower pane wraps past the brief's li
     sheet.remove();
     vi.unstubAllGlobals();
   }
+});
+
+it("opens an earlier details row in a Solo chat when set to", () => {
+  setSoloDetailsPreference("open");
+  render(row("other", false, long, "solo"));
+  expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
 });

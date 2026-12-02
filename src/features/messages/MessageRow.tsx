@@ -454,6 +454,11 @@ function MessageRowContent({
     row.channelId,
     (channel) => (channel?.channelType === "dm" && channel.members) || none,
   );
+  const solo = useListedChannel(
+    references?.channels,
+    row.channelId,
+    (channel) => channel?.channelType === "solo",
+  );
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   const unreadLabel =
     threadUnread?.manual === "local-only"
@@ -982,6 +987,7 @@ function MessageRowContent({
         onAutoOpen={onAutoOpenDetails}
         kept={detailsState}
         latestOwn={latestDetails && !!viewer && owner?.id === viewer}
+        solo={solo}
         preview={
           <MessageMarkdown
             directory={directory}
