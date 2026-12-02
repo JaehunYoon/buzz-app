@@ -1230,7 +1230,8 @@ it("saves a reviewed provider change with the destination settings", async () =>
       },
     ],
   } as unknown as RegisteredAgentType;
-  const { agents } = setup([agent("Ada", 1)], {
+  const base = { settings: "settings-shown", instructions: null };
+  const { agents } = setup([{ ...agent("Ada", 1), configBase: base }], {
     more: [relay],
     dirtySettings: true,
   });
@@ -1274,15 +1275,12 @@ it("saves a reviewed provider change with the destination settings", async () =>
   expect(within(dialog).getByText("Thinking").parentElement).toHaveTextContent(
     "ThinkingDropped",
   );
-  expect(dialog).toHaveTextContent(
-    "Your agent will continue the conversation in Buzz.",
-  );
   expect(dialog).toHaveTextContent("Anything Echo left running will stop.");
   expect(dialog).toHaveTextContent(
     "Unsaved Settings changes will be discarded when you continue.",
   );
   expect(dialog).toHaveTextContent(
-    "The provider changes when you save settings, and any reply in progress stops.",
+    "Saving stops anything the agent is working on, in every community.",
   );
   await user.click(within(dialog).getByRole("button", { name: "Continue" }));
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1303,15 +1301,21 @@ it("saves a reviewed provider change with the destination settings", async () =>
     "Ada is answering",
   );
   expect(agents.retype).toHaveBeenCalledOnce();
-  expect(agents.retype).toHaveBeenLastCalledWith("1".repeat(64), "test/relay", {
-    config: { endpoint: "wss://relay.example" },
-  });
+  expect(agents.retype).toHaveBeenLastCalledWith(
+    "1".repeat(64),
+    "test/relay",
+    { config: { endpoint: "wss://relay.example" } },
+    base,
+  );
   await user.clear(endpoint);
   await user.type(endpoint, "wss://custom.example");
   await user.click(save);
-  expect(agents.retype).toHaveBeenLastCalledWith("1".repeat(64), "test/relay", {
-    config: { endpoint: "wss://custom.example" },
-  });
+  expect(agents.retype).toHaveBeenLastCalledWith(
+    "1".repeat(64),
+    "test/relay",
+    { config: { endpoint: "wss://custom.example" } },
+    base,
+  );
   expect(
     screen.getByRole("button", { name: "Change harness from Relay" }),
   ).toBeVisible();
@@ -4327,9 +4331,12 @@ it("opens provider setup before staging an unready provider, and leaves the swit
   ).toBeInTheDocument();
   expect(agents.retype).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(agents.retype).toHaveBeenCalledWith("1".repeat(64), target.key, {
-    config: expect.anything(),
-  });
+  expect(agents.retype).toHaveBeenCalledWith(
+    "1".repeat(64),
+    target.key,
+    { config: expect.anything() },
+    undefined,
+  );
 });
 
 it("opens avatar and name editing from the profile menu", async () => {

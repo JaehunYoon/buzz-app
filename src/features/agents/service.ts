@@ -2185,12 +2185,14 @@ export type Agents = {
   /** Makes it an agent of `type` in every community it is in, keeping its
    * identity and attention. Its new config is the type's defaults with
    * whatever the old type carries and the new one adopts, or the reviewed
-   * destination draft; returns what of the old config stayed behind.
-   * Stops any turn it is working on, in every community. */
+   * destination draft, saved against the `base` its preview showed; returns
+   * what of the old config stayed behind. Once it can save, it stops any turn
+   * the agent is working on, in every community. */
   retype(
     agent: AgentKey,
     type: string,
     change?: Readonly<{ config: unknown }>,
+    base?: ConfigBase,
   ): Promise<readonly (keyof Carry)[]>;
   /** Stops it for good, leaves its channels and archives it in its
    * community, and only then deletes its record, key and settings. When that
@@ -7422,7 +7424,9 @@ export class AgentsService extends Service implements Agents {
       return plan.preview.dropped;
     };
     const interrupt = () => {
-      if (base) this.refuseStaleBase(identity, base);
+      if (base && "instructions" in base)
+        this.refuseStaleInstructions(identity, base.instructions ?? null);
+      this.typePublication(identity, type, base);
       this.runners.stopTurns(key);
     };
     return this.runners.retype(
@@ -7470,20 +7474,36 @@ export class AgentsService extends Service implements Agents {
       this.update();
     }
   }
-  /** Refuses a change reviewed against `base` once a synced side it names
-   * has a newer head here. */
-  private refuseStaleBase(identity: AgentIdentity, base: ConfigBase) {
-    const binding = this.configBinding(identity);
-    for (const side of SIDES) {
-      const bound = binding[side];
-      if (!(side in base) || !bound || !isSynced(this.configStore, bound))
-        continue;
-      const head = this.configStore.state(bound.subject).head;
-      if ((head?.id ?? null) !== (base[side] ?? null))
-        throw new Error(
-          `The agent’s ${side} changed while changing harnesses.`,
-        );
-    }
+  /** Refuses a change reviewed against the synced instructions `revision`
+   * once they have a newer head here. */
+  private refuseStaleInstructions(
+    identity: AgentIdentity,
+    revision: string | null,
+  ) {
+    const bound = this.configBinding(identity).instructions;
+    if (!bound || !isSynced(this.configStore, bound)) return;
+    if ((this.configStore.state(bound.subject).head?.id ?? null) !== revision)
+      throw new Error(
+        "The agent’s instructions changed while changing harnesses.",
+      );
+  }
+  /** The synced settings head and home community that saving them as `type`'s
+   * publishes against, or undefined when there is nothing to publish; throws
+   * what that save would refuse. */
+  private typePublication(
+    identity: AgentIdentity,
+    type: string,
+    base?: ConfigBase,
+  ) {
+    const settings = this.configBinding(identity).settings;
+    if (!settings || !isSynced(this.configStore, settings)) return undefined;
+    const head = this.configStore.state(settings.subject).head;
+    if (base && (head?.id ?? null) !== (base.settings ?? null))
+      throw new Error("The agent’s settings changed while changing harnesses.");
+    if (head && settingsType(head) === type) return undefined;
+    const live = this.communityConfigs.get(this.configHome(identity));
+    if (!live) throw new Error("Connect to the community to change its type");
+    return { head, live };
   }
   /** Saves synced settings as `type`'s, unless they already are. */
   private async publishType(
@@ -7494,14 +7514,9 @@ export class AgentsService extends Service implements Agents {
     onRevision?: (side: Side, revision: string) => void,
   ) {
     await this.checkExecutionType(identity.pubkey, type);
-    const settings = this.configBinding(identity).settings;
-    if (!settings || !isSynced(this.configStore, settings)) return;
-    const head = this.configStore.state(settings.subject).head;
-    if (base && (head?.id ?? null) !== (base.settings ?? null))
-      throw new Error("The agent’s settings changed while changing harnesses.");
-    if (head && settingsType(head) === type) return;
-    const live = this.communityConfigs.get(this.configHome(identity));
-    if (!live) throw new Error("Connect to the community to change its type");
+    const publication = this.typePublication(identity, type, base);
+    if (!publication) return;
+    const { head, live } = publication;
     const saved = await live.save(
       this.configAgent({ ...identity, type }, config),
       config,

@@ -410,6 +410,8 @@ type Runner = {
    * a reload in place no longer holds its custody. */
   changed?: true;
   controller: AbortController;
+  /** Ends its turns, but not its Attention commands, when aborted. */
+  turns: AbortController;
   /** Events waiting to run in each lane, mentions first; due timers are found
    * when a run starts instead. */
   readonly queues: Record<Lane, Job[]>;
@@ -1474,8 +1476,10 @@ export class AgentRunners {
   stopTurns(key: AgentKey) {
     const pubkey = this.runners.get(key)?.member.pubkey;
     for (const runner of this.runners.values())
-      if (runner.member.pubkey === pubkey && runner.working)
-        this.endRuns(runner);
+      if (runner.member.pubkey === pubkey && runner.working) {
+        runner.turns.abort();
+        runner.turns = new AbortController();
+      }
   }
   private inCall(pubkey: string) {
     return [...this.runners.values()].some(
@@ -1544,6 +1548,7 @@ export class AgentRunners {
       type,
       protectionRevision: protectionRevision ?? 0,
       controller: new AbortController(),
+      turns: new AbortController(),
       queues: { mention: [], watch: [] },
       running: false,
       rates: {
@@ -3636,19 +3641,23 @@ export class AgentRunners {
     runner.busy.add(lane);
     this.noteWorking();
     if (job.trigger.type === "source") this.sourceJobs.set(job, agent.key);
-    const lifetime = runner.controller.signal;
+    const lifetime = AbortSignal.any([
+      runner.controller.signal,
+      runner.turns.signal,
+    ]);
     const signal = AbortSignal.any([
       lifetime,
       AbortSignal.timeout(type.timeoutMs ?? 60_000),
     ]);
     const anchor = conversationWake(job.trigger, "");
     this.showWork(runner, job, anchor);
-    const handle = this.handleFor(runner, agent, true, job.work);
+    const handle = this.handleFor(runner, agent, true, job.work, lifetime);
     const destination = !addressed(job.trigger) ? anchor : undefined;
     const working = this.working(
       runner,
       anchor ? { ...job, trigger: anchor, channelId: anchor.channel } : job,
       agent,
+      lifetime,
     );
     const trigger = job.trigger;
     const named =
@@ -4123,9 +4132,9 @@ export class AgentRunners {
     agent: Agent,
     run = false,
     work?: ReturnType<LocalAgentActivity["begin"]>,
-  ): AgentHandle {
     // Taken now, as a type change replaces the controller.
-    const lifetime = runner.controller.signal;
+    lifetime = runner.controller.signal,
+  ): AgentHandle {
     const protection = this.host.protection?.(agent);
     const settings = run ? this.host.settings?.() : undefined;
     const workspaces = run ? this.host.workspaces?.(agent) : undefined;
@@ -4439,6 +4448,7 @@ export class AgentRunners {
     runner: Runner,
     { trigger, channelId, nativePlacement, work }: Job,
     agent: Agent,
+    lifetime: AbortSignal,
   ) {
     work?.started();
     // A plugin wake types where it posts: its thread, a Solo chat, or the
@@ -4492,13 +4502,11 @@ export class AgentRunners {
         async (pulse) => this.require().publish(runner.member, pulse),
         at
           ? Promise.resolve("topLevel" in at)
-          : this.host
-              .soloChat(agent, channel, runner.controller.signal)
-              .then((flat) => {
-                if (wake && !wakeLands(wake, flat))
-                  throw new Error("The wake has no conversation here");
-                return flat || wake?.topLevel === true;
-              }),
+          : this.host.soloChat(agent, channel, lifetime).then((flat) => {
+              if (wake && !wakeLands(wake, flat))
+                throw new Error("The wake has no conversation here");
+              return flat || wake?.topLevel === true;
+            }),
         placed,
         at?.channel ?? channel,
         runner.typing,
@@ -4506,7 +4514,6 @@ export class AgentRunners {
     };
     let holds = 1;
     let outcome: WorkOutcome = { ok: true };
-    const lifetime = runner.controller.signal;
     let stopped!: () => void;
     const settled = new Promise<void>((resolve) => {
       stopped = resolve;

@@ -3854,9 +3854,14 @@ it("can stage Claude over an unavailable source config, retry, and discard throu
     "Staged Claude instructions",
   );
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(retype).toHaveBeenLastCalledWith(source.key, target.key, {
-    config: { ...DEFAULT_CONFIG, instructions: "Staged Claude instructions" },
-  });
+  expect(retype).toHaveBeenLastCalledWith(
+    source.key,
+    target.key,
+    {
+      config: { ...DEFAULT_CONFIG, instructions: "Staged Claude instructions" },
+    },
+    undefined,
+  );
   expect(save).not.toHaveBeenCalled();
 
   // Restage, then use the existing navigation guard to discard the destination.

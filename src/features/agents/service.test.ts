@@ -7094,36 +7094,67 @@ describe("an agent in several communities", () => {
       expect(f.native.setType).not.toHaveBeenCalled();
     });
 
-    it("keeps a running turn when the reviewed instructions are already stale", async () => {
-      const c = channels("home synced");
-      const f = await joined();
-      await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
-      relayType(f);
-      const store = internals(f.service).configStore;
-      const side = instructions(home);
-      const opened = store.state(side).head?.id;
-      if (!opened) throw new Error("Missing reviewed instructions");
+    const synced = {
+      syncedSettings: { schema: {}, withSynced: (config: Config) => config },
+    };
+    const holdTurn = (f: Awaited<ReturnType<typeof joined>>) => {
       let turn: AbortSignal | undefined;
       f.run.mockImplementationOnce(async ({ signal, workingUntil }) => {
         turn = signal;
         workingUntil(new Promise<void>(() => {}));
       });
       f.second.emit({ events: [mention("there")] });
-      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
-      store.applyRead(side, store.capture(side), {
-        kind: "head",
-        event: revision("edited elsewhere"),
-      });
-      await expect(
-        f.service.retype(
-          bot,
-          "other/relay",
-          { config: {} },
-          { instructions: opened },
-        ),
-      ).rejects.toThrow("instructions changed while changing harnesses");
-      expect(turn?.aborted).toBe(false);
-      expect(c.get(home)?.save).not.toHaveBeenCalled();
+      return async () => {
+        await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+        return () => turn?.aborted;
+      };
+    };
+
+    it.each(["settings", "instructions"] as const)(
+      "keeps a running turn and the newer %s when a reviewed harness save is stale",
+      async (side) => {
+        const c = channels("home synced", "example/echo");
+        const f = await joined(synced);
+        await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+        relayType(f);
+        const store = internals(f.service).configStore;
+        const shown = {
+          settings: store.state(settings(home)).head?.id ?? null,
+          instructions: store.state(instructions(home)).head?.id ?? null,
+        };
+        const aborted = await holdTurn(f)();
+        const subject =
+          side === "settings" ? settings(home) : instructions(home);
+        const newer =
+          side === "settings"
+            ? settingsFor("example/echo")
+            : revision("edited elsewhere");
+        store.applyRead(subject, store.capture(subject), {
+          kind: "head",
+          event: newer,
+        });
+        await expect(
+          f.service.retype(bot, "other/relay", { config: {} }, shown),
+        ).rejects.toThrow(`${side} changed while changing harnesses`);
+        expect(aborted()).toBe(false);
+        expect(store.state(subject).head?.id).toBe(newer.id);
+        expect(c.get(home)?.save).not.toHaveBeenCalled();
+        expect(f.native.setType).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps a running turn when its home can't publish the new harness", async () => {
+      const c = channels("home synced", "example/echo");
+      const f = await joined(synced);
+      await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+      relayType(f);
+      const aborted = await holdTurn(f)();
+      f.leave(home);
+      await vi.waitFor(() => expect(c.get(home)?.dispose).toHaveBeenCalled());
+      await expect(f.service.retype(bot, "other/relay")).rejects.toThrow(
+        "Connect to the community to change its type",
+      );
+      expect(aborted()).toBe(false);
       expect(f.native.setType).not.toHaveBeenCalled();
     });
 
@@ -7738,8 +7769,14 @@ describe("an agent in several communities", () => {
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
   });
 
-  it("stops turns in every community when its type changes mid-turn", async () => {
-    const { service, native, run, ctx, second } = await joined();
+  it("stops turns in every community before retiring the old harness", async () => {
+    const signals: AbortSignal[] = [];
+    let stoppedAtRetire: boolean[] | undefined;
+    const { service, native, run, ctx, emit, second } = await joined({
+      retire: async () => {
+        stoppedAtRetire ??= signals.map((signal) => signal.aborted);
+      },
+    });
     const relay = vi.fn(async () => {});
     ctx
       .extend({ pluginOwner: Object.freeze({ id: "other", revision: "one" }) })
@@ -7749,21 +7786,20 @@ describe("an agent in several communities", () => {
         defaults: () => ({ config: { prompt: "" } }),
         run: relay,
       });
-    let turn: AbortSignal | undefined;
-    run.mockImplementationOnce(async ({ signal, workingUntil }) => {
-      turn = signal;
+    run.mockImplementation(async ({ signal, workingUntil }) => {
+      signals.push(signal);
       workingUntil(new Promise<void>(() => {}));
     });
+    emit({ events: [mention("home")] });
     second.emit({ events: [mention("there")] });
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-    // Its home runner is idle; its turn in the other community is stopped.
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
     await service.retype(bot, "other/relay");
-    expect(turn?.aborted).toBe(true);
+    expect(stoppedAtRetire).toEqual([true, true]);
     expect(native.setType).toHaveBeenCalledWith(bot, "other/relay");
     expect(service.find(bot)?.type).toBe("other/relay");
     second.emit({ events: [mention("after")] });
     await vi.waitFor(() => expect(relay).toHaveBeenCalledOnce());
-    expect(run).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   const restarter = (ctx: Context) =>
@@ -23494,102 +23530,125 @@ it.each(["command"])(
   },
 );
 
-it.each(["starting", "running", "refused", "refused after notification"])(
-  "reconciles a command watch after a %s harness switch",
-  async (state) => {
-    const { service, plugin, ctx, native, watching } = await setup();
-    const kill = vi.fn(async () => {});
-    let exit!: (code: number | null) => void;
-    const exited = new Promise<number | null>((resolve) => {
-      exit = resolve;
-    });
-    const starting = runnerGate();
-    if (state !== "starting") starting.resolve();
-    const spawn = vi.fn(heldCommand).mockImplementationOnce(async () => {
-      await starting.promise;
-      return { ...(await heldCommand()), exited, kill };
-    });
-    ctx.provide("host", {
-      spawn,
-      serveMcp: async () => ({
-        url: "http://127.0.0.1/mcp",
-        headers: [],
-        closed: new Promise<void>(() => {}),
-        close: async () => {},
-      }),
-    });
-    plugin.agents.register({
-      id: "replacement",
-      title: "Replacement",
-      defaults: () => ({ config: {} }),
-      run: async () => {},
-    });
-    const core = plugin.extend({
-      pluginOwner: { id: "buzz.agents", revision: "bundled" },
-    });
-    registerAttention({ agents: core.agents });
-    try {
-      await service.create({ type: "example/echo", name: "Echo" });
-      await service.save(bot, {
-        attentionEnabled: true,
-        attention: {
-          "watch/saved": {
-            type: "source",
-            provider: "attention/command",
-            interest_id: "default",
-            enabled: true,
-            config: { command: ["check"] },
-          },
+it.each([
+  "starting",
+  "running",
+  "refused",
+  "refused after notification",
+  "refused while answering",
+])("reconciles a command watch after a %s harness switch", async (state) => {
+  const { service, plugin, ctx, native, watching, run, emit } = await setup();
+  const kill = vi.fn(async () => {});
+  let exit!: (code: number | null) => void;
+  const exited = new Promise<number | null>((resolve) => {
+    exit = resolve;
+  });
+  const starting = runnerGate();
+  if (state !== "starting") starting.resolve();
+  const spawn = vi.fn(heldCommand).mockImplementationOnce(async () => {
+    await starting.promise;
+    return { ...(await heldCommand()), exited, kill };
+  });
+  ctx.provide("host", {
+    spawn,
+    serveMcp: async () => ({
+      url: "http://127.0.0.1/mcp",
+      headers: [],
+      closed: new Promise<void>(() => {}),
+      close: async () => {},
+    }),
+  });
+  plugin.agents.register({
+    id: "replacement",
+    title: "Replacement",
+    defaults: () => ({ config: {} }),
+    run: async () => {},
+  });
+  const core = plugin.extend({
+    pluginOwner: { id: "buzz.agents", revision: "bundled" },
+  });
+  registerAttention({ agents: core.agents });
+  try {
+    await service.create({ type: "example/echo", name: "Echo" });
+    await service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/saved": {
+          type: "source",
+          provider: "attention/command",
+          interest_id: "default",
+          enabled: true,
+          config: { command: ["check"] },
         },
+      },
+    });
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+    const watch = service.find(bot)?.attention["watch/saved"];
+    let turn: AbortSignal | undefined;
+    if (state === "refused while answering") {
+      run.mockImplementationOnce(async ({ signal, workingUntil }) => {
+        turn = signal;
+        workingUntil(new Promise<void>(() => {}));
       });
-      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
-      const watch = service.find(bot)?.attention["watch/saved"];
-
-      if (state === "refused" || state === "refused after notification") {
-        const entered = runnerGate();
-        const change = runnerGate();
-        native.setType.mockImplementationOnce(async () => {
-          entered.resolve();
-          await change.promise;
-        });
-        const result = expect(
-          service.retype(bot, "example/replacement"),
-        ).rejects.toThrow("Switch refused");
-        await entered.promise;
-        try {
-          if (state === "refused after notification")
-            await service.saveTeam({
-              name: "Crew",
-              instructions: "",
-              members: [bot],
-            });
-        } finally {
-          change.reject(new Error("Switch refused"));
-          await result;
-        }
-        await settle();
-        expect(service.find(bot)?.type).toBe("example/echo");
-        expect(kill).not.toHaveBeenCalled();
-        expect(spawn).toHaveBeenCalledTimes(1);
-        return;
-      }
-
-      await service.retype(bot, "example/replacement");
-
-      starting.resolve();
-      expect(service.find(bot)?.attention["watch/saved"]).toBe(watch);
-      await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(1));
-      await settle();
-      expect(spawn).toHaveBeenCalledTimes(1);
-      exit(null);
-      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2));
-    } finally {
-      starting.resolve();
-      exit(null);
-      await watching?.dispose();
+      emit({
+        events: [
+          event("m1", {
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        ],
+        channelId: channel,
+      });
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
     }
-  },
-);
+
+    if (state.startsWith("refused")) {
+      const entered = runnerGate();
+      const change = runnerGate();
+      native.setType.mockImplementationOnce(async () => {
+        entered.resolve();
+        await change.promise;
+      });
+      const result = expect(
+        service.retype(bot, "example/replacement"),
+      ).rejects.toThrow("Switch refused");
+      await entered.promise;
+      try {
+        if (state === "refused after notification")
+          await service.saveTeam({
+            name: "Crew",
+            instructions: "",
+            members: [bot],
+          });
+      } finally {
+        change.reject(new Error("Switch refused"));
+        await result;
+      }
+      await settle();
+      expect(service.find(bot)?.type).toBe("example/echo");
+      expect(kill).not.toHaveBeenCalled();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      if (turn) expect(turn.aborted).toBe(true);
+      return;
+    }
+
+    await service.retype(bot, "example/replacement");
+
+    starting.resolve();
+    expect(service.find(bot)?.attention["watch/saved"]).toBe(watch);
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    exit(null);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2));
+  } finally {
+    starting.resolve();
+    exit(null);
+    await watching?.dispose();
+  }
+});
 
 it.each(["spawn", "exit"])(
   "retains a saved command watch after %s failure and retries when re-enabled",

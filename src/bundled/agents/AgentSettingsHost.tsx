@@ -7,6 +7,7 @@ import type {
   Carry,
   RegisteredAgentType,
 } from "../../features/agents/service";
+import type { ConfigBase } from "../../features/agents/community-config";
 import { ArrowRightIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
@@ -28,6 +29,12 @@ import {
   PopoverPopup,
   PopoverDescription,
 } from "../../shared/design-system/ui/Popover";
+
+type StagedType = Readonly<{
+  key: string;
+  config: unknown;
+  base: ConfigBase | undefined;
+}>;
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -71,10 +78,7 @@ export function useAgentSettingsHost({
   settingsHost: AgentSettingsHost | undefined;
   discard(): void;
 } {
-  const [pendingType, setPendingType] = useState<{
-    key: string;
-    config: unknown;
-  }>();
+  const [pendingType, setPendingType] = useState<StagedType>();
   const stagedType =
     agent && pendingType?.key !== agent.type ? pendingType : undefined;
   const settingsType =
@@ -86,7 +90,12 @@ export function useAgentSettingsHost({
   const pendingTypeSave = stagedType
     ? async (config: unknown = stagedType.config) => {
         if (!agents || !agent) return;
-        await agents.retype(agent.key, stagedType.key, { config });
+        await agents.retype(
+          agent.key,
+          stagedType.key,
+          { config },
+          stagedType.base,
+        );
         setPendingType(undefined);
       }
     : undefined;
@@ -147,7 +156,7 @@ function TypeField({
   dirty: boolean;
   selected: string;
   action?: ReactNode;
-  onSelect(type: { key: string; config: unknown } | undefined): void;
+  onSelect(type: StagedType | undefined): void;
 }) {
   const others = types.filter((item) => item.key !== agent.type);
   const unavailable = others.filter((item) => type?.remote || item.remote);
@@ -162,6 +171,7 @@ function TypeField({
   const [migration, setMigration] = useState<{
     target: RegisteredAgentType;
     preview: ReturnType<Agents["previewRetype"]>;
+    base: ConfigBase | undefined;
   }>();
   const choose = (next: string) => {
     if (agent.place !== "here") return;
@@ -177,6 +187,7 @@ function TypeField({
       setMigration({
         target,
         preview: agents.previewRetype(agent.key, target.key),
+        base: agent.configBase,
       });
     } catch (reason) {
       setError(message(reason));
@@ -185,7 +196,11 @@ function TypeField({
   const stage = () => {
     if (!migration) return;
     setError("");
-    onSelect({ key: migration.target.key, config: migration.preview.config });
+    onSelect({
+      key: migration.target.key,
+      config: migration.preview.config,
+      base: migration.base,
+    });
     setMigration(undefined);
   };
   const prepare = async () => {
@@ -514,8 +529,9 @@ export function MigrationPreview({
         </span>
       </div>
       <p className="m-0 text-body-sm text-secondary">
-        The provider changes when you save settings, and any reply in progress
-        stops. Your agent will continue the conversation in Buzz.
+        The provider changes when you save settings. Saving stops anything the
+        agent is working on, in every community. To continue that work, send it
+        a new message in each conversation.
         {warning && ` ${warning}`}
       </p>
       {discardDraft && (
