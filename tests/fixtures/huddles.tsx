@@ -186,6 +186,14 @@ const session = {
           content: JSON.stringify(profile),
           sig: "",
         })),
+    memberAdministration: {
+      ...store.session.memberAdministration,
+      snapshot: (id: string) => ({
+        ...store.session.memberAdministration.snapshot(id),
+        status: "ready" as const,
+      }),
+      refresh: async () => {},
+    },
     memberAdditions: {
       ...store.session.memberAdditions,
       add: async (id: string, pubkey: string) => {
