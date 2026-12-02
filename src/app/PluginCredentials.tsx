@@ -16,9 +16,22 @@ const STATE: Record<SecretStatus, string> = {
   missing: "Not set",
   unreadable: "Can’t be read",
 };
-type Row = Readonly<{ state?: SecretStatus; error?: string }>;
-/** One shown plugin's status checks; `current` ends with it. */
-type Pass = { current: boolean; running: boolean; again: boolean };
+/** A slot's last status read and, separately, its last action's failure, so
+ * a later read never hides an uncertain outcome. */
+type Row = Readonly<{
+  state?: SecretStatus;
+  error?: string;
+  action?: string | undefined;
+}>;
+/** One shown identity and plugin revision's status reads; `current` ends
+ * with it. Slots are read one at a time, and a slot is taken off `dirty` as
+ * its read starts, so a change during that read asks for one more. */
+type Pass = {
+  current: boolean;
+  running: boolean;
+  dirty: Set<string>;
+  stop?: () => void;
+};
 
 function failure(reason: unknown) {
   return typeof reason === "string"
@@ -32,6 +45,7 @@ export function PluginCredentials({
   id,
   revision,
   slots,
+  viewer,
   credentials,
   reveal,
   onRevealed,
@@ -39,6 +53,8 @@ export function PluginCredentials({
   id: string;
   revision: string;
   slots: readonly SecretSlot[];
+  /** The native identity whose credentials show; none until it is ready. */
+  viewer: string | undefined;
   credentials: SavedCredentials;
   /** A slot a link asked to show, once. */
   reveal?: string | undefined;
@@ -48,81 +64,130 @@ export function PluginCredentials({
   const [working, setWorking] = useState<string>();
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetError, setResetError] = useState<string>();
+  const [unobserved, setUnobserved] = useState<string>();
   const pass = useRef<Pass>(undefined);
   const slotIds = slots.map((slot) => slot.id).join("\n");
 
-  // One slot at a time, so Settings never crowds out native's few workers;
-  // a refresh asked for mid-pass runs once more after it.
-  const refresh = useCallback(() => {
-    const run = pass.current;
-    if (!run?.current) return;
-    if (run.running) {
-      run.again = true;
-      return;
-    }
-    run.running = true;
-    void (async () => {
-      do {
-        run.again = false;
-        for (const slot of slotIds.split("\n")) {
-          let row: Row;
+  // One slot at a time, so Settings never crowds out native's few workers.
+  const read = useCallback(
+    (run: Pass, changed: Iterable<string>) => {
+      for (const slot of changed) run.dirty.add(slot);
+      if (!run.current || run.running || !viewer) return;
+      run.running = true;
+      void (async () => {
+        for (const slot of run.dirty) {
+          run.dirty.delete(slot);
+          let read: Row;
           try {
-            row = { state: await credentials.status({ id, revision, slot }) };
+            read = {
+              state: await credentials.status({ id, revision, slot, viewer }),
+            };
           } catch (reason) {
-            row = { error: failure(reason) };
+            read = { error: failure(reason) };
           }
           if (!run.current) return;
-          setRows((rows) => ({ ...rows, [slot]: row }));
+          setRows((rows) => ({
+            ...rows,
+            [slot]: { ...read, action: rows[slot]?.action },
+          }));
         }
-      } while (run.again);
-      run.running = false;
-    })();
-  }, [credentials, id, revision, slotIds]);
+        run.running = false;
+      })();
+    },
+    [credentials, id, revision, viewer],
+  );
+
+  // Listen first, then read: a change before the read shows in it, and one
+  // during or after it is noticed.
+  const observe = useCallback(
+    (run: Pass) => {
+      if (!viewer) return;
+      const declared = slotIds.split("\n");
+      credentials
+        .observeStatus((notice) => {
+          if (
+            notice.viewer === viewer &&
+            notice.id === id &&
+            notice.revision === revision &&
+            declared.includes(notice.slot)
+          )
+            read(run, [notice.slot]);
+        })
+        .then(
+          (unlisten) => {
+            if (!run.current) return unlisten();
+            run.stop = unlisten;
+            setUnobserved(undefined);
+          },
+          (reason) => {
+            if (run.current) setUnobserved(failure(reason));
+          },
+        )
+        .finally(() => read(run, declared));
+    },
+    [credentials, id, revision, slotIds, viewer, read],
+  );
 
   useEffect(() => {
-    const run: Pass = { current: true, running: false, again: false };
+    const run: Pass = { current: true, running: false, dirty: new Set() };
     pass.current = run;
     setRows({});
-    refresh();
-    // The native form is its own window; coming back refreshes what it saved.
-    window.addEventListener("focus", refresh);
+    setUnobserved(undefined);
+    observe(run);
     return () => {
       run.current = false;
-      window.removeEventListener("focus", refresh);
+      run.stop?.();
     };
-  }, [refresh]);
+  }, [observe]);
 
-  /** `slot` is where a failure shows; without one it is Reset's. */
+  /** `slot` is where a failure shows; without one it is Reset's. Status is
+   * read again however the action ends. */
   const act = async (
     key: string,
     slot: string | undefined,
-    action: () => Promise<void>,
+    action: () => Promise<unknown>,
   ) => {
+    const run = pass.current;
     setWorking(key);
     setResetError(undefined);
+    if (slot !== undefined)
+      setRows((rows) => ({
+        ...rows,
+        [slot]: { ...rows[slot], action: undefined },
+      }));
     try {
       await action();
     } catch (reason) {
+      if (!run?.current) return;
       const error = failure(reason);
       if (slot === undefined) setResetError(error);
-      else setRows((rows) => ({ ...rows, [slot]: { ...rows[slot], error } }));
-      return;
+      else
+        setRows((rows) => ({
+          ...rows,
+          [slot]: { ...rows[slot], action: error },
+        }));
     } finally {
-      setWorking(undefined);
+      setWorking((now) => (now === key ? undefined : now));
+      if (run?.current)
+        read(run, slot === undefined ? slotIds.split("\n") : [slot]);
     }
-    refresh();
   };
 
   const revealed = useRef<HTMLDivElement>(null);
+  // The shown row stays focusable while it is mounted: dropping tabindex
+  // from a focused element makes browsers move focus to the page body.
+  const [focused, setFocused] = useState<string>();
   const revealedRow = reveal ? rows[reveal] : undefined;
   useEffect(() => {
     if (!reveal) return;
     // A slot the plugin no longer declares is ignored; a declared one is
-    // shown once its row has loaded, focusing its action.
+    // shown once its row has loaded. The row itself takes focus, never one
+    // of its actions, so a stray key press can't clear it.
     if (slots.some((slot) => slot.id === reveal)) {
       if (!revealedRow) return;
+      setFocused(reveal);
       revealed.current?.scrollIntoView?.({ block: "nearest" });
-      revealed.current?.querySelector("button")?.focus({ preventScroll: true });
+      revealed.current?.focus({ preventScroll: true });
     }
     onRevealed();
   }, [reveal, revealedRow, slots, onRevealed]);
@@ -141,12 +206,26 @@ export function PluginCredentials({
           const row = rows[slot.id];
           const target = { id, revision, slot: slot.id };
           return (
-            <div key={slot.id} ref={slot.id === reveal ? revealed : undefined}>
+            <div
+              key={slot.id}
+              ref={slot.id === reveal ? revealed : undefined}
+              tabIndex={
+                slot.id === reveal || slot.id === focused ? -1 : undefined
+              }
+            >
               <PreferenceRow
                 title={slot.label}
-                subtitle={
-                  row?.error ?? (row?.state ? STATE[row.state] : "Checking…")
-                }
+                subtitle={[
+                  row?.action,
+                  row?.error ??
+                    (row?.state
+                      ? STATE[row.state]
+                      : viewer
+                        ? "Checking…"
+                        : "Set up your identity first"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
                 trailing={
                   row?.state && row.state !== "unreadable" ? (
                     <div className="flex gap-2">
@@ -179,7 +258,14 @@ export function PluginCredentials({
                       </CredentialEntryButton>
                     </div>
                   ) : row?.error && !row.state ? (
-                    <Button size="sm" disabled={!!working} onClick={refresh}>
+                    <Button
+                      size="sm"
+                      disabled={!!working}
+                      onClick={() => {
+                        const run = pass.current;
+                        if (run) read(run, [slot.id]);
+                      }}
+                    >
                       Try again
                     </Button>
                   ) : null
@@ -189,6 +275,22 @@ export function PluginCredentials({
           );
         })}
       </SettingsGroup>
+      {unobserved && (
+        <div className="flex flex-col items-start gap-2">
+          <p role="alert" className="m-0 text-body-sm text-secondary">
+            Changes from credential forms won’t show here: {unobserved}
+          </p>
+          <Button
+            size="sm"
+            onClick={() => {
+              const run = pass.current;
+              if (run) observe(run);
+            }}
+          >
+            Try again
+          </Button>
+        </div>
+      )}
       {(unreadable || resetError) && (
         <div className="flex flex-col items-start gap-2">
           {resetError && (

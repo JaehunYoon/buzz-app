@@ -1038,9 +1038,10 @@ pub fn run() {
                     &agent_env::os_store,
                 )
             },
-            || {
-                host_mcp::pairing::revoke(&paths.app_data)?;
-                federated_identity::store::remove_all(federated_identity::store::root()?)?;
+            // The storage signed out of, as its sign-out recorded it.
+            |signed_out| {
+                host_mcp::pairing::revoke_recorded(&signed_out.app_data, &signed_out.pairing)?;
+                federated_identity::store::remove_all(signed_out.federated.clone())?;
                 identity::remove_saved_key()
             },
         )
@@ -1282,6 +1283,14 @@ pub fn run() {
                 !tauri::is_dev() && app.config().identifier == sign_out::legacy_identifier::CURRENT,
                 tokens,
             );
+            let invalidations = app.handle().clone();
+            app.state::<HostSecrets>().on_invalidate(move |slot| {
+                use tauri::Emitter;
+                // Only a hint to read status again; a lost one changes no saved state.
+                if let Err(error) = invalidations.emit_to("main", host_secrets::INVALIDATED, slot) {
+                    eprintln!("buzz: credential status notice: {error}");
+                }
+            });
             let notices = app.handle().clone();
             let credentials = credential_service::CredentialService::new(
                 agents.clone(),

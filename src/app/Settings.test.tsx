@@ -1598,6 +1598,13 @@ it("opens Builderlab from Identity sync only while its card is registered", asyn
   expect(sentence()).not.toBeNull();
 });
 
+const VIEWER = "a".repeat(64);
+const readySnapshot = { status: "ready", viewer: VIEWER } as const;
+const readyIdentity = {
+  subscribe: () => () => {},
+  snapshot: () => readySnapshot,
+} as unknown as Parameters<typeof Settings>[0]["identity"];
+
 function pluginSectionsFixture(
   cards: SettingsCards,
   decisions?: DecisionsService,
@@ -1696,6 +1703,7 @@ function pluginSectionsFixture(
         onPluginDetailsClosed={onPluginDetailsClosed}
         onPluginImportClosed={onPluginImportClosed}
         credentials={credentials}
+        identity={readyIdentity}
         navigationPane
       />
     </div>
@@ -4704,9 +4712,10 @@ it("shows the credential a link names in that plugin's details once, not on Back
   const status = vi.fn(async () => "missing" as const);
   const credentials = {
     status,
-    open: vi.fn(async () => {}),
+    open: vi.fn(async () => null),
     clear: vi.fn(async () => {}),
     reset: vi.fn(async () => {}),
+    observeStatus: vi.fn(async () => () => {}),
   };
   const fixture = pluginSectionsFixture(
     registry([]).cards,
@@ -4720,11 +4729,14 @@ it("shows the credential a link names in that plugin's details once, not on Back
   const linked = { entryId: "p2", pluginId: "buzz.codex", secretSlot: "api" };
   rerender(fixture.view("plugins", undefined, linked));
   const set = await screen.findByRole("button", { name: "Set Codex API key" });
-  await waitFor(() => expect(set).toHaveFocus());
+  // The row takes focus, never one of its actions.
+  const shown = set.closest("[tabindex='-1']");
+  await waitFor(() => expect(shown).toHaveFocus());
   expect(status).toHaveBeenCalledExactlyOnceWith({
     id: "buzz.codex",
     revision: "bundled",
     slot: "api",
+    viewer: VIEWER,
   });
   expect(credentials.open).not.toHaveBeenCalled();
 
@@ -4732,8 +4744,14 @@ it("shows the credential a link names in that plugin's details once, not on Back
     fixture.view("plugins", undefined, { entryId: "p1", traversal: true }),
   );
   rerender(fixture.view("plugins", undefined, { ...linked, traversal: true }));
-  expect(
-    await screen.findByRole("button", { name: "Set Codex API key" }),
-  ).not.toHaveFocus();
+  const again = await screen.findByRole("button", {
+    name: "Set Codex API key",
+  });
+  expect(again).not.toHaveFocus();
+  // Only the Settings content itself stays focusable, not this row.
+  expect(again.closest("[tabindex='-1']")).toHaveAttribute(
+    "id",
+    "settings-content",
+  );
   expect(credentials.open).not.toHaveBeenCalled();
 });

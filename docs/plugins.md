@@ -95,6 +95,13 @@ Reset finished, it says so; check the status rather than trying again.
 - An unreadable credential can't be replaced. **Reset saved credentials**
   deletes the signed-in identity's saved plugin credentials across its profiles
   in this build. Other identities keep theirs.
+- Plugins are trusted code in the main window. The plugin API limits each one
+  to its own declared slots, but a plugin that calls Buzz's native commands
+  directly can check, open a form for, clear or reset any plugin's credentials.
+  It still can't read or save a value: only the form's own window submits one.
+- Buzz asks the OS to keep the form out of screen captures and, on Windows, turns
+  off WebView2's general autofill. Neither is guaranteed, and password managers
+  may still offer to fill the field.
 
 Saved values live
 outside every app data folder and profile, under the OS account's home in

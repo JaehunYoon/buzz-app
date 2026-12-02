@@ -16,7 +16,7 @@
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -65,6 +65,7 @@ const FORM_OPEN: &str = "Another credential form is open";
 const CHANGED: &str =
     "Plugins or Buzz changed while the credential form was open; check its status";
 const NO_IDENTITY: &str = "Set up your identity first";
+const GONE_IDENTITY: &str = "Your identity changed; reopen Settings";
 const LATE: &str = "Buzz couldn't confirm the result in time; check the credential's status";
 const FAILED: &str = "Credential work stopped unexpectedly; check the credential's status";
 const UNREADABLE: &str = "The saved credential can't be read; reset saved plugin credentials first";
@@ -78,6 +79,8 @@ const UNREADABLE_REQUEST: &str =
 pub(crate) const RETIRED: &str = "Plugins or Buzz changed while the request ran";
 /// Timed out before it was handed to the network.
 pub(crate) const LATE_REQUEST: &str = "Host request timed out; nothing was sent";
+/// The main window's event asking it to read a slot's status again.
+pub(crate) const INVALIDATED: &str = "plugin-credential-status-invalidated";
 
 /// Why native entry can't run in this build, if it can't.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,14 +139,14 @@ pub(crate) struct Session {
     viewless: AtomicBool,
 }
 
-/// A form's phase and, for a plugin's request, the one answer it is owed.
-/// The answer is taken at most once, under this gate.
+/// A form's phase and the one answer its opener is owed, taken at most once
+/// under this gate.
 struct Gate {
     phase: Phase,
     done: Option<Completion>,
 }
 
-/// What a plugin's entry request ends with when it doesn't fail.
+/// What a form ends with when it doesn't fail.
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum EntryOutcome {
@@ -157,6 +160,18 @@ fn answer(done: Option<Completion>, result: Result<EntryOutcome, String>) {
         let _ = done.send(result);
     }
 }
+
+/// Asks the main view to read one slot's status again. It says nothing about
+/// what changed: no value, outcome or error.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Invalidated {
+    pub(crate) viewer: String,
+    pub(crate) id: String,
+    pub(crate) revision: String,
+    pub(crate) slot: String,
+}
+type Notify = Arc<dyn Fn(Invalidated) + Send + Sync>;
+
 /// The native call that admitted a form owns it until the call settles;
 /// dropped before then, it retires that form and no other.
 struct Abandon<'a>(&'a HostSecrets, Option<&'a Arc<Session>>);
@@ -198,6 +213,14 @@ impl Session {
         };
         self.close_view();
         answer(done, Err(error.into()));
+    }
+    fn invalidated(&self) -> Invalidated {
+        Invalidated {
+            viewer: self.viewer.clone(),
+            id: self.target.id.clone(),
+            revision: self.target.revision.clone(),
+            slot: self.target.slot.id.clone(),
+        }
     }
     fn close_view(&self) {
         self.viewless.store(true, Ordering::SeqCst);
@@ -265,6 +288,7 @@ struct Owner {
     deadline: Duration,
     state: Mutex<State>,
     workers: Mutex<usize>,
+    notify: OnceLock<Notify>,
     /// Runs on a save's worker right after its rename, so tests can hold it there.
     #[cfg(test)]
     after_commit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -313,9 +337,14 @@ impl HostSecrets {
                 requests: Vec::new(),
             }),
             workers: Mutex::new(0),
+            notify: OnceLock::new(),
             #[cfg(test)]
             after_commit: Mutex::new(None),
         }))
+    }
+    /// Where status invalidations go: the main window, once the app exists.
+    pub(crate) fn on_invalidate(&self, notify: impl Fn(Invalidated) + Send + Sync + 'static) {
+        let _ = self.0.notify.set(Arc::new(notify));
     }
     /// Opens this process's vault: no key is read until a credential is used.
     pub(crate) fn custody(
@@ -352,6 +381,7 @@ impl HostSecrets {
         };
         if let Some(session) = session {
             session.retire(CHANGED);
+            self.0.invalidate(&session);
         }
     }
     /// A new main document: nothing the old one started may finish.
@@ -406,7 +436,9 @@ impl HostSecrets {
         *self.0.workers.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The slot's saved state for the current identity.
+    /// The slot's saved state for the current identity; with `expected`,
+    /// only while that is the current identity, so a view never shows
+    /// another identity's state.
     pub(crate) async fn status(
         &self,
         manager: Manager,
@@ -414,8 +446,12 @@ impl HostSecrets {
         id: String,
         revision: String,
         slot: String,
+        expected: Option<String>,
     ) -> Result<SlotState, String> {
         let (viewer, page) = self.admit(identity)?;
+        if expected.is_some_and(|expected| expected != viewer) {
+            return Err(GONE_IDENTITY.into());
+        }
         let (vault, namespace) = self.vault()?;
         let state = {
             let viewer = viewer.clone();
@@ -570,6 +606,7 @@ impl HostSecrets {
     pub(crate) fn fail(&self, session: &Arc<Session>, error: &str) {
         self.forget(session);
         session.retire(error);
+        self.0.invalidate(session);
     }
     fn forget(&self, session: &Arc<Session>) {
         let mut state = self.0.state();
@@ -614,6 +651,7 @@ impl HostSecrets {
         session.close_view();
         if let Some((done, result)) = settled {
             answer(done, result);
+            self.0.invalidate(session);
         }
     }
 
@@ -632,21 +670,9 @@ impl HostSecrets {
         }
     }
 
-    /// Show a new form for Settings. If this future is dropped before it
-    /// shows, only that form is retired.
-    pub(crate) async fn present(
-        &self,
-        session: &Arc<Session>,
-        shown: impl Future<Output = Result<(), String>>,
-    ) -> Result<(), String> {
-        let abandon = Abandon(self, Some(session));
-        let result = shown.await;
-        abandon.settle();
-        result
-    }
-    /// Show a new form for a plugin's request, then wait for the answer it
-    /// owes. If this future is dropped first, even while the form is still
-    /// being shown, only that form is retired.
+    /// Show a new form, then wait for the answer it owes. If this future is
+    /// dropped first, even while the form is still being shown, only that
+    /// form is retired.
     pub(crate) async fn answer(
         &self,
         session: &Arc<Session>,
@@ -703,7 +729,7 @@ impl HostSecrets {
         if session.token != token {
             return Err(GONE.into());
         }
-        if value.is_empty() || value.len() > 512 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        if !secret_vault::valid_value(value.as_bytes()) {
             return Err(VALUE.into());
         }
         let (vault, namespace) = self.vault()?;
@@ -743,6 +769,9 @@ impl HostSecrets {
                 if saved.is_ok() {
                     owner.after_commit();
                 }
+                // Publication has really settled, even if the form's answer
+                // went out long ago: whoever shows its status reads it again.
+                owner.0.invalidate(&worker);
                 saved
                     .map_err(|error| Failure {
                         // Nothing was written, and the form is still current.
@@ -808,6 +837,7 @@ impl HostSecrets {
             (gate.done.take(), saved)
         };
         session.close_view();
+        self.0.invalidate(session);
         if saved {
             answer(done, Ok(EntryOutcome::Saved));
             Ok(())
@@ -837,15 +867,17 @@ impl HostSecrets {
     }
 
     /// Close the form without saving; a save already renamed stays saved.
+    /// A form whose context never loaded has no token, yet its own webview
+    /// on its own document may still close it: that only ends this form.
     pub(crate) fn cancel(
         &self,
         identity: &IdentityHost,
         label: &str,
         document: bool,
-        token: &str,
+        token: Option<&str>,
     ) -> Result<(), String> {
         let session = self.caller(label, document)?;
-        if session.token != token {
+        if token.is_some_and(|token| token != session.token) {
             return Err(GONE.into());
         }
         self.close_by_user(&session, identity);
@@ -882,9 +914,13 @@ impl HostSecrets {
                             return Err(secret_vault::Error::Closed);
                         }
                         // The state lock orders this against a new main document.
-                        let _state = owner
-                            .current_locked(page, &viewer, &identity)
-                            .map_err(|_| secret_vault::Error::Closed)?;
+                        let _state = match owner.current_locked(page, &viewer, &identity) {
+                            Ok(state) => state,
+                            Err(error) => {
+                                changed = Some(error);
+                                return Err(secret_vault::Error::Closed);
+                            }
+                        };
                         publish()
                     },
                 )
@@ -1238,6 +1274,12 @@ impl Owner {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+    /// Never under a session's gate or the state lock.
+    fn invalidate(&self, session: &Session) {
+        if let Some(notify) = self.notify.get() {
+            notify(session.invalidated());
+        }
+    }
 }
 
 /// A failed save, and whether the same form may try again.
@@ -1284,6 +1326,7 @@ fn document<R: Runtime>(webview: &Webview<R>) -> bool {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri passes each IPC field as an argument.
 pub(crate) async fn plugin_host_secret_status<R: Runtime>(
     webview: Webview<R>,
     secrets: tauri::State<'_, HostSecrets>,
@@ -1292,13 +1335,18 @@ pub(crate) async fn plugin_host_secret_status<R: Runtime>(
     id: String,
     revision: String,
     slot: String,
+    viewer: Option<String>,
 ) -> Result<SlotState, String> {
     require_main(&webview)?;
     let manager = manager.0.clone()?;
-    secrets.status(manager, &identity, id, revision, slot).await
+    secrets
+        .status(manager, &identity, id, revision, slot, viewer)
+        .await
 }
 
-/// Shows the form for the target, as Settings asks; resolves once it shows.
+/// Shows the form for the target, then answers once it is saved or
+/// cancelled. A form already open for it is only focused, answering null:
+/// its own opener keeps its answer.
 #[tauri::command]
 pub(crate) async fn plugin_host_secret_open_entry<R: Runtime>(
     webview: Webview<R>,
@@ -1308,20 +1356,20 @@ pub(crate) async fn plugin_host_secret_open_entry<R: Runtime>(
     id: String,
     revision: String,
     slot: String,
-) -> Result<(), String> {
+) -> Result<Option<EntryOutcome>, String> {
     require_main(&webview)?;
     let manager = manager.0.clone()?;
     let app = webview.app_handle();
+    let (done, answer) = tokio::sync::oneshot::channel();
     match secrets
-        .open(manager, &identity, id, revision, slot, None)
+        .open(manager, &identity, id, revision, slot, Some(done))
         .await?
     {
-        Opened::Existing(label) => focus(app, &label),
-        Opened::New(session) => {
-            secrets
-                .present(&session, show(app, &secrets, &session))
-                .await
-        }
+        Opened::Existing(label) => focus(app, &label).map(|()| None),
+        Opened::New(session) => secrets
+            .answer(&session, show(app, &secrets, &session), answer)
+            .await
+            .map(Some),
     }
 }
 
@@ -1409,6 +1457,10 @@ fn build_window<R: Runtime>(
     .center()
     .visible(false)
     .incognito(true)
+    // Best effort: where the platform supports it, other apps can't capture
+    // the window and the webview doesn't offer stored form data.
+    .content_protected(true)
+    .general_autofill_enabled(false)
     .devtools(false)
     .disable_drag_drop_handler()
     .on_navigation(is_document)
@@ -1539,7 +1591,12 @@ pub(crate) fn plugin_host_secret_cancel<R: Runtime>(
     webview: Webview<R>,
     secrets: tauri::State<'_, HostSecrets>,
     identity: tauri::State<'_, IdentityHost>,
-    token: String,
+    token: Option<String>,
 ) -> Result<(), String> {
-    secrets.cancel(&identity, webview.label(), document(&webview), &token)
+    secrets.cancel(
+        &identity,
+        webview.label(),
+        document(&webview),
+        token.as_deref(),
+    )
 }

@@ -17,7 +17,8 @@ export const credentialEntry = {
   context: () => invoke<EntryContext>("plugin_host_secret_entry_context"),
   submit: (token: string, value: string) =>
     invoke<void>("plugin_host_secret_submit", { token, value }),
-  cancel: (token: string) =>
-    invoke<void>("plugin_host_secret_cancel", { token }),
+  /** Without a token, closes a form whose context never loaded. */
+  cancel: (token?: string) =>
+    invoke<void>("plugin_host_secret_cancel", token ? { token } : {}),
 };
 export type CredentialEntry = typeof credentialEntry;

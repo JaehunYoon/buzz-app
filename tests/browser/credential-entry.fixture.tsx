@@ -178,6 +178,7 @@ createRoot(document.getElementById("root") as HTMLElement).render(
           scheme: "Bearer",
         },
       ]}
+      viewer={"a".repeat(64)}
       credentials={savedCredentials}
       onRevealed={() => {}}
     />
