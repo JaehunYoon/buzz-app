@@ -279,6 +279,62 @@ test("continues editing through creation and a background save", async ({
   await expect(done).not.toBeChecked();
 });
 
+test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
+  const paragraph =
+    "The survey crew records shoreline changes and access notes at each station. Bring the staff gauge and keep the transect markers in view.";
+  const markdown = `## Survey overview\n\n${`${paragraph}\n\n`.repeat(1_890)}## Field notes`;
+  await page.goto("/tests/fixtures/bundled-docs.html");
+  const docLink = page.getByRole("link", {
+    name: "Connected docs plan",
+    exact: true,
+  });
+  await expect(docLink).toBeVisible();
+  const saved = await page.evaluate(
+    (markdown) =>
+      window.docsFixture.agentEdit(window.docsFixture.plan, markdown),
+    markdown,
+  );
+  await docLink.click();
+  const article = page.getByRole("article", { name: "Connected docs plan" });
+  const editor = article.getByRole("textbox", { name: "Doc body" });
+  const firstHeading = editor.getByRole("heading", { name: "Survey overview" });
+  await expect(firstHeading).toBeVisible();
+  await expect(
+    editor.getByRole("heading", { name: "Field notes" }),
+  ).toBeVisible();
+
+  await firstHeading.click();
+  await firstHeading.evaluate((heading) => {
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.keyboard.insertText(" updated");
+  await expect(
+    editor.getByRole("heading", { name: "Survey overview updated" }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.docsFixture.head(window.docsFixture.plan.id).revision,
+      ),
+    )
+    .not.toBe(saved.revision);
+  await expect(article.getByRole("status")).toHaveText(/^Saved /);
+  await article.getByRole("combobox", { name: "Doc mode" }).click();
+  await page.getByRole("option", { name: "Viewing", exact: true }).click();
+  const reader = article.getByRole("region", { name: "Doc contents" });
+  await expect(
+    reader.getByRole("heading", { name: "Survey overview updated" }),
+  ).toBeVisible();
+  await expect(
+    reader.getByRole("heading", { name: "Field notes" }),
+  ).toBeVisible();
+});
+
 test("opens a Trash-only list, searches by retained title, and exits from the search bar", async ({
   page,
 }) => {

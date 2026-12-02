@@ -214,7 +214,7 @@ test("saves the full Doc when only its signed preview exceeds the frame limit", 
     channel: "22222222-2222-4222-8222-222222222222",
   };
   const created_at = Math.floor(Date.now() / 1000);
-  const markdown = 'Preview text and "quoted" café. '.repeat(28);
+  const markdown = 'Preview text and "quoted" café. '.repeat(2200);
   const nearLimit = {
     ...docTemplate(address, { title: "Runbook", markdown }),
     created_at,

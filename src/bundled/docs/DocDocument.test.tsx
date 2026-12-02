@@ -200,7 +200,7 @@ it("warns before the save limit and saves again after an oversized draft is shor
         <header ref={setHeader} />
         <DocDocument
           address={doc}
-          created={{ doc, focus: undefined, source: true }}
+          created={{ doc, focus: undefined, source: true, imagesShown: false }}
           headerActionsTarget={header}
           workspace={f.workspace}
           onOpen={vi.fn()}

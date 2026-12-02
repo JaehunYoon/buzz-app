@@ -715,7 +715,16 @@ export async function connectBrokerTransport(
         template.kind === ARTIFACT_KIND &&
         (result.status === 413 ||
           (result.status === 400 &&
-            (await readApiFailure(result)).error === ARTIFACT_SAVE_LIMIT_ERROR))
+            (
+              await readApiFailure(result, (body) =>
+                body &&
+                typeof body === "object" &&
+                "error" in body &&
+                body.error === ARTIFACT_SAVE_LIMIT_ERROR
+                  ? ARTIFACT_SAVE_LIMIT_ERROR
+                  : undefined,
+              )
+            ).error === ARTIFACT_SAVE_LIMIT_ERROR))
       )
         throw new ArtifactFrameTooLarge();
       throw new Error(`Signing failed (${result.status})`);
