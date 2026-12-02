@@ -9,6 +9,7 @@ import {
   RobotIcon,
   SendIcon,
   StorefrontIcon,
+  UsersIcon,
 } from "../../shared/design-system/icons/index";
 import type { RegisteredPage } from "../../features/pages/service";
 
@@ -50,6 +51,7 @@ const bundledIcons = new Map<string, typeof BrowserIcon>([
   ["buzz.reminders/reminders", AlarmIcon],
   ["buzz.agents/agents", RobotIcon],
   ["buzz.workflows/workflows", LightningIcon],
+  ["buzz.channels/groups", UsersIcon],
   ["buzz.relay-notes/notes", NoteIcon],
   ["buzz.docs/docs", NoteIcon],
   ["buzz.community-marketplace/marketplace", StorefrontIcon],
