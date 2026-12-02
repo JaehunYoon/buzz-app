@@ -73,7 +73,7 @@ describe("host commands", () => {
         <nav aria-label="Subscribed channels">
           <button data-channel-id="c1" aria-current="page">General</button>
           <button data-channel-id="c2">Random</button>
-          <button data-channel-id="c3"><span data-channel-unread="true"></span>Unread</button>
+          <button data-channel-id="c3"><span data-channel-needs-you="true"></span>Unread</button>
         </nav>
       </aside>
     `;
