@@ -768,7 +768,7 @@ test("keyboard Copy link keeps its focus, toolbar and check while a slow clipboa
   await page.keyboard.press("Enter");
   const writes = () =>
     page.evaluate(() => window.clipboardWrites.map((write) => write.text));
-  const link = `buzz://message?channel=alpha&id=${event.id}`;
+  const link = `https://primary.example/open/message?channel=alpha&id=${event.id}`;
   await expect.poll(writes).toEqual([link]);
   // The write is still out. The button refuses another press, yet keeps
   // focus, so its row keeps the toolbar.
