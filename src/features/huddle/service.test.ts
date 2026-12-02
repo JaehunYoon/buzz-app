@@ -218,6 +218,26 @@ describe("Huddle lifetime", () => {
       await h.dispose();
     }
   });
+  it("forwards participant audio with transcription off", async () => {
+    const h = harness();
+    const peerAudio = vi.fn();
+    const room = "00000000-0000-4000-8000-000000000002";
+    try {
+      await h.service.join({ ...destination, transcription: "off" }, room);
+      h.receive({ type: "connected", room, participants: ["agent"] });
+      const call = h.service.snapshot();
+      expect(call.transcriptDestination).toBeUndefined();
+      h.service.subscribePeerAudio(peerAudio);
+      h.receive({ type: "audio", peer: "agent", samples: [0.1] });
+      expect(peerAudio).toHaveBeenCalledExactlyOnceWith(
+        call.id,
+        "agent",
+        [0.1],
+      );
+    } finally {
+      await h.dispose();
+    }
+  });
   it("keeps arrival order across unordered roster snapshots and treats rejoining as new", async () => {
     const h = harness();
     await h.service.join(destination);

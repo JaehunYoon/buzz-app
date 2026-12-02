@@ -675,42 +675,48 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   await vi.waitFor(() => expect(order).toContain("end a"));
 });
 
-it("mixes other admitted local Codex seats and excludes self and unknown speakers", async () => {
-  const h = setup();
-  const transcript = { channelId: "parent", root: "b".repeat(64) };
-  h.registerCodex();
-  h.call({
-    listening: ["a", "b"],
-    participants: ["owner", "a", "b", "stranger"],
-  });
-  h.resolveRoom.mockImplementationOnce(async (_ids, options) => {
-    if (options?.consistency === "strong")
-      h.room({
-        huddle: true,
-        parentChannelId: "parent",
-        huddleTranscript: transcript,
-      });
-  });
-  h.start();
-  await vi.waitFor(() => expect(h.connections.size).toBe(2));
-  expect(h.seatArgs.get("a")).toMatchObject({
-    conversation: transcript,
-    transcriptDestination: transcript,
-  });
-  expect(h.bridge.open.mock.calls.map((call) => call[2])).toEqual([
-    "room",
-    "room",
-  ]);
-  const samples = [0.1, 0.2];
-  h.peerAudio("old-huddle", "a", samples);
-  h.peerAudio("human", "stranger", samples);
-  h.peerAudio("human", "a", samples);
-  expect(h.connections.get("a")?.input).not.toHaveBeenCalled();
-  expect(h.connections.get("b")?.input).toHaveBeenCalledExactlyOnceWith(
-    samples,
-    "a",
-  );
-});
+it.each(["origin", "off"] as const)(
+  "mixes only other admitted local Codex seats with transcription %s",
+  async (mode) => {
+    const h = setup();
+    const transcript = { channelId: "parent", root: "b".repeat(64) };
+    h.registerCodex();
+    h.call({
+      listening: ["a", "b"],
+      participants: ["owner", "a", "b", "stranger"],
+    });
+    h.resolveRoom.mockImplementationOnce(async (_ids, options) => {
+      if (options?.consistency === "strong")
+        h.room({
+          huddle: true,
+          parentChannelId: "parent",
+          ...(mode === "off"
+            ? { huddleTranscription: "off" as const }
+            : { huddleTranscript: transcript }),
+        });
+    });
+    h.start();
+    await vi.waitFor(() => expect(h.connections.size).toBe(2));
+    expect(h.seatArgs.get("a")).toMatchObject({
+      ...(mode === "off"
+        ? { transcriptDisabled: true }
+        : { conversation: transcript, transcriptDestination: transcript }),
+    });
+    expect(h.bridge.open.mock.calls.map((call) => call[2])).toEqual([
+      "room",
+      "room",
+    ]);
+    const samples = [0.1, 0.2];
+    h.peerAudio("old-huddle", "a", samples);
+    h.peerAudio("human", "stranger", samples);
+    h.peerAudio("human", "a", samples);
+    expect(h.connections.get("a")?.input).not.toHaveBeenCalled();
+    expect(h.connections.get("b")?.input).toHaveBeenCalledExactlyOnceWith(
+      samples,
+      "a",
+    );
+  },
+);
 
 it("forwards only typed messages in the active Huddle conversation", async () => {
   const h = setup(typedSender.pubkey);

@@ -292,7 +292,7 @@ export function createHuddleVoices(
       voice,
       stop,
       input,
-      mixesPeers: !!transcriptDestination && agent.type === "buzz.codex/codex",
+      mixesPeers: agent.type === "buzz.codex/codex",
     };
   }
   function sync() {

@@ -457,7 +457,6 @@ export function createHuddles(
         }
         if (
           routing.agentCrossTalk &&
-          snapshot.transcriptDestination &&
           snapshot.participants.includes(event.peer)
         )
           for (const listener of peerAudio)
