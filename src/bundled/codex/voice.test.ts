@@ -267,6 +267,17 @@ it("keeps owner frames contiguous while audio remains queued", async () => {
   expect(f.source.start.mock.calls[1]?.[0]).toBeCloseTo(0.03);
   await connection.close();
 });
+it("plays a new peer after hearing sixteen previous peers", async () => {
+  const f = fixture();
+  const connection = await f.open();
+  const samples = Array(480).fill(0.2);
+  for (let index = 0; index < 17; index++) {
+    f.context.currentTime = index;
+    connection.input(samples, `peer-${index}`);
+  }
+  expect(f.source.start).toHaveBeenCalledTimes(17);
+  await connection.close();
+});
 it("rejects empty and oversized owner frames before allocating audio", async () => {
   const f = fixture();
   const connection = await f.open();

@@ -179,7 +179,13 @@ export async function openVoice(
         if (!source) return playout.play(samples);
         let peer = peers.get(source);
         if (!peer) {
-          if (peers.size >= 16) return;
+          if (peers.size >= 16) {
+            // Reclaim a drained track without stopping another agent mid-frame.
+            const idle = [...peers].find(([, track]) => track.idle);
+            if (!idle) return;
+            idle[1].close();
+            peers.delete(idle[0]);
+          }
           peer = createPlayout(context, destination, 0.02);
           peers.set(source, peer);
         }

@@ -12,6 +12,9 @@ export function createPlayout(
   const sources = new Set<AudioBufferSourceNode>();
   let next: number | undefined;
   return {
+    get idle() {
+      return next === undefined || next <= context.currentTime;
+    },
     play(samples: readonly number[]) {
       const now = context.currentTime;
       if (!samples.length || samples.length > 5760 || (next ?? 0) > now + 0.2)
