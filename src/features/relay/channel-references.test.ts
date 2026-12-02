@@ -256,8 +256,17 @@ it("tells a cache reset's links once for the whole batch, however many it demand
   const ids = [SECRET, `${SECRET.slice(0, -1)}4`, `${SECRET.slice(0, -1)}5`];
   for (const id of ids) h.channels.refer?.(id);
   await h.lookup(ids, []);
+  // The list also notifies as profiles and agents reset; count the
+  // notifications that carry a changed link state.
+  const states = () => ids.map((id) => h.channels.describe?.(id)?.state);
+  let seen = states().join();
   const notified = vi.fn();
-  h.channels.subscribeList(notified);
+  h.channels.subscribeList(() => {
+    const now = states().join();
+    if (now === seen) return;
+    seen = now;
+    notified();
+  });
   await h.owner.clearCache();
   await flush();
   for (const id of ids)

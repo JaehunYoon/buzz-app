@@ -187,7 +187,7 @@ it("does not adopt another surface's uncertain change", async () => {
   expect(f.save).not.toHaveBeenCalled();
 });
 
-it.each(["authority", "owner", "label"])(
+it.each(["authority", "owner"])(
   "rejects a Private share after losing %s",
   async (change) => {
     const f = fixture();
@@ -195,13 +195,22 @@ it.each(["authority", "owner", "label"])(
     else if (change === "owner") {
       const channel = f.channels[0];
       if (channel) channel.creator = "b".repeat(64);
-    } else f.setBase({ labels: [] });
+    }
     await expect(shareSoloChatAccess(f.session, id, f)).rejects.toThrow(
       "general access",
     );
     expect(f.save).not.toHaveBeenCalled();
   },
 );
+
+it("shares a chat that carries no Solo label", async () => {
+  const f = fixture();
+  f.setBase({ labels: [] });
+  const base = await shareSoloChatAccess(f.session, id, f);
+  await shareSoloChatAccess(f.session, id, { ...f, confirmed: base });
+  expect(f.onAccessChanged).toHaveBeenCalledOnce();
+  expect(f.save).toHaveBeenCalledOnce();
+});
 
 it("a changed draft is checked again immediately before dispatch", async () => {
   const f = fixture();

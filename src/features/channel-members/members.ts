@@ -67,11 +67,15 @@ export function canAddToDirectMessage(
 export function canShareSoloChat(
   session: RelaySession,
   channel?: ChannelSummary,
+  /** Once a share starts: the person it adds makes the chat a channel by the
+   * people rule, so the rest of the share accepts that. */
+  sharing = false,
 ) {
   return !!(
     session.viewer &&
     session.outbox?.supports(9000) &&
-    channel?.channelType === "solo" &&
+    (channel?.channelType === "solo" ||
+      (sharing && channel?.channelType === "stream")) &&
     !channel.readOnly &&
     !channel.cached &&
     !channel.archived &&
@@ -264,11 +268,12 @@ async function addOneMember(
   if (!keyPattern.test(pubkey))
     throw new Error("Choose a valid person or agent.");
   const channel = () => channelOf(session, channelId);
+  let sharing = false;
   const checkAccess = () => {
     signal.throwIfAborted();
     if (
       !(soloParticipant
-        ? canShareSoloChat(session, channel())
+        ? canShareSoloChat(session, channel(), sharing)
         : canAddMembers(session, channel()))
     )
       throw new Error(
@@ -280,6 +285,7 @@ async function addOneMember(
       );
   };
   checkAccess();
+  sharing = true;
   const outbox = session.outbox;
   if (!outbox) throw new Error("Member additions are unavailable.");
   await outbox.ready();

@@ -29,6 +29,7 @@ import {
 import {
   SOLO_ACCESS_DISCLOSURE,
   SOLO_LABEL,
+  SOLO_NAMED_LABEL,
   soloLabels,
   soloRetainedAccessWarning,
 } from "./labels";
@@ -61,6 +62,9 @@ export function canConvertToChannel(
 
 const withoutSolo = (labels: readonly string[] | undefined) =>
   (labels ?? []).filter((label) => label !== SOLO_LABEL);
+// A rename on save marks the name chosen, so a matching attempt may add it.
+const withoutNamed = (labels: readonly string[] | undefined) =>
+  (labels ?? []).filter((label) => label !== SOLO_NAMED_LABEL);
 
 function matchesConversion(base: ChannelDetails, receipt: ChatConversion) {
   return (
@@ -119,7 +123,10 @@ export function ConvertToChannel({
     conversionAttempt.draft.name === (receipt?.draft.name ?? base.name) &&
     conversionAttempt.draft.description === base.description &&
     conversionAttempt.draft.ttlSeconds === base.ttlSeconds &&
-    sameLabels(conversionAttempt.draft.labels, withoutSolo(base.labels))
+    sameLabels(
+      withoutNamed(conversionAttempt.draft.labels),
+      withoutNamed(withoutSolo(base.labels)),
+    )
   );
   const eligible = !!base?.canEdit && soloLabels(base.labels);
   // Another details surface may have confirmed the same publication and retired

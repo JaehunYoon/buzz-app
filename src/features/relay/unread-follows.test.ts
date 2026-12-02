@@ -88,8 +88,8 @@ async function setup(
     list: () => ({
       status: "ready" as const,
       channels: [
-        { id: "c0", name: "Zero", members: [viewer] },
-        { id: "c1", name: "One", members: [viewer] },
+        { id: "c0", name: "Zero", members: [viewer, peer] },
+        { id: "c1", name: "One", members: [viewer, peer] },
         { id: "dm", name: "Peer", members: [viewer, peer], channelType: "dm" },
       ],
     }),

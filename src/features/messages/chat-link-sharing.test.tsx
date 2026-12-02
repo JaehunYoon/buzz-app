@@ -129,10 +129,24 @@ async function fixture(
       query: async (filters: readonly ReadFilter[]) => {
         onQuery?.(filters);
         return [
+          // A chat holds only the viewer and agents, so a chat already shared
+          // with the destination's member shares it with an agent.
+          ...(options.shared
+            ? [
+                signed(person, {
+                  kind: 0,
+                  created_at: clock,
+                  content: JSON.stringify({ name: "Helper", is_agent: true }),
+                  tags: [],
+                }),
+              ]
+            : []),
           ...metadataEvents.values(),
           metadata(relay, destination, "Team", clock, [
             ["t", options.destinationType ?? "stream"],
-            ["private"],
+            // With only the viewer in it, a channel is a chat unless it is
+            // Public; an empty channel is one nobody else has joined yet.
+            [options.alone ? "public" : "private"],
           ]),
           ...[...members].flatMap(([id, keys]) => [
             signed(relay, {
@@ -184,6 +198,17 @@ async function fixture(
   await vi.waitFor(() =>
     expect(owner.session.channels.list().channels).toHaveLength(members.size),
   );
+  if (options.shared) {
+    // Until the helper's profile loads, it counts as a person.
+    await owner.session.profiles.ensure([person.pubkey]);
+    await vi.waitFor(() =>
+      expect(
+        owner.session.channels
+          .list()
+          .channels.find((channel) => channel.id === source)?.channelType,
+      ).toBe("solo"),
+    );
+  }
   const key = `draft:${destination}${thread ? `:thread:${root}` : ""}`;
   writeView(
     owner.session.scope,

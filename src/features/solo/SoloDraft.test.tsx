@@ -1051,7 +1051,7 @@ for (const [title, pick] of [
     await waitFor(() =>
       expect(onFailed).toHaveBeenCalledWith(
         id,
-        expect.stringMatching(/\. Your message is back in New chat\.$/),
+        expect.stringMatching(/\. Your message is back in New message\.$/),
       ),
     );
     expect(screen.getByRole("textbox")).toHaveTextContent("Ask @Outside agent");
@@ -1066,7 +1066,7 @@ for (const [title, pick] of [
       [outside],
     );
   });
-it("a refused start keeps an agent picked in New chat while it was starting", async () => {
+it("a refused start keeps an agent picked in New message while it was starting", async () => {
   const test = setup(),
     onStarted = vi.fn(),
     onFailed = vi.fn(),
@@ -1098,7 +1098,7 @@ it("a refused start keeps an agent picked in New chat while it was starting", as
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
   first.unmount();
-  // While the start is pending, the cleared New chat gets a new pick.
+  // While the start is pending, the cleared New message gets a new pick.
   render(view());
   await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
   await user.click(
@@ -1109,7 +1109,7 @@ it("a refused start keeps an agent picked in New chat while it was starting", as
   await waitFor(() =>
     expect(onFailed).toHaveBeenCalledWith(
       expect.any(String),
-      expect.stringMatching(/\. Your message is back in New chat\.$/),
+      expect.stringMatching(/\. Your message is back in New message\.$/),
     ),
   );
   expect(screen.getByRole("textbox")).toHaveTextContent("Ask @Outside agent");
@@ -2395,7 +2395,7 @@ it.each([false, true])(
         "name",
         explicit ? "Chosen title" : "Original #design prompt",
       ]);
-      expect(created?.tags).toContainEqual(["t", SOLO_LABEL]);
+      expect(created?.tags).not.toContainEqual(["t", SOLO_LABEL]);
       expect(created?.tags.some(([key]) => key === "about")).toBe(false);
       expect(created?.tags).toContainEqual(["ttl", "600"]);
       expect(publish.mock.calls.map(([event]) => event.kind)).toEqual([

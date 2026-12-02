@@ -85,14 +85,11 @@ const confirm = () => screen.getByRole("button", { name: "Save changes" });
 async function ready() {
   await waitFor(() => expect(confirm()).toBeEnabled());
 }
-it("a chat without the Solo label has no lifetime settings", async () => {
+it("a chat without the Solo label still offers lifetime settings", async () => {
   const h = setup(false);
-  await waitFor(() =>
-    expect(screen.queryByText("Loading chat details…")).toBeNull(),
-  );
-  expect(screen.queryByRole("heading", { name: "Lifetime" })).toBeNull();
-  expect(screen.queryByRole("radio", { name: /^Temporary/ })).toBeNull();
-  expect(confirm()).toBeDisabled();
+  await ready();
+  expect(screen.getByRole("radio", { name: /^Temporary/ })).toBeChecked();
+  expect(screen.getByRole("radio", { name: /^Ongoing/ })).toBeVisible();
   expect(h.sign).not.toHaveBeenCalled();
 });
 it.each(["visit", "unmount"])(

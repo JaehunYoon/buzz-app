@@ -53,11 +53,13 @@ async function deviceSearch(
   vi.useFakeTimers();
   const relay = keypair();
   const viewer = keypair();
+  // A person besides the viewer makes #crew a channel; alone it is a chat.
+  const teammate = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const known = message(viewer, "crew", "deploy rollback notes", 1700000050);
   const discovery = [
     metadata(relay, "crew", options.channelName ?? "crew"),
-    roster(relay, "crew", [viewer.pubkey]),
+    roster(relay, "crew", [viewer.pubkey, teammate.pubkey]),
     known,
   ];
   const owner = createRelaySession({

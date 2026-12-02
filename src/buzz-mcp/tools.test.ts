@@ -690,7 +690,8 @@ it("stamps a subthread reply anywhere in the session's task subthread", async ()
   expect(published[1]?.tags.slice(0, 3)).toEqual([
     ["h", "chan"],
     ["e", root, "", "root"],
-    ["e", inTask.id, "", "reply"],
+    // Subthreads are the deepest level: the reply joins the task subthread.
+    ["e", nested, "", "reply"],
   ]);
 });
 

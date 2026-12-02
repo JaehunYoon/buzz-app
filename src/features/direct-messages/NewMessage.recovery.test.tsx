@@ -1447,9 +1447,7 @@ it("keeps files alone as a waiting draft for whom they were", async () => {
   await t.user.click(screen.getByRole("button", { name: "Remove Avery" }));
   writeView(scope, waiting([another]), "To Zoe");
   await choose("Zoe");
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("To Zoe"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("To Zoe"));
   expect(photoChip()).not.toBeInTheDocument();
   expect(readView(scope, waiting([other]), null)).not.toBeNull();
   expect(filesOf(waiting([other])).snapshot()).toHaveLength(1);
@@ -1511,7 +1509,7 @@ it("offers only removal for a file whose type the relay refuses while a DM waits
         rejectUpload = reject;
       }),
   );
-  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await t.user.click(await option("Avery"));
   await f.attach();
   await waitFor(() => expect(f.uploadForNewChat).toHaveBeenCalledOnce());
   try {

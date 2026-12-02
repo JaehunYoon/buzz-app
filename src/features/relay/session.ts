@@ -1489,8 +1489,13 @@ export function createRelaySession(
     subscribeList(listener: () => void) {
       const offChannels = channels.queries.subscribeList(listener);
       const offActivity = channelActivity.subscribe(listener);
-      const offProfiles = profiles.queries.subscribe(listener);
-      const offAgents = agentChoices.subscribe(listener);
+      // Profiles and agents decide chats by the people rule; a disposing
+      // session's stores still notify, so they stop with it.
+      const live = () => {
+        if (!closed) listener();
+      };
+      const offProfiles = profiles.queries.subscribe(live);
+      const offAgents = agentChoices.subscribe(live);
       return () => {
         offChannels();
         offActivity();

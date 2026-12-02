@@ -328,6 +328,7 @@ describe("a move into a named channel with a picture", () => {
       (async () => []) as never,
       () => undefined,
       undefined,
+      undefined,
       { load, save: saveSpy } as never,
     );
     return { service, load, save: saveSpy, base };

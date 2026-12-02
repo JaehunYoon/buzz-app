@@ -26,6 +26,7 @@ import type { SidebarPreferences } from "../../features/relay/sidebar-preference
 afterEach(cleanup);
 
 const noTyping = Object.freeze([]);
+const noAgentChoices = Object.freeze({ identities: [], selectable: [] });
 
 function owner(profiles = new Map<string, Profile>()) {
   const listeners = new Set<() => void>();
@@ -77,6 +78,11 @@ function owner(profiles = new Map<string, Profile>()) {
         typing: [],
         trimmed: 0,
       }),
+    },
+    // This device owns no agents.
+    agentChoices: {
+      snapshot: () => noAgentChoices,
+      subscribe: () => () => {},
     },
     media: (url: string) => `media:${url}`,
     profiles: {
@@ -934,8 +940,13 @@ describe("conversation identity", () => {
   ])(
     "marks a named conversation by who's in it and who can read it: $case",
     ({ members, visibility, joinRole, mark }) => {
+      // Profiles are loaded: until they are, a private member reads as pending.
       const { session } = viewer(
-        new Map([[agent, { name: "Scout", isAgent: true }]]),
+        new Map<string, Profile>([
+          [agent, { name: "Scout", isAgent: true }],
+          [tom, { name: "Tom" }],
+          [molly, { name: "Molly" }],
+        ]),
       );
       render(
         <ChannelSidebarItem

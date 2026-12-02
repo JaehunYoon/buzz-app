@@ -33,7 +33,7 @@ afterEach(() => {
 
 const rowsOf = (
   result: { current: ReturnType<typeof useSidebarFilters> },
-  key = "channels",
+  key = "solo",
 ) =>
   result.current
     .find((section) => section.key === key)
@@ -62,7 +62,7 @@ it("keeps the open conversation and ones that need you, and expires idle activit
     ({ current, mode }) =>
       useSidebarFilters(
         sections,
-        { channels: mode },
+        { solo: mode },
         current,
         new Set(["waiting"]),
         noUnreads,
@@ -79,8 +79,8 @@ it("keeps the open conversation and ones that need you, and expires idle activit
   expect(rowsOf(result)).toEqual(["quiet", "waiting"]);
   rerender({ current: "quiet", mode: "all" });
   expect(rowsOf(result)).toEqual(["fresh", "old", "quiet", "waiting"]);
-  expect(result.current.find(({ key }) => key === "channels")?.allRows).toEqual(
-    sections.find(({ key }) => key === "channels")?.rows,
+  expect(result.current.find(({ key }) => key === "solo")?.allRows).toEqual(
+    sections.find(({ key }) => key === "solo")?.rows,
   );
   unmount();
   expect(vi.getTimerCount()).toBe(0);
@@ -95,7 +95,7 @@ it("reschedules activity deadlines beyond the browser timeout limit", () => {
   const { result, unmount } = renderHook(() =>
     useSidebarFilters(
       sections,
-      { channels: "active" },
+      { solo: "active" },
       undefined,
       none,
       noUnreads,
@@ -124,12 +124,12 @@ it("uses each section's saved window", () => {
     ({ seconds }) =>
       useSidebarFilters(
         sections,
-        { channels: "active" },
+        { solo: "active" },
         undefined,
         none,
         noUnreads,
         undefined,
-        { channels: seconds },
+        { solo: seconds },
       ),
     { initialProps: { seconds: age } },
   );
@@ -149,7 +149,7 @@ it("preserves unknown activity until a successful read", () => {
     ({ ready }) =>
       useSidebarFilters(
         sections,
-        { channels: "active" },
+        { solo: "active" },
         undefined,
         none,
         noUnreads,
@@ -179,7 +179,7 @@ it("shows only unreads, keeping the open conversation and ones that need you", (
     ({ unread, mode }) =>
       useSidebarFilters(
         sections,
-        { channels: mode, dms: mode },
+        { solo: mode, dms: mode },
         "open",
         new Set(["waiting"]),
         unread,

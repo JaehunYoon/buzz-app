@@ -324,7 +324,10 @@ it("shows only chats and the Plugins card under a plugin restriction and restore
   await user.click(newMessageButton());
   expect(f.open).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      route: { version: 1, params: "new-message" },
+      route: {
+        version: 1,
+        params: { kind: "new-message", at: expect.any(Number) },
+      },
     }),
   );
   act(() => publish([]));
@@ -1398,9 +1401,8 @@ it("creates the workspace without opening a chat when an independent openWorkspa
   );
   const user = userEvent.setup();
   try {
-    await user.click(screen.getByRole("button", { name: "New options" }));
     await user.click(
-      await screen.findByRole("menuitem", { name: "New workspace" }),
+      await screen.findByRole("button", { name: "New workspace" }),
     );
     const dialog = await screen.findByRole("dialog", {
       name: "New workspace",
@@ -1443,7 +1445,10 @@ it("gives an independent source native workspace controls while preserving Solo,
     }),
   });
   await preferences.queries.ensure();
-  Object.assign(h.session, { sidebarPreferences: preferences.queries });
+  Object.assign(h.session, {
+    sidebarPreferences: preferences.queries,
+    directMessages: { ...h.session.directMessages, available: true },
+  });
   h.roster(
     [
       ...h.session.channels
@@ -1506,7 +1511,7 @@ it("gives an independent source native workspace controls while preserving Solo,
   );
   const user = userEvent.setup();
   try {
-    await screen.findByRole("button", { name: "New chat in Work" });
+    await screen.findByRole("button", { name: "New message in Work" });
     await screen.findByRole("button", { name: "Work item" });
     const solo = view.container.querySelector<HTMLElement>(
       '[data-sidebar-section="solo"]',
@@ -1525,11 +1530,12 @@ it("gives an independent source native workspace controls while preserving Solo,
 
     // Ordinary Solo, Solo workspaces and mixed workspaces stay in place once.
     expect(within(solo).getByRole("button", { name: /^Chat$/ })).toBeVisible();
+    // The Messages section has no + of its own; New message starts every chat.
     expect(
-      within(solo).getByRole("button", { name: "New Solo chat" }),
-    ).toBeVisible();
+      within(solo).queryByRole("button", { name: "New Solo chat" }),
+    ).toBeNull();
     expect(
-      within(workGroup).getByRole("button", { name: "New chat in Work" }),
+      within(workGroup).getByRole("button", { name: "New message in Work" }),
     ).toBeVisible();
     expect(
       within(workGroup).getByRole("button", { name: /^Filed chat$/ }),
@@ -1577,22 +1583,33 @@ it("gives an independent source native workspace controls while preserving Solo,
       within(workGroup).getByRole("button", { name: /^Filed chat$/ }),
     ).toBeVisible();
 
-    // Close Items; Solo navigation and host New chat remain usable.
+    // Close Items; Solo navigation and host New message remain usable.
     await user.click(
       within(items).getByLabelText("Items", { selector: "summary" }),
     );
     expect(within(items).queryByRole("button", { name: "Owned" })).toBeNull();
     await user.click(
-      within(solo).getByRole("button", { name: "New Solo chat" }),
+      within(workGroup).getByRole("button", { name: "New message in Work" }),
     );
-    expect(open).toHaveBeenLastCalledWith(soloDraftTarget(h.scope));
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        route: {
+          version: 1,
+          params: {
+            kind: "new-message",
+            workspace: "work",
+            at: expect.any(Number),
+          },
+        },
+      }),
+    );
 
     // Reopen Items, close Solo; Items navigation and source New action remain usable.
     await user.click(
       within(items).getByLabelText("Items", { selector: "summary" }),
     );
     await user.click(
-      within(solo).getByLabelText("Solo", { selector: "summary" }),
+      within(solo).getByLabelText("Messages", { selector: "summary" }),
     );
     expect(within(solo).queryByRole("button", { name: /^Chat$/ })).toBeNull();
     await user.click(within(items).getByRole("button", { name: "New item" }));

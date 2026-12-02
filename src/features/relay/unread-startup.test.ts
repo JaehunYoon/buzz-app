@@ -99,9 +99,10 @@ function setup(count = 1, snapshot = false, initial?: ReadJournal) {
   const ids = Array.from({ length: count }, (_, i) =>
     i === 0 ? "other" : `room-${i}`,
   );
+  // A teammate is a member, so these are channels rather than chats.
   receive(
     ids.flatMap((id) => [
-      roster(relay, id, [viewer.pubkey], 10),
+      roster(relay, id, [viewer.pubkey, peer.pubkey], 10),
       metadata(relay, id, id, 10),
     ]),
   );

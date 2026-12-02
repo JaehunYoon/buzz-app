@@ -303,6 +303,7 @@ function combined(initialCanvas = "Original Canvas") {
     description = "",
     name = "Plan";
   let labels: string[][] = [["t", SOLO_LABEL]];
+  let role = "owner";
   const record = (kind: number, tags: string[][]) =>
     signed(relay, {
       kind,
@@ -319,8 +320,8 @@ function combined(initialCanvas = "Original Canvas") {
       ["private"],
       ...(ttl === undefined ? [] : [["ttl", String(ttl)]]),
     ]),
-    record(39001, [["p", viewer.pubkey, "owner"]]),
-    record(39002, [["p", viewer.pubkey, "", "owner"]]),
+    record(39001, role === "member" ? [] : [["p", viewer.pubkey, role]]),
+    record(39002, [["p", viewer.pubkey, "", role]]),
   ]);
   const sign = vi.fn(async (template: EventTemplate) =>
     signed(viewer, template),
@@ -394,6 +395,10 @@ function combined(initialCanvas = "Original Canvas") {
     },
     convert: () => {
       labels = [];
+      clock++;
+    },
+    demote: () => {
+      role = "member";
       clock++;
     },
   };
@@ -515,7 +520,7 @@ it("remount checks uncertain lifetime without replaying confirmed Canvas; remain
   expect(h.publish).toHaveBeenCalledTimes(2);
 });
 
-it("rechecks Solo eligibility after recovery before saving another lifetime edit", async () => {
+it("rechecks edit authority after recovery before saving another lifetime edit", async () => {
   const h = combined();
   h.publish.mockRejectedValueOnce(new Error("Lost ack"));
   await editBoth();
@@ -530,7 +535,7 @@ it("rechecks Solo eligibility after recovery before saving another lifetime edit
   fireEvent.click(screen.getByRole("button", { name: "Check save status" }));
   await waitFor(() => expect(saveChanges()).toBeEnabled());
   expect(h.close).not.toHaveBeenCalled();
-  h.convert();
+  h.demote();
   h.publish.mockImplementationOnce(async () => h.saved(604800));
   fireEvent.click(screen.getByRole("radio", { name: /^Temporary/ }));
   fireEvent.click(saveChanges());
@@ -540,7 +545,7 @@ it("rechecks Solo eligibility after recovery before saving another lifetime edit
   );
   expect(h.sign).toHaveBeenCalledOnce();
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "no longer an editable Solo chat",
+    "You can no longer edit this conversation",
   );
   expect(screen.getByRole("textbox", { name: /^Instructions/ })).toHaveValue(
     "Next Canvas",

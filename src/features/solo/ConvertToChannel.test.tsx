@@ -15,7 +15,7 @@ import { finalizeEvent, getPublicKey, type EventTemplate } from "nostr-tools";
 import { createChannelDetails } from "../relay/channel-details";
 import { createRelaySession } from "../relay/session";
 import { PublishRejected } from "../relay/outbox";
-import { SOLO_LABEL } from "./labels";
+import { SOLO_LABEL, SOLO_NAMED_LABEL } from "./labels";
 import { chatConversion, conversionLabel } from "./conversion";
 import { ConvertToChannel, canConvertToChannel } from "./ConvertToChannel";
 
@@ -139,8 +139,10 @@ function setup(
     authority: (next: string) => {
       role = next;
     },
-    rename: (next = "Changed") => {
+    /** `chosen`: saved through details, which marks the name chosen. */
+    rename: (next = "Changed", chosen = false) => {
       name = next;
+      if (chosen) labels = [...labels, SOLO_NAMED_LABEL];
       clock++;
     },
     admission: (next: "member" | "guest") => {
@@ -494,7 +496,7 @@ it("blocks an empty name, then converts and checks an uncertain save under the c
   const check = await screen.findByRole("button", { name: "Check status" });
   expect(nameField()).toHaveValue("launch plan");
   expect(nameField()).toBeDisabled();
-  h.rename("launch plan");
+  h.rename("launch plan", true);
   h.converted();
   fireEvent.click(check);
   await waitFor(() => expect(h.close).toHaveBeenCalledOnce());

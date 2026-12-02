@@ -91,6 +91,13 @@ function relayQuery(
     ),
   ];
 }
+// A conversation with a person besides the viewer and their agents is a
+// channel. A roster of only the viewer is a Solo chat.
+const teammate = keypair();
+const withTeammate = (viewer: ReturnType<typeof keypair>) => [
+  viewer.pubkey,
+  teammate.pubkey,
+];
 const owners: ReturnType<typeof createRelaySession>[] = [];
 const visitSnapshot = { entry: { id: "visit" }, attempt: {} };
 const threadVisitSnapshot = { entry: { id: "thread-visit" }, attempt: {} };
@@ -132,7 +139,11 @@ async function page(
     authority = keypair();
   const channelId = "alpha";
   const events = [
-    roster(authority, channelId, [viewer.pubkey]),
+    roster(
+      authority,
+      channelId,
+      type === "solo" ? [viewer.pubkey] : withTeammate(viewer),
+    ),
     metadata(
       authority,
       channelId,
@@ -142,7 +153,7 @@ async function page(
         ? [["t", "stream"], ["private"], ["t", SOLO_LABEL]]
         : [["t", "stream"]],
     ),
-    roster(authority, "beta", [viewer.pubkey]),
+    roster(authority, "beta", withTeammate(viewer)),
     metadata(authority, "beta", "Beta", undefined, [["t", "stream"]]),
     roster(authority, "gamma", [viewer.pubkey]),
     metadata(authority, "gamma", "Gamma", undefined, [
@@ -742,9 +753,9 @@ it("opens the community's auto-join channel first when nothing is saved", async 
     authority = keypair();
   workspace(
     [
-      roster(authority, "alpha", [viewer.pubkey]),
+      roster(authority, "alpha", withTeammate(viewer)),
       metadata(authority, "alpha", "Alpha", undefined, [["t", "stream"]]),
-      roster(authority, "beta", [viewer.pubkey]),
+      roster(authority, "beta", withTeammate(viewer)),
       metadata(authority, "beta", "Beta", undefined, [
         ["t", "stream"],
         ["auto_join"],
@@ -766,7 +777,10 @@ it("hands the community roster to Channel settings and follows the republished f
       ["public"],
       ...extra,
     ]);
-  const events = [roster(authority, id, [viewer.pubkey]), open(1_700_000_000)];
+  const events = [
+    roster(authority, id, withTeammate(viewer)),
+    open(1_700_000_000),
+  ];
   const ensure = vi.fn(() => () => {});
   workspace(events, viewer, authority, {
     membership: {
@@ -815,7 +829,7 @@ it("selects a default channel the relay adds after the page opened", async () =>
   expect(screen.queryByRole("textbox")).toBeNull();
   // A 44100 membership hint resolves the channel through the same store entry.
   events.push(
-    roster(authority, "beta", [viewer.pubkey]),
+    roster(authority, "beta", withTeammate(viewer)),
     metadata(authority, "beta", "Beta", undefined, [
       ["t", "stream"],
       ["auto_join"],
@@ -829,13 +843,13 @@ it("keeps the channel being read when a default channel arrives later", async ()
   const viewer = keypair(),
     authority = keypair();
   const events: RelayEvent[] = [
-    roster(authority, "alpha", [viewer.pubkey]),
+    roster(authority, "alpha", withTeammate(viewer)),
     metadata(authority, "alpha", "Alpha", undefined, [["t", "stream"]]),
   ];
   const { owner } = workspace(events, viewer, authority);
   await screen.findByRole("textbox", { name: "Message #Alpha" });
   events.push(
-    roster(authority, "beta", [viewer.pubkey]),
+    roster(authority, "beta", withTeammate(viewer)),
     metadata(authority, "beta", "Beta", undefined, [
       ["t", "stream"],
       ["auto_join"],
@@ -855,7 +869,7 @@ it("keeps the computed channel across a New message draft opened and closed mean
   const viewer = keypair(),
     authority = keypair();
   const events: RelayEvent[] = [
-    roster(authority, "alpha", [viewer.pubkey]),
+    roster(authority, "alpha", withTeammate(viewer)),
     metadata(authority, "alpha", "Alpha", undefined, [["t", "stream"]]),
   ];
   const { owner, scope, visit } = workspace(events, viewer, authority);
@@ -863,7 +877,7 @@ it("keeps the computed channel across a New message draft opened and closed mean
   visit(soloDraftTarget(scope));
   await screen.findByRole("region", { name: "New message" });
   events.push(
-    roster(authority, "beta", [viewer.pubkey]),
+    roster(authority, "beta", withTeammate(viewer)),
     metadata(authority, "beta", "Beta", undefined, [
       ["t", "stream"],
       ["auto_join"],
@@ -1520,9 +1534,9 @@ it("keeps another channel's tabs resolved after that channel is archived", async
   const beta = (at: number, extra: string[][] = []) =>
     metadata(authority, "beta", "Beta", at, [["t", "stream"], ...extra]);
   const events = [
-    roster(authority, "alpha", [viewer.pubkey]),
+    roster(authority, "alpha", withTeammate(viewer)),
     metadata(authority, "alpha", "Alpha", undefined, [["t", "stream"]]),
-    roster(authority, "beta", [viewer.pubkey]),
+    roster(authority, "beta", withTeammate(viewer)),
     beta(1_700_000_000),
   ];
   const { owner } = workspace(events, viewer, authority);

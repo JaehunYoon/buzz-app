@@ -58,9 +58,12 @@ function setup(
 ) {
   const viewer = keypair(),
     relay = keypair(),
-    person = keypair();
+    person = keypair(),
+    // Someone else in a channel; with only the viewer and agents it's a chat.
+    mate = keypair();
   const id = "11111111-1111-4111-8111-111111111111";
-  let members = [viewer.pubkey];
+  const others = type === "stream" ? [mate.pubkey] : [];
+  let members = [viewer.pubkey, ...others];
   let personRole: string | undefined;
   let clock = 1700000000;
   let fail = "";
@@ -269,11 +272,11 @@ function setup(
       failRoster = value;
     },
     removePerson: () => {
-      members = [viewer.pubkey];
+      members = [viewer.pubkey, ...others];
       clock++;
     },
     confirmPerson: (role?: string) => {
-      members = [viewer.pubkey, person.pubkey];
+      members = [viewer.pubkey, ...others, person.pubkey];
       personRole = role;
       clock++;
     },
@@ -289,7 +292,7 @@ function setup(
       foreign = true;
     },
     removeViewer: () => {
-      members = [];
+      members = [...others];
       clock++;
     },
     setAgent: async () => {
@@ -1353,9 +1356,11 @@ it.each([false, true])(
 function batchSetup(applyAll = true) {
   const viewer = keypair(),
     relay = keypair(),
-    agent = keypair();
+    agent = keypair(),
+    // Someone else in the channel; with only the viewer and agents it's a chat.
+    mate = keypair();
   const id = "33333333-3333-4333-8333-333333333333";
-  let members = [viewer.pubkey];
+  let members = [viewer.pubkey, mate.pubkey];
   let clock = 1700000000;
   let records: readonly OutgoingEvent[] = [];
   const published: RelayEvent[] = [];

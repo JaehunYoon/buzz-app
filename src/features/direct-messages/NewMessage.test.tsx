@@ -1421,11 +1421,13 @@ it("files a message begun from Favorites in Favorites once it is delivered", asy
   const t = setup();
   t.mount(undefined, undefined, undefined, true);
   await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
-  await t.user.type(screen.getByRole("textbox"), "Hello");
+  await t.user.type(composer(), "Hello");
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  // A new message makes its own conversation, so the id is the one it started.
+  const [started] = t.onStarted.mock.calls[0] ?? [];
   expect(t.sidebarPreferences.setStar).toHaveBeenCalledExactlyOnceWith(
-    channel,
+    started,
     true,
   );
 });
@@ -1470,12 +1472,12 @@ it("keeps each person's draft while another, or a new message, is shown", async 
   const now = Date.now();
   const view = t.mount(undefined, first.pubkey, now + 1);
   await screen.findByRole("button", { name: "Remove Person 1" });
-  await t.user.type(screen.getByRole("textbox"), "For one");
+  await t.user.type(composer(), "For one");
   // Messaging someone else never takes over the draft shown.
   view.readdress(third.pubkey, now + 2);
   await screen.findByRole("button", { name: "Remove Person 3" });
-  expect(screen.getByRole("textbox")).toHaveTextContent(/^$/);
-  await t.user.type(screen.getByRole("textbox"), "For three");
+  expect(composer()).toHaveTextContent(/^$/);
+  await t.user.type(composer(), "For three");
   // A new message starts empty, and both drafts wait for their people.
   view.readdress([], now + 3);
   await waitFor(() =>
@@ -1483,24 +1485,18 @@ it("keeps each person's draft while another, or a new message, is shown", async 
       screen.queryByRole("button", { name: /^Remove Person/ }),
     ).not.toBeInTheDocument(),
   );
-  expect(screen.getByRole("textbox")).toHaveTextContent(/^$/);
+  expect(composer()).toHaveTextContent(/^$/);
   view.readdress(first.pubkey, now + 4);
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("For one"));
   // Choosing people in To shows their waiting draft too.
   await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
   await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("For three"));
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
   expect(t.messages.send.mock.calls[0]?.[1]).toBe("For three");
   view.readdress(first.pubkey, now + 5);
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("For one"));
 });
 
 it("sends someone named outside the new DM as a reference", async () => {
@@ -1541,7 +1537,7 @@ it("keeps a draft for whom it was while its recipient is replaced", async () => 
   writeView(scope, waiting(third), "For three");
   const view = t.mount(undefined, first.pubkey, now + 1);
   await screen.findByRole("button", { name: "Remove Person 1" });
-  await t.user.type(screen.getByRole("textbox"), "For one");
+  await t.user.type(composer(), "For one");
   // Emptying To to replace someone keeps the draft theirs, so Drafts & sent
   // still lists it for them.
   await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
@@ -1551,34 +1547,24 @@ it("keeps a draft for whom it was while its recipient is replaced", async () => 
   // Picking someone with a waiting draft shows it, and this one waits for
   // the person it was for, never in a slot of its own.
   await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("For three"));
   expect(readView(scope, waiting(first), null)).not.toBeNull();
   // Doing it again keeps each draft.
   await t.user.click(screen.getByRole("button", { name: "Remove Person 3" }));
   await t.user.click(await screen.findByRole("option", { name: "Person 4" }));
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("For four"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("For four"));
   view.readdress(first.pubkey, now + 2);
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("For one"));
   view.readdress(third.pubkey, now + 3);
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("For three"));
   // Replacing the recipient with someone who has no draft addresses it to
   // them.
   await t.user.click(screen.getByRole("button", { name: "Remove Person 3" }));
   await t.user.click(await screen.findByRole("option", { name: "Person 5" }));
   await screen.findByRole("button", { name: "Remove Person 5" });
-  expect(screen.getByRole("textbox")).toHaveTextContent("For three");
+  expect(composer()).toHaveTextContent("For three");
   view.readdress(third.pubkey, now + 4);
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent(/^$/),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent(/^$/));
   expect(mentionDraft(readView(scope, waiting(fifth), null)).text).toBe(
     "For three",
   );
@@ -1595,9 +1581,7 @@ it("moves an earlier build's single draft under its recipients", async () => {
   ]);
   t.mount();
   await screen.findByRole("button", { name: "Remove Person 1" });
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("Legacy"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("Legacy"));
   expect(readView(scope, "direct-message:new-draft", null)).toBeNull();
   expect(
     mentionDraft(readView(scope, `direct-message:draft:${first.pubkey}`, null))
@@ -1613,23 +1597,17 @@ it("addresses an earlier build's draft to nobody, or keeps it for a new message"
   writeView(scope, "direct-message:new-draft", "Old");
   writeView(scope, `direct-message:draft:${third.pubkey}`, "For three");
   const view = t.mount();
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("Old"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("Old"));
   // Someone with a draft of their own shows it; the old one returns with a
   // new message.
   await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("For three"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("For three"));
   view.readdress([], now + 1);
-  await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent("Old"),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent("Old"));
   // Someone without one takes it.
   await t.user.click(await screen.findByRole("option", { name: "Person 4" }));
   await screen.findByRole("button", { name: "Remove Person 4" });
-  expect(screen.getByRole("textbox")).toHaveTextContent("Old");
+  expect(composer()).toHaveTextContent("Old");
   expect(
     mentionDraft(readView(scope, `direct-message:draft:${fourth.pubkey}`, null))
       .text,

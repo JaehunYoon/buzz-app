@@ -1072,7 +1072,8 @@ function fixture(
       "room",
       [
         viewer.pubkey,
-        alice.pubkey,
+        // Only you and agents are in a Solo chat; a person makes it a channel.
+        ...(options.soloChannel ? [] : [alice.pubkey]),
         ...(options.memberAgents ? [agent.pubkey] : []),
         ...(options.memberAgents === 2 ? [profileAgent.pubkey] : []),
       ],
@@ -1087,6 +1088,10 @@ function fixture(
           ]),
     ]),
     profile(alice, { name: "Alice", picture: alicePicture }),
+    // A Solo chat's agents are known by their profiles, or they'd count as people.
+    ...(options.soloChannel && options.memberAgents
+      ? [profile(agent, { name: "Scout", is_agent: true })]
+      : []),
     ...roots,
     mention,
     reply,
@@ -1102,7 +1107,7 @@ function fixture(
       : []),
     ...(options.withSolo
       ? [
-          roster(relayKey, "solo-room", [viewer.pubkey, alice.pubkey], 10),
+          roster(relayKey, "solo-room", [viewer.pubkey], 10),
           metadata(relayKey, "solo-room", "Notes", 10, [
             ["t", "stream"],
             ["private"],
@@ -3677,13 +3682,6 @@ it.each([true, false])(
   "Inbox activity replies preserve shared recipient policy (solo=%s)",
   async (soloChannel) => {
     const h = fixture({ withWriter: true, soloChannel, memberAgents: 1 });
-    if (soloChannel)
-      writeView(h.owner.session.scope, "draft:room", {
-        text: "@Scout Respond to this",
-        recipients: [
-          { pubkey: h.agent.pubkey, name: "Scout", start: 0, end: 6 },
-        ],
-      });
     render(h.view);
     await screen.findByText("Please review this");
     await chooseFilter("Mentions");
@@ -3692,11 +3690,11 @@ it.each([true, false])(
         name: soloChannel ? "Open Alice in Design" : "Open Alice in #Design",
       }),
     );
+    // A chat has threads like any conversation, so Inbox opens the thread.
     const editor = await screen.findByRole("textbox", {
-      name: soloChannel ? "Message this conversation" : "Reply to thread",
+      name: "Reply to thread",
     });
-    if (!soloChannel)
-      fireEvent.change(editor, { target: { value: "Respond to this" } });
+    fireEvent.change(editor, { target: { value: "Respond to this" } });
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Send message" }),
@@ -3717,34 +3715,24 @@ it.each([true, false])(
     const sent = h.published[0];
     if (!sent) throw Error("Missing publication");
     expect(sent.tags).toContainEqual(["h", "room"]);
-    // A Solo chat is flat: Inbox replies continue it at the top level.
-    expect(sent.tags.some(([name]) => name === "e")).toBe(!soloChannel);
-    if (!soloChannel)
-      expect(sent.tags).toContainEqual(["e", h.mention.id, "", "reply"]);
-    expect(sent.tags.filter(([name]) => name === "p")).toEqual(
-      soloChannel ? [["p", h.agent.pubkey]] : [],
-    );
+    expect(sent.tags).toContainEqual(["e", h.mention.id, "", "reply"]);
+    // Agents follow a reply by its thread; it names no one.
+    expect(sent.tags.filter(([name]) => name === "p")).toEqual([]);
   },
 );
-it("Inbox Solo chat activity shared with a person sends without a tag", async () => {
-  const h = fixture({
-    withWriter: true,
-    soloChannel: true,
-    memberAgents: 2,
-  });
-  writeView(h.owner.session.scope, "draft:room", {
-    text: "No tag needed",
-    recipients: [],
-  });
+it("Inbox activity in a conversation with a person and agents replies without a tag", async () => {
+  const h = fixture({ withWriter: true, memberAgents: 2 });
   render(h.view);
   await screen.findByText("Please review this");
   await chooseFilter("Mentions");
-  fireEvent.click(screen.getByRole("button", { name: "Open Alice in Design" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Open Alice in #Design" }),
+  );
+  // Alice is a member, so the viewer isn't alone with agents: a channel.
   const editor = await screen.findByRole("textbox", {
-    name: "Message this conversation",
+    name: "Reply to thread",
   });
-  expect(editor).toHaveValue("No tag needed");
-  // Alice is a member, so the viewer isn't alone with agents.
+  fireEvent.change(editor, { target: { value: "No tag needed" } });
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled(),
   );
@@ -3781,7 +3769,7 @@ it("a Solo chat row includes ordinary agent responses under All, not DMs, keepin
   expect(screen.queryByText("Agent progress")).not.toBeInTheDocument();
 });
 
-it("Inbox keeps an open Solo chat timeline when a late reply regroups its mention", async () => {
+it("Inbox keeps an open chat's thread when a late reply regroups its mention", async () => {
   const h = fixture({
     withWriter: true,
     soloChannel: true,
@@ -3791,8 +3779,9 @@ it("Inbox keeps an open Solo chat timeline when a late reply regroups its mentio
   await screen.findByText("Please review this");
   await chooseFilter("Mentions");
   fireEvent.click(screen.getByRole("button", { name: "Open Alice in Design" }));
+  // A chat has threads like any conversation, so its mention opens one.
   const editor = await screen.findByRole("textbox", {
-    name: "Message this conversation",
+    name: "Reply to thread",
   });
   fireEvent.change(editor, { target: { value: "Draft in progress" } });
   act(() =>
@@ -3811,23 +3800,17 @@ it("Inbox keeps an open Solo chat timeline when a late reply regroups its mentio
     ).toBe(true),
   );
   await act(async () => {});
-  expect(
-    screen.getByRole("textbox", { name: "Message this conversation" }),
-  ).toHaveValue("Draft in progress");
-  expect(
-    screen.queryByRole("textbox", { name: "Reply to thread" }),
-  ).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Reply to thread" })).toHaveValue(
+    "Draft in progress",
+  );
   const [row] = rows();
   if (!row) throw Error("Missing regrouped row");
-  // Reselecting the regrouped row keeps its Solo chat timeline.
+  // Reselecting the regrouped row keeps its thread.
   fireEvent.click(within(row).getByRole("button", { name: /^Open / }));
   await act(async () => {});
-  expect(
-    screen.getByRole("textbox", { name: "Message this conversation" }),
-  ).toHaveValue("Draft in progress");
-  expect(
-    screen.queryByRole("textbox", { name: "Reply to thread" }),
-  ).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Reply to thread" })).toHaveValue(
+    "Draft in progress",
+  );
 });
 
 it.each(["preview", "name", "history"])(
@@ -5408,10 +5391,12 @@ it.each(["solo", "dm", "thread"] as const)(
     ).toBeTruthy();
     fireEvent.click(row);
     const detail = await findReader();
+    // Only a DM opens its timeline. A chat has threads like any conversation,
+    // so its reaction opens the thread of the message reacted to.
     const history = await within(detail).findByRole("region", {
-      name: kind === "thread" ? "Thread messages" : "Channel message history",
+      name: kind === "dm" ? "Channel message history" : "Thread messages",
     });
-    if (kind !== "thread") {
+    if (kind === "dm") {
       // jsdom has no layout, so the virtualized timeline's message visibility
       // is exercised in inbox-tabs.spec.mjs in both real browser engines.
       expect(history).toHaveAttribute("data-channel-timeline", channelId);
@@ -5425,9 +5410,10 @@ it.each(["solo", "dm", "thread"] as const)(
           history.querySelector(`[data-message-id="${target.id}"]`),
         ).toBeInTheDocument(),
       );
-      expect(
-        history.querySelector(`[data-message-id="${h.root?.id}"]`),
-      ).toBeInTheDocument();
+      if (kind === "thread")
+        expect(
+          history.querySelector(`[data-message-id="${h.root?.id}"]`),
+        ).toBeInTheDocument();
     }
   },
 );

@@ -1528,7 +1528,7 @@ it.each([
   },
 );
 
-it("creates a Solo chat in its single durable outbox command, with validated lifetime and name", () => {
+it("creates a chat in its single durable outbox command, with validated lifetime and name, and no Solo tag", () => {
   const h = setup();
   const id = "11111111-1111-4111-8111-111111111111";
   expect(h.service.available).toBe(true);
@@ -1545,16 +1545,13 @@ it("creates a Solo chat in its single durable outbox command, with validated lif
   });
   h.service.create(id, "Work");
   expect(h.outbox.send).toHaveBeenLastCalledWith(
-    command([["t", SOLO_LABEL]]),
+    command([]),
     undefined,
     undefined,
   );
   h.service.create(id, "Work", 600);
   expect(h.outbox.send).toHaveBeenLastCalledWith(
-    command([
-      ["ttl", "600"],
-      ["t", SOLO_LABEL],
-    ]),
+    command([["ttl", "600"]]),
     undefined,
     undefined,
   );
@@ -1562,7 +1559,6 @@ it("creates a Solo chat in its single durable outbox command, with validated lif
   expect(h.outbox.send).toHaveBeenLastCalledWith(
     command([
       ["ttl", "600"],
-      ["t", SOLO_LABEL],
       ["t", "buzz.session.named"],
     ]),
     undefined,
@@ -1627,7 +1623,6 @@ describe("starting a Solo chat", () => {
           ["name", "Work"],
           ["visibility", "private"],
           ["channel_type", "stream"],
-          ["t", SOLO_LABEL],
           ["p", agent],
         ],
       },

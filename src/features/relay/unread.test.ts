@@ -133,6 +133,12 @@ function setup(
   const emit = (events: readonly RelayEvent[]) => incoming(events);
   const grant = (id: string, time = 10) =>
     emit([
+      roster(relay, id, [viewer.pubkey, alice.pubkey], time),
+      metadata(relay, id, id, time),
+    ]);
+  // A chat: only the viewer is a member, so Alice posts as their agent.
+  const grantSolo = (id: string, time = 10) =>
+    emit([
       roster(relay, id, [viewer.pubkey], time),
       metadata(relay, id, id, time),
     ]);
@@ -147,6 +153,7 @@ function setup(
     storage,
     emit,
     grant,
+    grantSolo,
     target,
     snapshot: () => owner.session.unread.snapshot(target),
     journal: () => journal,
@@ -5049,7 +5056,7 @@ it("a DM thread's explicit read stops where its reader would", async () => {
 it("inbox groups a Solo chat's top-level timeline into one conversation, keeping its threads and channel posts separate", async () => {
   const h = setup();
   h.grant("room");
-  h.grant("chat");
+  h.grantSolo("chat");
   h.emit([
     metadata(h.relay, "chat", "Solo chat", 11, [
       ["t", "stream"],
@@ -5113,7 +5120,7 @@ it("inbox groups a Solo chat's top-level timeline into one conversation, keeping
 
 it("reading a Solo chat's timeline row takes one save however many responses it retains", async () => {
   const h = setup();
-  h.grant("chat");
+  h.grantSolo("chat");
   h.emit([
     metadata(h.relay, "chat", "Solo chat", 11, [
       ["t", "stream"],
@@ -5165,7 +5172,7 @@ it("reading a Solo chat's timeline row takes one save however many responses it 
 
 it("inbox describes a Solo chat row by its newest top-level message, not only its Inbox evidence", () => {
   const h = setup();
-  h.grant("chat");
+  h.grantSolo("chat");
   h.emit([
     metadata(h.relay, "chat", "Solo chat", 11, [
       ["t", "stream"],
@@ -5198,7 +5205,7 @@ it("inbox describes a Solo chat row by its newest top-level message, not only it
 
 it("inbox describes a row by its newest message within the same second", () => {
   const h = setup();
-  h.grant("chat");
+  h.grantSolo("chat");
   h.grant("dm");
   h.emit([
     metadata(h.relay, "chat", "Solo chat", 11, [
@@ -5296,7 +5303,7 @@ it("an inbox row counts its other unread messages by sender as their bylines nam
 
 it("inbox leaves a Solo chat message its attributed author deleted out of the row's preview", () => {
   const h = setup({}, true, undefined, true);
-  h.grant("chat");
+  h.grantSolo("chat");
   h.emit([
     metadata(h.relay, "chat", "Solo chat", 11, [
       ["t", "stream"],
@@ -5336,7 +5343,7 @@ it.each([true, false])(
   "inbox leaves a Solo chat root that has its own thread row out of the timeline row's preview (mentioned root: %s)",
   (mentioned) => {
     const h = setup();
-    h.grant("chat");
+    h.grantSolo("chat");
     h.emit([
       metadata(h.relay, "chat", "Solo chat", 11, [
         ["t", "stream"],
@@ -5370,7 +5377,7 @@ it.each([true, false])(
 
 it("inbox keeps a mentioned Solo chat root with its thread so reading the thread clears it", async () => {
   const h = setup();
-  h.grant("chat");
+  h.grantSolo("chat");
   h.emit([
     metadata(h.relay, "chat", "Solo chat", 11, [
       ["t", "stream"],

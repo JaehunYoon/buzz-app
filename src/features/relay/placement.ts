@@ -34,6 +34,9 @@ const placeable = (kind: number) => channelSourceKind(kind) && kind !== 40099;
 function servedChannel(filters: readonly ReadFilter[]) {
   let channel: string | undefined;
   for (const filter of filters) {
+    // A history read carries the channel's notices along; they place nothing.
+    if (filter.kinds?.length && filter.kinds.every((kind) => kind === 40099))
+      continue;
     const [only, ...rest] = filter["#h"] ?? [];
     if (
       !only ||

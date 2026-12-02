@@ -302,7 +302,6 @@ it.each([
   "already",
   "archiveDuringLoad",
   "readOnlyDuringLoad",
-  "convertedDuringLoad",
   "reconnectDuringLoad",
 ] as const)(
   "classifies through signed details, preserving labels (%s)",
@@ -351,7 +350,6 @@ it.each([
     const held =
       mode === "archiveDuringLoad" ||
       mode === "readOnlyDuringLoad" ||
-      mode === "convertedDuringLoad" ||
       mode === "reconnectDuringLoad";
     const started = deferred();
     const release = deferred();
@@ -389,19 +387,12 @@ it.each([
     if (held) {
       const operation = source.handle.classify(source.binding(), id);
       const rejected = expect(operation).rejects.toThrow(
-        mode === "reconnectDuringLoad"
-          ? /ended|abort/i
-          : mode === "convertedDuringLoad"
-            ? "no longer a Solo"
-            : "own active Solo",
+        mode === "reconnectDuringLoad" ? /ended|abort/i : "own active Solo",
       );
       try {
         await started.promise;
         if (mode === "reconnectDuringLoad") {
           h.reconnect();
-        } else if (mode === "convertedDuringLoad") {
-          labels = ["keep"];
-          events = [metadata(), ...events.slice(1)];
         } else {
           h.roster(
             h.session.channels.list().channels.map((channel) => ({

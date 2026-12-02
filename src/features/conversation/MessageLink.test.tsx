@@ -513,9 +513,11 @@ it("shows a completed channel link's current name through a rename, keeping cust
     relay = keypair();
   let clock = 100,
     name = "launch";
+  // Any rename records that the title is chosen, as a label on the channel.
+  let labels: string[][] = [["t", "stream"]];
   const events = () =>
     [
-      [39000, ["name", name], ["t", "stream"], ["public"]],
+      [39000, ["name", name], ...labels, ["public"]],
       [39001, ["p", viewer.pubkey, "owner"]],
       [39002, ["p", viewer.pubkey, "", "owner"]],
     ].map(([kind, ...tags]) =>
@@ -539,6 +541,8 @@ it("shows a completed channel link's current name through a rename, keeping cust
       sign: async (template) => signed(viewer, template),
       publish: async (event) => {
         name = event.tags.find(([key]) => key === "name")?.[1] ?? name;
+        const written = event.tags.filter(([key]) => key === "t");
+        if (written.length) labels = [["t", "stream"], ...written];
         clock++;
       },
     },
@@ -599,9 +603,14 @@ it("keeps a completed channel link's written name while the channel is unnamed o
     viewer = keypair(),
     relay = keypair();
   // The relay's roster arrives; its metadata, and so the name, never does.
+  // A teammate is in it, so it is a channel rather than a chat.
   const events = [
     [39001, ["p", viewer.pubkey, "owner"]],
-    [39002, ["p", viewer.pubkey, "", "owner"]],
+    [
+      39002,
+      ["p", viewer.pubkey, "", "owner"],
+      ["p", "c".repeat(64), "", "member"],
+    ],
   ].map(([kind, ...tags]) =>
     signed(relay, {
       kind: kind as number,

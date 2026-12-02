@@ -1713,118 +1713,20 @@ it.each(["ready", "error"] as const)(
 );
 
 // Every section starts conversations through New message.
-it.each(["Favorites"])(
-  "uses only the invoking section for placement (%s)",
-  async (section) => {
-    vi.stubGlobal("crypto", webcrypto);
-    const fromStarred = section === "Favorites";
-    const preferences = createSidebarPreferencesStore({
-      read: async () => ({
-        sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
-        assignments: { beta: "laptop" },
-        starred: ["alpha"],
-        muted: [],
-      }),
-      available: true,
-      write: async () => ({
-        sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
-        assignments: {},
-      }),
-      writeStar: async () => [],
-    });
-    await preferences.queries.ensure();
-    const h = fixture(preferences.queries);
-    const create = vi.fn(async () => "new-channel");
-    const kit = { status: "ready", entries: [] } as const;
-    h.session.channelKit = {
-      ...h.session.channelKit,
-      available: true,
-      ensure() {},
-      refresh: async () => {},
-      snapshot: () => kit,
-    };
-    h.session.channelCreation = {
-      ...h.session.channelCreation,
-      available: true,
-      create,
-    };
-    try {
-      render(h.view("beta"));
-      await screen.findByRole("button", { name: "More actions for Laptop" });
-      // An active grouped channel must not make the general Channels + inherit it.
-      const header = screen.getByRole("button", {
-        name: `More actions for ${section}`,
-      }).parentElement;
-      assert.exists(header);
-      if (section === "Favorites") {
-        const icon = screen
-          .getByLabelText("Favorites")
-          .querySelector("[data-sidebar-group-icon]");
-        const emoji = screen
-          .getByLabelText("Laptop")
-          .querySelector("[data-sidebar-group-icon]");
-        assert.exists(icon);
-        assert.exists(emoji);
-        expect(icon).toHaveAttribute("class", emoji.className);
-        expect(icon).toHaveAttribute("aria-hidden", "true");
-        expect(icon.querySelector("svg")).toBeInTheDocument();
-        expect(icon).not.toHaveTextContent("★");
-      }
-      fireEvent.click(
-        within(header).getByRole("button", { name: "Create channel" }),
-      );
-      const destination = screen.queryByRole("combobox", {
-        name: "Destination workspace",
-      });
-      expect(destination).not.toBeInTheDocument();
-      const title = fromStarred
-        ? "Create a channel in Favorites"
-        : "Create a channel";
-      expect(screen.getByRole("dialog")).toHaveAccessibleName(title);
-      fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
-        target: { value: "New laptop channel" },
-      });
-      const submit = within(
-        screen.getByRole("dialog", { name: title }),
-      ).getByRole("button", { name: "Create channel" });
-      await waitFor(() => expect(submit).toBeEnabled());
-      fireEvent.click(submit);
-      await waitFor(() =>
-        expect(create).toHaveBeenCalledWith({
-          name: "New laptop channel",
-          visibility: "open",
-          ...(fromStarred
-            ? {
-                setup: {
-                  agents: [],
-                  canvas: "",
-                  templateId: "",
-                  groupId: "",
-                  starred: true,
-                },
-              }
-            : {}),
-        }),
-      );
-    } finally {
-      preferences.dispose();
-    }
-  },
-);
-
-it.each([
-  ["New chat", { kind: "solo-draft", starred: true }],
-  ["New DM", { kind: "new-message", starred: true, at: expect.any(Number) }],
-])("%s from Favorites starts it in Favorites", async (item, params) => {
+it("starts a new message from Favorites only, keeping an active workspace out of it", async () => {
+  vi.stubGlobal("crypto", webcrypto);
   const preferences = createSidebarPreferencesStore({
     read: async () => ({
-      sections: [],
-      assignments: {},
+      sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
+      assignments: { beta: "laptop" },
       starred: ["alpha"],
       muted: [],
     }),
     available: true,
-    write: async () => ({ sections: [], assignments: {} }),
+    write: async () => ({
+      sections: [{ id: "laptop", name: "Laptop", icon: "💻", order: 0 }],
+      assignments: {},
+    }),
     writeStar: async () => [],
   });
   await preferences.queries.ensure();
@@ -1832,12 +1734,34 @@ it.each([
   h.session.directMessages = { ...h.session.directMessages, available: true };
   try {
     render(h.view("beta"));
+    await screen.findByRole("button", { name: "More actions for Laptop" });
+    const icon = screen
+      .getByLabelText("Favorites")
+      .querySelector("[data-sidebar-group-icon]");
+    const emoji = screen
+      .getByLabelText("Laptop")
+      .querySelector("[data-sidebar-group-icon]");
+    assert.exists(icon);
+    assert.exists(emoji);
+    expect(icon).toHaveAttribute("class", emoji.className);
+    expect(icon).toHaveAttribute("aria-hidden", "true");
+    expect(icon.querySelector("svg")).toBeInTheDocument();
+    expect(icon).not.toHaveTextContent("★");
+    // An active grouped channel must not make Favorites' + inherit it.
     fireEvent.click(
-      await screen.findByRole("button", { name: "New options in Favorites" }),
+      screen.getByRole("button", { name: "New message in Favorites" }),
     );
-    fireEvent.click(await screen.findByRole("menuitem", { name: item }));
     expect(h.navigator.open).toHaveBeenCalledWith(
-      expect.objectContaining({ route: { version: 1, params } }),
+      expect.objectContaining({
+        route: {
+          version: 1,
+          params: {
+            kind: "new-message",
+            starred: true,
+            at: expect.any(Number),
+          },
+        },
+      }),
     );
   } finally {
     preferences.dispose();
@@ -3575,7 +3499,13 @@ it("reveals an unavailable saved sort when configuration settles and stays settl
 
 it("restores focus to the row when its menu closes", async () => {
   const user = userEvent.setup();
-  const h = fixture();
+  // Only Solo rows have actions; the viewer made these chats.
+  const viewer = "a".repeat(64);
+  const h = fixture(undefined, "ready", [
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    { id: "beta", name: "beta", channelType: "solo", creator: viewer },
+    { id: "gamma", name: "gamma", channelType: "solo", creator: viewer },
+  ]);
   render(h.view("alpha"));
   const gamma = await screen.findByRole("button", { name: "gamma" });
   const beta = screen.getByRole("button", { name: "beta" });

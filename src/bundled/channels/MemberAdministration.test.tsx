@@ -898,7 +898,8 @@ it("offers only a downgrade for a Solo participant with an unattested agent prof
     screen.queryByRole("menuitemradio", { name: "Admin" }),
   ).not.toBeInTheDocument();
 });
-it("keeps removal in a View only Solo chat without showing role choices", async () => {
+// Another person is in it, so by the people rule it reads as a channel.
+it("keeps removal in a View only conversation without showing role choices", async () => {
   const t = await setup(
     "owner",
     "admin",
@@ -916,7 +917,7 @@ it("keeps removal in a View only Solo chat without showing role choices", async 
     screen.getByRole("button", { name: "Actions for Morgan" }),
   );
   expect(
-    await screen.findByRole("menuitem", { name: "Remove from chat" }),
+    await screen.findByRole("menuitem", { name: "Remove from channel" }),
   ).toBeInTheDocument();
   expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
 });

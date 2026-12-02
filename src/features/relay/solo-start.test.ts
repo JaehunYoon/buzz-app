@@ -572,7 +572,7 @@ it("lists a labeled region start only with the same labels as its single create"
     expect(
       h.publish.mock.calls[0]?.[0].tags.filter(([tag]) => tag === "t"),
     ).toEqual([
-      ["t", SOLO_LABEL],
+      // A new chat no longer carries the older Solo tag on the relay.
       ["t", "buzz.session.named"],
       ["t", region],
     ]);

@@ -139,7 +139,8 @@ async function setupReview({
             return events.filter((event) => event.kind === 0);
           if (filter.kinds?.includes(39002) || filter.kinds?.includes(39000))
             return [
-              roster(relay, "one", [viewer.pubkey]),
+              // A teammate makes it a channel, not a chat.
+              roster(relay, "one", [viewer.pubkey, "c".repeat(64)]),
               metadata(relay, "one", "One"),
               ...(forwardSource
                 ? [

@@ -2687,7 +2687,19 @@ it.each([
   },
   { channelType: "stream" as const, archived: true as const, joinable: false },
   { channelType: "solo" as const, archived: true as const, joinable: false },
-  { channelType: "solo" as const, joinRole: "guest" as const, joinable: true },
+  // A chat opened to readers (View only) is Public; guests there can join.
+  {
+    channelType: "solo" as const,
+    joinRole: "guest" as const,
+    visibility: "public" as const,
+    joinable: true,
+  },
+  // Without Public, a guest role alone does not open a chat to joining.
+  {
+    channelType: "solo" as const,
+    joinRole: "guest" as const,
+    joinable: false,
+  },
   {
     channelType: "solo" as const,
     joinRole: "member" as const,
