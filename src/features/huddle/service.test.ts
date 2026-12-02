@@ -4,6 +4,7 @@ vi.mock("../channel-members/members", () => ({
 }));
 import { Context } from "@deepseek-ai/cordis";
 import { describe, expect, it, vi } from "vitest";
+import type { Agent, Agents, RegisteredAgentType } from "../agents/service";
 import type { ChannelSummary } from "../relay/contracts";
 import type { ListenOptions, Speech } from "../speech/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
@@ -15,6 +16,7 @@ import type { HuddleAudio, OpenHuddleAudio } from "./audio";
 import type { HuddleBridge, HuddleDestination, HuddleUpdate } from "./bridge";
 import { createHuddles, provideHuddleStatus } from "./service";
 import { huddleDescription } from "./lifecycle";
+import { createHuddleVoices } from "./voice";
 
 const viewerKey = keypair();
 const relayKey = keypair();
@@ -180,6 +182,42 @@ function harness(
   };
 }
 describe("Huddle lifetime", () => {
+  it("plays the local agent once and keeps relay audio for other speakers", async () => {
+    const h = harness();
+    try {
+      await h.service.join(destination);
+      h.receive({
+        type: "connected",
+        room: "room",
+        participants: ["agent", "guest"],
+      });
+      const call = h.service.snapshot().id;
+      if (!call) throw new Error("Missing owner Huddle");
+      const local = h.service.openLocalPlayout(call, "agent");
+      local?.play([0.1]);
+      h.receive({ type: "audio", peer: "agent", samples: [0.2] });
+      h.receive({ type: "audio", peer: "guest", samples: [0.3] });
+      expect(vi.mocked(h.audio.play).mock.calls).toEqual([
+        ["agent", [0.1]],
+        ["guest", [0.3]],
+      ]);
+      h.service.setRouting("directAudio", false);
+      local?.play([0.4]);
+      h.receive({ type: "audio", peer: "agent", samples: [0.45] });
+      expect(h.audio.play).toHaveBeenLastCalledWith("agent", [0.45]);
+      h.service.setRouting("directAudio", true);
+      local?.play([0.46]);
+      expect(h.audio.play).toHaveBeenLastCalledWith("agent", [0.46]);
+      local?.close();
+      local?.play([0.4]);
+      h.receive({ type: "audio", peer: "agent", samples: [0.5] });
+      expect(h.audio.play).toHaveBeenCalledTimes(5);
+      expect(h.audio.play).toHaveBeenLastCalledWith("agent", [0.5]);
+    } finally {
+      h.service.setRouting("directAudio", true);
+      await h.dispose();
+    }
+  });
   it("keeps arrival order across unordered roster snapshots and treats rejoining as new", async () => {
     const h = harness();
     await h.service.join(destination);
@@ -243,6 +281,109 @@ describe("Huddle lifetime", () => {
     h.receive({ type: "connected", room: "late", participants: [] });
     expect(h.service.snapshot().phase).toBe("idle");
     await h.dispose();
+  });
+  it("delivers local microphone audio to Codex while the relay send stalls", async () => {
+    const h = harness([
+      {
+        id: destination.channelId,
+        name: "Design",
+        members: [destination.viewer],
+      },
+      {
+        id: "room",
+        name: "Huddle",
+        members: [destination.viewer, botKey.pubkey],
+      },
+    ]);
+    const input = vi.fn<(samples: number[]) => void>();
+    const agent = {
+      key: "codex",
+      pubkey: botKey.pubkey,
+      owner: destination.viewer,
+      relay: destination.relayUrl,
+      type: "codex",
+      place: "here",
+    } as Agent;
+    const types = [
+      {
+        key: agent.type,
+        voice: async () => ({ input, close: () => {} }),
+      },
+    ] as unknown as RegisteredAgentType[];
+    const agents = {
+      snapshot: () => ({ status: "ready", running: [agent] }),
+      subscribe: () => () => {},
+      types: () => types,
+      reserveVoice: () => () => {},
+    } as unknown as Pick<
+      Agents,
+      "snapshot" | "subscribe" | "types" | "reserveVoice"
+    >;
+    let receive = (_: HuddleUpdate) => {};
+    const bridge: HuddleBridge = {
+      ...h.bridge,
+      open: async (_id, _context, _room, update) => {
+        receive = update;
+      },
+    };
+    const report = vi.fn();
+    const stop = createHuddleVoices(h.service, agents, h.relay, bridge, report);
+    const stalled = deferred<void>();
+    vi.mocked(h.bridge.send).mockReturnValueOnce(stalled.promise);
+    try {
+      await h.service.join(destination);
+      h.receive({
+        type: "connected",
+        room: "room",
+        participants: [botKey.pubkey],
+      });
+      await vi.waitFor(() =>
+        expect(h.service.snapshot().listening).toContain(botKey.pubkey),
+      );
+
+      const delayedFrame = Array<number>(960).fill(0.01);
+      const frames = [
+        delayedFrame,
+        ...Array.from({ length: 11 }, (_, i) =>
+          Array<number>(960).fill((i + 2) / 100),
+        ),
+      ];
+      for (const frame of frames) h.send(frame);
+      expect(h.bridge.send).toHaveBeenCalledTimes(1);
+      expect(input).toHaveBeenCalledTimes(frames.length);
+      expect(input.mock.calls.map(([frame]) => frame[0])).toEqual(
+        frames.map((frame) => frame[0]),
+      );
+      receive({
+        type: "audio",
+        peer: destination.viewer,
+        samples: delayedFrame,
+      });
+      expect(input).toHaveBeenCalledTimes(frames.length);
+
+      h.service.mute();
+      h.send(Array(960).fill(0.5));
+      receive({
+        type: "audio",
+        peer: destination.viewer,
+        samples: delayedFrame,
+      });
+      expect(input).toHaveBeenCalledTimes(frames.length);
+
+      await h.service.leave();
+      h.send(delayedFrame);
+      receive({
+        type: "audio",
+        peer: destination.viewer,
+        samples: delayedFrame,
+      });
+      expect(input).toHaveBeenCalledTimes(frames.length);
+      expect(report).not.toHaveBeenCalled();
+    } finally {
+      stalled.resolve();
+      await stop();
+      await h.dispose();
+    }
   });
   it("cancels an outstanding permission prompt and allows another attempt", async () => {
     const h = harness();
@@ -1260,6 +1401,15 @@ it.each([
       const speech = new Array<number>(960).fill(0.05);
       const silence = new Array<number>(960).fill(0);
       for (let i = 0; i < 10; i++) h.send(speech);
+      const peerAudio = vi.fn();
+      h.service.subscribePeerAudio(peerAudio);
+      h.service.setRouting("agentCrossTalk", false);
+      h.receive({ type: "audio", peer: botKey.pubkey, samples: speech });
+      expect(peerAudio).not.toHaveBeenCalled();
+      expect(h.audio.play).toHaveBeenLastCalledWith(botKey.pubkey, speech);
+      h.service.setRouting("agentCrossTalk", true);
+      h.receive({ type: "audio", peer: botKey.pubkey, samples: speech });
+      expect(peerAudio).toHaveBeenCalledOnce();
       h.reconnect();
       expect(h.service.snapshot().phase).toBe("connected");
       for (let i = 0; i < 35; i++) h.send(silence);
@@ -1286,6 +1436,7 @@ it.each([
       for (let i = 0; i < 35; i++) h.send(silence);
       expect(speechProvider.commit).toHaveBeenCalledOnce();
     } finally {
+      h.service.setRouting("agentCrossTalk", true);
       await h.dispose();
     }
   },

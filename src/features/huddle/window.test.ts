@@ -26,11 +26,18 @@ function harness() {
   };
   const listeners = new Set<() => void>();
   const call: Huddles = {
+    openLocalPlayout() {
+      return undefined;
+    },
     voiceError() {},
     dismissTranscriptError() {},
     remoteVoiceError() {},
+    subscribeLocalMicrophone() {
+      return undefined;
+    },
     voiceListening() {},
     voiceThinking() {},
+    subscribePeerAudio: () => () => {},
     snapshot: () => snapshot,
     subscribe(fn) {
       listeners.add(fn);
@@ -486,13 +493,14 @@ it("routes audio settings only from the current companion call", async () => {
     h.action(id, "refreshAudio");
     h.action(id, "inputDevice", "microphone");
     h.action(id, "outputDevice", "speakers");
-    h.action(id, "liveTranscript", "off");
-    h.action(id, "liveTranscript", "invalid");
-    h.action("previous-call", "liveTranscript", "on");
-    expect(h.call.setRouting).toHaveBeenCalledExactlyOnceWith(
-      "liveTranscript",
-      false,
-    );
+    h.action(id, "directAudio", "off");
+    h.action(id, "agentCrossTalk", "on");
+    h.action(id, "directAudio", "invalid");
+    h.action("previous-call", "agentCrossTalk", "off");
+    expect(vi.mocked(h.call.setRouting).mock.calls).toEqual([
+      ["directAudio", false],
+      ["agentCrossTalk", true],
+    ]);
     expect(h.call.refreshAudioSettings).toHaveBeenCalledOnce();
     expect(h.call.selectAudioDevice).toHaveBeenCalledWith(
       "input",

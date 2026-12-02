@@ -361,7 +361,9 @@ export function createHuddleWindow(
               text,
             );
           else if (
-            action === "liveTranscript" &&
+            (action === "directAudio" ||
+              action === "agentCrossTalk" ||
+              action === "liveTranscript") &&
             (text === "on" || text === "off")
           )
             huddles.setRouting(action, text === "on");

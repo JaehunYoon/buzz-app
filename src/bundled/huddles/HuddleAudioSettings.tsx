@@ -58,13 +58,29 @@ export function HuddleAudioSettings({
         <div className="flex flex-col gap-3">
           <PopoverTitle>Audio settings</PopoverTitle>
           {routing && (
-            <Switch
-              label="Show partial transcripts"
-              checked={routing.liveTranscript}
-              onCheckedChange={(enabled) =>
-                setRouting("liveTranscript", enabled)
-              }
-            />
+            <>
+              <Switch
+                label="Direct audio with local agents"
+                checked={routing.directAudio}
+                onCheckedChange={(enabled) =>
+                  setRouting("directAudio", enabled)
+                }
+              />
+              <Switch
+                label="Let agents hear each other"
+                checked={routing.agentCrossTalk}
+                onCheckedChange={(enabled) =>
+                  setRouting("agentCrossTalk", enabled)
+                }
+              />
+              <Switch
+                label="Show partial transcripts"
+                checked={routing.liveTranscript}
+                onCheckedChange={(enabled) =>
+                  setRouting("liveTranscript", enabled)
+                }
+              />
+            </>
           )}
           {state ? (
             <>

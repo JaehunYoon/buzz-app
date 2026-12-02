@@ -341,7 +341,10 @@ export function withRemoteDmVoiceCalls(
         ? undefined
         : remote.voiceAgent(),
     endedByOwner: remote.endedByOwner,
+    subscribeLocalMicrophone: huddles.subscribeLocalMicrophone,
     voiceListening: huddles.voiceListening,
     voiceThinking: huddles.voiceThinking,
+    subscribePeerAudio: huddles.subscribePeerAudio,
+    openLocalPlayout: huddles.openLocalPlayout,
   };
 }
