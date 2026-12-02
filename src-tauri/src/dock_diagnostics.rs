@@ -112,10 +112,10 @@ fn save_diagnostics(
 #[cfg(all(test, target_os = "macos"))]
 mod diagnostics_tests {
     use tauri::{
-        Manager, WebviewWindowBuilder,
         ipc::{CallbackFn, InvokeBody},
-        test::{INVOKE_KEY, get_ipc_response, mock_builder},
+        test::{get_ipc_response, mock_builder, INVOKE_KEY},
         webview::InvokeRequest,
+        Manager, WebviewWindowBuilder,
     };
 
     #[test]
