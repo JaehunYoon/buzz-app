@@ -344,8 +344,21 @@ function ForwardMessageDialog({
   // People picked from the note's @ list, by where each label sits; only
   // labels still intact are sent.
   const [picked, setPicked] = useState<readonly PlacedMention[]>([]);
-  const editNote = (next: string) => {
-    setPicked((placed) => shiftMentions(note, next, placed));
+  // The selection just before an edit, so a deletion beside a namesake
+  // shifts the right pick.
+  const noteSelection = useRef<{ start: number; end: number }>(undefined);
+  const rememberSelection = (field: HTMLTextAreaElement) => {
+    noteSelection.current = {
+      start: field.selectionStart,
+      end: field.selectionEnd,
+    };
+  };
+  const editNote = (next: string, caret: number) => {
+    const before = noteSelection.current;
+    setPicked((placed) =>
+      shiftMentions(note, next, placed, before && { ...before, caret }),
+    );
+    noteSelection.current = { start: caret, end: caret };
     setNote(next);
   };
   const [typing, setTyping] = useState<{
@@ -471,6 +484,7 @@ function ForwardMessageDialog({
     setPicked(placed.placed);
     setTyping(undefined);
     const caret = placed.caret;
+    noteSelection.current = { start: caret, end: caret };
     queueMicrotask(() => {
       field?.focus();
       field?.setSelectionRange(caret, caret);
@@ -809,21 +823,28 @@ function ForwardMessageDialog({
                   : undefined
               }
               onChange={(event) => {
-                editNote(event.target.value);
+                editNote(
+                  event.target.value,
+                  event.target.selectionStart ?? event.target.value.length,
+                );
                 updateTyping(
                   event.target.value,
                   event.target.selectionStart ?? event.target.value.length,
                 );
               }}
-              onSelect={(event) =>
+              onPaste={(event) => rememberSelection(event.currentTarget)}
+              onCut={(event) => rememberSelection(event.currentTarget)}
+              onSelect={(event) => {
+                rememberSelection(event.currentTarget);
                 updateTyping(
                   event.currentTarget.value,
                   event.currentTarget.selectionStart ??
                     event.currentTarget.value.length,
-                )
-              }
+                );
+              }}
               onBlur={() => setTyping(undefined)}
               onKeyDown={(event) => {
+                rememberSelection(event.currentTarget);
                 if (
                   !showSuggestions ||
                   !typing ||

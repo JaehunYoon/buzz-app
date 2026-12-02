@@ -43,29 +43,63 @@ export type PlacedMention = NoteMention &
 const intact = (note: string, mention: PlacedMention) =>
   note.slice(mention.start, mention.end) === `@${mention.name}`;
 
+/** Where an edit happened: the selection just before it and the caret just
+ * after it. Text alone can't say which of two identical labels was deleted. */
+export type NoteEdit = Readonly<{ start: number; end: number; caret: number }>;
+
+/** The replaced range in `before`, or undefined when the edit doesn't fit. */
+function editRange(before: string, after: string, edit: NoteEdit) {
+  const from = Math.min(edit.start, edit.caret);
+  const to = before.length - (after.length - edit.caret);
+  if (
+    from < 0 ||
+    to < from ||
+    edit.caret > after.length ||
+    before.slice(0, from) !== after.slice(0, from) ||
+    before.slice(to) !== after.slice(edit.caret)
+  )
+    return undefined;
+  return { from, to };
+}
+
 /** Carries picked mentions across an edit: ones after it move with the text,
  * and ones it touches are dropped, so a label means only the person picked
- * there, even beside a namesake. */
+ * there, even beside a namesake. Without a known edit range, any pick that
+ * could be confused with a namesake is dropped rather than guessed. */
 export function shiftMentions(
   before: string,
   after: string,
   placed: readonly PlacedMention[],
+  edit?: NoteEdit,
 ): PlacedMention[] {
-  let prefix = 0;
-  const shortest = Math.min(before.length, after.length);
-  while (prefix < shortest && before[prefix] === after[prefix]) prefix++;
-  let suffix = 0;
-  while (
-    suffix < shortest - prefix &&
-    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
-  )
-    suffix++;
-  const editEnd = before.length - suffix;
+  const range = edit && editRange(before, after, edit);
+  let from = range?.from;
+  let to = range?.to;
+  let kept = placed;
+  if (from === undefined || to === undefined) {
+    let prefix = 0;
+    const shortest = Math.min(before.length, after.length);
+    while (prefix < shortest && before[prefix] === after[prefix]) prefix++;
+    let suffix = 0;
+    while (
+      suffix < shortest - prefix &&
+      before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+    )
+      suffix++;
+    from = prefix;
+    to = before.length - suffix;
+    const names = new Map<string, number>();
+    for (const mention of placed)
+      names.set(mention.name, (names.get(mention.name) ?? 0) + 1);
+    kept = placed.filter((mention) => names.get(mention.name) === 1);
+  }
+  const start = from;
+  const end = to;
   const delta = after.length - before.length;
-  return placed
+  return kept
     .flatMap((mention) => {
-      if (mention.end <= prefix) return [mention];
-      if (mention.start >= editEnd)
+      if (mention.end <= start) return [mention];
+      if (mention.start >= end)
         return [
           {
             ...mention,
@@ -95,9 +129,14 @@ export function placeMention(
   return {
     note: next,
     caret: at.start + label.length,
-    placed: [...shiftMentions(note, next, placed), mention].sort(
-      (a, b) => a.start - b.start,
-    ),
+    placed: [
+      ...shiftMentions(note, next, placed, {
+        start: at.start,
+        end: at.start + 1 + at.query.length,
+        caret: at.start + label.length,
+      }),
+      mention,
+    ].sort((a, b) => a.start - b.start),
   };
 }
 

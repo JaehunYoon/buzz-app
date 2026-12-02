@@ -35,7 +35,11 @@ it("ties each label to the person picked there, through later edits", () => {
   expect(state.note).toBe("@Sam Lee and @Sam Lee ");
   // Deleting the first label keeps the second person, now earlier in the note.
   const edited = state.note.slice(9);
-  placed = shiftMentions(state.note, edited, state.placed);
+  placed = shiftMentions(state.note, edited, state.placed, {
+    start: 0,
+    end: 9,
+    caret: 0,
+  });
   expect(noteMentions(edited, placed)).toEqual([
     { ...otherSamLee, start: 4, end: 12 },
   ]);
@@ -49,4 +53,32 @@ it("escapes the note except the labels at picked positions", () => {
   expect(
     literalNote(" @Sam.Lee: see *this* and @Sam.Lee ", [{ start: 1, end: 9 }]),
   ).toBe("@Sam.Lee: see \\*this\\* and @Sam\\.Lee");
+});
+
+it("uses the edit's range to tell adjacent namesakes apart", () => {
+  const placed = [
+    { ...samLee, start: 0, end: 8 },
+    { ...otherSamLee, start: 9, end: 17 },
+  ];
+  const before = "@Sam Lee @Sam Lee ";
+  const after = "@Sam Lee ";
+  expect(
+    shiftMentions(before, after, placed, { start: 0, end: 9, caret: 0 }),
+  ).toEqual([{ ...otherSamLee, start: 0, end: 8 }]);
+  expect(
+    shiftMentions(before, after, placed, { start: 9, end: 18, caret: 9 }),
+  ).toEqual([{ ...samLee, start: 0, end: 8 }]);
+  // Backspace with a collapsed caret deletes before it.
+  expect(
+    shiftMentions(before, "@Sam Lee @Sam Le ", placed, {
+      start: 17,
+      end: 17,
+      caret: 16,
+    }),
+  ).toEqual([{ ...samLee, start: 0, end: 8 }]);
+  // Without a usable range, namesakes are dropped rather than guessed.
+  expect(shiftMentions(before, after, placed)).toEqual([]);
+  expect(
+    shiftMentions(before, after, placed, { start: 3, end: 3, caret: 3 }),
+  ).toEqual([]);
 });

@@ -1395,3 +1395,38 @@ it("lets Shift+Tab and IME composition pass through the @ list", async () => {
   expect(shiftTab).toBe(true);
   expect(note).toHaveValue("@av");
 });
+it("keeps the second of two adjacent namesakes when the first is deleted", async () => {
+  const user = userEvent.setup();
+  const { channels, messages, profiles } = setup();
+  const first = "1".repeat(64);
+  const second = "2".repeat(64);
+  profiles.set(first, { name: "Sam Lee" });
+  profiles.set(second, { name: "Sam Lee" });
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, first, second],
+  } as ChannelSummary);
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  const note = screen.getByRole("textbox", {
+    name: "Note (optional)",
+  }) as HTMLTextAreaElement;
+  await user.type(note, "@sam");
+  await user.keyboard("{Enter}");
+  await user.type(note, "@sam");
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(note).toHaveValue("@Sam Lee @Sam Lee ");
+  note.setSelectionRange(0, 9);
+  fireEvent.select(note);
+  await user.keyboard("{Backspace}");
+  expect(note).toHaveValue("@Sam Lee ");
+  await user.click(screen.getByRole("button", { name: "Forward to #design" }));
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[5]).toEqual({ mentions: [second] });
+});
