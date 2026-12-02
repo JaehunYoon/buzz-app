@@ -1,7 +1,6 @@
 //! Client-side Huddle owner. Uses the existing relay's ephemeral channels and v2 audio.
 //! No key, arbitrary signer, or arbitrary WebSocket endpoint is exposed to plugins.
 mod audio;
-mod speech;
 
 use super::{origin, request_url, send, verify_signature, Result};
 use crate::federated_identity::FederatedIdentity;
@@ -668,33 +667,6 @@ pub(crate) fn huddle_touch(huddles: tauri::State<'_, Huddles>, id: String) -> Re
         a.touched.store(lease_time(), Ordering::Relaxed);
     }
     Ok(())
-}
-
-#[tauri::command]
-pub(crate) async fn huddle_recognize(
-    huddles: tauri::State<'_, Huddles>,
-    id: String,
-    samples: Vec<i16>,
-) -> Result<String> {
-    if samples.is_empty() || samples.len() > 16_000 * 20 {
-        return Err("Invalid Huddle speech length".into());
-    }
-    let stop = huddles
-        .0
-        .lock()
-        .map_err(|_| "Huddle unavailable")?
-        .get(&id)
-        .filter(|call| call.agent.is_none())
-        .map(|call| call.stop.subscribe())
-        .ok_or("The Huddle is no longer connected")?;
-    let mut stop = stop;
-    if *stop.borrow() {
-        return Err("The Huddle is no longer connected".into());
-    }
-    tokio::select! {
-        _ = stop.changed() => Err("The Huddle ended".into()),
-        result = speech::recognize(samples) => result,
-    }
 }
 
 #[tauri::command]

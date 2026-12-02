@@ -15,13 +15,15 @@ export function startHostedHuddleTranscript(
   active: () => boolean,
   live: () => boolean,
   report: (error: unknown) => void,
-  onReady?: () => void,
 ) {
   const backend = speech.backend();
   const outbox = session.outbox;
-  if (!outbox || !backend || speech.status() !== "ready" || !active()) return;
+  if (!outbox || !active()) return;
   const inputTrack = track();
-  if (!inputTrack) return;
+  if (!inputTrack) {
+    report("The microphone audio track is unavailable for transcription.");
+    return;
+  }
   let connection: Listening | undefined;
   let healthy = true;
   let ready = false;
@@ -133,8 +135,7 @@ export function startHostedHuddleTranscript(
         if (!(expiresAt && Date.now() >= expiresAt)) fail(error);
       },
       onState(state) {
-        ready = inputTrack.enabled = state === "listening";
-        if (ready) onReady?.();
+        ready = inputTrack.enabled = healthy && state === "listening";
         if (state !== "idle") return;
         clearTimeout(renewal);
         if (stopping) return stopping();
@@ -146,11 +147,7 @@ export function startHostedHuddleTranscript(
     });
   };
   const unsubscribe = speech.subscribe(() => {
-    if (
-      !healthy ||
-      (speech.backend() === backend && speech.status() === "ready")
-    )
-      return;
+    if (!healthy || speech.backend() === backend) return;
     fail("The speech to text provider became unavailable.");
     connection?.cancel();
   });
@@ -167,9 +164,6 @@ export function startHostedHuddleTranscript(
   );
   start();
   return {
-    get ready() {
-      return ready;
-    },
     input(frame: number[]) {
       if (!ready) return;
       const loud =

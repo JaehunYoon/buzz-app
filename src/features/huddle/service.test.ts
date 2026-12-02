@@ -6,6 +6,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { describe, expect, it, vi } from "vitest";
 import type { Agent, Agents, RegisteredAgentType } from "../agents/service";
 import type { ChannelSummary } from "../relay/contracts";
+import type { ListenOptions, Speech } from "../speech/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { keypair, signed } from "../relay/testing";
 import { createOutbox } from "../relay/outbox";
@@ -43,6 +44,7 @@ function harness(
     },
   ],
   dmAgent?: Parameters<typeof createHuddles>[3],
+  speech?: Speech,
 ) {
   let channels = initialChannels;
   let partial = false;
@@ -53,8 +55,9 @@ function harness(
     async () => [],
   );
   const archive = vi.fn(async () => {});
-  const transcribe = vi.fn(() => "outbox-id");
-  const publish = vi.fn(async () => {});
+  const publish = vi.fn<
+    (event: ReturnType<typeof signed>, signal?: AbortSignal) => Promise<void>
+  >(async () => {});
   const writes = createOutbox(
     viewerKey.pubkey,
     {
@@ -79,7 +82,6 @@ function harness(
     session: {
       ...store.session,
       read,
-      messages: { ...store.session.messages, transcribe },
       snapshotRead,
       relayAuthor: relayKey.pubkey,
       outbox: writes.outbox,
@@ -126,6 +128,9 @@ function harness(
     mute: vi.fn(),
     play: vi.fn(),
     participants: vi.fn(),
+    ...(speech && {
+      transcriptionTrack: () => ({ enabled: true }) as MediaStreamTrack,
+    }),
   };
   let receive = (_: HuddleUpdate) => {};
   let send = (_: number[]) => {};
@@ -137,16 +142,14 @@ function harness(
     close: vi.fn(async () => {}),
     touch: vi.fn(async () => {}),
     send: vi.fn(async () => {}),
-    recognize: vi.fn(async () => " spoken words "),
   };
   const openAudio = vi.fn<OpenHuddleAudio>(async (fn) => {
     send = fn;
     return audio;
   });
-  const service = createHuddles(relay, bridge, openAudio, dmAgent);
+  const service = createHuddles(relay, bridge, openAudio, dmAgent, speech);
   return {
     service,
-    transcribe,
     relay,
     snapshotRead,
     archive,
@@ -1321,13 +1324,43 @@ describe("explicit last-human hangup", () => {
   });
 });
 
+function remoteSpeech(available = true) {
+  let options: ListenOptions | undefined;
+  const commit = vi.fn();
+  const listen = vi.fn((next: ListenOptions) => {
+    options = next;
+    if (available) next.onState?.("listening");
+    else next.onError?.("unavailable", "Choose a speech provider in Settings.");
+    return {
+      commit,
+      stop: () => next.onState?.("idle"),
+      cancel() {},
+    };
+  });
+  const service: Speech = {
+    backend: () => (available ? "example/remote" : undefined),
+    status: () => (available ? "ready" : "unavailable"),
+    subscribe: () => () => {},
+    registerProvider: () => () => {},
+    retireProvider() {},
+    listen,
+  };
+  return {
+    service,
+    listen,
+    commit,
+    finish: () =>
+      options?.continuous?.onItem("utterance", { final: "spoken words" }),
+  };
+}
+
 it.each([
   [undefined, undefined],
   ["a".repeat(64), undefined],
   ["a".repeat(64), "b".repeat(64)],
   ["b".repeat(64), "b".repeat(64)],
 ])(
-  "rejoins transcript thread %s with reply parent %s and posts one local utterance",
+  "rejoins transcript thread %s with reply parent %s and posts one remote transcript",
   async (root, parentId) => {
     const room = "00000000-0000-4000-8000-000000000002";
     const transcript = {
@@ -1335,21 +1368,26 @@ it.each([
       ...(root && { root }),
       ...(parentId && { parentId }),
     };
-    const h = harness([
-      {
-        id: destination.channelId,
-        name: "Design",
-        members: [destination.viewer],
-      },
-      {
-        id: room,
-        name: "Huddle",
-        huddle: true,
-        parentChannelId: destination.channelId,
-        huddleTranscript: transcript,
-        members: [destination.viewer, botKey.pubkey],
-      },
-    ]);
+    const speechProvider = remoteSpeech();
+    const h = harness(
+      [
+        {
+          id: destination.channelId,
+          name: "Design",
+          members: [destination.viewer],
+        },
+        {
+          id: room,
+          name: "Huddle",
+          huddle: true,
+          parentChannelId: destination.channelId,
+          huddleTranscript: transcript,
+          members: [destination.viewer, botKey.pubkey],
+        },
+      ],
+      undefined,
+      speechProvider.service,
+    );
     try {
       await h.service.join(destination, room);
       h.receive({
@@ -1375,40 +1413,28 @@ it.each([
       h.reconnect();
       expect(h.service.snapshot().phase).toBe("connected");
       for (let i = 0; i < 35; i++) h.send(silence);
-      await vi.waitFor(() =>
-        expect(h.transcribe).toHaveBeenCalledWith(
-          destination.channelId,
-          root,
-          "spoken words",
-          ...(parentId ? [parentId] : []),
+      expect(speechProvider.commit).toHaveBeenCalledOnce();
+      speechProvider.finish();
+      await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+      const event = h.publish.mock.calls[0]?.[0];
+      expect(event).toMatchObject({ kind: 9, content: "spoken words" });
+      expect(
+        event?.tags.filter(
+          ([key]) =>
+            key === "h" || key === "e" || key === "buzz:message-source",
         ),
-      );
-      expect(h.transcribe).toHaveBeenCalledTimes(1);
-      vi.mocked(h.bridge.recognize)?.mockRejectedValueOnce(
-        new Error("Could not transcribe the microphone audio."),
-      );
-      for (let i = 0; i < 10; i++) h.send(speech);
-      for (let i = 0; i < 35; i++) h.send(silence);
-      await vi.waitFor(() =>
-        expect(h.service.snapshot()).toMatchObject({
-          phase: "connected",
-          transcriptError: "Could not transcribe the microphone audio.",
-        }),
-      );
-      expect(h.service.snapshot().error).toBeUndefined();
-      for (let i = 0; i < 10; i++) h.send(speech);
-      for (let i = 0; i < 35; i++) h.send(silence);
-      await vi.waitFor(() => expect(h.transcribe).toHaveBeenCalledTimes(2));
+      ).toEqual([
+        ["h", destination.channelId],
+        ["buzz:message-source", "huddle-transcript"],
+        ...(root && parentId && root !== parentId
+          ? [["e", root, "", "root"]]
+          : []),
+        ...(parentId || root ? [["e", parentId ?? root, "", "reply"]] : []),
+      ]);
       h.service.mute();
       for (let i = 0; i < 10; i++) h.send(speech);
       for (let i = 0; i < 35; i++) h.send(silence);
-      expect(h.bridge.recognize).toHaveBeenCalledTimes(3);
-      if (!root) {
-        h.service.mute();
-        for (let i = 0; i < 10; i++) h.send(speech);
-        await h.service.leave();
-        expect(h.transcribe).toHaveBeenCalledTimes(3);
-      }
+      expect(speechProvider.commit).toHaveBeenCalledOnce();
     } finally {
       h.service.setRouting("agentCrossTalk", true);
       await h.dispose();
@@ -1416,27 +1442,32 @@ it.each([
   },
 );
 
-it.each(["room", "off"] as const)(
+it.each(["room", "off", "unavailable"] as const)(
   "applies the persisted %s transcription choice when joining",
   async (mode) => {
     const room = "00000000-0000-4000-8000-000000000002";
     const origin = { channelId: destination.channelId, root: "a".repeat(64) };
-    const h = harness([
-      {
-        id: destination.channelId,
-        name: "Design",
-        members: [destination.viewer],
-      },
-      {
-        id: room,
-        name: "Huddle",
-        huddle: true,
-        parentChannelId: destination.channelId,
-        huddleTranscript: origin,
-        huddleTranscription: mode,
-        members: [destination.viewer],
-      },
-    ]);
+    const speechProvider = remoteSpeech(mode !== "unavailable");
+    const h = harness(
+      [
+        {
+          id: destination.channelId,
+          name: "Design",
+          members: [destination.viewer],
+        },
+        {
+          id: room,
+          name: "Huddle",
+          huddle: true,
+          parentChannelId: destination.channelId,
+          huddleTranscript: origin,
+          ...(mode !== "unavailable" && { huddleTranscription: mode }),
+          members: [destination.viewer],
+        },
+      ],
+      undefined,
+      speechProvider.service,
+    );
     try {
       await h.service.join(destination, room);
       h.receive({
@@ -1450,16 +1481,29 @@ it.each(["room", "off"] as const)(
       for (let i = 0; i < 10; i++) h.send(new Array<number>(960).fill(0.05));
       for (let i = 0; i < 35; i++) h.send(new Array<number>(960).fill(0));
       if (mode === "room") {
+        speechProvider.finish();
         await vi.waitFor(() =>
-          expect(h.transcribe).toHaveBeenCalledExactlyOnceWith(
-            room,
-            undefined,
-            "spoken words",
+          expect(h.publish).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              kind: 9,
+              content: "spoken words",
+              tags: expect.arrayContaining([
+                ["h", room],
+                ["buzz:message-source", "huddle-transcript"],
+              ]),
+            }),
+            expect.anything(),
           ),
         );
       } else {
-        expect(h.bridge.recognize).not.toHaveBeenCalled();
-        expect(h.transcribe).not.toHaveBeenCalled();
+        if (mode === "off")
+          expect(speechProvider.listen).not.toHaveBeenCalled();
+        else
+          expect(h.service.snapshot()).toMatchObject({
+            phase: "connected",
+            transcriptError: "Choose a speech provider in Settings.",
+          });
+        expect(h.publish).not.toHaveBeenCalled();
       }
     } finally {
       await h.dispose();

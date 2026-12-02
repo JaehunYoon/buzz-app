@@ -301,7 +301,7 @@ speech to the private Huddle chat. **Original conversation** posts to the
 chat or thread where the Huddle started. The Huddle card still opens or joins
 the call. The Huddle ends when the last person leaves.
 
-Buzz uses the provider in **Settings → Speech to text** to transcribe your microphone during a Huddle. On macOS, if the provider is unavailable, Apple on-device recognition posts a finished message after each utterance.
+Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. If the provider is unavailable, the call can continue without microphone transcription.
 
 Voice-enabled Codex and Goose agents can join Huddles.
 Use the Huddle member controls to add people or agents already in the

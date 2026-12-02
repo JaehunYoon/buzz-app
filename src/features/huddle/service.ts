@@ -1,6 +1,5 @@
 import { addChannelMember } from "../channel-members/members";
 import { endLastHumanHuddle } from "./ending";
-import { createMicrophoneTranscript } from "./transcript";
 import { startHostedHuddleTranscript } from "./hosted-transcript";
 import type { Speech } from "../speech/service";
 import { createPcmSender } from "./sender";
@@ -46,7 +45,6 @@ type Attempt = {
   transcriptAbort: AbortController;
   finishingTranscript?: true;
   audio?: HuddleAudio;
-  transcript?: ReturnType<typeof createMicrophoneTranscript>;
   hostedTranscript?: ReturnType<typeof startHostedHuddleTranscript>;
   opening?: Promise<void>;
   admissions?: readonly string[];
@@ -180,10 +178,8 @@ export function createHuddles(
     let transcript: Promise<unknown> | undefined;
     if (previous && ending && !disposed) {
       previous.finishingTranscript = true;
-      transcript = Promise.all([
-        previous.hostedTranscript?.finish(),
-        previous.transcript?.flush(),
-      ]);
+      transcript = previous.hostedTranscript?.finish();
+      if (!transcript) previous.transcriptAbort.abort();
     } else previous?.transcriptAbort.abort();
     current = undefined;
     resetActivity();
@@ -551,25 +547,6 @@ export function createHuddles(
                 canTranscribe,
                 () => routing.liveTranscript,
                 transcriptError,
-                () => attempt.transcript?.flush(),
-              );
-            const recognize = bridge.recognize;
-            if (parentAdmission && recognize)
-              attempt.transcript = createMicrophoneTranscript(
-                attempt.transcriptAbort.signal,
-                (text) => {
-                  if (canTranscribe())
-                    connection.session.messages.transcribe(
-                      transcriptDestination.channelId,
-                      transcriptDestination.root,
-                      text,
-                      ...(transcriptDestination.parentId
-                        ? ([transcriptDestination.parentId] as const)
-                        : []),
-                    );
-                },
-                transcriptError,
-                (samples) => recognize(attempt.id, samples),
               );
           }
           void inviteAgent(roomId);
@@ -601,9 +578,7 @@ export function createHuddles(
           )
             return;
           activity(destination.viewer, samples);
-          if (attempt.hostedTranscript?.ready)
-            attempt.hostedTranscript.input(samples);
-          else attempt.transcript?.input(samples);
+          attempt.hostedTranscript?.input(samples);
           void attempt.sender.send(samples);
           if (routing.directAudio)
             for (const listener of attempt.microphoneListeners)
@@ -785,8 +760,7 @@ export function createHuddles(
       const muted = !snapshot.muted;
       if (muted) {
         current.sender.clear();
-        if (current.hostedTranscript?.ready) current.hostedTranscript.flush();
-        else current.transcript?.flush();
+        current.hostedTranscript?.flush();
       }
       current.audio?.mute(muted);
       if (muted && snapshot.destination)
