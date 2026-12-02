@@ -12,6 +12,9 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Host, HostResponse } from "../../../features/host/service";
+import { ApiFailure } from "../communities/api";
+import { builderlabType } from "./index";
+import type { RelayData } from "../../../features/relay/service";
 import { createAgentClient } from "../agents/client";
 import type { Credential } from "../session";
 import { deferred, createTestSession } from "../test-helpers";
@@ -657,3 +660,73 @@ it("keeps account verification non-cancellable beyond the browser deadline", asy
   fireEvent.click(progress);
   expect(cancel).not.toHaveBeenCalled();
 });
+
+it.each(["pubkey_already_bound", "identity_already_bound", "unavailable"])(
+  "offers settings for a refused key in Create, not %s",
+  async (code) => {
+    const h = await fixture();
+    cleanup();
+    const openSettings = vi.fn();
+    const client = createAgentClient(h.session, null);
+    const { CreateConfiguration } = createCreationFields(
+      {
+        ...client,
+        modelCatalog: async () => {
+          throw new ApiFailure(code, "Could not link identity.");
+        },
+      },
+      h.session,
+      openSettings,
+    );
+    render(
+      <CreateConfiguration
+        config={EMPTY_CREATION}
+        onChange={() => {}}
+        disabled={false}
+        harnessControl={null}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not link identity.",
+    );
+    const action = screen.queryByRole("button", {
+      name: "Open BuilderLab settings",
+    });
+    if (code === "pubkey_already_bound") {
+      expect(action).toBeVisible();
+      if (!action) throw new Error("Missing settings action");
+      await userEvent.click(action);
+      expect(openSettings).toHaveBeenCalledOnce();
+    } else expect(action).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry models" })).toBeEnabled();
+  },
+);
+
+it.each(["pubkey_already_bound", "identity_already_bound", "unavailable"])(
+  "offers settings beside a submitted setup failure only for a refused key (%s)",
+  async (code) => {
+    const h = await fixture();
+    cleanup();
+    const openSettings = vi.fn();
+    const type = builderlabType(
+      createAgentClient(h.session, null),
+      h.session,
+      {} as RelayData,
+      undefined,
+      openSettings,
+    );
+    const Action = type.SetupErrorAction;
+    if (!Action) throw new Error("Missing setup recovery action");
+    render(<Action error={new ApiFailure(code, "Could not link identity.")} />);
+    const action = screen.queryByRole("button", {
+      name: "Open BuilderLab settings",
+    });
+    if (code === "pubkey_already_bound") {
+      if (!action) throw new Error("Missing settings action");
+      await userEvent.click(action);
+      expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+        "block.builderlab/login",
+      );
+    } else expect(action).not.toBeInTheDocument();
+  },
+);

@@ -2033,10 +2033,22 @@ it("shows a failed create's error in view, stays open, and lets it be tried agai
   const scrollIntoView = vi.fn();
   Element.prototype.scrollIntoView = scrollIntoView;
   let attempts = 0;
+  const failure = new Error("Credential store refused");
+  const recover = vi.fn();
   const { agents, onCreated, onClose, dialog, user } = setup(
-    [echo],
+    [
+      {
+        ...echo,
+        SetupErrorAction: ({ error }: { error: unknown }) =>
+          error === failure ? (
+            <button type="button" onClick={recover}>
+              Manage credentials
+            </button>
+          ) : null,
+      },
+    ],
     async () => {
-      if (++attempts === 1) throw new Error("Credential store refused");
+      if (++attempts === 1) throw failure;
       return made;
     },
   );
@@ -2054,6 +2066,10 @@ it("shows a failed create's error in view, stays open, and lets it be tried agai
   expect(within(dialog).getByLabelText("Name")).toHaveValue("Nova");
   expect(onCreated).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
+  await user.click(
+    within(alert).getByRole("button", { name: "Manage credentials" }),
+  );
+  expect(recover).toHaveBeenCalledOnce();
 
   await user.click(createButton());
   expect(agents.create).toHaveBeenCalledTimes(2);

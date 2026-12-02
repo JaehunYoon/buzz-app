@@ -45,7 +45,7 @@ type Body = Record<string, string | number>;
 export const IDENTITY_ALREADY_BOUND =
   "This Builderlab account already has a different Buzz identity. You may have used Buzz with this email on another device. Sign in with that identity’s private key, or try another email. If that doesn’t work, contact support.";
 export const PUBKEY_ALREADY_BOUND =
-  "This Buzz identity is already connected to a different Builderlab account. You may have signed in with a different email before. Try that one. If that doesn’t work, contact support.";
+  "This computer’s Buzz identity is already linked to a different Builderlab account, or was previously unlinked. Sign out, then sign in with the account you used when you set up this identity. If that doesn’t work, contact support.";
 
 const messages: Record<string, string> = {
   missing_mapping: "Connect your Buzz identity before creating a community.",

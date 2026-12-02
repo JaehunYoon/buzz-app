@@ -1679,17 +1679,18 @@ function AgentPeek({
   openSettings: ((section: string) => void) | undefined;
 }) {
   const [finishing, setFinishing] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const finish = async () => {
     setFinishing(true);
     setError("");
     try {
       await agents.finish(agent.pubkey);
     } catch (reason) {
-      setError(message(reason));
+      setError(reason);
     }
     setFinishing(false);
   };
+  const SetupErrorAction = type?.SetupErrorAction;
   return (
     <div className={styles.sideBody}>
       <PeekIdentity
@@ -1726,9 +1727,10 @@ function AgentPeek({
           >
             Finish setup
           </Button>
-          {error && (
+          {!!error && (
             <p role="alert" className="m-0 text-body-sm text-danger">
-              {error}
+              {message(error)}
+              {SetupErrorAction && <SetupErrorAction error={error} />}
             </p>
           )}
           <AgentDelete agents={agents} agent={agent} onRemoved={onRemoved} />

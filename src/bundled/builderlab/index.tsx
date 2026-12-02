@@ -1,3 +1,4 @@
+import { isPubkeyAlreadyBound } from "./LinkSettingsAction";
 import { BuilderlabIdentityRow } from "./login/IdentityRow";
 import {
   useLayoutEffect,
@@ -224,21 +225,41 @@ export const apply: PluginModule["apply"] = (ctx) => {
     );
     ctx.provide("builderlab", hostedAgentSettings(agentSession, agents));
   }
-  // Link the Buzz key at sign-in. Best effort: activation links again and
-  // reports why when it cannot.
+  // Link the Buzz key at sign-in; keep a refused key visible in Settings.
+  let linkError: Error | undefined;
+  const linkListeners = new Set<() => void>();
+  const linkSnapshot = () => linkError;
+  const subscribeLink = (listener: () => void) => {
+    linkListeners.add(listener);
+    return () => {
+      linkListeners.delete(listener);
+    };
+  };
+  const publishLinkError = (error?: Error) => {
+    linkError = error;
+    for (const listener of linkListeners) listener();
+  };
   let linked: unknown;
   let linking = Promise.resolve();
   const accountAgents =
     agentSession === session ? agents : createAgentClient(session);
   ctx.effect(() =>
     session.subscribe(() => {
-      if (session.snapshot().status !== "signed-in") return;
+      if (session.snapshot().status !== "signed-in") {
+        linked = undefined;
+        publishLinkError();
+        return;
+      }
       const credential = session.credential();
       if (linked === credential) return;
       linked = credential;
+      publishLinkError();
       linking = accountAgents
         .link(new AbortController().signal)
-        .catch(() => {});
+        .catch((error: unknown) => {
+          if (linked === credential && isPubkeyAlreadyBound(error))
+            publishLinkError(error);
+        });
     }),
   );
   // Desktop communities use this sign-in. Live development with a pinned
@@ -290,6 +311,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
           initialCreate={initialCreate}
           onCreateClose={onCreateClose}
           navigation={navigation}
+          openSettings={() => openSettings("block.builderlab/login")}
           api={communities}
           active={active}
           onOverview={onOverview}
@@ -312,6 +334,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
             ? viewer.broker.revision
             : `${sessionTarget(agentSession)}:${state.account?.subject}`
         }
+        openSettings={() => openSettings("block.builderlab/login")}
         api={communities}
         active={active}
         onOverview={onOverview}
@@ -356,6 +379,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     navigation?: PageNavigation | undefined;
   }) => {
     const state = useSyncExternalStore(session.subscribe, session.snapshot);
+    const linkFailure = useSyncExternalStore(subscribeLink, linkSnapshot);
     useSyncExternalStore(agentSession.subscribe, agentSession.snapshot);
     const agentServer =
       agentSession.providerName !== session.providerName
@@ -378,15 +402,18 @@ export const apply: PluginModule["apply"] = (ctx) => {
         key={navigation?.entryId}
         active={active}
         initialSection={createRequested ? "communities" : undefined}
-        // Another server's sections bring their own sign-in.
+        // Another server's sections bring their own sign-in; a refused link
+        // always keeps the account row so its explanation stays visible.
         keepAccountVisible={
-          state.status !== "signed-in" && !agentSession.target
+          (state.status !== "signed-in" && !agentSession.target) ||
+          !!linkFailure
         }
         summaries={{ communities: communityOverview, agents: agentOverview }}
         agentServer={agentServer}
         account={
           <Login
             notice
+            linkError={linkFailure}
             showHeading={false}
             session={session}
             available={loginAvailable}
@@ -415,6 +442,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         )}
         agents={
           <RemoteAgents
+            openSettings={() => openSettings("block.builderlab/login")}
             client={agents}
             session={agentSession}
             signIn={

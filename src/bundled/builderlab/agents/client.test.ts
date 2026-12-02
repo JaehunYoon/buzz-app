@@ -959,7 +959,7 @@ it.each([
       response(challenge),
       response({ error: { code: "pubkey_already_bound" } }, 409),
     ],
-    "already connected to a different Builderlab account",
+    "already linked to a different Builderlab account",
   ],
   [
     "the origin is refused",

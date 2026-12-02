@@ -2002,3 +2002,100 @@ it("uses one development-server login for the Settings account, hosting and remo
   }
   expect(close).toHaveBeenCalled();
 });
+
+it.each(["pubkey_already_bound", "identity_already_bound", "invalid_origin"])(
+  "keeps a sign-in link refusal in Settings only for a refused key (%s)",
+  async (code) => {
+    const viewer = "01".repeat(32);
+    native.invoke.mockImplementation(async (command) => {
+      if (command === "identity_restore") return viewer;
+      if (command.startsWith("nsec_backup_")) return;
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const refused = deferred<HostResponse>();
+    const identity = fiBuild(async (url) => {
+      if (url.endsWith("/me")) return reply({ subject: "account" });
+      if (url.endsWith("/nostr-identities/current")) return refused.promise;
+      if (url.endsWith("/list")) return reply({ communities: [] });
+      throw new Error(`Unexpected request ${url}`);
+    });
+    const root = new Context();
+    const runtime = new PluginRuntime(root, fiPlugin);
+    new HostService(root);
+    provideApps(root);
+    const cards = new SettingsCardsService(root);
+    new DecisionsService(root, localStorage);
+    new SpeechService(root, localStorage);
+    const community = communityFixture(null);
+    root.provide("relay", community.relay as never);
+    root.provide("navigation", { open: vi.fn() } as never);
+    root.provide("federatedIdentity", identity.service);
+    provideKnownCommunities(root, community.viewer);
+    provideAgents(root, community);
+    try {
+      runtime.reconcile([
+        {
+          manifest: { ...manifest, apiVersion: 1 },
+          source: "bundled",
+          revision: "bundled",
+          enabled: true,
+          previous: null,
+          reloadable: false,
+          error: null,
+        },
+      ]);
+      await waitFor(() => expect(cards.snapshot()).toHaveLength(1));
+      const card = cards.snapshot()[0];
+      if (!card) throw new Error("Missing Builderlab settings card");
+      const Card = card.component;
+      const mounted = render(<Card active={() => true} />);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Sign in with builderlab.example" }),
+      );
+      await screen.findByRole("button", { name: "Manage account" });
+      // The settings view need not be open when the sign-in link fails.
+      mounted.unmount();
+      await act(async () =>
+        refused.resolve({
+          ...reply({ error: { code } }),
+          status: 409,
+        }),
+      );
+      render(<Card active={() => true} />);
+      if (code === "pubkey_already_bound") {
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Sign out, then sign in with the account you used",
+        );
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "previously unlinked",
+        );
+        await userEvent.click(
+          screen.getByRole("button", { name: "Open Communities" }),
+        );
+        // Recovery stays reachable even when browsing a management section.
+        expect(screen.getByRole("button", { name: "Sign out" })).toBeVisible();
+        await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+        await screen.findByRole("button", {
+          name: "Sign in with builderlab.example",
+        });
+        expect(
+          screen.queryByText(/previously unlinked/),
+        ).not.toBeInTheDocument();
+      } else {
+        expect(
+          screen.getByRole("button", { name: "Manage account" }),
+        ).toBeVisible();
+        expect(
+          screen.queryByRole("button", { name: "Sign out" }),
+        ).not.toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      }
+    } finally {
+      refused.resolve(reply({}));
+      cleanup();
+      await runtime.dispose();
+      await root.fiber.dispose();
+      await community.dispose();
+    }
+  },
+);

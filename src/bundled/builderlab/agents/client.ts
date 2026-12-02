@@ -10,6 +10,7 @@ import type {
 import {
   IDENTITY_ALREADY_BOUND,
   PUBKEY_ALREADY_BOUND,
+  ApiFailure,
 } from "../communities/api";
 import { managementTimestamp } from "../management-date";
 import {
@@ -299,7 +300,10 @@ export function createAgentClient(
     if (response.status >= 200 && response.status < 300 && result && !code)
       return result;
     if (typeof code === "string" && Object.hasOwn(LINK_ERRORS, code))
-      throw new Error(LINK_ERRORS[code]);
+      throw new ApiFailure(
+        code,
+        LINK_ERRORS[code] ?? "Could not link your Buzz identity.",
+      );
     throw new Error(
       `Could not link your Buzz identity to Builderlab (${
         typeof code === "string" ? code : `HTTP ${response.status}`

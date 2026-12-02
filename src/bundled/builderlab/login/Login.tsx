@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { isPubkeyAlreadyBound } from "../LinkSettingsAction";
 import { ManagementFacts } from "../ManagementSection";
 import { Header } from "../../../shared/design-system/ui/Header";
 import { Button } from "../../../shared/design-system/ui/Button";
@@ -20,8 +21,10 @@ export function Login({
   unavailableReason = "Open the Buzz desktop app to sign in with Builderlab.",
   openIdentity,
   notice = false,
+  linkError,
 }: {
   session: BuilderlabSession;
+  linkError?: Error | undefined;
   available: boolean;
   active(): boolean;
   showHeading?: boolean;
@@ -49,7 +52,10 @@ export function Login({
   // Identity link; focus follows only if the button still had it.
   const action = useRef(false);
   const identityLink = useRef<HTMLButtonElement>(null);
-  const showsIdentity = nativeBuilderlab() && state.status === "signed-in";
+  const linkRefused =
+    state.status === "signed-in" && isPubkeyAlreadyBound(linkError);
+  const showsIdentity =
+    nativeBuilderlab() && state.status === "signed-in" && !linkRefused;
   const provider = session.providerName ?? "Builderlab";
   const actionBesideEmail =
     !showHeading && state.status === "signed-in" && !showsIdentity;
@@ -130,7 +136,9 @@ export function Login({
             accountAction
           ) : (
             <span>
-              {state.status === "signed-in" && "Signed in to Builderlab. "}
+              {state.status === "signed-in" &&
+                !linkRefused &&
+                "Signed in to Builderlab. "}
               {accountAction}
             </span>
           )}
@@ -140,9 +148,9 @@ export function Login({
             Finish sign-in in your browser, then return to Buzz.
           </p>
         )}
-        {available && state.error && (
+        {available && (state.error || linkRefused) && (
           <p role="alert" className="m-0 text-body-sm text-danger">
-            {state.error}
+            {linkRefused ? linkError?.message : state.error}
           </p>
         )}
       </div>
@@ -182,9 +190,9 @@ export function Login({
                     : "Sign in securely in your browser."}
             </p>
           )}
-          {state.error && (
+          {(state.error || linkRefused) && (
             <p role="alert" className="text-body-sm text-danger">
-              {state.error}
+              {linkRefused ? linkError?.message : state.error}
             </p>
           )}
           {!actionBesideEmail && accountAction}

@@ -449,7 +449,7 @@ export function AgentCreateDialog({
   const [dirty, setDirty] = useState(Boolean(update));
   const [pending, setPending] = useState(false);
   const [showRemoteIntro, setShowRemoteIntro] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [configurationReady, setConfigurationReady] = useState(false);
   const avatarRef = useRef<AvatarPrepare>(null);
@@ -670,7 +670,7 @@ export function AgentCreateDialog({
     } catch (reason) {
       setPending(false);
       if (settings) throw reason;
-      setError(message(reason));
+      setError(reason);
     }
   };
   const saveSettings: AgentViewProps["save"] = (config) =>
@@ -713,14 +713,16 @@ export function AgentCreateDialog({
       }
     />
   );
-  const errorMessage = error && (
+  const SetupErrorAction = type?.SetupErrorAction;
+  const errorMessage = !!error && (
     <p
-      key={error}
+      key={message(error)}
       ref={reveal}
       role="alert"
       className="m-0 text-body-sm text-danger"
     >
-      {error}
+      {message(error)}
+      {SetupErrorAction && <SetupErrorAction error={error} />}
     </p>
   );
   // Harness, Model and Thinking: main's rows, and Manual's under AI settings.

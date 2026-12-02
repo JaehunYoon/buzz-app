@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { LinkSettingsAction } from "../LinkSettingsAction";
 import { BuilderlabLogoIcon } from "../../../shared/design-system/icons";
 import { createRemoteActivityTab } from "./RemoteActivityTab";
 import { createSettingsTab } from "./Instructions";
@@ -152,8 +154,18 @@ export function builderlabType(
       instructions:
         carry.instructions ?? (saved as CreationConfig).instructions,
     }),
-    ...createCreationFields(client, session),
+    ...createCreationFields(
+      client,
+      session,
+      openSettings && (() => openSettings("block.builderlab/login")),
+    ),
     CreateAction: createCreationAction(session),
+    SetupErrorAction: ({ error }) =>
+      createElement(LinkSettingsAction, {
+        error,
+        openSettings:
+          openSettings && (() => openSettings("block.builderlab/login")),
+      }),
     ProfileActions: createProfileActions(session),
     tabs: [
       {
