@@ -472,6 +472,7 @@ function setup(
     resumeInterrupted: vi.fn(),
     dismissInterrupted: vi.fn(),
     interruptedTurns: () => [],
+    interruptedBySwitch: () => false,
     readInterrupted: async () => [],
     wake: vi.fn(),
     memberships: vi.fn(
@@ -1280,7 +1281,7 @@ it("saves a reviewed provider change with the destination settings", async () =>
     "Unsaved Settings changes will be discarded when you continue.",
   );
   expect(dialog).toHaveTextContent(
-    "Saving stops anything the agent is working on, in every community.",
+    "Saving stops anything the agent is working on, in every community, and Buzz then offers to resume",
   );
   await user.click(within(dialog).getByRole("button", { name: "Continue" }));
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

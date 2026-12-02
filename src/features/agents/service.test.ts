@@ -7137,6 +7137,7 @@ describe("an agent in several communities", () => {
           f.service.retype(bot, "other/relay", { config: {} }, shown),
         ).rejects.toThrow(`${side} changed while changing harnesses`);
         expect(aborted()).toBe(false);
+        expect(f.service.snapshot().interrupted).toEqual([]);
         expect(store.state(subject).head?.id).toBe(newer.id);
         expect(c.get(home)?.save).not.toHaveBeenCalled();
         expect(f.native.setType).not.toHaveBeenCalled();
@@ -7800,6 +7801,110 @@ describe("an agent in several communities", () => {
     second.emit({ events: [mention("after")] });
     await vi.waitFor(() => expect(relay).toHaveBeenCalledOnce());
     expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  const signedMention = (text: string) =>
+    eventDto(message(author, channel, text, nowSeconds(), [["p", bot]]));
+  /** Echo working on a resumable mention in each community, and Relay,
+   * another harness that resumes, registered beside it. */
+  async function answering() {
+    const f = await joined({ resumes: true });
+    const relay = vi.fn<NonNullable<AgentType<{ prompt: string }>["run"]>>(
+      async () => {},
+    );
+    f.ctx
+      .extend({ pluginOwner: Object.freeze({ id: "other", revision: "one" }) })
+      .agents.register<{ prompt: string }>({
+        id: "relay",
+        title: "Relay",
+        defaults: () => ({ config: { prompt: "" } }),
+        resumes: true,
+        run: relay,
+      });
+    const here = signedMention("Echo, go on here");
+    const there = signedMention("Echo, go on there");
+    f.history.push(here);
+    f.second.history.push(there);
+    f.run.mockImplementation(async ({ workingUntil }) =>
+      workingUntil(new Promise<void>(() => {})),
+    );
+    f.emit({ events: [here] });
+    f.second.emit({ events: [there] });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    const resumed = (run: {
+      mock: { calls: readonly [{ trigger: Trigger }][] };
+    }) =>
+      run.mock.calls
+        .map(([{ trigger }]) =>
+          trigger.type === "mention" && trigger.resumed
+            ? trigger.event.id
+            : undefined,
+        )
+        .filter(Boolean)
+        .sort();
+    return { ...f, relay, here, there, resumed };
+  }
+  const interruptedKeys = (service: AgentsService) =>
+    service
+      .snapshot()
+      .interrupted.map((agent) => agent.key)
+      .sort();
+
+  it("offers one Resume for the mentions a harness change stopped, giving each to the new harness once", async () => {
+    const f = await answering();
+    await f.service.retype(bot, "other/relay");
+    expect(interruptedKeys(f.service)).toEqual([bot, away].sort());
+    expect(
+      f.service
+        .snapshot()
+        .interrupted.every((agent) => f.service.interruptedBySwitch(agent)),
+    ).toBe(true);
+    f.service.resumeInterrupted();
+    f.service.resumeInterrupted();
+    await vi.waitFor(() => expect(f.relay).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(f.resumed(f.relay)).toEqual([f.here.id, f.there.id].sort());
+    expect(f.run).toHaveBeenCalledTimes(2);
+    expect(f.service.snapshot().interrupted).toEqual([]);
+    expect(readInterrupted(f.storage)).toEqual({});
+  });
+
+  it("collects mentions across repeated harness changes, and forgets them all on Don't resume", async () => {
+    const f = await answering();
+    await f.service.retype(bot, "other/relay");
+    const later = signedMention("Relay, go on");
+    f.relay.mockImplementationOnce(async ({ workingUntil }) =>
+      workingUntil(new Promise<void>(() => {})),
+    );
+    f.second.emit({ events: [later] });
+    await vi.waitFor(() => expect(f.relay).toHaveBeenCalledOnce());
+    await f.service.retype(bot, "example/echo");
+    const listed = f.service
+      .snapshot()
+      .interrupted.flatMap((agent) =>
+        f.service.interruptedTurns(agent).map(({ id }) => id),
+      )
+      .sort();
+    expect(listed).toEqual([f.here.id, f.there.id, later.id].sort());
+    f.service.dismissInterrupted();
+    await settle();
+    expect(f.service.snapshot().interrupted).toEqual([]);
+    expect(readInterrupted(f.storage)).toEqual({});
+    expect(f.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("resumes mentions stopped by a switch that then failed on the harness still in use", async () => {
+    const f = await answering();
+    f.native.setType.mockRejectedValueOnce(new Error("Switch refused"));
+    await expect(f.service.retype(bot, "other/relay")).rejects.toThrow(
+      "Switch refused",
+    );
+    expect(f.service.find(bot)?.type).toBe("example/echo");
+    expect(interruptedKeys(f.service)).toEqual([bot, away].sort());
+    f.service.resumeInterrupted();
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(4));
+    expect(f.resumed(f.run)).toEqual([f.here.id, f.there.id].sort());
+    expect(f.relay).not.toHaveBeenCalled();
   });
 
   const restarter = (ctx: Context) =>

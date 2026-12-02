@@ -21,6 +21,7 @@ function fake(
   names: readonly string[],
   turns: Readonly<Record<string, readonly InterruptedTurn[]>> = {},
   read: Agents["readInterrupted"] = async () => [],
+  switched: readonly string[] = [],
 ) {
   let state: AgentsSnapshot = {
     status: "ready",
@@ -49,6 +50,7 @@ function fake(
     resumeInterrupted: vi.fn(forget),
     dismissInterrupted: vi.fn(forget),
     interruptedTurns: (agent: Agent) => turns[agent.key] ?? [],
+    interruptedBySwitch: (agent: Agent) => switched.includes(agent.key),
     readInterrupted: vi.fn(read),
   };
   render(
@@ -58,6 +60,14 @@ function fake(
   );
   return agents;
 }
+
+it("says when a change of harness stopped the agent", async () => {
+  fake(["Echo"], {}, async () => [], ["Echo"]);
+  await screen.findByRole("dialog", { name: "Resume interrupted agent?" });
+  expect(
+    screen.getByText("Echo was stopped when its harness changed."),
+  ).toBeVisible();
+});
 
 it("asks before resuming the agents the app stopped, and goes once answered", async () => {
   const agents = fake(["Echo", "Claude"]);

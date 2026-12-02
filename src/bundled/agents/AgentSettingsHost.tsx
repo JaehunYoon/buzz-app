@@ -530,8 +530,8 @@ export function MigrationPreview({
       </div>
       <p className="m-0 text-body-sm text-secondary">
         The provider changes when you save settings. Saving stops anything the
-        agent is working on, in every community. To continue that work, send it
-        a new message in each conversation.
+        agent is working on, in every community, and Buzz then offers to resume
+        the requests it stopped on the new harness.
         {warning && ` ${warning}`}
       </p>
       {discardDraft && (

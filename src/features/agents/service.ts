@@ -2087,6 +2087,9 @@ export type Agents = {
   /** Each mention an `interrupted` agent was working on, with its channel
    * when this device knows it. */
   interruptedTurns(agent: Agent): readonly InterruptedTurn[];
+  /** Whether a change of harness stopped some of an `interrupted` agent's
+   * turns, rather than Buzz closing or reloading. */
+  interruptedBySwitch(agent: Agent): boolean;
   /** Reads an `interrupted` agent's mentions from the relay, as Resume reads
    * them. Resume reads them again, so what it finds can differ. */
   readInterrupted(agent: Agent, signal: AbortSignal): Promise<RelayEvent[]>;
@@ -2187,7 +2190,8 @@ export type Agents = {
    * whatever the old type carries and the new one adopts, or the reviewed
    * destination draft, saved against the `base` its preview showed; returns
    * what of the old config stayed behind. Once it can save, it stops any turn
-   * the agent is working on, in every community. */
+   * the agent is working on, in every community, leaving the mentions it
+   * stopped `interrupted` for the owner to resume. */
   retype(
     agent: AgentKey,
     type: string,
@@ -5342,6 +5346,8 @@ export class AgentsService extends Service implements Agents {
     this.runners.dismissInterrupted(this.interruptedKeys());
     this.update();
   };
+  interruptedBySwitch = (agent: Agent) =>
+    this.runners.interruptedBySwitch(agent.key);
   // Shown to the owner, so only what the owner's own session knows.
   interruptedTurns = (agent: Agent) =>
     Object.entries(this.runners.interruptedTurns(agent.key)).map(
