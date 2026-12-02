@@ -32,7 +32,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function setup(available = true) {
-  const roster = (role: string) => [
+  const roster = (role: string, grants: readonly string[] = []) => [
     {
       id: "e".repeat(64),
       pubkey: authority,
@@ -40,7 +40,10 @@ function setup(available = true) {
       created_at: 1,
       content: "",
       sig: "",
-      tags: [["member", viewer, role]],
+      tags: [
+        ["member", viewer, role],
+        ...grants.map((grant) => ["grant", viewer, grant]),
+      ],
     },
   ];
   const rosterGate = deferred<ReturnType<typeof roster>>();
@@ -139,6 +142,13 @@ it("keeps roster failures distinct from denial and recovers on retry", async () 
   retry.resolve(f.roster("member"));
   await vi.waitFor(() =>
     expect(f.access.status("buzz.moderation")).toBe("denied"),
+  );
+  const moderator = deferred<ReturnType<typeof f.roster>>();
+  f.read.mockReturnValueOnce(moderator.promise);
+  f.access.retry("buzz.moderation");
+  moderator.resolve(f.roster("member", ["moderator"]));
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.moderation")).toBe("allowed"),
   );
   release();
   f.access.dispose();

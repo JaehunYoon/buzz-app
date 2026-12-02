@@ -199,6 +199,67 @@ declare module "@deepseek-ai/cordis" {
     conversation: Conversation;
   }
 }
+/** The registered actions, republished whenever one reports that `matches`
+ * may have changed, so rows already shown filter their menus again. */
+function refilteredActions(
+  entries: ContributionReader<MessageAction>,
+): ContributionReader<MessageAction> {
+  const listeners = new Set<() => void>();
+  let current = entries.snapshot();
+  let stop: (() => void) | undefined;
+  const notify = () => {
+    for (const listener of [...listeners]) listener();
+  };
+  const release = (offs: readonly (() => void)[]) => {
+    for (const off of offs)
+      try {
+        off();
+      } catch {
+        // A broken optional action must not break the timeline.
+      }
+  };
+  const start = () => {
+    let watching: (() => void)[] = [];
+    const watch = () => {
+      release(watching);
+      watching = entries.snapshot().flatMap((action) => {
+        try {
+          const off = action.subscribe?.(() => {
+            current = Object.freeze([...entries.snapshot()]);
+            notify();
+          });
+          return typeof off === "function" ? [off] : [];
+        } catch {
+          return [];
+        }
+      });
+    };
+    const stopEntries = entries.subscribe(() => {
+      watch();
+      current = entries.snapshot();
+      notify();
+    });
+    watch();
+    current = entries.snapshot();
+    return () => {
+      stopEntries();
+      release(watching);
+    };
+  };
+  return {
+    snapshot: () => (stop ? current : entries.snapshot()),
+    subscribe(listener) {
+      listeners.add(listener);
+      stop ??= start();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size || !stop) return;
+        stop();
+        stop = undefined;
+      };
+    },
+  };
+}
 function validate(
   value:
     | AttachmentRenderer
@@ -317,7 +378,7 @@ export class ConversationService extends Service implements Conversation {
     };
     const actions = createContributions<MessageAction>(ctx);
     this.actionEntries = actions;
-    this.actions = { snapshot: actions.snapshot, subscribe: actions.subscribe };
+    this.actions = refilteredActions(actions);
     const identityMarks = createContributions<IdentityMark>(ctx);
     this.identityMarkEntries = identityMarks;
     this.identityMarks = {
@@ -445,7 +506,8 @@ export class ConversationService extends Service implements Conversation {
       (value.subscribe !== undefined &&
         typeof value.subscribe !== "function") ||
       (value.icon !== undefined && typeof value.icon !== "function") ||
-      (value.marker !== undefined && typeof value.marker !== "function")
+      (value.marker !== undefined && typeof value.marker !== "function") ||
+      (value.subscribe !== undefined && typeof value.subscribe !== "function")
     )
       throw new Error("A message action needs a matcher");
     // An unknown group is not an error: an older host files it under `more`.

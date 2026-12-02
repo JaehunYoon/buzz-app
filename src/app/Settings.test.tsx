@@ -3112,7 +3112,7 @@ it.each(["buzz.moderation", "buzz.relay-staff"])(
       const reason =
         next === "denied"
           ? id === "buzz.moderation"
-            ? "Select a community where you’re an owner or admin."
+            ? "Select a community where you’re an owner, admin or moderator."
             : "Select a community on a relay where you have staff access."
           : next === "no-community"
             ? "Select a community to check access."

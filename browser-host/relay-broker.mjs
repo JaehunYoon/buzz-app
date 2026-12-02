@@ -2650,6 +2650,7 @@ export function relayBrokerPlugin({
               "/api/relay/invite-revoke",
               "/api/relay/member",
               "/api/relay/settings",
+              "/api/relay/moderation",
               "/api/relay/leave",
               "/api/relay/gifs",
               "/api/relay/profile-search",

@@ -3,6 +3,7 @@ import type { RelayData } from "../../features/relay/service";
 import { communityFromScope } from "../../features/relay/gifs";
 import {
   MEMBERSHIP_KIND,
+  MODERATOR,
   membersFromSnapshot,
   type Member,
   type Role,
@@ -207,3 +208,7 @@ export type CommunityMembership = ReturnType<typeof createCommunityMembership>;
 export const canManageMembership = (snapshot: MembershipSnapshot) =>
   snapshot.status === "ready" &&
   (snapshot.role === "owner" || snapshot.role === "admin");
+/** Owners and admins manage the roster; moderators use only the message actions. */
+export const canUseModeration = (snapshot: MembershipSnapshot) =>
+  canManageMembership(snapshot) ||
+  (snapshot.status === "ready" && !!snapshot.self?.grants.includes(MODERATOR));

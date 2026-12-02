@@ -35,28 +35,32 @@ afterEach(async () => {
 async function setup(
   role: "owner" | "admin" | "member",
   grants: readonly string[] = [],
+  roster?: Promise<void>,
 ) {
   const session = {
     relayAuthor: relayKey,
     subscribeLive: () => () => {},
-    read: async () => [
-      {
-        id: "e".repeat(64),
-        kind: 13534,
-        pubkey: relayKey,
-        created_at: 1,
-        content: "",
-        sig: "",
-        tags: [
-          ["member", viewer, role],
-          ["member", member, "member"],
-          ["member", admin, "admin"],
-          ["member", moderator, "member"],
-          ["grant", moderator, "moderator"],
-          ...grants.map((grant) => ["grant", viewer, grant]),
-        ],
-      },
-    ],
+    read: async () => {
+      await roster;
+      return [
+        {
+          id: "e".repeat(64),
+          kind: 13534,
+          pubkey: relayKey,
+          created_at: 1,
+          content: "",
+          sig: "",
+          tags: [
+            ["member", viewer, role],
+            ["member", member, "member"],
+            ["member", admin, "admin"],
+            ["member", moderator, "member"],
+            ["grant", moderator, "moderator"],
+            ...grants.map((grant) => ["grant", viewer, grant]),
+          ],
+        },
+      ];
+    },
   } as unknown as RelaySession;
   const data = {
     snapshot: () => ({
@@ -100,9 +104,6 @@ async function setup(
     await root.fiber.dispose();
     access.dispose();
   });
-  await waitFor(() =>
-    expect(access.membership.snapshot().status).toBe("ready"),
-  );
   const row = (authorId: string) =>
     ({
       id: authorId.replace(/./g, "9"),
@@ -115,8 +116,32 @@ async function setup(
       .snapshot()
       .filter((action) => action.matches(row(authorId), session))
       .map((action) => action.title);
+  if (!roster)
+    await waitFor(() =>
+      expect(access.membership.snapshot().status).toBe("ready"),
+    );
   return { conversation, session, row, offered };
 }
+
+it("offers moderation on rows already shown once the roster loads", async () => {
+  let load = () => {};
+  const h = await setup(
+    "member",
+    ["moderator"],
+    new Promise<void>((resolve) => {
+      load = resolve;
+    }),
+  );
+  expect(h.offered(member)).toEqual([]);
+  const refiltered = vi.fn();
+  const stop = h.conversation.actions.subscribe(refiltered);
+  load();
+  await waitFor(() =>
+    expect(h.offered(member)).toEqual(["Remove message", "Time out member"]),
+  );
+  expect(refiltered).toHaveBeenCalled();
+  stop();
+});
 
 const description = (control: HTMLElement) =>
   (control.getAttribute("aria-describedby") ?? "")

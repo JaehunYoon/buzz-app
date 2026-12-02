@@ -49,6 +49,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
       title,
       icon: () => <Icon size={16} aria-hidden="true" />,
       matches: (message, session) => !!moderatedIn(message, session),
+      subscribe: (listener) => {
+        const stopRelay = relay.subscribe(listener);
+        const stopMembership = membership.subscribe(listener);
+        return () => {
+          stopRelay();
+          stopMembership();
+        };
+      },
       component: ({ message, session, close }) => {
         const community = moderatedIn(message, session);
         if (!community) {

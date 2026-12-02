@@ -3423,6 +3423,50 @@ test("member changes sign exact NIP-43 admin kinds and reject malformed changes 
   }
 });
 
+test("moderation commands sign exact removal and timeout kinds", async () => {
+  const { h, post } = await communityAdmin((call) =>
+    Response.json({ accepted: true, event_id: call.body.id, message: "" }),
+  );
+  const target = "a".repeat(64);
+  const channel = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const until = Math.floor(Date.now() / 1000) + 3600;
+  try {
+    for (const [command, kind, tags] of [
+      [
+        { action: "remove", channel, event: target, reason: "spam" },
+        9005,
+        [
+          ["h", channel],
+          ["e", target],
+          ["public_reason", "spam"],
+        ],
+      ],
+      [
+        { action: "timeout", pubkey: target, until, reason: "cool off" },
+        9042,
+        [
+          ["p", target],
+          ["expiration", String(until)],
+          ["reason", "cool off"],
+        ],
+      ],
+      [{ action: "untimeout", pubkey: target }, 9043, [["p", target]]],
+    ]) {
+      const response = await post("moderation", command);
+      expect(response.status).toBe(200);
+      const sent = h.calls.at(-1);
+      expect(verifyEvent(sent.body)).toBe(true);
+      expect(sent.body).toMatchObject({ kind, tags, pubkey: h.event.pubkey });
+    }
+    expect(
+      (await post("moderation", { action: "remove", channel })).status,
+    ).toBe(400);
+    expect(h.calls).toHaveLength(3);
+  } finally {
+    await h.close();
+  }
+});
+
 test("member change receipts must match the signed command", async () => {
   const { h, post } = await communityAdmin(() =>
     Response.json({ accepted: true, event_id: "wrong" }),

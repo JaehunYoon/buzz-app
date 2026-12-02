@@ -5,7 +5,7 @@ import type { RelayData } from "../features/relay/service";
 import type { RelayStaffBackend } from "../features/relay-staff/contract";
 import {
   createCommunityMembership,
-  canManageMembership,
+  canUseModeration,
 } from "./moderation/membership";
 import { createStaff } from "./relay-staff/staff";
 
@@ -87,7 +87,7 @@ export function createAdminAccess(
         return "unavailable";
       }
       if (!state.members) return "unavailable";
-      return canManageMembership(state) ? "allowed" : "denied";
+      return canUseModeration(state) ? "allowed" : "denied";
     },
     retry(id: string) {
       if (id === "buzz.relay-staff") staff.retry();
