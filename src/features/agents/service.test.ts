@@ -7094,6 +7094,39 @@ describe("an agent in several communities", () => {
       expect(f.native.setType).not.toHaveBeenCalled();
     });
 
+    it("keeps a running turn when the reviewed instructions are already stale", async () => {
+      const c = channels("home synced");
+      const f = await joined();
+      await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+      relayType(f);
+      const store = internals(f.service).configStore;
+      const side = instructions(home);
+      const opened = store.state(side).head?.id;
+      if (!opened) throw new Error("Missing reviewed instructions");
+      let turn: AbortSignal | undefined;
+      f.run.mockImplementationOnce(async ({ signal, workingUntil }) => {
+        turn = signal;
+        workingUntil(new Promise<void>(() => {}));
+      });
+      f.second.emit({ events: [mention("there")] });
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+      store.applyRead(side, store.capture(side), {
+        kind: "head",
+        event: revision("edited elsewhere"),
+      });
+      await expect(
+        f.service.retype(
+          bot,
+          "other/relay",
+          { config: {} },
+          { instructions: opened },
+        ),
+      ).rejects.toThrow("instructions changed while changing harnesses");
+      expect(turn?.aborted).toBe(false);
+      expect(c.get(home)?.save).not.toHaveBeenCalled();
+      expect(f.native.setType).not.toHaveBeenCalled();
+    });
+
     it("saves reviewed instructions as well as the new harness", async () => {
       const c = channels("home synced", "example/echo");
       const f = await joined();

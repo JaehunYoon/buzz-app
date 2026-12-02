@@ -7362,13 +7362,14 @@ export class AgentsService extends Service implements Agents {
       key,
       type,
       ({ adopted }) => (change ? change.config : adopted),
-      { reviewed: !!change, base, onRevision, stop: true },
+      { reviewed: !!change, base, onRevision, interrupts: true },
     );
   }
   /** `retype`, with the new type's config from the plan made inside the
    * change; `configure` may throw to leave the type as it is. A reviewed
-   * change saves against the `base` its editor opened. With `stop` it stops
-   * the agent's working turns instead of waiting for them. */
+   * change saves against the `base` its editor opened. With `interrupts` it
+   * stops the agent's working turns instead of waiting for them, once the
+   * change holds the agent and its `base` is still current. */
   private async changeType(
     key: AgentKey,
     type: string,
@@ -7377,10 +7378,10 @@ export class AgentsService extends Service implements Agents {
       reviewed = false,
       base,
       onRevision,
-      stop = false,
+      interrupts = false,
     }: Readonly<{
       reviewed?: boolean;
-      stop?: boolean;
+      interrupts?: boolean;
       base?: ConfigBase | undefined;
       onRevision?: ((side: Side, revision: string) => void) | undefined;
     }> = {},
@@ -7420,18 +7421,25 @@ export class AgentsService extends Service implements Agents {
       await this.applyType(identity, type, config);
       return plan.preview.dropped;
     };
+    const interrupt = () => {
+      if (base) this.refuseStaleBase(identity, base);
+      this.runners.stopTurns(key);
+    };
     return this.runners.retype(
       key,
       identity.name,
-      () => this.typeChange(identity, retyped),
-      stop,
+      () =>
+        this.typeChange(identity, retyped, interrupts ? interrupt : undefined),
+      interrupts,
     );
   }
   /** Runs a change of `identity`'s type once its home's attach in flight
-   * settles, with no attach of it anywhere until the change ends. */
+   * settles, with no attach of it anywhere until the change ends; `retiring`
+   * runs just before its old type is retired. */
   private async typeChange<T>(
     identity: AgentIdentity,
     change: () => Promise<T>,
+    retiring?: () => void,
   ): Promise<T> {
     const { pubkey } = identity;
     if (this.retyping.has(pubkey))
@@ -7447,6 +7455,7 @@ export class AgentsService extends Service implements Agents {
           throw new Error(
             "The protected runtime cannot safely change its type",
           );
+        retiring?.();
         for (const member of this.identities)
           if (member.pubkey === pubkey && !member.deleted)
             await previous?.retire?.(member.key);
@@ -7459,6 +7468,21 @@ export class AgentsService extends Service implements Agents {
       this.retyping.delete(pubkey);
       // Attaches it with the type it has now.
       this.update();
+    }
+  }
+  /** Refuses a change reviewed against `base` once a synced side it names
+   * has a newer head here. */
+  private refuseStaleBase(identity: AgentIdentity, base: ConfigBase) {
+    const binding = this.configBinding(identity);
+    for (const side of SIDES) {
+      const bound = binding[side];
+      if (!(side in base) || !bound || !isSynced(this.configStore, bound))
+        continue;
+      const head = this.configStore.state(bound.subject).head;
+      if ((head?.id ?? null) !== (base[side] ?? null))
+        throw new Error(
+          `The agent’s ${side} changed while changing harnesses.`,
+        );
     }
   }
   /** Saves synced settings as `type`'s, unless they already are. */
