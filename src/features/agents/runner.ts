@@ -947,8 +947,9 @@ export class AgentRunners {
   private readonly stopped: Interrupted;
   /** The agents whose `left` the owner chose to resume. */
   private resuming = new Set<string>();
-  /** The agents whose `left` holds turns a change of harness stopped. */
-  private switched = new Set<string>();
+  /** The turns in each agent's `left` that a change of harness stopped, which
+   * any harness takes again as new turns. */
+  private switched = new Map<string, ReadonlySet<string>>();
   private workingNow = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -982,7 +983,7 @@ export class AgentRunners {
   }
   /** Whether a change of harness stopped some of `key`'s interrupted turns. */
   interruptedBySwitch(key: AgentKey) {
-    return this.switched.has(key);
+    return !!this.switched.get(key)?.size;
   }
   /** The mentions the app left `key` working on, each with its channel or
    * "" without one. */
@@ -2189,13 +2190,23 @@ export class AgentRunners {
       return;
     const { [runner.key]: _, ...rest } = this.left;
     this.left = rest;
+    const switched = this.switched.get(runner.key) ?? new Set<string>();
     this.switched.delete(runner.key);
-    const channels = interruptedChannels(left);
-    const ids = Object.keys(channels);
+    let channels = interruptedChannels(left);
+    // A harness that can't resume its own turns still takes those a change of
+    // harness stopped, as new turns.
     if (!runner.type.resumes) {
-      this.host.abandonFollowUps?.(agent, channels);
-      return this.unmark(runner.key, ids);
+      const unresumable = Object.fromEntries(
+        Object.entries(channels).filter(([id]) => !switched.has(id)),
+      );
+      this.host.abandonFollowUps?.(agent, unresumable);
+      this.unmark(runner.key, Object.keys(unresumable));
+      channels = Object.fromEntries(
+        Object.entries(channels).filter(([id]) => switched.has(id)),
+      );
     }
+    const ids = Object.keys(channels);
+    if (!ids.length) return;
     this.host.resumeFollowUps?.(agent, channels);
     const { signal } = community.controller;
     const { connection } = community;
@@ -2256,13 +2267,15 @@ export class AgentRunners {
             epoch,
           });
         }
-        if (retry.length)
+        if (retry.length) {
           this.left = {
             ...this.left,
             [runner.key]: Object.fromEntries(
               retry.map((id) => [id, left[id] ?? ""]),
             ),
           };
+          this.restoreSwitched(runner.key, retry, switched);
+        }
         // A turn's own run forgets it when it settles.
         const kept = new Set<string>();
         // Oldest first, as they were sent: a later correction stays last.
@@ -2293,10 +2306,16 @@ export class AgentRunners {
           ),
         );
         this.host.abandonFollowUps?.(agent, forgotten);
-        this.unmark(runner.key, Object.keys(forgotten));
+        // A harness that can't resume saves none of its turns, so a stopped
+        // turn it takes as new is forgotten once queued.
+        this.unmark(runner.key, [
+          ...Object.keys(forgotten),
+          ...(runner.type?.resumes ? [] : kept),
+        ]);
       },
       (error) => {
         this.left = { ...this.left, [runner.key]: left };
+        this.restoreSwitched(runner.key, Object.keys(left), switched);
         if (!community.controller.signal.aborted)
           console.warn(`Agent ${agent.name} could not resume its turns`, error);
       },
@@ -2314,9 +2333,21 @@ export class AgentRunners {
     const entry = this.turns[key]?.[id];
     if (entry === undefined) return;
     this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
-    this.switched.add(key);
+    this.switched.set(key, new Set([...(this.switched.get(key) ?? []), id]));
     // Asked again, though the owner resumed earlier turns.
     this.resuming.delete(key);
+  }
+  private restoreSwitched(
+    key: AgentKey,
+    ids: readonly string[],
+    switched: ReadonlySet<string>,
+  ) {
+    const kept = ids.filter((id) => switched.has(id));
+    if (kept.length)
+      this.switched.set(
+        key,
+        new Set([...(this.switched.get(key) ?? []), ...kept]),
+      );
   }
   private unmark(key: AgentKey, ids: readonly string[]) {
     const { [key]: turns = {}, ...rest } = this.turns;

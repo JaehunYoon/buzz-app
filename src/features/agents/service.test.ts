@@ -7893,6 +7893,33 @@ describe("an agent in several communities", () => {
     expect(f.run).toHaveBeenCalledTimes(2);
   });
 
+  it("gives the mentions a switch stopped to a harness that can't resume, as new turns, once", async () => {
+    const f = await answering();
+    const plain = vi.fn<NonNullable<AgentType<{ prompt: string }>["run"]>>(
+      async () => {},
+    );
+    f.ctx
+      .extend({ pluginOwner: Object.freeze({ id: "plain", revision: "one" }) })
+      .agents.register<{ prompt: string }>({
+        id: "plain",
+        title: "Plain",
+        defaults: () => ({ config: { prompt: "" } }),
+        run: plain,
+      });
+    await f.service.retype(bot, "plain/plain");
+    expect(interruptedKeys(f.service)).toEqual([bot, away].sort());
+    f.service.resumeInterrupted();
+    f.service.resumeInterrupted();
+    await vi.waitFor(() => expect(plain).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(f.resumed(plain)).toEqual([f.here.id, f.there.id].sort());
+    expect(
+      plain.mock.calls.map(([{ channelId }]) => channelId ?? channel),
+    ).toEqual([channel, channel]);
+    expect(f.service.snapshot().interrupted).toEqual([]);
+    expect(readInterrupted(f.storage)).toEqual({});
+  });
+
   it("resumes mentions stopped by a switch that then failed on the harness still in use", async () => {
     const f = await answering();
     f.native.setType.mockRejectedValueOnce(new Error("Switch refused"));
