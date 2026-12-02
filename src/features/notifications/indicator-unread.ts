@@ -1,5 +1,6 @@
 import type { Communities } from "../communities/service";
 import type { RelaySession } from "../relay/session";
+import { rowUnread } from "../relay/unread";
 import { communityDestination } from "../communities/destination";
 import { observeCommunityUnread, type UnreadGates } from "./community-unread";
 
@@ -48,6 +49,12 @@ export function bindUnreadIndicator(
       communityDestination(client.selected as string).url,
       (state) => publish(!!state?.unread),
       gates,
+      false,
+      (snapshot, dm, muted) =>
+        // The sidebar hides incoming activity cues for muted channels.
+        muted && !dm
+          ? snapshot.manual !== "none" || !!snapshot.row?.markedCount
+          : rowUnread(snapshot, dm, muted),
     );
   };
   const stop = communities.subscribe(update);

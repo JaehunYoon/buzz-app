@@ -32,6 +32,7 @@ export function observeCommunityUnread(
   publish: (state: CommunityUnread | undefined, sampled?: boolean) => void,
   gates?: UnreadGates,
   known = false,
+  showsUnread = rowUnread,
 ) {
   let closed = false;
   const channels = new Map<string, () => void>();
@@ -57,8 +58,7 @@ export function observeCommunityUnread(
         observed++;
         if (!snapshot.sampled) sampled = false;
       }
-      // Count what the channel's sidebar row shows.
-      if (rowUnread(snapshot, dms.has(channelId), muted.has(channelId)))
+      if (showsUnread(snapshot, dms.has(channelId), muted.has(channelId)))
         unread = true;
       attention += (snapshot.row ?? snapshot).attentionCount ?? 0;
     }
