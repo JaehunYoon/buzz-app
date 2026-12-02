@@ -1593,7 +1593,7 @@ function ChannelWorkspace({
       !!conversationAddress && conversationAddress.channelId === currentId,
     channelId: currentId,
     composes: !!composes && current?.channelType !== "solo",
-    threadsInPane: !!threadPane,
+    threadsInPane: false,
   };
   // Panels a thread tab's links open can become dialogs on that tab's view;
   // `openInView`, below, decides.
