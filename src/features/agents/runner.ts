@@ -132,8 +132,10 @@ import {
   type Interrupted,
   type InterruptedMention,
   type InterruptedTurns,
+  interruptedBySwitch,
   interruptedMentionOf,
   interruptedNative,
+  switchedEntry,
 } from "./interrupted";
 import type { DeviceSettings } from "../../shared/device-settings";
 import {
@@ -945,9 +947,6 @@ export class AgentRunners {
   private readonly stopped: Interrupted;
   /** The agents whose `left` the owner chose to resume. */
   private resuming = new Set<string>();
-  /** The turns in each agent's `left` that a change of harness stopped, which
-   * any harness takes again as new turns. */
-  private switched = new Map<string, ReadonlySet<string>>();
   private workingNow = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -981,7 +980,7 @@ export class AgentRunners {
   }
   /** Whether a change of harness stopped some of `key`'s interrupted turns. */
   interruptedBySwitch(key: AgentKey) {
-    return !!this.switched.get(key)?.size;
+    return Object.values(this.left[key] ?? {}).some(interruptedBySwitch);
   }
   /** The mentions the app left `key` working on, each with its channel or
    * "" without one. */
@@ -1005,7 +1004,6 @@ export class AgentRunners {
     for (const key of keys) {
       const { [key]: turns, ...rest } = this.left;
       if (!turns || !this.runs(key)) continue;
-      this.switched.delete(key);
       const agent = this.host.agent(key);
       if (agent)
         this.host.abandonFollowUps?.(agent, interruptedChannels(turns));
@@ -2188,8 +2186,9 @@ export class AgentRunners {
       return;
     const { [runner.key]: _, ...rest } = this.left;
     this.left = rest;
-    const switched = this.switched.get(runner.key) ?? new Set<string>();
-    this.switched.delete(runner.key);
+    const switched = new Set(
+      Object.keys(left).filter((id) => interruptedBySwitch(left[id])),
+    );
     let channels = interruptedChannels(left);
     // A harness that can't resume its own turns still takes those a change of
     // harness stopped, as new turns.
@@ -2272,7 +2271,6 @@ export class AgentRunners {
               retry.map((id) => [id, left[id] ?? ""]),
             ),
           };
-          this.restoreSwitched(runner.key, retry, switched);
         }
         // A turn's own run forgets it when it settles.
         const kept = new Set<string>();
@@ -2313,7 +2311,6 @@ export class AgentRunners {
       },
       (error) => {
         this.left = { ...this.left, [runner.key]: left };
-        this.restoreSwitched(runner.key, Object.keys(left), switched);
         if (!community.controller.signal.aborted)
           console.warn(`Agent ${agent.name} could not resume its turns`, error);
       },
@@ -2328,24 +2325,14 @@ export class AgentRunners {
   /** Keeps the saved turn `id` that a change of harness stopped for the owner
    * to resume or forget, as one the app left working. */
   private leave(key: AgentKey, id: string) {
-    const entry = this.turns[key]?.[id];
-    if (entry === undefined) return;
+    const saved = this.turns[key]?.[id];
+    if (saved === undefined) return;
+    const entry = switchedEntry(saved);
+    // Saved too, so it is offered again after a reload.
+    void this.mark(key, id, entry);
     this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
-    this.switched.set(key, new Set([...(this.switched.get(key) ?? []), id]));
     // Asked again, though the owner resumed earlier turns.
     this.resuming.delete(key);
-  }
-  private restoreSwitched(
-    key: AgentKey,
-    ids: readonly string[],
-    switched: ReadonlySet<string>,
-  ) {
-    const kept = ids.filter((id) => switched.has(id));
-    if (kept.length)
-      this.switched.set(
-        key,
-        new Set([...(this.switched.get(key) ?? []), ...kept]),
-      );
   }
   private unmark(key: AgentKey, ids: readonly string[]) {
     const { [key]: turns = {}, ...rest } = this.turns;
