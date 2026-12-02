@@ -37,7 +37,7 @@ export function SoloDraftView({
       aria-label="New message"
     >
       {header ?? (
-        <SoloTitle channel={{ name: "New chat" }}>{actions}</SoloTitle>
+        <SoloTitle channel={{ name: "New message" }}>{actions}</SoloTitle>
       )}
       <div className={styles.start}>
         <div className={styles.startContent}>{children}</div>
@@ -74,7 +74,7 @@ export function readSoloDraftHeader(
   } catch {
     failed = true;
   }
-  return { title: location ?? "New chat", location, failed };
+  return { title: location ?? "New message", location, failed };
 }
 
 /** A broken optional title must not take away the standard composer or settings. */

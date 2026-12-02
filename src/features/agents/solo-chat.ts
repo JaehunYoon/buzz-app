@@ -1,6 +1,5 @@
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelayData } from "../relay/service";
-import { replyPlacement } from "../relay/thread-reference";
 import { isSoloConversation } from "../relay/conversation-people";
 
 const noProfiles = new Map();
@@ -63,17 +62,4 @@ export function ownerAndAgentsOnly(
     profiles,
     localAgents(snapshot.session),
   );
-}
-
-/** Whether a turn answers at the channel's top level. A delivered message's
- * reply placement decides; a message without one answers at top level only
- * where only the owner and their agents post. A wake keeps its own placement. */
-export function answersAtTopLevel(
-  event: { readonly tags: readonly (readonly string[])[] },
-  solo: boolean,
-  wake?: { readonly topLevel?: boolean | undefined } | undefined,
-) {
-  if (wake) return solo || wake.topLevel === true;
-  const placement = replyPlacement(event);
-  return placement ? placement === "top" : solo;
 }

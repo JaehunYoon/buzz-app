@@ -45,7 +45,6 @@ import { readView, writeView } from "../../shared/view-state";
 import { mentionDraft } from "../messages/mention-draft";
 import { createAgentChoices } from "../agents/choices";
 import type { LocalAgentsSnapshot } from "../agents/local";
-import { writeView } from "../../shared/view-state";
 
 composerDOMFixture();
 

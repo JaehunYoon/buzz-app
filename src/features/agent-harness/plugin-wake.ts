@@ -10,7 +10,7 @@ import type {
   TurnPlace,
 } from "../agents/service";
 import type { EventData } from "../relay/events";
-import { threadReference } from "../relay/thread-reference";
+import { replyPlacement, threadReference } from "../relay/thread-reference";
 
 export type { ConversationWake } from "../agents/service";
 export type PluginTrigger = Extract<Trigger, { type: "plugin" }>;
@@ -52,15 +52,27 @@ type Addressed = Extract<Trigger, { type: "mention" }> | ConversationWake;
 
 /** The one rule for where a turn lives. The host applies it once and sends
  * the answer as `Delivery.place`; `turnOf` applies it for a host that sent
- * none. `flat`: the channel's own turns are at its top level (a Solo chat).
- * A mention goes where a plugin placed it, else its thread, or a thread on
- * it; a wake where it says. Undefined: a wake with nowhere to go. */
+ * none. `flat`: the channel's own turns are at its top level (only its
+ * owner and their agents post). A mention goes where a plugin placed it,
+ * else where its sender chose to be answered (`buzz:reply`), else its
+ * thread, or a thread on it; a wake where it says. Undefined: a wake with
+ * nowhere to go. */
 export function placeOf(
   trigger: Addressed,
   channel: string,
   flat: boolean,
   placement?: MentionPlacement,
 ): TurnPlace | undefined {
+  const chosen =
+    trigger.type === "mention" && !placement
+      ? replyPlacement(trigger.event)
+      : undefined;
+  if (chosen && trigger.type === "mention") {
+    const { event } = trigger;
+    return chosen === "top"
+      ? { channel, topLevel: true }
+      : { channel, root: threadReference(event)?.rootId ?? event.id };
+  }
   if (flat) return { channel, topLevel: true };
   if (trigger.type === "mention") {
     if (placement)

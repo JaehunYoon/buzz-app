@@ -2949,7 +2949,6 @@ export function createUnread({
       bytes -= eventBytes(event);
       witnesses.delete(id);
       lookupEvents.delete(id);
-      forcedMessages.get(move.channelId)?.delete(id);
     }
     indexed = false;
     // Evidence shrank: the next repair reads unbounded again.

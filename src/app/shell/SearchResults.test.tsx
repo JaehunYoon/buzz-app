@@ -9535,7 +9535,7 @@ it.each([true, false])(
         // An agent without a DM still offers one, as before.
         expect(
           agents.getByRole("option", { name: /Scotia/ }),
-        ).toHaveTextContent("Start a direct message");
+        ).toHaveTextContent("New message");
         return;
       }
       const agents = within(

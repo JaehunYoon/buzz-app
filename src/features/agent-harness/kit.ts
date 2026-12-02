@@ -28,7 +28,7 @@ import type {
   ConversationWake,
   Delivery,
 } from "../agents/service";
-import { answersAtTopLevel, soloChat } from "../agents/solo-chat";
+import { soloChat } from "../agents/solo-chat";
 import type { EventData } from "../relay/events";
 import type { RelayData } from "../relay/service";
 import { threadReference } from "../relay/thread-reference";

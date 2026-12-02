@@ -1,5 +1,4 @@
 import { readSubthread } from "../../features/relay/subthread";
-import { answersAtTopLevel } from "../../features/agents/solo-chat";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,

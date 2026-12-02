@@ -75,7 +75,7 @@ import {
   type RecommendedCandidate,
   type RecommendedRun,
 } from "../../features/agents/recommended";
-import { answersAtTopLevel, soloChat } from "../../features/agents/solo-chat";
+import { soloChat } from "../../features/agents/solo-chat";
 import { SessionControls } from "../../features/agent-harness/session-control";
 import type {
   SessionPlace,

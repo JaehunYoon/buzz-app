@@ -4010,7 +4010,7 @@ it("updates the region draft breadcrumb from the chosen workspace and original c
     within(settings).queryByText("Solo › other › Renamed parent › New subtask"),
   ).not.toBeInTheDocument();
   await user.click(within(settings).getByRole("button", { name: "Cancel" }));
-  expect(screen.getByRole("heading", { name: "New chat" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "New message" })).toBeVisible();
   expect(screen.getByRole("textbox")).toHaveTextContent("Keep this brief");
 });
 
@@ -4035,7 +4035,7 @@ it.each(["throws", "invalid labels"])(
         onStarted={vi.fn()}
       />,
     );
-    expect(screen.getByRole("heading", { name: "New chat" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "New message" })).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent(
       "draft location is unavailable",
     );

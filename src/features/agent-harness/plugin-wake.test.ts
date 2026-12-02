@@ -183,6 +183,27 @@ it("places every turn by one rule, and gives a harness the event in that place",
     channel: "chan",
     topLevel: true,
   });
+  // The sender's reply choice wins over the conversation's own level.
+  const asking = (choice: string) => ({
+    type: "mention" as const,
+    event: {
+      ...event,
+      tags: [...event.tags, ["buzz:reply", choice]],
+    } as RelayEvent,
+  });
+  expect(placeOf(asking("thread"), "chan", true)).toEqual({
+    channel: "chan",
+    root: event.id,
+  });
+  expect(placeOf(asking("top"), "chan", false)).toEqual({
+    channel: "chan",
+    topLevel: true,
+  });
+  // A plugin's placement still outranks it.
+  expect(placeOf(asking("top"), "chan", false, { root: earlier })).toEqual({
+    channel: "chan",
+    root: earlier,
+  });
   // Wakes: where they say, or nowhere.
   expect(placeOf(wake, "chan", false)).toBeUndefined();
   expect(placeOf({ ...wake, root: earlier }, "chan", false)).toEqual({
