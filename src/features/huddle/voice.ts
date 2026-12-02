@@ -128,10 +128,7 @@ export function createHuddleVoices(
         const opened = await voice({
           agent,
           conversation: canContinue
-            ? {
-                channelId: destination.channelId,
-                ...(destination.root && { root: destination.root }),
-              }
+            ? { channelId: destination.channelId }
             : { channelId: room },
           ...(canContinue && {
             transcriptChannel: room,
