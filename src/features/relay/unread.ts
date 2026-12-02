@@ -2043,15 +2043,24 @@ export function createUnread({
             });
           };
           const item = project(entries, id === channel.id && session);
-          if (item)
+          if (item) {
+            // A Solo thread can include its top-level root. Muted Activity
+            // keeps the replies and must not acknowledge the root with them.
+            const participating = dm ? [] : entries.filter(conversation);
+            const participatingThread =
+              participating.length && participating.length < entries.length
+                ? project(participating)
+                : undefined;
             contribution.push(
               Object.freeze({
                 ...item,
+                ...(participatingThread ? { participatingThread } : {}),
                 mention: project(
                   entries.filter((entry) => category(entry, dm) === "mention"),
                 ),
               }),
             );
+          }
         }
         settle();
       }

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { hasUnread, type InboxItem } from "../../features/relay/inbox";
+import type { InboxItem } from "../../features/relay/inbox";
 import type { RelaySession } from "../../features/relay/session";
 
 /** Apply confirmed mutes to Activity without changing shared unread evidence. */
@@ -22,6 +22,6 @@ export function activityConversation(
   muted: ReadonlySet<string>,
 ): InboxItem | undefined {
   if (item.target.kind === "channel" || !muted.has(item.channelId)) return item;
-  if (item.mention && hasUnread(item.mention)) return item.mention;
-  return item.participating ? item : item.mention;
+  if (item.mention?.unreadCount) return item.mention;
+  return item.participatingThread ?? (item.participating ? item : item.mention);
 }

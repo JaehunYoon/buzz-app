@@ -47,6 +47,8 @@ export type InboxItem = Readonly<{
   }>[];
   /** The same conversation projected from explicit mention evidence only. */
   mention?: InboxItem | undefined;
+  /** Reply-only Activity projection when a thread includes other evidence. */
+  participatingThread?: InboxItem;
   thread: boolean;
   /** An unread participating reply, or a participating reply in a read row. */
   participating?: true;
@@ -95,7 +97,8 @@ function needsYouByChannel(inbox: InboxSnapshot, muted = false) {
     const counts = new Map<string, number>();
     for (const item of inbox.items) {
       const unread = muted ? (item.participatingUnread ?? 0) : item.unreadCount;
-      const marked = item.manual && (!muted || item.participating);
+      const eligible = muted ? (item.participatingThread ?? item) : item;
+      const marked = eligible.manual && (!muted || eligible.participating);
       const count = unread || (marked ? 1 : 0);
       if (count)
         counts.set(item.channelId, (counts.get(item.channelId) ?? 0) + count);

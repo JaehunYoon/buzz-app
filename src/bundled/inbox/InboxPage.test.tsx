@@ -5587,6 +5587,72 @@ it("keeps a participating thread marked unread when its channel is muted", async
   expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
 });
 
+it("leaves an ordinary Solo thread root unread when reading its muted reply in Activity", async () => {
+  const h = fixture({ soloChannel: true, withMutes: true });
+  const root = message(h.alice, "room", "An ordinary root", 30);
+  const reply = message(h.alice, "room", "A followed reply", 31, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const preferences = h.session.sidebarPreferences;
+  await preferences.ensure();
+  render(h.view);
+  await screen.findByText("A thread update");
+  await act(async () => {
+    await h.session.unread.follow("room", root.id, true);
+    h.emit([root, reply]);
+    await preferences.setMute("room", true);
+  });
+  await screen.findByText("A followed reply");
+  const row = rows().find((entry) =>
+    entry.textContent?.includes("A followed reply"),
+  );
+  if (!row) throw new Error("Missing followed thread row");
+  expect(h.session.unread.attention("room", root.id).unread).toBe(true);
+  fireEvent.click(within(row).getByRole("button", { name: /^Open / }));
+  await waitFor(() =>
+    expect(h.session.unread.attention("room", reply.id).unread).toBe(false),
+  );
+  expect(h.session.unread.attention("room", root.id).unread).toBe(true);
+
+  await act(async () => {
+    await h.session.unread.markUnreadLocal({
+      kind: "thread",
+      channelId: "room",
+      rootId: root.id,
+    });
+  });
+  await waitFor(() =>
+    expect(
+      screen.getByText("A followed reply").closest("[data-inbox-row]"),
+    ).toHaveAttribute("data-unread"),
+  );
+});
+
+it("keeps a fresh muted thread reply ahead of a read mention when marking the thread unread", async () => {
+  const h = fixture({ withMutes: true });
+  const rootId = h.root?.id ?? "";
+  const mention = message(h.alice, "room", "Already read mention", 23, [
+    ["e", rootId, "", "reply"],
+    ["p", h.viewer.pubkey],
+  ]);
+  const reply = message(h.alice, "room", "Fresh ordinary reply", 24, [
+    ["e", rootId, "", "reply"],
+  ]);
+  h.addEvent(mention);
+  const preferences = h.session.sidebarPreferences;
+  await preferences.ensure();
+  render(h.view);
+  await screen.findByText("Already read mention");
+  await act(async () => {
+    const thread = { kind: "thread" as const, channelId: "room", rootId };
+    await h.session.unread.markThrough(thread, mention.id);
+    h.emit([reply]);
+    await h.session.unread.markUnreadLocal(thread);
+    await preferences.setMute("room", true);
+  });
+  expect(screen.getByText("Fresh ordinary reply")).toBeVisible();
+});
+
 it("opens a muted mention at the mention rather than an ordinary reply", async () => {
   const h = fixture({ withMutes: true });
   const threadMention = message(h.alice, "room", "Mention in your thread", 23, [
