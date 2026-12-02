@@ -49,6 +49,8 @@ export type InboxItem = Readonly<{
   mention?: InboxItem | undefined;
   /** Reply-only Activity projection when a thread includes other evidence. */
   participatingThread?: InboxItem;
+  /** Activity projection when a muted conversation has unread mentions and participating replies. */
+  mentionAndReplies?: InboxItem;
   thread: boolean;
   /** An unread participating reply, or a participating reply in a read row. */
   participating?: true;

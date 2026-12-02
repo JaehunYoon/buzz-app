@@ -1281,12 +1281,15 @@ function InboxList({
                               tabTarget(item, channel).threadId
                                 ? opened
                                 : undefined;
-                            // Muted mention rows contain only direct mentions.
-                            // Open their exact message before consuming that read.
+                            // A muted row can show a newer reply while
+                            // opening at its first unread direct mention.
                             const exactMention =
                               item.target.kind !== "channel" &&
                               muted.has(item.channelId) &&
-                              item.messages.every(({ mentioned }) => mentioned);
+                              (item.mention?.unreadCount ||
+                                item.messages.every(
+                                  ({ mentioned }) => mentioned,
+                                ));
                             const firstUnread =
                               unread &&
                               activity !== "mentions" &&

@@ -5691,32 +5691,63 @@ it("opens a manually marked muted reply at the marked message", async () => {
   );
 });
 
-it("opens a muted mention at the mention rather than an ordinary reply", async () => {
-  const h = fixture({ withMutes: true });
-  const threadMention = message(h.alice, "room", "Mention in your thread", 23, [
-    ["e", h.root?.id ?? "", "", "reply"],
-    ["p", h.viewer.pubkey],
-  ]);
-  h.addEvent(threadMention);
-  const preferences = h.session.sidebarPreferences;
-  await preferences.ensure();
-  render(h.view);
-  await screen.findByText("Mention in your thread");
-  await act(async () => {
-    await preferences.setMute("room", true);
-  });
-  const mentionRow = rows().find((row) =>
-    row.textContent?.includes("Mention in your thread"),
-  );
-  if (!mentionRow) throw new Error("Missing muted mention row");
-  fireEvent.click(within(mentionRow).getByRole("button", { name: /^Open / }));
-  const detail = await findReader();
-  await waitFor(() =>
-    expect(
-      detail.querySelector(`[data-message-id="${threadMention.id}"]`),
-    ).toHaveFocus(),
-  );
-});
+it.each(["page", "preview"] as const)(
+  "shows the latest muted reply alongside the unread mention in the %s",
+  async (surface) => {
+    const h = fixture({ withMutes: true });
+    const threadMention = message(
+      h.alice,
+      "room",
+      "Mention in your thread",
+      23,
+      [
+        ["e", h.root?.id ?? "", "", "reply"],
+        ["p", h.viewer.pubkey],
+      ],
+    );
+    const laterReply = message(h.alice, "room", "Reply after the mention", 24, [
+      ["e", h.root?.id ?? "", "", "reply"],
+    ]);
+    h.addEvent(threadMention);
+    const preferences = h.session.sidebarPreferences;
+    await preferences.ensure();
+    render(surface === "page" ? h.view : previewAt(h));
+    await screen.findByText("Mention in your thread");
+    act(() => h.emit([laterReply]));
+    await screen.findByText("Reply after the mention");
+    await act(async () => {
+      await preferences.setMute("room", true);
+    });
+    const row = (
+      await screen.findByText("Reply after the mention")
+    ).closest<HTMLElement>(
+      surface === "page" ? "[data-inbox-row]" : "[data-preview-row]",
+    );
+    if (!row) throw new Error("Missing muted thread row");
+    if (surface === "page") {
+      fireEvent.click(within(row).getByRole("button", { name: /^Open / }));
+      const detail = await findReader();
+      await waitFor(() =>
+        expect(
+          detail.querySelector(`[data-message-id="${threadMention.id}"]`),
+        ).toHaveFocus(),
+      );
+    } else {
+      expect(screen.getByText("2 unread · 2 mentions")).toBeVisible();
+      fireEvent.click(
+        within(row).getByRole("button", { name: /^Mark as read / }),
+      );
+    }
+    await waitFor(() => {
+      expect(h.session.unread.attention("room", threadMention.id).unread).toBe(
+        false,
+      );
+      expect(h.session.unread.attention("room", laterReply.id).unread).toBe(
+        false,
+      );
+    });
+  },
+);
 
 it("mixes hover reactions by time, preserves unread filtering, and opens the exact target", async () => {
   const h = fixture();

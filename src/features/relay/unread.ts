@@ -1897,6 +1897,7 @@ export function createUnread({
           const project = (
             entries: readonly Evidence[],
             timeline = false,
+            preferMention = false,
           ): InboxItem | undefined => {
             const latest = entries[entries.length - 1];
             if (!latest) return;
@@ -1933,7 +1934,10 @@ export function createUnread({
               else moreSenders.set(key, { sender, count: 1 });
             }
             const shownSender = inboxSender(shown);
-            const representative = unread[0] ?? latest;
+            const firstMention = preferMention
+              ? unread.find((entry) => entry.mentioned)
+              : undefined;
+            const representative = firstMention ?? unread[0] ?? latest;
             const replies = entries.filter(
               (entry) => entry.rootId !== undefined,
             );
@@ -2069,13 +2073,33 @@ export function createUnread({
               participating.length && participating.length < entries.length
                 ? project(participating)
                 : undefined;
+            const mention = project(
+              entries.filter((entry) => category(entry, dm) === "mention"),
+            );
+            const mentionAndReplies =
+              mention?.unreadCount &&
+              participating.some((entry) => !entry.mentioned)
+                ? project(
+                    entries.filter(
+                      (entry) => entry.mentioned || conversation(entry),
+                    ),
+                    false,
+                    true,
+                  )
+                : undefined;
             contribution.push(
               Object.freeze({
                 ...item,
                 ...(participatingThread ? { participatingThread } : {}),
-                mention: project(
-                  entries.filter((entry) => category(entry, dm) === "mention"),
-                ),
+                ...(mentionAndReplies
+                  ? {
+                      mentionAndReplies: Object.freeze({
+                        ...mentionAndReplies,
+                        mention,
+                      }),
+                    }
+                  : {}),
+                mention,
               }),
             );
           }

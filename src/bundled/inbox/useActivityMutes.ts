@@ -22,6 +22,6 @@ export function activityConversation(
   muted: ReadonlySet<string>,
 ): InboxItem | undefined {
   if (item.target.kind === "channel" || !muted.has(item.channelId)) return item;
-  if (item.mention?.unreadCount) return item.mention;
+  if (item.mention?.unreadCount) return item.mentionAndReplies ?? item.mention;
   return item.participatingThread ?? (item.participating ? item : item.mention);
 }
