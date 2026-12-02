@@ -1,5 +1,5 @@
-import type { EventData, ReadFilter } from "./events";
-import { channelSourceKind } from "./channel-kinds";
+import type { EventData, ReadFilter } from "./events.ts";
+import { channelSourceKind } from "./channel-kinds.ts";
 
 /**
  * Where a channel event lives, when that is not the channel its signed `h` tag

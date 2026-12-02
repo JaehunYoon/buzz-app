@@ -64,7 +64,15 @@ const initial: readonly ChannelSummary[] = [
   { id: "room", name: "Room", members: [viewer, peer] },
   { id: "side", name: "Side", members: [viewer, peer] },
   { id: "dm", name: "Peer", members: [viewer, peer], channelType: "dm" },
-  { id: "solo", name: "Solo", members: [viewer, peer], channelType: "solo" },
+  // The viewer's own chat: by the people rule a person in its roster would
+  // make it a channel, so it is known by its tag, creator and membership.
+  {
+    id: "solo",
+    name: "Solo",
+    channelType: "solo",
+    creator: viewer,
+    viewerMembership: { pubkey: viewer, joined: true },
+  },
 ];
 
 async function setup(saved?: ReadJournal, loadReadsLater = false) {
