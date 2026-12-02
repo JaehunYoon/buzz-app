@@ -1261,6 +1261,12 @@ liveTest(
     await expect(
       page
         .locator("[data-panel-workspace]")
+        .getByRole("button", { name: "Move inline", exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(
+      page
+        .locator("[data-panel-workspace]")
         .getByRole("button", { name: "Toggle tab pane", exact: true }),
     ).toBeFocused();
     await page.keyboard.press("Tab");

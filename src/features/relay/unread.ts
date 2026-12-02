@@ -13,6 +13,7 @@ import type { RelayEvent } from "./events";
 import {
   effectiveFrontier,
   overrideActive,
+  ownValue,
   targetKey,
   type ReadTarget,
   type ReadState,
@@ -1044,7 +1045,7 @@ export function createUnread({
     const frontier = earlier === undefined ? own : Math.max(own ?? -1, earlier);
     // Only whole-channel groups sync; message and thread unread is local.
     const forced = overrideActive(
-      state.overrides[channelId],
+      ownValue(state.overrides, channelId),
       effectiveFrontier(state, channelId),
     );
     // Channel catch-up writes the channel frontier, so replies and mentions
@@ -1290,7 +1291,7 @@ export function createUnread({
     const state = reads.state();
     const prefixRead =
       Math.max(
-        state.frontiers[channelId] ?? -1,
+        ownValue(state.frontiers, channelId) ?? -1,
         timeline(entry, dm)
           ? (state.frontiers[`activity:${channelId}`] ?? -1)
           : -1,
@@ -1380,7 +1381,7 @@ export function createUnread({
     const manual = reads.localUnread(key)
       ? "local-only"
       : overrideActive(
-            state.overrides[key],
+            ownValue(state.overrides, key),
             effectiveFrontier(state, key, target.channelId),
           )
         ? "remote"
@@ -1670,12 +1671,14 @@ export function createUnread({
   function cutOff(channelId: string, state: ReadState) {
     const cut = capped.get(channelId);
     if (cut === undefined) return false;
-    if (Math.max(state.frontiers[channelId] ?? -1, reads.floor()) < cut)
+    if (
+      Math.max(ownValue(state.frontiers, channelId) ?? -1, reads.floor()) < cut
+    )
       return true;
     const missing = (id: string) => !byId.has(id);
     return (
       overrideActive(
-        state.overrides[channelId],
+        ownValue(state.overrides, channelId),
         effectiveFrontier(state, channelId),
       ) ||
       reads
@@ -2182,7 +2185,8 @@ export function createUnread({
           .clearLocalUnread(
             key,
             [key],
-            (journal) => !closed && journal.localUnread[key] === revision,
+            (journal) =>
+              !closed && ownValue(journal.localUnread, key) === revision,
           )
           .catch(() => undefined)
           .finally(() => clearing.delete(key));
@@ -3208,7 +3212,7 @@ export function createUnread({
       return Math.max(
         frontiers[`thread:${rootId}`] ?? -1,
         frontiers[`thread-activity:${rootId}`] ?? -1,
-        frontiers[channelId] ?? -1,
+        ownValue(frontiers, channelId) ?? -1,
         reads.floor(),
       );
     },
@@ -3282,7 +3286,9 @@ export function createUnread({
       // A newer manual unread cancels this lease. Inside a save, check the
       // journal being replaced: another window may have marked it since.
       const manual = (key: string, journal?: ReadJournal) =>
-        (journal ? journal.localUnread[key] : reads.localUnread(key)) ?? 0;
+        (journal
+          ? ownValue(journal.localUnread, key)
+          : reads.localUnread(key)) ?? 0;
       const valid = (journal?: ReadJournal) =>
         active &&
         !closed &&
@@ -3290,7 +3296,7 @@ export function createUnread({
         allowed(channelId) &&
         manual(channelId, journal) <= manualRevision &&
         (journal
-          ? (journal.state.overrides[channelId]?.set ?? 0)
+          ? (ownValue(journal.state.overrides, channelId)?.set ?? 0)
           : reads.unreadSet(channelId)) <= unreadSet;
       handles.add(dispose);
       // Reading a DM reads all of it, through the newest retained message,
@@ -3328,7 +3334,7 @@ export function createUnread({
               (local) => reads.localUnread(local) && !shields(local, stay),
             );
           dmRead =
-            (reads.state().frontiers[channelId] ?? -1) < cut ||
+            (ownValue(reads.state().frontiers, channelId) ?? -1) < cut ||
             manual(channelId) ||
             reminders.length
               ? ordered.read(
@@ -3410,7 +3416,7 @@ export function createUnread({
             !rootId &&
             (!!reads.localUnread(channelId) ||
               overrideActive(
-                state.overrides[channelId],
+                ownValue(state.overrides, channelId),
                 effectiveFrontier(state, channelId),
               ));
           // Reaching a thread's bottom ends its own and its replies' local
@@ -3490,8 +3496,8 @@ export function createUnread({
             const state = reads.state();
             if (
               (entry &&
-                !state.overrides[targetKey(target)] &&
-                caughtUp(entry, (key) => state.frontiers[key])) ||
+                !ownValue(state.overrides, targetKey(target)) &&
+                caughtUp(entry, (key) => ownValue(state.frontiers, key))) ||
               (effectiveFrontier(
                 reads.state(),
                 targetKey(target),
@@ -3612,7 +3618,8 @@ export function createUnread({
           }));
         // Reading a Solo chat from Activity also ends its whole-chat mark.
         const marked = snapshot(target).manual !== "none";
-        const covered = (state.frontiers[channelId] ?? -1) >= cut && !marked;
+        const covered =
+          (ownValue(state.frontiers, channelId) ?? -1) >= cut && !marked;
         return reads.readMessages(
           covered
             ? marks
