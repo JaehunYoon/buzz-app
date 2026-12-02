@@ -18,8 +18,6 @@ type Seat = {
   agent: Agent;
   voice: RegisteredAgentType["voice"];
   stop(): Promise<void>;
-  input(samples: number[], source?: string): void;
-  mixesPeers: boolean;
 };
 
 /** A local call or verified owner participation on another device supplies the call.
@@ -28,16 +26,10 @@ export function createHuddleVoices(
   huddles: Pick<
     Huddles,
     "snapshot" | "subscribe" | "voiceListening" | "voiceThinking"
-  > &
-    Partial<
-      Pick<
-        Huddles,
-        "subscribePeerAudio" | "openLocalPlayout" | "subscribeLocalMicrophone"
-      >
-    > & {
-      voiceAgent?(): string | undefined;
-      endedByOwner?(call: string): boolean;
-    },
+  > & {
+    voiceAgent?(): string | undefined;
+    endedByOwner?(call: string): boolean;
+  },
   agents: Pick<Agents, "snapshot" | "subscribe" | "types" | "reserveVoice">,
   relay: RelayData,
   bridge: HuddleBridge,
@@ -66,13 +58,11 @@ export function createHuddleVoices(
     let ownerLeft = false;
     const abort = new AbortController();
     let connection: AgentVoiceConnection | undefined;
-    let stopLocalMicrophone: (() => void) | undefined;
     let opening: Promise<void> | undefined;
     let closing: Promise<void> | undefined;
     let starting: Promise<void> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let release: (() => void) | undefined;
-    let localPlayout: ReturnType<Huddles["openLocalPlayout"]>;
     const fail = (error?: unknown) => {
       if (abort.signal.aborted) return;
       void stop();
@@ -86,20 +76,9 @@ export function createHuddleVoices(
       abort.signal,
       fail,
     );
-    function input(samples: number[], source?: string) {
-      if (abort.signal.aborted) return;
-      try {
-        if (source) connection?.input(samples, source);
-        else connection?.input(samples);
-      } catch (error) {
-        fail(error);
-      }
-    }
     function stop() {
       if (closing) return closing;
       abort.abort();
-      localPlayout?.close();
-      stopLocalMicrophone?.();
       clearInterval(heartbeat);
       release?.();
       closing = Promise.allSettled([
@@ -146,19 +125,18 @@ export function createHuddleVoices(
               ownerPresent = true;
             }
             // Defense in depth; privacy tests count at the native decode site.
-            if (
-              event.type === "audio" &&
-              event.peer === agent.owner &&
-              (!stopLocalMicrophone ||
-                huddles.snapshot().routing?.directAudio === false)
-            )
-              input(event.samples);
+            if (event.type === "audio" && event.peer === agent.owner) {
+              try {
+                connection?.input(event.samples);
+              } catch (error) {
+                fail(error);
+              }
+            }
           },
           agent.pubkey,
         );
         await opening;
         if (abort.signal.aborted) return;
-        localPlayout = huddles.openLocalPlayout?.(call, agent.pubkey);
         heartbeat = setInterval(() => {
           void bridge.touch(id).catch(fail);
         }, 5000);
@@ -270,30 +248,16 @@ export function createHuddleVoices(
             if (!abort.signal.aborted)
               huddles.voiceThinking(call, agent.pubkey, active);
           },
-          output: (samples) => {
-            if (abort.signal.aborted) return Promise.resolve();
-            // The owner's local copy avoids the relay round trip. The relay
-            // still carries the same frames to every other device in the room.
-            localPlayout?.play(samples);
-            return sender.send(samples);
-          },
+          output: sender.send,
         });
         if (abort.signal.aborted) await opened.close();
         else {
           connection = opened;
-          stopLocalMicrophone = huddles.subscribeLocalMicrophone?.(call, input);
           huddles.voiceListening(call, agent.pubkey, true);
         }
       })
       .catch(fail);
-    return {
-      call,
-      agent,
-      voice,
-      stop,
-      input,
-      mixesPeers: !!transcriptDestination && agent.type === "buzz.codex/codex",
-    };
+    return { call, agent, voice, stop };
   }
   function sync() {
     if (disposed) return;
@@ -421,20 +385,6 @@ export function createHuddleVoices(
         );
     }
   }
-  // The human connection already receives playback. Mix only the other
-  // authorized Codex seats on this device into each agent's microphone track.
-  const stopPeerAudio = huddles.subscribePeerAudio?.((call, peer, samples) => {
-    const source = seats.get(peer);
-    if (
-      !source?.mixesPeers ||
-      source.call !== call ||
-      !huddles.snapshot().listening?.includes(peer)
-    )
-      return;
-    for (const seat of seats.values())
-      if (seat !== source && seat.mixesPeers && seat.call === call)
-        seat.input(samples, peer);
-  });
   const stops = [
     huddles.subscribe(sync),
     agents.subscribe(sync),
@@ -444,7 +394,6 @@ export function createHuddleVoices(
   return async () => {
     disposed = true;
     offMembers();
-    stopPeerAudio?.();
     for (const stop of stops) stop();
     await Promise.all([...seats.values()].map((seat) => seat.stop()));
     seats.clear();

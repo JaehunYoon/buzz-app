@@ -30,8 +30,6 @@ pub(crate) struct View {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AudioRouting {
-    direct_audio: bool,
-    agent_cross_talk: bool,
     live_transcript: bool,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -167,8 +165,6 @@ pub(crate) enum Action {
     RefreshAudio,
     InputDevice,
     OutputDevice,
-    DirectAudio,
-    AgentCrossTalk,
     LiveTranscript,
     Mute,
     Leave,
@@ -633,10 +629,7 @@ pub(crate) fn huddle_window_action<R: tauri::Runtime>(
         if text.as_ref().is_none_or(|id| id.len() > 4096) {
             return Err("Invalid audio device".into());
         }
-    } else if matches!(
-        action,
-        Action::DirectAudio | Action::AgentCrossTalk | Action::LiveTranscript
-    ) {
+    } else if matches!(action, Action::LiveTranscript) {
         if !matches!(text.as_deref(), Some("on" | "off")) {
             return Err("Invalid Huddle routing setting".into());
         }

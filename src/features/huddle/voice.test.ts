@@ -158,27 +158,13 @@ function setup(owner = "owner") {
   const report = vi.fn();
   const listening = vi.fn();
   const thinking = vi.fn();
-  let audioListener:
-    | ((id: string, peer: string, samples: number[]) => void)
-    | undefined;
-  const start = (
-    openLocalPlayout?: Parameters<
-      typeof createHuddleVoices
-    >[0]["openLocalPlayout"],
-  ) => {
+  const start = () => {
     const dispose = createHuddleVoices(
       {
         snapshot: () => call,
         subscribe: h.subscribe,
         voiceListening: listening,
         voiceThinking: thinking,
-        subscribePeerAudio(listener) {
-          audioListener = listener;
-          return () => {
-            audioListener = undefined;
-          };
-        },
-        ...(openLocalPlayout && { openLocalPlayout }),
       },
       agents,
       relay,
@@ -203,8 +189,6 @@ function setup(owner = "owner") {
     thinking,
     resolveRoom,
     start,
-    peerAudio: (id: string, peer: string, samples: number[]) =>
-      audioListener?.(id, peer, samples),
     registerCodex() {
       types = [
         { key: "buzz.codex/codex", voice },
@@ -239,8 +223,7 @@ function setup(owner = "owner") {
 }
 it("seats two room members independently and drops non-owner audio", async () => {
   const f = setup();
-  const local = { play: vi.fn(), close: vi.fn() };
-  f.start((_call, peer) => (peer === "a" ? local : undefined));
+  f.start();
   await vi.waitFor(() => expect(f.connections.size).toBe(2));
   const samples = Array(960).fill(0.1);
   required(f.callbacks.get("a"))({ type: "audio", peer: "stranger", samples });
@@ -250,13 +233,11 @@ it("seats two room members independently and drops non-owner audio", async () =>
   expect(required(f.connections.get("a")).input).toHaveBeenCalledWith(samples);
   expect(required(f.connections.get("b")).input).not.toHaveBeenCalled();
   await required(f.seatArgs.get("a")).output(samples);
-  expect(local.play).toHaveBeenCalledWith(samples);
   expect(f.bridge.send).toHaveBeenCalledWith(
     required(f.bridge.open.mock.calls[0])[0],
     samples,
   );
   f.room({ members: ["owner", "b"] });
-  expect(local.close).toHaveBeenCalledOnce();
   expect(required(f.seatArgs.get("a")).signal.aborted).toBe(true);
   await vi.waitFor(() =>
     expect(required(f.connections.get("a")).close).toHaveBeenCalledOnce(),
@@ -673,43 +654,6 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   expect(f.report.mock.calls.at(-1)?.[1]).toContain("restarting");
   dispose();
   await vi.waitFor(() => expect(order).toContain("end a"));
-});
-
-it("mixes other admitted local Codex seats and excludes self and unknown speakers", async () => {
-  const h = setup();
-  const transcript = { channelId: "parent", root: "b".repeat(64) };
-  h.registerCodex();
-  h.call({
-    listening: ["a", "b"],
-    participants: ["owner", "a", "b", "stranger"],
-  });
-  h.resolveRoom.mockImplementationOnce(async (_ids, options) => {
-    if (options?.consistency === "strong")
-      h.room({
-        huddle: true,
-        parentChannelId: "parent",
-        huddleTranscript: transcript,
-      });
-  });
-  h.start();
-  await vi.waitFor(() => expect(h.connections.size).toBe(2));
-  expect(h.seatArgs.get("a")).toMatchObject({
-    conversation: transcript,
-    transcriptDestination: transcript,
-  });
-  expect(h.bridge.open.mock.calls.map((call) => call[2])).toEqual([
-    "room",
-    "room",
-  ]);
-  const samples = [0.1, 0.2];
-  h.peerAudio("old-huddle", "a", samples);
-  h.peerAudio("human", "stranger", samples);
-  h.peerAudio("human", "a", samples);
-  expect(h.connections.get("a")?.input).not.toHaveBeenCalled();
-  expect(h.connections.get("b")?.input).toHaveBeenCalledExactlyOnceWith(
-    samples,
-    "a",
-  );
 });
 
 it("forwards only typed messages in the active Huddle conversation", async () => {

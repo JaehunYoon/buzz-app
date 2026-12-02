@@ -1210,7 +1210,7 @@ type HostedAgentType = Omit<AgentType, "voice"> & {
 export type AgentVoiceConnection = Readonly<{
   /** 48 kHz mono frames of up to 5760 samples. The default source is the
    * owner; the host supplies a verified peer key for each additional source. */
-  input(samples: number[], source?: string): void;
+  input(samples: number[]): void;
   /** Host aborts signal, then awaits close to finish teardown. Idempotent. */
   close(): void | Promise<void>;
 }>;
