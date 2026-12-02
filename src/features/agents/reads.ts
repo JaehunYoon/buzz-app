@@ -141,7 +141,8 @@ export function ownerReads(
     workflowAuthority: () => session.workflowAuthority,
     relayAuthor: () => session.relayAuthor,
     soloChat: (owner: string, channelId: string, signal: AbortSignal) =>
-      soloChat(() => relay, owner, channelId, signal),
+      // The reading agent is never a person in its own conversations.
+      soloChat(() => relay, owner, channelId, signal, [pubkey]),
     canvas: (channelId: string, owner: string) =>
       ownerCanvas(
         session.canvas,

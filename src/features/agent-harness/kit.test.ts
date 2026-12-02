@@ -75,6 +75,7 @@ function setup(
             ...(options.name === "" ? {} : { name: options.name ?? "general" }),
             channelType: options.type ?? "stream",
             members: [],
+            ...(options.type === "solo" ? { creator: alice } : {}),
           },
         ],
       }),

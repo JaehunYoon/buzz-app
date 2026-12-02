@@ -23,9 +23,7 @@ export function conversationPeople(
   agents?: ReadonlySet<string>,
 ): readonly string[] {
   return others.length <= identityProfileLimit
-    ? others.filter(
-        (key) => !profiles.get(key)?.isAgent && !agents?.has(key),
-      )
+    ? others.filter((key) => !profiles.get(key)?.isAgent && !agents?.has(key))
     : others;
 }
 

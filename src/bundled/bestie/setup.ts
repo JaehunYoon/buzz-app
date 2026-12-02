@@ -440,7 +440,7 @@ export function createRemoteBestie(
       );
       check();
       if (
-        home.channelType !== "solo" ||
+        home.channelType === "dm" ||
         home.visibility !== "private" ||
         home.archived ||
         !home.members?.includes(owner) ||

@@ -435,6 +435,7 @@ function fixture(
                   }
                 : {}),
               channelType: soloChannels.has("channel") ? "solo" : "stream",
+              ...(soloChannels.has("channel") ? { creator: owner } : {}),
             },
           ],
         }),

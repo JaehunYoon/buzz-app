@@ -900,7 +900,7 @@ export class PiRuntime {
         return turnPrompt({
           ...built,
           agent: agent.key,
-          channelLevel: topLevel && !solo && !!wake,
+          channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
         });
       };

@@ -288,6 +288,7 @@ function setup(
             id: channel,
             name: "general",
             channelType: options.solo?.has(channel) ? "solo" : "stream",
+            ...(options.solo?.has(channel) ? { creator: alice } : {}),
             members: [],
             ...(options.pending?.has(channel) ? { pending: true } : {}),
           },

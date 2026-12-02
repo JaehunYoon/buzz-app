@@ -247,6 +247,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         agent.owner,
         channel,
         signal,
+        [agent.pubkey],
       );
       // Where the host placed it: a harness built on the kit needs no
       // placement code of its own.
@@ -430,7 +431,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         event,
         scope: key === channelId ? "channel" : "thread",
         topLevel,
-        channelLevel: topLevel && !solo && !!wake,
+        channelLevel: topLevel && !solo,
         channel: { id: channelId, ...(name ? { name } : {}), dm },
         ...(conversation.sourceRoot
           ? {

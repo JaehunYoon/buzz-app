@@ -62,6 +62,7 @@ const agentKey = keypair();
 const artifactKey = keypair();
 const origin = "https://relay.example.test";
 const channel = "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d";
+const teammate = "d".repeat(64);
 const configChannel = "9b353519-f4fe-4757-aef4-bec6cc0ae54c";
 const base = {
   owner: owner.pubkey,
@@ -221,7 +222,8 @@ async function setup<Config>(
   await prepare?.(storage);
   const counted = countedTransport([
     metadata(relayKey, channel, "general", undefined, [["t", "stream"]]),
-    roster(relayKey, channel, [owner.pubkey, agentKey.pubkey]),
+    // A teammate makes it a channel by the people rule, not the owner's chat.
+    roster(relayKey, channel, [owner.pubkey, agentKey.pubkey, teammate]),
     profile(owner, { name: "Owner" }),
     profile(agentKey, { name: typeId, is_agent: true }),
     ...heads.map(([, head]) => head),

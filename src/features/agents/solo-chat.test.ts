@@ -17,7 +17,7 @@ function community({
         status,
         ...(status === "error" ? { error: "Channel read failed" } : {}),
         channels: [
-          { id: "chat", channelType: "solo" },
+          { id: "chat", channelType: "solo", creator: owner },
           { id: "shared", channelType: "solo", creator: "b".repeat(64) },
           { id: "converted", channelType: "stream" },
           { id: "dm", channelType: "dm" },
@@ -36,11 +36,11 @@ function community({
 }
 const signal = new AbortController().signal;
 
-it("continues a chat at top level exactly when its channel carries the Solo label", async () => {
+it("continues a chat at top level only when just its owner and their agents can post", async () => {
   const relay = community();
   await expect(soloChat(relay, owner, "chat", signal)).resolves.toBe(true);
-  // A guest's agent in a shared Solo chat follows the same flat routing.
-  await expect(soloChat(relay, owner, "shared", signal)).resolves.toBe(true);
+  // Without a roster, a Solo-tagged chat someone else started has a person.
+  await expect(soloChat(relay, owner, "shared", signal)).resolves.toBe(false);
   for (const id of ["converted", "dm", "unknown"])
     await expect(soloChat(relay, owner, id, signal)).resolves.toBe(false);
 });

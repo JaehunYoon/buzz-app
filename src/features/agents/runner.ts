@@ -3326,14 +3326,16 @@ export class AgentRunners {
       event.tags.find(([key]) => key === "h")?.[1];
     if (!scope || !channelId) return;
     const channel = this.host.channel(agent, event);
-    // A mention's work is where its turn will be, by the turn's own rule:
-    // a thread on a top-level mention, from the start, or where a resumed
-    // turn was placed. `placed` moves it if a plugin places the turn
-    // elsewhere. A DM is answered at its top level, so its work stays there.
+    // The work is where its turn will be, by the turn's own rule: for a
+    // mention, a thread on a top-level one, from the start, or where a
+    // resumed turn was placed; a wake in a chat at its top level. `placed`
+    // moves it if a plugin places the turn elsewhere. A DM is answered at its
+    // top level, so its work stays there.
+    const routed = trigger.type === "mention" ? trigger : wake;
     const place =
-      trigger.type === "mention" && channel?.channelType !== "dm"
+      routed && channel?.channelType !== "dm"
         ? placeOf(
-            trigger,
+            routed,
             channelId,
             !!channel && !!this.host.ownerAndAgentsOnly?.(agent, channel),
             job.placed?.placement,
@@ -3368,7 +3370,7 @@ export class AgentRunners {
           : {}),
         threadRootId: threadRootId ?? event.id,
         sourceRootId:
-          channel?.channelType === "dm" || (wake && !wake.root)
+          channel?.channelType === "dm" || (wake && !(place && "root" in place))
             ? null
             : (threadRootId ?? event.id),
         ...(thread ? { thread: true } : {}),

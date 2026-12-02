@@ -65,7 +65,8 @@ export function fakeRelay(origin = "https://relay.example.test") {
       id: channel,
       name: "general",
       channelType: "stream",
-      members: [viewer, bot],
+      // Another person makes it a channel, not a Solo chat, by the people rule.
+      members: [viewer, other, bot],
     },
     { id: "private", name: "private", members: [viewer] },
     { id: dm, channelType: "dm", members: [viewer, bot] },

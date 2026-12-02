@@ -1008,7 +1008,7 @@ export class GooseRuntime {
       const said = turnPrompt({
         ...shown,
         agent: agent.key,
-        channelLevel: topLevel && !solo && !!wake,
+        channelLevel: topLevel && !solo,
         ...woken,
       });
       const text = resumed ? `${said}\n\n${RESUMED_PROMPT}` : said;

@@ -160,6 +160,10 @@ import {
   steps,
   viewer,
 } from "./service-testing";
+
+/** A Solo chat by the people rule: only the viewer and their agent. */
+const soloRoster = (channelType: string | undefined) =>
+  channelType === "solo" ? { members: [viewer, bot] } : {};
 import {
   mentionAdmission,
   pastedMentionRecipient,
@@ -2064,7 +2068,9 @@ describe("a conversation folder", () => {
       vi.spyOn(f.session.channels, "list").mockReturnValue({
         ...list,
         channels: list.channels.map((row) =>
-          row.id === channel ? { ...row, channelType } : row,
+          row.id === channel
+            ? { ...row, channelType, ...soloRoster(channelType) }
+            : row,
         ),
       });
       const { agents } = f.plugin;
@@ -2225,7 +2231,9 @@ describe("a conversation's instructions", () => {
       vi.spyOn(f.session.channels, "list").mockReturnValue({
         ...list,
         channels: list.channels.map((row) =>
-          row.id === channel ? { ...row, channelType } : row,
+          row.id === channel
+            ? { ...row, channelType, ...soloRoster(channelType) }
+            : row,
         ),
       });
       const { agents } = f.plugin;
@@ -2884,7 +2892,9 @@ describe("a plugin's wake", () => {
       vi.spyOn(f.session.channels, "list").mockReturnValue({
         ...list,
         channels: list.channels.map((row) =>
-          row.id === channel && channelType ? { ...row, channelType } : row,
+          row.id === channel && channelType
+            ? { ...row, channelType, ...soloRoster(channelType) }
+            : row,
         ),
       });
       await f.service.create({ type: "example/echo", name: "Echo" });
@@ -3192,7 +3202,7 @@ describe("a plugin's wake", () => {
       const list = f.session.channels.list();
       for (const patch of [
         { channelType: "dm" },
-        { channelType: "solo" },
+        { channelType: "solo", members: [viewer, bot] },
         { description: huddleDescription(crypto.randomUUID()) },
       ] as const) {
         vi.spyOn(f.session.channels, "list").mockReturnValue({
@@ -3843,6 +3853,7 @@ it("confirms first-turn Solo metadata before its reply publish is acknowledged",
             ...row,
             name: "First Solo",
             channelType: "solo",
+            members: [viewer, bot],
             pending: true,
           }
         : row,
@@ -3987,6 +3998,7 @@ it("does not make ordinary work Solo when it publishes into a Solo chat", async 
         id: solo,
         name: "Another Solo chat",
         channelType: "solo",
+        members: [viewer, bot],
       },
     ],
   });
@@ -4036,6 +4048,7 @@ it("does not confirm first-turn Solo metadata when chat start fails", async () =
             ...row,
             name: "Failed Solo",
             channelType: "solo",
+            members: [viewer, bot],
             pending: true,
           }
         : row,
@@ -16883,13 +16896,21 @@ it("keeps what it lists when the community's records cannot be read", async () =
 });
 
 it.each([
-  ["confirmed Solo", { channelType: "solo" }, true],
+  ["confirmed Solo", { channelType: "solo", members: [viewer, bot] }, true],
   ["DM", { channelType: "dm" }, false],
-  ["cached Solo", { channelType: "solo", cached: true }, false],
-  ["pending Solo", { channelType: "solo", pending: true }, false],
+  [
+    "cached Solo",
+    { channelType: "solo", members: [viewer, bot], cached: true },
+    false,
+  ],
+  [
+    "pending Solo",
+    { channelType: "solo", members: [viewer, bot], pending: true },
+    false,
+  ],
   [
     "metadata-pending Solo",
-    { channelType: "solo", metadataPending: true },
+    { channelType: "solo", members: [viewer, bot], metadataPending: true },
     false,
   ],
 ] as const)(
@@ -19838,7 +19859,7 @@ it("delivers matched events to their configured address rather than the listenin
     ...list,
     channels: [
       ...list.channels,
-      { id: destination, name: "Destination", members: [viewer, bot] },
+      { id: destination, name: "Destination", members: [viewer, other, bot] },
     ],
   });
   const watch = service.find(bot)?.attention["watch/channel"]?.value;
@@ -20050,7 +20071,9 @@ it.each([
     vi.spyOn(session.channels, "list").mockReturnValue({
       ...list,
       channels: list.channels.map((row) =>
-        row.id === channel ? { ...row, channelType: "solo" as const } : row,
+        row.id === channel
+          ? { ...row, channelType: "solo" as const, members: [viewer, bot] }
+          : row,
       ),
     });
     const root = "e".repeat(64);
@@ -23090,7 +23113,13 @@ it.each([
     vi.spyOn(session.channels, "list").mockReturnValue({
       ...list,
       channels: list.channels.map((row) =>
-        row.id === channel ? { ...row, channelType } : row,
+        row.id === channel
+          ? {
+              ...row,
+              channelType,
+              ...(channelType === "solo" ? { members: [viewer, bot] } : {}),
+            }
+          : row,
       ),
     });
     let request!: import("../host/service").McpHandler;
@@ -26517,6 +26546,7 @@ describe("agent gateway gate", () => {
             id: solo,
             name: "Solo",
             channelType: "solo",
+            visibility: "private",
             members: [viewer, bot],
           },
         ],

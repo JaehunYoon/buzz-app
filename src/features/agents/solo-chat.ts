@@ -4,13 +4,22 @@ import { isSoloConversation } from "../relay/conversation-people";
 
 const noProfiles = new Map();
 
-/** The agents this device knows, which count before their profiles load. */
-function localAgents(session: {
-  agentChoices?: { snapshot(): { identities: readonly { pubkey: string }[] } };
-}) {
-  return new Set(
-    session.agentChoices?.snapshot().identities.map((agent) => agent.pubkey),
-  );
+/** The agents this device knows, which count before their profiles load:
+ * its agent choices, and `known`, the agents the caller runs. */
+function localAgents(
+  session: {
+    agentChoices?: {
+      snapshot?(): { identities: readonly { pubkey: string }[] };
+    };
+  },
+  known: readonly string[],
+) {
+  return new Set([
+    ...known,
+    ...(session.agentChoices?.snapshot?.().identities ?? []).map(
+      (agent) => agent.pubkey,
+    ),
+  ]);
 }
 
 /** Whether a native agent's mention continues a conversation only its owner
@@ -23,6 +32,7 @@ export async function soloChat(
   owner: string,
   channelId: string,
   signal: AbortSignal,
+  known: readonly string[] = [],
 ) {
   const snapshot = relay()?.snapshot();
   if (snapshot?.status !== "ready" || snapshot.viewer !== owner) return false;
@@ -42,7 +52,7 @@ export async function soloChat(
     channel,
     owner,
     profiles,
-    localAgents(snapshot.session),
+    localAgents(snapshot.session, known),
   );
 }
 
@@ -52,6 +62,7 @@ export function ownerAndAgentsOnly(
   relay: () => RelayData | undefined,
   owner: string,
   channel: ChannelSummary | undefined,
+  known: readonly string[] = [],
 ) {
   const snapshot = relay()?.snapshot();
   if (!channel || snapshot?.status !== "ready") return false;
@@ -60,6 +71,6 @@ export function ownerAndAgentsOnly(
     channel,
     owner,
     profiles,
-    localAgents(snapshot.session),
+    localAgents(snapshot.session, known),
   );
 }

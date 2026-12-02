@@ -92,10 +92,7 @@ it("creates hosted Bestie through Agents, then instructs, homes and introduces i
   expect(h.channels.get(HOME)).toEqual({
     members: [h.viewer, h.agent],
     visibility: "private",
-    labels: [
-      ["t", "buzz.solo"],
-      ["t", "buzz.session.named"],
-    ],
+    labels: [["t", "buzz.session.named"]],
   });
   const intro = kinds(h, 9);
   expect(intro).toHaveLength(1);

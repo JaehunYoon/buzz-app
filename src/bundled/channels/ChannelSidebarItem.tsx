@@ -261,13 +261,7 @@ function ChannelSidebarItemCore({
           )}
         />
       ),
-    [
-      rowActionKind,
-      actionsMenuHandle,
-      channel.id,
-      sectionKey,
-      menuLabel,
-    ],
+    [rowActionKind, actionsMenuHandle, channel.id, sectionKey, menuLabel],
   );
   const tiled = useContext(SidebarCardDisplayContext) === "icons";
   // Named conversations show what they are; DMs show who's in them.

@@ -105,7 +105,12 @@ function setup(
       list: () => ({
         channels: [
           { id: channel, name: "general", channelType: "stream", members: [] },
-          ...[...solo].map((id) => ({ id, channelType: "solo", members: [] })),
+          ...[...solo].map((id) => ({
+            id,
+            channelType: "solo",
+            members: [],
+            creator: alice,
+          })),
         ],
       }),
     },
@@ -4008,7 +4013,7 @@ it.each(["mention", "attention", "plugin"] as const)(
       ...listed,
       status: "ready",
       channels: [
-        { ...firstChannel, channelType: "solo" },
+        { ...firstChannel, channelType: "solo", creator: alice },
         { ...firstChannel, id: "other", channelType: "stream" },
       ],
     }));
@@ -4178,8 +4183,8 @@ it("retains the Solo Canvas when a source is invalidated during preparation", as
   vi.spyOn(f.session.channels, "list").mockReturnValue({
     ...listed,
     channels: [
-      { ...first, channelType: "solo" },
-      { ...first, id: "other", channelType: "solo" },
+      { ...first, channelType: "solo", creator: alice },
+      { ...first, id: "other", channelType: "solo", creator: alice },
     ],
   });
   let current = true;
@@ -5041,7 +5046,7 @@ it("retains the Solo Canvas after a native community delivery is refused", async
   vi.spyOn(f.session.channels, "list").mockReturnValue({
     ...listed,
     channels: [
-      { ...first, channelType: "solo" },
+      { ...first, channelType: "solo", creator: alice },
       { ...first, id: "other", channelType: "stream" },
     ],
   });
