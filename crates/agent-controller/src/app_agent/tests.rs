@@ -1989,3 +1989,49 @@ fn the_journal_goes_with_the_last_key() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn a_community_it_left_stays_in_its_history_until_the_last_key_goes() {
+    const OTHER: &str = "wss://other.example";
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    agents
+        .join(&agent.pubkey, RELAY, OTHER, None, &credentials)
+        .unwrap();
+    agents.begin_leave(&agent.pubkey, OTHER).unwrap();
+    remove(&agents, &agent.pubkey, OTHER, &credentials).unwrap();
+    agents.forget(&agent.pubkey, OTHER).unwrap();
+    assert_eq!(rows(&agents).len(), 1);
+    assert_eq!(agents.communities(&agent.pubkey).unwrap(), [RELAY, OTHER]);
+    agents.begin_delete(&agent.pubkey).unwrap();
+    remove(&agents, &agent.pubkey, RELAY, &credentials).unwrap();
+    assert!(agents
+        .memory_journal()
+        .unwrap()
+        .communities(&agent.pubkey)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn rows_from_before_the_history_was_kept_are_found_in_it() {
+    const OTHER: &str = "wss://other.example";
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    // A row left deleted by an earlier build, and no history file.
+    let former = AppAgent {
+        relay: OTHER.into(),
+        deleted: true,
+        ..agent.clone()
+    };
+    std::fs::write(
+        dir.path().join("agents/identities.json"),
+        serde_json::to_vec(&[&agent, &former]).unwrap(),
+    )
+    .unwrap();
+    let journal = dir.path().join("agents/memory-journal");
+    std::fs::remove_dir_all(&journal).ok();
+    assert_eq!(agents.communities(&agent.pubkey).unwrap(), [RELAY, OTHER]);
+}

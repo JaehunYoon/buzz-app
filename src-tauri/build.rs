@@ -263,6 +263,8 @@ fn main() {
             "app_agent_git_auth",
             "app_agent_remember",
             "app_agent_memory_journal",
+            "app_agent_bind_writers",
+            "app_agent_membership_history",
             "app_agent_tombstone_memory",
             "app_agent_claim",
             "app_agent_release",

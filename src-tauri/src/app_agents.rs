@@ -52,6 +52,8 @@ pub(crate) struct AppAgentHost {
     /// outlives the key.
     profiles: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     removals: Arc<Mutex<Removals>>,
+    /// The secret this page's host code bound to write memory as a plugin.
+    writers: Arc<Mutex<Option<String>>>,
     hosting: Arc<Hosting>,
     /// Each agent's NIP-FI grant and assertions, for an organization's communities.
     tokens: AgentTokens,
@@ -97,6 +99,7 @@ impl AppAgentHost {
             keys: Arc::default(),
             profiles: Arc::default(),
             removals: Arc::default(),
+            writers: Arc::default(),
             hosting: Arc::new(Hosting {
                 dir: hosts,
                 packaged,
@@ -115,11 +118,39 @@ impl AppAgentHost {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    /// Lets go of the removals the page held, as a new page starts none.
+    /// Lets go of the removals the page held, as a new page starts none, and
+    /// of the writer secret it bound.
     pub(crate) fn page_load(&self) {
         let mut removals = self.removals();
         removals.page += 1;
         removals.held.clear();
+        *self.writers() = None;
+    }
+    fn writers(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.writers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// The plugin a page may write memory as: only with the secret its host
+    /// code bound.
+    fn authenticated(&self, writer: Option<Writer>) -> Result<Option<String>, String> {
+        let Some(Writer { plugin, secret }) = writer else {
+            return Ok(None);
+        };
+        let bound = self.writers();
+        let matches = bound.as_deref().is_some_and(|bound| {
+            bound.len() == secret.len()
+                && bound
+                    .bytes()
+                    .zip(secret.bytes())
+                    .fold(0u8, |different, (a, b)| different | (a ^ b))
+                    == 0
+        });
+        if matches {
+            Ok(Some(plugin))
+        } else {
+            Err("Only the app can name the plugin a memory write is for".into())
+        }
     }
     fn keys(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Secret>>> {
         self.keys
@@ -1527,12 +1558,13 @@ struct Admitted {
 }
 
 /// One memory write to admit.
-struct Write<'a> {
-    slug: &'a str,
-    body: Option<&'a str>,
+#[derive(Clone)]
+struct Write {
+    slug: String,
+    body: Option<String>,
     after: u64,
-    /// The plugin whose tool writes it.
-    writer: Option<&'a str>,
+    /// The plugin whose tool writes it, as the host registered it.
+    writer: Option<String>,
 }
 
 fn admit_memory_write(
@@ -1545,8 +1577,9 @@ fn admit_memory_write(
         body,
         after,
         writer,
-    }: Write,
+    }: &Write,
 ) -> Result<Admitted, String> {
+    let (slug, body, after, writer) = (slug.as_str(), body.as_deref(), *after, writer.as_deref());
     let _claims = lock_memory_claims(claims.agents_root()?, false)?;
     let guard = agents.admit_write(&agent.pubkey, &agent.relay)?;
     let namespace = memory_namespace(slug);
@@ -1590,49 +1623,24 @@ fn admit_memory_write(
     })
 }
 
-/// Writes one memory entry, encrypted to the agent's owner; a null body
-/// deletes it. `after` is the `created_at` of the entry it replaces, or 0.
-/// A slug in a namespace a plugin claimed is written only by that plugin's
-/// own tools, which pass its id as `writer`.
-#[allow(clippy::too_many_arguments)] // Tauri passes each IPC field as an argument.
-#[tauri::command]
-pub(crate) async fn app_agent_remember(
-    state: tauri::State<'_, AppAgentHost>,
-    claims: tauri::State<'_, AgentState>,
-    pubkey: String,
-    relay: String,
-    slug: String,
-    body: Option<String>,
-    after: u64,
-    writer: Option<String>,
+/// Admits, journals and sends one memory write, to the community `via`
+/// names (the agent itself, outside tests), then records what the
+/// community answered. Held under the agent's shared removal lock from before
+/// it is signed until the answer is recorded, and left `pending` unless the
+/// answer is specific to this event: see `post_event`.
+async fn remember_memory(
+    agents: &AppAgents,
+    claims: &AgentState,
+    agent: &AppAgent,
+    key: &Arc<Secret>,
+    evidence: &Admission,
+    via: &AppAgent,
+    write: Write,
 ) -> Result<Value, String> {
-    let (agent, key, evidence) = state.signer(pubkey, relay).await?;
-    let agents = state.agents.clone()?;
     let admitted = {
-        let (agents, claims, agent, key, slug, body, writer) = (
-            agents.clone(),
-            claims.inner().clone(),
-            agent.clone(),
-            key.clone(),
-            slug.clone(),
-            body.clone(),
-            writer.clone(),
-        );
-        blocking(move || {
-            admit_memory_write(
-                &agents,
-                &claims,
-                &agent,
-                &key,
-                Write {
-                    slug: &slug,
-                    body: body.as_deref(),
-                    after,
-                    writer: writer.as_deref(),
-                },
-            )
-        })
-        .await?
+        let (agents, claims, agent, key) =
+            (agents.clone(), claims.clone(), agent.clone(), key.clone());
+        blocking(move || admit_memory_write(&agents, &claims, &agent, &key, &write)).await?
     };
     let event_id = admitted.signed["id"]
         .as_str()
@@ -1652,13 +1660,13 @@ pub(crate) async fn app_agent_remember(
     let result = evidence
         .run(true, async {
             started.store(true, std::sync::atomic::Ordering::SeqCst);
-            let sent = post_event(&agent, &key, evidence.header(), &admitted.signed).await;
+            let sent = post_event(via, key, evidence.header(), &admitted.signed).await;
             match &sent {
-                Ok(_) => settle(WriteState::Confirmed).await,
+                Ok(()) => settle(WriteState::Confirmed).await,
                 Err(failed) if failed.refused => settle(WriteState::Refused).await,
                 Err(_) => {}
             }
-            sent.map(|_| admitted.signed.clone())
+            sent.map(|()| admitted.signed.clone())
                 .map_err(|failed| failed.message)
         })
         .await;
@@ -1667,6 +1675,67 @@ pub(crate) async fn app_agent_remember(
         settle(WriteState::Refused).await;
     }
     result
+}
+
+/// What a page must prove to write as a plugin: the secret only the host's
+/// own code holds, bound once per page before any plugin runs.
+#[derive(Deserialize)]
+pub(crate) struct Writer {
+    plugin: String,
+    secret: String,
+}
+
+/// Binds the secret that lets this page's host code write memory as a
+/// plugin. Only the first call after a page loads binds one.
+#[tauri::command]
+pub(crate) fn app_agent_bind_writers(
+    state: tauri::State<'_, AppAgentHost>,
+    secret: String,
+) -> Result<(), String> {
+    if secret.len() < 32 {
+        return Err("Invalid memory writer secret".into());
+    }
+    let mut bound = state.writers();
+    if bound.is_some() {
+        return Err("Memory writers are already bound for this page".into());
+    }
+    *bound = Some(secret);
+    Ok(())
+}
+
+/// Writes one memory entry, encrypted to the agent's owner; a null body
+/// deletes it. `after` is the `created_at` of the entry it replaces, or 0.
+/// A slug in a namespace a plugin claimed is written only by that plugin's
+/// own tools, which pass its id as `writer` with the page's bound secret.
+#[allow(clippy::too_many_arguments)] // Tauri passes each IPC field as an argument.
+#[tauri::command]
+pub(crate) async fn app_agent_remember(
+    state: tauri::State<'_, AppAgentHost>,
+    claims: tauri::State<'_, AgentState>,
+    pubkey: String,
+    relay: String,
+    slug: String,
+    body: Option<String>,
+    after: u64,
+    writer: Option<Writer>,
+) -> Result<Value, String> {
+    let writer = state.authenticated(writer)?;
+    let (agent, key, evidence) = state.signer(pubkey, relay).await?;
+    remember_memory(
+        &state.agents.clone()?,
+        &claims,
+        &agent,
+        &key,
+        &evidence,
+        &agent,
+        Write {
+            slug,
+            body,
+            after,
+            writer,
+        },
+    )
+    .await
 }
 
 fn held_removal(host: &AppAgentHost, pubkey: &str, relay: &str) -> Result<Arc<Removal>, String> {
@@ -1745,37 +1814,40 @@ fn check_head(head: &Head, expected: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Deletes one memory entry as the agent, while this page holds its removal.
-/// `head` is the id of the live entry read there, or none where nothing is
-/// live and the deletion only covers writes that may still land. The relay
-/// is read again under the removal, so a write that is not the entry read is
-/// never overwritten, and the deletion is newer than `after` and every write
-/// journaled at the slug. Sent as recorded: after a crash, the same event.
-#[tauri::command]
-pub(crate) async fn app_agent_tombstone_memory(
-    state: tauri::State<'_, AppAgentHost>,
-    pubkey: String,
-    relay: String,
-    slug: String,
+/// Deletes one memory entry as the agent, while `removal` is held. It stays
+/// held until the answer is recorded, however the page lets go meanwhile.
+/// `head` is the id of the live entry read, or none where nothing is live and
+/// the deletion only covers writes that may still land. The community is read
+/// again under the removal, so an entry that is not the one read is never
+/// overwritten, and the deletion is newer than `after` and every write
+/// journaled at the slug. It is recorded before it is sent, and sent as
+/// recorded: after a crash, the same event.
+#[allow(clippy::too_many_arguments)] // The held removal and where it goes are one operation's.
+async fn tombstone_memory(
+    agents: &AppAgents,
+    removal: Arc<Removal>,
+    agent: &AppAgent,
+    key: &Arc<Secret>,
+    evidence: &Admission,
+    via: &AppAgent,
+    slug: &str,
     head: Option<String>,
     after: u64,
 ) -> Result<Value, String> {
-    let removal = held_removal(&state, &pubkey, &relay)?;
-    let (agent, key, evidence) = state.signer(pubkey.clone(), relay).await?;
-    let agents = state.agents.clone()?;
-    let address = key.memory_d_tag(&agent.owner, &slug)?;
+    let address = key.memory_d_tag(&agent.owner, slug)?;
     let filter = serde_json::json!({
         "kinds": [30174], "authors": [agent.pubkey], "#d": [address], "limit": 8,
     });
     let events = evidence
-        .run(false, read(&agent, &key, evidence.header(), &[filter]))
+        .run(false, read(via, key, evidence.header(), &[filter]))
         .await?;
     check_head(
-        &memory_head(&key, &agent.owner, &agent.pubkey, &address, &events),
+        &memory_head(key, &agent.owner, &agent.pubkey, &address, &events),
         head.as_deref(),
     )?;
-    let signed = {
-        let (agents, agent, key, slug) = (agents.clone(), agent.clone(), key.clone(), slug.clone());
+    let (signed, replayed) = {
+        let (agents, agent, key, slug) =
+            (agents.clone(), agent.clone(), key.clone(), slug.to_owned());
         blocking(move || {
             if let Some(id) = head {
                 agents
@@ -1802,18 +1874,56 @@ pub(crate) async fn app_agent_tombstone_memory(
     };
     let result = evidence
         .run(true, async {
-            let sent = post_event(&agent, &key, evidence.header(), &signed).await;
+            let sent = post_event(via, key, evidence.header(), &signed).await;
             match &sent {
-                Ok(_) => settle(WriteState::Confirmed).await,
-                Err(failed) if failed.refused => settle(WriteState::Refused).await,
+                Ok(()) => settle(WriteState::Confirmed).await,
+                // A send before this one may have landed whatever this answers.
+                Err(failed) if failed.refused && !replayed => settle(WriteState::Refused).await,
                 Err(_) => {}
             }
-            sent.map(|_| signed.clone())
+            sent.map(|()| signed.clone())
                 .map_err(|failed| failed.message)
         })
         .await;
     drop(removal);
     result
+}
+
+/// Deletes one memory entry as the agent, while this page holds its removal;
+/// see `tombstone_memory`.
+#[tauri::command]
+pub(crate) async fn app_agent_tombstone_memory(
+    state: tauri::State<'_, AppAgentHost>,
+    pubkey: String,
+    relay: String,
+    slug: String,
+    head: Option<String>,
+    after: u64,
+) -> Result<Value, String> {
+    let removal = held_removal(&state, &pubkey, &relay)?;
+    let (agent, key, evidence) = state.signer(pubkey, relay).await?;
+    tombstone_memory(
+        &state.agents.clone()?,
+        removal,
+        &agent,
+        &key,
+        &evidence,
+        &agent,
+        &slug,
+        head,
+        after,
+    )
+    .await
+}
+
+/// Every community the agent was in on this device while it had its key.
+#[tauri::command]
+pub(crate) async fn app_agent_membership_history(
+    state: tauri::State<'_, AppAgentHost>,
+    pubkey: String,
+) -> Result<Vec<String>, String> {
+    let agents = state.agents.clone()?;
+    blocking(move || agents.communities(&pubkey)).await
 }
 
 /// Adds the agent's NIP-FI assertion, beside its NIP-98 `Authorization`, for
@@ -1877,12 +1987,6 @@ struct PostFailed {
     refused: bool,
 }
 
-/// Whether a status is the community refusing the event, rather than
-/// something that may have happened after it stored it.
-fn refusal(status: reqwest::StatusCode) -> bool {
-    status.is_client_error() && !matches!(status.as_u16(), 408 | 425 | 429)
-}
-
 async fn post(
     agent: &AppAgent,
     key: &Secret,
@@ -1891,10 +1995,18 @@ async fn post(
 ) -> Result<Value, String> {
     post_event(agent, key, evidence, &signed)
         .await
-        .map(|_| signed)
+        .map(|()| signed)
         .map_err(|failed| failed.message)
 }
 
+/// Sends `signed` to the agent's community. It fails as refused only on the community's own
+/// receipt, `accepted: false` for this event's id: the one answer specific to
+/// this publication (the relay's `submit_event_authed` in
+/// `buzz-relay/src/api/bridge.rs` returns it as `{event_id, accepted}`). No
+/// status stands for it, as a proxy or gateway can answer any status, a bare
+/// 409 included, for an event the relay then commits; those, an empty or
+/// unreadable body, a transport error and a receipt for another id all leave
+/// the event possibly stored.
 async fn post_event(
     agent: &AppAgent,
     key: &Secret,
@@ -1933,27 +2045,26 @@ async fn post_event(
         .map_err(|_| unconfirmed(&event_id))?;
     let status = response.status();
     let body = response.bytes().await.unwrap_or_default();
+    let receipt: Value =
+        serde_json::from_slice(&body[..body.len().min(16 * 1024)]).unwrap_or(Value::Null);
+    let receipt_id = receipt.get("event_id").and_then(Value::as_str);
+    let accepted = receipt.get("accepted").and_then(Value::as_bool);
+    let ours = receipt_id == Some(event_id.as_str());
+    if status.is_success() && accepted == Some(true) && ours {
+        return Ok(());
+    }
     if !status.is_success() {
         return Err(PostFailed {
             message: format!(
                 "The community refused the agent event: {}",
                 reason(status, &body)
             ),
-            refused: refusal(status),
+            refused: accepted == Some(false) && ours,
         });
     }
-    let receipt: Value =
-        serde_json::from_slice(&body[..body.len().min(16 * 1024)]).unwrap_or(Value::Null);
-    let receipt_id = receipt.get("event_id").and_then(Value::as_str);
-    if receipt.get("accepted").and_then(Value::as_bool) != Some(true)
-        || receipt_id != Some(event_id.as_str())
-    {
-        let mut failure = unconfirmed(&event_id);
-        failure.refused = receipt.get("accepted").and_then(Value::as_bool) == Some(false)
-            && receipt_id == Some(event_id.as_str());
-        return Err(failure);
-    }
-    Ok(())
+    let mut failure = unconfirmed(&event_id);
+    failure.refused = accepted == Some(false) && ours;
+    Err(failure)
 }
 
 #[cfg(test)]
@@ -2134,6 +2245,7 @@ mod tests {
             keys: Arc::default(),
             profiles: Arc::default(),
             removals: Arc::default(),
+            writers: Arc::default(),
             hosting: Arc::new(hosting(Err("unused".into()), true)),
             tokens: AgentTokens::unconfigured(),
             protection_upgrade: Arc::default(),
@@ -2330,6 +2442,7 @@ mod tests {
             keys: Arc::default(),
             profiles: Arc::default(),
             removals: Arc::default(),
+            writers: Arc::default(),
             hosting: Arc::new(hosting(Err("unused".into()), true)),
             tokens: f.tokens.clone(),
             protection_upgrade: Arc::default(),
@@ -2499,6 +2612,7 @@ mod tests {
             keys: Arc::default(),
             profiles: Arc::default(),
             removals: Arc::default(),
+            writers: Arc::default(),
             hosting: Arc::new(hosting(Err("unused".into()), true)),
             tokens: f.tokens.clone(),
             protection_upgrade: Arc::default(),
@@ -2554,6 +2668,7 @@ mod tests {
             keys: Arc::default(),
             profiles: Arc::default(),
             removals: Arc::default(),
+            writers: Arc::default(),
             hosting: Arc::new(hosting(Err("unused".into()), true)),
             tokens: f.tokens.clone(),
             protection_upgrade: Arc::default(),
@@ -2694,11 +2809,11 @@ mod tests {
             state,
             agent,
             key,
-            Write {
-                slug,
-                body,
+            &Write {
+                slug: slug.into(),
+                body: body.map(Into::into),
                 after: 0,
-                writer,
+                writer: writer.map(Into::into),
             },
         )
     }
@@ -2864,17 +2979,6 @@ mod tests {
             .hold_removal_within(&agent.pubkey, &agent.relay, Duration::ZERO)
             .is_err());
         drop(held);
-    }
-
-    #[test]
-    fn only_a_definite_refusal_settles_a_write_as_refused() {
-        use reqwest::StatusCode;
-        for status in [400, 401, 403, 413, 422] {
-            assert!(refusal(StatusCode::from_u16(status).unwrap()), "{status}");
-        }
-        for status in [408, 425, 429, 500, 502, 503, 504] {
-            assert!(!refusal(StatusCode::from_u16(status).unwrap()), "{status}");
-        }
     }
 
     /// Serves `body` as `mime` once, and returns the response to a GET of `path`.
@@ -3219,6 +3323,7 @@ mod tests {
             keys: Arc::default(),
             profiles: Arc::default(),
             removals: Arc::default(),
+            writers: Arc::default(),
             hosting: Arc::new(hosting(Err("unused".into()), true)),
             tokens: AgentTokens::unconfigured(),
             protection_upgrade: Arc::default(),
@@ -3541,3 +3646,6 @@ mod managed_publish_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod memory_tests;

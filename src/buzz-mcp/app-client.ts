@@ -3,6 +3,7 @@
 // memory is read back through the owner's own session, to whom it is
 // encrypted.
 import type { BuzzClient, Memories } from "./client";
+import { rememberAs } from "../features/agents/memory-writer";
 import { nativeToolClient } from "../features/agents/tool-operation";
 import { prepareAttachment } from "../features/messages/prepare-attachment";
 import { imageType } from "../features/relay/attachment-limits";
@@ -310,7 +311,8 @@ export function appClient(
     },
     remember: async (slug, body, after, writer) => {
       check();
-      await agent.remember(slug, body, after, writer);
+      if (writer === undefined) await agent.remember(slug, body, after);
+      else await rememberAs(agent.key, writer, slug, body, after);
       check();
       options.remembered?.();
     },

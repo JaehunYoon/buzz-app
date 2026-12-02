@@ -115,12 +115,19 @@ impl MemoryJournal {
         }
     }
 
+    /// Runs `change` on the agent's saved list at `name` under its lock, and
+    /// saves what it leaves, through a file synced before it replaces the old.
     #[allow(clippy::incompatible_msrv)] // `File` locking, as `AppAgents::lock` does.
-    fn update<T>(
+    fn edit<L, T>(
         &self,
         pubkey: &str,
-        change: impl FnOnce(&mut Vec<JournalEntry>) -> Result<T>,
-    ) -> Result<T> {
+        name: &str,
+        change: impl FnOnce(&mut Vec<L>) -> Result<T>,
+        keep: impl Fn(&L) -> bool,
+    ) -> Result<T>
+    where
+        L: Serialize + serde::de::DeserializeOwned,
+    {
         let stem = file_stem(pubkey)?;
         std::fs::create_dir_all(&self.dir).map_err(|_| "Could not create the memory journal")?;
         let lock = private_file()
@@ -128,18 +135,18 @@ impl MemoryJournal {
             .map_err(|_| "Could not open the memory journal lock")?;
         lock.lock()
             .map_err(|_| "Could not lock the memory journal")?;
-        let path = self.dir.join(format!("{stem}.json"));
-        let mut entries: Vec<JournalEntry> = match std::fs::read(&path) {
+        let path = self.dir.join(format!("{stem}{name}"));
+        let mut saved: Vec<L> = match std::fs::read(&path) {
             Ok(bytes) => {
                 serde_json::from_slice(&bytes).map_err(|_| "The memory journal is malformed")?
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(_) => return Err("Could not read the memory journal".into()),
         };
-        let result = change(&mut entries)?;
-        entries.retain(|entry| !entry.unmanaged_and_settled());
+        let result = change(&mut saved)?;
+        saved.retain(keep);
         let bytes =
-            serde_json::to_vec(&entries).map_err(|_| "Could not encode the memory journal")?;
+            serde_json::to_vec(&saved).map_err(|_| "Could not encode the memory journal")?;
         let temp = path.with_extension("tmp");
         let mut file = private_file()
             .open(&temp)
@@ -151,6 +158,48 @@ impl MemoryJournal {
         std::fs::rename(&temp, &path).map_err(|_| "Could not save the memory journal")?;
         sync_dir(&self.dir);
         Ok(result)
+    }
+
+    fn update<T>(
+        &self,
+        pubkey: &str,
+        change: impl FnOnce(&mut Vec<JournalEntry>) -> Result<T>,
+    ) -> Result<T> {
+        self.edit(pubkey, ".json", change, |entry| {
+            !entry.unmanaged_and_settled()
+        })
+    }
+
+    /// Notes that the agent was in each community of `relays`, for as long as
+    /// its key lasts: a community it leaves, or whose row is dropped, stays on
+    /// the list, as what it wrote there can only be deleted with its key.
+    pub fn note_communities(&self, pubkey: &str, relays: &[String]) -> Result<()> {
+        if relays.is_empty() {
+            return Ok(());
+        }
+        self.edit(
+            pubkey,
+            ".communities.json",
+            |saved: &mut Vec<String>| {
+                for relay in relays {
+                    if !saved.contains(relay) {
+                        saved.push(relay.clone());
+                    }
+                }
+                Ok(())
+            },
+            |_| true,
+        )
+    }
+
+    /// Every community the agent was in, as far as this device has seen it.
+    pub fn communities(&self, pubkey: &str) -> Result<Vec<String>> {
+        self.edit(
+            pubkey,
+            ".communities.json",
+            |saved: &mut Vec<String>| Ok(saved.clone()),
+            |_| true,
+        )
     }
 
     /// Durably records `entry`; returns once it is on disk.
@@ -188,7 +237,9 @@ impl MemoryJournal {
     /// Drops the agent's journal once its key is gone.
     pub fn forget(&self, pubkey: &str) {
         if let Ok(stem) = file_stem(pubkey) {
-            let _ = std::fs::remove_file(self.dir.join(format!("{stem}.json")));
+            for name in [".json", ".communities.json"] {
+                let _ = std::fs::remove_file(self.dir.join(format!("{stem}{name}")));
+            }
         }
     }
 
@@ -196,7 +247,8 @@ impl MemoryJournal {
     /// and than every data write possibly live there, recorded before it is
     /// returned. A tombstone already recorded and not refused is returned
     /// again, unchanged, while it is newer than all of them: a crash resends
-    /// the same event, never a replacement.
+    /// the same event, never a replacement. Whether it was recorded earlier
+    /// comes with it: that send may have landed, whatever this one answers.
     pub fn prepare_tombstone(
         &self,
         pubkey: &str,
@@ -204,7 +256,7 @@ impl MemoryJournal {
         slug: &str,
         after: u64,
         sign: impl FnOnce(u64) -> Result<serde_json::Value>,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<(serde_json::Value, bool)> {
         self.update(pubkey, |entries| {
             let here = |entry: &&JournalEntry| entry.relay == relay && entry.slug == slug;
             let newest_write = entries
@@ -222,7 +274,7 @@ impl MemoryJournal {
                     .then(|| entry.event.clone())
                     .flatten()
             }) {
-                return Ok(event);
+                return Ok((event, true));
             }
             let event = sign(after)?;
             let (id, created_at) = (
@@ -246,7 +298,7 @@ impl MemoryJournal {
                 state: WriteState::Pending,
                 event: Some(event.clone()),
             });
-            Ok(event)
+            Ok((event, false))
         })
     }
 }
@@ -314,24 +366,26 @@ mod tests {
         journal
             .record(write("mem/a/x", "1", 50, Some("a")))
             .unwrap();
-        let first = journal
+        let (first, replayed) = journal
             .prepare_tombstone(&pubkey(), RELAY, "mem/a/x", 40, |after| {
                 assert_eq!(after, 50);
                 Ok(event("t1", after + 1))
             })
             .unwrap();
+        assert!(!replayed);
         // Restarted: the same event comes back, nothing is signed.
-        let again = MemoryJournal::new(dir.path())
+        let (again, replayed) = MemoryJournal::new(dir.path())
             .prepare_tombstone(&pubkey(), RELAY, "mem/a/x", 40, |_| {
                 panic!("signed a replacement")
             })
             .unwrap();
         assert_eq!(first, again);
+        assert!(replayed);
         // A write recorded since needs a newer one.
         journal
             .record(write("mem/a/x", "2", 90, Some("a")))
             .unwrap();
-        let newer = journal
+        let (newer, _) = journal
             .prepare_tombstone(&pubkey(), RELAY, "mem/a/x", 0, |after| {
                 Ok(event("t2", after + 1))
             })
@@ -341,7 +395,7 @@ mod tests {
         journal
             .settle(&pubkey(), "t2", WriteState::Refused)
             .unwrap();
-        let replaced = journal
+        let (replaced, _) = journal
             .prepare_tombstone(&pubkey(), RELAY, "mem/a/x", 0, |after| {
                 Ok(event("t3", after + 1))
             })
@@ -352,5 +406,24 @@ mod tests {
                 "t4", after
             )))
             .is_err());
+    }
+
+    #[test]
+    fn every_community_an_agent_was_in_stays_listed_until_its_key_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = MemoryJournal::new(dir.path());
+        assert!(journal.communities(&pubkey()).unwrap().is_empty());
+        journal
+            .note_communities(&pubkey(), &[RELAY.into(), "wss://b.example".into()])
+            .unwrap();
+        journal
+            .note_communities(&pubkey(), &[RELAY.into()])
+            .unwrap();
+        assert_eq!(
+            journal.communities(&pubkey()).unwrap(),
+            [RELAY, "wss://b.example"]
+        );
+        journal.forget(&pubkey());
+        assert!(journal.communities(&pubkey()).unwrap().is_empty());
     }
 }

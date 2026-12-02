@@ -189,6 +189,8 @@
     "allow-app-agent-git-auth",
     "allow-app-agent-remember",
     "allow-app-agent-memory-journal",
+    "allow-app-agent-bind-writers",
+    "allow-app-agent-membership-history",
     "allow-app-agent-tombstone-memory",
     "allow-app-agent-claim",
     "allow-app-agent-release",

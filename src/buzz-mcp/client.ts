@@ -202,7 +202,8 @@ export interface BuzzClient {
   memories(slug?: string): Promise<Memories>;
   /** Writes entry `slug`, newer than the one it replaces (`after`, or 0);
    * a `null` body deletes it. `writer` is the plugin whose tool writes: only
-   * it writes in a namespace it claimed. */
+   * it writes in a namespace it claimed. Only the host's dispatch of a plugin's
+   * tool passes one, from that tool's registration. */
   remember(
     slug: string,
     body: string | null,

@@ -7497,6 +7497,7 @@ describe("an agent in several communities", () => {
     home.write("mem/tables/h/0", "{}", 5, "accepted", "tables");
     left.write("mem/tables/t/0", "{}", 6, "accepted", "tables");
     holdMemory(native, [home, session], [left, second.session]);
+    native.membershipHistory.mockResolvedValue([home.relay, left.relay]);
     // Leaving doesn't delete what the agent wrote there: it keeps its key
     // for its other communities, and coming back finds it again.
     await service.leave(agent.key);
@@ -7524,6 +7525,29 @@ describe("an agent in several communities", () => {
     await service.remove(bot);
     expect(left.listing().entries).toEqual([]);
     expect(home.listing().entries).toEqual([]);
+    expect(service.find(bot)).toBeUndefined();
+  });
+
+  it("reads every community in its membership history, even one its journal knows nothing of", async () => {
+    const { service, native, session, second, ctx, agent } = await joined();
+    await ctx
+      .extend({ pluginOwner: Object.freeze({ id: "tables", revision: "one" }) })
+      .agents.claimMemoryNamespace();
+    const home = fakeMemoryRelay();
+    const left = fakeMemoryRelay({ relay: "wss://other.example.test" });
+    holdMemory(native, [home, session], [left, second.session]);
+    native.membershipHistory.mockResolvedValue([home.relay, left.relay]);
+    await service.leave(agent.key);
+    // A row it had there before anything was journaled.
+    left.heads.set("mem/tables/old", { id: "L", at: 3, body: "{}" });
+    await expect(service.remove(bot)).rejects.toThrow(
+      "Echo left other.example.test with plugin data in it that only its key can delete.",
+    );
+    expect(native.beginDelete).toHaveBeenCalledTimes(0);
+    expect(native.remove).toHaveBeenCalledTimes(1);
+    left.heads.clear();
+    await service.remove(bot);
+    expect(native.beginDelete).toHaveBeenCalledOnce();
     expect(service.find(bot)).toBeUndefined();
   });
 

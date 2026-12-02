@@ -389,6 +389,7 @@ export async function bestieFixture(
       media: vi.fn(),
       remember: vi.fn(),
       memoryJournal: vi.fn(async () => []),
+      membershipHistory: vi.fn(async () => []),
       tombstoneMemory: vi.fn(),
       gitAuth: vi.fn(),
       claim: async () => true,

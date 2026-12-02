@@ -245,6 +245,9 @@ export type AgentsNative = {
     after: number,
     writer?: string,
   ): Promise<RelayEvent>;
+  /** Every community it was in on this device while it had its key, those
+   * it left or whose rows were dropped included. */
+  membershipHistory(pubkey: string): Promise<readonly string[]>;
   /** The memory writes it has made, or may have, in one community, or in
    * every one without it: each recorded before it was sent, with what the
    * community answered. */
@@ -280,161 +283,176 @@ export type AgentsNative = {
 
 const verifyAgentRead = createEventVerifier(verifyNativeSignatures);
 
-export const nativeAgents = (): AgentsNative | undefined =>
-  isTauri()
-    ? {
-        list: () => invoke("app_agent_list"),
-        create: (destination, owner, agentType, name) =>
-          invoke("app_agent_create", { destination, owner, agentType, name }),
-        portable: () => invoke("app_agent_portable"),
-        port: async (source, pubkey, destination, owner, agentType) => {
-          // Preparation is optional; native reports a skipped picture if it fails.
-          let convertedPicture: Awaited<
-            ReturnType<typeof importedEmojiPicture>
-          >;
-          try {
-            const found = await invoke<PortableAgents>("app_agent_portable");
-            const picture = found.agents.find(
-              (agent) => agent.source === source && agent.pubkey === pubkey,
-            )?.picture;
-            convertedPicture = await importedEmojiPicture(picture);
-          } catch {
-            // A picture failure must not prevent taking over the identity.
-          }
-          return invoke("app_agent_port", {
-            source,
-            pubkey,
-            destination,
-            owner,
-            agentType,
-            convertedPicture,
-          });
-        },
-        protectionDefaults: (owner) =>
-          invoke("app_agent_protection_defaults", { owner }),
-        setProtectionDefaults: (owner, revision, provider, policy) =>
-          invoke("app_agent_set_protection_defaults", {
-            owner,
-            revision,
-            provider,
-            policy,
-          }),
-        setProtection: (pubkey, revision, provider, policy) =>
-          invoke("app_agent_set_protection", {
-            pubkey,
-            revision,
-            provider,
-            policy,
-          }),
-        rename: (pubkey, name) => invoke("app_agent_rename", { pubkey, name }),
-        setPicture: ({ pubkey, relay }, picture) =>
-          invoke("app_agent_set_picture", { pubkey, relay, picture }),
-        setType: (pubkey, agentType) =>
-          invoke("app_agent_set_type", { pubkey, agentType }),
-        join: (pubkey, from, destination, picture) =>
-          invoke("app_agent_join", {
-            pubkey,
-            from,
-            destination,
-            picture: picture ?? null,
-          }),
-        beginLeave: ({ pubkey, relay }) =>
-          invoke("app_agent_begin_leave", { pubkey, relay }),
-        beginDelete: (pubkey) => invoke("app_agent_begin_delete", { pubkey }),
-        holdRemoval: ({ pubkey, relay }) =>
-          invoke("app_agent_hold_removal", { pubkey, relay }),
-        releaseRemoval: ({ pubkey, relay }) =>
-          invoke("app_agent_release_removal", { pubkey, relay }),
-        remove: ({ pubkey, relay }) =>
-          invoke("app_agent_delete", { pubkey, relay }),
-        forget: ({ pubkey, relay }) =>
-          invoke("app_agent_forget", { pubkey, relay }),
-        publish: ({ pubkey, relay }, event, options) =>
-          invoke("app_agent_publish", {
-            pubkey,
-            relay,
-            ...(options?.managedAttachments && {
-              managedAttachments: options.managedAttachments,
-            }),
-            event: {
-              kind: event.kind,
-              content: event.content,
-              tags: event.tags ?? [],
-            },
-          }),
-        query: async ({ pubkey, relay }, filters) =>
-          parseEvents(
-            await invoke("app_agent_query", { pubkey, relay, filters }),
-            verifyAgentRead,
-          ),
-        effectiveEdit: async ({ pubkey, relay }, id, channel) =>
-          effectiveEditDto(
-            await invoke("app_agent_query", {
-              pubkey,
-              relay,
-              filters: effectiveEditFilter(id, channel),
-            }),
-            id,
-            channel,
-          ),
-        searchProfiles: async ({ pubkey, relay }, query, limit) => {
-          const found = await invoke("app_agent_search_profiles", {
-            pubkey,
-            relay,
-            query,
-            limit,
-          });
-          return found == null
-            ? undefined
-            : parseEvents(found, verifyAgentRead);
-        },
-        upload: ({ pubkey, relay }, data, mime) =>
-          invoke("app_agent_upload", { pubkey, relay, data, mime }),
-        media: ({ pubkey, relay }, url) =>
-          invoke("app_agent_media", { pubkey, relay, url }),
-        gitAuth: ({ pubkey, relay }, owner, repo) =>
-          invoke("app_agent_git_auth", { pubkey, relay, owner, repo }),
-        remember: ({ pubkey, relay }, slug, body, after, writer) =>
-          invoke("app_agent_remember", {
-            pubkey,
-            relay,
-            slug,
-            body,
-            after,
-            writer: writer ?? null,
-          }),
-        memoryJournal: async (pubkey, relay) =>
-          (
-            await invoke<
-              readonly {
-                relay: string;
-                pubkey: string;
-                slug: string;
-                plugin: string | null;
-                event_id: string;
-                created_at: number;
-                kind: MemoryWrite["kind"];
-                state: MemoryWrite["state"];
-              }[]
-            >("app_agent_memory_journal", { pubkey, relay: relay ?? null })
-          ).map(({ event_id, created_at, ...write }) => ({
-            ...write,
-            eventId: event_id,
-            createdAt: created_at,
-          })),
-        tombstoneMemory: ({ pubkey, relay }, slug, head, after) =>
-          invoke("app_agent_tombstone_memory", {
-            pubkey,
-            relay,
-            slug,
-            head,
-            after,
-          }),
-        publishProfile: ({ pubkey, relay }, force) =>
-          invoke("app_agent_publish_profile", { pubkey, relay, force }),
-        claim: (pubkey, revision) =>
-          invoke("app_agent_claim", { pubkey, revision: revision ?? 0 }),
-        release: (pubkey) => invoke("app_agent_release", { pubkey }),
-        keepAwake: (hold) => invoke("keep_awake_set", { hold }),
+/** What native requires to take a writer for a memory write: the secret the
+ * host binds as it starts, before any plugin runs. It lives only in this
+ * module, so a plugin that calls `invoke("app_agent_remember")` itself can't
+ * name one. The page is a single trust domain, though: code that wraps
+ * `invoke` or runs before the host binds could read the secret, so this
+ * keeps a tool's writer from being named by accident or by plugin code that
+ * stays within its own API, and does not confine a hostile plugin. */
+const writerSecret = `${crypto.randomUUID()}${crypto.randomUUID()}`;
+let writersBound: Promise<void> | undefined;
+const bindWriters = () =>
+  (writersBound ??= (async () => {
+    await invoke<void>("app_agent_bind_writers", { secret: writerSecret });
+  })());
+
+export function nativeAgents(): AgentsNative | undefined {
+  if (!isTauri()) return undefined;
+  bindWriters().catch(() => {});
+  return {
+    list: () => invoke("app_agent_list"),
+    create: (destination, owner, agentType, name) =>
+      invoke("app_agent_create", { destination, owner, agentType, name }),
+    portable: () => invoke("app_agent_portable"),
+    port: async (source, pubkey, destination, owner, agentType) => {
+      // Preparation is optional; native reports a skipped picture if it fails.
+      let convertedPicture: Awaited<ReturnType<typeof importedEmojiPicture>>;
+      try {
+        const found = await invoke<PortableAgents>("app_agent_portable");
+        const picture = found.agents.find(
+          (agent) => agent.source === source && agent.pubkey === pubkey,
+        )?.picture;
+        convertedPicture = await importedEmojiPicture(picture);
+      } catch {
+        // A picture failure must not prevent taking over the identity.
       }
-    : undefined;
+      return invoke("app_agent_port", {
+        source,
+        pubkey,
+        destination,
+        owner,
+        agentType,
+        convertedPicture,
+      });
+    },
+    protectionDefaults: (owner) =>
+      invoke("app_agent_protection_defaults", { owner }),
+    setProtectionDefaults: (owner, revision, provider, policy) =>
+      invoke("app_agent_set_protection_defaults", {
+        owner,
+        revision,
+        provider,
+        policy,
+      }),
+    setProtection: (pubkey, revision, provider, policy) =>
+      invoke("app_agent_set_protection", {
+        pubkey,
+        revision,
+        provider,
+        policy,
+      }),
+    rename: (pubkey, name) => invoke("app_agent_rename", { pubkey, name }),
+    setPicture: ({ pubkey, relay }, picture) =>
+      invoke("app_agent_set_picture", { pubkey, relay, picture }),
+    setType: (pubkey, agentType) =>
+      invoke("app_agent_set_type", { pubkey, agentType }),
+    join: (pubkey, from, destination, picture) =>
+      invoke("app_agent_join", {
+        pubkey,
+        from,
+        destination,
+        picture: picture ?? null,
+      }),
+    beginLeave: ({ pubkey, relay }) =>
+      invoke("app_agent_begin_leave", { pubkey, relay }),
+    beginDelete: (pubkey) => invoke("app_agent_begin_delete", { pubkey }),
+    holdRemoval: ({ pubkey, relay }) =>
+      invoke("app_agent_hold_removal", { pubkey, relay }),
+    releaseRemoval: ({ pubkey, relay }) =>
+      invoke("app_agent_release_removal", { pubkey, relay }),
+    remove: ({ pubkey, relay }) =>
+      invoke("app_agent_delete", { pubkey, relay }),
+    forget: ({ pubkey, relay }) =>
+      invoke("app_agent_forget", { pubkey, relay }),
+    publish: ({ pubkey, relay }, event, options) =>
+      invoke("app_agent_publish", {
+        pubkey,
+        relay,
+        ...(options?.managedAttachments && {
+          managedAttachments: options.managedAttachments,
+        }),
+        event: {
+          kind: event.kind,
+          content: event.content,
+          tags: event.tags ?? [],
+        },
+      }),
+    query: async ({ pubkey, relay }, filters) =>
+      parseEvents(
+        await invoke("app_agent_query", { pubkey, relay, filters }),
+        verifyAgentRead,
+      ),
+    effectiveEdit: async ({ pubkey, relay }, id, channel) =>
+      effectiveEditDto(
+        await invoke("app_agent_query", {
+          pubkey,
+          relay,
+          filters: effectiveEditFilter(id, channel),
+        }),
+        id,
+        channel,
+      ),
+    searchProfiles: async ({ pubkey, relay }, query, limit) => {
+      const found = await invoke("app_agent_search_profiles", {
+        pubkey,
+        relay,
+        query,
+        limit,
+      });
+      return found == null ? undefined : parseEvents(found, verifyAgentRead);
+    },
+    upload: ({ pubkey, relay }, data, mime) =>
+      invoke("app_agent_upload", { pubkey, relay, data, mime }),
+    media: ({ pubkey, relay }, url) =>
+      invoke("app_agent_media", { pubkey, relay, url }),
+    gitAuth: ({ pubkey, relay }, owner, repo) =>
+      invoke("app_agent_git_auth", { pubkey, relay, owner, repo }),
+    remember: async ({ pubkey, relay }, slug, body, after, writer) => {
+      if (writer) await bindWriters();
+      return invoke("app_agent_remember", {
+        pubkey,
+        relay,
+        slug,
+        body,
+        after,
+        writer: writer ? { plugin: writer, secret: writerSecret } : null,
+      });
+    },
+    membershipHistory: (pubkey) =>
+      invoke("app_agent_membership_history", { pubkey }),
+    memoryJournal: async (pubkey, relay) =>
+      (
+        await invoke<
+          readonly {
+            relay: string;
+            pubkey: string;
+            slug: string;
+            plugin: string | null;
+            event_id: string;
+            created_at: number;
+            kind: MemoryWrite["kind"];
+            state: MemoryWrite["state"];
+          }[]
+        >("app_agent_memory_journal", { pubkey, relay: relay ?? null })
+      ).map(({ event_id, created_at, ...write }) => ({
+        ...write,
+        eventId: event_id,
+        createdAt: created_at,
+      })),
+    tombstoneMemory: ({ pubkey, relay }, slug, head, after) =>
+      invoke("app_agent_tombstone_memory", {
+        pubkey,
+        relay,
+        slug,
+        head,
+        after,
+      }),
+    publishProfile: ({ pubkey, relay }, force) =>
+      invoke("app_agent_publish_profile", { pubkey, relay, force }),
+    claim: (pubkey, revision) =>
+      invoke("app_agent_claim", { pubkey, revision: revision ?? 0 }),
+    release: (pubkey) => invoke("app_agent_release", { pubkey }),
+    keepAwake: (hold) => invoke("keep_awake_set", { hold }),
+  };
+}

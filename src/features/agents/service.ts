@@ -160,6 +160,7 @@ import {
 import { pluginSection } from "../agent-harness/sections";
 import type { SectionChoices } from "../agent-harness/sections/choices";
 import { replacedBy } from "../agent-harness/sections/compose";
+import { writeMemoryAs } from "./memory-writer";
 import { ownerChoices } from "./prompt-sections";
 // Agents: agents that are plugins from the start. A plugin registers an agent
 // type (its summary line, peek view, settings tabs and `run`); each agent made
@@ -777,13 +778,12 @@ export type AgentHandle = Readonly<{
   gitAuth(owner: string, repo: string): Promise<GitAuth>;
   /** Writes memory entry `slug`, newer than the entry it replaces (`after`,
    * that entry's `createdAt`, or 0); a `null` body deletes it. The owner
-   * reads it back. `writer` is the id of the plugin writing, which alone may
-   * write in a namespace it claimed. */
+   * reads it back. A slug in a namespace a plugin claimed is refused: only
+   * that plugin's tools write there, as the app registered them. */
   remember(
     slug: string,
     body: string | null,
     after: number,
-    writer?: string,
   ): Promise<RelayEvent>;
   /** The owner's channel templates on this device, each with the agents it
    * adds that are the owner's agents in this agent's community. */
@@ -2949,6 +2949,10 @@ export class AgentsService extends Service implements Agents {
         setModelRouters([]);
       };
     });
+    ctx.effect(() => {
+      writeMemoryAs(this.rememberAs);
+      return () => writeMemoryAs(undefined);
+    });
     // Agents on Automatic follow this launch's setup once it is final.
     void awaitRecommendation((signal) => this.recommendedAnswer(signal)).then(
       () => {
@@ -4671,6 +4675,22 @@ export class AgentsService extends Service implements Agents {
   }
   /** Whether a plugin that shows Attention is on, so Attention may run. */
   private attentionShown = () => this.attentionControls.snapshot().length > 0;
+  /** Writes memory as the plugin whose tool is being called, for the app's
+   * own dispatch of that tool only: see `memory-writer.ts`. */
+  private rememberAs = async (
+    key: AgentKey,
+    writer: string,
+    slug: string,
+    body: string | null,
+    after: number,
+  ) => {
+    const member = this.ready(key);
+    if (!this.native || !member)
+      throw new Error("Its key isn't available here");
+    const event = await this.native.remember(member, slug, body, after, writer);
+    this.coreMemory.wrote(key, slug, body);
+    return event;
+  };
   addTool(tool: AddedTool) {
     if (
       !/^[a-z][a-z0-9_]{0,63}$/.test(tool.name ?? "") ||
@@ -7957,10 +7977,14 @@ export class AgentsService extends Service implements Agents {
     }
     if (left) throw new Error(`${kept}.`);
   }
-  /** Throws, before its key can go, while a community the agent is no longer
-   * in may hold plugin data: leaving one keeps its key, and so its data, but
-   * the Delete that removes the last key can no longer sign for it there.
-   * `staying` are the memberships that go with this Delete. */
+  /** Throws, before its key can go, unless every community the agent was in
+   * and is not staying in is shown to hold nothing of its plugin data that
+   * only its key can delete. Leaving a community keeps the key, and so what
+   * the agent wrote there, but the Delete that removes the last key can no
+   * longer sign for it. The communities come from the history native keeps,
+   * left ones included, and each is read, whatever the journal holds, so a
+   * row it never wrote still stops it. `staying` are the memberships that go
+   * with this Delete. */
   private async refuseLeftPluginMemory(
     native: AgentsNative,
     member: Member,
@@ -7969,13 +7993,11 @@ export class AgentsService extends Service implements Agents {
     const claims = await registeredClaims(this.storage);
     if (!claims.length) return;
     const here = new Set(staying.map(({ relay }) => relay));
-    const journal = (await native.memoryJournal(member.pubkey)).filter(
-      ({ relay }) => !here.has(relay),
+    const former = (await native.membershipHistory(member.pubkey)).filter(
+      (relay) => !here.has(relay),
     );
-    const nothing = { entries: [], partial: false };
-    for (const relay of new Set(journal.map((write) => write.relay))) {
-      const writes = journal.filter((write) => write.relay === relay);
-      if (!pluginMemoryUnresolved(claims, writes, nothing)) continue;
+    const journal = await native.memoryJournal(member.pubkey);
+    for (const relay of former) {
       const host = hostOf({ relay });
       const binding = this.bindingOf({ relay, owner: member.owner });
       let left = 1;
@@ -7983,7 +8005,7 @@ export class AgentsService extends Service implements Agents {
         try {
           left = pluginMemoryUnresolved(
             claims,
-            writes,
+            journal.filter((write) => write.relay === relay),
             await binding.session.agentMemories.read(
               member.pubkey,
               AbortSignal.any([

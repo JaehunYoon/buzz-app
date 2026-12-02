@@ -686,6 +686,7 @@ impl AppAgents {
     /// earlier development build's versioned list, the other rows are saved
     /// first instead, as the list still holds every row until it is replaced.
     fn write(&self, agents: &[AppAgent], format: IdentityFormat) -> Result<()> {
+        self.note_communities(agents, false)?;
         if format.version == PROTECTED_IDENTITIES {
             return save_rows(
                 &self.path,
@@ -1320,6 +1321,40 @@ impl AppAgents {
             ));
         }
         Ok(WriteGuard { _held: held })
+    }
+    /// Notes, before rows are saved, each community they are in, `deleted`
+    /// ones included when asked, so no row's going leaves it unknown.
+    fn note_communities(&self, rows: &[AppAgent], deleted: bool) -> Result<()> {
+        let journal = self.memory_journal()?;
+        let mut pubkeys: Vec<&str> = rows
+            .iter()
+            .map(|row| row.pubkey.as_str())
+            .filter(|pubkey| crate::config::canonical_key(pubkey))
+            .collect();
+        pubkeys.sort_unstable();
+        pubkeys.dedup();
+        for pubkey in pubkeys {
+            let relays: Vec<String> = rows
+                .iter()
+                .filter(|row| row.pubkey == pubkey && (deleted || !row.deleted))
+                .map(|row| row.relay.clone())
+                .collect();
+            journal.note_communities(pubkey, &relays)?;
+        }
+        Ok(())
+    }
+    /// Every community the agent was in on this device while it had its key,
+    /// from each row saved since, those left or dropped included. Rows from
+    /// before this was kept are listed as they are, so it is complete only
+    /// for what this device has seen.
+    pub fn communities(&self, pubkey: &str) -> Result<Vec<String>> {
+        let rows: Vec<AppAgent> = self
+            .list()?
+            .into_iter()
+            .filter(|row| row.pubkey == pubkey)
+            .collect();
+        self.note_communities(&rows, true)?;
+        self.memory_journal()?.communities(pubkey)
     }
     /// The agent's journaled memory writes, in the community at `relay` only
     /// when given.

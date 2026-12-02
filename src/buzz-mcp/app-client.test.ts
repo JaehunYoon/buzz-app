@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { AgentHandle } from "../features/agents/service";
 import type { AgentProtection } from "../features/agent-protection/service";
 import { appClient, relayKeyOf, readFile } from "./app-client";
+import { writeMemoryAs } from "../features/agents/memory-writer";
 import type { Host } from "../features/host/service";
 import { pngChunks } from "../features/messages/image-metadata";
 
@@ -827,5 +828,36 @@ it("refuses publish when the explicit check rejects, whether localAttachments is
       ),
     ).rejects.toThrow("Community ended");
     expect(publish).not.toHaveBeenCalled();
+  }
+});
+
+it("saves memory as a plugin only through the app's own writer, never through the handle", async () => {
+  const remember = vi.fn(async () => ({}) as never);
+  const agent = {
+    key: "agent",
+    pubkey: "agent",
+    remember,
+  } as unknown as AgentHandle;
+  const as = vi.fn(async () => ({}) as never);
+  writeMemoryAs(as);
+  try {
+    const client = appClient(agent, {
+      read: async () => new Uint8Array(),
+      memories: async () => ({ entries: [], partial: false }),
+    });
+    await client.remember("mem/a", "x", 3);
+    expect(remember).toHaveBeenCalledExactlyOnceWith("mem/a", "x", 3);
+    expect(as).not.toHaveBeenCalled();
+    await client.remember("mem/a", null, 4, "ngoodger.private-tables");
+    expect(as).toHaveBeenCalledExactlyOnceWith(
+      "agent",
+      "ngoodger.private-tables",
+      "mem/a",
+      null,
+      4,
+    );
+    expect(remember).toHaveBeenCalledOnce();
+  } finally {
+    writeMemoryAs(undefined);
   }
 });
