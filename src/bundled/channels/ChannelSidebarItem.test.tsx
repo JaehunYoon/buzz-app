@@ -787,6 +787,20 @@ it.each([
   },
 );
 
+it("shows the channel dot for an unread reply in your thread while muted", () => {
+  const state = owner();
+  const view = render(
+    <ChannelSidebarItem {...itemProps(state.session, false)} />,
+  );
+  act(() => state.mute(true));
+  const dot = () => view.container.querySelector("[data-channel-needs-you]");
+  act(() => state.inbox([{ unreadCount: 1, participating: true }]));
+  expect(dot()).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "Muted" })).toBeInTheDocument();
+  act(() => state.inbox([{ unreadCount: 0, participating: true }]));
+  expect(dot()).not.toBeInTheDocument();
+});
+
 it("keeps cached mute from quieting unread but retains confirmed mute through read failures", async () => {
   const data: SidebarPreferences = {
     sections: [],

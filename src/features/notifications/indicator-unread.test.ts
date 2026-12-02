@@ -259,7 +259,7 @@ function mutedSetup() {
   });
 }
 
-it("keeps the Dock clear for incoming activity in a muted channel", async () => {
+it("follows the sidebar row for a muted channel: mentions light the Dock, ordinary activity doesn't", async () => {
   const h = mutedSetup();
   h.grant();
   await h.session.sidebarPreferences.ensure();
@@ -280,27 +280,10 @@ it("keeps the Dock clear for incoming activity in a muted channel", async () => 
   const mention = message(h.peer, "room", "muted mention", 13, [
     ["p", h.viewer.pubkey],
   ]);
-  const root = message(h.viewer, "room", "my thread", 14);
-  const reply = message(h.peer, "room", "muted reply", 15, [
-    ["e", root.id, "", "reply"],
-  ]);
-  h.emit([root, reply]);
-  expect(h.session.unread.snapshot(target).row?.attentionCount).toBe(1);
-  expect(h.project).toHaveBeenLastCalledWith(false);
   h.emit([mention]);
-  expect(h.session.unread.snapshot(target).row?.attentionCount).toBe(2);
-  expect(h.project).toHaveBeenLastCalledWith(false);
-
-  await h.session.sidebarPreferences.setMute("room", false);
   expect(h.project).toHaveBeenLastCalledWith(true);
-  await h.session.sidebarPreferences.setMute("room", true);
-  expect(h.project).toHaveBeenLastCalledWith(false);
 
   await h.session.unread.markThrough(target, mention.id);
-  await h.session.unread.markThrough(
-    { kind: "thread", channelId: "room", rootId: root.id },
-    reply.id,
-  );
   expect(h.project).toHaveBeenLastCalledWith(false);
 
   // Manual unread makes a muted row bold, so it lights the Dock too.

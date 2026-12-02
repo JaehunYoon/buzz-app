@@ -1279,6 +1279,7 @@ function InboxList({
                                     unread &&
                                       activity !== "mentions" &&
                                       (item.target.kind === "channel" ||
+                                        item.participating ||
                                         !muted.has(item.channelId)) &&
                                       selectedId !== item.id,
                                   )

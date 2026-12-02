@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { type NeedsYou, needsYou, nothingNeedsYou } from "./inbox";
+import { type NeedsYou, needsYou } from "./inbox";
 import type { RelaySession } from "./session";
 
 /** Observe only confirmed preferences; optimistic menu intents do not quiet unread. */
@@ -12,7 +12,7 @@ export function useConfirmedMute(session: RelaySession, channelId: string) {
 }
 
 /**
- * Whether a conversation needs you (see `needsYou`), quiet while it is muted.
+ * Whether a conversation needs you (see `needsYou`), honoring channel mute for ordinary activity.
  * Every sidebar unread cue reads this: counts, dots, ordering and scroll cues.
  */
 export function useNeedsYou(
@@ -21,9 +21,8 @@ export function useNeedsYou(
 ): NeedsYou {
   const muted = useConfirmedMute(session, channelId);
   const get = useCallback(
-    () => needsYou(session.unread.inbox(), channelId),
-    [session, channelId],
+    () => needsYou(session.unread.inbox(), channelId, muted),
+    [session, channelId, muted],
   );
-  const needs = useSyncExternalStore(session.unread.subscribeInbox, get, get);
-  return muted ? nothingNeedsYou : needs;
+  return useSyncExternalStore(session.unread.subscribeInbox, get, get);
 }

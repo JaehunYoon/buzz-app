@@ -1,5 +1,5 @@
 import { useMemo, useRef, useSyncExternalStore } from "react";
-import { needsYouChannels } from "../../features/relay/inbox";
+import { needsYou, needsYouChannels } from "../../features/relay/inbox";
 import type { RelaySession } from "../../features/relay/session";
 import {
   readView,
@@ -66,7 +66,7 @@ export function unreadsFirst<T>(
 }
 
 /**
- * Unmuted conversations that need you (see `needsYou`). The one you open stays
+ * Conversations that need you (see `needsYou`). The one you open stays
  * in the set until you leave it, so reading it doesn't pull it out from under
  * you.
  */
@@ -87,7 +87,9 @@ export function useWaitingChannels(
   return useMemo(() => {
     const quiet = new Set(muted ?? []);
     const waiting = new Set(
-      [...needsYouChannels(inbox)].filter((id) => !quiet.has(id)),
+      [...needsYouChannels(inbox)].filter(
+        (id) => !quiet.has(id) || needsYou(inbox, id, true).waiting,
+      ),
     );
     if (held.current.open !== open)
       held.current = { open, held: !!open && waiting.has(open) };

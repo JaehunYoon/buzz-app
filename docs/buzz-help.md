@@ -211,7 +211,7 @@ if that desktop app is up and running.
 - **Activity** collects your mentions, DMs, chat replies and reactions.
   Each conversation shows its latest message and who sent its other unread
   messages.
-  **Mute** on a conversation silences everything but mentions.
+  In a muted channel, mentions and replies in threads you participate in or follow still appear in Activity. Unread replies in those threads also show a dot on the channel.
 - **Search** supports `from:`, `in:#channel`, `in:@person`, `after:`,
   `before:`, `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
   sends the query to your default agent as a new chat. With **Settings →

@@ -48,6 +48,8 @@ export type InboxItem = Readonly<{
   /** The same conversation projected from explicit mention evidence only. */
   mention?: InboxItem | undefined;
   thread: boolean;
+  /** At least one reply belongs to a thread the viewer participates in or follows. */
+  participating?: true;
   unreadCount: number;
   manual: boolean;
   /** A session's top-level timeline row: its explicit read is one
@@ -78,13 +80,19 @@ const needsYouCache = new WeakMap<
   ReadonlyMap<string, NeedsYou>
 >();
 
+const participatingNeedsYouCache = new WeakMap<
+  InboxSnapshot,
+  ReadonlyMap<string, NeedsYou>
+>();
+
 /** Each conversation that needs you, keyed by channel. */
-function needsYouByChannel(inbox: InboxSnapshot) {
-  let channels = needsYouCache.get(inbox);
+function needsYouByChannel(inbox: InboxSnapshot, muted = false) {
+  const cache = muted ? participatingNeedsYouCache : needsYouCache;
+  let channels = cache.get(inbox);
   if (!channels) {
     const counts = new Map<string, number>();
     for (const item of inbox.items)
-      if (hasUnread(item))
+      if (hasUnread(item) && (!muted || item.participating))
         counts.set(
           item.channelId,
           // Marked unread with nothing counted still counts the one marked.
@@ -96,14 +104,18 @@ function needsYouByChannel(inbox: InboxSnapshot) {
         Object.freeze({ waiting: true, count }),
       ]),
     );
-    needsYouCache.set(inbox, channels);
+    cache.set(inbox, channels);
   }
   return channels;
 }
 
 /** Whether one conversation needs you, and its count. Don't recount. */
-export function needsYou(inbox: InboxSnapshot, channelId: string): NeedsYou {
-  return needsYouByChannel(inbox).get(channelId) ?? nothingNeedsYou;
+export function needsYou(
+  inbox: InboxSnapshot,
+  channelId: string,
+  muted = false,
+): NeedsYou {
+  return needsYouByChannel(inbox, muted).get(channelId) ?? nothingNeedsYou;
 }
 
 const needsYouChannelCache = new WeakMap<InboxSnapshot, ReadonlySet<string>>();

@@ -16,13 +16,14 @@ export function useActivityMutes({ sidebarPreferences }: RelaySession) {
   return useMemo(() => new Set(muted), [muted]);
 }
 
-/** DM rows target their channel. A muted non-DM row shows only its direct
- * mention projection. */
+/** Muted Activity keeps DMs, replies in your threads, and direct mentions. */
 export function activityConversation(
   item: InboxItem,
   muted: ReadonlySet<string>,
 ): InboxItem | undefined {
-  return item.target.kind === "channel" || !muted.has(item.channelId)
+  return item.target.kind === "channel" ||
+    item.participating ||
+    !muted.has(item.channelId)
     ? item
     : item.mention;
 }
