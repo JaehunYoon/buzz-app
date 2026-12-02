@@ -212,8 +212,12 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages.
   **Mute** on a conversation silences everything but mentions.
-- **Search** supports `from:`, `in:#channel`, `in:@person`, `after:`,
-  `before:`, `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
+- **Search** supports `from:`, `to:@person` (your messages in direct messages
+  and group chats with them), `in:#channel`, `in:@person`, `is:dm`,
+  `is:thread` (replies), `has:link`, `after:`, `before:`, `"exact phrase"`
+  and `-word`; type `?` for the full list. A space is fine after `from:`,
+  `to:` and `in:` (`from: @name`). A date that isn't one, such as
+  `after:soon`, is searched as text, and the results say so. `ask:`
   sends the query to your default agent as a new chat. With **Settings →
   Appearance → Search this device as you type** on, search also finds
   messages this device already received from any letters you remember

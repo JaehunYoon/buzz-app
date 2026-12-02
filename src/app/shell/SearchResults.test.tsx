@@ -7030,7 +7030,10 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
       guide.getAllByRole("option").map((option) => option.textContent),
     ).toEqual([
       expect.stringMatching(/^Who sent itfrom:me/),
+      expect.stringMatching(/^Who you wrote to/),
       expect.stringMatching(/^Where it was sent/),
+      expect.stringMatching(/^What kind it is/),
+      expect.stringMatching(/^What it contains/),
       expect.stringMatching(/^When it was sentduring:today/),
       expect.stringMatching(/^Before a daybefore:today/),
       expect.stringMatching(/^After a dayafter:yesterday/),
@@ -7065,8 +7068,9 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
     // An example tried from the preview adds its chip ahead of the text.
     fireEvent.change(field, { target: { value: "deploy" } });
     fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-    fireEvent.keyDown(field, { key: "ArrowDown" });
-    fireEvent.keyDown(field, { key: "ArrowDown" });
+    // Down to the When it was sent row, past from, to, in, is and has.
+    for (let row = 0; row < 5; row++)
+      fireEvent.keyDown(field, { key: "ArrowDown" });
     fireEvent.click(
       within(screen.getByRole("complementary", { name: "Preview" })).getByRole(
         "button",
@@ -7376,6 +7380,9 @@ it.each([
   ["deploy in:#cr", "Channels", /crew/, "in:crew deploy "],
   ["deploy from:@ali", "People", /Alice/, "from:<alice> deploy "],
   ["deploy after:", "Dates", /Today/, "after:2026-10-07 deploy "],
+  ["deploy from: @ali", "People", /Alice/, "from:<alice> deploy "],
+  ["deploy to:@ali", "People", /Alice/, "to:@<alice> deploy "],
+  ["deploy is:", "Filters", /Direct messages/, "is:dm deploy "],
 ])(
   "completes %s with the highlighted suggestion on Tab",
   async (query, group, row, completed) => {
@@ -11424,6 +11431,262 @@ it("waits for the exact in: lookup before trusting one cached open namesake", as
     expect(reads).toEqual([]);
   } finally {
     release();
+    cleanup();
+    owner.dispose();
+  }
+});
+
+const directMessage = (
+  relay: ReturnType<typeof keypair>,
+  viewer: ReturnType<typeof keypair>,
+  id: string,
+  people: ReturnType<typeof keypair>[],
+) => [
+  metadata(relay, id, "opaque", 1700000000, [
+    ["t", "dm"],
+    ["private", ""],
+  ]),
+  roster(relay, id, [viewer.pubkey, ...people.map(({ pubkey }) => pubkey)]),
+];
+
+it("searches the viewer's messages in direct messages and group chats with the person named by to:", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair(),
+    bob = keypair();
+  const { owner, reads } = operatorSession(
+    viewer,
+    relay,
+    [
+      ...directMessage(relay, viewer, "dm-alice", [alice]),
+      ...directMessage(relay, viewer, "group", [alice, bob]),
+      ...directMessage(relay, viewer, "dm-bob", [bob]),
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey, alice.pubkey]),
+      profile(alice, { name: "Alice" }),
+      profile(bob, { name: "Bob" }),
+    ],
+    [
+      message(viewer, "dm-alice", "deploy to Alice", 1700000003),
+      message(viewer, "group", "deploy to the group", 1700000002),
+      message(viewer, "dm-bob", "deploy to Bob", 1700000001),
+      message(viewer, "crew", "deploy to the crew", 1700000000),
+    ],
+  );
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="deploy to: @alice "
+        {...operatorProps}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", { name: /deploy to Alice/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("option", { name: /deploy to the group/ }),
+    ).toBeVisible();
+    // Another person's direct message, and a channel, are not "to" Alice.
+    expect(screen.queryByRole("option", { name: /deploy to Bob/ })).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: /deploy to the crew/ }),
+    ).toBeNull();
+    expect(reads.flat()).toEqual([
+      expect.objectContaining({
+        authors: [viewer.pubkey],
+        "#h": expect.arrayContaining(["dm-alice", "group"]),
+      }),
+    ]);
+    expect(reads.flat()[0]?.["#h"]).toHaveLength(2);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("limits is:dm to direct messages and group chats", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair();
+  const { owner, reads } = operatorSession(
+    viewer,
+    relay,
+    [
+      ...directMessage(relay, viewer, "dm-alice", [alice]),
+      metadata(relay, "crew", "crew"),
+      roster(relay, "crew", [viewer.pubkey]),
+    ],
+    [
+      message(alice, "dm-alice", "deploy in a dm", 1700000001),
+      message(alice, "crew", "deploy in a channel", 1700000000),
+    ],
+  );
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="deploy is:dm "
+        {...operatorProps}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", { name: /deploy in a dm/ }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("option", { name: /deploy in a channel/ }),
+    ).toBeNull();
+    expect(reads.flat()).toEqual([
+      expect.objectContaining({ "#h": ["dm-alice"] }),
+    ]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it.each([
+  ["deploy has:link ", ["a link", "a reply link"]],
+  ["deploy is:thread ", ["a reply", "a reply link"]],
+  ["deploy is:thread has:link ", ["a reply link"]],
+])("filters hits for %s", async (query, shown) => {
+  const relay = keypair(),
+    viewer = keypair();
+  const root = "a".repeat(64);
+  const reply = [["e", root, "", "root"]].concat([["e", root, "", "reply"]]);
+  const { owner } = operatorSession(
+    viewer,
+    relay,
+    [metadata(relay, "crew", "crew"), roster(relay, "crew", [viewer.pubkey])],
+    [
+      message(
+        viewer,
+        "crew",
+        "deploy a link https://example.com/a",
+        1700000004,
+      ),
+      message(
+        viewer,
+        "crew",
+        "deploy `https://example.com/b` in code",
+        1700000003,
+      ),
+      message(viewer, "crew", "deploy a reply", 1700000002, reply),
+      message(
+        viewer,
+        "crew",
+        "deploy a reply link https://example.com/c",
+        1700000001,
+        reply,
+      ),
+    ],
+  );
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query={query}
+        {...operatorProps}
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("option").map((option) => option.textContent),
+      ).toEqual(shown.map((text) => expect.stringContaining(`deploy ${text}`))),
+    );
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("explains a to: person with no direct messages, and does not search", async () => {
+  vi.useFakeTimers();
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair();
+  const { owner, reads } = operatorSession(viewer, relay, [
+    ...directMessage(relay, viewer, "dm-alice", [alice]),
+    profile(alice, { name: "Alice" }),
+  ]);
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="deploy to:@nobody "
+        {...operatorProps}
+      />,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS * 2));
+    expect(screen.getByText("No direct messages with “nobody”.")).toBeVisible();
+    expect(reads).toEqual([]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("shows to:, is: and has: filters as chips that remove them", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    alice = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    ...directMessage(relay, viewer, "dm-alice", [alice]),
+    profile(alice, { name: "Alice" }),
+  ]);
+  const change = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query={`to:@${alice.pubkey} is:dm has:link deploy`}
+        {...operatorProps}
+        onQueryChange={change}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove filter is:dm" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Remove filter has:link" }),
+    ).toBeVisible();
+    expect(change).toHaveBeenLastCalledWith(
+      `to:@${alice.pubkey} has:link deploy`,
+    );
+    expect(
+      await screen.findByRole("button", { name: "Remove messages to Alice" }),
+    ).toHaveTextContent("to:@Alice");
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("says when a date operator is not a date and was searched as text", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner, reads } = operatorSession(
+    viewer,
+    relay,
+    [metadata(relay, "crew", "crew"), roster(relay, "crew", [viewer.pubkey])],
+    [message(viewer, "crew", "deploy after:soon", 1700000001)],
+  );
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="deploy after:soon "
+        {...operatorProps}
+      />,
+    );
+    await screen.findByRole("option", { name: /deploy after:soon/ });
+    expect(
+      screen.getByText(/isn’t a date, so it was searched as text/),
+    ).toBeVisible();
+    expect(reads.flat()[0]).toEqual(
+      expect.objectContaining({ search: "deploy after:soon" }),
+    );
+  } finally {
     cleanup();
     owner.dispose();
   }

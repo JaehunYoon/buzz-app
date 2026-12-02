@@ -6,6 +6,7 @@ import {
 import { npubEncode } from "nostr-tools/nip19";
 import { publicKeyLabels } from "../../shared/identity/public-key";
 import {
+  Fragment,
   type ReactNode,
   useEffect,
   useLayoutEffect,
@@ -49,6 +50,7 @@ import {
   GearIcon,
   HashIcon,
   InfoIcon,
+  LinkIcon,
   RobotIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
@@ -106,7 +108,12 @@ import {
   channelIcon,
   channelIconLabel,
 } from "../../features/channels/channel-icon";
-import { type SearchSort, useSearchMessages } from "./useSearchMessages";
+import {
+  type SearchConstraints,
+  type SearchSort,
+  noConstraints,
+  useSearchMessages,
+} from "./useSearchMessages";
 import {
   type DeviceIndex,
   useDeviceMessages,
@@ -145,12 +152,17 @@ import { knownAgentPubkeys } from "../../features/agents/known";
 import { useBestieConversation } from "./bestie-context";
 import { usePersonDirectory } from "./usePersonDirectory";
 import {
+  CHANNEL_PROMPT_RE,
+  COMPLETED_AUTHOR_RE,
+  FLAG_PROMPT_RE,
+  PERSON_PROMPT_RE,
   isChannelUuid,
   isHexPubkey,
   isViewerHandle,
   normalizeFromHandle,
   normalizeInChannel,
   operatorMatches,
+  operatorTokenRe,
   parseSearchOperators,
   searchTextSyntax,
 } from "./parseSearchOperators";
@@ -196,6 +208,13 @@ function conversationName(
     ).join(", ") || "Notes to self"
   );
 }
+
+/** What a person chip's remove button names, by its operator. */
+const personChipLabel = {
+  from: "author",
+  in: "conversation with",
+  to: "messages to",
+} as const;
 
 const noMutes: readonly string[] = [];
 /** Confirmed mutes only: optimistic menu intents do not quiet unread. */
@@ -347,7 +366,9 @@ export function SearchResults({
       const pubkey = value.replace(/^@/, "");
       const person =
         (kind === "from" && isHexPubkey(value)) ||
-        (kind === "in" && value.startsWith("@") && isHexPubkey(pubkey));
+        ((kind === "in" || kind === "to") &&
+          value.startsWith("@") &&
+          isHexPubkey(pubkey));
       const channel =
         kind === "in" && !person
           ? list.channels.find(({ id }) => id === value)
@@ -368,7 +389,7 @@ export function SearchResults({
           operand,
           text: `${kind}:@${name}`,
           edit: `${kind}:@${name.split(/\s/)[0]}`,
-          label: `Remove ${kind === "in" ? "conversation with" : "author"} ${name}`,
+          label: `Remove ${personChipLabel[kind as "from" | "in" | "to"]} ${name}`,
           title: npubEncode(pubkey),
         });
       } else if (channel)
@@ -378,6 +399,16 @@ export function SearchResults({
           edit: `in:#${channel.name}`,
           label: `Remove channel ${channel.name}`,
           title: channel.id,
+        });
+      else if (
+        (kind === "is" || kind === "has") &&
+        parseSearchOperators(operand)[kind].length
+      )
+        restored.push({
+          operand,
+          text: operand,
+          edit: operand,
+          label: `Remove filter ${operand}`,
         });
       // Only a date the parser reads; anything else is literal text.
       else if (
@@ -429,11 +460,11 @@ export function SearchResults({
     () => parseSearchOperators(asking ? "" : query.trim()),
     [query, asking],
   );
-  // `in:@` names a person too, so it shares the author picker. A question
-  // for an agent is prose: its operators open no picker.
+  // `in:@` and `to:` name a person too, so they share the author picker. A
+  // question for an agent is prose: its operators open no picker.
   const authorPrompt = asking
     ? undefined
-    : operatorMatches(query, /(?:^|\s)(from:@?|in:@)([^\s]*)$/gi).at(-1);
+    : operatorMatches(query, PERSON_PROMPT_RE).at(-1);
   // `me` is the viewer, never a name to pick.
   const pickerPrompt =
     !!authorPrompt &&
@@ -504,7 +535,7 @@ export function SearchResults({
   /**
    * Replace the operator token at `tokenStart` with a chip. A chip for the
    * same operator is replaced; other operators are independent filters. The
-   * parser keeps the last `from:` or `in:`, so a typed one ahead of the chip
+   * parser keeps the last `from:`, `in:` or `to:`, so a typed one ahead of the chip
    * would win: it goes too, outside quotes. Date bounds intersect instead.
    */
   const selectChip = (
@@ -517,13 +548,19 @@ export function SearchResults({
     const visible = `${query.slice(chipPrefix.length, tokenStart)}${query.slice(tokenEnd).trimStart()}`;
     const kind = operator(chip.operand);
     setChipQuery(
-      [...chips.filter((other) => operator(other.operand) !== kind), chip],
-      kind === "from" || kind === "in"
+      [
+        // Each `is:` and `has:` value is its own filter.
+        ...chips.filter((other) =>
+          kind === "is" || kind === "has"
+            ? other.operand !== chip.operand
+            : operator(other.operand) !== kind,
+        ),
+        chip,
+      ],
+      kind === "from" || kind === "in" || kind === "to"
         ? visible
-            .replace(
-              new RegExp(`"[^"]*"?|(^|\\s)${kind}:\\S*`, "gi"),
-              (token, lead?: string) =>
-                token.startsWith('"') ? token : (lead ?? ""),
+            .replace(operatorTokenRe(kind), (token, lead?: string) =>
+              token.startsWith('"') ? token : (lead ?? ""),
             )
             .trimStart()
         : visible,
@@ -621,6 +658,44 @@ export function SearchResults({
       run: () => completeDate(operand),
     };
   });
+  // `is:` and `has:` take a few fixed words, offered as the date presets are.
+  const flagPrompt = asking
+    ? undefined
+    : operatorMatches(query, FLAG_PROMPT_RE).at(-1);
+  const showFlagChoices =
+    !!flagPrompt && parseSearchOperators(flagPrompt[0]).text !== "";
+  const flagChoices: SearchDestination[] = (
+    !showFlagChoices || !flagPrompt
+      ? []
+      : flagPrompt[1]?.toLowerCase() === "is"
+        ? ([
+            ["dm", "Direct messages", ChatsCircleIcon],
+            ["thread", "Thread replies", ThreadIcon],
+          ] as const)
+        : ([["link", "Messages with a link", LinkIcon]] as const)
+  )
+    .filter(([word]) => word.startsWith((flagPrompt?.[2] ?? "").toLowerCase()))
+    .map(([word, label, icon]) => {
+      const operand = `${flagPrompt?.[1]?.toLowerCase()}:${word}`;
+      return {
+        key: `flag:${operand}`,
+        label,
+        detail: operand,
+        icon,
+        run: () =>
+          selectChip(
+            (flagPrompt?.index ?? query.length) +
+              (flagPrompt?.[0].match(/^\s*/)?.[0].length ?? 0),
+            query.length,
+            {
+              operand,
+              text: operand,
+              edit: operand,
+              label: `Remove filter ${operand}`,
+            },
+          ),
+      };
+    });
   // Every keystroke renders; DM names only change with their inputs.
   const names = useMemo(
     () =>
@@ -706,11 +781,74 @@ export function SearchResults({
       ? inMatches[0]?.id
       : undefined;
   const operatorChannelAmbiguous = inMatches.length > 1;
+  // `to:` names a person you have direct messages with: by key, `me`, or a
+  // name among the people in your conversations. It limits results to your
+  // messages in the direct messages and group chats that include them.
+  const directChannels = list.channels.filter(
+    (channel) =>
+      channel.channelType === "dm" &&
+      !channel.huddle &&
+      !channel.metadataPending,
+  );
+  const toName = parsed.to ? normalizeFromHandle(parsed.to) : "";
+  const toKeys = !toName
+    ? []
+    : isViewerHandle(toName)
+      ? session.viewer
+        ? [session.viewer]
+        : []
+      : isHexPubkey(toName)
+        ? [toName.toLowerCase()]
+        : [
+            ...new Set(
+              directChannels.flatMap(({ participants }) => participants ?? []),
+            ),
+          ].filter((key) => {
+            const profile = profiles.get(key);
+            return [
+              resolveName(key, profile?.name ?? key.slice(0, 10)),
+              profile?.name,
+              profile?.username,
+            ].some((name) => sameName(name, toName));
+          });
+  const toKey = toKeys.length === 1 ? toKeys[0] : undefined;
+  const toPicking =
+    pickerPrompt && /^to:/i.test(authorPrompt?.[0].trimStart() ?? "");
+  const directIds =
+    parsed.to === null && !parsed.is.includes("dm")
+      ? null
+      : toPicking
+        ? []
+        : directChannels
+            .filter(
+              ({ participants }) =>
+                parsed.to === null ||
+                (toKey !== undefined &&
+                  (toKey === session.viewer
+                    ? participants?.length === 0
+                    : !!participants?.includes(toKey))),
+            )
+            .map(({ id }) => id);
+  const constraints: SearchConstraints =
+    offline || asking
+      ? noConstraints
+      : {
+          directMessages: directIds,
+          sent: parsed.to !== null && parsed.from === null,
+          thread: parsed.is.includes("thread"),
+          link: parsed.has.includes("link"),
+        };
+  const toProblem =
+    !toName || toPicking || list.status !== "ready" || directIds?.length
+      ? undefined
+      : toKeys.length > 1
+        ? `More than one person is named “${toName}”. Pick one with to:@.`
+        : `No direct messages with “${toKey ? resolveName(toKey, profiles.get(toKey)?.name ?? toKey.slice(0, 10)) : toName}”.`;
   // An unfinished `in:` or `in:#` names a channel to pick, as `from:` names a
   // person.
   const channelPrompt = asking
     ? undefined
-    : operatorMatches(query, /(?:^|\s)in:(?!@)(#?)([^\s]*)$/gi).at(-1);
+    : operatorMatches(query, CHANNEL_PROMPT_RE).at(-1);
   const showChannelPicker =
     !!channelPrompt && !isChannelUuid(channelPrompt[2] ?? "");
   const channelNeedle = (channelPrompt?.[2] ?? "").toLowerCase();
@@ -797,6 +935,7 @@ export function SearchResults({
     // conversations, search keeps relevance.
     effectiveChannelId ? sort : "relevance",
     rerankable ? RERANK_PAGES : 1,
+    constraints,
   );
   // Offline or asking, nothing is searched, so there is no order to choose.
   const sortable =
@@ -832,6 +971,9 @@ export function SearchResults({
     parsed.from === null &&
     parsed.since === null &&
     parsed.until === null &&
+    parsed.to === null &&
+    !parsed.is.length &&
+    !parsed.has.length &&
     (parsed.in === null || !!effectiveChannelId) &&
     prefixSearchable(parsed.text) &&
     !searchTextSyntax(parsed.text).fullText
@@ -878,7 +1020,7 @@ export function SearchResults({
   // Ambiguity is known only after a completed token. Keep its original span so
   // choosing a key does not discard free text or other operators after it.
   const completedAuthor = showAmbiguousPicker
-    ? operatorMatches(query, /(?:^|\s)from:(@?)(\S+)/gi).at(-1)
+    ? operatorMatches(query, COMPLETED_AUTHOR_RE).at(-1)
     : undefined;
   const authorToken = authorPrompt ?? completedAuthor;
   const authorNeedle = (authorPrompt?.[2] ?? parsed.from ?? "")
@@ -894,6 +1036,9 @@ export function SearchResults({
   const hasOperator =
     parsed.from !== null ||
     parsed.in !== null ||
+    parsed.to !== null ||
+    parsed.is.length > 0 ||
+    parsed.has.length > 0 ||
     parsed.since !== null ||
     parsed.until !== null;
   const peopleActive =
@@ -902,6 +1047,7 @@ export function SearchResults({
     !hasOperator &&
     !showAuthorPicker &&
     !showDateChoices &&
+    !showFlagChoices &&
     !showChannelPicker &&
     !!peopleNeedle &&
     !peopleText.startsWith("#");
@@ -1160,18 +1306,23 @@ export function SearchResults({
               },
               isAgent,
               run: () => {
-                const conversation = /^in:/i.test(authorToken[0].trimStart());
-                const operator = conversation ? "in" : "from";
+                const operator = authorToken[0]
+                  .trimStart()
+                  .slice(0, authorToken[0].trimStart().indexOf(":"))
+                  .toLowerCase() as "from" | "in" | "to";
                 const tokenEnd = authorToken.index + authorToken[0].length;
                 selectChip(
                   tokenEnd - authorToken[0].trimStart().length,
                   tokenEnd,
                   {
-                    operand: conversation ? `in:@${pubkey}` : `from:${pubkey}`,
+                    operand:
+                      operator === "from"
+                        ? `from:${pubkey}`
+                        : `${operator}:@${pubkey}`,
                     text: `${operator}:@${label}`,
                     // Its first word reopens the picker on this person.
                     edit: `${operator}:@${label.split(/\s/)[0]}`,
-                    label: `Remove ${conversation ? "conversation with" : "author"} ${label}`,
+                    label: `Remove ${personChipLabel[operator]} ${label}`,
                     title: npubEncode(pubkey),
                   },
                 );
@@ -2361,7 +2512,11 @@ export function SearchResults({
   // An author or date picker replaces the result groups, so it announces
   // none of their lookups.
   const resultsShown =
-    !guideOpen && !showAuthorPicker && !showDateChoices && !showChannelPicker;
+    !guideOpen &&
+    !showAuthorPicker &&
+    !showDateChoices &&
+    !showFlagChoices &&
+    !showChannelPicker;
   /** Results with a preview beside them: not a question or a picker. */
   const previewed = !asking && resultsShown;
   const searchAnnouncement = useSearchAnnouncement(
@@ -2380,6 +2535,23 @@ export function SearchResults({
       : operatorChannelAmbiguous
         ? `More than one conversation is named “${operatorChannel}”. Search in that conversation instead.`
         : `No conversation named “${operatorChannel}”.`;
+  // A date operator that is not a date is searched for as text. Say so.
+  const dateNotice = parsed.invalidDates.length ? (
+    <p className="search-peek-note text-body-sm text-subtle">
+      <InfoIcon size={14} aria-hidden="true" />
+      <span>
+        {parsed.invalidDates.map((operand, index) => (
+          <Fragment key={operand}>
+            {index > 0 && ", "}
+            <code>{operand}</code>
+          </Fragment>
+        ))}{" "}
+        {parsed.invalidDates.length > 1 ? "aren’t dates" : "isn’t a date"}, so{" "}
+        {parsed.invalidDates.length > 1 ? "they were" : "it was"} searched as
+        text. Use YYYY-MM-DD, today or yesterday.
+      </span>
+    </p>
+  ) : undefined;
   const messageEmpty =
     offline || operatorLookupPending || search.loading
       ? undefined
@@ -2387,19 +2559,21 @@ export function SearchResults({
         ? "Message search is unavailable."
         : operatorChannelProblem
           ? operatorChannelProblem
-          : query.trim()
-            ? directoryPending
-              ? undefined
-              : search.tooShort
-                ? // Only the last word is matched as a prefix, so name it
-                  // once earlier words make the whole query long enough.
-                  `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages.`
-                : search.onlyExclusions
-                  ? "Add a word or “phrase” to search for alongside -exclusions."
-                  : "No matching messages in accessible conversations."
-            : scopedChannelId
-              ? "Type to search messages in this conversation."
-              : "Type to search messages in this community.";
+          : toProblem
+            ? toProblem
+            : query.trim()
+              ? directoryPending
+                ? undefined
+                : search.tooShort
+                  ? // Only the last word is matched as a prefix, so name it
+                    // once earlier words make the whole query long enough.
+                    `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages.`
+                  : search.onlyExclusions
+                    ? "Add a word or “phrase” to search for alongside -exclusions."
+                    : "No matching messages in accessible conversations."
+              : scopedChannelId
+                ? "Type to search messages in this conversation."
+                : "Type to search messages in this community.";
   // A retry removes its own focused button. Return focus to the combobox,
   // which owns keyboard navigation, before the retry starts.
   const retryFromInput = (retry: () => unknown) => () => {
@@ -2550,6 +2724,7 @@ export function SearchResults({
       : undefined,
     reranked: rerank.reranked,
     count: messageCount,
+    notice: dateNotice,
     destinations: messageRows,
     // Until the relay answers, Messages has no heading or empty state: after
     // a second, one line at the end says it is still looking.
@@ -2606,15 +2781,21 @@ export function SearchResults({
             destinations: authorChoices.filter((choice) => choice.isAgent),
           },
         ]
-      : showDateChoices || showChannelPicker
+      : showDateChoices || showFlagChoices || showChannelPicker
         ? [
             showDateChoices
               ? { label: "Dates", destinations: dateChoices }
-              : {
-                  label: "Channels",
-                  destinations: channelChoices,
-                  empty: "No matching channels.",
-                },
+              : showFlagChoices
+                ? {
+                    label: "Filters",
+                    destinations: flagChoices,
+                    empty: "No matching filters.",
+                  }
+                : {
+                    label: "Channels",
+                    destinations: channelChoices,
+                    empty: "No matching channels.",
+                  },
           ]
         : asking
           ? [
@@ -2650,6 +2831,7 @@ export function SearchResults({
                       : undefined,
                   reranked: rerank.reranked,
                   destinations: messageRows,
+                  notice: dateNotice,
                   headingStatus: slowMessages ? "Searching…" : undefined,
                   empty: messageEmpty,
                 },
@@ -2886,6 +3068,7 @@ export function SearchResults({
           (pickerPrompt ||
             showAmbiguousPicker ||
             showDateChoices ||
+            showFlagChoices ||
             showChannelPicker)
         }
         completionPending={

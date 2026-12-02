@@ -26,7 +26,9 @@ import {
 } from "../../features/relay/verified-profile";
 import { verifiedName } from "../../features/profiles/useVerifiedNames";
 import { normalizeName } from "../../features/search/person-match";
+import { messageHasLink } from "../../features/search/message-links";
 import {
+  AUTHOR_PROMPT_RE,
   isHexPubkey,
   isViewerHandle,
   normalizeFromHandle,
@@ -40,6 +42,37 @@ const noAgentNames: ReadonlyMap<string, string> = new Map();
 export const PAGE_SIZE = 20;
 
 export type SearchSort = "relevance" | "newest";
+
+/**
+ * What a search needs beyond the relay's own filter: the conversations,
+ * authorship and message traits that `to:`, `is:` and `has:` ask for.
+ */
+export type SearchConstraints = Readonly<{
+  /**
+   * The direct messages (and group chats) results may come from, by channel
+   * id: `is:dm`, or `to:` a person. Empty allows none. Null does not limit.
+   */
+  directMessages: readonly string[] | null;
+  /** `to:` without `from:`: the viewer's own messages. */
+  sent: boolean;
+  /** `is:thread`: replies in a thread. */
+  thread: boolean;
+  /** `has:link`: a message that draws a link. */
+  link: boolean;
+}>;
+
+export const noConstraints: SearchConstraints = {
+  directMessages: null,
+  sent: false,
+  thread: false,
+  link: false,
+};
+
+/** Past this many conversations the relay is not asked to scope a read to
+ * them, which keeps the filter small; hits are still limited to them here. */
+const SCOPE_MAX = 100;
+/** Pages read to fill one page of hits when a read drops some of them. */
+const SCAN_PAGES = 5;
 
 export type SearchMessage = Readonly<{
   id: string;
@@ -185,6 +218,9 @@ async function readPage(
   filter: ReadFilter,
   page: number,
   signal: AbortSignal,
+  allowed: (message: SearchMessage) => boolean = () => true,
+  /** The relay already applies every limit: nothing is dropped here. */
+  exact = true,
 ) {
   // Revalidate public previews on every scoped read. Joined members are
   // skipped by resolve; a retained public preview is not live authority.
@@ -194,20 +230,38 @@ async function readPage(
       priority: "foreground",
     });
   if (channelId && !session.channels.get?.(channelId))
-    return { messages: [], more: false };
-  const { events, relayCount } = await session.readPage(
-    [page > 1 ? { ...filter, page } : filter],
-    { signal, priority: "foreground", fresh: true },
-  );
-  signal.throwIfAborted();
-  const messages = events.flatMap((event) => {
-    const message = searchMessageFromEvent(session, event);
-    return message && (!channelId || message.channelId === channelId)
-      ? [message]
-      : [];
-  });
-  // The relay pages by offset, so only a full page can have a successor.
-  return { messages, more: relayCount >= (filter.limit ?? PAGE_SIZE) };
+    return { messages: [], more: false, nextPage: page + 1 };
+  const messages: SearchMessage[] = [];
+  let more = false;
+  let at = page;
+  let limit = filter.limit ?? PAGE_SIZE;
+  // A first read can span several pages at once: the next one follows them.
+  let nextPage = page + Math.max(1, Math.round(limit / PAGE_SIZE));
+  for (let scanned = 1; ; scanned++) {
+    const { events, relayCount } = await session.readPage(
+      [at > 1 ? { ...filter, limit, page: at } : { ...filter, limit }],
+      { signal, priority: "foreground", fresh: true },
+    );
+    signal.throwIfAborted();
+    for (const event of events) {
+      const message = searchMessageFromEvent(session, event);
+      if (
+        message &&
+        (!channelId || message.channelId === channelId) &&
+        allowed(message)
+      )
+        messages.push(message);
+    }
+    // The relay pages by offset, so only a full page can have a successor.
+    more = relayCount >= limit;
+    // Hits this client drops leave a short page: read on, within bounds,
+    // until a page's worth is kept.
+    if (exact || !more || messages.length >= PAGE_SIZE || scanned >= SCAN_PAGES)
+      break;
+    at = nextPage++;
+    limit = PAGE_SIZE;
+  }
+  return { messages, more, nextPage };
 }
 
 /** Later pages extend the list. Offsets can shift between reads, so a repeated
@@ -242,6 +296,8 @@ export function useSearchMessages(
   /** Pages the first relevance-ranked read asks for at once, so a reranker
    * sees more than one. Later pages are read one at a time. */
   rankedPages = 1,
+  /** `to:`, `is:` and `has:`, which the caller resolves from the query. */
+  constraints: SearchConstraints = noConstraints,
 ) {
   const ordinaryChannel = useCallback(
     (id: string, includePending = false) => {
@@ -262,7 +318,35 @@ export function useSearchMessages(
     () => new Map<string, string>(JSON.parse(agentKey)),
     [agentKey],
   );
+  // Rerun the search only when the constraints change, not on every new object.
+  const constraintKey = JSON.stringify(constraints);
+  const limits = useMemo(
+    () => JSON.parse(constraintKey) as SearchConstraints,
+    [constraintKey],
+  );
   const channelId = scopedChannelId ?? operatorChannelId;
+  // The conversations the relay is asked to read: the one named, limited to
+  // the direct messages allowed, or those messages themselves when they fit.
+  const direct = limits.directMessages;
+  const scope = useMemo(
+    () =>
+      channelId
+        ? direct && !direct.includes(channelId)
+          ? []
+          : [channelId]
+        : direct && direct.length <= SCOPE_MAX
+          ? direct
+          : null,
+    [channelId, direct],
+  );
+  const exact = !limits.thread && !limits.link && (!direct || !!scope);
+  const allowed = useCallback(
+    (message: SearchMessage) =>
+      (!direct || direct.includes(message.channelId)) &&
+      (!limits.thread || !!message.threadRootId) &&
+      (!limits.link || messageHasLink(message.mentioned.content)),
+    [direct, limits.thread, limits.link],
+  );
   const unresolvedChannel =
     !scopedChannelId &&
     !!(parsed.in && normalizeInChannel(parsed.in)) &&
@@ -273,15 +357,15 @@ export function useSearchMessages(
     !!(parsed.from && normalizeFromHandle(parsed.from)) ||
     !!(parsed.in && normalizeInChannel(parsed.in)) ||
     parsed.since !== null ||
-    parsed.until !== null;
+    parsed.until !== null ||
+    direct !== null ||
+    limits.thread ||
+    limits.link;
   // An unfinished author token is an identity prompt, not free-text search.
   // Both from:name and from:@name take the same picker path until an exact key
   // is selected (or the token is completed with a space).
   // `me` is the viewer, never a name to pick.
-  const unfinishedAuthor = operatorMatches(
-    query,
-    /(?:^|\s)from:(@?)([^\s]*)$/gi,
-  ).at(-1);
+  const unfinishedAuthor = operatorMatches(query, AUTHOR_PROMPT_RE).at(-1);
   const authorPrompt =
     !!unfinishedAuthor &&
     !isHexPubkey(unfinishedAuthor[2] ?? "") &&
@@ -358,6 +442,7 @@ export function useSearchMessages(
       newest,
       verifiedRevision,
       firstPages,
+      constraintKey,
     }),
     [
       session,
@@ -368,6 +453,7 @@ export function useSearchMessages(
       newest,
       verifiedRevision,
       firstPages,
+      constraintKey,
     ],
   );
   // The copied result changes synchronously even if React has not committed it yet.
@@ -404,8 +490,13 @@ export function useSearchMessages(
         next?: Result["next"];
         ambiguousAuthor?: boolean;
       }> => {
+        // `to:` a person with no conversation with them, or none to search.
+        if (scope?.length === 0) return { messages: [] };
         let author: string | undefined;
-        if (parsed.from) {
+        if (!parsed.from && limits.sent) {
+          if (!session.viewer) return { messages: [] };
+          author = session.viewer;
+        } else if (parsed.from) {
           if (isHexPubkey(parsed.from)) {
             author = parsed.from.toLowerCase();
           } else if (isViewerHandle(parsed.from)) {
@@ -560,7 +651,7 @@ export function useSearchMessages(
               }
             : {}),
           limit: PAGE_SIZE,
-          ...(channelId ? { "#h": [channelId] } : {}),
+          ...(scope ? { "#h": scope } : {}),
           ...(author ? { authors: [author] } : {}),
           ...(parsed.since !== null ? { since: parsed.since } : {}),
           ...(parsed.until !== null ? { until: parsed.until } : {}),
@@ -572,6 +663,8 @@ export function useSearchMessages(
             { ...filter, limit },
             1,
             controller.signal,
+            allowed,
+            exact,
           );
         let pages = firstPages;
         let page: Awaited<ReturnType<typeof read>>;
@@ -589,14 +682,14 @@ export function useSearchMessages(
           page = await read(PAGE_SIZE);
         }
         // Offsets count in the later pages' size: after n first pages, the
-        // next is page n + 1.
+        // next is page n + 1, further on when a read went past dropped hits.
         return {
           messages: page.messages,
           ...(page.more
             ? {
                 next: {
                   filter: { ...filter, limit: PAGE_SIZE },
-                  page: pages + 1,
+                  page: page.nextPage,
                 },
               }
             : {}),
@@ -639,6 +732,10 @@ export function useSearchMessages(
     newest,
     verification,
     firstPages,
+    limits,
+    scope,
+    allowed,
+    exact,
   ]);
   const loadMore = useCallback(() => {
     const base = copied.current;
@@ -648,7 +745,15 @@ export function useSearchMessages(
     more.current = controller;
     const { moreError: _, ...rest } = base;
     replace({ ...rest, loadingMore: true });
-    void readPage(session, channelId, filter, page, controller.signal)
+    void readPage(
+      session,
+      channelId,
+      filter,
+      page,
+      controller.signal,
+      allowed,
+      exact,
+    )
       .then((next) => {
         const previous = copied.current;
         if (controller.signal.aborted || !previous) return;
@@ -656,7 +761,7 @@ export function useSearchMessages(
         replace({
           ...rest,
           messages: appendPage(previous.messages, next.messages, newestFirst),
-          ...(next.more ? { next: { filter, page: page + 1 } } : {}),
+          ...(next.more ? { next: { filter, page: next.nextPage } } : {}),
         });
       })
       .catch((error: unknown) => {
@@ -668,7 +773,7 @@ export function useSearchMessages(
           moreError: `More messages couldn’t load${error instanceof Error && error.message ? `: ${error.message.slice(0, 240)}` : "."}`,
         });
       });
-  }, [owner, replace, session, channelId, newestFirst]);
+  }, [owner, replace, session, channelId, newestFirst, allowed, exact]);
   const current = result?.owner === owner ? result : undefined;
   return {
     messages: (current?.messages ?? []).filter((message) =>

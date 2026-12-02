@@ -4,8 +4,8 @@
  * Remaining text is the FTS / prefix query. Invalid operator tokens (for example
  * `after:soon`) are left in the text so they still participate in FTS.
  *
- * Name resolution for `from:` / `in:` happens at the call site (autocomplete or
- * local channel/user lists). This module only splits syntax.
+ * Name resolution for `from:` / `in:` / `to:` happens at the call site
+ * (autocomplete or local channel/user lists). This module only splits syntax.
  *
  * Operators must start at a token boundary (start of string or whitespace). A
  * word-boundary `\b` is intentionally avoided: it also matches after `-` / `/`,
@@ -19,6 +19,12 @@ export type ParsedSearchOperators = {
   from: string | null;
   /** Raw `in:` value (channel uuid, #name, @person, …), if present. */
   in: string | null;
+  /** Raw `to:` value (pubkey hex, npub, @name, `me`, …), if present. */
+  to: string | null;
+  /** The `is:` kinds named: `dm` and `thread` (a reply). Every one applies. */
+  is: readonly SearchIs[];
+  /** The `has:` kinds named: `link`. Every one applies. */
+  has: readonly SearchHas[];
   /**
    * Inclusive lower bound (unix seconds) from `after:`, `on:` and `during:`:
    * the local start of the named day or period. Several bounds intersect.
@@ -31,10 +37,59 @@ export type ParsedSearchOperators = {
    * `before:` day itself is not included (Slack-compatible).
    */
   until: number | null;
+  /**
+   * Date operators (`after:soon`) whose value is not a date. They stay in
+   * `text`, so they are still searched for; this lets the caller say so.
+   */
+  invalidDates: readonly string[];
 };
 
+export type SearchIs = "dm" | "thread";
+export type SearchHas = "link";
+const IS_KINDS: readonly SearchIs[] = ["dm", "thread"];
+const HAS_KINDS: readonly SearchHas[] = ["link"];
+
+/**
+ * A space between the colon and an `@name` or `#channel` value, as in Slack's
+ * `from: @name`. Only a complete value is joined: the sign and a character.
+ */
+const GAP = String.raw`(?:\s+(?=[@#][^\s"]))?`;
+
 /** Token-start only — not `\b`, which fires after hyphens and slashes. */
-const OPERATOR_RE = /(?:^|\s)(from|in|after|before|on|during):(\S+)/gi;
+const OPERATOR_RE = new RegExp(
+  String.raw`(?:^|\s)(?:(from|in|to):${GAP}|(after|before|on|during|is|has):)(\S+)`,
+  "gi",
+);
+
+/**
+ * An unfinished person token at the end of `query`, for a picker: `from:`,
+ * `to:` or `in:@`, with its value so far. `from:@` and `to:@` are the same as
+ * `from:` and `to:`; `in:` needs the `@` to name a person.
+ */
+export const PERSON_PROMPT_RE = new RegExp(
+  String.raw`(?:^|\s)((?:from|to):${GAP}@?|in:${GAP}@)([^\s]*)$`,
+  "gi",
+);
+/** An unfinished `from:` author at the end of a query. */
+export const AUTHOR_PROMPT_RE = new RegExp(
+  String.raw`(?:^|\s)from:${GAP}(@?)([^\s]*)$`,
+  "gi",
+);
+/** A finished `from:` author anywhere in a query. */
+export const COMPLETED_AUTHOR_RE = new RegExp(
+  String.raw`(?:^|\s)from:${GAP}(@?)(\S+)`,
+  "gi",
+);
+/** An unfinished `in:` channel at the end of a query; `in:@` is a person. */
+export const CHANNEL_PROMPT_RE = new RegExp(
+  String.raw`(?:^|\s)in:${GAP}(?!@)(#?)([^\s]*)$`,
+  "gi",
+);
+/** An unfinished `is:` or `has:` at the end of a query. */
+export const FLAG_PROMPT_RE = /(?:^|\s)(is|has):([^\s]*)$/gi;
+/** The typed `operator:` tokens of `kind`, to drop when a chip replaces them. */
+export const operatorTokenRe = (kind: string) =>
+  new RegExp(String.raw`"[^"]*"?|(^|\s)${kind}:${GAP}\S*`, "gi");
 
 const MONTHS = [
   "january",
@@ -149,12 +204,17 @@ function cleanOperatorValue(value: string): string {
 }
 
 /**
- * Extract `from:` / `in:` / `after:` / `before:` / `on:` / `during:`
- * operators from `raw`, with dates in `now`'s local timezone.
+ * Extract `from:` / `in:` / `to:` / `is:` / `has:` / `after:` / `before:` /
+ * `on:` / `during:` operators from `raw`, with dates in `now`'s local timezone.
  *
- * Later `from:` / `in:` occurrences win; date bounds intersect. Date operators
- * whose value is not a recognized date, and operators inside quotes, stay in
- * the returned `text`.
+ * Later `from:` / `in:` / `to:` occurrences win; date bounds intersect, and
+ * `is:` / `has:` kinds all apply. An operator whose value is not recognized
+ * (a date such as `after:soon`, or `is:other`) and operators inside quotes
+ * stay in the returned `text`; unreadable dates are also listed in
+ * `invalidDates`.
+ *
+ * A space may follow `from:` / `in:` / `to:` before an `@name` or `#channel`:
+ * `from: @alice` reads as `from:@alice`.
  *
  * Multi-word handles (`from:@Will Pfleger`) are a known limitation: only the
  * first whitespace-delimited token is captured.
@@ -165,8 +225,12 @@ export function parseSearchOperators(
 ): ParsedSearchOperators {
   let from: string | null = null;
   let inValue: string | null = null;
+  let to: string | null = null;
   let since: number | null = null;
   let until: number | null = null;
+  const is = new Set<SearchIs>();
+  const has = new Set<SearchHas>();
+  const invalidDates: string[] = [];
 
   const kept: string[] = [];
   let lastIndex = 0;
@@ -176,8 +240,8 @@ export function parseSearchOperators(
     kept.push(raw.slice(lastIndex, index));
     lastIndex = index + match[0].length;
 
-    const kind = match[1]?.toLowerCase();
-    const value = cleanOperatorValue(match[2] ?? "");
+    const kind = (match[1] ?? match[2])?.toLowerCase();
+    const value = cleanOperatorValue(match[3] ?? "");
 
     if (kind === "from") {
       from = value;
@@ -187,9 +251,23 @@ export function parseSearchOperators(
       inValue = value;
       continue;
     }
+    if (kind === "to") {
+      to = value;
+      continue;
+    }
+    if (kind === "is" || kind === "has") {
+      const named = value.toLowerCase();
+      if (kind === "is" && IS_KINDS.includes(named as SearchIs))
+        is.add(named as SearchIs);
+      else if (kind === "has" && HAS_KINDS.includes(named as SearchHas))
+        has.add(named as SearchHas);
+      else kept.push(match[0]);
+      continue;
+    }
     const range = parseDateValue(value, kind === "during", now);
     if (!range) {
       kept.push(match[0]);
+      invalidDates.push(`${kind}:${value}`);
       continue;
     }
     if (kind !== "before") since = Math.max(since ?? range.start, range.start);
@@ -203,8 +281,12 @@ export function parseSearchOperators(
     text: kept.join("").replace(/\s+/g, " ").trim(),
     from,
     in: inValue,
+    to,
+    is: [...is],
+    has: [...has],
     since,
     until,
+    invalidDates,
   };
 }
 

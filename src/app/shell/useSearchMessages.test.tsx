@@ -12,7 +12,7 @@ import {
   signed,
 } from "../../features/relay/testing";
 import { eventDto } from "../../features/relay/events";
-import { useSearchMessages } from "./useSearchMessages";
+import { noConstraints, useSearchMessages } from "./useSearchMessages";
 
 it.each([
   { count: 0, scope: "crew", dropped: false },
@@ -390,6 +390,72 @@ it("shows the error without a narrower read when the wider first read fails othe
     await waitFor(() => expect(result.current.error).toBeDefined());
     expect(wire.pending).toHaveLength(0);
     expect(result.current.messages).toHaveLength(0);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("reads on past hits a constraint drops, until a page is filled", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey]),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    query(filters, signal) {
+      if (filters.some((filter) => filter.kinds?.includes(9)))
+        return wire.transport.query(filters, signal);
+      return Promise.resolve(
+        discovery.filter((event) =>
+          filters.some((filter) => filter.kinds?.includes(event.kind)),
+        ),
+      );
+    },
+  });
+  try {
+    owner.session.channels.ensureList();
+    await waitFor(() =>
+      expect(owner.session.channels.get?.("crew")).toBeDefined(),
+    );
+    const { result } = renderHook(() =>
+      useSearchMessages(
+        owner.session,
+        "in:crew deploy",
+        undefined,
+        "crew",
+        undefined,
+        "relevance",
+        1,
+        { ...noConstraints, link: true },
+      ),
+    );
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    const first = wire.next();
+    // A full page, none of it with a link.
+    await act(async () =>
+      first.respond(
+        Array.from({ length: 20 }, (_, index) =>
+          message(viewer, "crew", `deploy ${index}`, 1700000000 + index),
+        ),
+      ),
+    );
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    const second = wire.next();
+    expect(second.filters).toEqual([{ ...first.filters[0], page: 2 }]);
+    await act(async () =>
+      second.respond([
+        message(viewer, "crew", "deploy https://example.com", 1699999999),
+      ]),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.messages.map(({ preview }) => preview)).toEqual([
+      "deploy https://example.com",
+    ]);
+    expect(result.current.hasMore).toBe(false);
   } finally {
     cleanup();
     owner.dispose();
