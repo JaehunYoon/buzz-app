@@ -370,7 +370,7 @@ impl Instance {
             }
             (Err(error), _) => lost(error),
             (_, Err(error)) => {
-                eprintln!("buzz: plugin credential lock: {error}");
+                eprintln!("buzz: plugin credential lock: {error:?}");
                 fenced()
             }
             _ => fenced(),
@@ -442,7 +442,7 @@ pub(crate) fn boot(
 ) -> Result<Instance, String> {
     data_folder(paths)?;
     let vault_failed = |error: secret_vault::Error| {
-        eprintln!("buzz: plugin credential lock: {error}");
+        eprintln!("buzz: plugin credential lock: {error:?}");
         FAILED.to_owned()
     };
     // Where the vault's folder can't be found, a sign-out may still be pending
@@ -570,7 +570,7 @@ pub(crate) fn boot(
     // unknown, so nothing may read the identity it may have signed out.
     let (Ok(vault), Some(native)) = (paths.vault(), lifetime) else {
         if let Err(error) = paths.vault() {
-            eprintln!("buzz: can't check for a pending sign-out: {error}");
+            eprintln!("buzz: can't check for a pending sign-out: {error:?}");
         }
         return Err(UNCHECKED.into());
     };

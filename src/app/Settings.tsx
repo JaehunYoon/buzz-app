@@ -292,6 +292,7 @@ function PluginProvenance({
 
 const noAccessSubscription = () => () => {};
 const noInstallRequest = () => undefined;
+const noIdentity = () => undefined;
 const noProviders: readonly RegisteredProvider[] = [];
 const noDecisionProviders = () => noProviders;
 const noSpeechChoices: readonly RegisteredSpeechProvider[] = [];
@@ -380,6 +381,7 @@ function PluginDetails({
   sections,
   openSection,
   credentials,
+  viewer,
   revealSecret,
   onSecretRevealed,
 }: {
@@ -405,6 +407,8 @@ function PluginDetails({
   sections: readonly SettingsSection[];
   openSection: ((section: string) => void) | undefined;
   credentials: SavedCredentials | undefined;
+  /** The native identity, once ready; credentials show only for it. */
+  viewer: string | undefined;
   revealSecret: string | undefined;
   onSecretRevealed(): void;
 }) {
@@ -637,6 +641,7 @@ function PluginDetails({
           id={plugin.manifest.id}
           revision={plugin.revision}
           slots={secretSlots}
+          viewer={viewer}
           credentials={credentials}
           reveal={revealSecret}
           onRevealed={onSecretRevealed}
@@ -785,6 +790,13 @@ export function Settings({
     installRequests?.subscribe ?? noAccessSubscription,
     installRequests?.snapshot ?? noInstallRequest,
   );
+  // Native's own identity, never the relay client's.
+  const identityState = useSyncExternalStore(
+    identity?.subscribe ?? noAccessSubscription,
+    identity?.snapshot ?? noIdentity,
+  );
+  const viewer =
+    identityState?.status === "ready" ? identityState.viewer : undefined;
   const linkedPlugin =
     navigation?.target.kind === "settings"
       ? navigation.target.pluginImport
@@ -1993,6 +2005,7 @@ export function Settings({
           sections={selectedSections}
           openSection={openSection}
           credentials={credentials}
+          viewer={viewer}
           revealSecret={
             requestedPluginId === selectedPlugin.manifest.id
               ? revealSecret

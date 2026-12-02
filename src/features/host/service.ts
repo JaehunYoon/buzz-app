@@ -741,13 +741,17 @@ export class HostService extends Service implements Host {
         const { id } = declared(slot);
         const navigation = ctx.reflect.get("navigation");
         if (!navigation) throw new Error("Settings are unavailable");
-        await navigation.open({
+        const opened = await navigation.open({
           version: 1,
           kind: "settings",
           section: "plugins",
           pluginId: id,
           secretSlot: slot,
         });
+        if (opened.status === "failed")
+          throw new Error("Settings couldn’t be opened");
+        if (opened.status !== "opened")
+          throw new Error("Settings weren’t opened");
       },
     });
   }

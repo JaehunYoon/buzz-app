@@ -6,11 +6,16 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import type { SavedCredentials } from "../features/host/secrets";
+import type {
+  EntryOutcome,
+  SavedCredentials,
+  StatusInvalidated,
+} from "../features/host/secrets";
 import { PluginCredentials } from "./PluginCredentials";
 
 const slot = (id: string, label: string) => ({
@@ -23,15 +28,35 @@ const slot = (id: string, label: string) => ({
 afterEach(cleanup);
 const BUSY = "Saved plugin credentials are in use; try again in a moment";
 
-function credentials(status: SavedCredentials["status"]): SavedCredentials & {
-  [K in keyof SavedCredentials]: ReturnType<typeof vi.fn>;
-} {
-  return {
+const VIEWER = "a".repeat(64);
+
+/** Native's credential commands, and its status invalidations as the main
+ * window's listeners would receive them. */
+function credentials(status: SavedCredentials["status"]) {
+  const listeners = new Set<(notice: StatusInvalidated) => void>();
+  const native = {
     status: vi.fn(status),
-    open: vi.fn(async () => {}),
+    open: vi.fn(async (): Promise<EntryOutcome> => null),
     clear: vi.fn(async () => {}),
     reset: vi.fn(async () => {}),
-  } as never;
+    observeStatus: vi.fn(async (on: (notice: StatusInvalidated) => void) => {
+      listeners.add(on);
+      return () => listeners.delete(on);
+    }),
+  };
+  const notify = (notice: Partial<StatusInvalidated> = {}) =>
+    act(async () => {
+      for (const on of listeners)
+        on({
+          viewer: VIEWER,
+          id: "example.keys",
+          revision: "one",
+          slot: "api",
+          ...notice,
+        });
+    });
+  return Object.assign(native, { listeners, notify }) as typeof native &
+    SavedCredentials & { listeners: typeof listeners; notify: typeof notify };
 }
 const row = (label: string) =>
   screen.getByText(label).closest(".buzz-preference-row") as HTMLElement;
@@ -57,6 +82,7 @@ it("shows each declared credential's state and never reports a failure as not se
         slot("backup", "Backup key"),
         slot("old", "Old key"),
       ]}
+      viewer={VIEWER}
       credentials={native}
       onRevealed={() => {}}
     />,
@@ -75,6 +101,12 @@ it("shows each declared credential's state and never reports a failure as not se
     id: "example.keys",
     revision: "one",
     slot: "api",
+  });
+  expect(native.status).toHaveBeenCalledWith({
+    id: "example.keys",
+    revision: "one",
+    slot: "api",
+    viewer: VIEWER,
   });
   await user.click(screen.getByRole("button", { name: "Set Old key" }));
   expect(native.open).toHaveBeenCalledExactlyOnceWith({
@@ -100,6 +132,7 @@ it("offers Reset only for an unreadable credential, after confirming it covers t
       id="example.keys"
       revision="one"
       slots={[slot("api", "API key")]}
+      viewer={VIEWER}
       credentials={native}
       onRevealed={() => {}}
     />,
@@ -130,40 +163,103 @@ it("offers Reset only for an unreadable credential, after confirming it covers t
   expect(await screen.findByText("Not set")).toBeVisible();
 });
 
-it("keeps only the current plugin's answers and refreshes when Buzz regains focus", async () => {
-  let late!: (state: "saved") => void;
-  const native = credentials(({ revision }) =>
-    revision === "one"
-      ? new Promise((resolve) => {
-          late = resolve;
-        })
-      : Promise.resolve("missing"),
-  );
-  const view = (revision: string) => (
+it("reads again only for its own identity, plugin revision and declared slots, never on focus", async () => {
+  const native = credentials(async () => "missing");
+  const view = (revision: string, ready = true) => (
     <PluginCredentials
       id="example.keys"
       revision={revision}
       slots={[slot("api", "API key")]}
+      viewer={ready ? VIEWER : undefined}
       credentials={native}
       onRevealed={() => {}}
     />
   );
-  const { rerender } = render(view("one"));
+  const { rerender, unmount } = render(view("one"));
+  expect(await screen.findByText("Not set")).toBeVisible();
+  // Listening began before the first read.
+  expect(native.observeStatus.mock.invocationCallOrder[0]).toBeLessThan(
+    native.status.mock.invocationCallOrder[0] ?? 0,
+  );
+  native.status.mockClear();
+  fireEvent.focus(window);
+  await native.notify({ viewer: "b".repeat(64) });
+  await native.notify({ id: "example.other" });
+  await native.notify({ revision: "two" });
+  await native.notify({ slot: "undeclared" });
+  expect(native.status).not.toHaveBeenCalled();
+  native.status.mockResolvedValueOnce("saved");
+  await native.notify();
+  expect(await screen.findByText("Saved")).toBeVisible();
+  expect(native.status).toHaveBeenCalledOnce();
+
+  // A new revision listens anew; the old pass's late answer is dropped.
+  let late!: (state: "saved") => void;
+  native.status.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        late = resolve;
+      }),
+  );
   rerender(view("two"));
+  await waitFor(() =>
+    expect(native.status).toHaveBeenLastCalledWith(
+      expect.objectContaining({ revision: "two" }),
+    ),
+  );
+  rerender(view("three"));
   expect(await screen.findByText("Not set")).toBeVisible();
   await act(async () => late("saved"));
   expect(screen.getByText("Not set")).toBeVisible();
-
+  expect(native.listeners.size).toBe(1);
+  // Without a ready identity nothing is read or listened for.
   native.status.mockClear();
-  fireEvent.focus(window);
-  expect(native.status).toHaveBeenCalledExactlyOnceWith({
-    id: "example.keys",
-    revision: "two",
-    slot: "api",
-  });
+  rerender(view("three", false));
+  expect(await screen.findByText("Set up your identity first")).toBeVisible();
+  expect(native.listeners.size).toBe(0);
+  expect(native.status).not.toHaveBeenCalled();
+  unmount();
+  expect(native.listeners.size).toBe(0);
 });
 
-it("checks one credential at a time and folds repeated refreshes into one more pass", async () => {
+it("stops listening when it unmounts before listening begins, and says when it can't listen", async () => {
+  const native = credentials(async () => "missing");
+  let ready!: () => void;
+  native.observeStatus.mockImplementationOnce(async (on) => {
+    await new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    native.listeners.add(on);
+    return () => native.listeners.delete(on);
+  });
+  const view = (
+    <PluginCredentials
+      id="example.keys"
+      revision="one"
+      slots={[slot("api", "API key")]}
+      viewer={VIEWER}
+      credentials={native}
+      onRevealed={() => {}}
+    />
+  );
+  const { unmount } = render(view);
+  unmount();
+  await act(async () => ready());
+  expect(native.listeners.size).toBe(0);
+  expect(native.status).not.toHaveBeenCalled();
+
+  // A refused listener still reads once, and says changes won't show.
+  native.observeStatus.mockRejectedValueOnce("No event channel");
+  render(view);
+  expect(await screen.findByText("Not set")).toBeVisible();
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("No event channel");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(native.listeners.size).toBe(1);
+});
+
+it("reads one credential at a time and folds repeated notices into one more read", async () => {
   const pending: Array<{
     revision: string;
     slot: string;
@@ -183,32 +279,80 @@ it("checks one credential at a time and folds repeated refreshes into one more p
       id="example.keys"
       revision={revision}
       slots={slots}
+      viewer={VIEWER}
       credentials={native}
       onRevealed={() => {}}
     />
   );
   const { rerender } = render(view("one"));
   const answerNext = async () => {
-    expect(pending).toHaveLength(1);
+    await waitFor(() => expect(pending).toHaveLength(1));
     await act(async () => pending.shift()?.answer("saved"));
   };
-  for (const n of slots.keys()) {
-    if (n === 3) {
-      for (let i = 0; i < 5; i++) fireEvent.focus(window);
-    }
-    await answerNext();
-  }
-  expect(screen.getAllByText("Saved")).toHaveLength(16);
-  // The focus storm asked for one more pass, no more.
-  for (const _ of slots) await answerNext();
+  await answerNext();
+  // key1 is being read: a notice for it then asks for one more read of it,
+  // and repeated notices for key5 fold into its one pending read.
+  await waitFor(() => expect(pending[0]?.slot).toBe("key1"));
+  await native.notify({ slot: "key1" });
+  for (let i = 0; i < 5; i++) await native.notify({ slot: "key5" });
+  for (const _ of slots.slice(1)) await answerNext();
+  await answerNext();
   expect(pending).toHaveLength(0);
-  expect(native.status).toHaveBeenCalledTimes(32);
+  expect(screen.getAllByText("Saved")).toHaveLength(16);
+  expect(native.status.mock.calls.map(([{ slot }]) => slot)).toEqual([
+    ...slots.map((s) => s.id),
+    "key1",
+  ]);
 
-  // Showing another plugin's revision stops the old pass dispatching.
-  fireEvent.focus(window);
+  // Showing another revision stops the old pass's reads.
+  await native.notify({ slot: "key2" });
   expect(pending.map((p) => p.revision)).toEqual(["one"]);
   rerender(view("two"));
   await act(async () => pending.shift()?.answer("saved"));
-  expect(pending.map((p) => [p.revision, p.slot])).toEqual([["two", "key0"]]);
+  await waitFor(() =>
+    expect(pending.map((p) => [p.revision, p.slot])).toEqual([["two", "key0"]]),
+  );
   expect(screen.queryByText("Saved")).toBeNull();
+});
+
+it("keeps an action's failure beside the status it reads again afterwards", async () => {
+  const user = userEvent.setup();
+  let state: "saved" | "missing" = "saved";
+  const native = credentials(async () => state);
+  const UNSURE =
+    "Buzz couldn't confirm the result in time; check the credential's status";
+  native.clear.mockImplementationOnce(async () => {
+    state = "missing";
+    throw UNSURE;
+  });
+  render(
+    <PluginCredentials
+      id="example.keys"
+      revision="one"
+      slots={[slot("api", "API key")]}
+      viewer={VIEWER}
+      credentials={native}
+      onRevealed={() => {}}
+    />,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Clear API key" }),
+  );
+  expect(
+    await within(row("API key")).findByText(`${UNSURE} · Not set`),
+  ).toBeVisible();
+  // A later notice reads again without hiding that failure.
+  await native.notify();
+  expect(within(row("API key")).getByText(`${UNSURE} · Not set`)).toBeVisible();
+  // A form's own failure shows the same way, then the next action clears it.
+  native.open.mockRejectedValueOnce("This form is no longer open");
+  await user.click(screen.getByRole("button", { name: "Set API key" }));
+  expect(
+    await within(row("API key")).findByText(
+      "This form is no longer open · Not set",
+    ),
+  ).toBeVisible();
+  native.open.mockResolvedValueOnce("cancelled");
+  await user.click(screen.getByRole("button", { name: "Set API key" }));
+  expect(await within(row("API key")).findByText("Not set")).toBeVisible();
 });

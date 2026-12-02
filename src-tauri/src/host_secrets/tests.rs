@@ -128,6 +128,7 @@ impl Fixture {
                 PLUGIN.into(),
                 self.revision.clone(),
                 "api".into(),
+                None,
             )
             .await
     }
@@ -139,6 +140,7 @@ impl Fixture {
                 PLUGIN.into(),
                 self.revision.clone(),
                 "api".into(),
+                None,
             )
             .await
     }
@@ -184,7 +186,14 @@ impl Fixture {
         );
         tokio::spawn(async move {
             secrets
-                .status(manager, &identity, PLUGIN.into(), revision, "api".into())
+                .status(
+                    manager,
+                    &identity,
+                    PLUGIN.into(),
+                    revision,
+                    "api".into(),
+                    None,
+                )
                 .await
         })
     }
@@ -197,7 +206,14 @@ impl Fixture {
         );
         tokio::spawn(async move {
             secrets
-                .open(manager, &identity, PLUGIN.into(), revision, "api".into())
+                .open(
+                    manager,
+                    &identity,
+                    PLUGIN.into(),
+                    revision,
+                    "api".into(),
+                    None,
+                )
                 .await
         })
     }
@@ -258,7 +274,10 @@ async fn only_the_current_forms_own_document_can_save_and_only_once() {
             Zeroizing::new("first".into()),
         );
         assert!(submit.await.is_err());
-        assert!(f.secrets.cancel(label, document, &token).is_err());
+        assert!(f
+            .secrets
+            .cancel(&f.identity, label, document, Some(&token))
+            .is_err());
     }
     assert!(f
         .submit(&session, "0".repeat(64).as_str(), "first")
@@ -274,7 +293,10 @@ async fn only_the_current_forms_own_document_can_save_and_only_once() {
     assert_eq!(f.saved().as_deref(), Some(&b"first"[..]));
     assert_eq!(f.status().await, Ok(SlotState::Saved));
     assert!(f.submit(&session, &token, "again").await.is_err());
-    assert!(f.secrets.cancel(session.label(), true, &token).is_err());
+    assert!(f
+        .secrets
+        .cancel(&f.identity, session.label(), true, Some(&token))
+        .is_err());
 
     // Replace, then Cancel: the saved value stays.
     let (next, context) = f.form().await;
@@ -282,7 +304,7 @@ async fn only_the_current_forms_own_document_can_save_and_only_once() {
     assert_ne!(next.label(), session.label());
     assert_ne!(context.token, token);
     f.secrets
-        .cancel(next.label(), true, &context.token)
+        .cancel(&f.identity, next.label(), true, Some(&context.token))
         .unwrap();
     assert!(f.submit(&next, &context.token, "second").await.is_err());
     assert_eq!(f.saved().as_deref(), Some(&b"first"[..]));
@@ -378,7 +400,7 @@ async fn management_documents_identity_and_quitting_each_retire_the_form() {
     f.secrets.entry_load(session.label());
     retired(session, context.token).await;
     let (session, context) = f.form().await;
-    f.secrets.entry_closed(session.label());
+    f.secrets.entry_closed(&f.identity, session.label());
     retired(session, context.token).await;
     // A sign-out attempt holds new work off only while it runs.
     let (session, context) = f.form().await;
@@ -438,7 +460,7 @@ async fn stuck_workers_are_bounded_and_every_one_is_reclaimed() {
         let (session, context) = f.form().await;
         if round % 2 == 0 {
             f.secrets
-                .cancel(session.label(), true, &context.token)
+                .cancel(&f.identity, session.label(), true, Some(&context.token))
                 .unwrap();
         } else {
             f.submit(&session, &context.token, &format!("value-{round}"))
@@ -602,7 +624,7 @@ async fn a_reset_retired_before_it_deletes_deletes_nothing() {
         let (secrets, identity) = (f.secrets.clone(), f.identity.clone());
         tokio::spawn(async move { secrets.reset(&identity).await })
     };
-    while *session.phase() != Phase::Retired {
+    while session.phase().phase != Phase::Retired {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     f.secrets.page_load();
@@ -611,6 +633,441 @@ async fn a_reset_retired_before_it_deletes_deletes_nothing() {
     let _ = reading.await;
     assert!(f.has_key());
     assert_eq!(f.saved().as_deref(), Some(&b"old"[..]));
+}
+
+type Answer = tokio::sync::oneshot::Receiver<Result<EntryOutcome, String>>;
+
+/// Holds a save's worker right after its rename until released.
+#[derive(Default)]
+struct AfterCommit {
+    held: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+impl AfterCommit {
+    fn install(f: &Fixture) -> Arc<Self> {
+        let gate = Arc::new(Self::default());
+        let hold = gate.clone();
+        *f.secrets.0.after_commit.lock().unwrap() = Some(Arc::new(move || {
+            let mut held = hold.held.lock().unwrap();
+            held.0 = true;
+            hold.changed.notify_all();
+            while !held.1 {
+                held = hold.changed.wait(held).unwrap();
+            }
+        }));
+        gate
+    }
+    async fn reached(&self) {
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !self.held.lock().unwrap().0 {
+            assert!(tokio::time::Instant::now() < until, "no save committed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    fn release(&self) {
+        self.held.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+/// Every status invalidation the main window would receive.
+fn invalidations(f: &Fixture) -> Arc<Mutex<Vec<Invalidated>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    f.secrets
+        .on_invalidate(move |slot| record.lock().unwrap().push(slot));
+    seen
+}
+
+impl Fixture {
+    /// A form opened for an answer, verified and showing.
+    async fn request(&self) -> (Arc<Session>, Context, Answer) {
+        let (done, answer) = tokio::sync::oneshot::channel();
+        let opened = self
+            .secrets
+            .open(
+                self.manager.clone(),
+                &self.identity,
+                PLUGIN.into(),
+                self.revision.clone(),
+                "api".into(),
+                Some(done),
+            )
+            .await
+            .unwrap();
+        let Opened::New(session) = opened else {
+            panic!("a form was already open");
+        };
+        self.secrets.ready(&session, true).unwrap();
+        let context = self.context(&session).await.unwrap();
+        (session, context, answer)
+    }
+    fn submit_task(
+        &self,
+        session: &Session,
+        token: &str,
+        value: &str,
+    ) -> tokio::task::JoinHandle<Result<(), String>> {
+        let (secrets, manager, identity) = (
+            self.secrets.clone(),
+            self.manager.clone(),
+            self.identity.clone(),
+        );
+        let (label, token, value) = (
+            session.label().to_owned(),
+            token.to_owned(),
+            value.to_owned(),
+        );
+        tokio::spawn(async move {
+            secrets
+                .submit(
+                    manager,
+                    &identity,
+                    &label,
+                    true,
+                    &token,
+                    Zeroizing::new(value),
+                )
+                .await
+        })
+    }
+    fn slot_invalidated(&self) -> Invalidated {
+        Invalidated {
+            viewer: self.viewer.clone(),
+            id: PLUGIN.into(),
+            revision: self.revision.clone(),
+            slot: "api".into(),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_form_answers_its_opener_saved_or_cancelled_once() {
+    let f = fixture();
+    // A refused value leaves the opener waiting for a correction.
+    let (session, context, mut answer) = f.request().await;
+    assert_eq!(
+        f.submit(&session, &context.token, "has space").await,
+        Err(VALUE.into())
+    );
+    // A pasted value too long to save is refused whole, never shortened.
+    assert_eq!(
+        f.submit(&session, &context.token, &"k".repeat(513)).await,
+        Err(VALUE.into())
+    );
+    assert!(answer.try_recv().is_err());
+    // Asking again for the same form neither answers nor joins it.
+    let (again, mut never) = tokio::sync::oneshot::channel();
+    let opened = f
+        .secrets
+        .open(
+            f.manager.clone(),
+            &f.identity,
+            PLUGIN.into(),
+            f.revision.clone(),
+            "api".into(),
+            Some(again),
+        )
+        .await;
+    assert!(matches!(opened, Ok(Opened::Existing(label)) if label == session.label()));
+    assert!(matches!(
+        never.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    ));
+    f.submit(&session, &context.token, "first").await.unwrap();
+    assert_eq!(answer.await.unwrap(), Ok(EntryOutcome::Saved));
+    assert_eq!(f.saved().as_deref(), Some(&b"first"[..]));
+    assert!(f.secrets.0.state().current.is_none());
+
+    // Cancel and the window's own close both cancel; the saved value stays.
+    let (session, context, answer) = f.request().await;
+    assert!(context.replace);
+    f.secrets
+        .cancel(&f.identity, session.label(), true, Some(&context.token))
+        .unwrap();
+    assert_eq!(answer.await.unwrap(), Ok(EntryOutcome::Cancelled));
+    let (session, _, answer) = f.request().await;
+    f.secrets.entry_closed(&f.identity, session.label());
+    f.secrets.entry_closed(&f.identity, session.label());
+    assert_eq!(answer.await.unwrap(), Ok(EntryOutcome::Cancelled));
+    assert_eq!(f.saved().as_deref(), Some(&b"first"[..]));
+
+    // A form whose context never loaded can still be closed by its own
+    // document, without a token; another document can't.
+    let (done, answer) = tokio::sync::oneshot::channel();
+    let Ok(Opened::New(session)) = f
+        .secrets
+        .open(
+            f.manager.clone(),
+            &f.identity,
+            PLUGIN.into(),
+            f.revision.clone(),
+            "api".into(),
+            Some(done),
+        )
+        .await
+    else {
+        panic!("no new form");
+    };
+    f.secrets.ready(&session, true).unwrap();
+    assert!(f
+        .secrets
+        .cancel(&f.identity, session.label(), false, None)
+        .is_err());
+    f.secrets
+        .cancel(&f.identity, session.label(), true, None)
+        .unwrap();
+    assert_eq!(answer.await.unwrap(), Ok(EntryOutcome::Cancelled));
+
+    // Management, or a second document in the form, refuses it instead.
+    let (_, _, answer) = f.request().await;
+    f.manager.change("disable", PLUGIN).unwrap();
+    assert_eq!(answer.await.unwrap(), Err(CHANGED.into()));
+    f.manager.change("enable", PLUGIN).unwrap();
+    let (session, _, answer) = f.request().await;
+    f.secrets.entry_load(session.label());
+    f.secrets.entry_load(session.label());
+    assert_eq!(answer.await.unwrap(), Err(GONE.into()));
+    // A webview that can't be verified private refuses before it shows.
+    let (done, answer) = tokio::sync::oneshot::channel();
+    let Ok(Opened::New(session)) = f
+        .secrets
+        .open(
+            f.manager.clone(),
+            &f.identity,
+            PLUGIN.into(),
+            f.revision.clone(),
+            "api".into(),
+            Some(done),
+        )
+        .await
+    else {
+        panic!("no new form");
+    };
+    assert!(f.secrets.ready(&session, false).is_err());
+    assert!(answer.await.unwrap().is_err());
+
+    // A Cancel that captured its form after management or a failure took it,
+    // but before that refused it, leaves the refusal as the answer.
+    let (session, _, mut answer) = f.request().await;
+    f.secrets.forget(&session);
+    f.secrets.close_by_user(&session, &f.identity);
+    assert!(answer.try_recv().is_err());
+    session.retire(CHANGED);
+    assert_eq!(answer.await.unwrap(), Err(CHANGED.into()));
+    // Quitting that hasn't taken the form yet refuses a Cancel, too.
+    let (session, _, answer) = f.request().await;
+    f.secrets.0.state().stopped = true;
+    f.secrets.close_by_user(&session, &f.identity);
+    assert_eq!(answer.await.unwrap(), Err(CHANGED.into()));
+    assert!(f.secrets.0.state().current.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_committed_form_waits_for_its_save_and_management_can_still_refuse_it() {
+    for retire in [false, true] {
+        let f = fixture();
+        let gate = AfterCommit::install(&f);
+        let (session, context, mut answer) = f.request().await;
+        let saving = f.submit_task(&session, &context.token, "new");
+        gate.reached().await;
+        // The rename won: closing the view can't cancel it, and nothing
+        // else opens while it finishes.
+        f.secrets.entry_closed(&f.identity, session.label());
+        f.secrets
+            .cancel(&f.identity, session.label(), true, Some(&context.token))
+            .unwrap();
+        assert!(answer.try_recv().is_err());
+        assert!(f.secrets.0.state().current.is_some());
+        assert_eq!(f.open().await.err(), Some(FORM_OPEN.into()));
+        if retire {
+            f.secrets.page_load();
+            assert_eq!(answer.try_recv(), Ok(Err(CHANGED.into())));
+        }
+        gate.release();
+        let saved = saving.await.unwrap();
+        if retire {
+            // Written, never undone, but not reported saved.
+            assert_eq!(saved, Err(CHANGED.into()));
+        } else {
+            assert_eq!(saved, Ok(()));
+            assert_eq!(answer.await.unwrap(), Ok(EntryOutcome::Saved));
+        }
+        assert_eq!(f.saved().as_deref(), Some(&b"new"[..]));
+        f.idle().await;
+        assert!(f.secrets.0.state().current.is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_before_the_rename_wins_and_a_late_save_is_unknown_not_cancelled() {
+    let f = fixture_with(Mode::Packaged, Duration::from_millis(300));
+    f.vault
+        .save(&f.viewer, &f.namespace, PLUGIN, &f.slot, b"old")
+        .unwrap();
+    // Cancel while the save waits on the key store: the save never lands.
+    let (session, context, answer) = f.request().await;
+    f.keys.hold(true);
+    let saving = f.submit_task(&session, &context.token, "new");
+    f.key_waits(1).await;
+    f.secrets
+        .cancel(&f.identity, session.label(), true, Some(&context.token))
+        .unwrap();
+    assert_eq!(answer.await.unwrap(), Ok(EntryOutcome::Cancelled));
+    f.keys.hold(false);
+    assert!(saving.await.unwrap().is_err());
+    f.idle().await;
+    assert_eq!(f.saved().as_deref(), Some(&b"old"[..]));
+
+    // Past the deadline the answer is unknown; the worker keeps its place.
+    let (session, context, answer) = f.request().await;
+    f.keys.hold(true);
+    let saving = f.submit_task(&session, &context.token, "new");
+    assert_eq!(answer.await.unwrap(), Err(LATE.into()));
+    assert_eq!(saving.await.unwrap(), Err(LATE.into()));
+    assert_eq!(f.secrets.running(), 1);
+    f.keys.hold(false);
+    f.idle().await;
+    assert_eq!(f.saved().as_deref(), Some(&b"old"[..]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_wait_retires_only_its_own_form() {
+    let f = fixture();
+    // Dropped while its webview is still being checked, as on Windows: that
+    // form is retired and its hidden view closed, so another can open.
+    let (done, answer) = tokio::sync::oneshot::channel();
+    let Ok(Opened::New(session)) = f
+        .secrets
+        .open(
+            f.manager.clone(),
+            &f.identity,
+            PLUGIN.into(),
+            f.revision.clone(),
+            "api".into(),
+            Some(done),
+        )
+        .await
+    else {
+        panic!("no new form");
+    };
+    let closed = Arc::new(AtomicBool::new(false));
+    let (reached, checking) = tokio::sync::oneshot::channel();
+    let (_check, checked) = tokio::sync::oneshot::channel::<bool>();
+    let (secrets, showing, view) = (f.secrets.clone(), session.clone(), closed.clone());
+    let request = tokio::spawn(async move {
+        let shown = async {
+            secrets.on_close(&showing, move || view.store(true, Ordering::SeqCst));
+            let _ = reached.send(());
+            let private = checked.await.unwrap_or(false);
+            secrets.ready(&showing, private)
+        };
+        secrets.answer(&showing, shown, answer).await
+    });
+    checking.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert_eq!(session.phase().phase, Phase::Retired);
+    assert!(closed.load(Ordering::SeqCst));
+    assert!(f.secrets.0.state().current.is_none());
+
+    // Dropped while waiting for its answer, likewise.
+    let (session, _, answer) = f.request().await;
+    {
+        let waiting = f.secrets.answer(&session, async { Ok(()) }, answer);
+        tokio::pin!(waiting);
+        let polled = tokio::time::timeout(Duration::from_millis(20), &mut waiting).await;
+        assert!(polled.is_err());
+    }
+    assert_eq!(session.phase().phase, Phase::Retired);
+    assert!(f.secrets.0.state().current.is_none());
+    // The next form is someone else's: an old form's late drop leaves it.
+    let (next, _, answer) = f.request().await;
+    f.secrets.fail(&session, GONE);
+    assert!(f.context(&next).await.is_ok());
+    drop(answer);
+    // A lost sender is an error, never a cancellation.
+    let (done, answer) = tokio::sync::oneshot::channel();
+    drop(done);
+    assert_eq!(
+        f.secrets.answer(&next, async { Ok(()) }, answer).await,
+        Err(FAILED.into())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_form_ending_and_late_publication_asks_the_main_view_to_read_again() {
+    let f = fixture();
+    let seen = invalidations(&f);
+    let take = || std::mem::take(&mut *seen.lock().unwrap());
+    let one = f.slot_invalidated();
+    // A save notices once when it publishes and once when it answers.
+    let (session, context, _answer) = f.request().await;
+    f.submit(&session, &context.token, "first").await.unwrap();
+    assert_eq!(take(), vec![one.clone(), one.clone()]);
+    // Cancel, a closed window and management each notice once.
+    let (session, context, _answer) = f.request().await;
+    f.secrets
+        .cancel(&f.identity, session.label(), true, Some(&context.token))
+        .unwrap();
+    assert_eq!(take(), vec![one.clone()]);
+    let (session, _, _answer) = f.request().await;
+    f.secrets.entry_closed(&f.identity, session.label());
+    assert_eq!(take(), vec![one.clone()]);
+    let (_, _, _answer) = f.request().await;
+    f.secrets.retire(Retire::All);
+    assert_eq!(take(), vec![one.clone()]);
+    // A status read, or asking again for the open form, notices nothing.
+    let (session, context, _answer) = f.request().await;
+    f.status().await.unwrap();
+    assert!(matches!(f.open().await, Ok(Opened::Existing(_))));
+    assert_eq!(take(), vec![]);
+
+    // The form is retired after its rename but before the save ends: its
+    // answer goes out at once, and the save's real end notices again, after
+    // the value is in place.
+    let gate = AfterCommit::install(&f);
+    let saving = f.submit_task(&session, &context.token, "second");
+    gate.reached().await;
+    f.secrets.page_load();
+    assert_eq!(take(), vec![one.clone()]);
+    gate.release();
+    assert_eq!(saving.await.unwrap(), Err(CHANGED.into()));
+    // Duplicates are harmless; what matters is a notice after publication.
+    assert!(take().contains(&one));
+    assert_eq!(f.saved().as_deref(), Some(&b"second"[..]));
+    *f.secrets.0.after_commit.lock().unwrap() = None;
+
+    // A save the caller stopped waiting for notices when it really ends.
+    let f = fixture_with(Mode::Packaged, Duration::from_millis(300));
+    let seen = invalidations(&f);
+    let (session, context, answer) = f.request().await;
+    f.keys.hold(true);
+    let saving = f.submit_task(&session, &context.token, "late");
+    assert_eq!(answer.await.unwrap(), Err(LATE.into()));
+    assert_eq!(saving.await.unwrap(), Err(LATE.into()));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    f.keys.hold(false);
+    f.idle().await;
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_read_for_another_identity_is_refused() {
+    let f = fixture();
+    let status = |expected: String| {
+        f.secrets.status(
+            f.manager.clone(),
+            &f.identity,
+            PLUGIN.into(),
+            f.revision.clone(),
+            "api".into(),
+            Some(expected),
+        )
+    };
+    assert_eq!(status(f.viewer.clone()).await, Ok(SlotState::Missing));
+    assert_eq!(status("b".repeat(64)).await, Err(GONE_IDENTITY.into()));
+    assert_eq!(f.secrets.running(), 0);
 }
 
 #[test]

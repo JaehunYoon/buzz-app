@@ -1282,6 +1282,14 @@ pub fn run() {
                 !tauri::is_dev() && app.config().identifier == sign_out::legacy_identifier::CURRENT,
                 tokens,
             );
+            let invalidations = app.handle().clone();
+            app.state::<HostSecrets>().on_invalidate(move |slot| {
+                use tauri::Emitter;
+                // Only a hint to read status again; a lost one changes no saved state.
+                if let Err(error) = invalidations.emit_to("main", host_secrets::INVALIDATED, slot) {
+                    eprintln!("buzz: credential status notice: {error}");
+                }
+            });
             let notices = app.handle().clone();
             let credentials = credential_service::CredentialService::new(
                 agents.clone(),
@@ -1428,7 +1436,7 @@ pub fn run() {
             browser::page_load(webview, payload);
         })
         .on_window_event(|window, event| {
-            if host_secrets::is_entry(window.label()) && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().entry_closed(window.label()); }
+            if host_secrets::is_entry(window.label()) && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().entry_closed(&window.state::<IdentityHost>(), window.label()); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().retire(buzzodz_plugins::Retire::All); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostSecrets>().stop(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }

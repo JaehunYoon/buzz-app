@@ -1,15 +1,46 @@
 // The credential form native opens, from production-built bytes. A fake
 // native adapter stands in for Tauri's IPC; nothing here is a native capture.
-import react from "@vitejs/plugin-react";
+import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test as base } from "./playwright-test.mjs";
-import { build } from "./vite-server.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const vite = pathToFileURL(
+  createRequire(join(root, "package.json")).resolve("vite"),
+).href;
+
+/** Builds every page with the app's own vite.config.ts, as `pnpm build` does,
+ * but from an empty working directory with only PATH set: the config reads
+ * BUZZ_ values and `.env.local` from the process and its cwd, so this build
+ * sees none of a developer's settings. */
+async function buildApp(directory, outDir) {
+  const cwd = join(directory, "cwd");
+  await mkdir(cwd);
+  const script = `const { build } = await import(process.argv[1]);
+await build({ root: process.argv[2], configFile: process.argv[3], mode: "production", envFile: false, logLevel: "error", build: { outDir: process.argv[4], emptyOutDir: true } });`;
+  await promisify(execFile)(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      script,
+      vite,
+      root,
+      join(root, "vite.config.ts"),
+      outDir,
+    ],
+    {
+      cwd,
+      env: { PATH: process.env.PATH, HOME: cwd, NODE_ENV: "production" },
+    },
+  );
+}
 // Native's response policy for the entry document (host_secrets.rs).
 const ENTRY_POLICY =
   "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'none'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -27,19 +58,7 @@ const test = base.extend({
       const directory = await mkdtemp(join(tmpdir(), "buzz-secret-entry-"));
       try {
         const dist = join(directory, "dist");
-        await build({
-          root,
-          mode: "production",
-          configFile: false,
-          envFile: false,
-          logLevel: "error",
-          plugins: [react()],
-          build: {
-            outDir: dist,
-            emptyOutDir: true,
-            rollupOptions: { input: join(root, "secret-entry.html") },
-          },
-        });
+        await buildApp(directory, dist);
         // On Linux Tauri also writes the app's broad policy into the page;
         // both apply, so the page gets only what both allow.
         const config = JSON.parse(
@@ -78,16 +97,18 @@ const test = base.extend({
         await rm(directory, { recursive: true, force: true });
       }
     },
-    { scope: "worker" },
+    // Builds the whole app once per worker.
+    { scope: "worker", timeout: 300_000 },
   ],
 });
 
 test.use({ video: "on" });
 
-// Stands in for native: context, then fixed answers to Save and Cancel.
-async function openForm(page, entry, { replace = false, refuse } = {}) {
-  await page.addInitScript(
-    ({ replace, refuse }) => {
+// Stands in for native: context, then fixed answers to Save and Cancel. With
+// `hold`, a save waits for `window.__release()`.
+function fakeNative(page, { replace = false, refuse, hold, lost } = {}) {
+  return page.addInitScript(
+    ({ replace, refuse, hold, lost }) => {
       window.__calls = [];
       window.__violations = [];
       document.addEventListener("securitypolicyviolation", (event) =>
@@ -96,6 +117,8 @@ async function openForm(page, entry, { replace = false, refuse } = {}) {
       window.__TAURI_INTERNALS__ = {
         invoke: async (command, args) => {
           window.__calls.push({ command, args });
+          if (command === "plugin_host_secret_entry_context" && lost)
+            throw lost;
           if (command === "plugin_host_secret_entry_context")
             return {
               token: "native-token",
@@ -111,13 +134,20 @@ async function openForm(page, entry, { replace = false, refuse } = {}) {
                 pathPrefixes: ["/v1/"],
               },
             };
+          if (command === "plugin_host_secret_submit" && hold)
+            await new Promise((resolve) => {
+              window.__release = resolve;
+            });
           if (command === "plugin_host_secret_submit" && refuse?.length)
             throw refuse.shift();
         },
       };
     },
-    { replace, refuse },
+    { replace, refuse, hold, lost },
   );
+}
+async function openForm(page, entry, native) {
+  await fakeNative(page, native);
   await page.goto(entry.url);
   await expect(
     page.getByRole("heading", { name: "Example keys" }),
@@ -143,6 +173,7 @@ test("saves a value only through native and shows native's destination", async (
   const field = page.getByLabel("API key");
   await expect(field).toBeFocused();
   await expect(field).toHaveAttribute("type", "password");
+  await expect(field).toHaveAttribute("autocomplete", "new-password");
 
   await field.fill("has space");
   await page.keyboard.press("Enter");
@@ -162,6 +193,49 @@ test("saves a value only through native and shows native's destination", async (
       command: "plugin_host_secret_submit",
       args: { token: "native-token", value: "sk-test-123" },
     },
+  ]);
+  expect(entry.unexpected).toEqual([]);
+});
+
+test("a whole paste goes to native, and the page empties it while native works", async ({
+  page,
+  entry,
+}) => {
+  await openForm(page, entry, { hold: true });
+  const field = page.getByLabel("API key");
+  // Longer than native accepts: native refuses it whole, never a cut-off copy.
+  const pasted = "k".repeat(600);
+  await field.fill(pasted);
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect
+    .poll(() => calls(page, "plugin_host_secret_submit"))
+    .toEqual([
+      {
+        command: "plugin_host_secret_submit",
+        args: { token: "native-token", value: pasted },
+      },
+    ]);
+  await expect(field).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Save" })).toHaveAttribute(
+    "aria-busy",
+    "true",
+  );
+  await page.evaluate(() => window.__release());
+  await expect(field).toBeFocused();
+});
+
+test("a form that lost its context can still close itself", async ({
+  page,
+  entry,
+}) => {
+  await fakeNative(page, { lost: "This form is no longer open" });
+  await page.goto(entry.url);
+  await expect(page.getByRole("alert")).toHaveText(
+    "This form is no longer open",
+  );
+  await page.getByRole("button", { name: "Close" }).click();
+  expect(await calls(page, "plugin_host_secret_cancel")).toEqual([
+    { command: "plugin_host_secret_cancel", args: {} },
   ]);
   expect(entry.unexpected).toEqual([]);
 });

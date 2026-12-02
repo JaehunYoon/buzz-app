@@ -34,9 +34,10 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
     };
   }, [entry]);
 
+  // Without a context there is no token, but the form can still close itself.
   const cancel = () => {
     clear();
-    if (context) void entry.cancel(context.token).catch(() => undefined);
+    void entry.cancel(context?.token).catch(() => undefined);
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -50,6 +51,8 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
     event.preventDefault();
     if (!context || busy) return;
     const value = input.current?.value ?? "";
+    // The page keeps no copy while native works on it.
+    clear();
     setBusy(true);
     setError(undefined);
     try {
@@ -57,7 +60,6 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
     } catch (reason) {
       setError(message(reason));
     } finally {
-      clear();
       setBusy(false);
       input.current?.focus();
     }
@@ -65,9 +67,14 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
 
   if (!context)
     return error ? (
-      <p role="alert" className="m-0 p-6 text-body text-secondary">
-        {error}
-      </p>
+      <div className="flex h-dvh flex-col gap-4 p-6">
+        <p role="alert" className="m-0 text-body text-secondary">
+          {error}
+        </p>
+        <div className="mt-auto flex justify-end">
+          <Button onClick={cancel}>Close</Button>
+        </div>
+      </div>
     ) : null;
   const policy = slotPolicy(context.slot);
   return (
@@ -94,12 +101,11 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
           ref={input}
           type="password"
           name="credential"
-          autoComplete="off"
+          autoComplete="new-password"
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
           autoFocus
-          maxLength={512}
         />
       </Field>
       <div className="mt-auto flex justify-end gap-2">

@@ -155,7 +155,9 @@ impl std::fmt::Display for Error {
             Self::Unreadable => {
                 f.write_str("The saved credential can't be read; reset saved plugin credentials")
             }
-            Self::Store(error) => write!(f, "Secure storage failed: {error:?}"),
+            // Public text stays fixed: OS store and file errors can name
+            // paths or accounts. Debug keeps the detail for local logs.
+            Self::Store(_) => f.write_str("Secure storage failed; try again"),
             Self::Invalid(what) => write!(f, "Saved plugin credentials are unreadable: {what}"),
             Self::Value => f.write_str("A credential must be 1–512 visible ASCII characters"),
             Self::Full => f.write_str("Too many saved plugin credentials"),
@@ -167,7 +169,9 @@ impl std::fmt::Display for Error {
             }
             Self::Changed => f.write_str("Saved credentials changed; open the form again"),
             Self::Closed => f.write_str("The form closed before saving; nothing changed"),
-            Self::Io(error) => write!(f, "Saved plugin credentials: {error}"),
+            Self::Io(_) => {
+                f.write_str("Saved plugin credentials couldn't be read or written; try again")
+            }
         }
     }
 }

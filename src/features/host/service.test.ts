@@ -1924,7 +1924,8 @@ it("renderer disposal suppresses an opted-in acknowledgement without claiming na
 it("answers credential status and opens Settings only for the calling plugin's declared slot", async () => {
   const root = new Context();
   new HostService(root);
-  const open = vi.fn(async () => {});
+  const opened: Array<{ status: string }> = [];
+  const open = vi.fn(async () => opened.shift() ?? { status: "opened" });
   root.provide("navigation", { open } as never);
   const start = async (id: string, secretSlots?: readonly string[]) => {
     let host!: Host;
@@ -1966,6 +1967,14 @@ it("answers credential status and opens Settings only for the calling plugin's d
     pluginId: "example.one",
     secretSlot: "api",
   });
+  // Settings that didn't open never look opened to the plugin.
+  opened.push({ status: "failed" }, { status: "superseded" });
+  await expect(first.secrets.openSettings("api")).rejects.toThrow(
+    "couldn’t be opened",
+  );
+  await expect(first.secrets.openSettings("api")).rejects.toThrow(
+    "weren’t opened",
+  );
 
   await expect(first.secrets.status("other")).rejects.toThrow("declare");
   await expect(undeclared.secrets.openSettings("api")).rejects.toThrow(
@@ -1976,5 +1985,5 @@ it("answers credential status and opens Settings only for the calling plugin's d
   vi.mocked(isTauri).mockReturnValue(false);
   await expect(second.secrets.status("api")).rejects.toThrow("desktop");
   expect(invoke).toHaveBeenCalledTimes(2);
-  expect(open).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledTimes(3);
 });
