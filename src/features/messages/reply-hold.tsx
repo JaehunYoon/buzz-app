@@ -98,6 +98,13 @@ export function ReplyHold({
   );
 }
 
+/** Ends a release once the target's composer has nothing left to take, so a
+ * later visit shows the target's draft without confirming it again. */
+export function endRelease(count: number) {
+  for (const [id, visit] of workspaces)
+    if (!visit.held && visit.release?.count === count) workspaces.delete(id);
+}
+
 /** Passes the hold, and no held draft, to what a composer renders. `active`
  * keeps a released composer held for the commit that moves its text. */
 export function StillHeld({

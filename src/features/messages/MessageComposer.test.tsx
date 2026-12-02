@@ -525,6 +525,8 @@ function mount(
   let presented = true;
   // A page workspace that holds replies, once a test sets it.
   let held: boolean | undefined;
+  // Whether the reader has shown this composer is the target's.
+  let known = true;
   const holding = (node: ReactNode) =>
     held === undefined ? (
       node
@@ -538,7 +540,7 @@ function mount(
       >
         <HeldReplies>
           <ClaimMainDraft>
-            <MainComposer>{node}</MainComposer>
+            <MainComposer known={known}>{node}</MainComposer>
           </ClaimMainDraft>
         </HeldReplies>
       </ReplyHold>
@@ -612,8 +614,10 @@ function mount(
       props = { ...props, ...target };
       view.rerender(tree());
     },
-    /** A fresh composer for the same chat, as after navigating away and back. */
-    remount() {
+    /** A fresh composer for the same chat, as after navigating away and back.
+     * `seeking` mounts it while the reader still looks for the target. */
+    remount(seeking = false) {
+      known = !seeking;
       view.rerender(<></>);
       view.rerender(tree());
     },
@@ -801,6 +805,10 @@ it("carries a held edit not yet saved to the target confirmed in the same render
   expect(tool()).toHaveAttribute("data-held", "false");
   expect(tool()).not.toHaveAttribute("data-draft");
   expect(tool()).not.toHaveAttribute("data-release");
+  // A later visit shows the draft while the reader looks for the target.
+  c.remount(true);
+  expect(c.input()).toHaveProperty("value", "Quick words");
+  expect(tool()).toHaveAttribute("data-held", "false");
 });
 
 it("publishes typing for text edits but not caret-driven token expansion", () => {

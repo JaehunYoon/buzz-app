@@ -217,7 +217,12 @@ import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
 import { QueuedFollowUps } from "./QueuedFollowUps";
-import { carryHeldDraft, StillHeld, useReplyHold } from "./reply-hold";
+import {
+  carryHeldDraft,
+  endRelease,
+  StillHeld,
+  useReplyHold,
+} from "./reply-hold";
 
 const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
   status: "idle",
@@ -485,13 +490,11 @@ function TargetComposer({
   const release = !hold.held && heldKey ? hold.release : undefined;
   // Nothing to carry only if the slot is empty and no mounted composer can
   // still save an edit to it.
-  const [carried, setCarried] = useState(() =>
-    heldKey &&
+  const empty = () =>
+    !!heldKey &&
     viewRevision(props.scope, heldKey) == null &&
-    !pendingDraftSaves.has(`${props.scope}:${heldKey}`)
-      ? release
-      : undefined,
-  );
+    !pendingDraftSaves.has(`${props.scope}:${heldKey}`);
+  const [carried, setCarried] = useState(() => (empty() ? release : undefined));
   const carrying = release !== undefined && carried !== release;
   // A held composer stays, with its focus, until its text has moved.
   const shownHeld = useRef(false);
@@ -500,8 +503,8 @@ function TargetComposer({
   const key = (hold.held || keepHeld) && hold.draftKey ? hold.draftKey : "";
   useLayoutEffect(() => {
     shownHeld.current = hold.held;
-    if (!carrying || !heldKey) return;
-    if (flushPendingDraft(props.scope, heldKey))
+    if (release === undefined || !heldKey) return;
+    if (carrying && flushPendingDraft(props.scope, heldKey))
       carryHeldDraft(
         props.scope,
         heldKey,
@@ -513,7 +516,8 @@ function TargetComposer({
             )
           : `draft:${props.channelId}`,
       );
-    setCarried(release);
+    if (carrying) setCarried(release);
+    if (empty()) endRelease(release);
   });
   if (carrying && !keepHeld) return null;
   return (
