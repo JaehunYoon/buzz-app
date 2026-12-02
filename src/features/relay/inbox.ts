@@ -98,7 +98,10 @@ function needsYouByChannel(inbox: InboxSnapshot, muted = false) {
     for (const item of inbox.items) {
       const unread = muted ? (item.participatingUnread ?? 0) : item.unreadCount;
       const eligible = muted ? (item.participatingThread ?? item) : item;
-      const marked = eligible.manual && (!muted || eligible.participating);
+      const marked =
+        eligible.manual &&
+        (!muted ||
+          (eligible.target.kind !== "channel" && eligible.participating));
       const count = unread || (marked ? 1 : 0);
       if (count)
         counts.set(item.channelId, (counts.get(item.channelId) ?? 0) + count);

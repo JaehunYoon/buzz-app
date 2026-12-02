@@ -1031,7 +1031,7 @@ export function createUnread({
   }
   /** The read-state half of unread, before conversation relevance. With
    * `threadReadThrough`, that earlier time stands for the thread's own marks. */
-  function afterFrontier(
+  function afterReadCut(
     entry: Evidence,
     state: ReadState,
     dm: boolean,
@@ -1899,7 +1899,15 @@ export function createUnread({
             const unread = entries.filter((entry) =>
               isUnread(entry, state, dm),
             );
-            const participatingUnread = unread.filter(conversation).length;
+            // A whole-DM reminder keeps the conversation unread in Activity.
+            // Its sidebar reply cue still requires an unread reply.
+            const participatingUnread = unread.filter(
+              (entry) =>
+                conversation(entry) &&
+                (!dm ||
+                  !!reads.localUnread(`msg:${entry.event.id}`) ||
+                  afterReadCut(entry, state, dm)),
+            ).length;
             const more = unread.filter((entry) => entry.event.id !== shown.id);
             // Senders with the most unread messages first; ties, the newest.
             // A workflow stays apart from its owner's own messages.

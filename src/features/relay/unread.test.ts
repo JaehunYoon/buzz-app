@@ -4873,6 +4873,33 @@ it("a DM row is threadOnly only while its representative's thread holds all its 
     threadOnly: true,
     unreadCount: 0,
   });
+  await unread.markUnreadLocal({ kind: "channel", channelId: "dm" });
+  expect(row()).toMatchObject({ unreadCount: 0, manual: true });
+  expect(mutedNeedsYou()).toEqual({ waiting: false, count: 0 });
+
+  clock(30);
+  const marker = await signReadState(
+    {
+      slot: "a".repeat(32),
+      createdAt: 30,
+      blob: {
+        v: 2,
+        client_id: "peer",
+        contexts: { dm: 24, "ov_s:dm": 30, "ov_c:dm": 0, "ov_b:dm": 24 },
+      },
+    },
+    h.viewer.secret,
+  );
+  h.emit([marker]);
+  await vi.waitFor(() => expect(row().unreadCount).toBeGreaterThan(0));
+  expect(mutedNeedsYou()).toEqual({ waiting: false, count: 0 });
+
+  await unread.markUnreadLocal({
+    kind: "message",
+    channelId: "dm",
+    messageId: second.id,
+  });
+  expect(mutedNeedsYou()).toEqual({ waiting: true, count: 1 });
 });
 
 it.each(["catchUp", "observe"] as const)(
