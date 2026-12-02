@@ -37,3 +37,13 @@
   right: var(--space-1);
   z-index: 1;
 }
+
+.mentions {
+  display: flex;
+  flex-direction: column;
+  margin-top: calc(var(--space-3) * -1);
+  padding: var(--space-1);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-container);
+  background: var(--surface-popover);
+}

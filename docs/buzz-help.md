@@ -151,7 +151,8 @@ if that desktop app is up and running.
   notified. Mentioning someone who isn't in the conversation offers to add them.
   Mentioning a team mentions each member.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
-  forward it, or start a chat about it. On an agent's reply, **View activity**
+  forward it, or start a chat about it. When you forward to a channel, type @ in
+  the note to mention its members. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to
   channel** continues the thread it came from, unless the copy has replies or a
   draft reply of its own, or its original thread was found deleted.

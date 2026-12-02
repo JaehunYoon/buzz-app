@@ -21,6 +21,7 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Field } from "../../shared/design-system/ui/Field";
+import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { useForwardSource } from "./use-forward-source";
@@ -44,6 +45,13 @@ import type { OpenTarget } from "../navigation/targets";
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import type { OutgoingEvent } from "../relay/outbox";
 import { splitPartition } from "../relay/partition";
+import { literalNote } from "../relay/forwarded-message";
+import {
+  mentionQuery,
+  noteCandidates,
+  noteMentions,
+  type NoteMention,
+} from "./forward-note-mentions";
 import type { RelaySession } from "../relay/session";
 import styles from "./ForwardMessage.module.css";
 
@@ -329,6 +337,14 @@ function ForwardMessageDialog({
     recovered?.channel,
   );
   const [note, setNote] = useState(() => recovered?.note ?? "");
+  // People picked from the note's @ list; only those it still names are sent.
+  const [picked, setPicked] = useState<readonly NoteMention[]>([]);
+  const [typing, setTyping] = useState<{
+    start: number;
+    query: string;
+    active: number;
+  }>();
+  const suggestionsId = useId();
   const restored = useRef(recovered?.id);
   // The outbox can finish loading after the dialog mounts.
   if (recovered && restored.current !== recovered.id) {
@@ -396,6 +412,43 @@ function ForwardMessageDialog({
     session.channels.list,
   );
   const destinations = channels.channels.filter(writableDestination);
+  // Only a channel destination has members to mention; a DM notifies anyway.
+  const members = channel
+    ? destinations.find((item) => item.id === channel.id)?.members
+    : undefined;
+  const mentionable = useMemo(
+    () =>
+      (members ?? []).flatMap((pubkey) => {
+        const name = profiles.get(pubkey)?.name?.trim();
+        return pubkey !== session.viewer && name ? [{ pubkey, name }] : [];
+      }),
+    [members, profiles, session.viewer],
+  );
+  const suggestions = typing ? noteCandidates(mentionable, typing.query) : [];
+  const showSuggestions = !pending && !recovered && suggestions.length > 0;
+  const updateTyping = (text: string, caret: number) => {
+    const found = mentionable.length ? mentionQuery(text, caret) : undefined;
+    setTyping(found && { ...found, active: 0 });
+  };
+  const pick = (person: NoteMention) => {
+    if (!typing) return;
+    const field = noteField.current;
+    const end = typing.start + 1 + typing.query.length;
+    const label = `@${person.name} `;
+    const next = `${note.slice(0, typing.start)}${label}${note.slice(end)}`;
+    setNote(next);
+    setPicked((items) =>
+      items.some((item) => item.pubkey === person.pubkey)
+        ? items
+        : [...items, person],
+    );
+    setTyping(undefined);
+    const caret = typing.start + label.length;
+    queueMicrotask(() => {
+      field?.focus();
+      field?.setSelectionRange(caret, caret);
+    });
+  };
   const destinationName = channel
     ? `#${channel.name}`
     : named.length > 2
@@ -502,12 +555,24 @@ function ForwardMessageDialog({
         validateRecipient();
         if (!forwardRow)
           throw new Error("Couldn’t load this message. Try again.");
+        // Mentions count only for the members of a channel destination.
+        const mentions = channel
+          ? noteMentions(note, picked).filter((person) =>
+              members?.includes(person.pubkey),
+            )
+          : [];
+        const forwardNote = mentions.length
+          ? literalNote(
+              note.trim(),
+              mentions.map((person) => person.name),
+            )
+          : note;
         sent = saved ?? {
           id: session.messages.forward(
             channelId,
             forwardRow,
             authorName,
-            note,
+            forwardNote,
             {
               key: recoveryKey,
               value: JSON.stringify({
@@ -526,6 +591,9 @@ function ForwardMessageDialog({
                 note,
               }),
             },
+            ...(mentions.length
+              ? [{ mentions: mentions.map((person) => person.pubkey) }]
+              : []),
           ),
           channelId,
           people,
@@ -547,6 +615,8 @@ function ForwardMessageDialog({
       setPeople([]);
       setChannel(undefined);
       setNote("");
+      setPicked([]);
+      setTyping(undefined);
       close();
       const { id, channelId } = sent;
       const to = sent.channel
@@ -695,9 +765,79 @@ function ForwardMessageDialog({
               maxLength={4096}
               value={note}
               disabled={locked}
-              onChange={(event) => setNote(event.target.value)}
+              role={mentionable.length ? "combobox" : undefined}
+              aria-autocomplete={mentionable.length ? "list" : undefined}
+              aria-expanded={mentionable.length ? showSuggestions : undefined}
+              aria-controls={showSuggestions ? suggestionsId : undefined}
+              aria-activedescendant={
+                showSuggestions
+                  ? `${suggestionsId}-${typing?.active ?? 0}`
+                  : undefined
+              }
+              onChange={(event) => {
+                setNote(event.target.value);
+                updateTyping(
+                  event.target.value,
+                  event.target.selectionStart ?? event.target.value.length,
+                );
+              }}
+              onSelect={(event) =>
+                updateTyping(
+                  event.currentTarget.value,
+                  event.currentTarget.selectionStart ??
+                    event.currentTarget.value.length,
+                )
+              }
+              onBlur={() => setTyping(undefined)}
+              onKeyDown={(event) => {
+                if (!showSuggestions || !typing) return;
+                const count = suggestions.length;
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  const step = event.key === "ArrowDown" ? 1 : count - 1;
+                  setTyping({
+                    ...typing,
+                    active: (typing.active + step) % count,
+                  });
+                } else if (event.key === "Enter" || event.key === "Tab") {
+                  const person = suggestions[typing.active];
+                  if (!person) return;
+                  event.preventDefault();
+                  pick(person);
+                } else if (event.key === "Escape") {
+                  // Closes the list, not the dialog.
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setTyping(undefined);
+                }
+              }}
             />
           </Field>
+          {showSuggestions && (
+            <div
+              id={suggestionsId}
+              role="listbox"
+              aria-label="People to mention"
+              className={styles.mentions}
+            >
+              {suggestions.map((person, index) => (
+                <NavigationItem
+                  key={person.pubkey}
+                  id={`${suggestionsId}-${index}`}
+                  variant="option"
+                  role="option"
+                  tabIndex={-1}
+                  selected={index === typing?.active}
+                  aria-selected={index === typing?.active}
+                  aria-current={false}
+                  label={person.name}
+                  // Keeps focus in the note while the pointer picks.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => pick(person)}
+                />
+              ))}
+            </div>
+          )}
           {open &&
             (sourceSnapshot && row ? (
               <ForwardedMessage

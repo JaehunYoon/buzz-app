@@ -107,6 +107,24 @@ export function forwardQuote(snapshot: ForwardSnapshot): string {
     .map((line) => `> ${line}`)
     .join("\n")}`;
 }
+/** A note as literal text, except the "@Name" labels it mentions, which stay
+ * as written so the timeline can show them as mentions. */
+export function literalNote(note: string, names: readonly string[]): string {
+  const labels = [...new Set(names)]
+    .map((name) => `@${name}`)
+    .sort((a, b) => b.length - a.length);
+  let out = "";
+  let plain = "";
+  for (let at = 0; at < note.length; ) {
+    const label = labels.find((item) => note.startsWith(item, at));
+    if (label) {
+      out += literal(plain) + label;
+      plain = "";
+      at += label.length;
+    } else plain += note[at++];
+  }
+  return out + literal(plain);
+}
 export function forwardBody(snapshot: ForwardSnapshot, note: string): string {
   return [literal(note.trim()), forwardQuote(snapshot)]
     .filter(Boolean)

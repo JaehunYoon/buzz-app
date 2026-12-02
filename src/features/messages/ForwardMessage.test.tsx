@@ -1252,3 +1252,71 @@ it("reports a refused Copy as forward in a toast, and leaves the button's label 
   expect(copy).toHaveTextContent(/^Copy as forward$/);
   expect(copyStatus()).toBe("");
 });
+it("mentions channel members picked from the note's @ list", async () => {
+  const user = userEvent.setup();
+  const { channels, messages, profiles } = setup();
+  const morgan = "d".repeat(64);
+  profiles.set(recipient, { name: "Avery Chen" });
+  profiles.set(morgan, { name: "Morgan Lee" });
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, recipient, morgan],
+  } as ChannelSummary);
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  const note = screen.getByRole("combobox", { name: "Note (optional)" });
+  await user.type(note, "Hi @av");
+  const list = screen.getByRole("listbox", { name: "People to mention" });
+  expect(
+    within(list)
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual(["Avery Chen"]);
+  await user.keyboard("{Enter}");
+  expect(note).toHaveValue("Hi @Avery Chen ");
+  await user.type(note, "and @mor");
+  await user.keyboard("{Escape}");
+  expect(
+    screen.queryByRole("listbox", { name: "People to mention" }),
+  ).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Forward message" })).toBeVisible();
+  await user.type(note, "gan. look (now)");
+  await user.click(screen.getByRole("button", { name: "Forward to #design" }));
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  const [, , , sentNote, , options] = messages.forward.mock.calls[0] ?? [];
+  // Only a picked name is a mention; the rest of the note stays literal.
+  expect(sentNote).toBe("Hi @Avery Chen and @morgan\\. look \\(now\\)");
+  expect(options).toEqual({ mentions: [recipient] });
+});
+it("forwards without mentions when the note no longer names the picked person", async () => {
+  const user = userEvent.setup();
+  const { channels, messages, profiles } = setup();
+  profiles.set(recipient, { name: "Avery Chen" });
+  channels.channels.push({
+    id: destination,
+    name: "design",
+    channelType: "stream",
+    members: [viewer, recipient],
+  } as ChannelSummary);
+  await user.click(screen.getByRole("button", { name: "Forward source" }));
+  await user.type(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+    "#",
+  );
+  await user.click(await screen.findByRole("option", { name: /design/ }));
+  const note = screen.getByRole("combobox", { name: "Note (optional)" });
+  await user.type(note, "@Av");
+  await user.click(await screen.findByRole("option", { name: "Avery Chen" }));
+  await user.clear(note);
+  await user.type(note, "FYI");
+  await user.click(screen.getByRole("button", { name: "Forward to #design" }));
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[3]).toBe("FYI");
+  expect(messages.forward.mock.calls[0]).toHaveLength(5);
+});
