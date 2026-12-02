@@ -1032,8 +1032,7 @@ export class AgentRunners {
       ) {
         runner.protectionRevision = identity.protectionRevision ?? 0;
         if (!this.host.ready(identity.key)) runner.changed = true;
-        runner.controller.abort();
-        runner.controller = new AbortController();
+        this.endRuns(runner);
         runner.type = type;
         void this.drain(runner);
       }
@@ -1058,8 +1057,7 @@ export class AgentRunners {
       else if (!live && this.reloads.has(runner.key)) {
         // A reload that settles without its community ends the turns it kept
         // before custody goes, so no other copy takes over one still running.
-        runner.controller.abort();
-        runner.controller = new AbortController();
+        this.endRuns(runner);
       }
       if (
         runner.queues.mention.length ||
@@ -1435,13 +1433,20 @@ export class AgentRunners {
       );
     return change();
   }
-  /** Runs `change` while a change of type holds the agent's idle runners, in
+  /** Runs `change` while a change of type holds the agent's runners, in
    * every community it is in, as its type is theirs: no turn starts
-   * meanwhile, and their queues resume after. Refused while a turn is
-   * working, and unless this copy of the app holds the agent. */
-  retype<T>(key: AgentKey, name: string, change: () => Promise<T>) {
+   * meanwhile, and their queues resume after. Unless this copy of the app
+   * holds the agent it is refused; while a turn is working it is refused too,
+   * or with `stop` those turns are stopped first. */
+  retype<T>(
+    key: AgentKey,
+    name: string,
+    change: () => Promise<T>,
+    stop = false,
+  ) {
     return this.hold(key, change, {
       busy: () => `${name} is answering; change its type when it finishes`,
+      stop,
       absent:
         "This agent is not running in this copy of Buzz. Change its provider in the Buzz app that runs it.",
       changing: `${name}'s provider is already changing`,
@@ -1479,6 +1484,7 @@ export class AgentRunners {
       changing: string;
       elsewhere: string;
       call?: boolean;
+      stop?: boolean;
     }>,
   ): Promise<T> {
     const runner = this.runners.get(key);
@@ -1486,7 +1492,7 @@ export class AgentRunners {
       (other) => other.member.pubkey === runner?.member.pubkey,
     );
     const busy = () =>
-      held.some((other) => other.working) ||
+      (!refusals.stop && held.some((other) => other.working)) ||
       (!!refusals.call && !!runner && this.inCall(runner.member.pubkey));
     if (busy()) throw new Error(refusals.busy(runner?.member.pubkey ?? ""));
     if (!runner) throw new Error(refusals.absent);
@@ -1502,6 +1508,8 @@ export class AgentRunners {
       if (!(await this.claimForRetype(runner)))
         throw new Error(refusals.elsewhere);
       if (busy()) throw new Error(refusals.busy(pubkey));
+      if (refusals.stop)
+        for (const other of held) if (other.working) this.endRuns(other);
       return await change();
     } finally {
       this.transitions.delete(pubkey);
@@ -1563,6 +1571,11 @@ export class AgentRunners {
   private passUnderway(runner: Runner, lane: PassLane) {
     const pass = this.passes.get(passKey(runner.key, lane));
     return !!pass && !pass.done && !pass.failedAt;
+  }
+  /** Stops the runner's turns and kept handles, leaving it ready for more. */
+  private endRuns(runner: Runner) {
+    runner.controller.abort();
+    runner.controller = new AbortController();
   }
   private retire(runner: Runner) {
     for (const lane of PASSES) {

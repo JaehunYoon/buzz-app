@@ -514,8 +514,8 @@ export function MigrationPreview({
         </span>
       </div>
       <p className="m-0 text-body-sm text-secondary">
-        The provider changes when you save settings. Your agent will continue
-        the conversation in Buzz.
+        The provider changes when you save settings, and any reply in progress
+        stops. Your agent will continue the conversation in Buzz.
         {warning && ` ${warning}`}
       </p>
       {discardDraft && (

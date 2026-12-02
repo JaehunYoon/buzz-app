@@ -7705,36 +7705,32 @@ describe("an agent in several communities", () => {
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
   });
 
-  it("changes its type only while no community is running a turn", async () => {
+  it("stops turns in every community when its type changes mid-turn", async () => {
     const { service, native, run, ctx, second } = await joined();
+    const relay = vi.fn(async () => {});
     ctx
       .extend({ pluginOwner: Object.freeze({ id: "other", revision: "one" }) })
       .agents.register<{ prompt: string }>({
         id: "relay",
         title: "Relay",
         defaults: () => ({ config: { prompt: "" } }),
-        run: vi.fn(),
+        run: relay,
       });
-    let finish = () => {};
-    run.mockImplementationOnce(async ({ workingUntil }) =>
-      workingUntil(new Promise<void>((resolve) => (finish = resolve))),
-    );
+    let turn: AbortSignal | undefined;
+    run.mockImplementationOnce(async ({ signal, workingUntil }) => {
+      turn = signal;
+      workingUntil(new Promise<void>(() => {}));
+    });
     second.emit({ events: [mention("there")] });
     await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-    // Its home runner is idle, but its turn here holds the change.
-    await expect(service.retype(bot, "other/relay")).rejects.toThrow(
-      "Echo is answering; change its type when it finishes",
-    );
-    expect(native.setType).not.toHaveBeenCalled();
-    finish();
-    await vi.waitFor(() =>
-      expect(service.sessionState(away, { channelId: channel })).not.toBe(
-        "working",
-      ),
-    );
-    await vi.waitFor(() => service.retype(bot, "other/relay"));
+    // Its home runner is idle; its turn in the other community is stopped.
+    await service.retype(bot, "other/relay");
+    expect(turn?.aborted).toBe(true);
     expect(native.setType).toHaveBeenCalledWith(bot, "other/relay");
     expect(service.find(bot)?.type).toBe("other/relay");
+    second.emit({ events: [mention("after")] });
+    await vi.waitFor(() => expect(relay).toHaveBeenCalledOnce());
+    expect(run).toHaveBeenCalledOnce();
   });
 
   const restarter = (ctx: Context) =>
@@ -8281,7 +8277,7 @@ it("changes an agent's type between turns, carrying what the new type adopts", a
       ],
       run: other,
     });
-  // Not while a turn, or the work it handed off, is still going.
+  // Previewed while a turn, and the work it handed off, is still going.
   let finish = () => {};
   run.mockImplementationOnce(async ({ workingUntil }) =>
     workingUntil(new Promise<void>((resolve) => (finish = resolve))),
@@ -8305,10 +8301,6 @@ it("changes an agent's type between turns, carrying what the new type adopts", a
       { id: "sessions", label: "Sessions", outcome: "reset" },
     ],
   });
-  expect(native.setType).not.toHaveBeenCalled();
-  await expect(service.retype(bot, "other/relay")).rejects.toThrow(
-    "Echo is answering",
-  );
   expect(native.setType).not.toHaveBeenCalled();
   finish();
   await settle();
