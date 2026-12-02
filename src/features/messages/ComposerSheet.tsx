@@ -497,6 +497,7 @@ function SheetHeader({
           render={
             <IconButton
               aria-label={closeLabel}
+              title={closeLabel}
               variant="glass"
               shape="round"
               size="compact"
