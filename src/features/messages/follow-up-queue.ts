@@ -66,6 +66,23 @@ export type FollowUpRemoval = Readonly<{
 }>;
 const DM_QUEUE_LIMIT = 20;
 
+/**
+ * What a queued row shows, and how its Remove answer names it: the text,
+ * else what it forwards or the files it carries, so two attachment-only rows
+ * can be told apart.
+ */
+export function followUpSubject(entry: {
+  text: string;
+  message?: Pick<FollowUpMessage, "forward" | "attachments">;
+}) {
+  if (entry.text) return entry.text;
+  if (entry.message?.forward) return "Forwarded message";
+  const names = (entry.message?.attachments ?? [])
+    .map((attachment) => attachment.name)
+    .filter(Boolean);
+  return names.length ? names.join(", ") : "Attachment";
+}
+
 /** Pending Solo sends survive navigation and, with a message payload, restart. */
 export function followUpQueue(session: RelaySession) {
   let queue = queues.get(session);
@@ -137,9 +154,7 @@ function createQueue(session: RelaySession) {
     removeOutcomes.set(entry.id, {
       id: entry.id,
       channelId: entry.channelId,
-      text:
-        entry.text ||
-        (entry.message?.forward ? "Forwarded message" : "Attachment"),
+      text: followUpSubject(entry),
       outcome,
     });
   };
@@ -1362,12 +1377,13 @@ function createQueue(session: RelaySession) {
           const gone = seen === "absent";
           await storage.lock(id, async () => {
             // Under the lock the evidence is settled. A release that honored
-            // the request dropped the row and left the request: this Remove
-            // ended it. Any other way out cleared both, so the row left
-            // another way, even when it still looked queued here.
+            // a saved Remove recorded that apart from the request: this
+            // Remove ended the row. Without that record the row left another
+            // way, even when it still looked queued here, and even if a
+            // later click has saved the request again.
             if (
               !storage.has(id) &&
-              (handedOff || gone || !storage.removalRequested(id))
+              (handedOff || gone || !storage.honored(id))
             ) {
               // Only a row seen handed off, or with a delivery receipt, is
               // known to be sent. Otherwise the note stays neutral.
@@ -1381,9 +1397,11 @@ function createQueue(session: RelaySession) {
           });
         } finally {
           removing.delete(id);
-          // A row that outlived the request no longer has one pending.
+          // A row that outlived the request no longer has one pending, and
+          // the record of an honored Remove has been read.
           try {
             storage.clearRemoval(id);
+            storage.clearHonored(id);
           } catch {
             // Nothing saved to clear.
           }

@@ -179,13 +179,24 @@ export function followUpStorage(scope: string) {
       clearView(scope, `follow-up-removed:${id}`);
     },
     /**
-     * Drops a row for a saved Remove, leaving the request in place. The
-     * window that saved it then knows its own Remove ended the row, and
-     * clears the request once it holds the lock.
+     * Drops a row for a saved Remove and records that a Remove ended it,
+     * apart from the request, which a later click can save again. A window
+     * whose Remove waits for the lock reads the record to know the removal
+     * was its own, then clears it.
      */
     removeRequested(id: string) {
+      if (!writeView(scope, `follow-up-honored:${id}`, true))
+        throw new Error("Could not remove the queued message. Try again.");
       clearView(scope, key(id));
       clearView(scope, `follow-up-held:${id}`);
+      clearView(scope, `follow-up-removed:${id}`);
+    },
+    /** Whether a saved Remove, not a send or cleanup, ended the row. */
+    honored(id: string) {
+      return readView<unknown>(scope, `follow-up-honored:${id}`, null) === true;
+    },
+    clearHonored(id: string) {
+      clearView(scope, `follow-up-honored:${id}`);
     },
     /**
      * A Remove click, saved before it waits for the row's lock. The window
