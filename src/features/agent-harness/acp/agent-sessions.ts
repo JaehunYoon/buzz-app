@@ -10,7 +10,7 @@
 import { absoluteWorkspace } from "../../../bundled/codex/config";
 import type { SessionAction } from "../../agents/service";
 import type { AcpProcess } from "./process";
-import type { AcpSession } from "./session";
+import type { AcpSession, TurnRoute } from "./session";
 import { codeOf, errorMessage } from "./steps";
 import type {
   ActivityReceipt,
@@ -122,11 +122,12 @@ export class ServerPool {
     return this.slots.size;
   }
   /** Holds a server for `slot`, first closing idle sessions to keep below the
-   * limit. Busy ones are never closed, so it can go over. Resolves once the
-   * closed sessions' servers have stopped: the host counts them until then. */
-  take(slot: Slot) {
+   * limit unless `evict` is false. Busy ones are never closed, so it can go
+   * over. Resolves once the closed sessions' servers have stopped: the host
+   * counts them until then. */
+  take(slot: Slot, evict = true) {
     const evicted: Promise<unknown>[] = [];
-    while (this.slots.size >= this.limit) {
+    while (evict && this.slots.size >= this.limit) {
       const stopped = this.evict();
       if (!stopped) break;
       evicted.push(stopped);
@@ -252,6 +253,7 @@ type Live = {
   /** When it last took in a message or ended a turn. */
   at: number;
   timer?: ReturnType<typeof setTimeout>;
+  retained?: boolean;
 };
 
 export class AgentSessions {
@@ -283,6 +285,9 @@ export class AgentSessions {
   >();
   /** Conversations `exclusive` holds, which messages wait for. */
   private readonly held = new Map<string, Held>();
+  /** Conversations whose idle session a message keeps while its model route
+   * chooses, so one that comes meanwhile does not go first. */
+  private readonly choosing = new Map<string, Promise<void>>();
   /** Conversations whose last held work left a session not yet retired. */
   private readonly outliving = new Map<string, Outliving>();
   /** Holds waiting their turn, by conversation, which `interrupt` ends. */
@@ -325,6 +330,17 @@ export class AgentSessions {
       !!this.live.get(key)?.session.working
     );
   }
+  /** Includes admission in progress and retained voice sessions, not only turns. */
+  get quiescent() {
+    return (
+      !this.opens.size &&
+      !this.opening.size &&
+      !this.once.size &&
+      ![...this.live.values()].some(
+        (live) => live.retained || live.session.working,
+      )
+    );
+  }
   /** Whether the work conversation or one-off turn `key`'s session runs now
    * still runs, unstopped and in that session, when asked later. */
   current(key: string): () => boolean {
@@ -338,6 +354,104 @@ export class AgentSessions {
   serving(key: string) {
     const live = this.live.get(key) ?? this.once.get(key);
     return live && { sessionId: live.session.id, process: live.process };
+  }
+  /** Retains the room's ordinary session while a harness voice interaction owns it. */
+  async retain(key: string, signal: AbortSignal, title?: string) {
+    for (;;) {
+      signal.throwIfAborted();
+      if (this.disposed) throw new Error(`${this.options.label} was stopped`);
+      const pending = this.opening.get(key);
+      if (pending) {
+        await pending;
+        continue;
+      }
+      let live = this.live.get(key);
+      if (
+        live &&
+        (!live.session.open || (!live.session.busy && this.stale(live)))
+      ) {
+        this.drop(key, live);
+        live = undefined;
+      }
+      if (!live) {
+        // Untimed, as one that ran late would stop the process and every
+        // conversation in it: `signal` bounds this caller's wait instead.
+        // Once it gives up, messages stop waiting for it and open their own;
+        // one that opens after all is the conversation's only if none has.
+        let reserved!: Promise<{ settled?: Promise<Settled> }>;
+        const opening = this.open(
+          key,
+          title,
+          (opened) => {
+            if (this.disposed) return;
+            const other = this.opening.get(key);
+            if (this.live.has(key) || (other && other !== reserved))
+              void this.close(opened);
+            else this.adopt(key, opened);
+          },
+          undefined,
+          true,
+        );
+        reserved = opening.then(() => ({}));
+        // Its failure is this caller's; one waiting behind it only retries.
+        reserved.catch(noop);
+        this.opening.set(key, reserved);
+        try {
+          await abortable(opening, signal);
+        } catch (error) {
+          // Given up on, it is still opening: say so once it is not.
+          const settled = () => this.options.onChange?.();
+          opening.then(settled, settled);
+          throw error;
+        } finally {
+          if (this.opening.get(key) === reserved) {
+            this.opening.delete(key);
+            // A failed opening leaves no session to say it is quiescent.
+            this.options.onChange?.();
+          }
+        }
+        continue;
+      }
+      if (live.retained)
+        throw new Error("This conversation already has a voice seat");
+      live.retained = true;
+      live.session.observeExternalRuns(true);
+      this.touch(key, live);
+      const held = live;
+      let released = false;
+      return {
+        sessionId: live.session.id,
+        process: live.process,
+        idle: () => held.session.idle(),
+        reserve: () => held.session.reserveExternal(),
+        select: () => held.session.select(),
+        /** Puts the session on the agent's current instructions, as a
+         * typed turn does, for the work voice delegates. Untimed: voice
+         * bounds it, and owes the wait if it runs late. */
+        prepare: async () => {
+          await held.session.beforeTurn?.(true);
+        },
+        externalIdle: () => held.session.externalIdle(),
+        interrupt: () => held.session.interruptExternalRun(),
+        /** With `owed`, cleanup voice could not finish: the session's next
+         * turn runs it first, and fails undelivered while it fails. */
+        release: (owed?: () => Promise<void>) => {
+          if (released) return;
+          released = true;
+          held.retained = false;
+          if (owed) {
+            const before = held.session.beforeTurn;
+            held.session.beforeTurn = async (untimed) => {
+              await owed();
+              held.session.beforeTurn = before;
+              await before?.(untimed);
+            };
+          }
+          held.session.observeExternalRuns(false);
+          if (this.live.get(key) === held) this.touch(key, held);
+        },
+      };
+    }
   }
   /** Conversations with a session, whether each is working, and when each
    * last took in a message or ended a turn. */
@@ -367,7 +481,9 @@ export class AgentSessions {
    * takes that name;
    * `model`, one of the agent's
    * provider's, and `effort`, one of its thinking levels, are what its turn
-   * runs on, and `kept`, a synced level, one it must run on. Once `signal` aborts, it stops
+   * runs on, and `kept`, a synced level, one it must run on; `route`
+   * chooses them instead for a turn it starts (`Delivery.route`). Once
+   * `signal` aborts, it stops
    * waiting for a session to open, which is then kept for the next message,
    * and sends nothing. */
   async deliver(
@@ -383,6 +499,7 @@ export class AgentSessions {
       model,
       effort,
       kept,
+      route,
       ...activity
     }: Readonly<{
       current?: () => boolean;
@@ -393,79 +510,123 @@ export class AgentSessions {
       model?: string;
       effort?: string;
       kept?: string;
+      route?: TurnRoute;
     }> &
       ActivityReceipt = {},
   ): Promise<Settled> {
-    for (;;) {
-      if (current && !current()) return { ok: true, undelivered: true };
-      if (this.disposed) return { ...this.stopped, undelivered: true };
-      // One that arrives while `exclusive` holds the conversation waits.
-      const held = this.held.get(key);
-      if (held) {
-        try {
-          await abortable(held.done, signal);
-        } catch {
-          return this.late;
-        }
-        continue;
-      }
-      // Or while a session held work left running has yet to exit.
-      const outliving = this.outliving.get(key);
-      if (outliving) {
-        if (outliving.failed)
-          return { ok: false, error: this.unconfirmed, undelivered: true };
-        try {
-          await abortable(
-            Promise.race([outliving.settled, this.stopping]),
-            signal,
-          );
-        } catch {
-          return this.late;
-        }
-        continue;
-      }
-      // A message that arrives while its conversation's session opens uses it.
-      const opening = this.opening.get(key);
-      if (opening) {
-        // The session stays shared; only this message gives up on it.
-        try {
-          await abortable(
-            opening.catch(() => undefined),
-            signal,
-          );
-        } catch {
-          return this.late;
-        }
-        continue;
-      }
-      const live = this.live.get(key);
-      if (!live) break;
-      if (
-        !live.session.open ||
-        (!live.session.busy && (this.stale(live) || this.leveled(live, effort)))
-      ) {
-        this.drop(key, live);
-        break;
-      }
-      // A harness that cannot take a new prompt in place needs a new session.
-      if (!live.session.busy && !live.process.repromptable) {
-        const { systemPrompt } = await this.options.launch(key);
-        if (this.live.get(key) !== live) continue;
-        if (systemPrompt !== live.systemPrompt) {
-          this.drop(key, live);
+    // This message's hold on an idle session while its route chooses: kept
+    // until it sends the turn, opens a session or gives up.
+    let release: (() => void) | undefined;
+    try {
+      for (;;) {
+        if (current && !current()) return { ok: true, undelivered: true };
+        if (this.disposed) return { ...this.stopped, undelivered: true };
+        // One that arrives while `exclusive` holds the conversation waits.
+        const held = this.held.get(key);
+        if (held) {
+          try {
+            await abortable(held.done, signal);
+          } catch {
+            return this.late;
+          }
           continue;
         }
+        // Or while a session held work left running has yet to exit.
+        const outliving = this.outliving.get(key);
+        if (outliving) {
+          if (outliving.failed)
+            return { ok: false, error: this.unconfirmed, undelivered: true };
+          try {
+            await abortable(
+              Promise.race([outliving.settled, this.stopping]),
+              signal,
+            );
+          } catch {
+            return this.late;
+          }
+          continue;
+        }
+        // A message that arrives while its conversation's session opens uses it.
+        const opening = this.opening.get(key);
+        if (opening) {
+          // The session stays shared; only this message gives up on it.
+          try {
+            await abortable(
+              opening.catch(() => undefined),
+              signal,
+            );
+          } catch {
+            return this.late;
+          }
+          continue;
+        }
+        // Or while another message chooses its model for the idle session.
+        const choosing = this.choosing.get(key);
+        if (choosing && !release) {
+          try {
+            await abortable(choosing, signal);
+          } catch {
+            return this.late;
+          }
+          continue;
+        }
+        const live = this.live.get(key);
+        if (!live) break;
+        // A turn on an idle session is chosen now, so its level is checked as
+        // a picked one is; a busy session's queue asks once the turn starts.
+        if (route && live.session.open && !live.session.busy) {
+          if (!release) {
+            let done!: () => void;
+            const held = new Promise<void>((resolve) => {
+              done = resolve;
+            });
+            this.choosing.set(key, held);
+            release = () => {
+              if (this.choosing.get(key) === held) this.choosing.delete(key);
+              done();
+            };
+          }
+          const chosen = await route();
+          if (!chosen) return { ok: true, undelivered: true };
+          ({ model, effort } = chosen);
+          route = undefined;
+          continue;
+        }
+        if (
+          !live.session.open ||
+          (!live.retained &&
+            !live.session.busy &&
+            (this.stale(live) || this.leveled(live, effort)))
+        ) {
+          this.drop(key, live);
+          break;
+        }
+        // A harness that cannot take a new prompt in place needs a new session.
+        if (!live.session.busy && !live.process.repromptable) {
+          const { systemPrompt } = await this.options.launch(key);
+          if (this.live.get(key) !== live) continue;
+          if (systemPrompt !== live.systemPrompt) {
+            this.drop(key, live);
+            continue;
+          }
+        }
+        return this.answer(
+          key,
+          live,
+          seen,
+          text,
+          { ...activity, ...(current ? { current } : {}) },
+          model,
+          effort,
+          kept,
+          route,
+        );
       }
-      return this.answer(
-        key,
-        live,
-        seen,
-        text,
-        { ...activity, ...(current ? { current } : {}) },
-        model,
-        effort,
-        kept,
-      );
+    } finally {
+      // Sending made the session busy, so a message waiting now queues
+      // behind this one. One that goes on to open a session reserves it
+      // below before a waiting one resumes.
+      release?.();
     }
     // Reserved before anything is awaited, so a message that comes meanwhile
     // waits for this session instead of opening another.
@@ -506,12 +667,16 @@ export class AgentSessions {
           model,
           effort,
           kept,
+          route,
         ),
       };
     })();
     this.opening.set(key, starting);
     const opened = () => {
-      if (this.opening.get(key) === starting) this.opening.delete(key);
+      if (this.opening.get(key) !== starting) return;
+      this.opening.delete(key);
+      // A failed opening leaves no turn to say it is quiescent.
+      this.options.onChange?.();
     };
     starting.then(opened, opened);
     // Every failure here comes before a turn takes the message in.
@@ -894,11 +1059,12 @@ export class AgentSessions {
     }
   }
 
-  /** Closes idle sessions opened with old settings; busy ones close when they
-   * next fall idle. */
-  reconfigure() {
+  /** Closes idle sessions opened with old settings. A process environment
+   * refresh retires every idle session, even with an unchanged fingerprint. */
+  reconfigure(all = false) {
     for (const [key, live] of this.live)
-      if (!live.session.busy && this.stale(live)) this.drop(key, live);
+      if (!live.retained && !live.session.working && (all || this.stale(live)))
+        this.drop(key, live);
   }
 
   /** Like `dispose()`, then resolves once every session it opened, or was
@@ -970,8 +1136,9 @@ export class AgentSessions {
     title: string | undefined,
     use: (live: Live) => unknown,
     named?: (title: string) => void,
+    untimed?: boolean,
   ) {
-    const opening = this.start(key, title, use, named);
+    const opening = this.start(key, title, use, named, untimed);
     this.opens.add(opening);
     const done = () => {
       this.opens.delete(opening);
@@ -985,6 +1152,7 @@ export class AgentSessions {
     title: string | undefined,
     use: (live: Live) => unknown,
     named?: (title: string) => void,
+    untimed?: boolean,
   ): Promise<Live> {
     const { resolveDirectory } = this.options;
     const { pool } = this;
@@ -1005,10 +1173,12 @@ export class AgentSessions {
     this.promote(process, asked);
     // Busy until it is adopted as a conversation's.
     const slot: Slot = { idle: () => false, evict: async () => undefined };
-    const room = pool.take(slot);
+    // Untimed, it closes no session to make room, going over the limit if it
+    // must: that close, timed, could stop the process and every turn in it.
+    const room = pool.take(slot, !untimed);
     let opened: AcpSession | undefined;
     const tags = this.options.tags?.(conversation);
-    const start = () =>
+    const open = () =>
       process.open({
         ...(tags ? { tags } : {}),
         onSession: (session) => (opened = session),
@@ -1018,15 +1188,29 @@ export class AgentSessions {
         ...(named ? { named } : {}),
         tools: this.options.tools,
         choice: this.options.choice,
+        ...(untimed ? { untimed } : {}),
       });
+    // Untimed, it may never answer, and `shutdown` waits for it: stopping
+    // gives up on it instead, as the process stopping next ends it.
+    const start = () => {
+      const opening = open();
+      if (!untimed) return opening;
+      return Promise.race([
+        opening,
+        this.stopping.then(() => {
+          throw new Error(`${this.options.label} was stopped`);
+        }),
+      ]);
+    };
     let session: AcpSession;
     try {
       await room;
       session = await start().catch(async (error: unknown) => {
         // Other plugins hold servers too: make room once, and try again.
-        const room = /too many mcp servers/i.test(message(error))
-          ? pool.evict()
-          : undefined;
+        const room =
+          !untimed && /too many mcp servers/i.test(message(error))
+            ? pool.evict()
+            : undefined;
         if (!room) throw error;
         await room;
         return start();
@@ -1061,11 +1245,11 @@ export class AgentSessions {
     // that turn undelivered, as a rule it no longer has would not hold for it,
     // and keeps the session to try again at the next turn.
     if (process.repromptable)
-      session.beforeTurn = async () => {
+      session.beforeTurn = async (untimed) => {
         const { systemPrompt } = await this.options.launch(conversation);
         if (systemPrompt === live.systemPrompt) return;
         try {
-          await process.reprompt(session, systemPrompt);
+          await process.reprompt(session, systemPrompt, untimed);
         } catch (error) {
           throw new Error(
             `${this.options.label} could not update its instructions: ${errorMessage(error)}`,
@@ -1076,7 +1260,7 @@ export class AgentSessions {
     if (fingerprint !== this.options.fingerprint() && !this.disposed) {
       // Settings saved while it opened: it would work with the old ones.
       void this.close(live);
-      return this.open(key, title, use, named);
+      return this.open(key, title, use, named, untimed);
     }
     this.options.started?.(
       session.id,
@@ -1092,10 +1276,13 @@ export class AgentSessions {
   }
 
   private adopt(key: string, live: Live) {
+    // The conversation's now: its close is waited for, as any other's.
+    live.session.untimed = false;
     this.had.add(key);
     this.live.set(key, live);
     // Not idle while the message it opened for is still on its way to it.
     live.slot.idle = () =>
+      !live.retained &&
       !live.session.busy &&
       this.live.get(key) === live &&
       !this.opening.has(key);
@@ -1116,6 +1303,7 @@ export class AgentSessions {
     model: string | undefined,
     effort?: string,
     kept?: string,
+    route?: TurnRoute,
   ) {
     const sent = live.session.send(
       text,
@@ -1129,6 +1317,7 @@ export class AgentSessions {
       model,
       effort,
       kept,
+      route,
     );
     // A final Buzz send can answer before the harness finishes its model work.
     void live.session.idle().then(() => {
@@ -1139,7 +1328,8 @@ export class AgentSessions {
     const settled = await sent;
     if (this.live.get(key) === live) {
       this.touch(key, live);
-      if (!live.session.busy && this.stale(live)) this.drop(key, live);
+      if (!live.retained && !live.session.busy && this.stale(live))
+        this.drop(key, live);
     }
     return settled;
   }
@@ -1177,7 +1367,7 @@ export class AgentSessions {
     this.pool.touch(live.slot);
     clearTimeout(live.timer);
     live.timer = setTimeout(() => {
-      if (live.session.busy) this.countdown(key, live);
+      if (live.retained || live.session.busy) this.countdown(key, live);
       else if (this.live.get(key) === live) this.drop(key, live);
     }, IDLE_MS);
   }
@@ -1232,8 +1422,12 @@ export class AgentSessions {
         void process.kill().catch(() => undefined);
       }
   }
-  private close(live: Live) {
-    return this.strict(live).catch(() => undefined);
+  /** Closes the session. One opened untimed that no conversation had is
+   * closed untimed, and nothing waits for its answer: until it comes the
+   * harness cannot load it, and the process stopping ends it. */
+  private async close(live: Live) {
+    if (live.session.untimed) void live.process.close(live.session);
+    else await this.strict(live).catch(() => undefined);
   }
 }
 

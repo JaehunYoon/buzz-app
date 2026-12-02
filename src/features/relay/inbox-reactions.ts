@@ -1,3 +1,4 @@
+import { viewerMember } from "./membership";
 import type {
   ChannelQueries,
   ChannelMessage,
@@ -9,6 +10,7 @@ import { byteSize } from "./budget";
 import { eventVisibility } from "./event-access";
 import { foldMessages, messageAuthor } from "./fold";
 import { validReactionContent } from "./emoji";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type InboxReaction = Readonly<{
   id: string;
@@ -74,7 +76,7 @@ export function createInboxReactions({
     !channel.archived &&
     !channel.huddle &&
     !channel.metadataPending &&
-    channel.members?.includes(viewer);
+    viewerMember(channel, viewer);
   const allowed = (id: string) =>
     channels
       .list()
@@ -227,7 +229,7 @@ export function createInboxReactions({
               id: `reaction:${message.id}`,
               channelId,
               message,
-              events: Object.freeze(events),
+              events: freezeArray(events),
               createdAt: latest.created_at,
             }),
           );
@@ -237,7 +239,7 @@ export function createInboxReactions({
     known = new Set(evidence.map((event) => event.id));
     retained = reactions;
     for (const reaction of reactions) pending.delete(reaction.id);
-    publish({ status: "ready", items: Object.freeze(items) });
+    publish({ status: "ready", items: freezeArray(items) });
     signal.throwIfAborted();
     for (const item of items)
       for (const event of item.events) {

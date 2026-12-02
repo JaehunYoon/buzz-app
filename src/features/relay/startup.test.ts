@@ -17,7 +17,7 @@ import {
   signed,
 } from "./testing";
 import { connectSignedTransport, type ReadTransport } from "./transport";
-import { eventDto, type RelayEvent } from "./events";
+import { eventDto, type ReadFilter, type RelayEvent } from "./events";
 import type { SidebarPreferences } from "./sidebar-preferences";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import type { VerifiedProfileSink } from "./verified-profile";
@@ -48,6 +48,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function disk() {
+  let startupCacheGeneration = 0;
   let startup: SavedStartup | undefined = {
     discovery: {
       savedAt: Date.now(),
@@ -66,13 +67,16 @@ function disk() {
   ];
   let profiles: unknown[] = [];
   const storage: HeadPersistence = {
+    get startupCacheGeneration() {
+      return startupCacheGeneration;
+    },
     readStartup: vi.fn(async () => structuredClone(startup)),
     writeStartup: vi.fn(async (patch) => {
       startup = { ...startup, ...structuredClone(patch) };
     }),
     readProfiles: vi.fn(async () => structuredClone(profiles)),
-    writeProfiles: vi.fn(async (events) => {
-      profiles = structuredClone([...events]);
+    writeProfiles: vi.fn(async (events, optional = []) => {
+      profiles = structuredClone([...events, ...optional]);
     }),
     read: vi.fn(async () => structuredClone(heads)),
     write: vi.fn(async (value) => {
@@ -85,6 +89,7 @@ function disk() {
       heads = heads.filter((row) => row.channelId !== id);
     }),
     clear: vi.fn(async () => {
+      startupCacheGeneration++;
       startup = undefined;
       heads = [];
       profiles = [];
@@ -888,72 +893,16 @@ describe("device-local startup", () => {
       async () => expect(await storage.readProfiles?.()).toHaveLength(2),
       { timeout: 3000 },
     );
+    // Optional, so the store fits it in the room the saved rosters leave.
+    expect(storage.writeProfiles).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ kind: 0 })],
+      [eventDto(busy)],
+    );
     const next = setup(storage, true);
     await next.owner.restore();
     expect(
       next.owner.session.statuses.snapshot().get(stranger.pubkey)?.text,
     ).toBe("Heads down");
-  });
-
-  it("saves whole statuses only in the room the names leave", async () => {
-    const storage = disk();
-    const first = setup(storage);
-    await first.owner.restore();
-    const named = keypair();
-    const people = Array.from({ length: 40 }, () => keypair());
-    // Each is a whole signed event near a relay frame's size.
-    const large = new Map(
-      people.map((person, index) => [
-        person.pubkey,
-        signed(person, {
-          kind: 30315,
-          created_at: 1_700_000_000 + index,
-          content: `Busy ${index}`,
-          tags: [
-            ["d", "general"],
-            ["note", "x".repeat(256 * 1024)],
-          ],
-        }),
-      ]),
-    );
-    const reply = first.query.getMockImplementation();
-    first.query.mockImplementation(async (filters) =>
-      filters.some((filter) => filter.kinds?.includes(0))
-        ? [profile(named, { name: "Named" })]
-        : filters.some((filter) => filter.kinds?.includes(30315))
-          ? filters.flatMap(
-              (filter) =>
-                filter.authors?.flatMap((id) => large.get(id) ?? []) ?? [],
-            )
-          : (reply?.(filters) ?? []),
-    );
-    await first.owner.session.profiles.ensure([named.pubkey]);
-    // Viewed over time: one read stays within the relay read budget.
-    for (const batch of [people.slice(0, 20), people.slice(20)]) {
-      const shown = first.owner.session.statuses.snapshot().size;
-      first.owner.session.statuses.watch(batch.map((person) => person.pubkey));
-      await vi.waitFor(() =>
-        expect(first.owner.session.statuses.snapshot().size).toBe(shown + 20),
-      );
-    }
-    let saved: RelayEvent[] = [];
-    await vi.waitFor(
-      async () => {
-        saved = ((await storage.readProfiles?.()) ?? []) as RelayEvent[];
-        expect(
-          saved.filter((event) => event.kind === 30315).length,
-        ).toBeGreaterThan(20);
-      },
-      { timeout: 3000 },
-    );
-    expect(byteSize(saved)).toBeLessThanOrEqual(8 * 1024 * 1024);
-    expect(saved.filter((event) => event.kind === 0)).toHaveLength(1);
-    const statuses = saved.filter((event) => event.kind === 30315);
-    expect(statuses.length).toBeGreaterThan(20);
-    expect(statuses.length).toBeLessThan(40);
-    // Whole signed events, never cut to fit.
-    for (const event of statuses)
-      expect(event).toMatchObject(eventDto(large.get(event.pubkey)));
   });
 
   it("restores a saved copy holding names, verified names and statuses", async () => {
@@ -1403,6 +1352,44 @@ describe("device-local startup", () => {
       expect(saved?.discovery?.events ?? []).toEqual([]);
     },
   );
+  it("restores unchanged sidebar preferences refreshed after a roster denial", async () => {
+    const storage = disk();
+    const owner = createRelaySession(
+      {
+        viewer: viewer.pubkey,
+        relayAuthor: relay.pubkey,
+        async query(filters: readonly ReadFilter[]) {
+          if (filters.some((filter) => filter.kinds?.includes(39002)))
+            throw new ReadError("denied", "Removed");
+          return [];
+        },
+        media: () => undefined,
+        decodeSidebarPreferences: async () => preferences,
+      },
+      { persistence: storage, prepared: true },
+    );
+    owners.push(owner);
+    await owner.restore();
+    await owner.session.sidebarPreferences.refresh();
+    expect(storage.writeStartup).toHaveBeenCalledWith({
+      preferences: { savedAt: expect.any(Number), data: preferences },
+    });
+
+    owner.session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(owner.session.channels.list().status).toBe("error"),
+    );
+    expect(await storage.readStartup?.()).toBeUndefined();
+    await owner.session.sidebarPreferences.refresh();
+
+    const offline = setup(storage, true);
+    await offline.owner.restore();
+    expect(offline.owner.session.sidebarPreferences.snapshot()).toMatchObject({
+      cached: true,
+      data: preferences,
+    });
+    expect(offline.channels.list().channels).toEqual([]);
+  });
   it("transient discovery failure retains the readable snapshot for deliberate retry", async () => {
     const { owner, channels, membership, query } = setup();
     await owner.restore();

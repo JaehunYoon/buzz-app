@@ -18,9 +18,10 @@ import type {
   RegisteredAgentType,
 } from "../../features/agents/service";
 import type { Agent } from "../../features/agents/service";
-import { fakeSpawn } from "./goose-testing";
+import { fakeSpawn, gated } from "./goose-testing";
 import { type Config, DEFAULT_CONFIG, type GooseRuntime } from "./runtime";
 import { GooseSetup } from "./setup";
+import { GooseVoiceSettings } from "./voice-settings";
 import { createTabs } from "./tabs";
 import { LIVE_READ_MS } from "../../features/agents/TranscriptPanel";
 import { GooseHistory } from "./transcript";
@@ -33,7 +34,9 @@ import { localStore } from "../../features/agents/store";
 
 /** New agent's fields read no sessions. */
 const unused = {
-  runtime: {} as GooseRuntime,
+  runtime: {
+    voiceSettings: new GooseVoiceSettings(fakeSpawn(), localStorage, () => {}),
+  } as GooseRuntime,
   history: new GooseHistory(undefined),
 };
 
@@ -987,6 +990,8 @@ function activity(
     channelLabel: (_: string, id: string) =>
       world.names?.[id] ? { name: world.names[id], kind: "stream" } : undefined,
     notices: () => new Map(),
+    readableRows: (_: string, rows: readonly unknown[]) => rows,
+    readableTurns: (_: string, __: unknown, turns: readonly unknown[]) => turns,
     prompts: () => ({
       shown: (turns: unknown) => turns,
       sessions: () =>
@@ -1198,6 +1203,49 @@ it("lists conversations by channel name, with running and standalone sessions, o
     await screen.findByText("Hi from timer", { selector: "summary span" }),
   ).toBeInTheDocument();
   expect(listings(fake)).toEqual([]);
+});
+
+it("filters a conversation that lost its place by each turn's own source", async () => {
+  const fake = gooseHistory(["s1"]);
+  const readableTurns = vi.fn(() => []);
+  activity(fake, {
+    saved: [{ key: "lost", at: 1, sessions: ["s1"] }],
+    runtime: {
+      readableTurns,
+      source: () => ({ channelId: "" }),
+    } as unknown as Partial<GooseRuntime>,
+  });
+  const [view] = await screen.findAllByRole("button", {
+    name: /View transcript/,
+  });
+  if (!view) throw new Error("no row");
+  await userEvent.setup().click(view);
+  await waitFor(() =>
+    expect(readableTurns).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ channelId: "", community: true }),
+      expect.anything(),
+    ),
+  );
+});
+
+it("shows a standalone watch or timer run's transcript, which is the owner's own", async () => {
+  const fake = gooseHistory(["timer"]);
+  const readableTurns = vi.fn(() => []);
+  activity(fake, {
+    saved: [],
+    ids: [{ id: "timer", at: 1, title: "Gander · timer/t" }],
+    runtime: { readableTurns } as unknown as Partial<GooseRuntime>,
+  });
+  await userEvent
+    .setup()
+    .click(
+      await screen.findByRole("button", { name: "View transcript: timer/t" }),
+    );
+  expect(
+    await screen.findByText("Hi from timer", { selector: "summary span" }),
+  ).toBeInTheDocument();
+  expect(readableTurns).not.toHaveBeenCalled();
 });
 
 it("lists a conversation with more than ten sessions once", () => {
@@ -1536,6 +1584,48 @@ it("retries Goose default model discovery", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("offline");
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+it("keeps the default model picker usable while loading refreshed models", async () => {
+  const lmstudio = {
+    providerId: "lmstudio",
+    providerName: "LM Studio",
+    configured: true,
+    visibleInSetup: true,
+    models: [{ id: "model-a" }],
+  };
+  const fake = fakeSpawn({
+    providers: [lmstudio],
+    defaults: { providerId: "lmstudio", modelId: "model-a" },
+  });
+  const listing = gated("_goose/unstable/providers/list");
+  const refresh = gated("_goose/unstable/providers/inventory/refresh");
+  const setup = new GooseSetup({
+    ...fake,
+    spawn: listing.wrap(refresh.wrap(fake.spawn)),
+  });
+  const { DefaultControl } = createTabs({ setup, ...unused });
+  render(<DefaultControl onConfigure={vi.fn()} />);
+  await waitFor(() => expect(listing.waiting()).toHaveLength(1));
+  listing.release();
+  await waitFor(() => expect(refresh.waiting()).toHaveLength(1));
+  const trigger = await screen.findByRole("button", {
+    name: /^Goose default model:/,
+  });
+  await waitFor(() =>
+    expect(trigger).not.toHaveAttribute("aria-disabled", "true"),
+  );
+  lmstudio.models.push({ id: "model-b" });
+  refresh.release();
+  await waitFor(() => expect(listing.waiting()).toHaveLength(1));
+  const user = userEvent.setup();
+  await user.click(trigger);
+  listing.release();
+  (await screen.findByRole("menuitem", { name: "Other" })).focus();
+  await user.keyboard("{ArrowRight}");
+  expect(
+    await screen.findByRole("menuitemradio", { name: "model-b" }),
+  ).toBeInTheDocument();
 });
 
 it("pins the named Goose model when choosing its thinking level", async () => {

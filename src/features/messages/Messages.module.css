@@ -26,6 +26,8 @@
   background: var(--surface-panel);
 }
 .embeddedThread {
+  /* The history scrolls; focusing a popup in the dock must not scroll this. */
+  overflow: clip;
   flex: 1;
   border: 0;
   border-radius: 0;
@@ -56,6 +58,22 @@
      ::-webkit-scrollbar, which is why .feed carries no such rules. */
   scrollbar-gutter: stable;
   scrollbar-width: thin;
+}
+/* The details sheet adds room after the last row without resizing history. */
+.feed::after {
+  content: "";
+  display: block;
+  height: var(--details-sheet-overlap, 0px);
+}
+/* A docked workspace aside sits over the history's end edge, left of its
+   scrollbar; WorkspaceRow marks the reader and sets --timeline-aside-width to
+   its width. The rows keep to the space beside it. A docked reader is wider
+   than the narrow rules that follow. */
+[data-aside-docked] .feed {
+  padding-inline-end: calc(
+    var(--space-panel-inset) +
+    var(--timeline-aside-width)
+  );
 }
 /* Narrow conversations keep the shared compact inset beside the app dock. */
 @container messages (max-width: 30rem) {
@@ -90,6 +108,44 @@
    history inset and a row's end padding, this still clears it. */
 :where(html[data-message-density="compact"]) .timelineEnd {
   height: calc(var(--space-6) + var(--channel-preview-inset, 0px));
+}
+/* A workspace's trailing card covers the end of the history, and a box of its
+   rest height ends the scroll range so the latest message stays above it.
+   The history inset would only add a gap between the two. Focus scrolls into
+   view above the card's visible top. A thread's inset is already none. */
+:is(.feed, .threadHistory)[data-trailing] {
+  --history-bottom-inset: 0px;
+  scroll-padding-bottom: var(--timeline-trailing-rest, 0px);
+}
+/* useTrailingSheet places the sheet over the history's scrollport with the
+   history's inline padding and measure. Only the card takes pointer input, so
+   the history scrolls under the sheet's empty top. Scrolling the card grows
+   it, then slides it up; it never scrolls the history. */
+.trailingSheet {
+  /* The history's measure, so the card lines up with its rows. */
+  --timeline-measure: var(--buzz-message-width, 52rem);
+  position: absolute;
+  z-index: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The history's gutter, so the card lines up with its rows. */
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  pointer-events: none;
+}
+.trailingSpacer {
+  height: calc(100% - var(--trailing-rest));
+}
+/* Held by a pointer over the card, the sheet takes input across its empty top
+   too, so a gesture keeps scrolling it as the card slides away. */
+.trailingSheet[data-held] {
+  pointer-events: auto;
+}
+.trailingCard {
+  width: min(100%, var(--timeline-measure));
+  margin-inline: auto;
+  pointer-events: auto;
 }
 /* Center the list itself so coordination and membership rows share the measure.
    The reset stays on this list alone so numbered lists in messages keep numbers. */
@@ -325,8 +381,7 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
   align-items: center;
   gap: var(--space-1);
   margin: var(--space-1h) 0 0;
-  /* Reactions and reply summaries are controls, not conversation text;
-     a copy states reaction counts from the group's data-copy-text. */
+  /* Keep reaction groups out of text selection; copy uses data-copy-text. */
   user-select: none;
 }
 .reactions[data-populated],
@@ -345,16 +400,22 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 .reactions:empty {
   margin-top: 0;
 }
-.reactionFallback > span:not([role]) {
+.reactionFallback > [data-reaction] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-half);
   min-width: var(--size-control-sm);
+  max-width: 100%;
   padding-inline: var(--space-2);
   height: calc(var(--size-control-sm) - var(--space-1));
   font-size: var(--text-caption);
   --inline-emoji-size: 0.75rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.reactionFallbackLabel {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -365,7 +426,7 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 }
 .reactionItem,
 .inlineReactionTool,
-.reactionFallback > span:not([role]) {
+.reactionFallback > [data-reaction] {
   border-radius: var(--radius-capsule);
   background: var(--reaction-surface, var(--affordance-reaction));
 }
@@ -392,8 +453,13 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
   max-width: none;
   gap: var(--space-1);
 }
+.reactionFallback .reactionGlyph[data-grouped] {
+  min-width: 0;
+  max-width: 100%;
+}
 .reactionCount {
   @apply text-caption;
+  flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
 .reactionItem [data-reaction] {
@@ -728,7 +794,9 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   min-width: 0;
 }
 /* Soften the scroll edge without reserving a blank strip above the composer. */
-:is(.feed, .threadHistory)[data-jump-visible] + .composerContext::before {
+/* Attributes, not :has(): a :has() here restyles the whole conversation, under
+   its size container, whenever scrolling changes what it might match. */
+:is(.feed, .threadHistoryFrame)[data-jump-visible] + .composerContext::before {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -736,6 +804,13 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   height: var(--space-3);
   background: linear-gradient(to bottom, transparent, var(--surface-panel));
   pointer-events: none;
+}
+/* A thread sheet already fades into its raised surface with DialogBarMaterial.
+   The panel-colored composer fade would paint a second, darker strip over it. */
+[data-details-sheet-surface][data-height="content"]
+  .threadHistoryFrame
+  + .composerContext::before {
+  content: none;
 }
 /* The existing editor owns text; this surface owns only composer layout. */
 .composer {
@@ -798,6 +873,43 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
     );
     margin: 0 auto var(--space-3);
   }
+}
+/* In a view the composer sits in a dock, which takes its place in the layout
+   and holds the sheets opened from the view's rows, drawn around it. */
+.composerDock {
+  --composer-radius: calc(var(--radius-icon-button) + var(--space-1h) + 1px);
+  position: relative;
+  z-index: 2;
+  box-sizing: border-box;
+  min-width: 0;
+  align-self: stretch;
+  flex-shrink: 0;
+  width: min(
+    calc(100% - var(--timeline-aside-width, 0px) - 2 * var(--space-4)),
+    var(--buzz-message-width, 52rem)
+  );
+  margin: 0 auto var(--space-4);
+  /* Beside a docked workspace aside, centered in the history's width. */
+  inset-inline-start: calc(var(--timeline-aside-width, 0px) / -2);
+}
+:where(html[data-message-density="compact"]) .composerDock {
+  width: calc(100% - var(--timeline-aside-width, 0px) - 2 * var(--space-4));
+}
+@media (max-width: 40.625rem) {
+  .composerDock {
+    width: min(
+      calc(100% - 2 * var(--space-3)),
+      var(--buzz-message-width, 52rem)
+    );
+    margin: 0 auto var(--space-3);
+  }
+}
+/* Above a details sheet in its dock, so a reply can be written while
+   reading. */
+.composerDock > .composer {
+  z-index: 2;
+  width: auto;
+  margin: 0;
 }
 .composer[data-editing] {
   overflow: hidden;
@@ -1010,6 +1122,24 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   margin-top: var(--space-half);
   padding-block: var(--space-half);
 }
+/* The summary is the thread's own control, so it sits above
+   the title line's button. */
+.threadTitleSummary {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  display: flex;
+  margin-block: calc(-1 * var(--space-half));
+}
+.threadTitleSummary > [data-thread-summary] {
+  min-height: 0;
+  padding: var(--space-half) var(--space-1h) var(--space-half) var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+  font-weight: var(--type-weight-regular);
+  user-select: none;
+}
 .messageBody [data-reply-connector] {
   margin-inline-start: calc(var(--space-4) + var(--space-3));
   max-width: calc(100% - var(--space-4) - var(--space-3));
@@ -1027,6 +1157,24 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   pointer-events: none;
 }
 
+.threadHistoryFrame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+/* Shown only in a thread sheet, where the reader fades into its raised surface
+   above the reply box. */
+.threadEdgeBottom {
+  position: absolute;
+  z-index: 1;
+  bottom: 0;
+  inset-inline: 0;
+  height: var(--space-6);
+  transform: scaleY(-1);
+  pointer-events: none;
+}
 .threadHistory {
   --message-hover-inset: var(--space-4);
   --timeline-measure: var(--buzz-message-width, 52rem);
@@ -1049,11 +1197,18 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
+/* Beside a docked workspace aside, as in .feed. */
+[data-aside-docked] .threadHistory {
+  padding-inline-end: calc(var(--space-4) + var(--timeline-aside-width));
+}
 /* Compact gives conversations the window's full width, as list layouts do. */
 :where(html[data-message-density="compact"]) :is(.feed, .threadHistory) {
   --timeline-measure: 100%;
   --message-hover-start-inset: var(--space-3);
   padding-inline-start: var(--space-3);
+}
+:where(html[data-message-density="compact"]) .trailingSheet {
+  --timeline-measure: 100%;
 }
 /* Measure loaded rows without painting a scroll position we will replace,
    then fade them in once positioned. */
@@ -1069,14 +1224,17 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .threadHistory[data-positioning] > [data-thread-rows] {
   opacity: 0;
 }
-/* Fills whichever thread area is waiting. The mark waits one state change
-   before appearing, so a thread that loads at once never flashes it. */
+/* Fills whichever message area is waiting. A thread draws nothing in it; a
+   timeline's placeholders wait one state change before appearing, so a read
+   that lands at once never flashes them. */
 .threadLoading {
-  container-type: size;
   flex: 1;
-  display: grid;
-  place-items: center;
-  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: var(--space-8);
+  padding: var(--space-4);
+  color: var(--text-subtle);
   animation: thread-loading-in var(--duration-state) var(--easing-enter)
     var(--duration-state) both;
 }
@@ -1084,20 +1242,21 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   position: absolute;
   inset: 0;
 }
-/* The mark scales with the waiting area: a side pane and a full main pane
-   both read it as the thread's placeholder, not a stray icon. */
-.threadLoading picture {
-  display: block;
-  width: clamp(3.35rem, 16cqmin, 6.7rem);
-  line-height: 0;
+/* A thread sheet sizes to its content, so its waiting area keeps a height of
+   its own under its header rather than filling (and collapsing with) the
+   sheet. */
+[data-details-sheet-surface][data-height="content"] .threadLoading {
+  flex: none;
+  min-height: calc(var(--sheet-header-height) + 4 * var(--space-16));
 }
-.threadLoading img {
-  display: block;
-  width: 100%;
-  height: auto;
+[data-details-sheet-surface][data-height="content"]
+  .threadHistory:has(> .threadLoading) {
+  min-height: calc(var(--sheet-header-height) + 4 * var(--space-16));
 }
-:root[data-color-mode="dark"] .threadLoading picture {
-  filter: invert(1);
+/* A thread sheet's reader runs under its header; so do its placeholders. */
+[data-details-sheet-surface][data-height="content"][data-contained-composer]
+.threadLoading {
+  padding-top: calc(var(--sheet-header-height) + var(--space-3));
 }
 @keyframes thread-loading-in {
   from {
@@ -1254,6 +1413,11 @@ html[data-keyboard-navigation] .fileAttachment:focus-visible {
   gap: var(--space-2);
   margin-top: var(--space-2);
 }
+.fileGroup > div {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
 .fileAttachmentBody {
   flex: 1;
   min-width: 0;
@@ -1399,6 +1563,24 @@ button.mediaPreview {
   object-fit: contain;
   pointer-events: none;
 }
+/* A still of the frame a player was handed, over its video until the video
+   shows that frame itself. */
+.mediaStill {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.mediaStill:empty {
+  display: none;
+}
+.mediaStill > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--surface-inverse);
+}
 .mediaPlay,
 .mediaExpand {
   position: absolute;
@@ -1460,10 +1642,15 @@ button.mediaPreview {
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
 }
+/* A fullscreen viewer is a modal on the dialog layer, so one opened from a
+   dialog is over it: both are portalled to the page, and the later is on
+   top. A dialog opened from a viewer is over it the same way: the viewer's
+   data-dialog-layer puts that dialog's backdrop on this layer too. Toasts,
+   menus and tooltips have their own layers above. */
 .mediaViewerBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--layer-dialog);
   display: grid;
   place-items: center;
   padding: var(--space-8);
@@ -1519,7 +1706,7 @@ button.mediaPreview {
   container: media-review / inline-size;
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--layer-dialog);
   padding: var(--space-6);
   background: var(--overlay);
 }
@@ -1627,6 +1814,7 @@ button.mediaPreview {
   font-weight: var(--text-label--font-weight);
   font-variant-numeric: tabular-nums;
 }
+
 @media (max-width: 50rem) {
   .mediaReviewBackdrop {
     padding: 0;
@@ -1783,6 +1971,11 @@ button.mediaPreview {
 .text :where(p, li),
 .plainText {
   text-wrap-style: pretty;
+}
+/* A plugin's clamped MessageBody shows its lines without the gaps between
+   blocks, so its height cap of that many lines holds as many lines of text. */
+[data-clamped] .text :where(*) {
+  margin-block: 0;
 }
 
 /* Metadata after the body's last line; on its own line after a closing block
@@ -2651,6 +2844,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 
 .mediaPreview[data-video-preview] .mediaVideo,
+.mediaPreview[data-video-preview] .mediaStill,
 .mediaPreview[data-video-preview] .mediaPoster {
   border-radius: inherit;
   clip-path: var(--media-corner-clip, none);
@@ -2889,11 +3083,17 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   pointer-events: none;
 }
 :is(.feed, .threadHistory) .jumpToLatest {
-  top: calc(
-    100% +
-    var(--history-bottom-inset) -
-    var(--space-3) -
-    var(--channel-preview-inset, 0px)
+  /* Above a trailing card's visible top, and at most in the gap Full brief
+     leaves above it. */
+  top: max(
+    calc(var(--space-3) + var(--space-6)),
+    calc(
+      100% +
+      var(--history-bottom-inset) -
+      var(--space-3) -
+      var(--channel-preview-inset, 0px) -
+      var(--timeline-trailing-rest, 0px)
+    )
   );
 }
 
@@ -3115,6 +3315,10 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .messageBubble .text [data-mention-kind] {
   font-weight: var(--type-weight-medium);
   padding-inline: var(--space-1h);
+}
+/* An avatar keeps the same inset before it as above and below it. */
+.messageBubble .text [data-mention-kind][data-mention-avatar] {
+  padding-inline-start: var(--space-half);
 }
 .messageBubble .text :is(pre, .codeBlock, table) {
   border-radius: var(--message-inner-radius);
@@ -3655,18 +3859,30 @@ html[data-keyboard-navigation] .audienceEntry:has(.audienceLine:focus-visible) {
    briefly marks it. A filled bubble takes a see-through layer, chosen like its
    chips, so they stay readable on top. A row without one (membership lines,
    emoji, attachments, tables, diffs) is washed instead; the wash extends into
-   the feed's inset without changing the row's layout box. */
+   the feed's inset without changing the row's layout box. A :has() inside
+   another :has() is invalid and drops the whole rule, so a table's bubble is
+   its own case. */
 .messageHighlight {
   isolation: isolate;
 }
-.messageHighlight:not(
+.messageHighlight:is(
+  :not(
+    :has(
+      > .messageBody
+        > .messageContent
+        .messageBubble:not([data-emoji-only], [data-diff-only])
+    )
+  ),
+  :has(
+    > .messageBody > .messageContent .messageBubble > .text > table:only-child
+  ),
   :has(
     > .messageBody
       > .messageContent
-      .messageBubble:not([data-emoji-only], [data-diff-only]):not(
-        :has(> .text > table:only-child),
-        :has(> .text > table:first-child + .edited:last-child)
-      )
+      .messageBubble
+      > .text
+      > table:first-child
+      + .edited:last-child
   )
 )::after {
   content: "";
@@ -4072,7 +4288,7 @@ html[data-keyboard-navigation] .activityExpansion {
   .messageBubble:has(> :is(.activityBubbleTrigger, .activityBubbleControls)) {
   @apply text-caption;
   border-radius: var(--radius-capsule);
-  background: var(--reaction-surface, var(--affordance-reaction));
+  background: var(--affordance-agent-preview);
   box-shadow: none;
 }
 .messageBubble > .activityBubbleTrigger,
@@ -4339,12 +4555,53 @@ html[data-keyboard-navigation]
    as the chat. */
 @container messages (max-width: 30rem) {
   .relayedHeader > [data-relayed-from]:not([data-relayed-from="dm"]),
-  .relayedHeader > .relayedName:not(.relayedRunItems .relayedName) {
+  .relayedHeader
+    > .relayedName:not(.relayedRunItems .relayedName, [data-thread-title] *) {
     display: none;
   }
 }
 .relayedRun > .relayedHeader > .relayedTime {
   margin-inline-start: auto;
+}
+/* A thread title's line: its title gives up room first, so who started it,
+   its summary and the time stay readable. */
+.threadTitleIcon {
+  flex: none;
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+}
+/* Reactions and the work the title started sit under its text, inside the
+   line's fill: the entry takes the fill from its header and grows to hold
+   them. A jump highlight still shows through. */
+.threadTitleBelow {
+  padding: 0 var(--space-2) var(--space-1) var(--relayed-text-start);
+}
+.relayedRow[data-thread-title]
+  > .relayedEntry:has(> .threadTitleBelow)
+  > .relayedHeader {
+  background: none;
+}
+.relayedRow[data-thread-title]
+  > .relayedEntry:has(> .threadTitleBelow):not(.messageHighlight) {
+  background: var(--affordance-subtle);
+}
+.relayedRow[data-thread-title]
+  > .relayedEntry:has(> .threadTitleBelow):has(> .relayedHeader:hover) {
+  background: var(--affordance-subtle-hover);
+}
+/* The line is one row tall, so its hover toolbar sits above it, as a
+   continuation message's does. */
+@media (hover: hover) and (pointer: fine) {
+  .relayedRow[data-thread-title] .messageActionsSlot {
+    top: 0;
+  }
+}
+.threadTitleText {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-standard);
 }
 /* Points right while closed and down while open, as other disclosures do. */
 .relayedCaret {
@@ -4398,4 +4655,208 @@ html[data-keyboard-navigation]
   font-size: var(--text-caption);
   line-height: var(--text-caption--line-height);
   letter-spacing: var(--text-caption--letter-spacing);
+}
+
+.pinnedMarker {
+  composes: sentFromThread;
+}
+.pinnedMarker > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* A thread sheet's own reply box has taken the composer's place. */
+.composer[data-composer-covered] {
+  visibility: hidden;
+}
+/* Only the reader under a sheet hides its jump control, not the sheet's own.
+   ComposerSheet marks the pane that holds the sheet's dock. */
+[data-holds-sheet] > :not(.composerDock) .jumpToLatest {
+  display: none;
+}
+
+/* In a dialog the reader scrolls below the header and above the bottom inset,
+   so its scrollbar stays off the dialog's rounded corners. */
+.detailsDialogScroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-inline: calc(-1 * var(--dialog-padding));
+  padding-inline: var(--dialog-padding);
+}
+/* The whole message's attachments stand clear of the end of its text. A
+   row's sit closer, under a bubble that has its own padding. */
+.detailsReader > .messageAttachments {
+  margin-top: var(--space-2);
+}
+/* The details reader's sections sit below its dialog title in hierarchy. */
+.detailsReader .text :is(h1, h2) {
+  font-size: var(--text-label);
+  line-height: var(--text-label--line-height);
+  letter-spacing: var(--text-label--letter-spacing);
+}
+.detailsReader .text :is(h3, h4, h5, h6) {
+  font-size: var(--text-label-sm);
+  line-height: var(--text-label-sm--line-height);
+  letter-spacing: var(--text-label-sm--letter-spacing);
+}
+
+/* A details message reads in the chat as its opening brief, at full contrast,
+   then the first line of what follows fading out. The rest waits for the
+   reader; a long brief ends in an ellipsis. */
+.detailsPreview {
+  --details-lines: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+/* Expanded or not, the body takes the bubble's width, so a wide table
+   scrolls inside it rather than widening it. */
+.detailsBody,
+.detailsClip {
+  align-self: stretch;
+  min-width: 0;
+}
+.detailsPreview[data-clipped] .detailsClip {
+  cursor: pointer;
+}
+.detailsClip .text > * {
+  margin-bottom: 0;
+  max-height: calc(
+    var(--details-lines) *
+    var(--text-message) *
+    var(--text-message--line-height)
+  );
+  overflow: hidden;
+}
+.detailsClip .text > p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--details-lines);
+}
+.detailsPreview .detailsClip .text > :is(h1, h2, h3, h4, h5, h6) {
+  margin-bottom: 0;
+  font-size: var(--text-message);
+  line-height: var(--text-message--line-height);
+  letter-spacing: var(--text-message--letter-spacing);
+}
+.detailsPreview
+  .detailsClip
+  .text
+  > :is(h1, h2, h3, h4, h5, h6):first-child
+  + * {
+  margin-top: 0;
+}
+.detailsClip
+  .text
+  > :is(
+    :first-child:not(:is(h1, h2, h3, h4, h5, h6)) + *,
+    :is(h1, h2, h3, h4, h5, h6):first-child + * + *
+  ) {
+  max-height: calc(var(--text-message) * var(--text-message--line-height));
+  margin-block: var(--space-2) 0;
+  mask-image: linear-gradient(to bottom, black, transparent);
+}
+.detailsClip
+  .text
+  > :not(:first-child):not(:first-child + *):not(
+    :is(h1, h2, h3, h4, h5, h6):first-child + * + *
+  ) {
+  display: none;
+}
+.detailsMore {
+  display: flex;
+  margin-top: var(--space-1);
+}
+
+/* Under a thread's quick open, the view's composer stays drawn
+   over the sheet until the thread's reply box takes its place, and its
+   placeholder turns into the reply box's in place. */
+.composer[data-composer-above] {
+  z-index: 2;
+}
+.composer[data-thread-placeholder]
+  .composerInput:has([data-placeholder])::after {
+  content: var(--thread-placeholder);
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: var(--space-1);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-metadata);
+  pointer-events: none;
+  animation: thread-placeholder-in 150ms var(--easing-enter) both;
+}
+.composer[data-thread-placeholder] .composerInput > .channelPlaceholder,
+.composer[data-thread-placeholder] .composerInput [data-placeholder]::before {
+  animation: thread-placeholder-out 150ms var(--easing-enter) forwards;
+}
+@keyframes thread-placeholder-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+@keyframes thread-placeholder-out {
+  to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+/* An agents line's send time, last so it overrides the line layouts above. */
+.audienceTime {
+  @apply text-caption;
+  flex: none;
+  white-space: nowrap;
+  color: var(--text-subtle);
+}
+/* Closed, the time follows its line on the same row. */
+.audienceRow .audienceEntry:has(> .audienceTime):not(:has(.audienceBody)) {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
+  justify-items: start;
+  align-items: start;
+  column-gap: var(--space-2);
+}
+/* Beside its line, the time centres on the line's first text line. */
+.audienceRow
+  .audienceEntry:has(> .audienceTime):not(:has(.audienceBody))
+  > .audienceTime {
+  line-height: calc(var(--text-message) * var(--text-message--line-height));
+}
+/* A narrow row stacks the time under its line. */
+@container (max-width: 30rem) {
+  .audienceRow .audienceEntry:has(> .audienceTime):not(:has(.audienceBody)) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-1);
+  }
+  .audienceRow
+    .audienceEntry:has(> .audienceTime):not(:has(.audienceBody))
+    > .audienceTime {
+    line-height: var(--text-caption--line-height);
+  }
+  .audienceTime {
+    white-space: normal;
+  }
+}
+/* Open, the time heads its body, like a byline. */
+.audienceRow:has(.audienceBody)
+  .audienceEntry:has(> .audienceTime)
+  > .audienceLine {
+  grid-row: 1 / span 2;
+}
+.audienceRow:has(.audienceBody)
+  .audienceEntry:has(> .audienceTime)
+  > .audienceTime {
+  grid-area: 1 / 2;
+}
+.audienceRow:has(.audienceBody)
+  .audienceEntry:has(> .audienceTime)
+  > .audiencePanel {
+  grid-row: 2;
 }

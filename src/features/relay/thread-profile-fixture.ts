@@ -11,7 +11,13 @@ import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
 import type { SavedHead } from "./persistence";
 import type { ReadJournal } from "./read-state-storage";
-import { bounds, message, profile, roster } from "./testing";
+import {
+  bounds,
+  message,
+  nativeSignatureChecks,
+  profile,
+  roster,
+} from "./testing";
 import { connectBrokerTransport } from "./transport";
 
 export const workload = {
@@ -137,8 +143,8 @@ export async function threadSample(
         !filter.depth_limit &&
         (filter.authors || (filter.ids && !filter["#h"])),
     );
-  // Rows and bylines' profile reads share status coverage, so no open asks
-  // for an author's status twice.
+  // Rows and the status reads beside bylines' profile reads share coverage,
+  // so no open asks for an author's status twice.
   const statusAuthors = new Set<string>();
   const statusRead = (filter: ReadFilter | undefined) => {
     if (!filter) return;
@@ -165,9 +171,13 @@ export async function threadSample(
         return;
       }
       assert.equal(request.method, "POST");
-      assert.equal(request.url, "/api/relay/query");
       let body = "";
       for await (const chunk of request) body += chunk;
+      if (request.url === "/api/relay/verify-signatures") {
+        response.end(JSON.stringify(nativeSignatureChecks(JSON.parse(body))));
+        return;
+      }
+      assert.equal(request.url, "/api/relay/query");
       const filters = JSON.parse(body) as ReadFilter[];
       const first = filters[0];
       let events: RelayEvent[];
@@ -180,13 +190,16 @@ export async function threadSample(
         assert.deepEqual(first["#h"], ["a"]);
         assert.equal(first.limit, data.headRows.length);
         events = [...data.headRows, data.head];
+      } else if (first?.kinds?.includes(30623)) {
+        // The channel pin list: none here.
+        assert.deepEqual(first["#h"], ["a"]);
+        events = [];
       } else if (first?.kinds?.includes(30315)) {
         assert.equal(filters.length, 1);
         statusRead(first);
         events = [];
       } else if (first?.kinds?.includes(0)) {
-        assert.ok(filters.length <= 2);
-        statusRead(filters[1]);
+        assert.equal(filters.length, 1);
         assert.ok(
           first.authors?.every((id) =>
             [...data.profiles, data.headProfile].some((p) => p.pubkey === id),
@@ -316,7 +329,8 @@ export async function threadSample(
     await deadline(warmed.promise);
     const setupMs = performance.now() - setupStart;
     const setupRequests = requests.splice(0);
-    assert.equal(setupRequests.length, 3);
+    // Discovery, the head, and its author's profile and status.
+    assert.equal(setupRequests.length, 4);
     assert.ok(
       owner.session.profiling.snapshot().every((span) => span.outcome === "ok"),
       "setup still has pending work",
@@ -406,12 +420,8 @@ export async function threadSample(
           mode === "cold" ? 1 : 0,
         );
         assert.equal(
-          trace.filter(
-            (r) =>
-              r.filters.length === 2 &&
-              !lookup(r.filters) &&
-              !r.filters[0]?.kinds?.includes(0),
-          ).length,
+          trace.filter((r) => r.filters.length === 2 && !lookup(r.filters))
+            .length,
           4,
           "three data pages plus empty continuation",
         );

@@ -17,6 +17,9 @@ import { test, expect } from "./fixture.mjs";
 import { animationsSettled } from "./animations.mjs";
 
 test.use({ historyCounts: { alpha: 0, beta: 0 } });
+// Every case owns its app, browser storage and IPC state. Let workers and
+// shards schedule them independently instead of keeping this long file serial.
+test.describe.configure({ mode: "parallel" });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 // A closed plugin dialog returns to Settings, the only remaining modal.
 async function expectOnlySettings(page) {
@@ -27,6 +30,27 @@ async function openPlugins(page, origin) {
   await page.goto(origin);
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
+}
+// Advance the existing background owner's hourly eligibility without running
+// unrelated repeating timers. Visibility is the owner's normal resume entry point.
+async function refreshBackground(page) {
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setSystemTime(new Date(now + 3_600_001));
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+}
+async function dismissUpdateNotice(page, name) {
+  const notice = page.getByRole("dialog", {
+    name: `Update ${name}`,
+    exact: true,
+  });
+  const toast = page.locator("[data-sonner-toast]").filter({ has: notice });
+  await expect(toast).toHaveAttribute("data-mounted", "true");
+  await animationsSettled(toast, { subtree: true });
+  await toast.hover();
+  await button(notice, "Dismiss plugin update notice").click();
+  await expect(notice).toBeHidden();
 }
 // Native IPC is the boundary fixture; Settings -> manager -> platform adapter are production.
 async function nativeImports(
@@ -88,11 +112,14 @@ async function nativeImports(
                 ...entry,
                 state: !plugin
                   ? "missing"
-                  : plugin.revision === entry.sha256
-                    ? "current"
-                    : plugin.updateSource?.url
-                      ? "outdated"
-                      : "other",
+                  : plugin.source !== "external"
+                    ? "other"
+                    : plugin.revision === entry.sha256
+                      ? "current"
+                      : plugin.updateSource?.url ||
+                          plugin.updateSource?.repository
+                        ? "outdated"
+                        : "other",
               };
             }),
           },
@@ -238,6 +265,10 @@ async function nativeImports(
               ...(command === "plugin_import_url" && {
                 source: args.url,
                 commit: null,
+                candidates: preview.candidates.map((candidate) => ({
+                  ...candidate,
+                  revision: args.sha256,
+                })),
               }),
               token: `preview-${++previewSequence}`,
             };
@@ -1010,8 +1041,8 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   await page.evaluate(() => {
     window.importCategory = "productivity";
   });
-  await page.clock.runFor(5_000);
-  // The open pane detects folder changes without a manual check.
+  await refreshBackground(page);
+  // The background owner supplies the open pane without a manual check.
   await expect(button(page, "Update")).toBeEnabled();
   const updatingPane = page.getByRole("complementary", {
     name: "Example two details",
@@ -1282,7 +1313,8 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   await expect(button(page, "Close plugin details")).toBeFocused();
   await button(page, "Close plugin details").click();
   await expect(button(page, "View Example two details")).toBeFocused();
-  await button(page, "View Example two details").click();
+  await page.keyboard.press("Enter");
+  await expect(pane).toBeVisible();
   await button(page, "More plugin actions").click();
   await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
   await page
@@ -1768,6 +1800,7 @@ for (const source of ["folder", "git"]) {
     page,
     app,
   }) => {
+    await page.clock.install();
     const sample = {
       path: "dist",
       revision: "one",
@@ -1789,6 +1822,7 @@ for (const source of ["folder", "git"]) {
     if (source === "git") {
       await button(page, "Check for updates").click();
     } else {
+      await refreshBackground(page);
       await expect(button(page, "Update")).toBeVisible();
     }
     await page.evaluate(() => {
@@ -1986,6 +2020,151 @@ test("a linked preview can close during acquisition and a later link still opens
   ).toEqual(["first", "next"]);
 });
 
+// App wiring: list discovery must use the native storage adapter without acquiring
+// an installation preview, then hand the update to the existing consent dialog.
+for (const source of ["folder", "git"]) {
+  test(`background ${source} discovery updates Manage plugins before opening details`, async ({
+    page,
+    app,
+  }) => {
+    await page.clock.install();
+    await nativeImports(page, [
+      {
+        path: "dist",
+        revision: "one",
+        manifest: {
+          id: "example.refresh",
+          name: "Refresh example",
+          apiVersion: 1,
+          updates: { defaultEnabled: true },
+        },
+      },
+    ]);
+    await openPlugins(page, app.origin);
+    await button(page, "Add").click();
+    if (source === "git") {
+      await page.getByLabel("Git or GitHub repository").fill("example/plugins");
+      await button(page, "Find plugins").click();
+    } else await button(page, "Browse plugin folder").click();
+    await button(page, "Install plugin").click();
+    await expectOnlySettings(page);
+    // Observe initial discovery before changing the source. This also proves
+    // the real app mounted the background owner, independently of Settings.
+    const sourceReads = () =>
+      page.evaluate(
+        (source) =>
+          window.importCalls.filter(({ command, args }) =>
+            source === "folder"
+              ? command === "plugin_update_check"
+              : command === "plugin_import_git" && args?.checkOnly,
+          ).length,
+        source,
+      );
+    await expect.poll(sourceReads).toBe(1);
+    await closeSettings(page);
+    await page.evaluate(() => {
+      window.importCategory = "productivity";
+    });
+    await refreshBackground(page);
+    await expect.poll(sourceReads).toBe(2);
+    if (source === "git") await dismissUpdateNotice(page, "Refresh example");
+    const readsBeforeOpen = await sourceReads();
+    await openSettings(page);
+    await selectSettingsSection(page, "Manage plugins");
+    await expect(button(page, "Update Refresh example")).toBeVisible();
+    await expect(
+      button(page, "View Refresh example details")
+        .locator("xpath=ancestor::article/..")
+        .locator(".buzz-loading-region"),
+    ).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    expect(await sourceReads()).toBe(readsBeforeOpen);
+    await expect(
+      page.getByRole("complementary", { name: "Refresh example details" }),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () =>
+          window.importCalls.filter(
+            ({ command }) => command === "plugin_import_install",
+          ).length,
+      ),
+    ).toBe(1);
+    await button(page, "Update Refresh example").click();
+    await expect(
+      page.getByRole("dialog", { name: "Update Refresh example", exact: true }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(
+        () =>
+          window.importCalls.filter(
+            ({ command }) => command === "plugin_import_install",
+          ).length,
+      ),
+    ).toBe(1);
+  });
+}
+
+// App wiring: refreshed source revisions cross Settings' detail host and the
+// native adapter without waiting for a second manual check in the pane.
+test("a background Git update refreshes an already open details pane", async ({
+  page,
+  app,
+}) => {
+  await page.clock.install();
+  await nativeImports(page, [
+    {
+      path: "dist",
+      revision: "one",
+      manifest: {
+        id: "example.refresh",
+        name: "Refresh example",
+        apiVersion: 1,
+        updates: { defaultEnabled: true },
+      },
+    },
+  ]);
+  await openPlugins(page, app.origin);
+  await button(page, "Add").click();
+  await page.getByLabel("Git or GitHub repository").fill("example/plugins");
+  await button(page, "Find plugins").click();
+  await button(page, "Install plugin").click();
+  await expectOnlySettings(page);
+  await button(page, "View Refresh example details").click();
+  const pane = page.getByRole("complementary", {
+    name: "Refresh example details",
+    exact: true,
+  });
+  await page.evaluate(() => {
+    window.heldGitCheck = new Promise((resolve) => {
+      window.releaseGitCheck = resolve;
+    });
+  });
+  const check = pane.getByRole("button", { name: "Check for updates" });
+  await check.focus();
+  await page.keyboard.press("Enter");
+  await expect(check).toBeDisabled();
+  await expect(check).toBeFocused();
+  await page.evaluate(() => window.releaseGitCheck());
+  await expect(pane.getByText("Up to date", { exact: true })).toBeVisible();
+  await expect(check).toBeFocused();
+  await page.evaluate(() => {
+    window.importCategory = "productivity";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(
+    pane.getByRole("button", { name: "Update", exact: true }),
+  ).toHaveCount(0);
+  await refreshBackground(page);
+  await expect(
+    pane.getByRole("button", { name: "Update", exact: true }),
+  ).toBeVisible();
+  await expect(pane.getByText("Up to date", { exact: true })).toHaveCount(0);
+  await dismissUpdateNotice(page, "Refresh example");
+  await button(page, "Close plugin details").click();
+  await expect(button(page, "Update Refresh example")).toBeVisible();
+});
+
 const artifactSha =
   "13fca413ba8975075fdec01a0087be6114ace8d935055f7d9ab1d57dd8e706a5";
 const artifactUrl = `https://plugins.example.org/artifacts/example.artifact-${artifactSha}.json`;
@@ -1997,6 +2176,7 @@ const artifactPlugin = [
       name: "Artifact",
       apiVersion: 1,
       host: { files: true },
+      updates: { defaultEnabled: true },
     },
     revision: artifactSha,
   },
@@ -2118,6 +2298,7 @@ test("an artifact link reviews and installs the pinned URL", async ({
   page,
   app,
 }) => {
+  await page.clock.install();
   const link = `buzz://plugin-install?id=example.artifact&url=${encodeURIComponent(artifactUrl)}&sha256=${artifactSha}`;
   await nativeImports(page, artifactPlugin, { warnings: [] }, [link]);
   await servesArtifact(page);
@@ -2143,6 +2324,18 @@ test("an artifact link reviews and installs the pinned URL", async ({
   await expect(updates).toContainText(artifactUrl);
   await expect(updates).toContainText(`SHA-256: ${artifactSha}`);
   await expect(page.getByText(/No saved source/)).toHaveCount(0);
+  await refreshBackground(page);
+  await expect(
+    updates.getByRole("button", { name: "Check for updates", exact: true }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      window.importCalls.filter(
+        ({ command }) =>
+          command === "plugin_update_check" || command === "plugin_import_git",
+      ),
+    ),
+  ).toEqual([]);
   expect(await importCalls(page)).toEqual([
     {
       command: "plugin_import_url",
@@ -2155,90 +2348,67 @@ test("an artifact link reviews and installs the pinned URL", async ({
   ]);
 });
 
-test("a Git-installed plugin reviews its URL self-update and survives requester replacement", async ({
+test("a new pinned URL link updates a URL installation without Git discovery", async ({
   page,
   app,
 }) => {
-  const sample = {
-    ...artifactPlugin[0],
-    code: `export function apply(ctx) {
-      const installer = ctx.reflect.get("pluginInstaller");
-      window.requestMigration = () => {
-        window.migrationOutcome = "pending";
-        installer.requestInstall(${JSON.stringify({ id: "example.artifact", url: artifactUrl, sha256: artifactSha })})
-          .then(result => { window.migrationOutcome = result; });
-      };
-      ctx.effect(() => () => { window.migrationDisposals = (window.migrationDisposals ?? 0) + 1; });
-    }`,
-  };
-  await page.addInitScript((sample) => {
-    window.installedPlugins = [
-      {
-        ...sample,
-        source: "external",
-        enabled: true,
-        revision: "git-revision",
-        previous: null,
-        reloadable: false,
-        error: null,
-        updateSource: {
-          repository: "https://example.com/plugins",
-          reference: "v1",
-          path: ".",
-        },
-      },
-    ];
-  }, sample);
-  await nativeImports(page, [sample], { warnings: [] });
+  await page.clock.install();
+  const link = (sha256) =>
+    `buzz://plugin-install?id=example.artifact&url=${encodeURIComponent(artifactUrl)}&sha256=${sha256}`;
+  await nativeImports(page, artifactPlugin, { warnings: [] }, [
+    link(artifactSha),
+  ]);
   await servesArtifact(page);
   await page.goto(app.origin);
-  await expect
-    .poll(() => page.evaluate(() => typeof window.requestMigration))
-    .toBe("function");
-  await page.evaluate(() => window.requestMigration());
-  const migrationReview = page
-    .getByRole("dialog", { name: "Update Artifact", exact: true })
-    .filter({
-      hasText:
-        "This update switches this plugin from Git to a packaged download.",
-    });
-  await expect(migrationReview).toContainText(artifactUrl);
-  await migrationReview
+  const review = page.getByRole("dialog", {
+    name: "Review Artifact Plugin access",
+    exact: true,
+  });
+  await review
+    .getByRole("button", { name: "Install plugin", exact: true })
+    .click();
+  await expect(review).toBeHidden();
+  const next = "b".repeat(64);
+  await page.evaluate(
+    ({ next, link }) => {
+      window.artifactSha256 = next;
+      window.deliverPluginLink(link);
+    },
+    { next, link: link(next) },
+  );
+  const updateReview = page.getByRole("dialog", {
+    name: "Update Artifact",
+    exact: true,
+  });
+  await expect(updateReview).toBeVisible();
+  await expect(updateReview).toContainText(`SHA-256: ${next}`);
+  await updateReview
     .getByRole("button", { name: "Update", exact: true })
     .click();
-  await expect(migrationReview).toBeHidden();
-  await expect
-    .poll(() => page.evaluate(() => window.migrationOutcome))
-    .toBe("updated");
-  await expect
-    .poll(() => page.evaluate(() => window.migrationDisposals))
-    .toBe(1);
-  await expect(pluginAction(page, "Artifact")).toHaveAccessibleName(
-    "Disable Artifact",
-  );
-  await button(page, "View Artifact details").click();
-  await expect(
-    page.getByRole("region", { name: "Plugin updates", exact: true }),
-  ).toContainText(artifactUrl);
+  await expect(updateReview).toBeHidden();
+  await settingsDialog(page)
+    .getByRole("button", { name: "View Artifact details", exact: true })
+    .click();
+  const updates = page.getByRole("region", {
+    name: "Plugin updates",
+    exact: true,
+  });
+  await expect(updates).toContainText(`SHA-256: ${next}`);
+  await expect(updates).toContainText(artifactUrl);
+  await refreshBackground(page);
   expect(
     await page.evaluate(() =>
-      window.importCalls.filter(({ command }) => command === "plugin_change"),
+      window.importCalls.filter(
+        ({ command }) =>
+          command === "plugin_import_git" || command === "plugin_update_check",
+      ),
     ),
   ).toEqual([]);
-  // Startup may check the installed Git source before this URL migration.
-  const migrationCalls = (await importCalls(page)).filter(
-    ({ command, args }) => command !== "plugin_import_git" || !args?.checkOnly,
-  );
-  expect(migrationCalls).toEqual([
-    {
-      command: "plugin_import_url",
-      args: { url: artifactUrl, sha256: artifactSha },
-    },
-    {
-      command: "plugin_import_install",
-      args: { token: "preview-1", path: "." },
-    },
-  ]);
+  expect(
+    (await importCalls(page)).filter(
+      ({ command }) => command === "plugin_import_install",
+    ),
+  ).toHaveLength(2);
 });
 
 // Native IPC throws Git's own text, as plugin_import_git does when offline.
@@ -3589,4 +3759,319 @@ test("document table paste observes the combined cell budget", async ({
   await expect(rich.getByRole("table")).toHaveCount(0);
   await markdown.click();
   await expect(source).toHaveValue(`${table}\n\n${table}`);
+});
+
+const recordedTest = test.extend({ video: "on" });
+// With no distributor opt-in, a different revision still offers the policy pin.
+recordedTest(
+  "an advisory policy still governs installed updates by default",
+  async ({ page, app }, info) => {
+    await page.addInitScript(
+      ({ manifest, url }) => {
+        window.installedPlugins = [
+          {
+            manifest,
+            source: "external",
+            enabled: false,
+            revision: "b".repeat(64),
+            previous: null,
+            reloadable: true,
+            error: null,
+            updateSource: { url, sha256: "b".repeat(64) },
+          },
+        ];
+      },
+      { manifest: artifactPlugin[0].manifest, url: artifactUrl },
+    );
+    await recommendArtifact(page);
+    await nativeImports(page, artifactPlugin, { warnings: [] });
+    await openRecommendedPlugins(page, app.origin);
+    await expect(button(page, "Review update example.artifact")).toBeVisible();
+    await button(page, "View Artifact details").click();
+    await expect(button(page, "Review update")).toBeVisible();
+    await settingsDialog(page).screenshot({
+      path: info.outputPath("advisory-pinned-update.png"),
+    });
+  },
+);
+
+const installOnlyTest = recordedTest.extend({
+  installOnlyRecommendations: [
+    [{ source: "Example Org", id: "example.artifact" }],
+    { option: true, scope: "worker" },
+  ],
+});
+installOnlyTest.describe("install-only recommendations", () => {
+  installOnlyTest(
+    "a bootstrap retains consent and reappears after removal",
+    async ({ page, app }, info) => {
+      await nativeImports(page, artifactPlugin, { warnings: [] });
+      await recommendArtifact(page);
+      await servesArtifact(page);
+      await openRecommendedPlugins(page, app.origin);
+      await button(page, "Review and install example.artifact").click();
+      const review = page.getByRole("dialog", {
+        name: "Review Artifact Plugin access",
+        exact: true,
+      });
+      await expect(review).toBeVisible();
+      expect(
+        (await importCalls(page)).filter(
+          ({ command }) => command === "plugin_import_install",
+        ),
+      ).toEqual([]);
+      await button(review, "Install plugin").click();
+      await expect(review).toBeHidden();
+      await expect(
+        button(page, "Review and install example.artifact"),
+      ).toHaveCount(0);
+      await expect(
+        settingsDialog(page).getByRole("button", {
+          name: "Manage plugins",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await button(page, "View Artifact details").click();
+      await expect(
+        page.getByRole("region", { name: "Plugin updates", exact: true }),
+      ).toContainText(artifactUrl);
+      await expect(button(page, "Review update")).toHaveCount(0);
+      await button(page, "More plugin actions").click();
+      await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+      await page
+        .getByRole("alertdialog", { name: "Delete Artifact?" })
+        .getByRole("button", { name: "Delete plugin", exact: true })
+        .click();
+      await expect(
+        button(page, "Review and install example.artifact"),
+      ).toBeVisible();
+      await expect(
+        settingsDialog(page).getByRole("button", {
+          name: "Manage plugins 1 recommended plugin",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await closeSettings(page);
+      await button(page, "Your profile").click();
+      await expect(
+        page.getByRole("menuitem", {
+          name: "Plugins 1 recommended plugin",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await openSettings(page);
+      await settingsDialog(page).screenshot({
+        path: info.outputPath("bootstrap-offered-after-removal.png"),
+      });
+    },
+  );
+
+  for (const [label, revision, enabled, updateSource] of [
+    ["pinned", artifactSha, true, { url: artifactUrl, sha256: artifactSha }],
+    [
+      "different disabled URL copy",
+      "b".repeat(64),
+      false,
+      { url: artifactUrl, sha256: "b".repeat(64) },
+    ],
+    [
+      "different disabled Git copy",
+      "b".repeat(64),
+      false,
+      {
+        repository: "https://example.com/plugins",
+        reference: "main",
+        path: ".",
+      },
+    ],
+    [
+      "folder copy",
+      "b".repeat(64),
+      false,
+      { root: "/fixture/plugins", path: "." },
+    ],
+  ]) {
+    installOnlyTest(
+      `an installed ${label} keeps its updates without a competing bootstrap`,
+      async ({ page, app }, info) => {
+        await page.addInitScript(
+          ({ manifest, revision, enabled, updateSource, url, sha256 }) => {
+            window.installedPlugins = [
+              {
+                manifest,
+                source: "external",
+                enabled,
+                revision,
+                previous: null,
+                reloadable: true,
+                error: null,
+                updateSource,
+              },
+              {
+                manifest: { id: "example.other", name: "Other", apiVersion: 1 },
+                source: "external",
+                enabled: false,
+                revision: "b".repeat(64),
+                previous: null,
+                reloadable: true,
+                error: null,
+                updateSource: { url, sha256: "b".repeat(64) },
+              },
+            ];
+            window.managedPolicy = {
+              status: "ready",
+              source: "Example Org",
+              path: "/fixture/managed-plugins.json",
+              problems: [],
+              plugins: [
+                { id: manifest.id, url, sha256 },
+                { id: "example.other", url, sha256 },
+              ],
+            };
+          },
+          {
+            manifest: artifactPlugin[0].manifest,
+            revision,
+            enabled,
+            updateSource,
+            url: artifactUrl,
+            sha256: artifactSha,
+          },
+        );
+        await nativeImports(page, artifactPlugin, { warnings: [] });
+        await openRecommendedPlugins(page, app.origin);
+        await expect(
+          button(page, "Review update example.artifact"),
+        ).toHaveCount(0);
+        await expect(button(page, "Review update example.other")).toBeVisible();
+        await button(page, "View Artifact details").click();
+        await expect(
+          button(page, enabled ? "Disable" : "Enable"),
+        ).toBeVisible();
+        await expect(button(page, "Review update")).toHaveCount(0);
+        const updates = page.getByRole("region", {
+          name: "Plugin updates",
+          exact: true,
+        });
+        if ("url" in updateSource)
+          await expect(updates).toContainText(`SHA-256: ${revision}`);
+        else await expect(button(page, "Check for updates")).toBeVisible();
+        await settingsDialog(page).screenshot({
+          path: info.outputPath("installed-with-unrelated-managed-update.png"),
+        });
+        // The independent update notice can sit above Settings' close button.
+        await activate(button(settingsDialog(page), "Close Settings"));
+        await expect(settingsDialog(page)).toHaveCount(0);
+        await button(page, "Your profile").click();
+        const menu = page.getByRole("menuitem", {
+          name:
+            "repository" in updateSource
+              ? "Plugins 2 recommended plugins"
+              : "Plugins 1 recommended plugin",
+          exact: true,
+        });
+        await expect(menu).toBeVisible();
+        if ("repository" in updateSource) {
+          await menu.click();
+          await expect(
+            page.getByRole("menuitem", {
+              name: "Update Artifact",
+              exact: true,
+            }),
+          ).toBeVisible();
+        }
+      },
+    );
+  }
+
+  installOnlyTest(
+    "a Git-installed plugin reviews its URL self-update and survives requester replacement",
+    async ({ page, app }) => {
+      const sample = {
+        ...artifactPlugin[0],
+        code: `export function apply(ctx) {
+      const installer = ctx.reflect.get("pluginInstaller");
+      window.requestMigration = () => {
+        window.migrationOutcome = "pending";
+        installer.requestInstall(${JSON.stringify({ id: "example.artifact", url: artifactUrl, sha256: artifactSha })})
+          .then(result => { window.migrationOutcome = result; });
+      };
+      ctx.effect(() => () => { window.migrationDisposals = (window.migrationDisposals ?? 0) + 1; });
+    }`,
+      };
+      await page.addInitScript((sample) => {
+        window.installedPlugins = [
+          {
+            ...sample,
+            source: "external",
+            enabled: true,
+            revision: "git-revision",
+            previous: null,
+            reloadable: false,
+            error: null,
+            updateSource: {
+              repository: "https://example.com/plugins",
+              reference: "v1",
+              path: ".",
+            },
+          },
+        ];
+      }, sample);
+      await recommendArtifact(page);
+      await nativeImports(page, [sample], { warnings: [] });
+      await servesArtifact(page);
+      await page.goto(app.origin);
+      await expect
+        .poll(() => page.evaluate(() => typeof window.requestMigration))
+        .toBe("function");
+      await page.evaluate(() => window.requestMigration());
+      const migrationReview = page
+        .getByRole("dialog", { name: "Update Artifact", exact: true })
+        .filter({
+          hasText:
+            "This update switches this plugin from Git to a packaged download.",
+        });
+      await expect(migrationReview).toContainText(artifactUrl);
+      await migrationReview
+        .getByRole("button", { name: "Update", exact: true })
+        .click();
+      await expect(migrationReview).toBeHidden();
+      await expect
+        .poll(() => page.evaluate(() => window.migrationOutcome))
+        .toBe("updated");
+      await expect
+        .poll(() => page.evaluate(() => window.migrationDisposals))
+        .toBe(1);
+      await expect(pluginAction(page, "Artifact")).toHaveAccessibleName(
+        "Disable Artifact",
+      );
+      await button(page, "View Artifact details").click();
+      await expect(
+        page.getByRole("region", { name: "Plugin updates", exact: true }),
+      ).toContainText(artifactUrl);
+      expect(
+        await page.evaluate(() =>
+          window.importCalls.filter(
+            ({ command }) => command === "plugin_change",
+          ),
+        ),
+      ).toEqual([]);
+      // Startup may check the installed Git source before this URL migration.
+      const migrationCalls = (await importCalls(page)).filter(
+        ({ command, args }) =>
+          command !== "plugin_import_git" || !args?.checkOnly,
+      );
+      expect(migrationCalls).toEqual([
+        {
+          command: "plugin_import_url",
+          args: { url: artifactUrl, sha256: artifactSha },
+        },
+        {
+          command: "plugin_import_install",
+          args: { token: "preview-1", path: "." },
+        },
+      ]);
+    },
+  );
 });

@@ -18,6 +18,7 @@ import {
   CANVAS_MAX_EVENT_BYTES,
   LIVE_CANVAS_BYTES,
 } from "../channel-templates/canvas-limits.ts";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";
 /** Durable, caller-owned recovery state committed with the operation. */
@@ -88,6 +89,7 @@ export interface Outbox {
     id: string,
     recovery: OutboxRecovery,
     run: () => Promise<unknown>,
+    dismissAbsent?: boolean,
   ): Promise<void>;
   /** Complete under exact ownership, without joining an independent dismissal. */
   finishRecovery?(id: string, recovery: OutboxRecovery): Promise<void>;
@@ -109,6 +111,10 @@ export interface Outbox {
     recovery?: OutboxRecovery,
     active?: () => boolean,
   ): string;
+  /** `send` that removes these failed or unconfirmed entries in the same
+   * journal write, resolving once that write is durable. They do not count
+   * toward its admission. */
+  replace?(input: OutboxInput, retired: readonly string[]): Promise<string>;
   /** Establish durable recovery, then synchronously consume its source while
    * holding the receipt's shared dismissal lock. */
   recover(
@@ -148,9 +154,11 @@ export interface OutboxStorage {
   load(options?: {
     readOnly?: boolean;
   }): readonly OutgoingEvent[] | Promise<readonly OutgoingEvent[]>;
+  /** Deletes `retired` rows, or rejects without writing if one is gone, has
+   * recovery attached, or is being published in another window. */
   save(
     operations: readonly OutgoingEvent[],
-    options?: { force?: string },
+    options?: { force?: string; retired?: readonly string[] },
   ): void | Promise<void>;
 }
 export class PublishRejected extends Error {
@@ -168,7 +176,45 @@ export class PublishRejected extends Error {
  * device, or the relay asked it to wait. Retrying may succeed. */
 export class PublishNotSent extends PublishRejected {}
 
+/** The relay refuses a reaction as `duplicate:` only while the same author's
+ * reaction with the same content to the same message exists, so the intent
+ * is fulfilled and a retry can only be refused again. Other kinds use
+ * `duplicate:` for conflicts that their callers verify, such as a channel ID
+ * that is already taken. */
+function refusedAsExistingReaction(event: EventData, error: unknown) {
+  return (
+    event.kind === 7 &&
+    error instanceof PublishRejected &&
+    !(error instanceof PublishNotSent) &&
+    (error.reason ?? error.message).startsWith("duplicate:")
+  );
+}
+/** Journals written before these refusals were retired kept them with the
+ * error text shown to the user: failed after a first attempt, or still
+ * unknown after a retry of an unconfirmed send was refused. The socket path
+ * saved the relay's raw reason, and the HTTP path saved it without the
+ * `duplicate:` prefix. */
+const SAVED_EXISTING_REACTION_ERRORS = new Set([
+  "duplicate: reaction already exists",
+  "Reaction already exists",
+]);
+const RETRY_BLOCKED_PREFIX = "Retry blocked: ";
+function storedAsExistingReaction(item: OutgoingEvent) {
+  if (item.event.kind !== 7 || item.recovery) return false;
+  const error = item.error ?? "";
+  if (item.delivery === "failed")
+    return SAVED_EXISTING_REACTION_ERRORS.has(error);
+  if (item.delivery !== "unknown" || !error.startsWith(RETRY_BLOCKED_PREFIX))
+    return false;
+  const refusal = error.slice(RETRY_BLOCKED_PREFIX.length);
+  return SAVED_EXISTING_REACTION_ERRORS.has(refusal);
+}
+
 export { browserOutboxStorage } from "./outbox-storage";
+/** The desktop host's answer to a retry the relay would refuse as too old,
+ * when the event cannot be read back. */
+export const OLD_EVENT_NOT_FOUND =
+  "This event is too old to retry and was not found on the relay. Check the conversation before sending it again.";
 /** Why a held entry restored after reload cannot take a plain retry. */
 export const HELD_RETRY_REFUSED = "Retry this from the plugin that sent it.";
 const abortError = () => new DOMException("Relay session closed", "AbortError");
@@ -196,6 +242,12 @@ const SAVED_BYTES =
   MAX_CONFIRMED +
   PENDING_MESSAGE_BYTES +
   PENDING_CANVAS_BYTES;
+
+// Canvas and recipe saves, which a later save of the same document can retire.
+const RETIRABLE_KINDS = new Set([40100, 30078]);
+
+const EARLIER_SAVE_SENDING =
+  "An earlier save is still sending. Try again in a moment.";
 
 /** One journal owns pending delivery and bounded confirmed retention. Views receive one change stream. */
 export function createOutbox(
@@ -244,7 +296,7 @@ export function createOutbox(
   };
   // In memory, like admission gates; a restored `held` entry has none.
   const sendHolds = new Map<string, (id: string) => Promise<void>>();
-  let snapshot: readonly OutgoingEvent[] = Object.freeze([]);
+  let snapshot: readonly OutgoingEvent[] = freezeArray([]);
   // Hydrated receipts are observations, not delivery owned by this window.
   const restoredReceipts = new Set<string>();
   let visible: readonly OutgoingEvent[] = snapshot;
@@ -295,6 +347,10 @@ export function createOutbox(
     held?: true;
   };
   const attempts = new Map<string, Attempt>();
+  /** Each entry a pending replacement will retire, mapped to that replacement.
+   * Other admissions count a replacement beside its predecessors, so neither
+   * outcome of its write can exceed an allowance. */
+  const swaps = new Map<string, OutgoingEvent>();
   const dismissing = new Map<string, Promise<void>>();
   const lifetime = new AbortController();
   const sendListeners = new Set<SendObserver>();
@@ -375,17 +431,41 @@ export function createOutbox(
     return work;
   }
   const notify = () => {
-    visible = Object.freeze([
+    visible = freezeArray([
       ...completed.entries().map(([, item]) => item),
       ...snapshot,
     ]);
     for (const listener of localListeners) notifyListener(listener);
     for (const listener of listeners) notifyListener(listener);
   };
+  /** Remove an entry whose removal is durable. */
+  const drop = (id: string) => {
+    const dismissed = snapshot.find((item) => item.event.id === id);
+    deliveryWork.delete(id);
+    completed.delete(id);
+    snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
+    notify();
+    if (dismissed)
+      for (const listener of dismissListeners)
+        notifyListener(() => listener(dismissed));
+  };
+  /** Drop entries another window already removed, so a retry stops naming them. */
+  const forgetRemoved = async (ids: ReadonlySet<string>) => {
+    const present = new Set(
+      (await storage.load({ readOnly: true })).map((item) => item.event.id),
+    );
+    for (const id of ids)
+      if (find(id) && !present.has(id)) {
+        storage.forget?.(id);
+        restoredReceipts.delete(id);
+        drop(id);
+      }
+  };
   const persist = (
     id: string,
     action?: "acknowledge" | "dismiss" | "recover",
     addition?: OutgoingEvent,
+    retired?: ReadonlySet<string>,
   ) => {
     const queued = profiling.start("outbox.queue", id);
     const work = durable
@@ -397,6 +477,8 @@ export function createOutbox(
           throw new Error(storageError);
         }
         queued();
+        for (const old of retired ?? [])
+          if (attempts.has(old)) throw new Error(EARLIER_SAVE_SENDING);
         // Hydration may have added restored intent while this commit waited.
         // Commit current state so no intermediate transaction erases that intent.
         const records = [
@@ -414,26 +496,28 @@ export function createOutbox(
                 )
               : visible),
           ...(addition ? [addition] : []),
-        ];
+        ].filter(({ event }) => !retired?.has(event.id));
         return profiling.measureAsync("outbox.persist", id, async () => {
-          if (action === "recover") await storage.save(records, { force: id });
-          else await storage.save(records);
+          try {
+            if (action === "recover")
+              await storage.save(records, { force: id });
+            else if (retired?.size)
+              await storage.save(records, { retired: [...retired] });
+            else await storage.save(records);
+          } catch (error) {
+            if (retired?.size) await forgetRemoved(retired).catch(() => {});
+            throw error;
+          }
           // The replacement joins visible intent only with durable retirement.
           // Other queued saves must never observe two unresolved recovery keys.
-          if (addition) snapshot = Object.freeze([...snapshot, addition]);
-          if (action === "dismiss") {
-            // Commit removal inside the serialized write, before a later save
-            // can capture state. Failed storage never exposes a temporary absence.
-            const dismissed = snapshot.find((item) => item.event.id === id);
-            deliveryWork.delete(id);
-            completed.delete(id);
-            snapshot = Object.freeze(
-              snapshot.filter((item) => item.event.id !== id),
-            );
-            notify();
-            if (dismissed)
-              for (const listener of dismissListeners)
-                notifyListener(() => listener(dismissed));
+          if (addition) snapshot = freezeArray([...snapshot, addition]);
+          // Commit removal inside the serialized write, before a later save
+          // can capture state. Failed storage never exposes a temporary absence.
+          if (action === "dismiss") drop(id);
+          for (const old of retired ?? []) {
+            drop(old);
+            admissionGates.delete(old);
+            sendHolds.delete(old);
           }
           // Release recovery only after its removal is durable, before the next
           // queued save can run. Preserve delivery evidence received during I/O.
@@ -450,7 +534,7 @@ export function createOutbox(
                 !attempts.has(id)
               ) {
                 completed.set(id, cleared);
-                snapshot = Object.freeze(
+                snapshot = freezeArray(
                   snapshot.filter((item) => item.event.id !== id),
                 );
                 notify();
@@ -464,7 +548,7 @@ export function createOutbox(
   };
   const find = (id: string) => snapshot.find((item) => item.event.id === id);
   function replace(item: OutgoingEvent) {
-    snapshot = Object.freeze(
+    snapshot = freezeArray(
       snapshot.map((old) =>
         old.event.id === item.event.id ? Object.freeze(item) : old,
       ),
@@ -501,8 +585,8 @@ export function createOutbox(
     return Object.freeze({
       event: Object.freeze({
         ...event,
-        tags: Object.freeze(
-          event.tags.map((tag: string[]) => Object.freeze([...tag])),
+        tags: freezeArray(
+          event.tags.map((tag: string[]) => freezeArray([...tag])),
         ) as unknown as string[][],
       }),
       ...(signed ? { signed } : {}),
@@ -519,13 +603,23 @@ export function createOutbox(
       ...(item.error ? { error: clip(item.error) } : {}),
     });
   }
+  function retireFulfilled(id: string) {
+    deliveryWork.delete(id);
+    snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
+    notify();
+    void persist(id).catch(() => {});
+  }
   function restore(restored: readonly OutgoingEvent[]) {
     const pending = restored.filter(
       (item) =>
-        (!(item.event.kind === 9000 && item.acknowledged) &&
+        ((!(item.event.kind === 9000 && item.acknowledged) &&
           item.delivery !== "seen") ||
-        !!item.recovery,
+          !!item.recovery) &&
+        !storedAsExistingReaction(item),
     );
+    // Queued behind hydration; the save drops the retired records from disk.
+    if (restored.some(storedAsExistingReaction))
+      void persist("existing-reactions").catch(() => {});
     if (pending.length > MAX_PENDING)
       throw new Error("Saved pending outbox exceeds its budget");
     for (const item of restored)
@@ -538,7 +632,7 @@ export function createOutbox(
       )
         completed.set(item.event.id, item);
     for (const item of pending) restoredReceipts.add(item.event.id);
-    snapshot = Object.freeze([...pending, ...snapshot]);
+    snapshot = freezeArray([...pending, ...snapshot]);
     notify();
   }
   const loadedTiming = profiling.start("outbox.load", "journal");
@@ -697,12 +791,22 @@ export function createOutbox(
       // transport publisher crosses that boundary, including for signed retries.
       if (closed || !find(id)) return;
       signal.throwIfAborted();
-      const receipt = await profiling.measureAsync("send.publish", id, () => {
-        check?.();
-        checkAdmission(id);
-        publishing = true;
-        return Promise.race([writer.publish(signed, signal), aborted]);
-      });
+      const publish = () =>
+        profiling.measureAsync("send.publish", id, () => {
+          check?.();
+          checkAdmission(id);
+          publishing = true;
+          return Promise.race([writer.publish(signed, signal), aborted]);
+        });
+      const receipt = await (storage.lock && RETIRABLE_KINDS.has(signed.kind)
+        ? storage.lock(id, async () => {
+            // Another window may have replaced this save before it took the lock.
+            await forgetRemoved(new Set([id]));
+            if (closed || !find(id)) throw abortError();
+            signal.throwIfAborted();
+            return publish();
+          })
+        : publish());
       if (closed || signal.aborted) return;
       if (awaitsReceipt(signed))
         onReceipt(signed, typeof receipt === "string" ? receipt : undefined);
@@ -710,8 +814,13 @@ export function createOutbox(
       if (latest)
         saveStatus({
           ...latest,
+          // NIP-PM commands are never echoed: the relay's acceptance is their
+          // outcome, and its signed pin list reports the result.
           delivery:
-            latest.delivery === "seen" || attempt.previousDelivery === "seen"
+            latest.delivery === "seen" ||
+            attempt.previousDelivery === "seen" ||
+            signed.kind === 40010 ||
+            signed.kind === 40011
               ? "seen"
               : "accepted",
           error: undefined,
@@ -725,6 +834,14 @@ export function createOutbox(
       if (closed) return;
       if (latest && awaitsReceipt(latest.event))
         onReceipt(latest.signed ?? latest.event, undefined);
+      if (
+        latest &&
+        !latest.recovery &&
+        refusedAsExistingReaction(latest.event, error)
+      ) {
+        retireFulfilled(id);
+        return;
+      }
       const delivery: Delivery | undefined =
         latest &&
         (latest.delivery === "seen" || attempt.previousDelivery === "seen"
@@ -790,9 +907,7 @@ export function createOutbox(
         !observed.recovery
       ) {
         completed.set(id, observed);
-        snapshot = Object.freeze(
-          snapshot.filter((item) => item.event.id !== id),
-        );
+        snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
         notify();
         void persist(id).catch(() => {});
       }
@@ -810,9 +925,33 @@ export function createOutbox(
     { supersedes, ...input }: OutboxInput,
     recovery?: OutboxRecovery,
     active?: () => boolean,
-    replacing?: string,
-    hold?: (id: string) => Promise<void>,
+    {
+      replacing,
+      hold,
+      retiring = [],
+    }: {
+      replacing?: string;
+      hold?: (id: string) => Promise<void>;
+      retiring?: readonly string[];
+    } = {},
   ) {
+    const retired = new Set(retiring);
+    for (const id of retired) {
+      const item = find(id);
+      if (
+        !item ||
+        swaps.has(id) ||
+        attempts.has(id) ||
+        dismissing.has(id) ||
+        item.recovery ||
+        (item.delivery !== "failed" && item.delivery !== "unknown")
+      )
+        throw new Error(EARLIER_SAVE_SENDING);
+    }
+    const kept = [
+      ...snapshot.filter((item) => !retired.has(item.event.id)),
+      ...new Set(swaps.values()),
+    ];
     if (active && !active())
       throw new DOMException("Channel addition cancelled", "AbortError");
     if (closed) throw abortError();
@@ -849,7 +988,7 @@ export function createOutbox(
           : byteSize(input) > OUTBOX_INPUT_MAX_BYTES)
     )
       throw new Error("Message is empty or too large");
-    if (snapshot.length >= MAX_PENDING)
+    if (kept.length >= MAX_PENDING)
       throw new Error(
         "Too many outstanding operations; resolve a pending operation",
       );
@@ -914,8 +1053,8 @@ export function createOutbox(
     };
     const event = Object.freeze({
       ...template,
-      tags: Object.freeze(
-        template.tags.map((tag) => Object.freeze(tag)),
+      tags: freezeArray(
+        template.tags.map((tag) => freezeArray(tag)),
       ) as unknown as string[][],
       id: getEventHash(template),
     });
@@ -926,13 +1065,17 @@ export function createOutbox(
       ...(active ? { guarded: true } : {}),
       ...(hold ? { held: true as const } : {}),
     });
-    admit([...snapshot, operation], event.kind);
+    admit([...kept, operation], event.kind);
     if (active) admissionGates.set(event.id, active);
     if (hold) sendHolds.set(event.id, hold);
     captureSend(event);
-    if (!replacing)
+    // A replacement joins the snapshot only in the write that retires its
+    // predecessors, so no save ever holds both.
+    const deferred = !!replacing || retired.size > 0;
+    for (const id of retired) swaps.set(id, operation);
+    if (!deferred)
       profiling.measure("send.local", event.id, () => {
-        snapshot = Object.freeze([...snapshot, operation]);
+        snapshot = freezeArray([...snapshot, operation]);
         notify();
       });
     const intent = ready.then(() => {
@@ -940,13 +1083,19 @@ export function createOutbox(
       return persist(
         replacing ?? event.id,
         replacing ? "acknowledge" : undefined,
-        replacing ? operation : undefined,
+        deferred ? operation : undefined,
+        retired,
       );
     });
     void intent.catch(() => {
-      if (replacing) deliveryWork.delete(event.id);
+      if (deferred) deliveryWork.delete(event.id);
     });
-    if (replacing)
+    // Committed into the snapshot, or failed and released.
+    const release = () => {
+      for (const id of retired) swaps.delete(id);
+    };
+    void intent.then(release, release);
+    if (deferred)
       void intent.then(
         () => schedule(event.id),
         () => {},
@@ -976,9 +1125,7 @@ export function createOutbox(
         storage.forget?.(id);
         restoredReceipts.delete(id);
         completed.delete(id);
-        snapshot = Object.freeze(
-          snapshot.filter((item) => item.event.id !== id),
-        );
+        snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
         notify();
         // Only dismissal is idempotent. Missing ownership must still fence
         // dependent publication and successful recovery completion.
@@ -1017,7 +1164,7 @@ export function createOutbox(
       if (local && local.event.id !== shared?.event.id) {
         restoredReceipts.delete(local.event.id);
         storage.forget?.(local.event.id);
-        snapshot = Object.freeze(snapshot.filter((item) => item !== local));
+        snapshot = freezeArray(snapshot.filter((item) => item !== local));
         notify();
       }
       return shared;
@@ -1059,7 +1206,7 @@ export function createOutbox(
               ];
               admit(next, item.event.kind);
               restoredReceipts.add(id);
-              snapshot = Object.freeze(next);
+              snapshot = freezeArray(next);
               notify();
             },
             flush,
@@ -1136,7 +1283,7 @@ export function createOutbox(
           item.event.kind,
         );
         completed.delete(id);
-        snapshot = Object.freeze([
+        snapshot = freezeArray([
           ...snapshot.filter((entry) => entry.event.id !== id),
           retained,
         ]);
@@ -1193,7 +1340,9 @@ export function createOutbox(
             );
           const input = replacement?.input();
           if (input) {
-            const next = enqueue(input, item.recovery, undefined, id);
+            const next = enqueue(input, item.recovery, undefined, {
+              replacing: id,
+            });
             await next.persisted;
             replacement?.queued(next.id);
           } else await persist(id, "acknowledge");
@@ -1228,7 +1377,12 @@ export function createOutbox(
       hold: (id: string) => Promise<void>,
       recovery?: OutboxRecovery,
       active?: () => boolean,
-    ) => enqueue(input, recovery, active, undefined, hold).id,
+    ) => enqueue(input, recovery, active, { hold }).id,
+    async replace(input: OutboxInput, retired: readonly string[]) {
+      const next = enqueue(input, undefined, undefined, { retiring: retired });
+      await next.persisted;
+      return next.id;
+    },
     retry(
       id: string,
       active?: () => boolean,
@@ -1339,7 +1493,7 @@ export function createOutbox(
           (awaitsReceipt(event) && attempts.has(event.id)) ||
           find(event.id)?.recovery
         ) {
-          snapshot = Object.freeze(
+          snapshot = freezeArray(
             snapshot.map((item) =>
               item.event.id === event.id
                 ? Object.freeze({
@@ -1361,7 +1515,7 @@ export function createOutbox(
             }),
           );
       }
-      snapshot = Object.freeze(
+      snapshot = freezeArray(
         snapshot.filter(
           (item) =>
             !byId.has(item.event.id) ||
