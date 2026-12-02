@@ -945,6 +945,8 @@ export class AgentRunners {
   private readonly stopped: Interrupted;
   /** The agents whose `left` the owner chose to resume. */
   private resuming = new Set<string>();
+  /** The agents whose `left` holds turns a change of harness stopped. */
+  private switched = new Set<string>();
   private workingNow = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -976,6 +978,10 @@ export class AgentRunners {
       Object.keys(this.left).filter((key) => !this.resuming.has(key)),
     );
   }
+  /** Whether a change of harness stopped some of `key`'s interrupted turns. */
+  interruptedBySwitch(key: AgentKey) {
+    return this.switched.has(key);
+  }
   /** The mentions the app left `key` working on, each with its channel or
    * "" without one. */
   interruptedTurns(key: AgentKey): Readonly<Record<string, string>> {
@@ -998,6 +1004,7 @@ export class AgentRunners {
     for (const key of keys) {
       const { [key]: turns, ...rest } = this.left;
       if (!turns || !this.runs(key)) continue;
+      this.switched.delete(key);
       const agent = this.host.agent(key);
       if (agent)
         this.host.abandonFollowUps?.(agent, interruptedChannels(turns));
@@ -2180,6 +2187,7 @@ export class AgentRunners {
       return;
     const { [runner.key]: _, ...rest } = this.left;
     this.left = rest;
+    this.switched.delete(runner.key);
     const channels = interruptedChannels(left);
     const ids = Object.keys(channels);
     if (!runner.type.resumes) {
@@ -2297,6 +2305,16 @@ export class AgentRunners {
       ...this.turns,
       [key]: { ...this.turns[key], [id]: entry },
     });
+  }
+  /** Keeps the saved turn `id` that a change of harness stopped for the owner
+   * to resume or forget, as one the app left working. */
+  private leave(key: AgentKey, id: string) {
+    const entry = this.turns[key]?.[id];
+    if (entry === undefined) return;
+    this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
+    this.switched.add(key);
+    // Asked again, though the owner resumed earlier turns.
+    this.resuming.delete(key);
   }
   private unmark(key: AgentKey, ids: readonly string[]) {
     const { [key]: turns = {}, ...rest } = this.turns;
@@ -4483,13 +4501,14 @@ export class AgentRunners {
     };
     let holds = 1;
     let outcome: WorkOutcome = { ok: true };
+    const halted = runner.turns.signal;
     let stopped!: () => void;
     const settled = new Promise<void>((resolve) => {
       stopped = resolve;
     });
     runner.working++;
     this.noteWorking();
-    const stop = () => {
+    const stop = (switched = false) => {
       if (holds < 0) return;
       holds = -1;
       stopped();
@@ -4497,11 +4516,13 @@ export class AgentRunners {
       runner.working--;
       this.noteWorking();
       typing?.();
-      if (resumable) this.unmark(runner.key, [resumable]);
+      if (!resumable) return;
+      if (switched) this.leave(runner.key, resumable);
+      else this.unmark(runner.key, [resumable]);
     };
     const abort = () => {
       work?.remove();
-      stop();
+      stop(halted.aborted && !runner.controller.signal.aborted);
     };
     lifetime.addEventListener("abort", abort, { once: true });
     const release = (result?: unknown) => {
