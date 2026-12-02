@@ -1,5 +1,6 @@
 // The credential form native opens, from production-built bytes. A fake
 // native adapter stands in for Tauri's IPC; nothing here is a native capture.
+import react from "@vitejs/plugin-react";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -9,6 +10,8 @@ import { extname, join, normalize } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test as base } from "./playwright-test.mjs";
+import { build, preview } from "./vite-server.mjs";
+import { watchPageErrors } from "./page-errors.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const vite = pathToFileURL(
@@ -162,10 +165,14 @@ const calls = (page, command) =>
 test("saves a value only through native and shows native's destination", async ({
   page,
   entry,
-}) => {
+}, testInfo) => {
   const VALUE =
     "A credential must be 1–512 visible ASCII characters, with no spaces";
   await openForm(page, entry, { refuse: [VALUE] });
+  await page.screenshot({
+    path: testInfo.outputPath("form-ready.png"),
+    animations: "disabled",
+  });
   await expect(
     page.getByText("Sent only to https://api.example.test"),
   ).toBeVisible();
@@ -180,6 +187,10 @@ test("saves a value only through native and shows native's destination", async (
   await expect(page.getByRole("alert")).toHaveText(VALUE);
   await expect(field).toHaveValue("");
   await expect(field).toBeFocused();
+  await page.screenshot({
+    path: testInfo.outputPath("form-refused.png"),
+    animations: "disabled",
+  });
 
   await field.fill("sk-test-123");
   await page.getByRole("button", { name: "Save" }).click();
@@ -227,12 +238,16 @@ test("a whole paste goes to native, and the page empties it while native works",
 test("a form that lost its context can still close itself", async ({
   page,
   entry,
-}) => {
+}, testInfo) => {
   await fakeNative(page, { lost: "This form is no longer open" });
   await page.goto(entry.url);
   await expect(page.getByRole("alert")).toHaveText(
     "This form is no longer open",
   );
+  await page.screenshot({
+    path: testInfo.outputPath("form-lost-context.png"),
+    animations: "disabled",
+  });
   await page.getByRole("button", { name: "Close" }).click();
   expect(await calls(page, "plugin_host_secret_cancel")).toEqual([
     { command: "plugin_host_secret_cancel", args: {} },
@@ -353,3 +368,297 @@ test("the built form loads its own bundle and can reach nothing else", async ({
     expect(violations).toContain(directive);
   expect(entry.unexpected).toEqual([]);
 });
+
+// Settings' credential rows, from production-built bytes of a test page: the
+// real rows and status adapter, with real browser input. Native IPC is faked
+// at its boundary, and this isn't the full Settings page or a native capture.
+const settings = test.extend({
+  rows: [
+    // biome-ignore lint/correctness/noEmptyPattern: Playwright reads a fixture's dependencies from this pattern.
+    async ({}, use) => {
+      const directory = await mkdtemp(join(tmpdir(), "buzz-credential-rows-"));
+      let server;
+      try {
+        const config = {
+          root,
+          mode: "production",
+          configFile: false,
+          envFile: false,
+          logLevel: "error",
+          plugins: [react()],
+          build: {
+            outDir: join(directory, "dist"),
+            emptyOutDir: true,
+            target: "esnext",
+            rollupOptions: {
+              input: join(root, "tests/browser/credential-entry.html"),
+            },
+          },
+        };
+        await build(config);
+        server = await preview({
+          ...config,
+          preview: { host: "127.0.0.1", port: 0, strictPort: true },
+        });
+        const { port } = server.httpServer.address();
+        await use(
+          `http://127.0.0.1:${port}/tests/browser/credential-entry.html`,
+        );
+      } finally {
+        if (server)
+          await new Promise((resolve) => server.httpServer.close(resolve));
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+    { scope: "worker" },
+  ],
+});
+
+const OPEN = "plugin_host_secret_open_entry";
+const BUSY = "Saved plugin credentials are in use";
+
+/** Native's stand-in: a form stays open until the test settles it, unless
+ * `__instant` answers at once. Status comes from `__status`, and notices
+ * go to listeners as Tauri's event plugin delivers them. */
+async function openSettings(
+  page,
+  rows,
+  { mode = "light", viewer = "ready" } = {},
+) {
+  const errors = watchPageErrors(page);
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    window.__calls = [];
+    window.__held = [];
+    window.__instant = {};
+    window.__status = { api: "missing", other: "saved" };
+    // How many listen attempts native refuses before one succeeds.
+    window.__refuseListen = Number(
+      new URLSearchParams(location.search).get("refuseListen") ?? 0,
+    );
+    window.__unexpected = [];
+    const callbacks = new Map();
+    window.__listeners = new Map();
+    window.__notify = (payload) => {
+      for (const [id, handler] of window.__listeners)
+        callbacks.get(handler)?.({
+          event: "plugin-credential-status-invalidated",
+          id,
+          payload,
+        });
+    };
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: (_event, id) => window.__listeners.delete(id),
+    };
+    let next = 0;
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (callback) => {
+        callbacks.set(++next, callback);
+        return next;
+      },
+      invoke: (command, args) => {
+        window.__calls.push({ command, args });
+        if (command === "plugin:event|listen") {
+          if (window.__refuseListen > 0) {
+            window.__refuseListen -= 1;
+            return Promise.reject("Buzz couldn’t listen for changes");
+          }
+          window.__listeners.set(++next, args.handler);
+          return Promise.resolve(next);
+        }
+        if (command === "plugin:event|unlisten") return Promise.resolve();
+        if (command === "plugin_host_secret_status")
+          return Promise.resolve(window.__status[args.slot] ?? "missing");
+        if (command === "plugin_host_secret_open_entry") {
+          if (command in window.__instant)
+            return Promise.resolve(window.__instant[command]);
+          return new Promise((resolve, reject) =>
+            window.__held.push({ command, resolve, reject }),
+          );
+        }
+        window.__unexpected.push(command);
+        return Promise.reject(`Unexpected ${command}`);
+      },
+    };
+  });
+  await page.goto(`${rows}?mode=${mode}&viewer=${viewer}`);
+  if (viewer === "ready") {
+    await expect(
+      page.getByRole("button", { name: "Set API key" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Replace Other key" }),
+    ).toBeVisible();
+  }
+  return errors;
+}
+const opened = (page) =>
+  page.evaluate(
+    (command) =>
+      window.__calls
+        .filter((call) => call.command === command)
+        .map((call) => call.args),
+    OPEN,
+  );
+/** Settles the oldest open form as native would. */
+const settle = (page, answer) =>
+  page.evaluate((answer) => {
+    const form = window.__held.shift();
+    if (!form) throw new Error("No form is open");
+    if ("error" in answer) form.reject(answer.error);
+    else form.resolve(answer.value);
+  }, answer);
+const target = (slot) => ({ id: "example.one", revision: "rev", slot });
+const settingsRows = (page) => page.getByRole("region", { name: "Settings" });
+const statusReads = (page, slot) =>
+  page.evaluate(
+    (slot) =>
+      window.__calls.filter(
+        (call) =>
+          call.command === "plugin_host_secret_status" &&
+          call.args.slot === slot,
+      ).length,
+    slot,
+  );
+/** Native's notice that a slot's status changed, for this plugin by default. */
+const notify = (page, change = {}) =>
+  page.evaluate(
+    (change) =>
+      window.__notify({
+        viewer: "a".repeat(64),
+        id: "example.one",
+        revision: "rev",
+        slot: "api",
+        ...change,
+      }),
+    change,
+  );
+const listeners = (page) => page.evaluate(() => window.__listeners.size);
+const setStatus = (page, state) =>
+  page.evaluate((state) => {
+    window.__status.api = state;
+  }, state);
+
+settings(
+  "Settings reads a slot again when native says it changed, wherever its form ended",
+  async ({ page, rows }) => {
+    const errors = await openSettings(page, rows);
+    const settings = settingsRows(page);
+    const set = settings.getByRole("button", { name: "Set API key" });
+    const replace = settings.getByRole("button", { name: "Replace API key" });
+    await expect.poll(() => listeners(page)).toBe(1);
+
+    // Changed elsewhere: native's notice is the only thing that says so.
+    await setStatus(page, "saved");
+    await expect(set).toBeVisible();
+    await notify(page);
+    await expect(replace).toBeVisible();
+
+    // Another identity, plugin, revision or slot reads nothing. A notice
+    // for the other slot, sent after them, shows they were all handled.
+    await setStatus(page, "missing");
+    const api = await statusReads(page, "api");
+    const other = await statusReads(page, "other");
+    for (const change of [
+      { viewer: "b".repeat(64) },
+      { id: "example.two" },
+      { revision: "old" },
+      { slot: "undeclared" },
+    ])
+      await notify(page, change);
+    await notify(page, { slot: "other" });
+    await expect.poll(() => statusReads(page, "other")).toBe(other + 1);
+    expect(await statusReads(page, "api")).toBe(api);
+    await expect(replace).toBeVisible();
+    await notify(page);
+    await expect(set).toBeVisible();
+
+    // Settings closed while its form is open: reopened, it reads the slot,
+    // listens once, and hears how that form ended.
+    await set.click();
+    await expect.poll(() => opened(page)).toEqual([target("api")]);
+    await settings.getByRole("button", { name: "Close Settings" }).click();
+    await expect.poll(() => listeners(page)).toBe(0);
+    await settings.getByRole("button", { name: "Open Settings" }).click();
+    await expect(set).toBeEnabled();
+    await expect.poll(() => listeners(page)).toBe(1);
+
+    // That form is still open: this Settings' press only brings it forward
+    // and reports nothing.
+    await page.evaluate(() => {
+      window.__instant.plugin_host_secret_open_entry = null;
+    });
+    await set.click();
+    await expect.poll(() => opened(page)).toHaveLength(2);
+    await expect(set).toBeEnabled();
+    await expect(settings.getByText("Not set", { exact: true })).toBeVisible();
+    await setStatus(page, "saved");
+    await settle(page, { value: "saved" });
+    await notify(page);
+    await expect(replace).toBeVisible();
+
+    // A remounted view listens once; the old view's listener is gone.
+    await settings.getByRole("button", { name: "Remount Settings" }).click();
+    await expect(replace).toBeVisible();
+    await expect.poll(() => listeners(page)).toBe(1);
+    await setStatus(page, "missing");
+    await notify(page);
+    await expect(set).toBeVisible();
+    expect(await page.evaluate(() => window.__unexpected)).toEqual([]);
+    expect(errors.unexplained()).toEqual([]);
+  },
+);
+
+for (const colorScheme of ["light", "dark"]) {
+  settings(
+    `shows Settings' identity, listening and action failures (${colorScheme})`,
+    async ({ page, rows }, testInfo) => {
+      const preview = (name) =>
+        settingsRows(page).screenshot({
+          path: testInfo.outputPath(`settings-${name}-${colorScheme}.png`),
+        });
+      const errors = await openSettings(page, rows, {
+        mode: colorScheme,
+        viewer: "none",
+      });
+      const settings = settingsRows(page);
+      // No identity yet: nothing is read or offered.
+      await expect(
+        settings.getByText("Set up your identity first"),
+      ).toHaveCount(2);
+      await expect(settings.getByRole("button", { name: /^Set / })).toHaveCount(
+        0,
+      );
+      expect(await statusReads(page, "api")).toBe(0);
+      await preview("identity");
+
+      // Native refuses to listen once: Settings says so, still reads, and
+      // Try again listens.
+      await page.goto(
+        `${rows}?mode=${colorScheme}&viewer=ready&refuseListen=1`,
+      );
+      const alert = settings.getByRole("alert");
+      await expect(alert).toHaveText(
+        "Changes from credential forms won’t show here: Buzz couldn’t listen for changes",
+      );
+      await expect(
+        settings.getByRole("button", { name: "Set API key" }),
+      ).toBeVisible();
+      await preview("unobserved");
+      await settings.getByRole("button", { name: "Try again" }).click();
+      await expect(alert).toHaveCount(0);
+      await expect.poll(() => listeners(page)).toBe(1);
+
+      // A form's failure stays beside the status read after it.
+      const set = settings.getByRole("button", { name: "Set API key" });
+      await set.click();
+      await expect(set).toBeDisabled();
+      await settle(page, { error: BUSY });
+      await expect(settings.getByText(`${BUSY} · Not set`)).toBeVisible();
+      await expect(set).toBeEnabled();
+      await preview("action-error");
+      expect(await page.evaluate(() => window.__unexpected)).toEqual([]);
+      expect(errors.unexplained()).toEqual([]);
+    },
+  );
+}
