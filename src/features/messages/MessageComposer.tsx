@@ -280,6 +280,20 @@ function subscribeSaving(listener: () => void) {
 function draftSaving(session: ComposerSession, key: string) {
   return !!savingDrafts.get(session)?.get(key);
 }
+// A held save's failure, kept until a composer for its draft shows it, so a
+// composer that reopens after the save failed still says why its draft is
+// back. Memory only, like the saving marks.
+const failedSaves = new WeakMap<ComposerSession, Map<string, string>>();
+function saveFailure(session: ComposerSession, key: string) {
+  return failedSaves.get(session)?.get(key);
+}
+function takeSaveFailure(session: ComposerSession, key: string) {
+  const failure = saveFailure(session, key);
+  if (failure === undefined) return;
+  failedSaves.get(session)?.delete(key);
+  for (const listener of savingListeners) listener();
+  return failure;
+}
 /** Marks a draft as saving until `save` settles, mounted composer or not. */
 function holdWhileSaving<T>(
   session: ComposerSession,
@@ -300,7 +314,18 @@ function holdWhileSaving<T>(
     else held.delete(key);
     for (const listener of savingListeners) listener();
   };
-  save.then(release, release);
+  save.then(release, (reason: unknown) => {
+    let failures = failedSaves.get(session);
+    if (!failures) {
+      failures = new Map();
+      failedSaves.set(session, failures);
+    }
+    failures.set(
+      key,
+      reason instanceof Error ? reason.message : String(reason),
+    );
+    release();
+  });
   return save;
 }
 type RecoveredSend = {
@@ -736,6 +761,16 @@ function Composer({
   const savingFollowUp = useSyncExternalStore(subscribeSaving, () =>
     draftSaving(session, recoveryKey),
   );
+  // A held save that failed, here or while this draft's chat was closed. The
+  // draft stays on screen; this composer says why.
+  const failedSave = useSyncExternalStore(subscribeSaving, () =>
+    saveFailure(session, recoveryKey),
+  );
+  useEffect(() => {
+    if (failedSave === undefined) return;
+    const failure = takeSaveFailure(session, recoveryKey);
+    if (failure !== undefined) setError(failure);
+  }, [failedSave, session, recoveryKey]);
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
     if (submission) return;
@@ -4823,6 +4858,7 @@ function Composer({
                   (!!editing.target && (editing.locked || editDisabled)) ||
                   admitting ||
                   sending ||
+                  (!editing.target && savingFollowUp) ||
                   submission?.disabled ||
                   (!editing.target && forwarded.blocked) ||
                   (!editing.target && attachments.blocked) ||

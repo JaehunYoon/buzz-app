@@ -154,6 +154,14 @@ export function followUpStorage(scope: string) {
       )
         throw new Error("Could not save queued message delivery. Try again.");
     },
+    /** Where a row stands, from a single read of its record. */
+    state(id: string): "absent" | "queued" | "sending" {
+      const saved = readView<SavedFollowUp | null>(scope, key(id), null);
+      if (saved) return saved.sending === true ? "sending" : "queued";
+      if (viewRevision(scope, key(id)) === undefined)
+        throw new Error("Queued message storage is unavailable. Try again.");
+      return "absent";
+    },
     isSending(id: string) {
       return (
         readView<SavedFollowUp | null>(scope, key(id), null)?.sending === true

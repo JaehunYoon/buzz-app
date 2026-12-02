@@ -3939,3 +3939,157 @@ it("says a stale window's Remove came too late when the outbox still holds the s
   ).toBe("status");
   expect(screen.queryByText("This message is no longer queued.")).toBe(null);
 });
+
+it("reports the outcome of a second stale Remove after a previous Remove was too late", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const nextId = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getAllByRole("button", {
+    name: "Remove queued message",
+  })[0] as HTMLButtonElement;
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  open();
+  // The send lands and the row's normal cleanup removes it everywhere.
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot().map((row) => row.id)).toEqual([nextId]),
+  );
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id, nextId]);
+  expect(remove.isConnected).toBe(true);
+  // This window's outbox still holds the send's receipt, so it knows.
+  const receipt = (await first.owner.outbox.recovery(
+    followUpRecovery(id).key,
+  )) ?? { event: { id: "sent" } };
+  Object.assign(second.session, {
+    outbox: {
+      ...second.session.outbox,
+      recovery: async (key: string) =>
+        key === followUpRecovery(id).key ? receipt : undefined,
+    },
+  });
+  fireEvent.click(remove);
+  await vi.waitFor(() =>
+    expect(second.queue.snapshot().map((row) => row.id)).toEqual([nextId]),
+  );
+  expect(
+    (
+      await screen.findByText("Already sending, so it can’t be removed.")
+    ).getAttribute("role"),
+  ).toBe("status");
+  await first.queue.remove(nextId);
+  expect(followUpStorage(scope).has(nextId)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([nextId]);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Remove queued message" }),
+  );
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(
+    (await screen.findByText("This message is no longer queued.")).getAttribute(
+      "role",
+    ),
+  ).toBe("status");
+  expect(screen.queryByText("Already sending, so it can’t be removed.")).toBe(
+    null,
+  );
+});
+
+it("reports a late Remove when cleanup occurs between the existence and sending reads", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  await admitted();
+  const second = fixture();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: second.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  await first.owner.ready;
+  // The first window's send waits in the outbox while the second's Remove
+  // is clicked: the message is already handed off.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const outbox = { ...first.owner.outbox };
+  const recover = outbox.recover.bind(outbox);
+  vi.spyOn(outbox, "recover").mockImplementation(async (...args) => {
+    await gate;
+    return recover(...args);
+  });
+  Object.assign(first.session, { outbox });
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+  const remove = screen.getByRole("button", { name: "Remove queued message" });
+  expect((remove as HTMLButtonElement).disabled).toBe(false);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const getItem = Storage.prototype.getItem;
+  const read = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      const value = getItem.call(this, key);
+      if (key === rowKey) {
+        read.mockRestore();
+        // Window B observes the row, then window A clears its queue record
+        // before B's second read. A still owns the row lock.
+        expect(JSON.parse(value ?? "null")?.sending).toBe(true);
+        this.removeItem(rowKey);
+        open();
+      }
+      return value;
+    });
+  fireEvent.click(remove);
+  await vi.waitFor(() => expect(first.queue.snapshot()).toEqual([]));
+  await vi.waitFor(() => expect(second.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(first.publish).toHaveBeenCalledOnce();
+  // The click was not silent, and its answer outlives the row. Once the
+  // receipt is gone this window cannot tell a send from a Remove elsewhere,
+  // so the note is neutral.
+  expect(screen.getByRole("status")).toBeTruthy();
+});

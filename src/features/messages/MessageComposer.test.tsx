@@ -20167,3 +20167,31 @@ it("unlocks the composer once a background attachment has queued", async () => {
   await waitFor(() => expect(h.input().readOnly).toBe(false));
   expect(screen.queryByText("Saving…")).toBeNull();
 });
+
+it("reports a failed queue save in the reopened composer", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.remount();
+  expect(screen.getByText("Saving…")).toBeInTheDocument();
+  await act(async () => settle(false));
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(screen.queryByText("Saving…")).toBeNull();
+  expect(
+    screen.queryByText("Could not save the queued message."),
+  ).toBeInTheDocument();
+});
+
+it("disables Send while the reopened draft is read-only", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.remount();
+  expect(h.input().readOnly).toBe(true);
+  const send = screen.getByRole("button", { name: "Send message" });
+  const disabledWhileSaving = (send as HTMLButtonElement).disabled;
+  await act(async () => settle(true));
+  expect(disabledWhileSaving).toBe(true);
+});
