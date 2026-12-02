@@ -326,8 +326,11 @@ it("takes repository, pull request, issue and commit links from Links, which kee
     expect(icon(both.container)).toHaveAttribute("data-pr-state", "open"),
   );
   // The state describes the link; the link keeps its authored name, not the
-  // title read with the state.
-  expect(anchor).toHaveAttribute("aria-description", "Pull request, open");
+  // title read with the state. The description reaches the link a render
+  // after the state, so it's waited for too.
+  await waitFor(() =>
+    expect(anchor).toHaveAttribute("aria-description", "Pull request, open"),
+  );
   expect(screen.getByRole("link", { name: "Fix the lab" })).toBe(anchor);
   expect(anchor).not.toHaveTextContent("A useful change");
   cleanup();
@@ -384,7 +387,12 @@ it("shares one PR badge state across anchors and subpages while keeping each ful
     const anchor = screen.getByRole("link", { name: url });
     expect(anchor).toHaveAttribute("href", url);
     expect(anchor).toHaveAttribute("data-link-renderer", "buzz.github/pull");
-    expect(anchor).toHaveAttribute("aria-description", "Pull request, merged");
+    await waitFor(() =>
+      expect(anchor).toHaveAttribute(
+        "aria-description",
+        "Pull request, merged",
+      ),
+    );
     fireEvent.click(anchor);
     expect(onOpenLink).toHaveBeenLastCalledWith(url);
   }
@@ -421,7 +429,10 @@ it("names a pasted pull request link by its repository and number, then the titl
   );
   // The title arrives with the state, from the one read the icon makes.
   expect(anchor).toHaveAccessibleName("buzz-app#8 · Fix the lab");
-  expect(anchor).toHaveAttribute("aria-description", "Pull request, merged");
+  // Its description reaches the link a render after the state.
+  await waitFor(() =>
+    expect(anchor).toHaveAttribute("aria-description", "Pull request, merged"),
+  );
   // The owner the name leaves out is in the URL its tooltip shows.
   expect(anchor).toHaveAttribute("title", raw);
   expect(fetch).toHaveBeenCalledOnce();
