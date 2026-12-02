@@ -761,16 +761,12 @@ function Composer({
   const savingFollowUp = useSyncExternalStore(subscribeSaving, () =>
     draftSaving(session, recoveryKey),
   );
-  // A held save that failed, here or while this draft's chat was closed. The
-  // draft stays on screen; this composer says why.
+  // A held save that failed, here, while this draft's chat was closed, or
+  // while its composer was hidden. The draft stays on screen; the composer
+  // says why once it is shown.
   const failedSave = useSyncExternalStore(subscribeSaving, () =>
     saveFailure(session, recoveryKey),
   );
-  useEffect(() => {
-    if (failedSave === undefined) return;
-    const failure = takeSaveFailure(session, recoveryKey);
-    if (failure !== undefined) setError(failure);
-  }, [failedSave, session, recoveryKey]);
   const sendPending = useBackgroundSendPending(session, recoveryKey);
   const [accepted, setAccepted] = useState(() => {
     if (submission) return;
@@ -1011,6 +1007,13 @@ function Composer({
   );
   const valueRef = useRef(value);
   const draftAtRevision = useRef(value);
+  // Only a composer the user can see takes the failure. A hidden tab's
+  // composer leaves it for whichever one shows this draft next.
+  useEffect(() => {
+    if (failedSave === undefined || !(active && shown)) return;
+    const failure = takeSaveFailure(session, recoveryKey);
+    if (failure !== undefined) setError(failure);
+  }, [failedSave, active, shown, session, recoveryKey]);
   // Only a composer holding nothing but its own prefill reads its window, so
   // typing never rescans the history and the always-mounted composers
   // subscribe only while they could seed. Nothing is loaded here: the host

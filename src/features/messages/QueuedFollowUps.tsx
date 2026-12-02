@@ -74,16 +74,10 @@ export function QueuedFollowUps({
   // A message that went out after Stop is reported even when it was the
   // last queued row.
   const sentAfterStop = !pause && notice?.sentBeforeStop;
-  // A Remove that came too late is reported after its row leaves, too.
-  const removeTooLate = notice?.removeTooLate;
-  const removeGone = notice?.removeGone;
-  if (
-    !entries.length &&
-    !storageError &&
-    !sentAfterStop &&
-    !removeTooLate &&
-    !removeGone
-  )
+  // Each Remove's answer is reported after its row leaves, too, named by its
+  // message so answers that arrive together can't be mistaken for each other.
+  const removals = notice?.removals ?? [];
+  if (!entries.length && !storageError && !sentAfterStop && !removals.length)
     return null;
   return (
     <section
@@ -136,16 +130,16 @@ export function QueuedFollowUps({
           may still go out.
         </p>
       )}
-      {removeTooLate && (
-        <p className="text-caption" role="status">
-          Already sending, so it can’t be removed.
+      {removals.map((removal) => (
+        <p key={removal.id} className="text-caption" role="status">
+          <span className={styles.removalSubject}>“{removal.text}”</span>{" "}
+          <span>
+            {removal.outcome === "sent"
+              ? "Already sending, so it can’t be removed."
+              : "This message is no longer queued."}
+          </span>
         </p>
-      )}
-      {removeGone && (
-        <p className="text-caption" role="status">
-          This message is no longer queued.
-        </p>
-      )}
+      ))}
       <ol className={styles.list}>
         {entries.map((entry) => (
           <li key={entry.id} className={styles.row}>

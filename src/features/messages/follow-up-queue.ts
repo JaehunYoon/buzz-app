@@ -51,13 +51,18 @@ export type FollowUpNotice = Readonly<{
   sentBeforeStop?: true;
   /** This window resumed the queue but couldn't save that. */
   resumeUnsaved?: true;
-  /** A Remove came after its message was handed off, so it was sent. */
-  removeTooLate?: true;
   /**
-   * A Remove came after the row had already left the queue in another window,
-   * which may have sent or removed it.
+   * Each Remove whose row left the queue some other way, with the text of its
+   * message: `sent` when it came after the message was handed off, and `gone`
+   * when the row had already left in another window, which may have sent or
+   * removed it.
    */
-  removeGone?: true;
+  removals?: readonly FollowUpRemoval[];
+}>;
+export type FollowUpRemoval = Readonly<{
+  id: string;
+  text: string;
+  outcome: "sent" | "gone";
 }>;
 const DM_QUEUE_LIMIT = 20;
 
@@ -120,23 +125,23 @@ function createQueue(session: RelaySession) {
   // Chats whose pause ended with no rows left after a message went out
   // past Stop: the note outlives the pause until the next message or Stop.
   const stopNotices = new Set<string>();
-  // Each row's own Remove outcome, oldest first: `sent` when the Remove came
-  // too late because the message was already handed off, otherwise `gone`
-  // when the row had already left the queue in another window, which may
-  // have sent or removed it. A chat shows its latest outcome, so one row's
-  // answer never hides another's. Outcomes outlive their rows until the
-  // next message in the chat.
+  // Each row's own Remove outcome, oldest first, named by its message, so
+  // Removes that finish together each show their own answer. Outcomes
+  // outlive their rows until the chat's next Remove click or next message.
   const removeOutcomes = new Map<
     string,
-    { channelId: string; outcome: "sent" | "gone" }
+    FollowUpRemoval & { channelId: string }
   >();
-  const reportRemoval = (
-    id: string,
-    channelId: string,
-    outcome: "sent" | "gone",
-  ) => {
-    removeOutcomes.delete(id);
-    removeOutcomes.set(id, { channelId, outcome });
+  const reportRemoval = (entry: Entry, outcome: "sent" | "gone") => {
+    removeOutcomes.delete(entry.id);
+    removeOutcomes.set(entry.id, {
+      id: entry.id,
+      channelId: entry.channelId,
+      text:
+        entry.text ||
+        (entry.message?.forward ? "Forwarded message" : "Attachment"),
+      outcome,
+    });
   };
   const retireRemovals = (channelId: string) => {
     let retired = false;
@@ -165,15 +170,10 @@ function createQueue(session: RelaySession) {
       view.set(channelId, { sentBeforeStop: true });
     for (const channelId of failed)
       view.set(channelId, { ...view.get(channelId), resumeUnsaved: true });
-    const latest = new Map<string, "sent" | "gone">();
-    for (const { channelId, outcome } of removeOutcomes.values())
-      latest.set(channelId, outcome);
-    for (const [channelId, outcome] of latest)
+    for (const { channelId, ...removal } of removeOutcomes.values())
       view.set(channelId, {
         ...view.get(channelId),
-        ...(outcome === "sent"
-          ? { removeTooLate: true }
-          : { removeGone: true }),
+        removals: [...(view.get(channelId)?.removals ?? []), removal],
       });
     noticeView = view;
     return noticeView;
@@ -828,7 +828,7 @@ function createQueue(session: RelaySession) {
       // Another window's Remove, saved before this guard, ends the row here.
       // That window waits for this lock to drop the row; this one holds it.
       if (storage && entry.message && storage.removalRequested(entry.id)) {
-        storage.remove(entry.id);
+        storage.removeRequested(entry.id);
         requested.delete(entry.id);
         approvals.delete(entry.id);
         entries = entries.filter((item) => item !== entry);
@@ -1354,17 +1354,25 @@ function createQueue(session: RelaySession) {
           // the row, and the note says the Remove came too late. A row still
           // marked sending after the wait is judged below. A row already
           // absent was sent and cleaned up, or removed, in another window
-          // before the change reached this one. A row still queued can only
-          // leave through the request, so its absence later is this Remove's.
+          // before the change reached this one. A row still queued may yet
+          // be claimed by a window that passed its last check before the
+          // request; the lock below settles which way it left.
           const seen = storage.state(id);
           const handedOff = seen === "sending";
           const gone = seen === "absent";
           await storage.lock(id, async () => {
-            if ((handedOff || gone) && !storage.has(id)) {
+            // Under the lock the evidence is settled. A release that honored
+            // the request dropped the row and left the request: this Remove
+            // ended it. Any other way out cleared both, so the row left
+            // another way, even when it still looked queued here.
+            if (
+              !storage.has(id) &&
+              (handedOff || gone || !storage.removalRequested(id))
+            ) {
               // Only a row seen handed off, or with a delivery receipt, is
               // known to be sent. Otherwise the note stays neutral.
               const sent = handedOff || (await deliveredReceipt(id));
-              reportRemoval(id, entry.channelId, sent ? "sent" : "gone");
+              reportRemoval(entry, sent ? "sent" : "gone");
               emit();
             }
             await remove(id, true);
@@ -1424,7 +1432,7 @@ function createQueue(session: RelaySession) {
   function declineRemoval(entry: Entry) {
     entry.sending = true;
     entry.removeDeclined = true;
-    reportRemoval(entry.id, entry.channelId, "sent");
+    reportRemoval(entry, "sent");
     entries = [...entries];
     emit();
   }
@@ -1937,6 +1945,10 @@ function createQueue(session: RelaySession) {
       }
     },
     remove(id: string) {
+      // A new Remove starts fresh: the answers to earlier ones in the chat,
+      // already shown, give way. Removes still settling keep theirs.
+      const channelId = entries.find((item) => item.id === id)?.channelId;
+      if (channelId !== undefined && retireRemovals(channelId)) emit();
       remove(id);
       reconcileDelivery();
       pump();

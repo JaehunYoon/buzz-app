@@ -179,6 +179,15 @@ export function followUpStorage(scope: string) {
       clearView(scope, `follow-up-removed:${id}`);
     },
     /**
+     * Drops a row for a saved Remove, leaving the request in place. The
+     * window that saved it then knows its own Remove ended the row, and
+     * clears the request once it holds the lock.
+     */
+    removeRequested(id: string) {
+      clearView(scope, key(id));
+      clearView(scope, `follow-up-held:${id}`);
+    },
+    /**
      * A Remove click, saved before it waits for the row's lock. The window
      * holding the lock reads it at its final publication guard and drops the
      * row instead of sending it.

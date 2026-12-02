@@ -20195,3 +20195,51 @@ it("disables Send while the reopened draft is read-only", async () => {
   await act(async () => settle(true));
   expect(disabledWhileSaving).toBe(true);
 });
+
+it("reports a failed queue save when reopening after it has already failed", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.rerender(<></>);
+  await act(async () => settle(false));
+  expect(followUpStorage("scope").load()).toEqual([]);
+  h.remount();
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(h.input().readOnly).toBe(false);
+  expect(
+    await screen.findByText("Could not save the queued message."),
+  ).toBeInTheDocument();
+});
+
+it("keeps the failed queue save until a closed chat is reopened", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.retarget({ channelId: "another-chat" });
+  await act(async () => settle(false));
+  h.retarget({ channelId: "channel" });
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(h.input().readOnly).toBe(false);
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Could not save the queued message.",
+  );
+});
+
+it("keeps a failed queue save after a hidden chat's composer is removed", async () => {
+  const { h, settle } = queuedDmSave();
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  h.present(false);
+  await act(async () => settle(false));
+  h.retarget({ channelId: "another-chat" });
+  h.present(true);
+  h.retarget({ channelId: "channel" });
+  expect(h.input()).toHaveValue("Keep typing");
+  expect(h.input().readOnly).toBe(false);
+  expect(
+    screen.queryByText("Could not save the queued message."),
+  ).toBeInTheDocument();
+});

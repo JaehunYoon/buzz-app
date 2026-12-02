@@ -110,3 +110,13 @@ html[data-keyboard-navigation] .preview:focus-visible {
     );
   }
 }
+
+/* The message a Remove's answer belongs to, cut to one line. */
+.removalSubject {
+  display: inline-block;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
