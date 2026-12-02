@@ -5641,7 +5641,7 @@ it("keeps a fresh muted thread reply ahead of a read mention when marking the th
   h.addEvent(mention);
   const preferences = h.session.sidebarPreferences;
   await preferences.ensure();
-  render(h.view);
+  render(previewAt(h));
   await screen.findByText("Already read mention");
   await act(async () => {
     const thread = { kind: "thread" as const, channelId: "room", rootId };
@@ -5651,6 +5651,44 @@ it("keeps a fresh muted thread reply ahead of a read mention when marking the th
     await preferences.setMute("room", true);
   });
   expect(screen.getByText("Fresh ordinary reply")).toBeVisible();
+  expect(screen.getByText("2 unread · 1 mention · 1 thread")).toBeVisible();
+});
+
+it("opens a manually marked muted reply at the marked message", async () => {
+  const h = fixture({ withMutes: true });
+  const rootId = h.root?.id ?? "";
+  const newest = message(h.alice, "room", "A later reply", 23, [
+    ["e", rootId, "", "reply"],
+  ]);
+  const preferences = h.session.sidebarPreferences;
+  await preferences.ensure();
+  render(h.view);
+  await screen.findByText("A thread update");
+  act(() => h.emit([newest]));
+  await screen.findByText("A later reply");
+  await act(async () => {
+    await preferences.setMute("room", true);
+    await h.session.unread.markThrough(
+      { kind: "thread", channelId: "room", rootId },
+      newest.id,
+    );
+    await h.session.unread.markUnreadLocal({
+      kind: "message",
+      channelId: "room",
+      messageId: h.reply.id,
+    });
+  });
+  const row = rows().find((entry) =>
+    entry.textContent?.includes("A later reply"),
+  );
+  if (!row) throw new Error("Missing muted thread row");
+  fireEvent.click(within(row).getByRole("button", { name: /^Open / }));
+  const detail = await findReader();
+  await waitFor(() =>
+    expect(
+      detail.querySelector(`[data-message-id="${h.reply.id}"]`),
+    ).toHaveFocus(),
+  );
 });
 
 it("opens a muted mention at the mention rather than an ordinary reply", async () => {

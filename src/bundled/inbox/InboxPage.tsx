@@ -386,8 +386,19 @@ function InboxList({
     const target = tabTarget(item, channel);
     // An unread channel thread opens at its first unread reply, found from
     // the thread's read time before the row's own read.
+    // The thread's frontier can be newer than a reply marked unread.
+    const markedReply =
+      muted.has(item.channelId) &&
+      item.readThrough.some(
+        ({ target }) =>
+          target.kind === "message" && target.messageId === item.messageId,
+      );
     const tab =
-      unread && target.threadId && item.rootId && item.target.kind === "thread"
+      unread &&
+      target.threadId &&
+      item.rootId &&
+      item.target.kind === "thread" &&
+      !markedReply
         ? {
             channelId: target.channelId,
             threadId: target.threadId,

@@ -334,8 +334,21 @@ function InboxPreviewCard({
   let mentions = 0;
   let threads = 0;
   for (const item of unread) {
+    // A projected mention row has only mention messages. A reply row can
+    // also contain historical mentions, which do not count as unread.
+    const mention =
+      item.mention ??
+      (item.mentioned && item.messages.every(({ mentioned }) => mentioned)
+        ? item
+        : undefined);
+    // A thread-level mark can also mark its read mention projection.
+    const unreadMention =
+      mention &&
+      (item.participating && muted.has(item.channelId)
+        ? mention.unreadCount > 0
+        : hasUnread(mention));
     if (channelOf(item.channelId)?.channelType === "dm") dms++;
-    else if (item.mentioned && hasUnread(item.mention ?? item)) mentions++;
+    else if (unreadMention) mentions++;
     else if (item.thread) threads++;
   }
   const kinds = [
