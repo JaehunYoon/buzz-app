@@ -80,9 +80,14 @@ export function useWaitingChannels(
     () => unread.inbox(),
     () => unread.inbox(),
   );
-  const held = useRef<{ open: string | undefined; held: boolean }>({
+  const held = useRef<{
+    open: string | undefined;
+    held: boolean;
+    muted: boolean;
+  }>({
     open: undefined,
     held: false,
+    muted: false,
   });
   return useMemo(() => {
     const quiet = new Set(muted ?? []);
@@ -91,9 +96,15 @@ export function useWaitingChannels(
         (id) => !quiet.has(id) || needsYou(inbox, id, true).waiting,
       ),
     );
-    if (held.current.open !== open)
-      held.current = { open, held: !!open && waiting.has(open) };
-    if (open && held.current.held && !quiet.has(open)) waiting.add(open);
+    const openMuted = !!open && quiet.has(open);
+    if (held.current.open !== open || (openMuted && !held.current.muted))
+      held.current = {
+        open,
+        held: !!open && waiting.has(open),
+        muted: openMuted,
+      };
+    else held.current.muted = openMuted;
+    if (open && held.current.held) waiting.add(open);
     return waiting;
   }, [inbox, muted, open]);
 }

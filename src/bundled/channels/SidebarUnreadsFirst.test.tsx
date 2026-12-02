@@ -20,11 +20,18 @@ function unreadStore() {
         return () => listeners.delete(listener);
       },
     } as unknown as RelaySession["unread"],
-    set(waiting: readonly string[]) {
+    set(waiting: readonly string[], participating?: string) {
       inbox = {
         ...inbox,
         items: waiting.map(
-          (channelId) => ({ channelId, unreadCount: 1 }) as InboxItem,
+          (channelId) =>
+            ({
+              channelId,
+              unreadCount: 1,
+              ...(channelId === participating
+                ? { participatingUnread: 1 }
+                : {}),
+            }) as InboxItem,
         ),
       };
       for (const listener of listeners) listener();
@@ -47,4 +54,19 @@ it("holds the open conversation after it's read, until it's muted", () => {
   // Muting it while it's open gives up its place.
   rerender({ muted: ["a"] });
   expect([...result.current]).toEqual(["b"]);
+});
+
+it("holds an open muted conversation whose participating replies were read until you leave", () => {
+  const store = unreadStore();
+  store.set(["a", "b"], "a");
+  const muted = ["a"];
+  const { result, rerender } = renderHook(
+    ({ open }) => useWaitingChannels(store.unread, muted, open),
+    { initialProps: { open: "a" } },
+  );
+  expect(result.current.has("a")).toBe(true);
+  act(() => store.set(["b"]));
+  expect(result.current.has("a")).toBe(true);
+  rerender({ open: "b" });
+  expect(result.current.has("a")).toBe(false);
 });
