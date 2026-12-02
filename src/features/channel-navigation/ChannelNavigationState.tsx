@@ -429,7 +429,12 @@ export function ChannelNavigationProvider({
               type="button"
               size="sm"
               onClick={() => {
-                mute.change(intent.channelId, intent.name, intent.muted);
+                mute.change(
+                  intent.channelId,
+                  intent.name,
+                  intent.muted,
+                  intent.onSaved,
+                );
                 muteRecovery.current?.closeMenu();
                 muteRecovery.current?.focus(intent.channelId);
               }}

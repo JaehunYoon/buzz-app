@@ -1935,7 +1935,7 @@ export function ChannelInventory({
     };
     if (to === "mute") changeMute(channel.id, channel.name, true, surface);
     // Leaving Mute changes the device's level only once unmute is confirmed,
-    // so a failed unmute keeps the earlier choice. Its Retry only unmutes.
+    // so a failed unmute keeps the earlier choice until Retry saves it.
     else if (from === "mute")
       changeMute(channel.id, channel.name, false, surface, choose);
     else {

@@ -1262,10 +1262,18 @@ it("chooses All new posts, Mute and Just mentions for a channel; DMs keep the Mu
     expect(alerts.snapshot().preferences.allPosts).toEqual(["alpha"]);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 
+    // Retry saves the chosen level too, not only the unmute.
+    write.mockRejectedValueOnce(new Error("offline"));
     expect(await level("Just mentions")).toEqual(["Mute"]);
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", { name: "Couldn’t unmute alpha" }),
+      ).getByRole("button", { name: "Retry" }),
+    );
     await waitFor(() =>
       expect(alerts.snapshot().preferences.allPosts).toEqual([]),
     );
+    expect(preferences.queries.snapshot().data?.muted).toEqual([]);
     expect(write).toHaveBeenLastCalledWith(
       { channelId: "alpha", muted: false },
       expect.any(AbortSignal),

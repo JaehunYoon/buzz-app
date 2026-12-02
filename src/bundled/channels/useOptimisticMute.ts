@@ -7,6 +7,8 @@ type MuteIntent = Readonly<{
   muted: boolean;
   pending: boolean;
   error?: string;
+  /** Kept on a failed intent so Retry finishes the same change. */
+  onSaved?: () => void;
 }>;
 
 /** Presentation only: notifications continue to use confirmed session preferences. */
@@ -39,7 +41,13 @@ export function useOptimisticMute(
   ) {
     const active = lifetime.current;
     if (!active) return;
-    const intent: MuteIntent = { channelId, name, muted, pending: true };
+    const intent: MuteIntent = {
+      channelId,
+      name,
+      muted,
+      pending: true,
+      ...(onSaved && { onSaved }),
+    };
     setIntents((current) => new Map(current).set(channelId, intent));
     const finish = (error?: string) => {
       if (!active.live) return;
