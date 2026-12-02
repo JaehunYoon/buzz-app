@@ -633,7 +633,7 @@ it("previews the newest unread reply of a channel unread only through threads an
   }
 });
 
-it("leads with DMs, then mentions of you, then threads, then the rest, showing a muted channel only for a mention or a marked message", async () => {
+it("leads with DMs, then mentions of you, then threads, then the rest, keeping muted mentions and marked messages", async () => {
   const relay = keypair(),
     viewer = keypair(),
     larry = keypair();
@@ -782,7 +782,7 @@ it("leads with DMs, then mentions of you, then threads, then the rest, showing a
   }
 });
 
-it("counts a reply that mentions you, even muted, tiers Thread only for threads you're in, and opens the thread a row shows", async () => {
+it("shows muted mentions and participating replies, and opens the thread a row shows", async () => {
   const relay = keypair(),
     viewer = keypair(),
     larry = keypair();
@@ -819,7 +819,7 @@ it("counts a reply that mentions you, even muted, tiers Thread only for threads 
         sections: [],
         assignments: {},
         starred: [],
-        muted: ["muted-reply"],
+        muted: ["muted-reply", "picked"],
       }),
     },
     {
