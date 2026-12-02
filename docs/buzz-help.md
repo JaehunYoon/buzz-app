@@ -283,10 +283,11 @@ if that desktop app is up and running.
 - **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
   updates on macOS, Windows and Linux. Windows needs nothing installed beyond
   Buzz: no Git for Windows or bash.
-- **Builderlab identity link errors** offer **Open BuilderLab settings**. If
-  this computer’s identity is linked elsewhere or was previously unlinked,
-  Settings keeps the explanation visible and offers **Sign out**. Try the
-  account used to set up the identity; contact support if it still fails.
+- **A refused Builderlab identity link** means this device’s identity is linked
+  to another Builderlab account or was previously unlinked. Creating an agent
+  or finishing its setup then offers **Open Builderlab settings**, which keeps
+  the explanation visible and offers **Sign out**. Sign in with the account
+  used to set up the identity; contact support if it still fails.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose

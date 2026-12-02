@@ -638,9 +638,10 @@ it("offers another email in place of Connect when another account holds this dev
     await screen.findByRole("button", { name: "Connect Buzz identity" }),
   );
   const taken = await screen.findByRole("alert", {
-    name: "Identity linked to another account",
+    name: "Identity couldn’t be linked",
   });
-  expect(taken).toHaveTextContent("previously unlinked");
+  expect(taken).toHaveTextContent("can’t be linked to a@example.com");
+  expect(taken).toHaveTextContent("Nothing on this device has changed.");
   expect(taken).toHaveTextContent("Reference code for support: corr-taken");
   // Connecting again would get the same answer.
   expect(
@@ -713,13 +714,11 @@ it("leaves a shared sign-in's account change to its owner", async () => {
     error: { code: "pubkey_already_bound" },
   });
   const onSwitchAccount = vi.fn();
-  const openSettings = vi.fn();
   render(
     <HostedCommunities
       api={brokerApi}
       active={() => true}
       sharedSignIn
-      openSettings={openSettings}
       onSwitchAccount={onSwitchAccount}
     />,
   );
@@ -731,10 +730,6 @@ it("leaves a shared sign-in's account change to its owner", async () => {
       name: "Sign in with a different email",
     }),
   );
-  fireEvent.click(
-    screen.getByRole("button", { name: "Open BuilderLab settings" }),
-  );
-  expect(openSettings).toHaveBeenCalledOnce();
   expect(onSwitchAccount).toHaveBeenCalledOnce();
   expect(calls.map(([url]) => url)).not.toContain("/api/builderlab/sign-out");
 });
@@ -1665,28 +1660,3 @@ it("shares owned/newer active previews and refreshes them on focus", async () =>
     3,
   );
 });
-
-it.each(["pubkey_already_bound", "identity_already_bound", "unavailable"])(
-  "offers settings for a refused community identity read, not %s",
-  async (code) => {
-    routes["/api/builderlab/identity"] = () => ({ error: { code } });
-    const openSettings = vi.fn();
-    render(
-      <HostedCommunities
-        api={brokerApi}
-        active={() => true}
-        openSettings={openSettings}
-      />,
-    );
-    await screen.findByRole("alert");
-    const action = screen.queryByRole("button", {
-      name: "Open BuilderLab settings",
-    });
-    if (code === "pubkey_already_bound") {
-      expect(action).toBeVisible();
-      if (!action) throw new Error("Missing settings action");
-      await userEvent.click(action);
-      expect(openSettings).toHaveBeenCalledOnce();
-    } else expect(action).not.toBeInTheDocument();
-  },
-);

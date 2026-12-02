@@ -7,7 +7,6 @@ import type { HostRequest, HostResponse } from "../../../features/host/service";
 import { deferred, createTestSession } from "../test-helpers";
 import { createAgentClient } from "./client";
 import { RemoteAgents } from "./RemoteAgents";
-import { ApiFailure } from "../communities/api";
 import { Login } from "../login/Login";
 import { ToastProvider } from "../../../shared/design-system/ui/Toast";
 
@@ -391,38 +390,3 @@ it("uses saved avatars and opens saved rows independently of their action menus"
     view.container.querySelector("img[src='https://example.com/helper.png']"),
   ).toBeNull();
 });
-
-it.each(["pubkey_already_bound", "identity_already_bound", "unavailable"])(
-  "offers settings only for a refused key, not %s",
-  async (code) => {
-    const h = await fixture();
-    const openSettings = vi.fn();
-    const client = {
-      ...h.client,
-      list: async () => {
-        throw new ApiFailure(code, "Could not link identity.");
-      },
-    };
-    render(
-      <RemoteAgents
-        {...h}
-        client={client}
-        active={() => true}
-        openSettings={openSettings}
-      />,
-    );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not link identity.",
-    );
-    const action = screen.queryByRole("button", {
-      name: "Open BuilderLab settings",
-    });
-    if (code === "pubkey_already_bound") {
-      expect(action).toBeVisible();
-      if (!action) throw new Error("Missing settings action");
-      await userEvent.click(action);
-      expect(openSettings).toHaveBeenCalledOnce();
-    } else expect(action).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
-  },
-);

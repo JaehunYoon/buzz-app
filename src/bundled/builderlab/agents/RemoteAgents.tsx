@@ -26,7 +26,6 @@ import { ManagementSection } from "../ManagementSection";
 import agentsHero from "../assets/agents-hero.png";
 import type { OverviewObserver } from "../overview";
 import { sessionTarget, type BuilderlabSession } from "../session";
-import { LinkSettingsAction } from "../LinkSettingsAction";
 import type { AgentClient, RemoteAgent } from "./client";
 
 export function RemoteAgents({
@@ -35,7 +34,6 @@ export function RemoteAgents({
   active,
   onOverview,
   showHeading = true,
-  openSettings,
   openAgents,
   savedAgents = [],
   openAgent,
@@ -49,7 +47,6 @@ export function RemoteAgents({
   active(): boolean;
   onOverview?: OverviewObserver | undefined;
   showHeading?: boolean;
-  openSettings?: (() => void) | undefined;
   openAgents?: (() => void) | undefined;
   savedAgents?: readonly Pick<Agent, "pubkey" | "picture">[];
   openAgent?: ((pubkey: string) => void) | undefined;
@@ -91,7 +88,6 @@ export function RemoteAgents({
       active={active}
       onOverview={onOverview}
       showHeading={showHeading}
-      openSettings={openSettings}
       openAgents={openAgents}
       savedAgents={savedAgents}
       openAgent={openAgent}
@@ -114,7 +110,6 @@ function AgentList({
   active,
   onOverview,
   showHeading,
-  openSettings,
   openAgents,
   savedAgents,
   openAgent,
@@ -123,13 +118,12 @@ function AgentList({
   active(): boolean;
   onOverview?: OverviewObserver | undefined;
   showHeading: boolean;
-  openSettings?: (() => void) | undefined;
   openAgents?: (() => void) | undefined;
   savedAgents: readonly Pick<Agent, "pubkey" | "picture">[];
   openAgent?: ((pubkey: string) => void) | undefined;
 }) {
   const [agents, setAgents] = useState<readonly RemoteAgent[]>();
-  const [error, setError] = useState<Error>();
+  const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
   const activeRef = useRef(active);
@@ -190,8 +184,8 @@ function AgentList({
               if (!quiet || !loaded)
                 setError(
                   reason instanceof Error
-                    ? reason
-                    : new Error("Could not load agents."),
+                    ? reason.message
+                    : "Could not load agents.",
                 );
               setLoading(false);
               setRetrying(false);
@@ -225,31 +219,20 @@ function AgentList({
             Loading agents…
           </p>
         )}
-        {!!error && (
+        {error && (
           <div role="alert">
             <EmptyState
               icon={<RobotIcon />}
               title="Couldn’t load agents"
-              description={error.message}
+              description={error}
               action={
-                <>
-                  <LinkSettingsAction
-                    error={error}
-                    openSettings={
-                      openSettings &&
-                      (() => {
-                        if (active()) openSettings();
-                      })
-                    }
-                  />
-                  <Button
-                    variant="subtle"
-                    loading={retrying}
-                    onClick={() => refresh.current()}
-                  >
-                    Try again
-                  </Button>
-                </>
+                <Button
+                  variant="subtle"
+                  loading={retrying}
+                  onClick={() => refresh.current()}
+                >
+                  Try again
+                </Button>
               }
             />
           </div>

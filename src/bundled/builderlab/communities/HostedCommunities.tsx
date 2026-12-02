@@ -1,4 +1,3 @@
-import { LinkSettingsAction } from "../LinkSettingsAction";
 import { ManagementRow } from "../ManagementRow";
 import { ManagementHeader } from "../BuilderlabSettings";
 import type { OverviewObserver } from "../overview";
@@ -67,7 +66,6 @@ import {
   type Identity,
   type Quota,
   withReference,
-  PUBKEY_ALREADY_BOUND,
 } from "./api";
 import { writeClipboardText } from "../../../shared/clipboard";
 import { CommunityAddressField, useCommunityAddress } from "./CommunityAddress";
@@ -99,10 +97,8 @@ export function HostedCommunities({
   onSwitchAccount,
   server,
   hostSuffix,
-  openSettings,
 }: {
   api: Api;
-  openSettings?: (() => void) | undefined;
   active(): boolean;
   /** Opens the app's join dialog on a community this account just created;
    * false when it cannot, and the address is handed off instead. */
@@ -142,11 +138,14 @@ export function HostedCommunities({
   const [local, setLocal] = useState<string | null>();
   const [unsupported, setUnsupported] = useState("");
   const [action, setAction] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>("");
+  const [error, setError] = useState("");
   // Builderlab refused to link this device's key because another account
-  // holds it: the card offers another email in place of a Connect that
-  // would fail the same way. Its reference code is for support.
-  const [taken, setTaken] = useState<ApiFailure | null>(null);
+  // holds it, or it was unlinked before: the card offers another email in
+  // place of a Connect that would fail the same way. Its reference code is
+  // for support.
+  const [taken, setTaken] = useState<{ reference?: string | undefined } | null>(
+    null,
+  );
   const takenAction = useRef<HTMLButtonElement>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -220,14 +219,14 @@ export function HostedCommunities({
         setAuth(next);
         if (next)
           return load().catch(
-            (reason) => at === generation.current && setError(reason),
+            (reason) => at === generation.current && setError(message(reason)),
           );
       })
       .catch((reason) => {
         if (at !== generation.current) return;
         setAuth(null);
         if (reason instanceof Unsupported) setUnsupported(reason.message);
-        else setError(reason);
+        else setError(message(reason));
       });
     return () => {
       generation.current++;
@@ -246,7 +245,7 @@ export function HostedCommunities({
       await operation();
       return true;
     } catch (reason) {
-      if (at === generation.current) setError(reason);
+      if (at === generation.current) setError(message(reason));
       return false;
     } finally {
       if (owner === actionOwner.current) setAction(null);
@@ -315,10 +314,8 @@ export function HostedCommunities({
       .then(
         (snapshot) => {
           if (snapshot && at === generation.current)
-            setError((current: unknown) =>
-              !loaded || message(current).startsWith(refreshFailure)
-                ? ""
-                : current,
+            setError((current) =>
+              !loaded || current.startsWith(refreshFailure) ? "" : current,
             );
         },
         (reason) => {
@@ -327,7 +324,7 @@ export function HostedCommunities({
             (!loaded ||
               (reason instanceof ApiFailure && reason.code === "unauthorized"))
           )
-            setError(reason);
+            setError(message(reason));
         },
       )
       .finally(() => {
@@ -339,7 +336,7 @@ export function HostedCommunities({
     return () => window.removeEventListener("focus", refreshOnFocus);
   }, []);
   // Repeated inside open dialogs, whose modal backdrop hides the page copy.
-  const shownError = error ? withReference(message(error)) : undefined;
+  const shownError = error ? withReference(error) : undefined;
   const failure = shownError && (
     <p role="alert" className="error flex items-start gap-2 break-words">
       <WarningCircleIcon
@@ -349,15 +346,6 @@ export function HostedCommunities({
       />
       <span className="min-w-0 wrap-anywhere">
         {shownError.text}
-        <LinkSettingsAction
-          error={error}
-          openSettings={
-            openSettings &&
-            (() => {
-              if (activeRef.current()) openSettings();
-            })
-          }
-        />
         {shownError.reference && (
           <>
             {" "}
@@ -424,7 +412,7 @@ export function HostedCommunities({
       if (at === generation.current && reason instanceof ApiFailure) {
         // Another account holds this key: asking again gets the same answer.
         if (reason.code === "pubkey_already_bound") {
-          setTaken(reason);
+          setTaken({ reference: reason.correlationId });
           return;
         }
         // The account holds another key: show it, and the choices for it.
@@ -543,22 +531,13 @@ export function HostedCommunities({
           identityLoadFailed ? null : taken ? (
             <section
               role="alert"
-              aria-label="Identity linked to another account"
+              aria-label="Identity couldn’t be linked"
               className="space-y-3"
             >
               <InlineHeader
                 icon={<WarningCircleIcon size={16} aria-hidden="true" />}
                 title="This identity couldn’t be linked"
-                subtitle={PUBKEY_ALREADY_BOUND}
-              />
-              <LinkSettingsAction
-                error={taken}
-                openSettings={
-                  openSettings &&
-                  (() => {
-                    if (activeRef.current()) openSettings();
-                  })
-                }
+                subtitle={`The Buzz identity on this device is already linked to another Builderlab account, or was previously unlinked, so it can’t be linked to ${auth.email || "this one"}. To keep using it, sign in with the email you used when you set up this identity. Nothing on this device has changed.`}
               />
               {switchAccount && (
                 <Button
@@ -572,11 +551,11 @@ export function HostedCommunities({
               )}
               <p className="m-0 text-caption text-subtle">
                 If that doesn’t work, contact support.
-                {taken.correlationId && (
+                {taken.reference && (
                   <span className="mt-1 block">
                     Reference code for support:{" "}
                     <span className="select-all text-mono">
-                      {taken.correlationId}
+                      {taken.reference}
                     </span>
                   </span>
                 )}

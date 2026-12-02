@@ -1,22 +1,36 @@
+import { useCallback, useSyncExternalStore } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
-import { ApiFailure } from "./communities/api";
+import type { LinkOutcomes } from "./link-outcomes";
+import type { BuilderlabSession } from "./session";
 
-export function isPubkeyAlreadyBound(error: unknown): error is ApiFailure {
-  return error instanceof ApiFailure && error.code === "pubkey_already_bound";
-}
-
-/** A link refusal needs account guidance, not another attempt with this key. */
+/**
+ * A link refusal needs account guidance, not another attempt with this key.
+ * Offered only while Settings explains that refusal: one from another
+ * sign-in server has nothing to show there.
+ */
 export function LinkSettingsAction({
   error,
+  outcomes,
+  session,
   openSettings,
 }: {
   error: unknown;
-  openSettings?: (() => void) | undefined;
+  outcomes: LinkOutcomes;
+  /** The sign-in Builderlab settings manages. */
+  session: BuilderlabSession;
+  openSettings(): void;
 }) {
-  if (!isPubkeyAlreadyBound(error) || !openSettings) return null;
+  const explained = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => outcomes.subscribe(session, listener),
+      [outcomes, session],
+    ),
+    () => outcomes.explains(session, error),
+  );
+  if (!explained) return null;
   return (
     <Button variant="link" size="text" onClick={openSettings}>
-      Open BuilderLab settings
+      Open Builderlab settings
     </Button>
   );
 }

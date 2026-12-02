@@ -1730,7 +1730,12 @@ function AgentPeek({
           {!!error && (
             <p role="alert" className="m-0 text-body-sm text-danger">
               {message(error)}
-              {SetupErrorAction && <SetupErrorAction error={error} />}
+              {SetupErrorAction && (
+                <>
+                  {" "}
+                  <SetupErrorAction error={error} />
+                </>
+              )}
             </p>
           )}
           <AgentDelete agents={agents} agent={agent} onRemoved={onRemoved} />

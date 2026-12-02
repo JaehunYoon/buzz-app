@@ -722,7 +722,12 @@ export function AgentCreateDialog({
       className="m-0 text-body-sm text-danger"
     >
       {message(error)}
-      {SetupErrorAction && <SetupErrorAction error={error} />}
+      {SetupErrorAction && (
+        <>
+          {" "}
+          <SetupErrorAction error={error} />
+        </>
+      )}
     </p>
   );
   // Harness, Model and Thinking: main's rows, and Manual's under AI settings.

@@ -22,7 +22,6 @@ import {
 } from "../agents/client";
 import { oauthTarget } from "../oauth/browser";
 import { sessionSite, type BuilderlabSession } from "../session";
-import { LinkSettingsAction } from "../LinkSettingsAction";
 import { SignInAction } from "./SignInAction";
 import { effortLabel, modelChoice } from "./models";
 
@@ -64,7 +63,6 @@ export function createCreationAction(session: BuilderlabSession) {
 export function createCreationFields(
   client: AgentClient,
   session: BuilderlabSession,
-  openSettings?: () => void,
 ) {
   function CreateConfiguration({
     config,
@@ -83,7 +81,7 @@ export function createCreationFields(
     >();
     const loaded = catalog?.login === login ? catalog : undefined;
     const models = loaded?.models;
-    const [error, setError] = useState<Error>();
+    const [error, setError] = useState("");
     const [revision, setRevision] = useState(0);
     const controls = useRef<HTMLDivElement>(null);
     // The account's own site: its Builderlab server's, deployment path kept.
@@ -95,7 +93,7 @@ export function createCreationFields(
       if (login.status !== "signed-in") return;
       const controller = new AbortController();
       setCatalog(undefined);
-      setError(undefined);
+      setError("");
       void client.modelCatalog(controller.signal).then(
         (next) => {
           if (!controller.signal.aborted) setCatalog({ ...next, login });
@@ -104,8 +102,8 @@ export function createCreationFields(
           if (!controller.signal.aborted)
             setError(
               reason instanceof Error
-                ? reason
-                : new Error("Could not load models."),
+                ? reason.message
+                : "Could not load models.",
             );
         },
       );
@@ -240,11 +238,8 @@ export function createCreationFields(
           >
             {models
               ? "No models are available. Retry when the catalog is available."
-              : error?.message || "Loading models…"}
+              : error || "Loading models…"}
           </p>
-        )}
-        {signedIn && (
-          <LinkSettingsAction error={error} openSettings={openSettings} />
         )}
         {login.status === "signed-in" && (error || models?.length === 0) && (
           <div>
