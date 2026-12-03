@@ -160,9 +160,9 @@ function read(file: string, agent: string, observations: UsageObservation[]) {
 /** A thread's usage, with the subagent threads it spawned (undefined when
  * one's rollout is gone), when Buzz started it for `agent` in this
  * community: its threads in the agent's other communities are theirs. A
- * `standalone` thread, one a watch's or timer's turn started for this
- * membership, joins no conversation, so its prompt names none; the record
- * that listed it says whose it is. */
+ * `standalone` thread, one an earlier build kept for a watch's or timer's
+ * turn of this membership, joins no conversation, so its prompt names none;
+ * the record that listed it says whose it is. */
 export function rolloutUsage(
   id: string,
   file: string,
@@ -240,7 +240,8 @@ export type UsageHost = Readonly<{
 }>;
 
 /** The agent's Codex threads in use since `since`, found by the agent's name
- * in their thread names, and the threads in `standalone` by their ids, and
+ * in their thread names, and the one-off threads an earlier build kept,
+ * `standalone`, by their ids, and
  * kept when their rollout names its pubkey and was started for this
  * membership: by a conversation or, for the threads in `standalone`, by a
  * watch's or timer's turn. */

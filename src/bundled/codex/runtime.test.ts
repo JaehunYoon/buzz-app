@@ -27,10 +27,7 @@ import {
 } from "../../features/agents/local-activity";
 import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
 import { ReadError } from "../../features/relay/errors";
-import {
-  STANDALONE_PREFIX,
-  standaloneSessions,
-} from "../../features/agents/standalone-sessions";
+import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import {
   localStore,
   fileStore,
@@ -192,8 +189,6 @@ function fixture(
   const failures = new Map<string, string>();
   /** Interrupted turns whose completion the test sends separately. */
   const delayedInterruptCompletions = new Set<string>();
-  /** The threads whose rollout Codex keeps, by id. */
-  const rollouts = new Set<string>();
   /** Methods the server answers only once their promise settles. */
   const held = new Map<string, Promise<void>>();
   const toolCalls = new Map<
@@ -294,22 +289,8 @@ function fixture(
             },
           },
         };
-      if (request.method === "thread/start") {
+      if (request.method === "thread/start")
         result = { thread: { id: `thread-${++thread}`, cwd: params.cwd } };
-        if (params.ephemeral === false) rollouts.add(`thread-${thread}`);
-      }
-      if (
-        request.method === "thread/delete" &&
-        !rollouts.delete(String(params.threadId))
-      ) {
-        emit({
-          id: request.id,
-          error: {
-            message: `no rollout found for thread id ${String(params.threadId)}`,
-          },
-        });
-        return;
-      }
       if (request.method === "thread/resume")
         result = { thread: { id: params.threadId, cwd: params.cwd } };
       // Ids follow `complete`'s index, so a refused start still takes one.
@@ -799,7 +780,6 @@ function fixture(
     failing,
     failures,
     delayedInterruptCompletions,
-    rollouts,
     usage,
     held,
     emit,
@@ -6640,9 +6620,8 @@ it("offers the tools plugins add, runs them as the agent here, and starts a new 
   await f.complete();
 });
 
-it("runs a watch or timer as a one-off turn with the attention tools, joining and saving no conversation", async () => {
+it("runs a watch or timer as a one-off ephemeral turn with the attention tools, and saves nothing", async () => {
   const f = fixture();
-  f.usage.on = true;
   f.attention.on = true;
   f.objects.set("interest/ops", {
     type: "interest",
@@ -6672,17 +6651,7 @@ it("runs a watch or timer as a one-off turn with the attention tools, joining an
     ephemeral?: boolean;
     dynamicTools: { tools: { name: string }[] }[];
   };
-  // Codex keeps its rollout so Usage can count it, under a name Usage finds
-  // by the agent's name, recorded as this agent's, started by the watch.
-  expect(started.ephemeral).toBe(false);
-  expect(
-    f.sent.find((wire) => wire.method === "thread/name/set")?.params,
-  ).toEqual({ threadId: "thread-1", name: "Buzz watch/deploys · Codex" });
-  expect(
-    standaloneSessions(f.store, "codex", pubkey)
-      .list()
-      .map(({ id, wake }) => [id, wake]),
-  ).toEqual([["thread-1", "watch/deploys"]]);
+  expect(started.ephemeral).toBe(true);
   expect(started.dynamicTools[0]?.tools.map((tool) => tool.name)).toContain(
     "watch_update",
   );
@@ -6716,13 +6685,7 @@ it("runs a watch or timer as a one-off turn with the attention tools, joining an
     ),
   );
   expect(f.runtime.sessions(pubkey)).toEqual([]);
-  // No conversation binds the thread; only the record of one-off turns has it.
-  expect(
-    [...f.storage]
-      .filter(([key]) => !key.startsWith(STANDALONE_PREFIX))
-      .map(([, value]) => value)
-      .join(),
-  ).not.toContain("thread-1");
+  expect([...f.storage.values()].join()).not.toContain("thread-1");
   // After the turn, its tools no longer answer.
   const late = await f.tool("interest_show", { id: "ops" }, 0);
   expect(JSON.stringify(late)).toContain("No active Buzz tool");
@@ -6757,203 +6720,10 @@ it("runs a watch or timer as a one-off turn with the attention tools, joining an
   await expect(f.workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
     ok: true,
   });
-  expect(
-    standaloneSessions(f.store, "codex", pubkey)
-      .list()
-      .map(({ id, wake }) => [id, wake]),
-  ).toEqual([
-    ["thread-1", "watch/deploys"],
-    ["thread-2", "timer/daily"],
-  ]);
 });
 
-it("records a kept one-off thread before it waits on deleting expired ones", async () => {
-  const f = fixture();
-  f.attention.on = true;
-  f.usage.on = true;
-  // The expired thread is this agent's own, kept on an earlier turn.
-  await standaloneSessions(f.store, "codex", pubkey, () => 0).add("old");
-  f.rollouts.add("old");
-  expect(
-    standaloneSessions(f.store, "codex", pubkey, () => 0)
-      .list()
-      .map(({ id }) => id),
-  ).toEqual(["old"]);
-  const timer = {
-    type: "timer",
-    enabled: true,
-    interest_id: "ops",
-    prompt: "Check the deploys",
-  };
-  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
-  f.objects.set("watch/daily", timer);
-  const deleting = deferred<void>();
-  f.held.set("thread/delete", deleting.promise);
-  try {
-    f.wake({
-      ...f.delivery("tick"),
-      trigger: {
-        type: "timer",
-        slug: "watch/daily",
-        timer,
-        spent: false,
-      } as unknown as Delivery["trigger"],
-    });
-    await vi.waitFor(() =>
-      expect(f.sent.some((wire) => wire.method === "thread/delete")).toBe(true),
-    );
-    // The stalled delete is of that same agent's expired thread.
-    expect(
-      f.sent
-        .filter((wire) => wire.method === "thread/delete")
-        .map((wire) => wire.params),
-    ).toEqual([{ threadId: "old" }]);
-    // The delete is stalled; the new thread's rollout is already recorded,
-    // so a later turn can still delete it.
-    expect(
-      standaloneSessions(f.store, "codex", pubkey)
-        .list()
-        .map(({ id, wake }) => [id, wake]),
-    ).toEqual([["thread-1", "timer/daily"]]);
-  } finally {
-    deleting.resolve();
-  }
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  await f.complete(0, "");
-  await vi.waitFor(() =>
-    expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({ ok: true }),
-  );
-  expect([...f.rollouts]).toEqual(["thread-1"]);
-});
-
-it("runs a one-off turn on an ephemeral thread when its kept thread cannot be recorded", async () => {
-  const f = fixture();
-  f.attention.on = true;
-  f.usage.on = true;
-  const timer = {
-    type: "timer",
-    enabled: true,
-    interest_id: "ops",
-    prompt: "Check the deploys",
-  };
-  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
-  f.objects.set("watch/daily", timer);
-  const set = f.storage.set.bind(f.storage);
-  vi.spyOn(f.storage, "set").mockImplementation((key, value) => {
-    if (key.startsWith(STANDALONE_PREFIX)) throw new Error("Disk full");
-    return set(key, value);
-  });
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  f.wake({
-    ...f.delivery("tick"),
-    trigger: {
-      type: "timer",
-      slug: "watch/daily",
-      timer,
-      spent: false,
-    } as unknown as Delivery["trigger"],
-  });
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  // The unrecorded kept thread is deleted before the ephemeral one starts,
-  // and the turn runs there, unnamed, as with Usage off.
-  expect(
-    f.sent
-      .filter(
-        ({ method }) => method === "thread/start" || method === "thread/delete",
-      )
-      .map(({ method, params }) => {
-        const { ephemeral, threadId } = params as {
-          ephemeral?: boolean;
-          threadId?: string;
-        };
-        return [method, ephemeral ?? threadId];
-      }),
-  ).toEqual([
-    ["thread/start", false],
-    ["thread/delete", "thread-1"],
-    ["thread/start", true],
-  ]);
-  expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-2" });
-  expect(f.sent.some(({ method }) => method === "thread/name/set")).toBe(false);
-  await f.complete(0, "");
-  await vi.waitFor(() =>
-    expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({ ok: true }),
-  );
-  expect([...f.rollouts]).toEqual([]);
-  expect(standaloneSessions(f.store, "codex", pubkey).list()).toEqual([]);
-  expect(error).toHaveBeenCalledWith(
-    "A one-off turn's session was not recorded",
-    expect.any(Error),
-  );
-  error.mockRestore();
-});
-
-it("keeps no one-off thread while Usage is off, and still deletes the expired ones kept before", async () => {
-  const f = fixture();
-  f.attention.on = true;
-  // Kept while Usage was on, long past keeping now.
-  await standaloneSessions(f.store, "codex", pubkey, () => 0).add(
-    "old",
-    "timer/daily",
-  );
-  f.rollouts.add("old");
-  const timer = {
-    type: "timer",
-    enabled: true,
-    interest_id: "ops",
-    prompt: "Check the deploys",
-  };
-  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
-  f.objects.set("watch/daily", timer);
-  f.wake({
-    ...f.delivery("tick"),
-    trigger: {
-      type: "timer",
-      slug: "watch/daily",
-      timer,
-      spent: false,
-    } as unknown as Delivery["trigger"],
-  });
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  await f.complete(0, "");
-  await vi.waitFor(() =>
-    expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({ ok: true }),
-  );
-  const started = f.sent.find((wire) => wire.method === "thread/start")
-    ?.params as { ephemeral?: boolean };
-  // Ephemeral, as before Usage counted these: no rollout, name or record.
-  expect(started.ephemeral).toBe(true);
-  expect(f.sent.some((wire) => wire.method === "thread/name/set")).toBe(false);
-  expect([...f.rollouts]).toEqual([]);
-  expect(
-    [...f.storage.keys()].filter((key) => key.startsWith(STANDALONE_PREFIX)),
-  ).toEqual([]);
-});
-
-it("deletes the one-off threads whose recorded day is past keeping, and no other thread", async () => {
-  const f = fixture();
-  f.usage.on = true;
-  f.attention.on = true;
-  const DAY = 86_400_000;
-  // Recorded yesterday, and on days long past keeping, one with a rollout
-  // already gone. A conversation's thread is never recorded.
-  await standaloneSessions(
-    f.store,
-    "codex",
-    pubkey,
-    () => Date.now() - DAY,
-  ).add("recent", "timer/daily");
-  await standaloneSessions(f.store, "codex", pubkey, () => 0).add(
-    "old",
-    "timer/daily",
-  );
-  await standaloneSessions(f.store, "codex", pubkey, () => 1).add("gone");
-  await standaloneSessions(f.store, "codex", pubkey, () => DAY).add("older");
-  expect(
-    [...f.storage.keys()].filter((key) => key.startsWith(STANDALONE_PREFIX)),
-  ).toHaveLength(3);
-  for (const id of ["old", "older", "recent", "conversation"])
-    f.rollouts.add(id);
+/** A timer whose turns the test wakes, one per call. */
+function timerTurns(f: ReturnType<typeof fixture>) {
   const timer = {
     type: "timer",
     enabled: true,
@@ -6963,7 +6733,7 @@ it("deletes the one-off threads whose recorded day is past keeping, and no other
   f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
   f.objects.set("watch/daily", timer);
   const base = f.delivery("tick");
-  const wake = () =>
+  return () =>
     f.wake({
       ...base,
       trigger: {
@@ -6973,107 +6743,128 @@ it("deletes the one-off threads whose recorded day is past keeping, and no other
         spent: false,
       } as unknown as Delivery["trigger"],
     });
-  // A delete Codex fails keeps its day, unlisted, for the next turn.
-  f.failures.set("thread/delete", "disk busy");
-  wake();
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-  await f.complete(0, "");
-  await vi.waitFor(() =>
-    expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({ ok: true }),
-  );
-  expect([...f.rollouts].sort()).toEqual(
-    ["conversation", "old", "older", "recent", "thread-1"].sort(),
-  );
-  expect(
-    standaloneSessions(f.store, "codex", pubkey)
-      .list()
-      .map(({ id }) => id),
-  ).toEqual(["recent", "thread-1"]);
-  expect(f.sent.some((wire) => wire.method === "thread/delete")).toBe(true);
-  f.failures.delete("thread/delete");
-  const before = f.sent.length;
-  wake();
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
-  await f.complete(1, "");
-  await vi.waitFor(() =>
-    expect(f.workingUntil.mock.calls[1]?.[0]).resolves.toEqual({ ok: true }),
-  );
-  // Only the recorded threads past keeping are deleted, each once; their
-  // rollouts are gone and every other thread's stays.
-  expect(
-    f.sent
-      .slice(before)
-      .filter((wire) => wire.method === "thread/delete")
-      .map((wire) => (wire.params as { threadId: string }).threadId)
-      .sort(),
-  ).toEqual(["gone", "old", "older"]);
-  expect([...f.rollouts].sort()).toEqual(
-    ["conversation", "recent", "thread-1", "thread-2"].sort(),
-  );
-  expect(
-    [...f.storage.keys()].filter((key) => key.startsWith(STANDALONE_PREFIX)),
-  ).toHaveLength(2);
-  // Usage still lists everything from the last 30 days.
-  expect(
-    standaloneSessions(f.store, "codex", pubkey)
-      .list()
-      .map(({ id }) => id),
-  ).toEqual(["recent", "thread-1", "thread-2"]);
+}
+/** Codex's token breakdown, as `thread/tokenUsage/updated` reports it. */
+const tokenBreakdown = (input: number, output: number) => ({
+  totalTokens: input + output,
+  inputTokens: input,
+  cachedInputTokens: 0,
+  cacheWriteInputTokens: 0,
+  outputTokens: output,
+  reasoningOutputTokens: 0,
 });
 
-it("deletes a removed agent's expired one-off threads on another agent's turn, and no other agent's", async () => {
+it("records a one-off turn's usage from Codex's live updates while Usage is on, and nothing while it is off", async () => {
   const f = fixture();
-  f.usage.on = true;
   f.attention.on = true;
-  const DAY = 86_400_000;
-  // Agent B was removed; its record stays. Agent C is another agent here.
-  const removed = "e".repeat(64);
-  const other = "9".repeat(64);
-  const record = (agent: string, id: string, at: number) =>
-    standaloneSessions(f.store, "codex", agent, () => at).add(id);
-  await record(removed, "b-recent", Date.now() - DAY);
-  await record(other, "c-recent", Date.now() - DAY);
-  await record(removed, "b-old", 0);
-  await record(other, "c-old", 0);
-  for (const id of ["b-recent", "c-recent", "b-old", "c-old"])
-    f.rollouts.add(id);
-  const timer = {
-    type: "timer",
-    enabled: true,
-    interest_id: "ops",
-    prompt: "Check the deploys",
+  f.usage.on = true;
+  const wake = timerTurns(f);
+  const turn = async (index: number) => {
+    wake();
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(index + 1));
+    const threadId = `thread-${index + 1}`;
+    // Two responses: Codex reports the thread's running total each time.
+    for (const [total, last] of [
+      [tokenBreakdown(1000, 20), tokenBreakdown(1000, 20)],
+      [tokenBreakdown(2100, 50), tokenBreakdown(1100, 30)],
+    ])
+      f.emit({
+        method: "thread/tokenUsage/updated",
+        params: {
+          threadId,
+          turnId: `turn-${index + 1}`,
+          tokenUsage: { total, last },
+        },
+      });
+    await f.complete(index, "");
+    await expect(f.workingUntil.mock.calls[index]?.[0]).resolves.toEqual({
+      ok: true,
+    });
   };
-  f.objects.set("interest/ops", { type: "interest", instructions: "Ops" });
-  f.objects.set("watch/daily", timer);
-  f.wake({
-    ...f.delivery("tick"),
-    trigger: {
-      type: "timer",
-      slug: "watch/daily",
-      timer,
-      spent: false,
-    } as unknown as Delivery["trigger"],
-  });
+  await turn(0);
+  f.usage.on = false;
+  await turn(1);
+  for (const wire of f.sent.filter(({ method }) => method === "thread/start"))
+    expect((wire.params as { ephemeral?: boolean }).ephemeral).toBe(true);
+  await vi.waitFor(() =>
+    expect(standaloneSessions(f.store, "codex", pubkey).list()).toHaveLength(1),
+  );
+  const [recorded] = standaloneSessions(f.store, "codex", pubkey).list();
+  expect(recorded).toMatchObject({ id: "thread-1", wake: "timer/daily" });
+  expect(
+    recorded?.usage?.observations.map(({ model, tokens }) => [model, tokens]),
+  ).toEqual([
+    ["test-model", { input: 1000, output: 20, cacheRead: 0, cacheWrite: 0 }],
+    ["test-model", { input: 1100, output: 30, cacheRead: 0, cacheWrite: 0 }],
+  ]);
+  // Temporary threads are never named or deleted.
+  expect(
+    f.sent.some(({ method }) =>
+      ["thread/name/set", "thread/delete"].includes(method ?? ""),
+    ),
+  ).toBe(false);
+});
+
+it("deletes the threads an earlier build kept once past keeping, without holding up the turn, and retries a failed delete after a restart", async () => {
+  const f = fixture();
+  f.attention.on = true;
+  // On one day long past keeping: a thread the earlier build kept, whose
+  // record has no usage, and a temporary turn's recorded usage.
+  const past = standaloneSessions(f.store, "codex", pubkey, () => 0);
+  await past.add("kept", "timer/daily");
+  await past.record(
+    "temporary",
+    0,
+    { lastAt: 1, gaps: [], observations: [] },
+    "timer/daily",
+  );
+  const day = `buzz.standalone-sessions.v1:codex:${pubkey}:0`;
+  const ids = (storage: Map<string, string>) =>
+    (
+      JSON.parse(storage.get(day) ?? "null") as {
+        sessions: [string][];
+      } | null
+    )?.sessions.map(([id]) => id);
+  expect(ids(f.storage)).toEqual(["kept", "temporary"]);
+  const deleting = deferred<void>();
+  f.held.set("thread/delete", deleting.promise);
+  f.failures.set("thread/delete", "database is locked");
+  timerTurns(f)();
+  // The turn starts while the delete still waits on Codex.
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const deletes = (sent: Wire[]) =>
+    sent
+      .filter(({ method }) => method === "thread/delete")
+      .map(({ params }) => params);
+  // Only the kept thread is Codex's to delete.
+  await vi.waitFor(() =>
+    expect(deletes(f.sent)).toEqual([{ threadId: "kept" }]),
+  );
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  deleting.resolve();
   await f.complete(0, "");
   await vi.waitFor(() =>
-    expect(f.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({ ok: true }),
+    expect(error).toHaveBeenCalledWith(
+      "A past day's one-off sessions were kept",
+      expect.any(Error),
+    ),
   );
-  // Every agent shares Buzz's Codex home, so this agent's server deletes
-  // them: only the expired threads, of every agent.
-  expect([...f.rollouts].sort()).toEqual(
-    ["b-recent", "c-recent", "thread-1"].sort(),
-  );
-  expect(
-    standaloneSessions(f.store, "codex", removed)
-      .list()
-      .map(({ id }) => id),
-  ).toEqual(["b-recent"]);
-  expect(
-    standaloneSessions(f.store, "codex", other)
-      .list()
-      .map(({ id }) => id),
-  ).toEqual(["c-recent"]);
+  error.mockRestore();
+  // Refused: the kept thread's entry stays, unlisted, for a later try; the
+  // recorded usage goes on time.
+  expect(ids(f.storage)).toEqual(["kept"]);
+  expect(standaloneSessions(f.store, "codex", pubkey).list()).toEqual([]);
+  f.runtime.dispose();
+  // After a restart, the next one-off turn tries again, and succeeds.
+  const restarted = fixture();
+  restarted.attention.on = true;
+  for (const [key, value] of f.storage) restarted.storage.set(key, value);
+  expect(ids(restarted.storage)).toEqual(["kept"]);
+  timerTurns(restarted)();
+  await vi.waitFor(() => expect(restarted.starts()).toHaveLength(1));
+  await vi.waitFor(() => expect(restarted.storage.has(day)).toBe(false));
+  expect(deletes(restarted.sent)).toEqual([{ threadId: "kept" }]);
+  await restarted.complete(0, "");
 });
 
 it("drops a wake that is no longer current", async () => {

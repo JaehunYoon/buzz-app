@@ -127,10 +127,10 @@ import {
 } from "../../features/agents/agent-config";
 import { conversationHistory } from "./history";
 import { buzzHome } from "./setup";
+import { onceUsage } from "./once-usage";
 import {
   contextText,
   developerInstructions,
-  onceName,
   rootOf,
   sessionName,
   sessionPlace,
@@ -572,8 +572,11 @@ export const HANDOVER_MS = 2 * 60_000;
  * Tool calls find their agent by thread and turn. */
 export class CodexRuntime {
   /** Whether the Usage plugin is on, asked as each one-off turn starts: only
-   * then does Codex keep the turn's thread, named and recorded for Usage. */
+   * then is the turn's usage recorded for Usage. */
   usageOn: () => boolean = () => false;
+  /** The pass deleting what an earlier build kept of one-off turns past
+   * keeping, while it runs: one at a time, never awaited by a turn. */
+  private expiring?: Promise<void> | undefined;
   private remote = new Map<
     string,
     {
@@ -3018,16 +3021,8 @@ export class CodexRuntime {
   }
 
   /** Runs an unaddressed wake without a default posting destination. Community
-   * scope retains it in the shared session; other scopes use a new thread
-   * that joins no conversation and is never resumed. Asks for its prompt when
-   * admitted and logs failures without posting.
-   *
-   * On this device, while Usage is on, Codex keeps that thread's rollout, in
-   * Buzz's own Codex home, so Usage can count the turn: the thread's name
-   * lets Usage find it, and the agent's standalone sessions record that it
-   * is the agent's and which watch or timer started it. With Usage off, or
-   * on an execution target, since Usage reads only this device's threads, it
-   * stays ephemeral. */
+   * scope retains it in the shared session; other scopes use an ephemeral
+   * thread. Asks for its prompt when admitted and logs failures without posting. */
   async runOnce(
     turn: StandaloneTurn,
     published?: () => void,
@@ -3202,6 +3197,9 @@ export class CodexRuntime {
       }),
     };
     const followed = follow(server.rpc, signal, once);
+    /** The turn's usage as Codex reports it, followed while Usage is on. */
+    let usage: ReturnType<typeof onceUsage> | undefined;
+    let startedAt = 0;
     entry.onces.add(once);
     let hookBridge: Awaited<ReturnType<typeof openHookBridge>> | undefined;
     try {
@@ -3240,47 +3238,24 @@ export class CodexRuntime {
       if (text === undefined) return { ok: true };
       const memory = await this.core(agent.key, signal);
       signal.throwIfAborted();
-      // Only this device's threads are read, and only while Usage is on.
-      const local = !this.target;
-      let kept = local && this.usageOn();
-      const started = await rpc.request<{ thread: { id: string } }>(
-        "thread/start",
-        {
-          ...params,
-          ephemeral: !kept,
-          dynamicTools: dynamicTools(this.added()),
-        },
-      );
+      startedAt = Date.now();
+      const started = await rpc.request<{
+        thread: { id: string };
+        model?: string;
+      }>("thread/start", {
+        ...params,
+        ephemeral: true,
+        dynamicTools: dynamicTools(this.added()),
+      });
       once.threadId = started.thread.id;
-      const record = standaloneSessions(this.storage, "codex", agent.key);
-      // Recorded before any wait, so a kept rollout always has a record to
-      // delete it by. Unrecorded, it goes, and the turn runs on an ephemeral
-      // thread, as with Usage off.
-      if (kept && !(await record.add(once.threadId, key))) {
-        kept = false;
-        await forget(rpc, [once.threadId]).catch((error) =>
-          console.error("An unrecorded one-off thread was kept", error),
-        );
-        const ephemeral = await rpc.request<{ thread: { id: string } }>(
-          "thread/start",
-          {
-            ...params,
-            ephemeral: true,
-            dynamicTools: dynamicTools(this.added()),
-          },
-        );
-        once.threadId = ephemeral.thread.id;
-      }
+      // Only this device's turns are counted, and only while Usage is on:
+      // the thread is temporary, so what Codex reports as the turn runs is
+      // all Usage will have of it.
+      const local = !this.target;
+      if (local && this.usageOn())
+        usage = onceUsage(rpc, once.threadId, started.model || model || "");
       bridge?.bind(once.threadId);
       server.threads.set(once.threadId, agent.key);
-      // Recorded threads past keeping go with their day, Usage on or off:
-      // Codex deletes their rollouts, which Usage no longer reads.
-      if (local) await record.expire((ids) => forget(rpc, ids));
-      if (kept)
-        await rpc.request("thread/name/set", {
-          threadId: once.threadId,
-          name: onceName(agent, key),
-        });
       signal.throwIfAborted();
       if (!delivery.current()) return { ok: true };
       const turnStarted = await rpc.request<{ turn: { id: string } }>(
@@ -3301,6 +3276,8 @@ export class CodexRuntime {
         },
       );
       once.turnId ??= turnStarted.turn.id;
+      usage?.turn(once.turnId);
+      if (local) this.expireOnces(rpc);
       this.status(agent.key, key, "Working", notice);
       const status = await followed.completed;
       if (status === "interrupted") {
@@ -3327,6 +3304,21 @@ export class CodexRuntime {
       once.finished = true;
       followed.stop();
       const { threadId } = once;
+      // Recorded once its spawned agents finish too, without holding up the
+      // turn's end. A turn that used nothing leaves no record.
+      if (usage && threadId)
+        void usage
+          .finish()
+          .then((found) =>
+            found.observations.length || found.gaps.length
+              ? standaloneSessions(this.storage, "codex", agent.key).record(
+                  threadId,
+                  startedAt,
+                  found,
+                  key,
+                )
+              : undefined,
+          );
       // Nothing resumes the thread, so the shells it left are ended now.
       if (threadId && server.threads.get(threadId) === agent.key) {
         await this.terminals(server.rpc, threadId).catch(() => undefined);
@@ -3338,6 +3330,20 @@ export class CodexRuntime {
       entry.onces.delete(once);
       release();
     }
+  }
+
+  /** Starts deleting, on `rpc`, the threads an earlier build kept for
+   * one-off turns now past keeping, of every Codex agent here, since they
+   * share Buzz's Codex home; a pass already running covers them. Usage on or
+   * off, and never awaited: a delete can take many seconds in a large home.
+   * Days of temporary threads' usage records just go. */
+  private expireOnces(rpc: AppServer) {
+    if (this.expiring || this.disposed) return;
+    this.expiring = standaloneSessions(this.storage, "codex", "")
+      .expire((ids) => forget(rpc, ids))
+      .finally(() => {
+        this.expiring = undefined;
+      });
   }
 
   /** Drops a queued community request or stops the turn that took it in.
@@ -5014,23 +5020,21 @@ export class CodexRuntime {
     }
   }
 }
-/** Deletes the recorded one-off threads `ids` and their rollouts, a few at a
- * time. A thread Codex no longer has is already gone. Rejects when any other
- * delete fails, so their record stays for a later try. */
+/** Deletes the one-off threads `ids` an earlier build kept, and their
+ * rollouts, one at a time: Codex runs deletes one at a time anyway, and each
+ * holds the lock `thread/name/set` waits on. A thread Codex no longer has is
+ * already gone. Rejects when any other delete fails, so their record stays
+ * for a later try. */
 async function forget(rpc: AppServer, ids: readonly string[]) {
-  const queue = [...ids];
-  const failed: unknown[] = [];
-  const worker = async () => {
-    for (let id = queue.shift(); id; id = queue.shift())
-      await rpc.request("thread/delete", { threadId: id }).catch((error) => {
-        if (
-          !(error instanceof Refused && /no rollout found/i.test(error.message))
-        )
-          failed.push(error);
-      });
-  };
-  await Promise.all(Array.from({ length: 4 }, worker));
-  if (failed.length) throw failed[0];
+  let failed: unknown;
+  for (const threadId of ids)
+    await rpc.request("thread/delete", { threadId }).catch((error) => {
+      if (
+        !(error instanceof Refused && /no rollout found/i.test(error.message))
+      )
+        failed ??= error;
+    });
+  if (failed) throw failed;
 }
 /** A started or completed item, as the app-server reports it. */
 type Item = {

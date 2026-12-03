@@ -1,0 +1,155 @@
+// @vitest-environment node
+import { afterEach, expect, it, vi } from "vitest";
+import { LATE_MS, onceUsage } from "./once-usage";
+import type { Wire } from "./rpc";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/** A stand-in app-server connection that the test sends notifications on. */
+function connection() {
+  const listeners = new Set<(wire: Wire) => void>();
+  return {
+    onMessage(listener: (wire: Wire) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    send(method: string, params: unknown) {
+      for (const listener of listeners) listener({ method, params });
+    },
+    get listening() {
+      return listeners.size;
+    },
+  };
+}
+/** Codex's token breakdown, as `thread/tokenUsage/updated` reports it. */
+const usage = (input: number, cached: number, output: number) => ({
+  totalTokens: input + output,
+  inputTokens: input,
+  cachedInputTokens: cached,
+  cacheWriteInputTokens: 0,
+  outputTokens: output,
+  reasoningOutputTokens: 0,
+});
+/** One response's update: `total` so far on the thread, and `last`. */
+const update = (
+  threadId: string,
+  total: ReturnType<typeof usage>,
+  last: ReturnType<typeof usage>,
+) =>
+  [
+    "thread/tokenUsage/updated",
+    { threadId, turnId: "turn", tokenUsage: { total, last } },
+  ] as const;
+
+it("counts each model response once from Codex's running totals, under the model that answered it", async () => {
+  const rpc = connection();
+  let now = 1_000;
+  const recorder = onceUsage(rpc, "root", "gpt-a", () => now);
+  recorder.turn("turn-1");
+  now = 2_000;
+  rpc.send(...update("root", usage(1000, 0, 20), usage(1000, 0, 20)));
+  // The same update again, as after a reconnect, adds nothing.
+  rpc.send(...update("root", usage(1000, 0, 20), usage(1000, 0, 20)));
+  rpc.send("model/rerouted", {
+    threadId: "root",
+    turnId: "turn-1",
+    fromModel: "gpt-a",
+    toModel: "gpt-b",
+  });
+  now = 3_000;
+  rpc.send(...update("root", usage(2500, 800, 50), usage(1500, 800, 30)));
+  // Another agent's thread on the same server is not this turn's.
+  rpc.send(...update("elsewhere", usage(9, 0, 9), usage(9, 0, 9)));
+  rpc.send("turn/completed", {
+    threadId: "root",
+    turn: { id: "turn-1", status: "completed" },
+  });
+  await expect(recorder.finish()).resolves.toEqual({
+    lastAt: 3_000,
+    gaps: [],
+    observations: [
+      {
+        at: 2_000,
+        model: "gpt-a",
+        tokens: { input: 1000, output: 20, cacheRead: 0, cacheWrite: 0 },
+      },
+      {
+        at: 3_000,
+        model: "gpt-b",
+        tokens: { input: 700, output: 30, cacheRead: 800, cacheWrite: 0 },
+      },
+    ],
+  });
+  expect(rpc.listening).toBe(0);
+});
+
+it("counts a spawned agent under its own model, including what it reports after the parent's turn ends", async () => {
+  const rpc = connection();
+  const recorder = onceUsage(rpc, "root", "gpt-a", () => 5);
+  recorder.turn("turn-1");
+  rpc.send(...update("root", usage(1000, 0, 20), usage(1000, 0, 20)));
+  rpc.send("item/completed", {
+    threadId: "root",
+    turnId: "turn-1",
+    item: {
+      type: "collabAgentToolCall",
+      tool: "spawnAgent",
+      receiverThreadIds: ["child"],
+      model: "gpt-luna",
+    },
+  });
+  rpc.send("turn/started", {
+    threadId: "child",
+    turn: { id: "child-turn", rootTurnId: "turn-1" },
+  });
+  // A grandchild, known only by the root turn it serves.
+  rpc.send("turn/started", {
+    threadId: "grandchild",
+    turn: { id: "g-turn", rootTurnId: "turn-1" },
+  });
+  rpc.send(...update("grandchild", usage(10, 0, 1), usage(10, 0, 1)));
+  rpc.send("turn/completed", {
+    threadId: "grandchild",
+    turn: { id: "g-turn", status: "completed" },
+  });
+  rpc.send("turn/completed", {
+    threadId: "root",
+    turn: { id: "turn-1", status: "completed" },
+  });
+  const done = recorder.finish();
+  // The child's total covers only its own responses, never the parent's.
+  rpc.send(...update("child", usage(300, 0, 4), usage(300, 0, 4)));
+  rpc.send("turn/completed", {
+    threadId: "child",
+    turn: { id: "child-turn", status: "completed" },
+  });
+  const found = await done;
+  expect(found.gaps).toEqual([]);
+  expect(
+    found.observations.map(({ model, tokens }) => [model, tokens]),
+  ).toEqual([
+    ["gpt-a", { input: 1000, output: 20, cacheRead: 0, cacheWrite: 0 }],
+    ["gpt-a", { input: 10, output: 1, cacheRead: 0, cacheWrite: 0 }],
+    ["gpt-luna", { input: 300, output: 4, cacheRead: 0, cacheWrite: 0 }],
+  ]);
+});
+
+it("stops waiting on a spawned agent that never finishes, and says so", async () => {
+  vi.useFakeTimers();
+  const rpc = connection();
+  const recorder = onceUsage(rpc, "root", "gpt-a");
+  recorder.turn("turn-1");
+  rpc.send("turn/started", {
+    threadId: "child",
+    turn: { id: "child-turn", rootTurnId: "turn-1" },
+  });
+  rpc.send(...update("child", usage(50, 0, 5), usage(50, 0, 5)));
+  const done = recorder.finish();
+  await vi.advanceTimersByTimeAsync(LATE_MS);
+  const found = await done;
+  expect(found.gaps).toEqual(["child"]);
+  expect(found.observations).toHaveLength(1);
+  expect(rpc.listening).toBe(0);
+});

@@ -377,12 +377,25 @@ it("reports remote usage as unavailable before reading desktop history", async (
   ).rejects.toThrow("Usage is unavailable for remote Codex agents");
 });
 
-it("names the watch or timer behind each one-off thread's usage", async () => {
+it("reports each one-off turn's recorded usage with its watch or timer, and reads the threads an earlier build kept", async () => {
   const storage = localStore(localStorage);
   const key = "a".repeat(64);
-  await standaloneSessions(storage, "codex", key).add("once", "timer/daily");
+  const sessions = standaloneSessions(storage, "codex", key);
+  // Kept by an earlier build: Codex still has its rollout to read.
+  await sessions.add("kept", "timer/daily");
+  const observation = {
+    at: Date.now(),
+    model: "gpt-a",
+    tokens: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 },
+  };
+  await sessions.record(
+    "temporary",
+    Date.now() - 5,
+    { lastAt: Date.now(), gaps: [], observations: [observation] },
+    "watch/deploys",
+  );
   const session = {
-    id: "once",
+    id: "kept",
     revision: "r",
     gaps: [],
     startedAt: 1,
@@ -397,10 +410,16 @@ it("names the watch or timer behind each one-off thread's usage", async () => {
     since: 0,
     signal: new AbortController().signal,
   });
-  // Only the recorded thread is read as a one-off turn's.
-  expect(vi.mocked(readUsage).mock.calls[0]?.[4]).toEqual(new Set(["once"]));
+  // Only the kept thread is looked up in Codex.
+  expect(vi.mocked(readUsage).mock.calls[0]?.[4]).toEqual(new Set(["kept"]));
   expect(found.map(({ id, wake }) => [id, wake])).toEqual([
-    ["once", "timer/daily"],
+    ["kept", "timer/daily"],
     ["talk", undefined],
+    ["temporary", "watch/deploys"],
   ]);
+  expect(found[2]).toMatchObject({
+    gaps: [],
+    observations: [observation],
+    revision: expect.any(String),
+  });
 });

@@ -15,7 +15,7 @@ import { CodexSetup, explainTurn, managedReleases, reviewHome } from "./setup";
 import { CodexProvider, createTabs } from "./tabs";
 import { codexLauncher } from "./launcher";
 import { readUsage } from "./usage";
-import { withWakes } from "../../features/agents/session-usage";
+import { withRevision, withWakes } from "../../features/agents/session-usage";
 import {
   standaloneSessions,
   usageOn,
@@ -333,23 +333,45 @@ export const apply: PluginModule["apply"] = (ctx) => {
         usage: async (agent, { since, signal }) => {
           if (await ctx.agents.inspectExecution(agent.key))
             throw new Error("Usage is unavailable for remote Codex agents.");
-          // A watch's or timer's turn started its thread outside any
-          // conversation; the record of those says so, and which one.
+          // A watch's or timer's turn runs outside any conversation, on a
+          // temporary thread: its record holds the usage Codex reported, and
+          // which watch or timer it was. An earlier build kept those threads
+          // instead, and their records list them to read.
           const starts = standaloneSessions(
             ctx.agents.storage,
             "codex",
             agent.key,
           ).list();
-          return withWakes(
-            await readUsage(
-              { spawn, readFile },
-              agent,
-              since,
-              signal,
-              new Set(starts.map(({ id }) => id)),
+          const kept = starts.filter(({ usage }) => !usage);
+          const recorded = await Promise.all(
+            starts.flatMap(({ id, at, wake, usage }) =>
+              usage && usage.lastAt >= since
+                ? [
+                    withRevision({
+                      id,
+                      gaps: usage.gaps,
+                      ...(wake ? { wake } : {}),
+                      startedAt: at,
+                      lastAt: usage.lastAt,
+                      observations: usage.observations,
+                    }),
+                  ]
+                : [],
             ),
-            starts,
           );
+          return [
+            ...(await withWakes(
+              await readUsage(
+                { spawn, readFile },
+                agent,
+                since,
+                signal,
+                new Set(kept.map(({ id }) => id)),
+              ),
+              kept,
+            )),
+            ...recorded,
+          ];
         },
       }),
     provider: {

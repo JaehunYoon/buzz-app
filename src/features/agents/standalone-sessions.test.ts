@@ -12,8 +12,9 @@ import { localStore } from "./store";
 const AGENT = "a".repeat(64);
 const OTHER = "b".repeat(64);
 const DAY = 86_400_000;
-const memory = () => {
-  const items = new Map<string, string>();
+/** Agent storage over `items`; a second over the same items is the store
+ * after a restart. */
+const memory = (items = new Map<string, string>()) => {
   return localStore({
     get length() {
       return items.size;
@@ -82,75 +83,6 @@ it("keeps a session for as long as Usage reads back, then drops its day", async 
     ),
   ).toEqual({ version: 1, sessions: [["new", now]] });
   expect(sessions.list().map(({ id }) => id)).toEqual(["late", "new"]);
-});
-
-it("expires the days past keeping with nothing added, every agent's of the type", async () => {
-  const storage = memory();
-  let now = 0;
-  await standaloneSessions(storage, "codex", AGENT, () => now).add("a");
-  await standaloneSessions(storage, "codex", OTHER, () => now).add("o");
-  await standaloneSessions(storage, "pi", AGENT, () => now).add("p");
-  now = (STANDALONE_DAYS + 1) * DAY;
-  const dropped: string[][] = [];
-  // As while Usage is off: no turn is recorded, and what is past still goes.
-  await standaloneSessions(storage, "codex", AGENT, () => now).expire(
-    async (ids) => void dropped.push(ids),
-  );
-  expect(dropped.flat().sort()).toEqual(["a", "o"]);
-  expect(
-    storage.keys().filter((key) => key.startsWith(STANDALONE_PREFIX)),
-  ).toEqual([`${STANDALONE_PREFIX}pi:${AGENT}:0`]);
-});
-
-it("removes a past day only once its drop has removed what its sessions left", async () => {
-  const storage = memory();
-  let now = 0;
-  const sessions = standaloneSessions(storage, "codex", AGENT, () => now);
-  await sessions.add("old", "timer/daily");
-  await sessions.add("older");
-  now = (STANDALONE_DAYS + 1) * DAY;
-  const dropped: string[][] = [];
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  // A failed drop keeps the day, unlisted, for the next try.
-  await sessions.add("new");
-  await sessions.expire(async (ids) => {
-    dropped.push(ids);
-    throw new Error("busy");
-  });
-  expect(error).toHaveBeenCalledTimes(1);
-  error.mockRestore();
-  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).not.toBeNull();
-  expect(sessions.list().map(({ id }) => id)).toEqual(["new"]);
-  await sessions.add("newer");
-  await sessions.expire(async (ids) => {
-    dropped.push(ids);
-  });
-  expect(dropped).toEqual([
-    ["old", "older"],
-    ["old", "older"],
-  ]);
-  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).toBeNull();
-  expect(sessions.list().map(({ id }) => id)).toEqual(["new", "newer"]);
-});
-
-it("leaves a past day at add only for a type that deletes what its sessions left", async () => {
-  const storage = memory();
-  let now = 0;
-  const codex = standaloneSessions(storage, "codex", AGENT, () => now);
-  const pi = standaloneSessions(storage, "pi", AGENT, () => now);
-  await codex.add("old thread");
-  await pi.add("old pi");
-  now = (STANDALONE_DAYS + 1) * DAY;
-  await codex.add("new thread");
-  await pi.add("new pi");
-  // Pi's past day goes with its add; Codex's waits for its threads' drop.
-  expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).toBeNull();
-  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).not.toBeNull();
-  expect(codex.list().map(({ id }) => id)).toEqual(["new thread"]);
-  const dropped: string[][] = [];
-  await codex.expire(async (ids) => void dropped.push(ids));
-  expect(dropped).toEqual([["old thread"]]);
-  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).toBeNull();
 });
 
 it("keeps every session in the window, however often turns run", async () => {
@@ -238,7 +170,7 @@ it("drops damaged entries and reads a damaged value or key as none", async () =>
   expect(standaloneSessions(storage, "pi", AGENT).list()).toEqual([]);
 });
 
-it("logs a failed save rather than throwing, and resolves whether it saved", async () => {
+it("logs a failed save rather than throwing", async () => {
   const storage = memory();
   const failing = {
     ...storage,
@@ -250,12 +182,8 @@ it("logs a failed save rather than throwing, and resolves whether it saved", asy
   try {
     await expect(
       standaloneSessions(failing, "pi", AGENT).add("s"),
-    ).resolves.toBe(false);
+    ).resolves.toBeUndefined();
     expect(error).toHaveBeenCalled();
-    const sessions = standaloneSessions(storage, "pi", AGENT);
-    await expect(sessions.add("s")).resolves.toBe(true);
-    // Already kept, so still saved.
-    await expect(sessions.add("s")).resolves.toBe(true);
   } finally {
     error.mockRestore();
   }
@@ -274,34 +202,6 @@ it("removes a membership's sessions of every agent type, and only its", async ()
       .list()
       .map(({ id }) => id),
   ).toEqual(["o"]);
-});
-
-it("keeps a removed agent's Codex days until another Codex agent removes them past keeping", async () => {
-  const storage = memory();
-  let now = 0;
-  const removed = standaloneSessions(storage, "codex", AGENT, () => now);
-  await removed.add("theirs");
-  await standaloneSessions(storage, "pi", AGENT, () => now).add("pi");
-  await standaloneSessions(storage, "pi", OTHER, () => now).add("other pi");
-  await removeStandaloneSessions(storage, AGENT);
-  // Codex deletes what the sessions left, so their record stays for it; the
-  // same agent's Pi day goes at once.
-  expect(removed.list().map(({ id }) => id)).toEqual(["theirs"]);
-  expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).toBeNull();
-  now = (STANDALONE_DAYS + 1) * DAY;
-  const dropped: string[][] = [];
-  const mine = standaloneSessions(storage, "codex", OTHER, () => now);
-  await mine.add("mine");
-  await mine.expire(async (ids) => void dropped.push(ids));
-  // Only the type's days past keeping go, every agent's.
-  expect(dropped).toEqual([["theirs"]]);
-  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).toBeNull();
-  expect(storage.get(`${STANDALONE_PREFIX}pi:${OTHER}:0`)).not.toBeNull();
-  expect(
-    standaloneSessions(storage, "codex", OTHER, () => now)
-      .list()
-      .map(({ id }) => id),
-  ).toEqual(["mine"]);
 });
 
 it("keeps the key of the turn that started a session, alongside ones without", async () => {
@@ -343,4 +243,146 @@ it("keeps a session whose saved turn key is damaged, without its key", async () 
     ...saved,
     ["next", at + 4],
   ]);
+});
+
+it("keeps a one-off turn's recorded usage with its session, replaced when recorded again", async () => {
+  const storage = memory();
+  const at = Date.UTC(2026, 0, 15, 12);
+  const sessions = standaloneSessions(storage, "codex", AGENT, () => at + 9);
+  const usage = {
+    lastAt: at + 5,
+    gaps: [],
+    observations: [
+      {
+        at: at + 1,
+        model: "gpt-a",
+        tokens: { input: 900, output: 20, cacheRead: 100, cacheWrite: 0 },
+      },
+      { at: at + 2, model: "gpt-b", tokens: { output: 7 } },
+    ],
+  };
+  await sessions.record("t1", at, usage, "timer/daily");
+  // An entry saved before usage was recorded, as a kept thread's.
+  await sessions.add("kept", "watch/pr");
+  expect(sessions.list()).toEqual([
+    { id: "t1", at, wake: "timer/daily", usage },
+    { id: "kept", at: at + 9, wake: "watch/pr" },
+  ]);
+  // A late subagent's response: the record is replaced, never doubled.
+  const later = {
+    lastAt: at + 8,
+    gaps: ["child"],
+    observations: [
+      ...usage.observations,
+      { at: at + 8, model: "gpt-c", tokens: { input: 1, output: 1 } },
+    ],
+  };
+  await sessions.record("t1", at, later, "timer/daily");
+  expect(sessions.list().filter(({ id }) => id === "t1")).toEqual([
+    { id: "t1", at, wake: "timer/daily", usage: later },
+  ]);
+  // A damaged record reads as none, and the session still lists.
+  const key = `${STANDALONE_PREFIX}codex:${AGENT}:${Math.floor(at / DAY)}`;
+  await storage.set(
+    key,
+    JSON.stringify({
+      version: 1,
+      sessions: [["t2", at, null, { v: 1, last: at, obs: [["x"]] }]],
+    }),
+  );
+  expect(sessions.list()).toEqual([{ id: "t2", at }]);
+});
+
+it("expires the days past keeping with nothing added, every agent's of the type", async () => {
+  const storage = memory();
+  let now = 0;
+  await standaloneSessions(storage, "codex", AGENT, () => now).add("a");
+  await standaloneSessions(storage, "codex", OTHER, () => now).add("o");
+  await standaloneSessions(storage, "pi", AGENT, () => now).add("p");
+  now = (STANDALONE_DAYS + 1) * DAY;
+  const dropped: string[][] = [];
+  // As while Usage is off: no turn is recorded, and what is past still goes.
+  await standaloneSessions(storage, "codex", AGENT, () => now).expire(
+    async (ids) => void dropped.push(ids),
+  );
+  expect(dropped.flat().sort()).toEqual(["a", "o"]);
+  expect(
+    storage.keys().filter((key) => key.startsWith(STANDALONE_PREFIX)),
+  ).toEqual([`${STANDALONE_PREFIX}pi:${AGENT}:0`]);
+});
+
+it("keeps a past day of kept sessions through a failed drop and a restart, until a drop succeeds", async () => {
+  const items = new Map<string, string>();
+  let now = 0;
+  const sessions = standaloneSessions(memory(items), "codex", AGENT, () => now);
+  // Kept by an earlier build, which recorded no usage, on the same day as a
+  // turn whose usage was recorded.
+  await sessions.add("old", "timer/daily");
+  await sessions.add("older");
+  await sessions.record(
+    "temporary",
+    0,
+    { lastAt: 1, gaps: [], observations: [] },
+    "timer/daily",
+  );
+  now = (STANDALONE_DAYS + 2) * DAY;
+  // Recorded usage only: its day goes with no drop.
+  await sessions.record("only usage", DAY, {
+    lastAt: DAY,
+    gaps: [],
+    observations: [],
+  });
+  const dropped: string[][] = [];
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  await sessions.expire(async (ids) => {
+    dropped.push(ids);
+    throw new Error("busy");
+  });
+  expect(error).toHaveBeenCalledTimes(1);
+  error.mockRestore();
+  // Only the kept sessions stay for the retry; the recorded usage is gone.
+  const day = () =>
+    JSON.parse(items.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`) ?? "null")
+      ?.sessions;
+  expect(day()).toEqual([
+    ["old", 0, "timer/daily"],
+    ["older", 0],
+  ]);
+  expect(items.has(`${STANDALONE_PREFIX}codex:${AGENT}:1`)).toBe(false);
+  expect(sessions.list()).toEqual([]);
+  // After a restart, the next turn tries again with the same ids.
+  const restarted = standaloneSessions(
+    memory(items),
+    "codex",
+    AGENT,
+    () => now,
+  );
+  await restarted.expire(async (ids) => void dropped.push(ids));
+  expect(dropped).toEqual([
+    ["old", "older"],
+    ["old", "older"],
+  ]);
+  expect(
+    [...items.keys()].filter((key) => key.startsWith(STANDALONE_PREFIX)),
+  ).toEqual([]);
+});
+
+it("keeps a removed agent's Codex days until another Codex agent's turn expires them", async () => {
+  const storage = memory();
+  let now = 0;
+  const removed = standaloneSessions(storage, "codex", AGENT, () => now);
+  await removed.add("theirs");
+  await standaloneSessions(storage, "pi", AGENT, () => now).add("pi");
+  await removeStandaloneSessions(storage, AGENT);
+  // Codex deletes what the kept sessions left, so their record stays for
+  // it; the same agent's Pi day goes at once.
+  expect(removed.list().map(({ id }) => id)).toEqual(["theirs"]);
+  expect(storage.get(`${STANDALONE_PREFIX}pi:${AGENT}:0`)).toBeNull();
+  now = (STANDALONE_DAYS + 1) * DAY;
+  const dropped: string[][] = [];
+  await standaloneSessions(storage, "codex", OTHER, () => now).expire(
+    async (ids) => void dropped.push(ids),
+  );
+  expect(dropped).toEqual([["theirs"]]);
+  expect(storage.get(`${STANDALONE_PREFIX}codex:${AGENT}:0`)).toBeNull();
 });
