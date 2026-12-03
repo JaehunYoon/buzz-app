@@ -379,7 +379,7 @@ test("a private source names the agent and waits for consent before sharing", as
 test.describe("read-only source", () => {
   test.use({
     lifecycleVisibility: { archived: [source], hidden: [] },
-    historyCounts: { [source]: 1, [solo]: 1 },
+    historyCounts: { [source]: 2, [solo]: 1 },
   });
   test("creates and reopens the chat from an archived conversation", async ({
     page,
@@ -396,7 +396,7 @@ test.describe("read-only source", () => {
       .click();
     const row = page
       .locator(
-        `[data-channel-workspace="${source}"] [data-channel-history] [data-message-id]`,
+        `[data-channel-workspace="${source}"] [data-channel-history] [data-message-id]:has([data-stack-previous])`,
       )
       .first();
     await hoverMessage(row);

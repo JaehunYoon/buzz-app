@@ -1474,6 +1474,21 @@ function MessageRowContent({
       </div>
     )
   );
+  const actionMarkers = session && (
+    <RowActions
+      registry={extensions?.actions}
+      row={row}
+      session={session}
+      select={(action) => !!action.marker}
+      render={(action) =>
+        action.marker && (
+          <ContributionBoundary key={contributionKey(action)} fallback={null}>
+            <action.marker message={row} session={session} />
+          </ContributionBoundary>
+        )
+      }
+    />
+  );
   const message = (
     <div
       data-message-id={renderMessage ? undefined : row.id}
@@ -1634,31 +1649,16 @@ function MessageRowContent({
                     </button>
                   </span>
                 )}
-                {session && (
-                  <RowActions
-                    registry={extensions?.actions}
-                    row={row}
-                    session={session}
-                    select={(action) => !!action.marker}
-                    render={(action) =>
-                      action.marker && (
-                        <ContributionBoundary
-                          key={contributionKey(action)}
-                          fallback={null}
-                        >
-                          <action.marker message={row} session={session} />
-                        </ContributionBoundary>
-                      )
-                    }
-                  />
-                )}
+                {!stackPrevious && actionMarkers}
               </div>
-              {stackPrevious &&
-                session?.relayAuthor &&
-                !row.membership &&
-                !row.huddle && (
-                  <PinnedLineMark session={session} row={row} continuation />
-                )}
+              {stackPrevious && (
+                <div className={styles.byline}>
+                  {session?.relayAuthor && !row.membership && !row.huddle && (
+                    <PinnedLineMark session={session} row={row} />
+                  )}
+                  {actionMarkers}
+                </div>
+              )}
             </div>
             {row.sentFromThread && (
               <div className={styles.sentFromThread}>
@@ -2657,40 +2657,36 @@ function useThreadAgents(
 function PinnedLineMark({
   session,
   row,
-  continuation,
 }: {
   session: RelaySession;
   row: ChannelMessage;
-  continuation?: boolean;
 }) {
   const openPinned = useContext(OpenPinnedMessagesContext);
   const pins = usePinnedMessages(session, row.channelId);
   if (!pins.set.has(row.id)) return null;
-  const mark =
-    openPinned?.channelId === row.channelId ? (
-      <span className={styles.pinnedMarker}>
-        <IconButton
-          size="xs"
-          variant="glyph"
-          data-message-pin=""
-          aria-label="View pinned messages"
-          title="View pinned messages"
-          icon={<PinIcon size={12} aria-hidden="true" />}
-          onClick={(event) => {
-            event.stopPropagation();
-            openPinned.open(row.channelId, event.currentTarget);
-          }}
-        />
-      </span>
-    ) : (
-      <span
-        className={styles.pinnedMarker}
-        role="img"
-        aria-label="Pinned"
-        title="Pinned"
-      >
-        <PinIcon size={12} aria-hidden="true" />
-      </span>
-    );
-  return continuation ? <div className={styles.byline}>{mark}</div> : mark;
+  return openPinned?.channelId === row.channelId ? (
+    <span className={styles.pinnedMarker}>
+      <IconButton
+        size="xs"
+        variant="glyph"
+        data-message-pin=""
+        aria-label="View pinned messages"
+        title="View pinned messages"
+        icon={<PinIcon size={12} aria-hidden="true" />}
+        onClick={(event) => {
+          event.stopPropagation();
+          openPinned.open(row.channelId, event.currentTarget);
+        }}
+      />
+    </span>
+  ) : (
+    <span
+      className={styles.pinnedMarker}
+      role="img"
+      aria-label="Pinned"
+      title="Pinned"
+    >
+      <PinIcon size={12} aria-hidden="true" />
+    </span>
+  );
 }
