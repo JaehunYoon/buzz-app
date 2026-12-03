@@ -2018,6 +2018,7 @@ export class GooseRuntime {
           signingAuthority: relayKeyOf(
             ownerReads(this.relay(agent), pubkeyOf(agent)),
           ),
+          searchFrom: this.relay(agent)?.snapshot().session.searchFrom,
           read: (path) => {
             // Relative to where the conversation's session runs. While Buzz
             // reconnects, that is the folder its session started in.

@@ -66,6 +66,8 @@ export type AgentReads = Readonly<{
   workflowAuthority(): string | undefined;
   /** The connected relay signing its channel metadata. */
   relayAuthor?(): string | undefined;
+  /** Whether the relay advertises `buzz-search-from`. */
+  searchFrom?(): boolean;
   /** The agent's memory, or only entry `slug` when given; `partial` when the
    * entries may be incomplete. `signal` stops the read. */
   memoryListing(
@@ -144,6 +146,7 @@ export function ownerReads(
       session.channels.subscribeList(listener),
     workflowAuthority: () => session.workflowAuthority,
     relayAuthor: () => session.relayAuthor,
+    searchFrom: () => session.searchFrom,
     soloChat: (owner: string, channelId: string, signal: AbortSignal) =>
       soloChat(() => relay, owner, channelId, signal),
     canvas: (channelId: string, owner: string) =>

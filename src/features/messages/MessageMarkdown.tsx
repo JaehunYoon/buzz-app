@@ -13,6 +13,8 @@ import {
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "./composer-session";
 import { MessageLink } from "../conversation/MessageLink";
+import { LinkMessageIdContext } from "../conversation/LinkLabelContext";
+import { remarkLinkForms } from "./link-forms";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { labelText } from "./label-text";
@@ -28,7 +30,10 @@ import { profileKey } from "../profiles/target";
 import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import { remarkSpoilers } from "./remark-spoilers";
-import type { ConversationExtensions } from "../conversation/contracts";
+import type {
+  ConversationExtensions,
+  LinkWritten,
+} from "../conversation/contracts";
 import {
   CodeFence,
   OverflowBatchContext,
@@ -578,22 +583,24 @@ export function MessageMarkdown({
       </div>
     );
   return (
-    <PreparedMessageMarkdown
-      row={row}
-      prepared={prepared}
-      directory={directory}
-      session={session}
-      scope={scope}
-      extensions={extensions}
-      media={media}
-      onOpenLink={onOpenLink}
-      canOpenLink={canOpenLink}
-      participantProfiles={participantProfiles}
-      resolveName={resolveName}
-      largeEmoji={largeEmoji}
-      interactive={interactive}
-      edited={edited}
-    />
+    <LinkMessageIdContext value={interactive ? row.id : undefined}>
+      <PreparedMessageMarkdown
+        row={row}
+        prepared={prepared}
+        directory={directory}
+        session={session}
+        scope={scope}
+        extensions={extensions}
+        media={media}
+        onOpenLink={onOpenLink}
+        canOpenLink={canOpenLink}
+        participantProfiles={participantProfiles}
+        resolveName={resolveName}
+        largeEmoji={largeEmoji}
+        interactive={interactive}
+        edited={edited}
+      />
+    </LinkMessageIdContext>
   );
 }
 
@@ -621,6 +628,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   prepared: Extract<PreparedMarkdown, { kind: "markdown" }>;
   resolveName: (pubkey: string, fallback: string) => string;
 }) {
+  const verbatim = prepared.content === sourceRow.content;
   const row = useMemo(
     () =>
       prepared.content === sourceRow.content
@@ -663,7 +671,15 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     [sourceRow.mentionLabels],
   );
   const components = useMemo<MessageComponents>(() => {
-    const renderLink = (url: string, label?: string, children?: ReactNode) => {
+    const renderLink = (
+      url: string,
+      label?: string,
+      children?: ReactNode,
+      form?: {
+        written: LinkWritten;
+        source?: { url: string; occurrence: number } | undefined;
+      },
+    ) => {
       const channel = channelForLink(url, directory.channels);
       return (
         <MessageLink
@@ -679,6 +695,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           interactive={interactive}
           channelPrivate={!!channel?.private}
           channelSolo={channel?.channelType === "solo"}
+          {...form}
         >
           {children}
         </MessageLink>
@@ -751,7 +768,17 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           data-single-emoji={largeEmoji || undefined}
         />
       ),
-      a: ({ href: target, children }) => {
+      a: (props) => {
+        const { href: target, children } = props;
+        const written = props["data-link-written" as keyof typeof props] as
+          | LinkWritten
+          | undefined;
+        const sourceUrl = props["data-link-source" as keyof typeof props] as
+          | string
+          | undefined;
+        const position = Number(
+          props["data-link-occurrence" as keyof typeof props],
+        );
         const href =
           target &&
           (parseBuzzLink(target) ||
@@ -768,11 +795,22 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             href,
           );
         }
+        const plain = labelText(children) === href;
         return href ? (
           renderLink(
             href,
-            labelText(children) === href ? undefined : labelText(children),
-            labelText(children) === href ? undefined : children,
+            plain ? undefined : labelText(children),
+            plain ? undefined : children,
+            written && {
+              written,
+              source:
+                verbatim &&
+                written !== "angle" &&
+                sourceUrl !== undefined &&
+                (written === "bare" || labelText(children) === sourceUrl)
+                  ? { url: sourceUrl, occurrence: position }
+                  : undefined,
+            },
           )
         ) : (
           <span>{children}</span>
@@ -833,6 +871,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     profiles,
     resolveName,
     frozenHandles,
+    verbatim,
     largeEmoji,
     interactive,
     edited,
@@ -1201,6 +1240,7 @@ function parsedMarkdownBody(
             ],
             [remarkInlineContent, protectedContent],
             remarkLiteralHtml,
+            [remarkLinkForms, protectedContent.content],
           ],
           rehypePlugins: [rehypeMarkupNewlines, rehypeEditedSlot],
           components: markdownComponents,

@@ -196,6 +196,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: TYPE_ID,
     conversationFolders: true,
     conversationSections: true,
+    conversationAddsAttention: true,
     notes: true,
     skillFolders: ["$CODEX_HOME/skills", "~/.agents/skills"],
     voice: async (seat) => {

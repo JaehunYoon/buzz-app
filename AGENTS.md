@@ -36,6 +36,13 @@ Never use `git stash`; worktrees share one stash list.
 - **Help guide.** When a change makes a significant product change, update
   [the help guide](docs/buzz-help.md). Agents answer product questions from it,
   so keep it short.
+- **Beta → Stable.** A change shipped to Beta must let the current Stable build
+  open, read, and safely use the same persisted app data. For each affected
+  store and migration, verify that Beta can use data written by Stable and that
+  Stable can use data written by Beta. Include ordinary writes and, where
+  relevant, offline use and restart. Keep schemas and writes compatible, or
+  wait for Stable to ship the required reader or migration before Beta writes
+  the new format.
 - **UI.** Read the [design guide](src/shared/design-system/DESIGN.md) before
   any UI change. Use shared components, tokens and Tabler icons from
   `src/shared/design-system/icons`; don't restyle shared controls locally.

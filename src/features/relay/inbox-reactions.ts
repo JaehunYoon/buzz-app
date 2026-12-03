@@ -64,6 +64,8 @@ export function createInboxReactions({
   let work: Promise<void> | undefined;
   let closed = false;
   let requested = false;
+  /** The stream dropped: reads wait for reconnect, which runs them. */
+  let dropped = false;
   let dirty = false;
   const eligible = (event: RelayEvent) =>
     event.kind === 7 &&
@@ -335,8 +337,15 @@ export function createInboxReactions({
         arrivals.delete(listener);
       };
     },
-    ensure: () =>
-      work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve()),
+    ensure() {
+      if (dropped) {
+        requested = true;
+        return Promise.resolve();
+      }
+      return (
+        work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve())
+      );
+    },
     refresh,
     receive(events: readonly RelayEvent[], phase?: "live" | "replay") {
       if (closed) return;
@@ -378,7 +387,16 @@ export function createInboxReactions({
       if (changed) void refresh();
     },
     clear,
+    /** A dropped stream cancels the running read; reconnect reads again. */
+    stale() {
+      dropped = true;
+      controller?.abort();
+      controller = undefined;
+      work = undefined;
+      publish({ ...snapshot, status: "idle", error: undefined });
+    },
     reconnect() {
+      dropped = false;
       if (requested) void refresh();
     },
     dispose() {
