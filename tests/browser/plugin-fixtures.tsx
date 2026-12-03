@@ -90,6 +90,8 @@ declare global {
     fixturePageBroken?: boolean;
     fixtureSidebarWorkIconThrows?: boolean;
     fixtureSidebarRecovery?: boolean;
+    /** Adds a tall sidebar card registered without a header. */
+    fixtureHeaderlessCard?: boolean;
     delayFixture?: { started: boolean; release?: () => void };
     stopFixtureDependency?: () => Promise<void>;
     startFixtureDependency?: () => void;
@@ -397,6 +399,13 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             pageId: "channels",
           }),
         });
+        if (window.fixtureHeaderlessCard)
+          ctx.reflect.get("sidebarSections")?.registerCard?.({
+            id: "agenda",
+            title: "Agenda",
+            header: false,
+            component: AgendaCardFixture,
+          });
       },
     },
   },
@@ -997,3 +1006,26 @@ export const fixturePlugins: readonly BundledPlugin[] = [
   },
   ...companionPlugins,
 ];
+
+/** A card body tall enough that a preview sized to it would show. */
+function AgendaCardFixture() {
+  const [prepared, setPrepared] = useState(false);
+  return (
+    <div className="grid gap-2 py-2">
+      {["Standup", "Design review", "Planning", "Retro", "Demo"].map((item) => (
+        <p key={item} className="m-0">
+          {item}
+        </p>
+      ))}
+      <label>
+        <input
+          type="checkbox"
+          checked={prepared}
+          onChange={(event) => setPrepared(event.currentTarget.checked)}
+        />{" "}
+        Prepared
+      </label>
+      <input aria-label="Agenda note" />
+    </div>
+  );
+}

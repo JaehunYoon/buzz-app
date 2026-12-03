@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
 import { directoryChanges, mentionCandidates } from "./mention-candidates";
+import {
+  mentionAdmission,
+  reserveDirectMessageMentions,
+} from "../../features/messages/mention-admission";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import {
   type NamePreference,
@@ -101,6 +105,26 @@ it("marks a roster's choices outside the saved chat's member list as offered", (
       [key(3), true, false],
       [key(6), true, false],
     ]);
+});
+
+it("offers directory people beside a New message's recipients, as in a DM", () => {
+  const session = fresh();
+  const release = reserveDirectMessageMentions("draft");
+  try {
+    const roster = [{ pubkey: key(4), name: "Cy" }];
+    const offered = mentionCandidates(session, "draft", false, roster, [
+      { pubkey: key(8), name: "Dee" },
+    ]).map((row) => [row.recipient.pubkey, row.member]);
+    expect(offered).toEqual([
+      [key(4), true],
+      [key(8), false],
+    ]);
+    expect(mentionAdmission(session, "draft", false, roster)(key(8))).toBe(
+      true,
+    );
+  } finally {
+    release();
+  }
 });
 
 it("carries known execution into recipient choices without classifying directory-only agents", () => {

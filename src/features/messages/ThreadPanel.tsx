@@ -2509,12 +2509,14 @@ function ThreadMessages({
   };
   // A page read for a missing parent lands with no gesture: hold the reader's
   // place through it as through a page scrolled for, still following. Every
-  // commit may have used the anchor or moved its row.
+  // commit may have used the anchor or moved its row. An exact reveal still
+  // underway holds its own target, and positioning waits for it to finish.
   useLayoutEffect(() => {
     if (
       snapshot.seeking &&
       !olderAnchor.current &&
       positioned.current &&
+      !(revealSignal && revealed.current !== revealSignal) &&
       scroller.current
     )
       captureOlderAnchor(scroller.current, true);

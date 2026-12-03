@@ -355,8 +355,9 @@ function configLabels(options: unknown) {
   });
 }
 
-// Snapshot record arrays are frozen and replaced on change, while indicators,
-// stop controls and previews read the same agent/channel on every tick.
+// Snapshot record arrays are published through publishStable and replaced on
+// change, while indicators, stop controls and previews read the same
+// agent/channel on every tick.
 const transcripts = new WeakMap<object, Map<string, Transcript>>();
 
 export function activityTranscript(
@@ -366,10 +367,10 @@ export function activityTranscript(
   name?: (pubkey: string) => string | undefined,
 ): Transcript {
   // The cache is per records, agent and channel, not per `name`.
-  if (name || !isStableArray(records))
-    return buildTranscript(records, scope, name);
+  if (name) return buildTranscript(records, scope, name);
   let byScope = transcripts.get(records);
   if (!byScope) {
+    if (!isStableArray(records)) return buildTranscript(records, scope);
     byScope = new Map();
     transcripts.set(records, byScope);
   }

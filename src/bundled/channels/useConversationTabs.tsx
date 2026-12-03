@@ -37,6 +37,7 @@ import {
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { parseBuzzLink } from "../../features/navigation/buzz-links";
 import { useIdentityNames } from "../../features/identity-names/react";
+import { plainText } from "../../features/notifications/content";
 import { dmLabel } from "../inbox/dm-label";
 import { ConversationTab } from "./ConversationTab";
 import { TabSlot, useTabNodes } from "./TabHosts";
@@ -823,12 +824,7 @@ export function useConversationTabs({
     const root = queries.channels
       .window(tab.channelId)
       .rows.find((row) => row.id === rootId);
-    const text = root?.content
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/[*_`~>#]/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 80);
+    const text = root && plainText(root.content, { limit: 80 });
     return text || (name ? `Thread · ${name}` : "Thread");
   }
   // The current conversation's own threads are already in its channel.

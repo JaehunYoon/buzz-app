@@ -344,9 +344,9 @@
   content: "";
   position: absolute;
   inset-inline: 0;
-  height: calc(var(--space-1) / 2 + 1px);
+  height: var(--size-drop-line);
   border-radius: var(--radius-pill);
-  background: var(--border-accent);
+  background: var(--border-drop-line);
   pointer-events: none;
 }
 .channelSection[data-drop-edge="before"]::before {
@@ -379,6 +379,10 @@
   margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2));
   cursor: grabbing;
 }
+/* A card grabbed by its body shows a header as tall as its own content. */
+.cardDragOverlay[data-fit] {
+  block-size: auto;
+}
 .cardDragHeader {
   padding: var(--space-1) var(--space-2);
 }
@@ -393,9 +397,9 @@
   position: absolute;
   inset-inline: var(--space-3);
   top: 50%;
-  height: calc(var(--space-1) / 2 + 1px);
+  height: var(--size-drop-line);
   border-radius: var(--radius-pill);
-  background: var(--border-accent);
+  background: var(--border-drop-line);
   transform: translateY(-50%);
 }
 .channelDragOverlay {
