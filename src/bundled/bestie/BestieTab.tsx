@@ -411,12 +411,9 @@ function FeatureSwitch({
           : undefined;
       await saveFeature(agents, agent, feature, on, {
         ...(channel && { channel }),
-        // Read again: another community may have changed while this one
-        // was shown.
-        ...(!on &&
-          sectionUsedElsewhere(agent, feature, agents) && {
-            keepSection: true,
-          }),
+        // Asked as the instructions are saved, for each section Off takes,
+        // Self-review's too when Remembers you is turned off.
+        usedElsewhere: (item) => sectionUsedElsewhere(agent, item, agents),
       });
     });
   const alert = error && (

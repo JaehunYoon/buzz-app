@@ -360,14 +360,14 @@ it("reads Self-review's shared section as the last one's only when every other c
     ).toBe(false);
 });
 
-it("leaves Self-review's section with keepSection, taking only its Interest and timer here", async () => {
-  const save = vi.fn<Agents["save"]>(async () => {});
+it("leaves each section another community uses, Self-review's when Remembers you is turned off too, asking only once Attention is saved", async () => {
+  const order: string[] = [];
+  const save = vi.fn<Agents["save"]>(async (_key, change) => {
+    order.push(change.attention ? "attention" : "instructions");
+  });
   const agents = { save, types: () => [] };
-  const instructions = withFeature(
-    withFeature("Be brief.", memory, true),
-    selfReview,
-    true,
-  );
+  const remembering = withFeature("Be brief.", memory, true);
+  const instructions = withFeature(remembering, selfReview, true);
   const agent = {
     key: "a".repeat(64),
     attention: {
@@ -376,17 +376,53 @@ it("leaves Self-review's section with keepSection, taking only its Interest and 
     },
     config: { instructions },
   } as unknown as Agent;
-  await saveFeature(agents, agent, selfReview, false, { keepSection: true });
+  const asked: string[] = [];
+  const usedElsewhere = (feature: { id: string }) => {
+    order.push(`asked ${feature.id}`);
+    asked.push(feature.id);
+    return feature.id === selfReview.id;
+  };
+  const off = {
+    "interest/bestie-self-review": null,
+    "watch/bestie-self-review": null,
+  };
+  // Self-review's own Off: only its Interest and timer here.
+  await saveFeature(agents, agent, selfReview, false, { usedElsewhere });
+  expect(save.mock.calls).toEqual([[agent.key, { attention: off }]]);
+  expect(order).toEqual(["attention", `asked ${selfReview.id}`]);
+  // Remembers you Off: its own section goes, Self-review's stays.
+  save.mockClear();
+  order.length = 0;
+  await saveFeature(agents, agent, memory, false, { usedElsewhere });
   expect(save.mock.calls).toEqual([
+    [agent.key, { attention: off }],
     [
       agent.key,
       {
-        attention: {
-          "interest/bestie-self-review": null,
-          "watch/bestie-self-review": null,
+        config: {
+          instructions: withFeature(instructions, memory, false),
         },
       },
     ],
+  ]);
+  expect(order[0]).toBe("attention");
+  expect(asked).toContain(memory.id);
+  // Without another community's use, Remembers you Off takes both.
+  save.mockClear();
+  await saveFeature(agents, agent, memory, false, {
+    usedElsewhere: () => false,
+  });
+  expect(save.mock.calls[1]).toEqual([
+    agent.key,
+    {
+      config: {
+        instructions: withFeature(
+          withFeature(instructions, selfReview, false),
+          memory,
+          false,
+        ),
+      },
+    },
   ]);
 });
 

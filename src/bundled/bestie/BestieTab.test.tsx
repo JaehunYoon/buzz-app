@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   Agent,
+  AgentAddedTab,
   AgentChange,
   Agents,
   AgentsSnapshot,
@@ -1181,6 +1182,167 @@ it("leaves Self-review's section to another community that still uses it: first 
   await user.click(self());
   expect(save.mock.calls).toEqual([[ada.key, { attention: removed }]]);
   stop?.();
+});
+
+/** Ada in this community and in another, as the agents service keeps her:
+ * one instructions value they share, and each membership's own Attention.
+ * `hold` makes this membership's next Attention save wait for it. */
+function twoCommunities(
+  instructions: string,
+  here: Record<string, unknown>,
+  there: Record<string, unknown>,
+) {
+  const B = "c".repeat(64);
+  let config = { instructions };
+  const attention: Record<string, Record<string, unknown>> = {
+    [ada.key]: here,
+    [B]: there,
+  };
+  let version = 0;
+  const listeners = new Set<() => void>();
+  let hold: Promise<void> | undefined;
+  const view = (key: string) =>
+    ({
+      ...ada,
+      key,
+      relay: key === ada.key ? ada.relay : "wss://other.example",
+      config,
+      attentionEnabled: true,
+      attention: attention[key],
+    }) as unknown as Agent;
+  const save = vi.fn<Agents["save"]>(async (key, change) => {
+    if (change.attention && key === ada.key && hold) {
+      const wait = hold;
+      hold = undefined;
+      await wait;
+    }
+    if (change.attention)
+      attention[key] = Object.fromEntries(
+        Object.entries({
+          ...attention[key],
+          ...Object.fromEntries(
+            Object.entries(change.attention).map(([slug, value]) => [
+              slug,
+              value && { value },
+            ]),
+          ),
+        }).filter(([, value]) => value),
+      );
+    if (change.config) config = change.config as { instructions: string };
+    version += 1;
+    for (const listener of listeners) listener();
+  });
+  const agents = {
+    save,
+    hostedInstructions: () => undefined,
+    types: () => [{ key: "test/echo", adopt: () => ({}) }],
+    find: (pubkey: string) => (pubkey === ada.pubkey ? ada : undefined),
+    snapshot: () => ({ status: "ready", running: [view(ada.key), view(B)] }),
+    memberships: (pubkey: string) =>
+      pubkey === ada.pubkey
+        ? [ada.key, B].map((key) => ({ key, origin: key, connected: true }))
+        : [],
+  } as unknown as Pick<
+    Agents,
+    "save" | "types" | "find" | "snapshot" | "memberships"
+  >;
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  };
+  /** The tab on `key`'s membership, showing each save as it lands. */
+  const Live = ({
+    Tab,
+    at,
+  }: {
+    Tab: AgentAddedTab["component"];
+    at: string;
+  }) => {
+    useSyncExternalStore(subscribe, () => version);
+    return <Tab agent={view(at)} />;
+  };
+  return {
+    B,
+    agents,
+    save,
+    Live,
+    instructions: () => config.instructions,
+    attention: (key: string) => attention[key] ?? {},
+    hold: () => {
+      let release = () => {};
+      hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return release;
+    },
+  };
+}
+
+it("keeps the Lessons section another community uses when Remembers you is turned off, and when an Off there races an On", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const remembering = withFeature("Be brief.", memory, true);
+  const withLessons = withFeature(remembering, selfReview, true);
+  const slugs = ["interest/bestie-self-review", "watch/bestie-self-review"];
+  const parts = {
+    "interest/bestie-self-review": { value: { type: "interest" } },
+    "watch/bestie-self-review": { value: { type: "timer", enabled: true } },
+  };
+  const self = (where: HTMLElement) =>
+    within(where).getByRole("switch", { name: "Self-review" });
+
+  // Self-review on in A and B; Remembers you off in A.
+  let shared = twoCommunities(withLessons, parts, parts);
+  let Tab = bestieTab(
+    relay,
+    shared.agents,
+    navigation,
+    settingsCards,
+  ).component;
+  const first = render(<shared.Live Tab={Tab} at={ada.key} />);
+  const other = render(<shared.Live Tab={Tab} at={shared.B} />);
+  await user.click(
+    within(first.container).getByRole("switch", { name: "Remembers you" }),
+  );
+  await vi.waitFor(() =>
+    expect(shared.instructions()).toBe(withFeature(withLessons, memory, false)),
+  );
+  // A's Self-review is gone; B's Interest, timer and section stay.
+  expect(Object.keys(shared.attention(ada.key))).toEqual([]);
+  expect(Object.keys(shared.attention(shared.B))).toEqual(slugs);
+  expect(shared.instructions()).toContain("# Lessons");
+  expect(self(other.container)).toBeChecked();
+  first.unmount();
+  other.unmount();
+
+  // Self-review on in A only. A's Off pauses while saving Attention; B turns
+  // it on meanwhile, seeing the section there; then A's Off finishes.
+  shared = twoCommunities(withLessons, parts, {});
+  Tab = bestieTab(relay, shared.agents, navigation, settingsCards).component;
+  const a = render(<shared.Live Tab={Tab} at={ada.key} />);
+  const b = render(<shared.Live Tab={Tab} at={shared.B} />);
+  const release = shared.hold();
+  await user.click(self(a.container));
+  await user.click(self(b.container));
+  await vi.waitFor(() =>
+    expect(Object.keys(shared.attention(shared.B))).toEqual(slugs),
+  );
+  // B's On saved only its Attention: the section was there.
+  expect(shared.instructions()).toBe(withLessons);
+  release();
+  await vi.waitFor(() =>
+    expect(Object.keys(shared.attention(ada.key))).toEqual([]),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // A asked once its Attention was saved, so B's On counts: B's timer and
+  // the section it reads are both still there.
+  expect(shared.instructions()).toBe(withLessons);
+  expect(Object.keys(shared.attention(shared.B))).toEqual(slugs);
+  expect(self(b.container)).toBeChecked();
+  expect(self(a.container)).not.toBeChecked();
+  expect(
+    within(a.container).queryByText("Self-review is partly saved"),
+  ).toBeNull();
 });
 
 it("says a check-in paused in Attention is paused, and how to restart it", async () => {

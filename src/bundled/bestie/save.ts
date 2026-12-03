@@ -177,9 +177,10 @@ function featureAttention(
  * instructions as their editor would. Off also turns off the features that
  * require it. A timer is delivered to `channel`, the owner's DM with the
  * agent. With `timerOnly`, the instructions, which each of the agent's
- * communities shares, are left as they are. With `keepSection`, Off leaves
- * the feature's own section, which another community still uses, and takes
- * out only the sections of the features that require it. Attention is saved first: if the
+ * communities shares, are left as they are. Off leaves each section, its
+ * own or one of the features that require it, that `usedElsewhere` says
+ * another community still uses; it is asked once Attention is saved, just
+ * before the instructions are, so an On saved meanwhile counts. Attention is saved first: if the
  * instructions then fail to save, On undoes its timer, and the half Off
  * leaves reads as off, which turning it either way finishes. On refuses a
  * section edited by hand: Restore puts it back first. Once `signal` aborts,
@@ -193,13 +194,13 @@ export async function saveFeature(
   {
     channel,
     timerOnly = false,
-    keepSection = false,
+    usedElsewhere,
     signal,
     paused = false,
   }: {
     channel?: string;
     timerOnly?: boolean;
-    keepSection?: boolean;
+    usedElsewhere?: (feature: Feature) => boolean;
     signal?: AbortSignal;
     paused?: boolean;
   } = {},
@@ -218,7 +219,7 @@ export async function saveFeature(
   const next = on
     ? withFeature(instructions, feature, true)
     : off
-        .filter((item) => !(keepSection && item === feature))
+        .filter((item) => !usedElsewhere?.(item))
         .reduce((text, item) => withFeature(text, item, false), instructions);
   if (next === instructions) return;
   // The caller may have stopped while Attention saved.

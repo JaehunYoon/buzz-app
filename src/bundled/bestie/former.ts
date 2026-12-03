@@ -328,7 +328,13 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
         agent.pubkey === current
           ? []
           : checkIns.filter((feature) => featurePresent(agent, feature));
-      const seen = JSON.stringify([instructionsOf(agent), agent.attention]);
+      // Whether another community uses a section is part of the state, so a
+      // change there alone, as its Off or its reconnecting, is tried again.
+      const seen = JSON.stringify([
+        instructionsOf(agent),
+        agent.attention,
+        on.map((feature) => sectionUsedElsewhere(agent, feature, agents)),
+      ]);
       if (
         !(replacing || on.length) ||
         agent.place !== "here" ||
@@ -358,10 +364,13 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
             }
             if (feature)
               await saveFeature(agents, fresh, feature, false, {
-                timerOnly,
-                // A section another community may still use stays, as in
-                // the tab: one not connected here counts as using it.
-                keepSection: sectionUsedElsewhere(fresh, feature, agents),
+                // An old check-in's section stays wherever the agent is in
+                // another community. A section of today's, as Self-review's,
+                // goes once no other community uses it, as in the tab: one not
+                // connected here counts as using it.
+                timerOnly: timerOnly && LEGACY.includes(feature),
+                usedElsewhere: (item) =>
+                  sectionUsedElsewhere(fresh, item, agents),
                 signal,
               });
             else await replaceCheckIn(agents, fresh, { timerOnly, signal });

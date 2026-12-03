@@ -242,11 +242,36 @@ it("stops a former Bestie's Self-review, taking its Lessons section out of the i
   stop();
 });
 
-it("stops only Self-review's timer on an agent also in another community, keeping the Lessons section it shares, and doesn't retry", async () => {
+it("stops a former Bestie's Self-review in the last community that uses it, its Lessons section too, while another is connected and off", async () => {
   const { relay, settle } = community();
   const dora = agent("d", reviewing, SELF_REVIEW);
-  const elsewhere = { ...dora, relay: "wss://other.example" } as Agent;
-  const { agents, save, notify } = host([dora, bea], [elsewhere]);
+  const elsewhere = {
+    ...dora,
+    key: "e".repeat(64),
+    relay: "wss://other.example",
+    attention: {},
+  } as Agent;
+  const { agents, save } = host([dora, bea], [elsewhere]);
+  const stop = stopFormerCheckIns(relay, agents);
+  await settle(bea.pubkey);
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save.mock.calls).toEqual([
+    [dora.key, { attention: SELF_REVIEW_OFF }],
+    [dora.key, { config: { instructions: remembering } }],
+  ]);
+  stop();
+});
+
+it("stops only Self-review's timer while another community uses its Lessons section, and takes the section once that one turns it off", async () => {
+  const { relay, settle } = community();
+  const dora = agent("d", reviewing, SELF_REVIEW);
+  const elsewhere = {
+    ...dora,
+    key: "e".repeat(64),
+    relay: "wss://other.example",
+  } as Agent;
+  const running = [elsewhere];
+  const { agents, save, notify } = host([dora, bea], running);
   const stop = stopFormerCheckIns(relay, agents);
   await settle(bea.pubkey);
   await vi.waitFor(() => expect(save).toHaveBeenCalled());
@@ -258,24 +283,45 @@ it("stops only Self-review's timer on an agent also in another community, keepin
   notify();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(save).not.toHaveBeenCalled();
+  // Only the other community changes: it turns Self-review off.
+  running.splice(0, 1, { ...elsewhere, attention: {} } as Agent);
+  notify();
+  await vi.waitFor(() =>
+    expect(save.mock.calls).toEqual([
+      [dora.key, { config: { instructions: remembering } }],
+    ]),
+  );
   stop();
 });
 
-it("keeps the Lessons section of a former Bestie whose other community isn't connected, as its use there is unknown", async () => {
+it("keeps the Lessons section of a former Bestie while its other community isn't connected, and takes it once that one connects with Self-review off", async () => {
   const { relay, settle } = community();
   const dora = agent("d", reviewing, SELF_REVIEW);
   const away = {
     ...dora,
     key: "e".repeat(64),
     relay: "wss://other.example",
+    attention: {},
   } as Agent;
-  const { agents, save } = host([dora, bea], [], [away]);
+  const running: Agent[] = [];
+  const offline = [away];
+  const { agents, save, notify } = host([dora, bea], running, offline);
   const stop = stopFormerCheckIns(relay, agents);
   await settle(bea.pubkey);
   await vi.waitFor(() => expect(save).toHaveBeenCalled());
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(save.mock.calls).toEqual([[dora.key, { attention: SELF_REVIEW_OFF }]]);
   expect(instructionsOf(agents.snapshot().agents[0] as Agent)).toBe(reviewing);
+  // It connects, and its Attention reads Self-review off.
+  save.mockClear();
+  offline.splice(0, 1);
+  running.push(away);
+  notify();
+  await vi.waitFor(() =>
+    expect(save.mock.calls).toEqual([
+      [dora.key, { config: { instructions: remembering } }],
+    ]),
+  );
   stop();
 });
 
