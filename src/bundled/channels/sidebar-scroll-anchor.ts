@@ -81,37 +81,57 @@ function capturePointerRows(
       )
       .find((row) => row && viewport.contains(row) && !row.closest("[inert]"));
   } else {
+    // Search by height alone, so a pointer beside the rows costs no more
+    // than one over them.
     const rectOf = (el: Element | undefined) => {
       if (!el || el.closest("[inert]")) return undefined;
       const rect = el.getBoundingClientRect();
-      return rect.height > 0 && rect.left <= pointer.x && rect.right > pointer.x
-        ? rect
-        : undefined;
+      return rect.height > 0 ? rect : undefined;
     };
-    const row = candidates[findFirstVisible(candidates, 0, pointer.y, rectOf)];
-    if (row && row.getBoundingClientRect().top <= pointer.y) hit = row;
+    const under = (rect: DOMRect | undefined) =>
+      rect && rect.top <= pointer.y && rect.bottom > pointer.y;
+    const found = findFirstVisible(candidates, 0, pointer.y, rectOf);
+    if (under(rectOf(candidates[found]))) hit = candidates[found];
+    // A control laid over a row follows it in the document and can end above
+    // the row's bottom edge. The search can then pass the row, so look back.
+    let before = 0;
+    for (
+      let i = (found < 0 ? candidates.length : found) - 1;
+      i >= 0 && before < 2;
+      i--
+    ) {
+      const rect = rectOf(candidates[i]);
+      if (!rect) continue;
+      before++;
+      if (under(rect)) hit = candidates[i];
+    }
   }
   if (!hit) return undefined;
+  const rect = hit.getBoundingClientRect();
+  if (rect.left > pointer.x || rect.right <= pointer.x) return undefined;
   const from = candidates.indexOf(hit);
-  const laidOut = (step: -1 | 1) => {
+  const neighbor = (step: -1 | 1) => {
     for (let i = from + step; i >= 0 && i < candidates.length; i += step) {
       const row = candidates[i];
-      if (row?.getBoundingClientRect().height && !row.closest("[inert]"))
+      if (!row || row.closest("[inert]")) continue;
+      const next = row.getBoundingClientRect();
+      // A control laid over the hovered row is part of that row.
+      if (next.height && (next.top < rect.top || next.bottom > rect.bottom))
         return row;
     }
     return undefined;
   };
-  const rect = hit.getBoundingClientRect();
   return {
-    // Until the pointer leaves this band, the same row is under it.
-    band: { top: rect.top, bottom: rect.bottom },
-    anchors: [laidOut(-1), hit, laidOut(1)].flatMap((row) =>
+    // Until the pointer leaves this box, the same row is under it.
+    band: rect,
+    anchors: [neighbor(-1), hit, neighbor(1)].flatMap((row) =>
       row
         ? [
             {
               row,
               offset: layoutTop(row, row.getBoundingClientRect()) - top,
               fallback: false,
+              hovered: row === hit,
             },
           ]
         : [],
@@ -193,12 +213,19 @@ export function sidebarScrollAnchor(
   adjust: (top: number) => void,
 ) {
   let scrollTop = 0;
-  let anchors: { row: Element; offset: number; fallback: boolean }[] = [];
+  let anchors: {
+    row: Element;
+    offset: number;
+    fallback: boolean;
+    hovered?: boolean;
+  }[] = [];
   let inputFrame = 0;
   let pointerDown = false;
   let pointer: { x: number; y: number } | undefined;
-  let pointerBand: { top: number; bottom: number } | undefined;
+  let pointerBand: DOMRect | undefined;
   let pointerFrame = 0;
+  // Keyboard focus in the list outranks a parked pointer until the mouse moves.
+  let keyboard = false;
   const events = new AbortController();
   const inputOptions = { passive: true, signal: events.signal };
 
@@ -215,15 +242,31 @@ export function sidebarScrollAnchor(
   // The browser can scroll a newly focused row before dispatching scroll.
   // Explicit sidebar reveals already capture their new position directly.
   viewport.addEventListener("focusin", onInput, inputOptions);
+  for (const event of ["focusin", "focusout"])
+    viewport.addEventListener(
+      event,
+      () => {
+        if (keyboard && pointer) samplePointer();
+      },
+      inputOptions,
+    );
   // The conversation stepping shortcut can start outside the sidebar.
-  window.addEventListener("keydown", onInput, {
-    ...inputOptions,
-    capture: true,
-  });
+  window.addEventListener(
+    "keydown",
+    () => {
+      onInput();
+      if (keyboard) return;
+      keyboard = true;
+      if (pointer) samplePointer();
+    },
+    { ...inputOptions, capture: true },
+  );
   viewport.addEventListener(
     "pointerdown",
     () => {
       pointerDown = true;
+      // A press must not keep the samples of the row it started on.
+      if (pointerBand) capture();
     },
     inputOptions,
   );
@@ -243,9 +286,14 @@ export function sidebarScrollAnchor(
     pointer = next;
     const sameRow =
       next && pointerBand
-        ? next.y >= pointerBand.top && next.y < pointerBand.bottom
+        ? next.y >= pointerBand.top &&
+          next.y < pointerBand.bottom &&
+          next.x >= pointerBand.left &&
+          next.x < pointerBand.right
         : !next && !pointerBand;
-    if (!sameRow) samplePointer();
+    const wasKeyboard = keyboard;
+    keyboard = false;
+    if (!sameRow || wasKeyboard) samplePointer();
   }
   function samplePointer() {
     if (pointerDown || pointerFrame) return;
@@ -279,9 +327,12 @@ export function sidebarScrollAnchor(
     anchors = [];
     pointerBand = undefined;
     const { left, top, width } = viewport.getBoundingClientRect();
-    // A drag owns the pointer, and its rows move on purpose.
+    // A drag owns the pointer, and its rows move on purpose. A row that holds
+    // keyboard focus must not scroll away to keep the pointer's row in place.
     const hovered =
-      pointer && !pointerDown
+      pointer &&
+      !pointerDown &&
+      !(keyboard && viewport.contains(document.activeElement))
         ? capturePointerRows(viewport, pointer, top)
         : undefined;
     if (hovered) {
@@ -351,21 +402,24 @@ export function sidebarScrollAnchor(
     if (anchors.length && (current === scrollTop || !userInput)) {
       const top = viewport.getBoundingClientRect().top;
       const bottom = top + viewport.clientHeight;
-      const positions = anchors.flatMap(({ row, offset, fallback }) => {
-        // Motion can retain a removed row as an inert element during its exit.
-        if (!viewport.contains(row) || row.closest("[inert]")) return [];
-        const rect = row.getBoundingClientRect();
-        const rowTop = layoutTop(row, rect);
-        return rect.height
-          ? [
-              {
-                shift: rowTop - top - offset,
-                outside: rowTop + rect.height <= top || rowTop >= bottom,
-                fallback,
-              },
-            ]
-          : [];
-      });
+      const positions = anchors.flatMap(
+        ({ row, offset, fallback, hovered }) => {
+          // Motion can retain a removed row as an inert element during its exit.
+          if (!viewport.contains(row) || row.closest("[inert]")) return [];
+          const rect = row.getBoundingClientRect();
+          const rowTop = layoutTop(row, rect);
+          return rect.height
+            ? [
+                {
+                  shift: rowTop - top - offset,
+                  outside: rowTop + rect.height <= top || rowTop >= bottom,
+                  fallback,
+                  hovered,
+                },
+              ]
+            : [];
+        },
+      );
       const primary = positions.filter(({ fallback }) => !fallback);
       // A single surviving sample far from view may have been promoted. Keep
       // the current scroll offset and sample the rows that remain nearby.
@@ -382,7 +436,11 @@ export function sidebarScrollAnchor(
         if (slideSettled) capture();
         return;
       }
-      const nearby = primary.filter(({ outside }) => !outside);
+      // A change above the pointer can push its lower neighbor out of view.
+      // That neighbor still shows which way the hovered row moved.
+      const nearby = pointerBand
+        ? primary
+        : primary.filter(({ outside }) => !outside);
       const farther = positions.find(
         ({ fallback, outside }) => fallback && !outside,
       );
@@ -391,14 +449,16 @@ export function sidebarScrollAnchor(
       ).map(({ shift }) => shift);
       // A single task can move past otherwise stationary neighbors. Use the
       // middle shift when three candidates remain so it cannot pull the viewport.
-      // With two, prefer the row that moved less in the content.
+      // With two, follow the hovered row, else the row that moved less in the
+      // content.
       const browserShift = current - scrollTop;
       const shift =
         shifts.length === 3
           ? shifts.sort((a, b) => a - b)[1]
-          : shifts.sort(
+          : (positions.find(({ hovered }) => hovered)?.shift ??
+            shifts.sort(
               (a, b) => Math.abs(a + browserShift) - Math.abs(b + browserShift),
-            )[0];
+            )[0]);
       if (shift && Math.abs(shift + browserShift) >= 0.5)
         adjust(current + shift);
     }
