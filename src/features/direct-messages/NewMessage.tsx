@@ -657,15 +657,15 @@ export function NewMessage({
         controller.signal.throwIfAborted();
         validateAgents();
         // Anyone named outside the DM is a reference, as in a DM.
-        const members = new Set([
+        const present = new Set([
           session.viewer,
           ...recipients.map((person) => person.pubkey),
         ]);
         const tagged = draft.recipients.map((person) => person.pubkey);
-        const mentions = tagged.filter((key) => members.has(key));
+        const mentions = tagged.filter((key) => present.has(key));
         const messageId = sendWithOwnerMentions(
           session,
-          explicitRecipientIds?.filter((key) => members.has(key)),
+          explicitRecipientIds?.filter((key) => present.has(key)),
           () =>
             session.messages.send(
               id,
@@ -681,7 +681,7 @@ export function NewMessage({
                   ...(starred ? { starred } : {}),
                 }),
               },
-              tagged.filter((key) => !members.has(key)),
+              tagged.filter((key) => !present.has(key)),
             ),
         );
         current = {

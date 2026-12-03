@@ -1515,7 +1515,7 @@ it("sends someone named outside the new DM as a reference", async () => {
   });
   t.mount(undefined, first.pubkey);
   await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent(text),
+    expect(composer()).toHaveTextContent(text),
   );
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
