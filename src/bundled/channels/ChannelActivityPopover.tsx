@@ -14,6 +14,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -96,7 +97,7 @@ function ActivityRow({
     session.inboxFeed.snapshot,
   );
   const incomplete = incompletePreview(feed, [previewId]);
-  const preview = incomplete ?? rowPreview(item.preview);
+  const descriptionId = useId();
   const isAgent =
     agents.includes(item.authorId) ||
     !!profile?.isAgent ||
@@ -125,7 +126,9 @@ function ActivityRow({
       >
         <NavigationItem
           type="button"
-          aria-label={`Open unread ${noun} from ${name}: ${preview}`}
+          aria-label={`Open unread ${noun} from ${name}`}
+          // The preview as shown, so its mention chips read by their names.
+          aria-describedby={descriptionId}
           onClick={onOpen}
           icon={
             item.workflowOwnerId ? (
@@ -152,10 +155,10 @@ function ActivityRow({
                   {shortRelativeTimestamp(item.createdAt)}
                 </span>
               </span>
-              <span className={styles.activityItemPreview}>
+              <span id={descriptionId} className={styles.activityItemPreview}>
                 {incomplete ?? (
                   <PreviewText
-                    text={preview}
+                    text={rowPreview(item.preview)}
                     mentions={item.previewMentions ?? noMentions}
                     session={session}
                     channelId={item.channelId}

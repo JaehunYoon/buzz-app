@@ -234,7 +234,8 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
     screen.getByRole("heading", { level: 2, name: "Unread threads" }),
   ).toBeVisible();
   const unreadRow = screen.getByRole("button", {
-    name: "Open unread thread from Alex: Please review the designs, @Mic",
+    name: "Open unread thread from Alex",
+    description: "Please review the designs, Mic",
   });
   expect(
     unreadRow.querySelector('[data-avatar-shape="squircle"]'),
@@ -262,7 +263,8 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
   expect(markThrough).toHaveBeenCalledTimes(2);
   await user.click(
     screen.getByRole("button", {
-      name: "Open unread thread from Alex: Please review the designs, @Mic",
+      name: "Open unread thread from Alex",
+      description: "Please review the designs, Mic",
     }),
   );
   expect(open).toHaveBeenCalledExactlyOnceWith(item);
@@ -328,7 +330,8 @@ test("dates unread activity by day count for under a week, then by date, with th
       expect(
         within(
           screen.getByRole("button", {
-            name: `Open unread thread from Alex: ${preview}`,
+            name: "Open unread thread from Alex",
+            description: preview,
           }),
         ).getByText(time),
       ).toBeVisible();
@@ -438,7 +441,8 @@ test("unread mentions open activity alone, list above threads, open by message a
   ).toEqual(["Mentions", "Unread threads"]);
   await user.click(
     screen.getByRole("button", {
-      name: "Open unread mention from Sam: @you can you sign off?",
+      name: "Open unread mention from Sam",
+      description: "@you can you sign off?",
     }),
   );
   expect(openMention).toHaveBeenCalledExactlyOnceWith(mention);
@@ -533,7 +537,8 @@ test("a mention whose edits or deletions are unchecked shows the Inbox placehold
   );
   const row = (preview: string) =>
     screen.getByRole("button", {
-      name: `Open unread mention from Sam: ${preview}`,
+      name: "Open unread mention from Sam",
+      description: preview,
     });
   try {
     screen.getByRole("button", { name: "Activity" }).focus();

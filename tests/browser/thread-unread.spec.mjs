@@ -45,16 +45,16 @@ test.describe("mentioned reply priority", () => {
       name: /Open unread thread from/,
     });
     await expect(items).toHaveCount(2);
-    const names = await items.evaluateAll((rows) =>
-      rows.map((row) => row.getAttribute("aria-label")),
+    const previews = await items.evaluateAll((rows) =>
+      rows.map(
+        (row) =>
+          document.getElementById(row.getAttribute("aria-describedby") ?? "")
+            ?.textContent,
+      ),
     );
-
-    expect(
-      names.every((name) => name?.startsWith("Open unread thread from ")),
-    ).toBe(true);
     // Each thread previews its latest relevant reply: the nested mention in
     // the broadcast thread, and the direct mention in the other.
-    expect(new Set(names.map((name) => name?.split(": ").at(-1)))).toEqual(
+    expect(new Set(previews)).toEqual(
       new Set(["Broadcast descendant", "Unread reply 1"]),
     );
   });
@@ -808,9 +808,8 @@ test("same-thread sidebar activity replaces timeline focus return", async ({
     await alpha.hover();
     const activity = page.getByRole("dialog", { name: "Activity in Alpha" });
     await activity
-      .getByRole("button", {
-        name: /Open unread thread from.*Broadcast descendant/,
-      })
+      .getByRole("button", { name: /^Open unread thread from / })
+      .filter({ hasText: "Broadcast descendant" })
       .click();
     await expect
       .poll(() =>
@@ -1311,8 +1310,9 @@ test.describe("top-level mention activity", () => {
     const item = popover
       .getByRole("region", { name: "Mentions" })
       .getByRole("button", {
-        name: /^Open unread mention from .+: Can you sign off on Beta\?$/,
-      });
+        name: /^Open unread mention from /,
+      })
+      .filter({ hasText: "Can you sign off on Beta?" });
     await expect(item).toBeVisible();
     await expect(
       popover.getByRole("region", { name: "Unread threads" }),
@@ -1378,8 +1378,9 @@ test.describe("top-level mention activity", () => {
     const mentions = popover.getByRole("region", { name: "Mentions" });
     await mentions
       .getByRole("button", {
-        name: /^Open unread mention from .+: Can you sign off on Alpha\?$/,
+        name: /^Open unread mention from /,
       })
+      .filter({ hasText: "Can you sign off on Alpha?" })
       .click();
     const message = page.locator(
       `[data-channel-timeline] [data-message-id="${mention.id}"]`,
