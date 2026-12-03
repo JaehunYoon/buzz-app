@@ -1578,6 +1578,16 @@ function createQueue(session: RelaySession) {
     }
     emit();
   }
+  /** The roster still lists the chat for sending, or keeps it cached. */
+  function chatAvailable(channelId: string) {
+    return session.channels
+      .list()
+      .channels.some(
+        (row) => row.id === channelId && (!row.readOnly || row.cached),
+      );
+  }
+  const unavailable = () =>
+    new Error("This chat is no longer available for sending.");
   /** Whether the outbox holds a send receipt for this row. */
   async function deliveredReceipt(id: string) {
     try {
@@ -1680,15 +1690,7 @@ function createQueue(session: RelaySession) {
         : submitted;
       // Upload completion can arrive after the removal notification, even before
       // this queue exists. Reject before allocating a slot so upload recovery runs.
-      if (
-        !session.channels
-          .list()
-          .channels.some(
-            (row) =>
-              row.id === entry.channelId && (!row.readOnly || row.cached),
-          )
-      )
-        throw new Error("This chat is no longer available for sending.");
+      if (!chatAvailable(entry.channelId)) throw unavailable();
       if (entry.message) restore();
       // A new message in the chat retires the notes about the last Stop and
       // a Remove that came too late.
@@ -1743,7 +1745,12 @@ function createQueue(session: RelaySession) {
       emit();
       return storage
         .lockChat(entry.channelId, async () => {
-          if (!entries.some((item) => item.id === id)) return;
+          if (!entries.some((item) => item.id === id)) {
+            // A row the chat's retirement took was never queued; a Remove
+            // clicked on a live chat's row settles it.
+            if (!chatAvailable(entry.channelId)) throw unavailable();
+            return;
+          }
           // Another window may have taken the last slot since the check above.
           if (
             message.dmAgent &&

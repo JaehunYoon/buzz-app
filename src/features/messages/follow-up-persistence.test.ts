@@ -2745,6 +2745,44 @@ it("holds at most 20 rows in a DM queue", async () => {
   expect(h.queue.snapshot()).toHaveLength(20);
 });
 
+it("rejects a queued row whose chat is retired before its save takes the lock", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  h.enqueue({ ...dmMessage, text: "Lost" });
+  const admission = h.admission();
+  const outcome = admission?.then(
+    () => "queued",
+    (error: unknown) => (error instanceof Error ? error.message : error),
+  );
+  // The chat leaves the roster while the save waits: its row goes with it.
+  h.roster("ready", false);
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  gate.resolve();
+  await busy;
+  // Nothing was queued, so the caller must get its draft back.
+  await expect(outcome).resolves.toBe(
+    "This chat is no longer available for sending.",
+  );
+  expect(followUpStorage(scope).load()).toEqual([]);
+});
+
+it("treats a Remove of a row still being saved as a finished send", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  const id = h.enqueue({ ...dmMessage, text: "Removed" });
+  const admission = h.admission();
+  h.queue.remove(id);
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  gate.resolve();
+  await busy;
+  await expect(admission).resolves.toBeUndefined();
+  expect(followUpStorage(scope).load()).toEqual([]);
+});
+
 it("holds at most 20 saved rows when two windows queue the last slot together", async () => {
   const first = fixture(scope, [], false, true);
   for (let index = 0; index < 19; index++)
