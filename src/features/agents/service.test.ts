@@ -31334,10 +31334,12 @@ describe("saved wakes", () => {
     await restarted.ctx.fiber.dispose();
   });
 
-  it.each(["recovery", "owner retry"] as const)(
+  it.each(["recovery", "owner retry", "claimed recovery"] as const)(
     "preserves the active plugin revision for %s after reauthorization",
     async (mode) => {
       vi.useFakeTimers();
+      const claimed = mode === "claimed recovery";
+      const binding = { payload: "original input", session: "original thread" };
       const first = await start("keyed", memoryStorage(), async (d) => {
         d.dropWake?.("pending");
       });
@@ -31345,7 +31347,7 @@ describe("saved wakes", () => {
       const current = { ...source, revision: "two" };
       await first.ctx
         .extend({ pluginOwner: source })
-        .agents.wake(bot, wake, guard);
+        .agents.wake(bot, wake, claimed ? { current: guard.current } : guard);
       const storage = crashed(first.storage);
       await first.ctx.fiber.dispose();
       const pluginActive = (id?: string, revision?: string) =>
@@ -31359,15 +31361,31 @@ describe("saved wakes", () => {
         pluginActive,
         wakeReceipts: true,
         answer: async (d) => {
-          d.dropWake?.("pending");
+          if (claimed) {
+            await d.dispatching?.(binding);
+            d.workingUntil(never());
+          } else d.dropWake?.("pending");
         },
       });
       expect(second.run).not.toHaveBeenCalled();
-      await expect(
-        second.ctx
-          .extend({ pluginOwner: current })
-          .agents.wake(bot, wake, guard),
-      ).resolves.toEqual({ status: "dropped", reason: "pending" });
+      const resubmitted = second.ctx
+        .extend({ pluginOwner: current })
+        .agents.wake(bot, wake, guard);
+      if (claimed) {
+        await vi.waitFor(() =>
+          expect(wakeStates(storage)).resolves.toEqual([
+            { occurrence: wake.occurrence, state: "dispatching" },
+          ]),
+        );
+        const [entry] = await new WakeLedger(storage).load(bot);
+        expect(entry?.authorization?.revision).toBe(current.revision);
+        expect(entry?.record).not.toHaveProperty("recover");
+      } else {
+        await expect(resubmitted).resolves.toEqual({
+          status: "dropped",
+          reason: "pending",
+        });
+      }
       const saved = crashed(storage);
       await second.ctx.fiber.dispose();
       let attempts = 0;
@@ -31377,8 +31395,15 @@ describe("saved wakes", () => {
         supportsGuardedWake: true,
         pluginActive,
         wakeReceipts: true,
+        reconcilesKeyedWake: claimed ? true : undefined,
         answer: async (d) => {
           attempts++;
+          if (claimed) {
+            expect(d.recoveringWake).toEqual(binding);
+            expect(await d.dispatching?.(binding)).toBe(false);
+            d.received?.({ turnId: "original turn" });
+            return;
+          }
           if (attempts === 1 && mode === "recovery") {
             d.dropWake?.("pending");
             return;
@@ -31406,7 +31431,7 @@ describe("saved wakes", () => {
           ]),
         );
       }
-      expect(third.run).toHaveBeenCalledTimes(2);
+      expect(third.run).toHaveBeenCalledTimes(claimed ? 1 : 2);
       await third.ctx.fiber.dispose();
     },
   );

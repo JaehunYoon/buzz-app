@@ -5327,6 +5327,64 @@ describe("keyed plugin wakes", () => {
     },
   );
 
+  it("leaves a claimed wake pending when its saved Codex request cannot be read", async () => {
+    peer = keyedPeer();
+    const base = memoryStorage();
+    const threadId = "original-thread";
+    await base.set(
+      `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+      JSON.stringify({
+        [JSON.stringify(["channel", root])]: {
+          threadId,
+          workspace: "/tmp/codex-test",
+          protection: null,
+        },
+      }),
+    );
+    const load = vi.fn(async (key: string) => {
+      if (key.startsWith("buzz.codex.keyed-wake."))
+        throw new Error("Request store unavailable");
+      return base.read(key);
+    });
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      { ...base, read: load },
+      undefined,
+      {
+        host: {
+          stat: async () => {
+            throw new Error("Unexpected rollout read");
+          },
+          readFilePage: async () => {
+            throw new Error("Unexpected rollout read");
+          },
+        },
+        handle: undefined,
+      },
+    );
+    const wake = keyed(f);
+    try {
+      await f.runtime.run({
+        ...wake.delivery,
+        recoveringWake: { session: threadId, payload: "[]" },
+      });
+      await vi.waitFor(() =>
+        expect(wake.dropWake).toHaveBeenCalledWith("pending"),
+      );
+      expect(wake.received).not.toHaveBeenCalled();
+      expect(wake.dispatching).not.toHaveBeenCalled();
+      expect(wakes(f)).toEqual([]);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("recovers a prepared keyed plugin wake after its empty local thread is lost", async () => {
     peer = keyedPeer();
     const f = fixture();

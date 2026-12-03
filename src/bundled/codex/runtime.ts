@@ -4827,7 +4827,21 @@ export class CodexRuntime {
     )
       return;
     const record = await keyedRecord(
-      this.storage,
+      {
+        read: async (storeKey) => {
+          try {
+            return await this.storage.read(storeKey);
+          } catch (error) {
+            request.dropWake?.("pending");
+            throw new WakeUndelivered(
+              "The saved Codex wake could not be read",
+              {
+                cause: error,
+              },
+            );
+          }
+        },
+      },
       keyedStoreKey(request.agent.key, key),
     );
     if (

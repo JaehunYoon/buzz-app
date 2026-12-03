@@ -1053,6 +1053,13 @@ export class PiRuntime {
       if (interrupted || (wake && current && !current())) return;
       submitting = true;
       const text = this.review(entry, turned.text, [], channel, replyRoot, key);
+      // Pi answered that it did not take the turn. Notes taken for one whose
+      // outcome is unknown, as when it threw, stay taken: a lost note rather
+      // than one given twice.
+      const refused = () => {
+        if (claimed || (accepted && offeredPrompt)) dropWake?.("refused");
+        if (notes) agent.restoreNotes?.(channel, notes, replyRoot);
+      };
       submitted = await this.deliver(
         entry,
         agent.key,
@@ -1077,14 +1084,11 @@ export class PiRuntime {
           ...picked,
         },
         () => !interrupted && (!wake || !current || current()),
-      );
-      // Pi answered that it did not take the turn. Notes taken for one whose
-      // outcome is unknown, as when it threw, stay taken: a lost note rather
-      // than one given twice.
-      if (submitted === false) {
-        if (claimed || (accepted && offeredPrompt)) dropWake?.("refused");
-        if (notes) agent.restoreNotes?.(channel, notes, replyRoot);
-      }
+      ).catch((error: unknown) => {
+        if (error instanceof PiPreflightRefusal) refused();
+        throw error;
+      });
+      if (submitted === false) refused();
       if (!submitted) return;
       if (offeredPrompt) accepted?.();
       received?.({
@@ -1314,23 +1318,30 @@ export class PiRuntime {
             release = resolve;
           }),
         });
-      const { submission, conversation } = await this.pi.request<{
-        submission: number;
-        conversation: number;
-      }>(community ? "deliver" : "once", {
-        agent: agent.key,
-        text: community
-          ? [NO_PROJECT.section, text, ownerInstructions(undefined, true)]
-              .filter(Boolean)
-              .join("\n\n")
-          : text,
-        request,
-        ...(this.seam ? { gatewayTurn: this.seam.turnContext(delivery) } : {}),
-        ...turn,
-        ...(community
-          ? { key: COMMUNITY_SESSION, at: Date.now() / 1000, context: {} }
-          : {}),
-      });
+      const submitted = await this.pi.request<Delivered | false>(
+        community ? "deliver" : "once",
+        {
+          agent: agent.key,
+          text: community
+            ? [NO_PROJECT.section, text, ownerInstructions(undefined, true)]
+                .filter(Boolean)
+                .join("\n\n")
+            : text,
+          request,
+          ...(this.seam
+            ? { gatewayTurn: this.seam.turnContext(delivery) }
+            : {}),
+          ...turn,
+          ...(community
+            ? { key: COMMUNITY_SESSION, at: Date.now() / 1000, context: {} }
+            : {}),
+        },
+      );
+      if (submitted === false) {
+        delivery.dropWake?.("refused");
+        return { ok: true };
+      }
+      const { submission, conversation } = submitted;
       delivery.received?.();
       if (community) {
         entry.project.resolve(undefined, NO_PROJECT);
@@ -1553,6 +1564,8 @@ export class PiRuntime {
       } catch (again) {
         // The stopped host may have taken it, and nothing waits for it now.
         entry.abandoned = true;
+        if (again instanceof PiPreflightRefusal)
+          throw new Error(errorText(again), { cause: again });
         throw again;
       }
     }

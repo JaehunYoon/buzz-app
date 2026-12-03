@@ -4028,7 +4028,7 @@ export class AgentRunners {
       runner.type?.reconcilesKeyedWake !== true ||
       !record ||
       !("plugin" in record) ||
-      record.recover !== true ||
+      (record.recover !== true && !entry.authorization) ||
       record.retryOf ||
       claim?.state !== "dispatching" ||
       !claim.session ||

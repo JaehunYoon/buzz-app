@@ -3435,6 +3435,69 @@ it.each([true, false])(
   },
 );
 
+it("leaves no receipt for a standalone community turn Pi withdrew", async () => {
+  const f = setup({ deliver: () => false, wait: () => ({ status: "done" }) });
+  const received = vi.fn();
+  const dropWake = vi.fn();
+  await f.runtime.runOnce({
+    delivery: {
+      agent: f.agent,
+      config: { ...DEFAULT_CONFIG, scope: "community" },
+      received,
+      dropWake,
+    },
+    key: "timer/check",
+    signal: new AbortController().signal,
+    prompt: async () => "Check",
+  } as unknown as StandaloneTurn);
+  expect(f.host.requests("deliver")).toHaveLength(1);
+  expect(f.host.requests("wait")).toEqual([]);
+  expect(dropWake).toHaveBeenCalledWith("refused");
+  expect(received).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "records an addressed Pi preflight refusal only before any uncertain submission (%s)",
+  async (lostResponse) => {
+    let attempts = 0;
+    const f = setup({
+      deliver: async (params, process) => {
+        if (++attempts === 1) {
+          await process.tool(
+            { agent: self, request: params.request },
+            "prompt",
+          );
+          if (lostResponse) {
+            queueMicrotask(() => process.exit(1, "Killed\n"));
+            return new Promise(() => {});
+          }
+        }
+        process.send({
+          id: process.requests.find(({ method }) => method === "deliver")?.id,
+          error: "Refreshed instructions could not be configured",
+          errorCode: "preflight",
+        });
+        return new Promise(() => {});
+      },
+    });
+    const dispatching = vi.fn(async () => true);
+    const received = vi.fn();
+    const dropWake = vi.fn();
+    const turn = f.deliver(pluginWake(root.id), {
+      dispatching,
+      received,
+      dropWake,
+    });
+    await turn.run;
+    await f.settled(turn);
+    expect(dispatching).toHaveBeenCalledOnce();
+    expect(f.host.requests("deliver")).toHaveLength(lostResponse ? 2 : 1);
+    if (lostResponse) expect(dropWake).not.toHaveBeenCalled();
+    else expect(dropWake).toHaveBeenCalledWith("refused");
+    expect(received).not.toHaveBeenCalled();
+  },
+);
+
 it("starts no standalone turn once its prompt is no longer wanted", async () => {
   const { host, runOnce } = setup();
   await expect(runOnce("watch/w1", undefined)).resolves.toEqual({ ok: true });

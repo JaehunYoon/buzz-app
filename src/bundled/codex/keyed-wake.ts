@@ -94,7 +94,10 @@ const parse = (text: string | null) =>
   text === null ? undefined : (JSON.parse(text) as KeyedRecord);
 
 /** The record saved for `key`, if any. */
-export async function keyedRecord(store: KeyedStore, storeKey: string) {
+export async function keyedRecord(
+  store: Pick<KeyedStore, "read">,
+  storeKey: string,
+) {
   return parse(await store.read(storeKey));
 }
 
