@@ -12,7 +12,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { InterruptedNotice } from "./InterruptedNotice";
 import type { RelayEvent } from "../relay/events";
-import type { Agent, Agents, AgentsSnapshot, InterruptedTurn } from "./service";
+import type {
+  Agent,
+  Agents,
+  AgentsSnapshot,
+  InterruptedTurn,
+  InterruptedWake,
+} from "./service";
 
 afterEach(cleanup);
 
@@ -21,6 +27,7 @@ function fake(
   names: readonly string[],
   turns: Readonly<Record<string, readonly InterruptedTurn[]>> = {},
   read: Agents["readInterrupted"] = async () => [],
+  unfinished: readonly InterruptedWake[] = [],
 ) {
   let state: AgentsSnapshot = {
     status: "ready",
@@ -50,12 +57,17 @@ function fake(
     dismissInterrupted: vi.fn(forget),
     interruptedTurns: (agent: Agent) => turns[agent.key] ?? [],
     interruptedWakes: () => [],
-    unfinishedWakes: () => [],
+    unfinishedWakes: () => unfinished,
+    retryInterruptedWake: vi.fn(async () => {}),
     readInterrupted: vi.fn(read),
   };
   render(
     <ToastProvider>
-      <InterruptedNotice agents={agents as unknown as Agents} />
+      <InterruptedNotice
+        agents={
+          agents as unknown as Parameters<typeof InterruptedNotice>[0]["agents"]
+        }
+      />
     </ToastProvider>,
   );
   return agents;
@@ -99,6 +111,17 @@ it("forgets them when the owner does not resume", async () => {
 it("shows nothing when no agent was stopped", () => {
   fake([]);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("lets the owner retry one delivered wake that was left unfinished", async () => {
+  const wake = { id: "wake-1", occurrence: "test", timer: "watch/reminder" };
+  const agents = fake(["Echo"], {}, undefined, [wake]);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "1 delivered, turn unfinished" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Retry wake" }));
+  expect(agents.retryInterruptedWake).toHaveBeenCalledWith("Echo", wake.id);
+  expect(agents.resumeInterrupted).not.toHaveBeenCalled();
 });
 
 const id = (n: number) => n.toString(16).padStart(64, "0");

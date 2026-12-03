@@ -10,6 +10,7 @@
 // writes reach this copy only when the app starts again. `read` reads saved
 // state without changing this copy.
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { CODEX_KEYED_WAKE_PREFIX } from "../agent-harness/codex-wake-key";
 import { CONFIG_STORAGE_KEY } from "./agent-config";
 import { CATCH_UP_KEY, CATCH_UP_PREFIX } from "./catch-up";
 import { INTERRUPTED_PREFIX } from "./interrupted";
@@ -44,6 +45,7 @@ export function isAgentKey(key: string) {
     key.startsWith(RECORD_PREFIX) ||
     // Saved wakes, each recorded before it is handed to a harness.
     key.startsWith(WAKE_PREFIX) ||
+    key.startsWith(CODEX_KEYED_WAKE_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
     // The standing instructions plugins gave agents' conversations.

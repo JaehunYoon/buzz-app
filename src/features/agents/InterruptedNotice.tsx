@@ -1,17 +1,22 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { Button } from "../../shared/design-system/ui/Button";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import {
+  ToastNotice,
+  useToastNotification,
+} from "../../shared/design-system/ui/Toast";
 import { messagePreview } from "../notifications/content";
 import type { RelayEvent } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import styles from "./InterruptedNotice.module.css";
 import { useAgentsSnapshot } from "./react";
-import type { Agent, Agents, InterruptedWake } from "./service";
+import type { Agent, Agents, AgentsService, InterruptedWake } from "./service";
+
+type NoticeAgents = Agents & Pick<AgentsService, "retryInterruptedWake">;
 
 /** Asks the owner whether agents that were working when the app last closed
  * or reloaded carry on; nothing resumes until they choose. */
-export function InterruptedNotice({ agents }: { agents: Agents }) {
+export function InterruptedNotice({ agents }: { agents: NoticeAgents }) {
   const interrupted = useAgentsSnapshot(agents)?.interrupted ?? [];
   if (!interrupted.length) return null;
   const names = new Intl.ListFormat(undefined, { type: "conjunction" }).format(
@@ -49,10 +54,18 @@ function InterruptedDetails({
   agents,
   interrupted,
 }: {
-  agents: Agents;
+  agents: NoticeAgents;
   interrupted: readonly Agent[];
 }) {
   const [open, setOpen] = useState(false);
+  const notify = useToastNotification();
+  const retry = async (agent: Agent, id: string) => {
+    try {
+      await agents.retryInterruptedWake(agent.key, id);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), "error");
+    }
+  };
   // Each agent's read once settled: its events, or "failed", read again on the
   // next open. Keyed by agent, so snapshot rebuilds neither cancel nor repeat it.
   const [read, setRead] = useState<
@@ -142,6 +155,16 @@ function InterruptedDetails({
                         <div className="truncate text-body-sm text-subtle">
                           {row.place}
                         </div>
+                        {"retry" in row && row.retry === true && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            title="Send the wake again"
+                            onClick={() => void retry(agent, row.key)}
+                          >
+                            Retry wake
+                          </Button>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -159,6 +182,7 @@ function InterruptedDetails({
  * one, or one it was delivered whose turn the crash left unfinished. */
 const wakeRow = (wake: InterruptedWake, delivered = false) => ({
   key: wake.id,
+  retry: delivered,
   channel: wake.plugin
     ? `Wake from ${wake.plugin}`
     : `Timer ${wake.timer?.replace(/^watch\//, "") ?? ""}`,

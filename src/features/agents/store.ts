@@ -749,8 +749,8 @@ export function writeUnfinished(
  * calendar schedule changed, which moves the next run to the new schedule's
  * first time after `now`, or after a future `armed_at`, and keeps the
  * occurrences already used. */
-/** The timer's run state after a write: a new schedule, or one whose due
- * time moved, is a new generation; any other edit keeps it. */
+/** The timer's run state after a write: disabling a timer voids queued
+ * occurrences. A new schedule also starts a new generation. */
 function scheduled(
   timer: TimerWatch,
   state: TimerState | undefined,
@@ -762,7 +762,8 @@ function scheduled(
     state && prior?.type === "timer"
       ? rearmed(timer, state, now, schedule, prior)
       : timerState(timer, undefined, now);
-  return next === state && state.generation
+  const disabled = prior?.type === "timer" && prior.enabled && !timer.enabled;
+  return next === state && state.generation && !disabled
     ? state
     : { ...next, generation: newGeneration() };
 }

@@ -130,6 +130,7 @@ import {
   type WakeEntry,
   type WakeLedger,
   type WakeRecord,
+  type WakeRoute,
 } from "./wake-ledger";
 import type { Start } from "./agent-start";
 import { type Pulses, pulseTyping } from "./typing";
@@ -388,14 +389,16 @@ function conversationWake(
     id: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
     at: Date.now(),
   },
+  savedRoute?: WakeRoute,
 ): ConversationWake | undefined {
   if (trigger.type === "plugin" || trigger.type === "attention") return trigger;
   const target =
-    trigger.type === "timer"
+    savedRoute ??
+    (trigger.type === "timer"
       ? trigger.timer
       : !addressed(trigger)
         ? trigger.watch
-        : undefined;
+        : undefined);
   if (!target?.channel) return;
   return {
     type: "attention",
@@ -3789,11 +3792,15 @@ export class AgentRunners {
       return true;
     }
     this.host.progress(agent.key, progress);
-    if (!("conflict" in prepared) && stateOf(prepared.entry) === "prepared")
-      this.queueOrPark(runner, {
-        ...due.job,
-        occurrence: { id: prepared.id, anchor: due.record.anchor },
-      });
+    if (saved && stateOf(saved) === "prepared") {
+      if (revisionOf(fence.object.value) !== timer.revision)
+        this.redispatch(runner, current, saved);
+      else
+        this.queueOrPark(runner, {
+          ...due.job,
+          occurrence: { id: saved.id, anchor: due.record.anchor },
+        });
+    }
     return true;
   }
   /** Settles `runner`'s saved wakes once this copy holds it: one a crash
@@ -3878,18 +3885,23 @@ export class AgentRunners {
     }
     const { object } = fence;
     const ran = this.countTimerOccurrence(agent.key, timer, fence.state);
-    const queue = () =>
+    const queue = () => {
+      if (this.inflight.has(entry.id)) return;
       this.queueOrPark(runner, {
         ...this.timerJob(runner, agent, object, ran),
         occurrence,
       });
+    };
     const revision = revisionOf(object.value);
     if (revision === timer.revision) return void queue();
     void this.host.wakes
       .revise(agent.key, entry.id, revision, timerRoute(object.value))
       .then(
         (revised) => revised && queue(),
-        (error) => console.warn("An edited timer's wake was not saved", error),
+        (error) => {
+          console.warn("An edited timer's wake was not saved", error);
+          runner.parked.add(entry.id);
+        },
       );
   }
 
@@ -4371,7 +4383,15 @@ export class AgentRunners {
       lifetime,
       AbortSignal.timeout(type.timeoutMs ?? 60_000),
     ]);
-    const anchor = conversationWake(job.trigger, "", job.occurrence?.anchor);
+    const saved =
+      job.occurrence &&
+      this.host.wakes.entry(agent.key, job.occurrence.id)?.record;
+    const anchor = conversationWake(
+      job.trigger,
+      "",
+      job.occurrence?.anchor,
+      saved?.retryOf ? saved.route : undefined,
+    );
     this.showWork(runner, job, anchor);
     const handoff = this.handoff(runner, agent, job, lifetime);
     // Whether the harness marks the handoff and its receipt itself.
@@ -4929,24 +4949,36 @@ export class AgentRunners {
     let claimed = false;
     let claimFailed = false;
     let receipt: Promise<boolean> | undefined;
+    let receiptFailed = false;
+    let receiptIds: Readonly<Record<string, string>> | undefined;
     let dropped: WakeDropReason | undefined;
     const settle = (outcome: WakeOutcome) => occurrence.settled?.(outcome);
     const warn = (what: string) => (error: unknown) => {
       console.warn(`Agent ${agent.name}'s wake ${what}`, error);
       return false;
     };
+    const saveReceipt = () =>
+      wakes.accept(agent.key, id, receiptIds).then(
+        (saved) => {
+          if (!saved) {
+            const entry = wakes.entry(agent.key, id);
+            const state = entry && stateOf(entry);
+            if (state === "interrupted" || state === "conflict")
+              settle({ status: "dropped", reason: state });
+            if (state !== "accepted" && state !== "completed") return false;
+          }
+          settle({ status: "delivered" });
+          return true;
+        },
+        (error) => {
+          receiptFailed = true;
+          return warn("receipt was not saved")(error);
+        },
+      );
     const received = (ids?: Readonly<Record<string, string>>) => {
-      receipt ??= wakes.accept(agent.key, id, ids).then((saved) => {
-        if (!saved) {
-          const entry = wakes.entry(agent.key, id);
-          const state = entry && stateOf(entry);
-          if (state === "interrupted" || state === "conflict")
-            settle({ status: "dropped", reason: state });
-          if (state !== "accepted" && state !== "completed") return false;
-        }
-        settle({ status: "delivered" });
-        return true;
-      }, warn("receipt was not saved"));
+      if (receipt) return;
+      receiptIds = ids;
+      receipt = saveReceipt();
     };
     return {
       dispatching: async (binding: WakeBinding, signal = lifetime) => {
@@ -4993,7 +5025,10 @@ export class AgentRunners {
         try {
           if (claimed && ok && !receipts && !dropped) received();
           if (receipt) {
-            if (!(await receipt)) {
+            const accepted =
+              (await receipt) || (receiptFailed && (await saveReceipt()));
+            if (!accepted) {
+              if (receiptFailed) delete runner.wakesRead;
               settle({ status: "dropped", reason: "pending" });
             } else if (ok && !dropped) {
               await wakes

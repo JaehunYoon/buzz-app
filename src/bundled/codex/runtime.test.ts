@@ -4974,6 +4974,27 @@ describe("keyed plugin wakes", () => {
     await f.complete(0, "");
   });
 
+  it("starts a keyed wake after Codex definitively refuses its steer", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    peer.refuse = "no active turn to steer";
+    const wake = keyed(f);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() =>
+      expect(
+        f.sent.filter(({ method }) => method === "turn/steer"),
+      ).toHaveLength(1),
+    );
+    peer.refuse = undefined;
+    await f.complete(0, "");
+    await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
+    expect(f.starts()).toHaveLength(2);
+    expect(peer.inputs).toHaveLength(1);
+    await f.complete(1, "");
+  });
+
   it.each([
     ["no capability", null],
     [

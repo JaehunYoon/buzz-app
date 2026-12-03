@@ -29,6 +29,7 @@ it("moves agent state from localStorage, which replaces what agent storage has",
   local.setItem("buzz.agents.teams.v1", "new teams");
   local.setItem("buzz.claude-code.sessions.v1", "sessions");
   local.setItem("buzz.codex.sessions.v4:scope:ab", "codex");
+  local.setItem("buzz.codex.keyed-wake.v1:aa:buzz-wake:bb", "keyed wake");
   local.setItem("buzz.codex.provider-defaults.v1", "codex defaults");
   local.setItem("buzz.claude-code.provider-defaults.v1", "claude defaults");
   local.setItem("buzz.agents.archive-unchecked.v1", "unchecked");
@@ -51,6 +52,7 @@ it("moves agent state from localStorage, which replaces what agent storage has",
     "buzz.agent.v1:aa": "kept",
     "buzz.claude-code.sessions.v1": "sessions",
     "buzz.codex.sessions.v4:scope:ab": "codex",
+    "buzz.codex.keyed-wake.v1:aa:buzz-wake:bb": "keyed wake",
     "buzz.codex.provider-defaults.v1": "codex defaults",
     "buzz.claude-code.provider-defaults.v1": "claude defaults",
     "buzz.agents.archive-unchecked.v1": "unchecked",

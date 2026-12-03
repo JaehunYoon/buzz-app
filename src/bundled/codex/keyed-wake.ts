@@ -29,6 +29,7 @@ export type KeyedRecord = KeyedSend &
     conflict?: string;
     /** Codex settled it as interrupted with its dispatch uncertain. */
     interrupted?: true;
+    refusedSteer?: true;
   }>;
 
 export type KeyedStore = {
@@ -113,6 +114,7 @@ export async function sendKeyed<T>(options: {
   store: KeyedStore;
   storeKey: string;
   current?: () => boolean;
+  isRefused?: (error: unknown) => boolean;
 }): Promise<{ outcome: KeyedOutcome; response?: T }> {
   const { rpc, key, store, storeKey } = options;
   let kept = await keyedRecord(store, storeKey);
@@ -125,6 +127,14 @@ export async function sendKeyed<T>(options: {
         `The wake was keyed to thread ${kept.routing.threadId}, not ${options.send.routing.threadId}`,
       ),
     };
+  if (kept?.refusedSteer) {
+    if (options.send.method !== "turn/start")
+      return { outcome: { status: "dropped", reason: "unavailable" } };
+    if (!rpc.supportsKeyed("turn/start"))
+      return { outcome: { status: "dropped", reason: "unsupported" } };
+    await store.set(storeKey, JSON.stringify(options.send));
+    kept = options.send;
+  }
   if (!rpc.supportsKeyed((kept ?? options.send).method))
     return { outcome: { status: "dropped", reason: "unsupported" } };
   if (!kept) {
@@ -152,6 +162,16 @@ export async function sendKeyed<T>(options: {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (PERMANENT.test(reason)) return refuse(reason);
+    if (
+      record.method === "turn/steer" &&
+      !record.receipt &&
+      reason === "no active turn to steer" &&
+      options.isRefused?.(error)
+    )
+      await store.set(
+        storeKey,
+        JSON.stringify({ ...record, refusedSteer: true }),
+      );
     throw error;
   }
   const receipt = (response as { receipt?: unknown } | null)?.receipt as

@@ -491,7 +491,7 @@ export class WakeLedger {
       if (record.timer.revision === revision) return true;
       const next: WakeRecord = {
         ...record,
-        route,
+        route: record.retryOf ? record.route : route,
         timer: { ...record.timer, revision },
       };
       await this.storage.set(keyOf(agent, id), JSON.stringify(next));
