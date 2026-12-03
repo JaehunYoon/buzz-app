@@ -291,6 +291,28 @@ export function ChannelActivityPopover({
   useEffect(() => {
     if (!hasActivity && open) actions.current?.close();
   }, [hasActivity, open]);
+  // While open, read the people its rows name: authors and the identities
+  // their previews bind, also for rows that arrive or fold while it is open.
+  const rows = [...mentions, ...items];
+  const profileIds =
+    open && unread
+      ? JSON.stringify(
+          withMentionedIds(
+            rows.map(
+              ({ authorId, workflowOwnerId }) => workflowOwnerId ?? authorId,
+            ),
+            rows.flatMap(({ previewMentions }) =>
+              previewMentions ? [previewMentions] : [],
+            ),
+          ),
+        )
+      : "";
+  useEffect(() => {
+    if (!profileIds) return;
+    void session.profiles
+      .ensure(JSON.parse(profileIds) as string[], "background")
+      .catch(() => {});
+  }, [session, profileIds]);
   const stale = unread > 0 && snapshot.freshness === "stale";
   // Row actions close through Base UI so its hover/press state resets; the
   // sidebar trigger stays mounted after the navigation they start.
@@ -332,21 +354,6 @@ export function ChannelActivityPopover({
           handoff.current = false;
           setNow(Date.now());
         }
-        if (next && unread)
-          void session.profiles
-            .ensure(
-              withMentionedIds(
-                [...mentions, ...items].map(
-                  ({ authorId, workflowOwnerId }) =>
-                    workflowOwnerId ?? authorId,
-                ),
-                [...mentions, ...items].flatMap(({ previewMentions }) =>
-                  previewMentions ? [previewMentions] : [],
-                ),
-              ),
-              "background",
-            )
-            .catch(() => {});
       }}
     >
       <PopoverTrigger

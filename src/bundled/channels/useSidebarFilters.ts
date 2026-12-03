@@ -189,6 +189,11 @@ export function useUnreadChannelIds(
   return useMemo(() => new Set<string>(JSON.parse(unreadIds)), [unreadIds]);
 }
 
+/** Finder shows activity as text, so its snapshots leave out the message
+ * bodies that preview chips bind by. */
+const withoutPreviewMentions = (key: string, value: unknown) =>
+  key === "previewMentions" ? undefined : value;
+
 /** The newest unread thread reply of each channel among `targets` (a JSON
  * array of `[id, dm]` pairs) whose unread is only thread replies: no manual
  * mark and no unread message outside the listed threads. A DM shares one read
@@ -227,6 +232,7 @@ export function useUnreadThreadOnly(unread: UnreadCapability, targets: string) {
             ? [items[0]]
             : [];
         }),
+        withoutPreviewMentions,
       ),
     [channels, unread],
   );
@@ -303,6 +309,7 @@ export function useUnreadReasons(unread: UnreadCapability, ids: string) {
             ? [[channelId, reason] as const]
             : [];
         }),
+        withoutPreviewMentions,
       ),
     [channels, unread],
   );
