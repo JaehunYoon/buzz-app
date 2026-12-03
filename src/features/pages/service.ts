@@ -63,8 +63,8 @@ export type Page = Readonly<{
    * listed in search and reachable by deep link or from another page.
    */
   primary?: boolean;
-  /** Retired. Every primary page is a row in the Messages sidebar's Plugins
-   * card; any value here is still accepted and changes nothing.
+  /** Retired. Every primary page is reachable from the Messages sidebar's
+   * Plugins card; any value here is still accepted and changes nothing.
    */
   placement?: "sidebar" | "dock" | "topbar" | "toolbar";
   /**

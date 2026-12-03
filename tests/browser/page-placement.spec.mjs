@@ -13,6 +13,108 @@ import {
 // sidebar. Contract matrices stay in RTL.
 test.use({ pluginFixtures: true, enabledPlugins: ["buzz.drafts-and-sent"] });
 
+test("dropping outside All plugins leaves pins alone", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'buzz-view.v1:["shell","plugin-pins"]',
+      '["buzz.reminders"]',
+    );
+    localStorage.setItem(
+      "buzzodz.plugins.v1",
+      JSON.stringify({ version: 3, enabled: { "buzz.reminders": true } }),
+    );
+  });
+  await page.goto(app.origin);
+  await openPage(page, "Messages");
+  const launcher = page.getByRole("button", {
+    name: "All plugins",
+    exact: true,
+  });
+  await launcher.press("Enter");
+  const popup = page.getByRole("dialog", { name: "Your plugins" });
+  const reminders = popup.getByRole("button", {
+    name: "Reminders",
+    exact: true,
+  });
+  const agents = popup.getByRole("button", { name: "Agents", exact: true });
+  await expect(reminders).toBeVisible();
+  const dragReminders = async (outside) => {
+    const start = await reminders.boundingBox();
+    const target = await agents.boundingBox();
+    const y = target.y + target.height / 2;
+    await page.mouse.move(
+      start.x + start.width / 2,
+      start.y + start.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(target.x + target.width / 2, y, { steps: 8 });
+    if (outside) {
+      const bounds = await popup.boundingBox();
+      await page.mouse.move(bounds.x + bounds.width + 32, y, { steps: 8 });
+    }
+    await page.mouse.up();
+  };
+  await dragReminders(true);
+  await expect(
+    popup.getByRole("button", { name: "Unpin Reminders", exact: true }),
+  ).toBeVisible();
+
+  // The same drag lands when it ends over a plugin row.
+  await dragReminders(false);
+  await expect(
+    popup.getByRole("button", { name: "Pin Reminders", exact: true }),
+  ).toBeVisible();
+});
+
+test("a hover-opened All plugins closes after a drop outside it", async ({
+  page,
+  app,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'buzz-view.v1:["shell","plugin-pins"]',
+      '["buzz.reminders","buzz.inbox"]',
+    );
+    localStorage.setItem(
+      "buzzodz.plugins.v1",
+      JSON.stringify({ version: 3, enabled: { "buzz.reminders": true } }),
+    );
+  });
+  await page.goto(app.origin);
+  await openPage(page, "Messages");
+  const launcher = page.getByRole("button", {
+    name: "All plugins",
+    exact: true,
+  });
+  await launcher.hover();
+  const popup = page.getByRole("dialog", { name: "Your plugins" });
+  const row = popup.getByRole("button", { name: "Reminders", exact: true });
+  const box = await row.boundingBox();
+  const y = box.y + box.height / 2;
+  // Cross straight over to the popover beside the launcher, then down to the
+  // row: leaving the launcher through its bottom edge closes a hover popover.
+  const from = await launcher.boundingBox();
+  await page.mouse.move(box.x + 4, from.y + from.height / 2, { steps: 6 });
+  await page.mouse.move(box.x + 4, y, { steps: 4 });
+  await page.mouse.move(box.x + box.width / 2, y, { steps: 4 });
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, y + 40, { steps: 6 });
+  const bounds = await popup.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width + 200, y + 40, { steps: 8 });
+  await page.mouse.up();
+  await expect(popup).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        localStorage.getItem('buzz-view.v1:["shell","plugin-pins"]'),
+      ),
+    )
+    .toBe('["buzz.reminders","buzz.inbox"]');
+});
+
 test("shared navigation preserves drafts and history across Solo and header pages", async ({
   page,
   app,
@@ -34,12 +136,12 @@ test("shared navigation preserves drafts and history across Solo and header page
   });
   await expect(composer).toBeVisible();
   await composer.fill("Keep this draft");
-  // Every page is a row in the Messages sidebar's Plugins card.
+  // Pinned pages are rows in the Messages sidebar's Plugins card, A–Z.
   const pages = page.getByRole("navigation", { name: "Pages", exact: true });
   const row = (name) => pages.getByRole("button", { name, exact: true });
   await expect(
     pages.getByRole("button", { name: /^(Reminders|Agents|Workflows)$/ }),
-  ).toHaveText(["Reminders", "Agents", "Workflows"]);
+  ).toHaveText(["Agents", "Reminders", "Workflows"]);
   const sidebar = page.getByRole("complementary", {
     name: "Sidebar",
     exact: true,
@@ -481,13 +583,17 @@ test.describe("failed page sidebar recovery", () => {
             return {
               top: parent.scrollTop,
               reachable: row.top >= region.top && row.bottom <= region.bottom,
+              centerOffset:
+                (row.top + row.bottom - region.top - region.bottom) / 2,
             };
           }
           return null;
         });
       await expect.poll(scrollMetrics).not.toBeNull();
       await fallback.hover();
-      await page.mouse.wheel(0, 2000);
+      // The navigation can continue below the retry row. Scroll to the row
+      // itself so this checks reachability without assuming it is last.
+      await page.mouse.wheel(0, (await scrollMetrics()).centerOffset);
       await expect.poll(scrollMetrics).toMatchObject({ reachable: true });
       expect((await scrollMetrics()).top).toBeGreaterThan(0);
       await retry.focus();

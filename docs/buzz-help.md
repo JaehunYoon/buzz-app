@@ -80,12 +80,13 @@ if that desktop app is up and running.
   folds it. The latest one from your own agent in a channel or thread opens in
   full. To keep it collapsed like the others, set **Settings → Appearance →
   Your agent’s latest message** to **Collapsed**.
-- **Left Sidebar**: a stack of cards. The **Plugins** card lists **Messages**,
-  **Agents**, **Activity** and any pages plugins add. Then come **Solo**,
+- **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
+  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
+  or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
-  same. Drag a card to move it, or its bottom edge to choose how many rows it
-  shows.
+  same. Cards that plugins add start at the bottom. Drag any card to move it,
+  or its bottom edge to choose how many rows it shows.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you
@@ -334,6 +335,12 @@ them. Don't assume an
 optional plugin is on. Agents can ask to install or enable one, which you
 approve or decline.
 
+The Community Marketplace is a bundled plugin, off by default. Turn it on in
+**Manage plugins**, then open it from the top bar to browse open plugins from
+public Git repositories and add one with **Add to Buzz**. It also lists plugins
+members keep in the community's git repositories. It connects only to
+`api.github.com` and `raw.githubusercontent.com`.
+
 The Notes reader is no longer bundled. When it becomes available in the
 Marketplace, install and enable it on desktop to restore **Shared notes**.
 The old enabled setting does not carry over, and browsers cannot load external
@@ -387,7 +394,11 @@ Conflicting edits preserve the draft until you reconcile the newer revision.
 Doc references open beside the conversation, with normal Back/Forward and tab
 close behavior. Choose **Open in Docs** from the tab’s context menu or Doc
 actions to see the same doc in the main Docs view. Tables display as grids in
-Viewing and formatted Editing. Use Markdown source to change table cells.
+Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
+Formatted Editing previews inline image syntax and keeps reference-style images
+as editable Markdown. Images that fail to load show their alt text or “Image
+unavailable”. Docs displays up to 50 previews per document.
+Use Markdown source to edit image URLs, alt text, and table cells.
 Agents can call `doc_help`, create and verify a Doc,
 post its returned reference, then update the same document on follow-ups. The execution
 host must have Docs enabled. Saving requires relay support for NIP-AR doc
@@ -505,6 +516,7 @@ profile, then quit and reopen Buzz.
 ## Limits
 
 - DMs hold up to nine people; agents don't count.
+- No one can remove a person from a DM, but anyone in it can remove any agent.
 - 10 attachments per message. Paste long text as a file.
 - A canvas holds up to 256 KiB.
 - Agents only see conversations they're in.

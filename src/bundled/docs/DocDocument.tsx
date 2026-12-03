@@ -887,6 +887,8 @@ export function DocDocument({
           >
             <DocEditor
               ref={editor}
+              session={workspace.session}
+              channel={doc.channel}
               source={source}
               onSourceChange={setSource}
               toolbarTarget={toolbarTarget}
@@ -905,6 +907,7 @@ export function DocDocument({
                 community={community}
                 onOpen={onOpen}
                 session={workspace.session}
+                channel={doc.channel}
                 openLink={onOpenLink}
               />
             </DocEditor>

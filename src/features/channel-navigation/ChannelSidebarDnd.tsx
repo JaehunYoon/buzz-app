@@ -3,6 +3,7 @@ import {
   DragOverlay,
   PointerSensor,
   type CollisionDetection,
+  type Modifier,
   pointerWithin,
   useDndContext,
   useDraggable,
@@ -33,23 +34,17 @@ const Writable = createContext(false);
 
 // Group gaps target the neighbour whose insertion edge lies in that same gap.
 export const sidebarCollisions: CollisionDetection = (args) => {
-  const domain = args.active.data.current?.groupDomain ?? "channels";
   if (!args.active.data.current?.group)
     return pointerWithin({
       ...args,
       droppableContainers: args.droppableContainers.filter(
         ({ data }) =>
-          (data.current?.groupDomain ?? "channels") === domain &&
-          (!data.current?.accepts ||
-            data.current.accepts.includes(args.active.data.current?.rowKind)),
+          !data.current?.accepts ||
+          data.current.accepts.includes(args.active.data.current?.rowKind),
       ),
     });
   const groups = args.droppableContainers
-    .filter(
-      ({ data }) =>
-        data.current?.group &&
-        (data.current?.groupDomain ?? "channels") === domain,
-    )
+    .filter(({ data }) => data.current?.group)
     .sort((a, b) => a.data.current?.groupIndex - b.data.current?.groupIndex);
   const pointer = args.pointerCoordinates;
   const hit = pointerWithin({ ...args, droppableContainers: groups })[0];
@@ -106,6 +101,24 @@ export const sidebarCollisions: CollisionDetection = (args) => {
 const pointerSensorOptions = { activationConstraint: { distance: 6 } };
 
 /**
+ * A card dragged by its body shows only its header, and that header follows
+ * the pointer where it grabbed the body rather than the body's top edge.
+ */
+const headerUnderPointer: Modifier[] = [
+  ({ activatorEvent, activeNodeRect, overlayNodeRect, transform }) =>
+    activeNodeRect && overlayNodeRect && activatorEvent instanceof MouseEvent
+      ? {
+          ...transform,
+          y:
+            transform.y +
+            activatorEvent.clientY -
+            activeNodeRect.top -
+            overlayNodeRect.height / 2,
+        }
+      : transform,
+];
+
+/**
  * Pointer moves between sidebar sections (Messages groups, Starred and Channels,
  * or Solo projects and Chats), and reorders saved groups by their header. A drop
  * only reports its destination, so the caller saves it exactly like the menus'
@@ -124,7 +137,11 @@ export function ChannelSidebarDnd({
   overlay: (id: string, group: boolean) => ReactNode;
   children: ReactNode;
 }) {
-  const [dragging, setDragging] = useState<{ id: string; group: boolean }>();
+  const [dragging, setDragging] = useState<{
+    id: string;
+    group: boolean;
+    headerless: boolean;
+  }>();
   const sensors = useSensors(useSensor(PointerSensor, pointerSensorOptions));
   return (
     <DndContext
@@ -138,6 +155,7 @@ export function ChannelSidebarDnd({
         setDragging({
           id: String(active.id),
           group: !!active.data.current?.group,
+          headerless: !!active.data.current?.headerless,
         })
       }
       onDragCancel={() => setDragging(undefined)}
@@ -156,9 +174,19 @@ export function ChannelSidebarDnd({
       <CardDropLine />
       {createPortal(
         // The optimistic move relocates the row, so nothing remains to settle back onto.
-        <DragOverlay dropAnimation={null}>
+        <DragOverlay
+          dropAnimation={null}
+          // dnd-kit sizes the overlay to the grabbed element: for a card
+          // without a header that is its whole body, not a header's height.
+          {...(dragging?.headerless && {
+            style: { height: "auto" },
+            modifiers: headerUnderPointer,
+          })}
+        >
           {dragging?.group ? (
-            <CardDragHeader>{overlay(dragging.id, true)}</CardDragHeader>
+            <CardDragHeader fit={dragging.headerless}>
+              {overlay(dragging.id, true)}
+            </CardDragHeader>
           ) : dragging ? (
             overlay(dragging.id, false)
           ) : null}
@@ -178,10 +206,15 @@ function scroller(node: HTMLElement) {
   return undefined;
 }
 
-const headerOf = (id: string) =>
-  document.querySelector<HTMLElement>(
-    `[data-sidebar-section="${CSS.escape(id)}"] summary`,
+/** A card's header, or the card itself when it draws none. */
+const headerOf = (id: string) => {
+  const card = document.querySelector<HTMLElement>(
+    `[data-sidebar-section="${CSS.escape(id)}"]`,
   );
+  // A headerless body may hold a summary of its own.
+  if (card?.hasAttribute("data-sidebar-headerless")) return card;
+  return card?.querySelector<HTMLElement>("summary") ?? card;
+};
 
 /**
  * Cards keep their size while one is dragged. If anything does shift when the
@@ -247,10 +280,22 @@ function CollapsedDragAnchor() {
 /**
  * What follows the pointer while a card moves: its header alone, drawn as a
  * collapsed card. The card itself stays where it was, full size and faded.
+ * A header grabbed by its summary fills that summary's box; `fit` sizes it to
+ * its own content instead, for a card grabbed by its body.
  */
-function CardDragHeader({ children }: { children: ReactNode }) {
+function CardDragHeader({
+  fit,
+  children,
+}: {
+  fit: boolean;
+  children: ReactNode;
+}) {
   return (
-    <div className={styles.cardDragOverlay}>
+    <div
+      className={styles.cardDragOverlay}
+      data-card-drag-preview=""
+      data-fit={fit || undefined}
+    >
       <Panel as="div">
         <div className={styles.cardDragHeader}>
           <NavigationSectionHeading disclosure>
@@ -377,7 +422,7 @@ export function DraggableChannel({
 }) {
   const { setNodeRef, listeners, isDragging } = useDraggable({
     id: channelId,
-    data: { sectionKey, groupDomain: "channels", rowKind },
+    data: { sectionKey, rowKind },
     disabled: !useContext(Writable),
   });
   return (
@@ -391,23 +436,29 @@ export function DraggableChannel({
   );
 }
 
+/** A press here edits the field rather than moving the card around it. */
+const isField = (target: EventTarget) =>
+  target instanceof Element &&
+  !!target.closest(
+    'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+  );
+
 /** Shared header drag and post-drag click suppression for Team and Solo. */
 export function useSidebarSectionDrag({
   sectionKey,
   reorderable,
   groupIndex,
-  groupDomain = "channels",
-  capturePointerDown = false,
+  headerless = false,
 }: {
   sectionKey: string;
   reorderable: boolean;
   groupIndex: number;
-  groupDomain?: string;
-  capturePointerDown?: boolean;
+  /** Dragged by its whole body: a press in one of its fields edits it. */
+  headerless?: boolean;
 }) {
   const drag = useDraggable({
     id: sectionKey,
-    data: { group: true, groupIndex, groupDomain },
+    data: { group: true, groupIndex, headerless },
     disabled: !reorderable,
   });
   const suppressClick = useRef(false);
@@ -437,6 +488,7 @@ export function useSidebarSectionDrag({
       if (active.id === sectionKey) suppressClick.current = true;
     },
   });
+  const startDrag = drag.listeners?.onPointerDown;
   return {
     isDragging: drag.isDragging,
     handle: reorderable
@@ -447,51 +499,51 @@ export function useSidebarSectionDrag({
           },
           listeners: {
             ...drag.listeners,
-            ...(capturePointerDown
-              ? {
-                  // A contributed leading control stops drag activation.
-                  onPointerDownCapture: () => {
-                    suppressClick.current = false;
-                  },
-                }
-              : {
-                  onPointerDown: (event: PointerEvent<HTMLElement>) => {
-                    suppressClick.current = false;
-                    drag.listeners?.onPointerDown?.(event);
-                  },
-                }),
+            // Only the click that ends a drag is swallowed: the next press
+            // clears it, even one that a field or a contributed control
+            // keeps from starting a move.
+            onPointerDownCapture: () => {
+              suppressClick.current = false;
+            },
+            onPointerDown: (event: PointerEvent<HTMLElement>) => {
+              if (headerless && isField(event.target)) return;
+              startDrag?.(event);
+            },
           },
         }
       : undefined,
   };
 }
 
-/** A reorderable saved group drags by its header, never its rows or actions. */
-export function DroppableSidebarSection({
-  disabled,
+/**
+ * Where a card lands and how it is grabbed, for a titled section and for a
+ * card without a header alike. Spread `frame` on the card's
+ * `SidebarCardFrame` and `handle` on what moves it.
+ */
+export function useSidebarCardDnd({
+  sectionKey,
   reorderable,
   groupIndex,
-  groupDomain = "channels",
   accepts,
-  ...section
-}: ComponentProps<typeof SidebarSection> & {
-  disabled: boolean;
+  headerless = false,
+}: {
+  sectionKey: string;
   reorderable: boolean;
   groupIndex: number;
-  groupDomain?: string;
   /** Row kinds a drop may place here; every row when omitted. */
-  accepts?: readonly SidebarRowKind[];
+  accepts?: readonly SidebarRowKind[] | undefined;
+  headerless?: boolean;
 }) {
   const { setNodeRef, isOver, active } = useDroppable({
-    id: section.sectionKey,
+    id: sectionKey,
     data: {
-      group: reorderable,
+      // A card lands beside any section, even one that can't move itself:
+      // plugin cards save their place locally.
+      group: true,
       groupIndex,
-      groupDomain,
       accepts,
-      header: () => headerOf(section.sectionKey)?.getBoundingClientRect(),
+      header: () => headerOf(sectionKey)?.getBoundingClientRect(),
     },
-    disabled,
     // dnd-kit queues a re-measure of only the droppable that resized and clears
     // that queue after each render, losing ids queued in between: a section
     // resized mid-drag (text size) could keep a stale drop target. An empty list
@@ -500,31 +552,51 @@ export function DroppableSidebarSection({
     resizeObserverConfig: { updateMeasurementsFor: [] },
   });
   const drag = useSidebarSectionDrag({
-    sectionKey: section.sectionKey,
+    sectionKey,
     reorderable,
     groupIndex,
-    groupDomain,
+    headerless,
   });
   const group = !!active?.data.current?.group;
   const from = active?.data.current?.groupIndex;
-  return (
-    <SidebarSection
-      {...section}
-      dropRef={setNodeRef}
-      dropTarget={
-        !group &&
-        isOver &&
-        active?.data.current?.sectionKey !== section.sectionKey
-      }
-      dropEdge={
-        group && isOver && active?.id !== section.sectionKey
+  return {
+    frame: {
+      sectionKey,
+      dropRef: setNodeRef,
+      dropTarget:
+        !group && isOver && active?.data.current?.sectionKey !== sectionKey,
+      dropEdge:
+        group && isOver && active?.id !== sectionKey
           ? from !== undefined && from < groupIndex
-            ? "after"
-            : "before"
-          : undefined
-      }
-      dragHandle={drag.handle}
-      dragging={drag.isDragging}
-    />
-  );
+            ? ("after" as const)
+            : ("before" as const)
+          : undefined,
+      dragging: drag.isDragging,
+    },
+    handle: drag.handle,
+  };
+}
+
+/** A reorderable saved group drags by its header, never its rows or actions. */
+export function DroppableSidebarSection({
+  reorderable,
+  groupIndex,
+  accepts,
+  ...section
+}: Omit<
+  ComponentProps<typeof SidebarSection>,
+  "dropRef" | "dropTarget" | "dropEdge" | "dragHandle" | "dragging"
+> & {
+  reorderable: boolean;
+  groupIndex: number;
+  /** Row kinds a drop may place here; every row when omitted. */
+  accepts?: readonly SidebarRowKind[];
+}) {
+  const { frame, handle } = useSidebarCardDnd({
+    sectionKey: section.sectionKey,
+    reorderable,
+    groupIndex,
+    accepts,
+  });
+  return <SidebarSection {...section} {...frame} dragHandle={handle} />;
 }

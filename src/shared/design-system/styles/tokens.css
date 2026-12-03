@@ -893,6 +893,9 @@
   --shadow-panel:
     0 0 0 1px rgba(0, 0, 0, 0.06), 0 1px 2px -1px rgba(0, 0, 0, 0.06),
     0 2px 4px rgba(0, 0, 0, 0.04);
+  --shadow-popover:
+    0 0 0 1px rgba(0, 0, 0, 0.06), 0 2px 4px rgba(0, 0, 0, 0.04),
+    0 12px 32px -4px rgba(0, 0, 0, 0.14);
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow-sm: 0 0 2px rgba(0, 0, 0, 0.1), 0 4px 8px -2px rgba(0, 0, 0, 0.06);
 
@@ -1238,6 +1241,9 @@
     transparent
   );
   --border-prominent: var(--neutral-8);
+  /* Where a dragged item will land: one weight and color for every list, card
+     and tab, in the focus ink so the spot reads at a glance. */
+  --border-drop-line: var(--border-focus);
   --border-focus: var(--neutral-12);
   --border-danger: var(--red-9);
   --border-warning: var(--amber-11);
@@ -1346,6 +1352,8 @@
   --text-mention-own: var(--text-mention);
   --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.08);
   --shadow-panel: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-popover:
+    0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px -4px rgba(0, 0, 0, 0.5);
   --surface-base: var(--neutral-1);
   --surface-panel: var(--neutral-3);
   --surface-sheet-card: var(--sheet-card-fill);
@@ -1427,6 +1435,9 @@
     transparent
   );
   --border-prominent: var(--neutral-8);
+  /* Where a dragged item will land: one weight and color for every list, card
+     and tab, in the focus ink so the spot reads at a glance. */
+  --border-drop-line: var(--border-focus);
   --border-focus: var(--neutral-12);
   --border-danger: var(--red-9);
   --border-warning: var(--amber-9);
@@ -1587,6 +1598,8 @@
      aiming at an invisible 8px seam misses. Widening a transparent handle costs
      nothing on screen, so the two are separate decisions with separate names. */
   --size-resize-seam: 0.875rem;
+  /* The thickness of a drop line (border-drop-line), drawn with round ends. */
+  --size-drop-line: 0.125rem;
   --radius-panel: var(--corner-panel);
   --radius-control: var(--corner-control);
   --radius-card: 2rem;
@@ -2220,6 +2233,7 @@
   --border-color-standard: var(--border-standard);
   --border-color-message-thread: var(--border-message-thread);
   --border-color-prominent: var(--border-prominent);
+  --border-color-drop-line: var(--border-drop-line);
   --border-color-floating-control: var(--border-floating-control);
   --border-color-focus: var(--border-focus);
   --border-color-danger: var(--border-danger);

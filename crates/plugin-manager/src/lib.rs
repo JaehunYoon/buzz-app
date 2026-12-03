@@ -625,6 +625,10 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         serde_json::from_str(include_str!("../../../src/bundled/focus/manifest.json"))
             .expect("focus manifest"),
         serde_json::from_str(include_str!(
+            "../../../src/bundled/community-marketplace/manifest.json"
+        ))
+        .expect("community marketplace manifest"),
+        serde_json::from_str(include_str!(
             "../../../src/bundled/changesets/manifest.json"
         ))
         .expect("changesets manifest"),
@@ -671,13 +675,20 @@ fn enabled_by_default(id: &str) -> bool {
 }
 /// Bundled ids that older profiles may still hold as installed plugins.
 const FORMERLY_INSTALLED: &[&str] = &["buzz.claude-code", "buzz.codex"];
+/// Installed plugin ids retired in favor of a bundled plugin with another id.
+const RETIRED_INSTALLS: &[(&str, &str)] = &[(
+    "xyz.block.community-marketplace",
+    "buzz.community-marketplace",
+)];
 /// Host-owned features stay reserved even though they have no catalog entries.
 const BUILT_IN: &[&str] = &["buzz.emoji", "buzz.mentions", "buzz.plugin-requests"];
 fn is_bundled(id: &str) -> bool {
     bundled_manifests().iter().any(|manifest| manifest.id == id)
 }
 fn is_reserved(id: &str) -> bool {
-    BUILT_IN.contains(&id) || is_bundled(id)
+    BUILT_IN.contains(&id)
+        || is_bundled(id)
+        || RETIRED_INSTALLS.iter().any(|(old_id, _)| *old_id == id)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1239,6 +1250,15 @@ impl Manager {
                 }
             }
         }
+        let mut retired = false;
+        for (old_id, bundled_id) in RETIRED_INSTALLS {
+            if let Some(old) = r.installed.remove(*old_id) {
+                r.bundled_overrides
+                    .entry((*bundled_id).into())
+                    .or_insert(old.enabled);
+                retired = true;
+            }
+        }
         for (id, p) in &r.installed {
             p.manifest.validate()?;
             if *id != p.manifest.id || is_reserved(id) {
@@ -1260,7 +1280,7 @@ impl Manager {
         let pinned = pin_bundled_defaults(&mut r, self.existing_profile);
         if renamed {
             self.save(&r)?;
-        } else if pinned || docs_enabled.is_some() {
+        } else if pinned || retired || docs_enabled.is_some() {
             // Readable settings must remain usable when the default snapshot
             // cannot be written. Later reads retry; explicit edits still fail.
             let _ = self.save(&r);
@@ -2172,6 +2192,52 @@ mod tests {
             assert_eq!(
                 release.artifact().err().as_deref(),
                 Some("Invalid plugin artifact")
+            );
+        }
+    }
+
+    #[test]
+    fn retired_install_ids_are_reserved_so_they_cannot_be_installed_again() {
+        for (old_id, _) in super::RETIRED_INSTALLS {
+            assert!(super::is_reserved(old_id));
+            let release = Release {
+                bytes: serde_json::to_vec(&serde_json::json!({
+                    "manifest": { "id": old_id, "name": "Retired", "apiVersion": 1 },
+                    "code": "export function apply() {}"
+                }))
+                .unwrap(),
+                signature: None,
+            };
+            assert_eq!(
+                release.artifact().err().as_deref(),
+                Some("Invalid plugin artifact")
+            );
+
+            let source = tempfile::tempdir().unwrap();
+            fs::write(
+                source.path().join("manifest.json"),
+                format!(r#"{{"id":"{old_id}","name":"Retired","apiVersion":1}}"#),
+            )
+            .unwrap();
+            fs::write(
+                source.path().join("plugin.js"),
+                "export function apply() {}",
+            )
+            .unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let manager = Manager::open(Some(home.path().into()), "retired", false).unwrap();
+            assert!(manager.install(source.path()).is_err());
+            assert!(manager
+                .catalog()
+                .unwrap()
+                .plugins
+                .iter()
+                .all(|plugin| plugin.manifest.id != *old_id));
+            assert!(
+                !manager.storage_root().join("registry.json").exists()
+                    || !fs::read_to_string(manager.storage_root().join("registry.json"))
+                        .unwrap()
+                        .contains(old_id)
             );
         }
     }
@@ -3455,6 +3521,58 @@ mod tests {
             manager.catalog().err().as_deref(),
             Some("Invalid installed plugin identity")
         );
+    }
+
+    #[test]
+    fn retired_installs_hand_their_enabled_choice_to_the_bundled_plugin() {
+        let manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../src/bundled/community-marketplace/manifest.json"
+        ))
+        .unwrap();
+        for (old_id, bundled_id) in super::RETIRED_INSTALLS {
+            for was_enabled in [true, false] {
+                let temp = tempfile::tempdir().unwrap();
+                let profile = temp.path().join("profiles").join("upgrade");
+                fs::create_dir_all(&profile).unwrap();
+                let mut old = manifest.clone();
+                old["id"] = (*old_id).into();
+                let registry = serde_json::json!({
+                    "version": 2,
+                    "bundledEnabled": true,
+                    "bundledOverrides": { "buzz.usage": true },
+                    "installed": { (*old_id): {
+                        "manifest": old,
+                        "current": "0".repeat(64),
+                        "previous": null,
+                        "enabled": was_enabled,
+                    } },
+                });
+                fs::write(profile.join("registry.json"), registry.to_string()).unwrap();
+                let manager = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
+                let listed = |manager: &Manager| {
+                    manager
+                        .catalog()
+                        .unwrap()
+                        .plugins
+                        .into_iter()
+                        .filter(|plugin| {
+                            plugin.manifest.id == *bundled_id || plugin.manifest.id == *old_id
+                        })
+                        .map(|plugin| (plugin.manifest.id, plugin.source, plugin.enabled))
+                        .collect::<Vec<_>>()
+                };
+                let expected = vec![((*bundled_id).to_string(), "bundled", was_enabled)];
+                assert_eq!(listed(&manager), expected);
+                let reopened = Manager::open(Some(temp.path().into()), "upgrade", false).unwrap();
+                assert_eq!(listed(&reopened), expected, "the migration is saved");
+                let saved: serde_json::Value = serde_json::from_slice(
+                    &fs::read(manager.storage_root().join("registry.json")).unwrap(),
+                )
+                .unwrap();
+                assert!(saved["installed"].get(*old_id).is_none());
+                assert_eq!(saved["bundledOverrides"]["buzz.usage"], true);
+            }
+        }
     }
 
     #[test]

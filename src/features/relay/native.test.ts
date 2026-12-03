@@ -1600,6 +1600,9 @@ it("routes relay media through the authenticated native scheme only", async () =
   expect(transport.media(media)).toBe(
     `buzz-media://localhost/${encodeURIComponent(media)}`,
   );
+  expect(transport.media(media, undefined, null)).toBe(
+    `buzz-media://localhost/${encodeURIComponent(media)}?cache=no-store`,
+  );
   expect(transport.media(media, "small")).toBe(
     `buzz-media://localhost/${encodeURIComponent(`${community}/media/${hash}.thumb.webp`)}`,
   );

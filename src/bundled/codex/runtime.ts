@@ -1478,6 +1478,7 @@ export class CodexRuntime {
     this.inventories.clear();
     this.inventoryReads.clear();
     this.inventoryVersions.clear();
+    this.shown.clear();
     for (const entry of this.entries.values()) entry.abort.abort();
     this.entries.clear();
     this.views.clear();
@@ -2832,7 +2833,13 @@ export class CodexRuntime {
                 queue();
                 return;
               }
-              const context = await this.history(request, entry.abort.signal);
+              const shown: string[] = [];
+              const context = await this.history(
+                request,
+                entry.abort.signal,
+                active.threadId,
+                shown,
+              );
               const wake = request.wake && {
                 ...request.wake,
                 text: (await request.wakeText?.()) ?? request.wake.text,
@@ -2872,6 +2879,10 @@ export class CodexRuntime {
                 () => void delete request.steering,
               );
               await steered;
+              this.keepShown(active.threadId, request, [
+                ...shown,
+                ...(request.wake ? [] : [request.event.id]),
+              ]);
               if (communityLane)
                 entry.project.resolve(
                   request.conversation.channelId,
@@ -3539,7 +3550,31 @@ export class CodexRuntime {
       });
     return job;
   }
-  private async history(request: TextRequest, signal: AbortSignal) {
+  /** What each Codex thread was given of each Buzz conversation, by
+   * `shownKey`. In memory only: after an app restart a thread gets one full
+   * history again. A fresh Codex thread has a new ID, so it starts empty. */
+  private readonly shown = new Map<string, Set<string>>();
+  private shownKey(threadId: string, request: TextRequest) {
+    return `${threadId}\0${request.conversation.channelId}\0${request.conversation.root ?? ""}`;
+  }
+  /** Keeps what a delivered turn's history gave its Codex thread. */
+  private keepShown(
+    threadId: string | undefined,
+    request: TextRequest,
+    ids: string[],
+  ) {
+    if (!threadId || !ids.length) return;
+    const key = this.shownKey(threadId, request);
+    const shown = this.shown.get(key) ?? new Set<string>();
+    for (const id of ids) shown.add(id);
+    this.shown.set(key, shown);
+  }
+  private async history(
+    request: TextRequest,
+    signal: AbortSignal,
+    threadId: string | undefined,
+    pending: string[],
+  ) {
     signal.throwIfAborted();
     const reads = this.reads(request.agent.key);
     if (reads?.scope !== request.scope)
@@ -3556,6 +3591,13 @@ export class CodexRuntime {
           starting ? Promise.resolve([]) : reads.read(filters, signal),
         reads,
         reads.workflowAuthority(),
+        threadId
+          ? {
+              shown:
+                this.shown.get(this.shownKey(threadId, request)) ?? new Set(),
+              pending,
+            }
+          : undefined,
       );
     } catch (error) {
       // The relay session already retried; a slow relay costs the turn its
@@ -4555,8 +4597,9 @@ export class CodexRuntime {
       if (request.adopted !== undefined) {
         ready();
       } else {
+        const shown: string[] = [];
         const [context, memory] = await Promise.all([
-          this.history(request, signal),
+          this.history(request, signal, threadId, shown),
           this.core(request.agent.key, signal),
         ]);
         const wake = request.wake && {
@@ -4682,6 +4725,10 @@ export class CodexRuntime {
             request.solo ? request.canvas : NO_PROJECT,
           );
         active.turnId = turn.turn.id;
+        this.keepShown(threadId, request, [
+          ...shown,
+          ...(request.wake ? [] : [request.event.id]),
+        ]);
         const session = this.promptKey(threadId);
         // A seat's turns get the sections as they are now, also on the
         // fresh thread it loaded.

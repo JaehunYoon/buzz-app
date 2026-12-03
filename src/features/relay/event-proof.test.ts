@@ -19,6 +19,7 @@ vi.mock("nostr-tools", async (original) => {
 afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 const key = keypair();
 const other = keypair();
@@ -40,37 +41,41 @@ function makeVerifier() {
   return { verifier, check, verifyOne };
 }
 
-it("reuses only its own proof while returning newly owned, frozen wire fields", async () => {
-  const { check, verifyOne } = makeVerifier();
-  const first = await verifyOne(event); // even a genuine incoming verifiedSymbol is ignored
-  const raw = wire();
-  raw[verifiedSymbol] = false;
-  raw.extra = "not retained";
-  const second = await verifyOne(raw);
-  expect(check).toHaveBeenCalledTimes(1);
-  expect(verifyEvent).not.toHaveBeenCalled();
-  expect(second).toEqual(first);
-  expect(second).not.toBe(first);
-  expect(second.tags).not.toBe(first.tags);
-  expect(second[verifiedSymbol]).toBe(true);
-  expect(second).not.toHaveProperty("extra");
-  raw.tags[0].push("changed");
-  const [channel] = second.tags;
-  assert(channel);
-  expect(Reflect.set(second, "content", "tampered")).toBe(false);
-  expect(Reflect.set(second.tags, 0, ["h", "other"])).toBe(false);
-  expect(Reflect.set(channel, 1, "other")).toBe(false);
-  expect(Reflect.set(second.tags, 1, ["p", other.pubkey])).toBe(false);
-  expect(second.tags).toEqual([["h", "a"]]);
-  expect(getEventHash(second)).toBe(second.id);
-  expect(hasEventProof(second)).toBe(true);
-  const isolated = makeVerifier();
-  await isolated.verifyOne(wire()); // another connection has no proof
-  expect(isolated.check).toHaveBeenCalledTimes(1);
-  eventDto(wire()); // uncached single-event boundary remains uncached
-  eventDto(wire());
-  expect(verifyEvent).toHaveBeenCalledTimes(2);
-});
+it.each([true, false])(
+  "reuses only its own proof while returning newly owned, frozen wire fields (DEV=%s)",
+  async (dev) => {
+    vi.stubEnv("DEV", dev);
+    const { check, verifyOne } = makeVerifier();
+    const first = await verifyOne(event); // even a genuine incoming verifiedSymbol is ignored
+    const raw = wire();
+    raw[verifiedSymbol] = false;
+    raw.extra = "not retained";
+    const second = await verifyOne(raw);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(verifyEvent).not.toHaveBeenCalled();
+    expect(second).toEqual(first);
+    expect(second).not.toBe(first);
+    expect(second.tags).not.toBe(first.tags);
+    expect(second[verifiedSymbol]).toBe(true);
+    expect(second).not.toHaveProperty("extra");
+    raw.tags[0].push("changed");
+    const [channel] = second.tags;
+    assert(channel);
+    expect(Reflect.set(second, "content", "tampered")).toBe(false);
+    expect(Reflect.set(second.tags, 0, ["h", "other"])).toBe(false);
+    expect(Reflect.set(channel, 1, "other")).toBe(false);
+    expect(Reflect.set(second.tags, 1, ["p", other.pubkey])).toBe(false);
+    expect(second.tags).toEqual([["h", "a"]]);
+    expect(getEventHash(second)).toBe(second.id);
+    expect(hasEventProof(second)).toBe(true);
+    const isolated = makeVerifier();
+    await isolated.verifyOne(wire()); // another connection has no proof
+    expect(isolated.check).toHaveBeenCalledTimes(1);
+    eventDto(wire()); // uncached single-event boundary remains uncached
+    eventDto(wire());
+    expect(verifyEvent).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("rehashes every signed field on a proof hit and rejects forged markers and IDs", async () => {
   const { verifyOne } = makeVerifier();

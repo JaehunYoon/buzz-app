@@ -2,6 +2,38 @@
 @import "./tab-drag.css";
 
 @layer components {
+  /* DropLine: one landing line for every list, card and tab drag. */
+  .buzz-drop-line {
+    position: absolute;
+    z-index: 1;
+    border-radius: var(--radius-pill);
+    background: var(--border-drop-line);
+    pointer-events: none;
+  }
+  .buzz-drop-line[data-orientation="horizontal"] {
+    inset-inline: var(--space-2);
+    height: var(--size-drop-line);
+  }
+  .buzz-drop-line[data-orientation="horizontal"][data-edge="before"] {
+    top: 0;
+    transform: translateY(-50%);
+  }
+  .buzz-drop-line[data-orientation="horizontal"][data-edge="after"] {
+    bottom: 0;
+    transform: translateY(50%);
+  }
+  .buzz-drop-line[data-orientation="vertical"] {
+    inset-block: var(--space-2);
+    width: var(--size-drop-line);
+  }
+  .buzz-drop-line[data-orientation="vertical"][data-edge="before"] {
+    inset-inline-start: 0;
+    transform: translateX(-50%);
+  }
+  .buzz-drop-line[data-orientation="vertical"][data-edge="after"] {
+    inset-inline-end: 0;
+    transform: translateX(50%);
+  }
   .buzz-loading-region {
     position: relative;
     min-width: 0;
@@ -382,7 +414,8 @@
         [data-icon-variant="chrome"],
         [data-icon-variant="avatar"],
         [data-icon-variant="media"],
-        [data-icon-variant="bare"]
+        [data-icon-variant="bare"],
+        [data-icon-variant="glyph"]
       ) {
       background: var(--interaction-hover);
     }
@@ -415,7 +448,8 @@
     [data-icon-variant="chrome"],
     [data-icon-variant="avatar"],
     [data-icon-variant="media"],
-    [data-icon-variant="bare"]
+    [data-icon-variant="bare"],
+    [data-icon-variant="glyph"]
   ) {
     background: var(--interaction-pressed);
   }
@@ -698,6 +732,26 @@
     height: var(--space-5);
   }
 
+  /* Glyph controls never fill: the icon carries the state, quiet at rest and
+     full strength on hover, press or keyboard focus. For actions inside a row
+     that has its own hover, so the two hovers don't stack. */
+  .buzz-button[data-icon-variant="glyph"] {
+    background: transparent;
+    color: var(--text-quiet-control);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .buzz-button[data-icon-variant="glyph"]:hover:not([data-disabled]) {
+      color: var(--text-standard);
+    }
+  }
+  .buzz-button[data-icon-variant="glyph"]:is(
+    :active,
+    :focus-visible,
+    [aria-expanded="true"]
+  ):not([data-disabled]) {
+    color: var(--text-standard);
+  }
+
   /* Buzz's existing composer and workspace treatments remain explicit. */
   .buzz-button[data-icon-variant="tint"] {
     background: var(--affordance-accent);
@@ -830,6 +884,7 @@
     overflow-y: auto;
     gap: var(--space-1);
     @apply floating-surface;
+    box-shadow: var(--shadow-popover);
     padding: var(--space-4);
     pointer-events: none;
     transform-origin: var(--transform-origin);
@@ -2813,6 +2868,7 @@
     max-height: var(--available-height);
     overflow-y: auto;
     @apply floating-surface;
+    box-shadow: var(--shadow-popover);
     color: var(--text-standard);
   }
   .buzz-menu-popup[data-size="wide"] {
@@ -2915,6 +2971,7 @@
   }
   .buzz-popover-popup {
     @apply floating-surface;
+    box-shadow: var(--shadow-popover);
     --floating-inset: var(--space-3);
     width: 20rem;
     max-width: min(var(--available-width), calc(100vw - var(--space-4)));
@@ -2956,6 +3013,9 @@
   }
   .buzz-popover-popup[data-size="wide"] {
     width: 24rem;
+  }
+  .buzz-popover-popup[data-size="fit"] {
+    width: max-content;
   }
   .buzz-popover-popup[data-padding="list"] .navigation-item {
     border-radius: var(--floating-inner-radius);
@@ -3112,6 +3172,7 @@
     max-height: var(--available-height);
     overflow-y: auto;
     @apply floating-surface;
+    box-shadow: var(--shadow-popover);
     color: var(--text-standard);
     z-index: var(--layer-popover);
     opacity: 1;

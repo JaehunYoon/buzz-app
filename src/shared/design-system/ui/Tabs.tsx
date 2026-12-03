@@ -270,6 +270,7 @@ export function Tabs<Value extends string>({
                 <IconButton
                   size="xs"
                   aria-label={`Close ${item.label} tab`}
+                  title="Close tab"
                   onClick={item.onClose}
                   icon={<XIcon size="1rem" aria-hidden="true" />}
                 />

@@ -9,6 +9,7 @@ import { channelRowKind as messageKind } from "./membership";
 import { compareMessages, eventMs, MessageClock } from "./message-order";
 import { relayedFromClaim } from "./relayed-from";
 import { threadReference } from "./thread-reference";
+import { freezeArray } from "../../shared/freeze-array.ts";
 const PARENT_OVERLAY_DEPTH = 2;
 const CHILD_OVERLAY_DEPTH = 1;
 
@@ -36,7 +37,7 @@ export class MessageProjection {
    * relay's. */
   private pending = new Set<string>();
   private vouched = new Set<string>();
-  private rows: readonly ChannelMessage[] = Object.freeze([]);
+  private rows: readonly ChannelMessage[] = freezeArray([]);
   constructor(
     private channelId: string,
     private relayAuthor: string,
@@ -215,7 +216,7 @@ export class MessageProjection {
               this.messages.set(id, this.withDelivery(row, deliveries.get(id)));
             else this.messages.delete(id);
           }
-          this.rows = Object.freeze(
+          this.rows = freezeArray(
             collapseHuddleCards(
               [...this.messages.values()],
               this.relayAuthor,
@@ -258,7 +259,7 @@ export class MessageProjection {
     if (!row) return;
     const next = this.withDelivery(row, item);
     this.messages.set(id, next);
-    this.rows = Object.freeze(
+    this.rows = freezeArray(
       this.rows.map((old) => (old.id === id ? next : old)),
     );
   }

@@ -20,7 +20,7 @@ export function SearchField({
   ...inputProps
 }: {
   inputRef?: Ref<HTMLElement>;
-  variant?: "default" | "capsule" | "palette";
+  variant?: "default" | "capsule" | "compact" | "palette";
   prefix?: ReactNode;
   /** Auxiliary actions after Clear, inside the search frame. */
   trailing?: ReactNode;

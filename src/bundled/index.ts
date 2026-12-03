@@ -51,6 +51,8 @@ import * as usage from "./usage";
 import inboxManifest from "./inbox/manifest.json";
 import * as inbox from "./inbox";
 import focusManifest from "./focus/manifest.json";
+import communityMarketplaceManifest from "./community-marketplace/manifest.json";
+import * as communityMarketplace from "./community-marketplace";
 import * as focus from "./focus";
 import remindersManifest from "./reminders/manifest.json";
 import * as reminders from "./reminders";
@@ -205,6 +207,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...focusManifest, apiVersion: 1 },
     module: focus,
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...communityMarketplaceManifest, apiVersion: 1 },
+    module: communityMarketplace,
     enabledByDefault: false,
   },
   {

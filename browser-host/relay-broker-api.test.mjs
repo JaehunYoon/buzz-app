@@ -673,29 +673,36 @@ test("media proxy neutralizes missing or empty content types as downloads", asyn
   }
 });
 
-test("media proxy keeps raster images inline with exact bytes", async () => {
-  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const h = await harness(
-    () =>
-      new Response(bytes, {
-        headers: {
-          "Content-Type": "image/png",
-          "Content-Length": String(bytes.length),
-        },
-      }),
-  );
-  try {
-    const response = await fetch(
-      `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.png`)}`,
+test.each([
+  ["", "private, max-age=3600"],
+  ["&cache=no-store", "no-store"],
+])(
+  "media proxy keeps raster images inline with exact bytes (%s)",
+  async (cache, cacheControl) => {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const h = await harness(
+      () =>
+        new Response(bytes, {
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Length": String(bytes.length),
+          },
+        }),
     );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("image/png");
-    expect(response.headers.get("content-disposition")).toBeNull();
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
-  } finally {
-    await h.close();
-  }
-});
+    try {
+      const response = await fetch(
+        `${h.base}/api/relay/media?url=${encodeURIComponent(`${fixtureRelayUrl}/media/${blob}.png`)}${cache}`,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("cache-control")).toBe(cacheControl);
+      expect(response.headers.get("content-disposition")).toBeNull();
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+    } finally {
+      await h.close();
+    }
+  },
+);
 
 test.each([
   ["application/zip", 100],

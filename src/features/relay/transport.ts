@@ -262,16 +262,20 @@ export interface ReadTransport {
     priority: "foreground" | "background",
   ): Promise<RelayEvent[]>;
   /** Display URL for a media URL, or undefined when this transport cannot
-   * fetch it. `channel` names the channel whose message shows it. */
-  media(url: string, size?: "small", channel?: string): string | undefined;
+   * fetch it. A channel scopes the native cache, and null bypasses it. */
+  media(
+    url: string,
+    size?: "small",
+    channel?: string | null,
+  ): string | undefined;
 }
 /** Third-party https images load directly; relay-hosted media needs a signed read. */
 export function mediaUrl(
   url: string,
-  relayProxy: ((url: string, channel?: string) => string) | undefined,
+  relayProxy: ((url: string, channel?: string | null) => string) | undefined,
   relayOrigin: string | undefined,
   size?: "small",
-  channel?: string,
+  channel?: string | null,
 ): string | undefined {
   if (url.startsWith("data:")) return avatarSource(url);
   if (url.startsWith(`${relayOrigin}/media/`)) {
@@ -297,8 +301,8 @@ export interface Signer {
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(file: File, signal: AbortSignal): Promise<Response>;
   /** Native hosts serve relay `/media/` URLs through an authenticated proxy,
-   * and save images by the channel that shows them. */
-  media?(url: string, channel?: string): string;
+   * and save images by channel when given one. Null bypasses the cache. */
+  media?(url: string, channel?: string | null): string;
   /** Hosts check incoming BIP-340 signatures off the main thread. */
   verifySignatures: SignatureVerifier;
 }
@@ -1509,10 +1513,11 @@ export async function connectBrokerTransport(
           signal,
         );
       }),
-    media: (url, size) =>
+    media: (url, size, channel) =>
       mediaUrl(
         url,
-        (target) => `${endpoint}/media?url=${encodeURIComponent(target)}`,
+        (target) =>
+          `${endpoint}/media?url=${encodeURIComponent(target)}${channel === null ? "&cache=no-store" : ""}`,
         session.relayUrl,
         size,
       ),

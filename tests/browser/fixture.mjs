@@ -1214,6 +1214,13 @@ export const test = base.extend({
         });
         return [sign(13534, [["member", viewer, "member"]])];
       }
+      // The Community Marketplace's shelf of member repositories.
+      if (
+        filter.limit === 200 &&
+        filter.kinds?.length === 1 &&
+        [30617, 30618].includes(filter.kinds[0])
+      )
+        return [];
       if (filter.kinds?.includes(30617) || filter.kinds?.includes(30621)) {
         if ("#buzz-channel" in filter) {
           // A channel’s repository discovery: one kind, one channel.

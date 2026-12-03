@@ -84,7 +84,16 @@ const audience = {
   type: "string",
   enum: ["everyone", "details", "agents"],
   description:
-    "everyone: for the people here, a few sentences at most. details: a longer write-up for people, shown as its first paragraph, a brief of at most 50 words, until opened; send it last. agents: delegating to, asking or answering another agent",
+    "everyone: a short reply for the people here. details: a longer write-up whose first paragraph, at most 50 words, is shown until opened; send it last. agents: delegating to, asking or answering agents, and low-level progress; people can read it but aren't notified.",
+} as const;
+const path = {
+  type: "string",
+  description: "A local file whose text to post or save.",
+} as const;
+const files = {
+  type: "array",
+  items: str,
+  description: "Local files to attach.",
 } as const;
 const request = {
   type: "string",
@@ -226,10 +235,10 @@ export const TOOLS: readonly Tool[] = [
     "Post a message. Without channel, replies in the current thread. A reply goes in its message's thread. To wake yourself in another conversation, use self_handoff; self-mentions are refused, and so are mentions of anyone the relay archived.",
     {
       text: str,
-      path: str,
+      path,
       channel: str,
       reply: str,
-      files: strs,
+      files,
       mentions: strs,
       audience,
       request,
@@ -243,8 +252,8 @@ export const TOOLS: readonly Tool[] = [
     {
       parent: { ...str, description: "Id of the message to reply under" },
       text: str,
-      path: str,
-      files: strs,
+      path,
+      files,
       mentions: strs,
       audience,
       request,
@@ -448,7 +457,7 @@ export const TOOLS: readonly Tool[] = [
   tool(
     "mem_set",
     "Write memory. To replace an entry, pass the version from your latest mem_get or mem_set of it as expected; without expected it only creates.",
-    { slug: str, text: str, path: str, expected: str },
+    { slug: str, text: str, path, expected: str },
     ["slug"],
   ),
   tool(
@@ -471,7 +480,7 @@ export const TOOLS: readonly Tool[] = [
   tool(
     "notes_set",
     "Publish your note under name, replacing your earlier one. title is needed the first time; title, summary and tags carry over when left out.",
-    { name: str, title: str, summary: str, tags: strs, text: str, path: str },
+    { name: str, title: str, summary: str, tags: strs, text: str, path },
     ["name"],
   ),
   tool("notes_rm", "Delete your note.", { name: str }, ["name"]),
@@ -484,7 +493,7 @@ export const TOOLS: readonly Tool[] = [
     {
       channel: str,
       content: str,
-      path: str,
+      path,
       expected: str,
     },
   ),
