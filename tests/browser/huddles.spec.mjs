@@ -982,7 +982,7 @@ test("lifecycle read errors preserve Join and later View for active calls", asyn
     .click();
   const ended = page.getByRole("region", { name: "Huddle ended", exact: true });
   await expect(ended).toHaveCount(1);
-  await ended.getByRole("button", { name: "View", exact: true }).click();
+  await ended.getByRole("button", { name: "View chat", exact: true }).click();
   await expect(
     page
       .getByRole("complementary", { name: "Saved Huddle conversation" })
@@ -998,7 +998,7 @@ test("the originating card opens a dedicated Huddle channel without joining audi
   );
   await page
     .getByRole("region", { name: "Conversation", exact: true })
-    .getByRole("button", { name: "View", exact: true })
+    .getByRole("button", { name: "View chat", exact: true })
     .click();
   await expect(
     page
@@ -1016,7 +1016,7 @@ test("Huddle chat opens directly beside the call", async ({ page }) => {
     card.getByRole("button", { name: "Join", exact: true }),
   ).toBeVisible();
   await expect(
-    card.getByRole("button", { name: "View", exact: true }),
+    card.getByRole("button", { name: "View chat", exact: true }),
   ).toHaveCount(0);
   await card.getByRole("button", { name: "Join", exact: true }).click();
   await expect(
@@ -1030,7 +1030,7 @@ test("Huddle chat opens directly beside the call", async ({ page }) => {
     card.getByRole("button", { name: "Open", exact: true }),
   ).toBeVisible();
   await expect(
-    card.getByRole("button", { name: "View", exact: true }),
+    card.getByRole("button", { name: "View chat", exact: true }),
   ).toHaveCount(0);
   const companion = page.getByRole("complementary", {
     name: "Huddle window preview",
@@ -1097,7 +1097,9 @@ test("Huddle chat opens directly beside the call", async ({ page }) => {
   await expect(
     endedCard.getByRole("button", { name: "Open", exact: true }),
   ).toHaveCount(0);
-  await endedCard.getByRole("button", { name: "View", exact: true }).click();
+  await endedCard
+    .getByRole("button", { name: "View chat", exact: true })
+    .click();
   const saved = page.getByRole("complementary", {
     name: "Saved Huddle conversation",
   });
@@ -1329,7 +1331,7 @@ test("detached regular composer keeps failed drafts, uploads real file bytes and
     .click();
   await page
     .getByRole("region", { name: "Huddle ended", exact: true })
-    .getByRole("button", { name: "View", exact: true })
+    .getByRole("button", { name: "View chat", exact: true })
     .click();
   await expectAttachments(
     page.getByRole("complementary", { name: "Saved Huddle conversation" }),

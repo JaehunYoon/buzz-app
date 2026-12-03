@@ -210,7 +210,7 @@ export function HuddleCard({
               variant="subtle"
               onClick={() => open(huddleTarget(message.channelId, room))}
             >
-              View
+              View chat
             </Button>
           )}
       </div>

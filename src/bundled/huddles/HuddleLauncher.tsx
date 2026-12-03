@@ -20,9 +20,10 @@ import {
   LinkIcon,
   UsersIcon,
 } from "../../shared/design-system/icons";
-import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
+import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Select } from "../../shared/design-system/ui/Select";
-import { Switch } from "../../shared/design-system/ui/Switch";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -182,15 +183,21 @@ export function HuddleLauncher(props: Props) {
   };
   const close = () => setConfirming(undefined);
   const confirmation = confirming === target && (
-    <AlertDialog
-      title="Start a huddle?"
+    <Dialog
+      open
+      size="compact"
+      footerGap="compact"
+      dismissOnOutsideClick={false}
+      title="Start a huddle"
       description={
         voiceAgent
           ? `Your microphone will turn on and ${voiceAgent.name} will join automatically.`
           : "Your microphone will turn on."
       }
       initialFocus={proceed}
-      onClose={close}
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
       actions={
         <>
           <Button onClick={close}>Cancel</Button>
@@ -208,30 +215,46 @@ export function HuddleLauncher(props: Props) {
         </>
       }
     >
-      <Switch
-        label="Transcription"
-        checked={transcribe}
-        onCheckedChange={setTranscribe}
-      />
-      <Select
-        label="Post transcript to"
-        variant="field"
-        value={transcriptTarget}
-        disabled={!transcribe}
-        groups={[
-          {
-            label: "",
-            options: [
-              { value: "room", label: "Temporary channel" },
-              { value: "origin", label: "Original conversation" },
-            ],
-          },
-        ]}
-        onValueChange={(value) =>
-          setTranscriptTarget(value === "room" ? "room" : "origin")
-        }
-      />
-    </AlertDialog>
+      <SettingsGroup layout="form">
+        <SwitchPreferenceRow
+          label="Live transcript"
+          description="Post speech as messages during the call."
+          checked={transcribe}
+          onCheckedChange={setTranscribe}
+        />
+        <Select
+          label="Chat location"
+          description={
+            transcribe
+              ? "Typed messages and the transcript go here."
+              : "With the transcript off, chat stays here."
+          }
+          variant="field"
+          value={transcribe ? transcriptTarget : "origin"}
+          disabled={!transcribe}
+          groups={[
+            {
+              label: "",
+              options: [
+                {
+                  value: "origin",
+                  label: "Original conversation",
+                  description: "Keep the chat with the Huddle card.",
+                },
+                {
+                  value: "room",
+                  label: "Temporary channel",
+                  description: "Open a separate chat from the Huddle card.",
+                },
+              ],
+            },
+          ]}
+          onValueChange={(value) =>
+            setTranscriptTarget(value === "room" ? "room" : "origin")
+          }
+        />
+      </SettingsGroup>
+    </Dialog>
   );
   if (props.menu)
     return (

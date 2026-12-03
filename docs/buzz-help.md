@@ -295,11 +295,13 @@ if that desktop app is up and running.
 ## Huddles
 
 Huddles need the desktop app. Use the headphone button in a channel or DM,
-or start a Huddle from a thread. Before starting, choose whether to turn on
-**Transcription** and where to **Post transcript to**. **Huddle only** sends
-speech to the private Huddle chat. **Original conversation** posts to the
-chat or thread where the Huddle started. The Huddle card still opens or joins
-the call. The Huddle ends when the last person leaves.
+or start a Huddle from a thread. **Live transcript** posts speech as messages
+during the call. **Chat location** sets where typed messages and transcripts
+appear. **Original conversation** keeps them with the Huddle card.
+**Temporary channel** uses a separate private chat. Use **View chat** on the
+Huddle card to open it without joining the call. With the transcript off,
+chat stays in the original conversation. The Huddle ends when the last
+person leaves.
 
 Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. If the provider is unavailable, the call can continue without microphone transcription.
 

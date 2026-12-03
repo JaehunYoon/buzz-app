@@ -152,8 +152,8 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     });
     // A stray tap on the header button asks before starting a call.
     await userEvent.click(headphones);
-    const dialog = screen.getByRole("alertdialog", {
-      name: "Start a huddle?",
+    const dialog = screen.getByRole("dialog", {
+      name: "Start a huddle",
     });
     await waitFor(() =>
       expect(
@@ -168,10 +168,10 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     expect(start).toHaveBeenCalledWith({ ...context, transcription: "origin" });
     await userEvent.click(headphones);
     await userEvent.click(
-      screen.getByRole("switch", { name: "Transcription" }),
+      screen.getByRole("switch", { name: "Live transcript" }),
     );
     expect(
-      screen.getByRole("combobox", { name: "Post transcript to" }),
+      screen.getByRole("combobox", { name: "Chat location" }),
     ).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenLastCalledWith({
@@ -182,9 +182,9 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
     await userEvent.click(headphones);
     const other = { ...context, channelId: "other", channelName: "Other" };
     view.rerender(<HuddleLauncher {...props} context={other} />);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     view.rerender(<HuddleLauncher {...props} />);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     view.unmount();
   } finally {
     await huddles.dispose();
@@ -291,7 +291,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
       ),
     ).toBeInTheDocument();
     await userEvent.click(
-      screen.getByRole("combobox", { name: "Post transcript to" }),
+      screen.getByRole("combobox", { name: "Chat location" }),
     );
     await userEvent.click(
       screen.getByRole("option", { name: "Temporary channel" }),

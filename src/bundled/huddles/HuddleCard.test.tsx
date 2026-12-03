@@ -115,7 +115,7 @@ it.each([-3601, 86400, -30, 0])(
       }) as HTMLButtonElement;
       expect(join.disabled).toBe(true);
     } else {
-      fireEvent.click(await screen.findByRole("button", { name: "View" }));
+      fireEvent.click(await screen.findByRole("button", { name: "View chat" }));
       expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
       expect(open).toHaveBeenCalledWith(huddleTarget(parent, room));
     }
