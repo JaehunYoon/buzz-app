@@ -31600,6 +31600,50 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it.each([false, true])(
+    "does not repeat a compacted saved timer after taking custody (read fails: %s)",
+    async (readFails) => {
+      const files = sharedFiles();
+      const first = await armed(files.open());
+      const stale = files.open();
+      let fail = false;
+      const second = await setup({
+        storage: {
+          ...stale,
+          async read(key, options) {
+            if (fail && key.startsWith("buzz.agent.v1:")) {
+              fail = false;
+              throw new Error("Timer state not readable yet");
+            }
+            return stale.read(key, options);
+          },
+        },
+        identities: [echo],
+      });
+      second.native.claim.mockResolvedValue(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(first.run).toHaveBeenCalledOnce();
+      expect(second.run).not.toHaveBeenCalled();
+      expect(await stale.scan(WAKE_PREFIX)).toEqual({});
+      await first.ctx.fiber.dispose();
+
+      fail = readFails;
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      second.native.claim.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fail).toBe(false);
+      expect(second.run).not.toHaveBeenCalled();
+      expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+        used: 1,
+        nextDue: 1_120,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(second.run).toHaveBeenCalledOnce();
+      expect(second.service.find(bot)?.timers["watch/tick"]?.used).toBe(2);
+      await second.ctx.fiber.dispose();
+    },
+  );
+
   it("coalesces timer intervals missed while saving a reservation", async () => {
     const { store, when } = gated();
     const reservation = runnerGate();

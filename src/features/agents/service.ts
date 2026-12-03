@@ -318,6 +318,7 @@ import { agentKey, pubkeyOf, type AgentKey } from "./membership";
 import {
   readArchiveUnchecked,
   readRecords,
+  readSavedRecord,
   recordKey,
   recordText,
   readTeams,
@@ -3625,6 +3626,7 @@ export class AgentsService extends Service implements Agents {
             )
           : Promise.resolve(),
       timers: (key) => this.timersOf(key),
+      refreshTimerRecord: (key) => this.refreshTimerRecord(key),
       progress: (key, ran) => this.progress(key, ran),
       start: async (agent) => {
         await this.checkExecution(agent.key, agent.type);
@@ -9878,6 +9880,27 @@ export class AgentsService extends Service implements Agents {
       pending.reduce((next, ran) => withProgress(next, ran) ?? next, record)
         .timers ?? EMPTY
     );
+  }
+  /** A previous holder may have compacted wakes after saving their counts.
+   * Read that record before using this copy's cached timer schedule. */
+  private async refreshTimerRecord(key: AgentKey) {
+    if (!this.storage.compactCompletedWakes) return;
+    await this.queued(key, async () => {
+      const saved = await readSavedRecord(this.storage, key);
+      if (!saved) return;
+      const base = this.records[key];
+      if (
+        ![base, saved].some((record) =>
+          Object.values(record?.attention ?? {}).some(
+            ({ value }) => value.type === "timer",
+          ),
+        ) ||
+        (base && recordText(base) === recordText(saved))
+      )
+        return;
+      this.records = { ...this.records, [key]: saved };
+      this.update();
+    });
   }
   /** The agent's memberships, or every agent's, that were not deleted. */
   private liveRows(pubkey?: string) {
