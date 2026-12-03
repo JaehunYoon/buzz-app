@@ -172,17 +172,29 @@ test("ordinary and composed workspace headers reorder, cancel and restore", asyn
       work.locator(`[data-solo-destination-id="${alpha}"]`),
     ).toBeVisible();
     await expect(sidebar.getByRole("alert")).toHaveCount(0);
+    // Startup hands the restored draft its focus while the sidebar settles.
+    // Start keyboard work after both, so that handoff can't take the trigger's
+    // focus; a later steal still fails the menu below.
+    const startup = page.locator('aside[aria-label="Sidebar"]');
+    await expect(startup).not.toHaveAttribute("data-buzz-launch-pending");
+    await expect(startup).not.toHaveAttribute("aria-busy", "true");
+    await expect(
+      page.getByRole("textbox", { name: "Message your agents", exact: true }),
+    ).toBeFocused();
 
-    await sidebar
-      .getByRole("button", {
-        name: composed ? "Actions for Home" : "More actions for Home",
-        exact: true,
-      })
-      .focus();
+    const actions = sidebar.getByRole("button", {
+      name: composed ? "Actions for Home" : "More actions for Home",
+      exact: true,
+    });
+    await actions.focus();
+    await expect(actions).toBeFocused();
     await page.keyboard.press("Enter");
-    await page
-      .getByRole("menuitem", { name: "Move down", exact: true })
-      .focus();
+    const moveDown = page.getByRole("menuitem", {
+      name: "Move down",
+      exact: true,
+    });
+    await moveDown.focus();
+    await expect(moveDown).toBeFocused();
     await page.keyboard.press("Enter");
     await expect.poll(order).toEqual(["Work", "Home"]);
     await published(baseline + 2);
