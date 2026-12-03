@@ -30304,6 +30304,59 @@ describe("saved wakes", () => {
     await second.ctx.fiber.dispose();
   });
 
+  it.each(["dispatching", "accepted"] as const)(
+    "recovers later prepared wakes while retrying a failed %s recovery write",
+    async (state) => {
+      vi.useFakeTimers();
+      const first = await start("keyed", memoryStorage(), async (delivery) => {
+        if (await delivery.dispatching?.({ payload: "input" })) {
+          if (state === "accepted") delivery.received?.();
+          delivery.workingUntil(never());
+        }
+      });
+      void first.plugin.agents.wake(bot, wake, guard);
+      await vi.waitFor(() =>
+        expect(wakeStates(first.storage)).resolves.toEqual([
+          { occurrence: wake.occurrence, state },
+        ]),
+      );
+      const { base, store, when } = gated(crashed(first.storage));
+      await first.ctx.fiber.dispose();
+      const ledger = new WakeLedger(base);
+      const [blocked] = await ledger.load(bot);
+      if (!blocked?.record) throw new Error("Expected the saved wake");
+      const another = await ledger.prepare({
+        ...blocked.record,
+        occurrence: "another",
+        anchor: { id: "b".repeat(64), at: Date.now() },
+      });
+      if ("conflict" in another) throw new Error(another.conflict);
+      const part = state === "dispatching" ? "outcome" : "left";
+      when((key) => {
+        if (key.endsWith(`${blocked.id}.${part}`))
+          throw new Error("Unreadable recovery key");
+      });
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const second = await start("keyed", store);
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+      expect(second.run.mock.calls[0]?.[0].trigger).toMatchObject({
+        occurrence: "another",
+      });
+      when(undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (state === "dispatching")
+        expect(second.service.interruptedWakes(bot)).toMatchObject([
+          { occurrence: wake.occurrence },
+        ]);
+      else
+        expect(second.service.unfinishedWakes(bot)).toMatchObject([
+          { occurrence: wake.occurrence },
+        ]);
+      expect(second.run).toHaveBeenCalledOnce();
+      await second.ctx.fiber.dispose();
+    },
+  );
+
   it("recovers an uncertain wake when its plugin resends during the initial ledger read", async () => {
     const first = await start("keyed", memoryStorage(), async (d) => {
       await d.dispatching?.({ payload: "input" });

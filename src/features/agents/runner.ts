@@ -520,6 +520,7 @@ type Runner = {
   readonly parked: Set<string>;
   readonly reserving: Set<string>;
   readonly wakeBackoff: Set<string>;
+  readonly wakeRecovery: Map<string, number>;
   readonly cancelling: Set<string>;
   attentionShown: boolean;
   /** Replayed events waiting, oldest first, until the agent has room for the
@@ -1930,6 +1931,7 @@ export class AgentRunners {
       parked: new Set(),
       reserving: new Set(),
       wakeBackoff: new Set(),
+      wakeRecovery: new Map(),
       cancelling: new Set(),
       attentionShown: this.host.attentionShown(),
       backlog: [],
@@ -3966,8 +3968,8 @@ export class AgentRunners {
           entry.record.timer,
           entry.record.anchor.id,
         );
-      if (state === "dispatching") await wakes.interrupt(runner.key, entry.id);
-      else if (state === "accepted") await wakes.leave(runner.key, entry.id);
+      if (state === "dispatching" || state === "accepted")
+        await this.recoverWakeNotice(runner, entry);
       else if (
         state === "prepared" &&
         (entry.record.retryOf || !wakes.mine(runner.key, entry.id))
@@ -3975,6 +3977,18 @@ export class AgentRunners {
         this.redispatch(runner, current, entry);
     }
     this.host.interrupted.changed();
+  }
+  private async recoverWakeNotice(runner: Runner, entry: WakeEntry) {
+    const state = stateOf(entry);
+    const { wakes } = this.host;
+    try {
+      if (state === "dispatching") await wakes.interrupt(runner.key, entry.id);
+      else if (state === "accepted" && !entry.left)
+        await wakes.leave(runner.key, entry.id);
+    } catch (error) {
+      console.warn("A saved wake's recovery status was not saved", error);
+      runner.wakeRecovery.set(entry.id, Date.now() + CATCH_UP_WAIT_MS);
+    }
   }
   /** Sends a saved wake that was never handed over, on its saved route. A
    * timer's runs as its timer is now, while it is on and of the same
@@ -3992,6 +4006,10 @@ export class AgentRunners {
     const parent = record.retryOf
       ? this.host.wakes.entry(agent.key, record.retryOf)
       : undefined;
+    if (record.retryOf && runner.wakeRecovery.has(record.retryOf)) {
+      runner.parked.add(entry.id);
+      return;
+    }
     const retryAfterNonDelivery = knownWakeFailure(parent);
     if (record.retryOf) {
       if (!retryAfterNonDelivery && parent?.outcome?.state !== "accepted") {
@@ -4490,6 +4508,20 @@ export class AgentRunners {
           if (entry && stateOf(entry) === "prepared")
             this.redispatch(runner, agent, entry);
         }
+      }
+      let retriedWakeRecovery = false;
+      for (const [id, at] of runner.wakeRecovery) {
+        if (Date.now() < at) continue;
+        runner.wakeRecovery.delete(id);
+        const entry = this.host.wakes.entry(runner.key, id);
+        if (entry && !this.inflight.has(id)) {
+          retriedWakeRecovery = true;
+          await this.recoverWakeNotice(runner, entry);
+        }
+      }
+      if (retriedWakeRecovery) {
+        this.host.interrupted.changed();
+        continue;
       }
       for (const queued of runner.queues.mention) this.showWork(runner, queued);
       const next = this.next(runner, agent, waitingInterests);
@@ -6106,6 +6138,7 @@ export class AgentRunners {
     const before = this.runs(runner.key);
     if (!held && runner.mayHold) {
       runner.custodyGeneration++;
+      runner.wakeRecovery.clear();
       delete runner.wakesRead;
       delete runner.nextWakePrune;
       this.host.wakes.release(runner.key);

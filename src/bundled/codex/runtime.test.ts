@@ -5579,8 +5579,11 @@ describe("keyed plugin wakes", () => {
     );
     expect(bindings[JSON.stringify(["channel", root])]).toMatchObject({
       pending: true,
-      protection: null,
+      pendingProtectionVerified: true,
     });
+    expect(bindings[JSON.stringify(["channel", root])]).not.toHaveProperty(
+      "protection",
+    );
     const threadId = wakes(f)[0]?.threadId;
     f.emit({
       method: "turn/started",
@@ -11577,7 +11580,7 @@ it("keeps restored history when the next turn is refused after a lost first resp
         threadId: "accepted-history",
         workspace: "/guest/project",
         pending: true,
-        protection: null,
+        pendingProtectionVerified: true,
       },
     }),
   );
