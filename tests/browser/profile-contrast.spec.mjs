@@ -19,6 +19,10 @@ test("profile avatar and Availability stay readable through hover and press in b
     "data-status",
     "online",
   );
+  // Finish the initial conversation focus handoff before testing Settings return.
+  await expect(
+    page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+  ).toBeFocused();
   await control.click();
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await expect(settingsDialog(page).locator(":focus")).toHaveCount(1);
