@@ -53,10 +53,13 @@ import {
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
 import {
+  ArrowClockwiseIcon,
   BellIcon,
   CheckIcon,
+  CircleNotchIcon,
   EnvelopeIcon,
   EnvelopeOpenIcon,
+  WarningCircleIcon,
 } from "../../shared/design-system/icons";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
@@ -987,9 +990,12 @@ function InboxList({
   useLayoutEffect(() => {
     if (!retryFocus.current) return;
     retryFocus.current = false;
-    if (failure || pending || document.activeElement !== document.body) return;
+    // Refresh leaves while its read runs: move focus in the commit that
+    // removes it, before the page falls back to its tab.
+    if (failure || document.activeElement !== document.body) return;
     focusToolbar();
-  }, [failure, pending, focusToolbar]);
+  });
+  const stale = inbox.freshness === "stale";
   const filtered =
     activity !== "all" || senderFilter !== "everyone" || unreadOnly;
   // Nothing unread anywhere: say so, rather than suggest a filter hid it.
@@ -1015,13 +1021,73 @@ function InboxList({
         }
         status={
           <div className={styles.refreshSlot}>
-            {loading && (
+            {failure ? (
+              <span
+                key="failure"
+                className={styles.refreshIndicator}
+                role="alert"
+              >
+                {/* Without hover there is no tooltip: the reason shows. */}
+                <span
+                  className={`sr-only ${styles.failureText} text-caption text-subtle`}
+                >
+                  {failure}
+                </span>
+                <IconButton
+                  ref={retryButton}
+                  size="xs"
+                  variant="destructive"
+                  aria-label="Retry activity"
+                  title={failure}
+                  loading={pending}
+                  icon={<WarningCircleIcon aria-hidden="true" />}
+                  onClick={retry}
+                />
+              </span>
+            ) : loading ? (
               <span
                 className={`${styles.refreshStatus} text-caption text-subtle`}
                 role="status"
               >
                 Checking recent activity…
               </span>
+            ) : (
+              (stale || inbox.status === "idle" || feed.status === "idle") && (
+                <span
+                  key="refresh"
+                  className={styles.refreshIndicator}
+                  {...(stale && { role: "status" })}
+                >
+                  {stale && (
+                    <span className="sr-only">
+                      Reconnecting. Activity refreshes when the connection is
+                      back.
+                    </span>
+                  )}
+                  <IconButton
+                    ref={retryButton}
+                    size="xs"
+                    aria-label="Refresh"
+                    title={
+                      stale
+                        ? "Reconnecting. Activity refreshes when the connection is back."
+                        : "Check recent activity"
+                    }
+                    loading={pending}
+                    icon={
+                      stale ? (
+                        <CircleNotchIcon
+                          aria-hidden="true"
+                          className="motion-safe:animate-spin"
+                        />
+                      ) : (
+                        <ArrowClockwiseIcon aria-hidden="true" />
+                      )
+                    }
+                    onClick={() => refresh()}
+                  />
+                </span>
+              )
             )}
           </div>
         }
@@ -1030,14 +1096,6 @@ function InboxList({
   );
   return (
     <div data-buzz-ui="" className={styles.page}>
-      {failure && (
-        <div className={styles.notice} role="alert">
-          <p className="text-body">{failure}</p>
-          <Button ref={retryButton} size="sm" loading={pending} onClick={retry}>
-            Retry activity
-          </Button>
-        </div>
-      )}
       <div ref={workspace} className={styles.workspace}>
         <div className={styles.listPane}>
           {toolbar}
@@ -1058,38 +1116,6 @@ function InboxList({
               });
             }}
           >
-            {inbox.freshness === "stale" && !failure && (
-              <div className={styles.notice} role="status">
-                <span className="text-body text-subtle">
-                  Showing retained activity.
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={pending}
-                  onClick={() => refresh()}
-                >
-                  Refresh
-                </Button>
-              </div>
-            )}
-            {(inbox.status === "idle" || feed.status === "idle") &&
-              !loading &&
-              !failure && (
-                <div className={styles.notice} role="status">
-                  <span className="text-body text-subtle">
-                    Check recent activity.
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    loading={pending}
-                    onClick={() => refresh()}
-                  >
-                    Refresh
-                  </Button>
-                </div>
-              )}
             {!rows.length &&
               (inbox.status === "ready" || feed.status === "ready") &&
               !loading &&

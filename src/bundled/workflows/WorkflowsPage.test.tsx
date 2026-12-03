@@ -1117,6 +1117,8 @@ it.each(["unknown", "succeeded"] as const)(
     expect(
       screen.getByRole("button", { name: "Checking deletion…" }),
     ).toBeDisabled();
+    expect(screen.getByText("Checking saved workflow")).toBeVisible();
+    expect(screen.queryByText(/^Couldn't confirm deletion/)).toBeNull();
     act(() =>
       fixture.definitions.update({
         status: "ready",

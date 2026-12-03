@@ -1,6 +1,7 @@
 import { toolTitle } from "../../buzz-mcp/tool-titles";
 import type { AgentSessionAssociation } from "./session-admission";
 import type { MentionRefusal } from "./owner-attestation";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const REPLY_CORRELATION_MS = 120_000;
 
@@ -74,6 +75,13 @@ export type LocalWork = Readonly<{
   conversationName?: string;
   state: LocalWorkState;
   startedAt: number;
+  /** First observation of the latest identified harness action, in Unix milliseconds.
+   * Local evidence only: neither run liveness nor a typing/transport heartbeat. */
+  lastAction?: Readonly<{
+    turnId: string;
+    sequence: number;
+    occurredAt: number;
+  }>;
   /** Null until acceptance; absent on hosts without lifecycle evidence support. */
   evidence?: LocalConversationEvidence | null;
   /** This run's messages still awaiting publication acknowledgement. */
@@ -86,6 +94,9 @@ export type LocalWork = Readonly<{
   /** This attempt published a confirmed reply for people, not agent-only coordination. */
   hasUserVisibleReply?: true;
   error?: string;
+  /** The whole error, up to `DETAIL_LIMIT`, when `error` had to be cut. Kept
+   * on this device for the owner; never published. */
+  detail?: string;
   /** Latest live step, as the harness named it; display only. */
   step?: WorkStep;
   /** The owner hid this error here; the outcome remains as evidence. */
@@ -105,6 +116,9 @@ export type LocalDecline = Readonly<{
   messageId: string;
   refusal: MentionRefusal;
 }>;
+/** How much of an error a row shows, and keeps as its detail. */
+const ERROR_LIMIT = 500;
+export const DETAIL_LIMIT = 8_000;
 const settled = (state: LocalWorkState) =>
   state === "done" ||
   state === "error" ||
@@ -153,8 +167,8 @@ export function createLocalAgentActivity() {
         visible.delete(id);
         omissions.delete(id);
       }
-    work = Object.freeze([...entries.values()]);
-    declined = Object.freeze([...declines.values()]);
+    work = freezeArray([...entries.values()]);
+    declined = freezeArray([...declines.values()]);
     for (const listener of workListeners) listener();
   };
   const subscribe = (listeners: Set<() => void>, listener: () => void) => {
@@ -223,6 +237,7 @@ export function createLocalAgentActivity() {
         LocalWork,
         | "state"
         | "startedAt"
+        | "lastAction"
         | "publishing"
         | "replyMessages"
         | "publishedMessageIds"
@@ -271,6 +286,7 @@ export function createLocalAgentActivity() {
       }
       const id = Symbol();
       const lifecycleId = crypto.randomUUID();
+      const actions = new Set<string>();
       const sourceRootId =
         input.sourceRootId === undefined
           ? (localWorkRoot(input) ?? null)
@@ -296,7 +312,7 @@ export function createLocalAgentActivity() {
             omitted.characters += first.text.length;
           }
         }
-        visible.set(id, Object.freeze(messages));
+        visible.set(id, freezeArray(messages));
         omissions.set(id, omitted);
       };
       const capture = (
@@ -343,7 +359,7 @@ export function createLocalAgentActivity() {
                 phase,
                 observedAt: Date.now(),
               }),
-              messages: Object.freeze(all),
+              messages: freezeArray(all),
               omitted: Object.freeze({
                 messages: omittedMessages,
                 characters: omittedCharacters,
@@ -435,14 +451,17 @@ export function createLocalAgentActivity() {
           current.step?.origin === next?.origin
         )
           return;
-        const { step: _step, stoppable, ...rest } = current;
+        const { step: _step, stoppable, detail: _detail, ...rest } = current;
         entries.set(
           id,
           Object.freeze({
             ...rest,
             ...(stoppable && !settled(state) ? { stoppable } : {}),
             state,
-            ...(error ? { error: error.slice(0, 500) } : {}),
+            ...(error ? { error: error.slice(0, ERROR_LIMIT) } : {}),
+            ...(error && error.length > ERROR_LIMIT
+              ? { detail: error.slice(0, DETAIL_LIMIT) }
+              : {}),
             ...(next ? { step: next } : {}),
           }),
         );
@@ -475,6 +494,27 @@ export function createLocalAgentActivity() {
           publish();
         },
         started: () => update("working"),
+        action: (eventId: string, observedAt = Date.now()) => {
+          const current = entries.get(id);
+          if (current?.state !== "working" || !eventId || actions.has(eventId))
+            return;
+          actions.add(eventId);
+          entries.set(
+            id,
+            Object.freeze({
+              ...current,
+              lastAction: Object.freeze({
+                turnId: lifecycleId,
+                sequence: (current.lastAction?.sequence ?? 0) + 1,
+                occurredAt: Math.max(
+                  observedAt,
+                  current.lastAction?.occurredAt ?? 0,
+                ),
+              }),
+            }),
+          );
+          publish();
+        },
         acknowledged: (input?: Readonly<{ steering?: true }>) => {
           const current = entries.get(id);
           if (!current || settled(current.state) || accepted) return;
@@ -540,7 +580,7 @@ export function createLocalAgentActivity() {
             if (messages)
               visible.set(
                 id,
-                Object.freeze(
+                freezeArray(
                   messages.map((message) =>
                     message.id === messageId
                       ? Object.freeze({
@@ -587,7 +627,7 @@ export function createLocalAgentActivity() {
             ),
             Object.freeze({ id: messageId, acknowledgedAt: now }),
           ];
-          const publishedMessageIds = Object.freeze(
+          const publishedMessageIds = freezeArray(
             [
               ...new Set([...(current.publishedMessageIds ?? []), messageId]),
             ].slice(-512),

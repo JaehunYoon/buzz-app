@@ -19,6 +19,7 @@ export function policyRelay({
   acceptPublication,
   latencyMs = 0,
   holdOlder = true,
+  holdThreadPages = false,
   // Release each held older page after this delay instead of on demand.
   olderPageDelayMs = null,
 }) {
@@ -299,26 +300,6 @@ export function policyRelay({
               ).flat(),
             );
           });
-        }
-        if (filters.length === 2 && filters[1].depth_limit) {
-          const [root, replies] = filters;
-          expect(root).toEqual({
-            ids: replies["#e"],
-            "#h": replies["#h"],
-            limit: 1,
-          });
-          expect(replies.kinds.toSorted((a, b) => a - b)).toEqual([
-            9, 40002, 40008,
-          ]);
-          for (const filter of filters)
-            report.queries.push({
-              community: communityOf(url),
-              filter,
-              at: performance.now(),
-            });
-          return Response.json(
-            filters.flatMap((filter) => answer(communityOf(url), filter)),
-          );
         }
         if (filters.length === 2 && filters[1].kinds?.includes(13534)) {
           // Identity archive consent: the target's profile plus the relay roster.
@@ -608,12 +589,12 @@ export function policyRelay({
         // sidebar preview that happens to contain that channel.
         const scope = filter.kinds?.includes(39002)
           ? "roster"
-          : filter.kinds?.includes(9)
-            ? filter.until === undefined
-              ? filter["#h"]?.length === 1 && filter.top_level === true
+          : filter.kinds?.includes(9) && filter.top_level === true
+            ? filter.until !== undefined
+              ? `older:${channel}`
+              : filter["#h"]?.length === 1
                 ? channel
                 : undefined
-              : `older:${channel}`
             : undefined;
         const quota = scope && `${community}/${scope}`;
         if (quotas.has(quota)) {
@@ -669,12 +650,9 @@ export function policyRelay({
         if (
           filter.search === undefined &&
           filter.until !== undefined &&
-          !(
-            filter.include_aux &&
-            !filter.include_summaries &&
-            !filter.thread_window
-          ) &&
-          holdOlder
+          (filter.thread_window
+            ? holdThreadPages || olderPageDelayMs !== null
+            : holdOlder && (!filter.include_aux || filter.include_summaries))
         )
           return new Promise((resolve, reject) => {
             const abort = () => {

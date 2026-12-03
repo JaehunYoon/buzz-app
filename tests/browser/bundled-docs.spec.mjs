@@ -23,6 +23,180 @@ async function expectDocumentAtBottom(article) {
     .toBeLessThanOrEqual(1);
 }
 
+const recordedTest = test.extend({ video: "on" });
+recordedTest(
+  "can show a doc’s external images temporarily, then allow them in all Docs",
+  async ({ page, browserName }) => {
+    const source = "https://images.example.test";
+    const requested = [];
+    await page.route(`${source}/**`, async (route) => {
+      requested.push(new URL(route.request().url()).pathname);
+      await route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGPwSO6hKWIYtWDUglELRi0YtWDUglELRi0YGhYAAHGmpS7Q5ELtAAAAAElFTkSuQmCC",
+          "base64",
+        ),
+      });
+    });
+    const narrow = browserName === "webkit";
+    if (narrow) await page.setViewportSize({ width: 420, height: 760 });
+    await page.goto("/tests/fixtures/bundled-docs.html");
+    await page.locator("html").evaluate(
+      (root, mode) => {
+        root.dataset.colorMode = mode;
+      },
+      narrow ? "dark" : "light",
+    );
+    const settings = page
+      .getByRole("navigation", { name: "Fixture navigation" })
+      .getByRole("button", { name: "Docs settings" });
+    const settingsDialog = page.getByRole("dialog", {
+      name: "Settings",
+      exact: true,
+    });
+    const closeSettings = settingsDialog.getByRole("button", {
+      name: "Close Settings",
+    });
+    await settings.click();
+    const preference = settingsDialog.getByRole("switch", {
+      name: "Load external images automatically",
+    });
+    await expect(preference).not.toBeChecked();
+    await closeSettings.click();
+    await page.evaluate(async (origin) => {
+      const fixture = window.docsFixture;
+      await fixture.agentEdit(
+        fixture.plan,
+        `![Plan diagram](${origin}/plan.png)\n\n![Timeline](${origin}/timeline.png)`,
+      );
+      await fixture.agentEdit(
+        fixture.research,
+        `![Research diagram](${origin}/research.png)`,
+      );
+    }, source);
+
+    await page.getByRole("link", { name: "Connected docs plan" }).click();
+    const plan = page.getByRole("article", { name: "Connected docs plan" });
+    const diagram = plan.getByRole("img", { name: "Plan diagram" });
+    const timeline = plan.getByRole("img", { name: "Timeline" });
+    const show = plan.getByRole("button", { name: "Show images", exact: true });
+    const alwaysAllow = plan.getByRole("button", {
+      name: "Always show images",
+    });
+    await expect(show).toBeVisible();
+    await expect(alwaysAllow).toHaveCount(0);
+    await expect(
+      plan.getByText("images.example.test", { exact: true }),
+    ).toHaveCount(2);
+    expect(requested).toEqual([]);
+    const temporary = ["plan.png", "timeline.png"].map((file) =>
+      page.waitForResponse(`${source}/${file}`),
+    );
+    await show.press("Enter");
+    await Promise.all(temporary);
+    await expect(diagram).toBeVisible();
+    await expect(timeline).toBeVisible();
+    await expect(alwaysAllow).toBeFocused();
+    expect(requested.toSorted()).toEqual(["/plan.png", "/timeline.png"]);
+    await settings.click();
+    await expect(preference).not.toBeChecked();
+    await closeSettings.click();
+
+    const mode = plan.getByRole("combobox", { name: "Doc mode" });
+    await mode.click();
+    await page.getByRole("option", { name: "Viewing", exact: true }).click();
+    await expect(diagram).toBeVisible();
+
+    await page.getByRole("button", { name: "Back to docs" }).click();
+    await page.getByRole("link", { name: "Connected docs plan" }).click();
+    await expect(show).toBeVisible();
+    await expect(diagram).toHaveCount(0);
+    await expect(timeline).toHaveCount(0);
+    await pageAction(page, plan, "Revision history");
+    const currentRevision = page.getByRole("menuitem", {
+      name: /Connected docs plan.*Current/,
+    });
+    await currentRevision.press("Enter");
+    const revision = page.getByRole("dialog", { name: "Revision preview" });
+    const showRevisionImages = revision.getByRole("button", {
+      name: "Show images",
+      exact: true,
+    });
+    const allow = revision.getByRole("button", {
+      name: "Always show images",
+    });
+    const toast = page.getByRole("dialog", {
+      name: "Docs will now always show external images.",
+    });
+    await showRevisionImages.dblclick();
+    await expect(revision.getByRole("img", { name: "Timeline" })).toBeVisible();
+    await expect(allow).toBeVisible();
+    await expect(toast).toHaveCount(0);
+    await allow.click();
+    await expect(toast).toBeVisible();
+    const openSettings = toast.getByRole("button", {
+      name: "Open settings",
+    });
+    await page.keyboard.press("F6");
+    const tab =
+      browserName === "webkit" && process.platform === "darwin"
+        ? "Alt+Tab"
+        : "Tab";
+    await page.keyboard.press(tab);
+    await page.keyboard.press(tab);
+    await expect(openSettings).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(preference).toBeChecked();
+    await closeSettings.click();
+    await revision.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(diagram).toBeVisible();
+    await expect(timeline).toBeVisible();
+    await expect(allow).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Back to docs" }).click();
+    const researchLoaded = page.waitForResponse(`${source}/research.png`);
+    await page.getByRole("link", { name: "Storage research" }).click();
+    await researchLoaded;
+    const research = page.getByRole("article", { name: "Storage research" });
+    await expect(
+      research.getByRole("img", { name: "Research diagram" }),
+    ).toBeVisible();
+
+    await page.reload();
+    await settings.click();
+    await expect(preference).toBeChecked();
+    await closeSettings.click();
+    // Reload recreates the fixture's relay, including new Doc addresses.
+    await page.getByRole("button", { name: "Back to docs" }).click();
+    await page.evaluate(async (origin) => {
+      const fixture = window.docsFixture;
+      await fixture.agentEdit(
+        fixture.research,
+        `![Research diagram](${origin}/research.png)`,
+      );
+    }, source);
+    await page.getByRole("link", { name: "Storage research" }).click();
+    await expect(
+      research.getByRole("img", { name: "Research diagram" }),
+    ).toBeVisible();
+    await settings.click();
+    await preference.click();
+    await expect(preference).not.toBeChecked();
+    await closeSettings.click();
+    await expect(
+      research.getByRole("button", { name: "Show images", exact: true }),
+    ).toBeVisible();
+    await expect(
+      research.getByRole("img", { name: "Research diagram" }),
+    ).toHaveCount(0);
+
+    await page.reload();
+    await settings.click();
+    await expect(preference).not.toBeChecked();
+  },
+);
+
 test("continues editing through creation and a background save", async ({
   page,
 }) => {
@@ -30,11 +204,27 @@ test("continues editing through creation and a background save", async ({
   await page.getByRole("button", { name: "New doc" }).click();
   const title = page.getByRole("textbox", { name: "Title" });
   await expect(title).toBeFocused();
+  await page.evaluate(() => window.docsFixture.holdSaveReceipt());
   await title.fill("Draft plan");
+  const draft = page.getByRole("article", { name: "New doc" });
+  await pageAction(page, draft, "Markdown source");
+  await draft
+    .getByRole("textbox", { name: "Markdown", exact: true })
+    .fill("![Draft image](https://images.example.test/draft.png)");
+  await pageAction(page, draft, "Formatted text");
+  await draft.getByRole("button", { name: "Show images", exact: true }).click();
+  await title.focus();
+  await expect(draft.getByRole("status")).toHaveText("Saving…");
+  await page.evaluate(() => window.docsFixture.releaseSaveReceipt());
   const created = page.getByRole("article", { name: "Draft plan" });
   await expect(created.getByRole("status")).toHaveText(/^Saved /);
+  await expect(
+    created.getByRole("button", { name: "Always show images" }),
+  ).toBeVisible();
   await expect(title).toBeFocused();
   await expect(title).toHaveValue("Draft plan");
+  const tasks = "- [ ] Ship ~~v1~~ v2\n- [x] Test ~~old **version**~~";
+  const source = `Draft written with a save in flight.\n\n${tasks}`;
   await page.evaluate(() => window.docsFixture.holdSaveReceipt());
   try {
     await title.fill("Updated plan");
@@ -46,7 +236,7 @@ test("continues editing through creation and a background save", async ({
     await pageAction(page, created, "Markdown source");
     await created
       .getByRole("textbox", { name: "Markdown", exact: true })
-      .fill("Draft written with a save in flight.");
+      .fill(source);
   } finally {
     await page.evaluate(() => window.docsFixture.releaseSaveReceipt());
   }
@@ -54,7 +244,39 @@ test("continues editing through creation and a background save", async ({
   await expect(updated.getByRole("status")).toHaveText(/^Saved /);
   await expect(
     updated.getByRole("textbox", { name: "Markdown", exact: true }),
-  ).toHaveValue("Draft written with a save in flight.");
+  ).toHaveValue(source);
+  await pageAction(page, updated, "Formatted text");
+  const ship = updated.getByRole("checkbox", { name: "Ship v1 v2" });
+  const done = updated.getByRole("checkbox", { name: "Test old version" });
+  await expect(ship).not.toBeChecked();
+  await expect(done).toBeChecked();
+  await expect(ship.locator("..").locator("s")).toHaveText("v1");
+  await expect(done.locator("..").locator("strong")).toHaveText("version");
+  await ship.click();
+  await expect(ship).toBeChecked();
+  await done.press("Space");
+  await expect(done).not.toBeChecked();
+  await updated
+    .getByRole("textbox", { name: "Doc body" })
+    .evaluate((editor) => {
+      editor.focus();
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+    });
+  await done.press("Enter");
+  await done.press("Tab");
+  await expect(done).not.toBeFocused();
+  await pageAction(page, updated, "Markdown source");
+  await expect(
+    updated.getByRole("textbox", { name: "Markdown", exact: true }),
+  ).toHaveValue(
+    "Draft written with a save in flight.\n\n- [x] Ship ~~v1~~ v2\n- [ ] Test ~~old~~ **~~version~~**",
+  );
+  await expect(updated.getByRole("status")).toHaveText(/^Saved /);
+  await page.getByRole("button", { name: "Back to docs", exact: true }).click();
+  await page.getByRole("link", { name: "Updated plan", exact: true }).click();
+  await pageAction(page, updated, "Formatted text");
+  await expect(ship).toBeChecked();
+  await expect(done).not.toBeChecked();
 });
 
 test("opens a Trash-only list, searches by retained title, and exits from the search bar", async ({
@@ -434,16 +656,17 @@ test("focuses the start of the document without changing its scroll position", a
   await expect(contents).toHaveJSProperty("scrollTop", 64);
 });
 
-test("opens a doc beside the conversation and preserves host history and live edits", async ({
+test("opens a previously shared Doc beside the conversation and preserves history and live edits", async ({
   page,
 }) => {
   const errors = watchPageErrors(page);
-  await page.goto("/tests/fixtures/bundled-docs.html");
+  await page.goto("/tests/fixtures/bundled-docs.html?old-link");
   await page.getByRole("button", { name: "Conversation", exact: true }).click();
   const reference = page.getByRole("link", {
     name: "Connected docs plan",
     exact: true,
   });
+  await expect(reference).toHaveAttribute("href", /id=com\.squareup\.docs&/);
   await reference.focus();
   await reference.press("Enter");
   const article = page.getByRole("article", {
@@ -492,4 +715,79 @@ test("opens a doc beside the conversation and preserves host history and live ed
     docs.getByRole("article", { name: "Connected docs plan" }),
   ).toBeVisible();
   expect(errors.unexplained()).toEqual([]);
+});
+
+test.describe("Inline docs", () => {
+  test.use({ threadPlacement: "inline" });
+
+  test("the inline header keeps the Docs label visible while the editable title scrolls", async ({
+    page,
+  }) => {
+    await page.goto("/tests/fixtures/bundled-docs.html");
+    await page.evaluate(() => {
+      const fixture = window.docsFixture;
+      return fixture.agentEdit(
+        fixture.plan,
+        `# Project notes\n\n${"Notes from the shared plan.\n\n".repeat(40)}`,
+      );
+    });
+    await page
+      .getByRole("button", { name: "Conversation", exact: true })
+      .click();
+    const reference = page.getByRole("link", {
+      name: "Connected docs plan",
+      exact: true,
+    });
+    await reference.press("Enter");
+    const sheet = page.getByRole("dialog", {
+      name: "Docs",
+      exact: true,
+    });
+    const header = sheet.locator("header");
+    const headerTitle = header.getByRole("heading", {
+      name: "Docs",
+      exact: true,
+    });
+    const title = sheet.getByRole("textbox", { name: "Title", exact: true });
+    await expect(headerTitle).toBeInViewport();
+    const contents = sheet.getByRole("region", { name: "Doc contents" });
+    await expect(
+      contents.getByRole("heading", { name: "Project notes" }),
+    ).toBeVisible();
+    await contents.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(title).not.toBeInViewport();
+    await expect(headerTitle).toBeInViewport();
+    await contents.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    const share = contents.getByRole("button", {
+      name: "Share doc",
+      exact: true,
+    });
+    await expect(share).toBeInViewport();
+    await expect(
+      sheet.getByRole("button", { name: "Share doc", exact: true }),
+    ).toHaveCount(1);
+    await share.click();
+    const sharing = page.getByRole("dialog", { name: "Share access" });
+    await expect(sharing).toBeVisible();
+    await sharing.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(sharing).toBeHidden();
+    await expect(title).toHaveValue("Connected docs plan");
+    await title.fill("Revised docs plan");
+    const article = sheet.getByRole("article", {
+      name: "Revised docs plan",
+    });
+    await expect(article.getByRole("status")).toHaveText(/^Saved /);
+    await expect(headerTitle).toBeInViewport();
+    await sheet
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect(sheet).toHaveCount(0);
+    await expect(
+      page.getByRole("tab", { name: "Revised docs plan", exact: true }),
+    ).toBeVisible();
+  });
 });

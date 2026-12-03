@@ -118,6 +118,7 @@ export function bindMessageNotifications(
     stopPreferences();
     stopActivity();
     notifications.revalidate();
+    notifications.revalidateDockBadge();
     session = relay.session;
     identity = next;
     if (
@@ -273,6 +274,7 @@ export function bindMessageNotifications(
     // consume the unread owner's one-shot evidence repair.
     const accessChanged = () => {
       notifications.revalidate();
+      notifications.revalidateDockBadge();
       if (
         owned.channels.list().status === "ready" &&
         owned.unread.sync().capability !== "unsupported"

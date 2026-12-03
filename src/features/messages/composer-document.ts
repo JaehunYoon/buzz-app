@@ -28,6 +28,7 @@ export const composerSchema = new Schema<
   | "blockquote"
   | "code_block"
   | "markdown_table"
+  | "markdown_image"
   | "bullet_list"
   | "ordered_list"
   | "list_item"
@@ -110,6 +111,23 @@ export const composerSchema = new Schema<
       leafText: (node) => node.attrs.source,
       toDOM: (node) => ["div", { contenteditable: "false" }, node.attrs.source],
     },
+    markdown_image: {
+      group: "inline",
+      inline: true,
+      atom: true,
+      attrs: {
+        source: { validate: "string" },
+        url: { validate: "string" },
+        alt: { validate: "string" },
+        title: { default: null, validate: "string|null" },
+      },
+      leafText: (node) => node.attrs.source,
+      toDOM: (node) => [
+        "span",
+        { contenteditable: "false" },
+        node.attrs.source,
+      ],
+    },
     bullet_list: {
       ...bulletList,
       attrs: {
@@ -133,6 +151,7 @@ export const composerSchema = new Schema<
       attrs: {
         ...listItem.attrs,
         spread: { default: false, validate: "boolean" },
+        checked: { default: null, validate: "boolean|null" },
       },
       content: "paragraph block*",
     },
@@ -632,10 +651,11 @@ export function composerMarkdownContext(
       return false;
     }
     if (
-      node.isInline &&
-      (["code", "link", "literal"] as const).some((name) =>
-        composerSchema.marks[name].isInSet(node.marks),
-      )
+      node.type.name === "markdown_image" ||
+      (node.isInline &&
+        (["code", "link", "literal"] as const).some((name) =>
+          composerSchema.marks[name].isInSet(node.marks),
+        ))
     )
       mask(position, position + node.nodeSize);
   });
@@ -689,14 +709,20 @@ function read(
       return;
     if (
       mode === "chat" &&
-      (node.type === "heading" || node.type === "markdown_table")
+      (node.type === "heading" ||
+        node.type === "markdown_table" ||
+        node.type === "markdown_image")
     )
       return;
     if (node.type === "text") {
       if (typeof node.text !== "string") return;
       length += node.text.length;
     }
-    if (node.type === "token" || node.type === "markdown_table") {
+    if (
+      node.type === "token" ||
+      node.type === "markdown_table" ||
+      node.type === "markdown_image"
+    ) {
       if (
         !node.attrs ||
         typeof node.attrs !== "object" ||

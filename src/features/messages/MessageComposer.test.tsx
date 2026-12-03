@@ -45,6 +45,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import {
   type ComponentType,
+  type ReactNode,
   useEffect,
   useLayoutEffect,
   useState,
@@ -85,14 +86,30 @@ import { AgentsContext } from "../agents/react";
 import type { Agents, Models } from "../agents/service";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { ThreadPanel } from "./ThreadPanel";
+import {
+  ClaimMainDraft,
+  HeldReplies,
+  MainComposer,
+  ReplyHold,
+  StillHeld,
+  useReplyHold,
+} from "./reply-hold";
 import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
+import { attachmentDraft } from "./attachment-draft";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
 import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
 import { registerMessageList } from "./message-selection";
 import { setEditWithUpArrowPreference } from "./edit-key-preference";
 import { createRelaySession, type RelaySession } from "../relay/session";
-import { keypair, metadata, roster, signed } from "../relay/testing";
+import {
+  cachedRoster,
+  keypair,
+  metadata,
+  roster,
+  signed,
+  threadWindowQuery,
+} from "../relay/testing";
 import type { EventTemplate } from "nostr-tools";
 import type { RelayEvent } from "../relay/events";
 import type {
@@ -120,7 +137,9 @@ import type { ComposerInputElement } from "./composer-dom";
 import { profileTarget } from "../profiles/target";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { setRememberAgentsPreference } from "./mention-preferences";
+import * as composerForward from "./ComposerForward";
 import * as modelStorage from "./solo-model-picks-storage";
+import { forgetSoloModelPicks } from "./solo-model-picks";
 import { setSendWithModEnterPreference } from "./send-key-preference";
 import { setMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { setDefaultAgent } from "../solo/default-agent";
@@ -187,6 +206,7 @@ const resource = { uri: entityHref(resourceRoute), label: "Fix login" };
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  forgetSoloModelPicks();
   Object.defineProperty(navigator, "locks", {
     configurable: true,
     value: {
@@ -249,6 +269,16 @@ function saveInFocus(field: HTMLElement) {
   });
 }
 
+// Runs in the layout effect of the composer's next sibling: in the commit
+// that mounts the composer, before its passive effects.
+let onComposerCommit: (() => void) | undefined;
+function ComposerCommit() {
+  useLayoutEffect(() => onComposerCommit?.());
+  return null;
+}
+// StrictMode's simulated effect remount aborts a send made in that commit.
+let composerStrictMode = true;
+
 function mount(
   options: Partial<MessageComposerProps> = {},
   control?: LocalAgents,
@@ -284,8 +314,17 @@ function mount(
     useLayoutEffect(() => {
       commands = props;
     });
+    // What a nested composer the tool opens would read.
+    const hold = useReplyHold();
     return (
       <>
+        <span
+          hidden
+          data-testid="tool-hold"
+          data-held={hold.held}
+          data-draft={hold.draftKey}
+          data-release={hold.release}
+        />
         <button type="button" onClick={() => props.insertMention(first)}>
           First Honey
         </button>
@@ -504,6 +543,28 @@ function mount(
   };
   bindChoices();
   let presented = true;
+  // A page workspace that holds replies, once a test sets it.
+  let held: boolean | undefined;
+  // Whether the reader has shown this composer is the target's.
+  let known = true;
+  const holding = (node: ReactNode) =>
+    held === undefined ? (
+      node
+    ) : (
+      <ReplyHold
+        id="page-task"
+        held={held}
+        target={`${props.channelId}:${props.threadRootId ?? ""}`}
+        session={props.session}
+        channelId={props.channelId}
+      >
+        <HeldReplies>
+          <ClaimMainDraft>
+            <MainComposer known={known}>{node}</MainComposer>
+          </ClaimMainDraft>
+        </HeldReplies>
+      </ReplyHold>
+    );
   const tree = () => (
     <AgentsContext.Provider value={agents}>
       <ConversationPresentation value={presented}>
@@ -545,14 +606,17 @@ function mount(
               active
             />
           ) : (
-            <MessageComposer {...props} />
+            <>
+              {holding(<MessageComposer {...props} />)}
+              <ComposerCommit />
+            </>
           )}
         </div>
       </ConversationPresentation>
     </AgentsContext.Provider>
   );
   const view = render(tree(), {
-    reactStrictMode: true,
+    reactStrictMode: composerStrictMode,
   });
   const input = () =>
     within(view.container).getByRole<ComposerInputElement>("textbox");
@@ -564,8 +628,19 @@ function mount(
       presented = active;
       view.rerender(tree());
     },
-    /** A fresh composer for the same chat, as after navigating away and back. */
-    remount() {
+    /** Holds or releases replies, moving the target in the same render. */
+    holdReplies(
+      next: boolean,
+      target: Partial<Pick<MessageComposerProps, "threadRootId">> = {},
+    ) {
+      held = next;
+      props = { ...props, ...target };
+      view.rerender(tree());
+    },
+    /** A fresh composer for the same chat, as after navigating away and back.
+     * `seeking` mounts it while the reader still looks for the target. */
+    remount(seeking = false) {
+      known = !seeking;
       view.rerender(<></>);
       view.rerender(tree());
     },
@@ -739,6 +814,52 @@ it("keeps a slash command draft when its handler refuses", async () => {
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
+it("carries a held edit not yet saved to the target confirmed in the same render", () => {
+  const c = mount();
+  c.holdReplies(true);
+  fillComposer(c.input(), "Quick words");
+  // A tool inside the composer, and any composer it opens, sees only the hold.
+  const tool = () => screen.getByTestId("tool-hold");
+  expect(tool()).toHaveAttribute("data-held", "true");
+  expect(tool()).not.toHaveAttribute("data-draft");
+  c.holdReplies(false, { threadRootId: "root" });
+  expect(c.input()).toHaveAccessibleName("Reply to thread");
+  expect(c.input()).toHaveProperty("value", "Quick words");
+  expect(tool()).toHaveAttribute("data-held", "false");
+  expect(tool()).not.toHaveAttribute("data-draft");
+  expect(tool()).not.toHaveAttribute("data-release");
+  // A later visit shows the draft while the reader looks for the target.
+  c.remount(true);
+  expect(c.input()).toHaveProperty("value", "Quick words");
+  expect(tool()).toHaveAttribute("data-held", "false");
+});
+
+it("keeps held text in its editor until the release can move it", () => {
+  const c = mount();
+  c.holdReplies(true);
+  fillComposer(c.input(), "Quick words");
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (
+        key.startsWith('buzz-view.v1:["scope"') &&
+        !key.includes("reply-hold:")
+      )
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  const tool = () => screen.getByTestId("tool-hold");
+  c.holdReplies(false, { threadRootId: "root" });
+  expect(c.input()).toHaveProperty("value", "Quick words");
+  expect(tool()).toHaveAttribute("data-held", "true");
+  full.mockRestore();
+  fillComposer(c.input(), "Quick words, more");
+  saveInFocus(c.input());
+  expect(c.input()).toHaveProperty("value", "Quick words, more");
+  expect(tool()).toHaveAttribute("data-held", "false");
+});
+
 it("publishes typing for text edits but not caret-driven token expansion", () => {
   const text = `[Honey](${profileTarget(first.pubkey)})`;
   writeView("scope", "draft:channel", text);
@@ -863,16 +984,10 @@ it("shows a local draft in the cached composer without completion, typing or tra
       cachedOnly: true,
       prepared: true,
       persistence: {
-        readStartup: async () => ({
-          discovery: {
-            savedAt: Date.now(),
-            relayAuthor: relay.pubkey,
-            events: [
-              roster(relay, "channel", [viewer.pubkey]),
-              metadata(relay, "channel", "General"),
-            ],
-          },
-        }),
+        roster: cachedRoster(relay.pubkey, [
+          roster(relay, "channel", [viewer.pubkey]),
+          metadata(relay, "channel", "General"),
+        ]),
         read: async () => [],
         write: async () => {},
         remove: async () => {},
@@ -1982,6 +2097,16 @@ async function mountUploadComposer(
         return result.promise;
       },
       async query(filters) {
+        const window = threadWindowQuery(
+          {
+            relay,
+            scope: "https://relay.example.test",
+            viewer: viewer.pubkey,
+          },
+          filters,
+          publish.mock.calls.map(([event]) => event),
+        );
+        if (window) return window;
         if (
           options.sourceMessages &&
           filters.some((filter) => filter.ids?.length)
@@ -2067,31 +2192,44 @@ async function mountUploadComposer(
   if (options.destination === "other") await otherMembership(true);
   let destination = options.destination ?? "channel";
   const scope = `https://relay.example.test:${viewer.pubkey}`;
+  // A workspace hold around a composer that keeps its own draft.
+  let held = false;
+  // Another view's composer for the same draft, and whether its workspace holds.
+  let twin: boolean | undefined;
+  // Work that runs in the commit that holds the composer.
+  let onHeld: (() => (() => void) | undefined) | undefined;
+  const one = (active: boolean, shown: boolean, probe = false) => (
+    <StillHeld active={active}>
+      <MessageComposer
+        shown={shown}
+        session={owner.session}
+        scope={scope}
+        channelId={destination}
+        channelName={destination === "channel" ? "General" : "Random"}
+        {...(options.mediaTimeSeconds !== undefined
+          ? { mediaTimeSeconds: options.mediaTimeSeconds }
+          : {})}
+        mediaTargetUrl={options.mediaTargetUrl}
+        defaultMention={options.defaultMention}
+        requireMention={options.requireMention}
+        {...(options.extensions ? { extensions: options.extensions } : {})}
+        {...(options.threadRootId
+          ? { threadRootId: options.threadRootId }
+          : {})}
+        sourceRootId={options.sourceRootId}
+        {...(options.replyParentId
+          ? { replyParentId: options.replyParentId }
+          : {})}
+        {...(options.onSend ? { onSend: options.onSend } : {})}
+      />
+      {probe && <InHeldCommit run={onHeld} />}
+    </StillHeld>
+  );
   const composer = (presented = true, shown = true) => (
     <AgentsContext.Provider value={options.agents}>
       <ConversationPresentation value={presented}>
-        <MessageComposer
-          shown={shown}
-          session={owner.session}
-          scope={scope}
-          channelId={destination}
-          channelName={destination === "channel" ? "General" : "Random"}
-          {...(options.mediaTimeSeconds !== undefined
-            ? { mediaTimeSeconds: options.mediaTimeSeconds }
-            : {})}
-          mediaTargetUrl={options.mediaTargetUrl}
-          defaultMention={options.defaultMention}
-          requireMention={options.requireMention}
-          {...(options.extensions ? { extensions: options.extensions } : {})}
-          {...(options.threadRootId
-            ? { threadRootId: options.threadRootId }
-            : {})}
-          sourceRootId={options.sourceRootId}
-          {...(options.replyParentId
-            ? { replyParentId: options.replyParentId }
-            : {})}
-          {...(options.onSend ? { onSend: options.onSend } : {})}
-        />
+        {one(held, shown, true)}
+        {twin !== undefined && one(twin, shown)}
       </ConversationPresentation>
     </AgentsContext.Provider>
   );
@@ -2123,6 +2261,23 @@ async function mountUploadComposer(
     },
     present: (presented: boolean, shown = true) =>
       view.rerender(composer(presented, shown)),
+    hold: (next: boolean, during?: () => (() => void) | undefined) => {
+      held = next;
+      onHeld = during;
+      view.rerender(composer());
+    },
+    /** The composer's file queue. */
+    files: () =>
+      attachmentDraft(
+        owner.session,
+        `${scope}:draft:${destination}`,
+        destination,
+      ),
+    /** Mounts, holds or (undefined) unmounts the other view's composer. */
+    twin: (next: boolean | undefined) => {
+      twin = next;
+      view.rerender(composer());
+    },
   };
 }
 
@@ -2144,6 +2299,20 @@ const firstMentionTool = {
   snapshot: () => firstMentionTools,
   subscribe: () => () => {},
 };
+
+/** Runs work in the commit that holds the composer, and its cleanup in the
+ * commit that closes it, after the composer's own layout cleanup. */
+function InHeldCommit({
+  run,
+}: {
+  run: (() => (() => void) | undefined) | undefined;
+}) {
+  const { held } = useReplyHold();
+  useLayoutEffect(() => {
+    if (held) return run?.();
+  }, [held, run]);
+  return null;
+}
 
 function pickAttachments(container: HTMLElement, files: readonly File[]) {
   const picker =
@@ -2215,10 +2384,13 @@ it("attaches the picked files that fit and names an empty one", async () => {
     name: "Could not attach 1 of 5 files",
   });
   expect(notice).toHaveAccessibleDescription("cloud-placeholder.png is empty.");
+  // The chips fade in.
   for (const name of names)
-    expect(
-      screen.getByRole("button", { name: `Remove ${name}` }),
-    ).toBeVisible();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: `Remove ${name}` }),
+      ).toBeVisible(),
+    );
   expect(
     screen.queryByRole("button", { name: "Remove cloud-placeholder.png" }),
   ).toBeNull();
@@ -2417,9 +2589,12 @@ it.each([
       expect(chipErrors()).toEqual([`setup.exe: ${failure.message}`]),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Retry setup.exe" }),
-    ).toBeVisible();
+    // The chips fade in.
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Retry setup.exe" }),
+      ).toBeVisible(),
+    );
   },
 );
 
@@ -2570,6 +2745,93 @@ it("does not focus after a picker upload fails or is later retried", async () =>
   await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
   await act(() => h.uploadCalls[1]?.result.resolve(uploadDescriptor()));
   expect(trigger).toHaveFocus();
+});
+
+it("starts no queued upload while its workspace is held", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [
+    attachmentFile("one.txt"),
+    attachmentFile("two.txt"),
+  ]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  h.hold(true);
+  await act(() => h.uploadCalls[0]?.result.resolve(uploadDescriptor()));
+  expect(h.uploadCalls).toHaveLength(1);
+  h.hold(false);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+});
+
+it("holds queued uploads from the commit that holds Send", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [
+    attachmentFile("one.txt"),
+    attachmentFile("two.txt"),
+  ]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  // The queue moves on in the commit that holds Send, before passive effects.
+  let next: string | undefined;
+  h.hold(true, () => {
+    h.files().remove(h.files().snapshot()[0]?.id ?? "");
+    next = h.files().snapshot()[0]?.status;
+  });
+  expect(next).toBe("queued");
+  await act(async () => {});
+  expect(h.uploadCalls).toHaveLength(1);
+  h.hold(false);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+  expect(h.uploadCalls[1]?.file.name).toBe("two.txt");
+});
+
+it("starts no queued upload when the only held composer closes", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [attachmentFile("one.txt")]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  let closing: string | undefined;
+  // The file's state as the composer closes, before its passive cleanup.
+  h.hold(true, () => () => {
+    closing = h.files().snapshot()[0]?.status;
+  });
+  expect(h.uploadCalls[0]?.signal.aborted).toBe(true);
+  h.unmount();
+  expect(closing).toBe("queued");
+  await act(async () => {});
+  expect(h.uploadCalls).toHaveLength(1);
+});
+
+it.each([
+  ["a held composer, then a confirmed one", true],
+  ["a confirmed composer, then a held one", false],
+])(
+  "uploads a shared draft's files only once no composer holds them: %s",
+  async (_, heldFirst) => {
+    const h = await mountUploadComposer();
+    pickAttachments(h.container, [attachmentFile("one.txt")]);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    if (heldFirst) {
+      h.hold(true);
+      h.twin(false);
+    } else h.twin(true);
+    await act(async () => {});
+    expect(h.uploadCalls[0]?.signal.aborted).toBe(true);
+    expect(h.uploadCalls).toHaveLength(1);
+    if (heldFirst) h.hold(false);
+    else h.twin(undefined);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+    expect(h.uploadCalls[1]?.file.name).toBe("one.txt");
+  },
+);
+
+it("retries no upload while its workspace is held", async () => {
+  const h = await mountUploadComposer();
+  pickAttachments(h.container, [attachmentFile()]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(() => h.uploadCalls[0]?.result.reject(new Error("offline")));
+  h.hold(true);
+  fireEvent.click(screen.getByRole("button", { name: "Retry notes.txt" }));
+  h.hold(false);
+  expect(h.uploadCalls).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Retry notes.txt" }));
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
 });
 
 it.each(["inactive", "hidden"])(
@@ -3003,7 +3265,9 @@ it("offers emoji catalog refresh after an attachment publication fails preparati
     expect(h.owner.session.emoji.snapshot().status).toBe("ready"),
   );
   expect(h.input()).toHaveValue("caption :party:");
-  expect(within(h.form()).getByText("emoji.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("emoji.txt")).toBeVisible(),
+  );
   expect(h.publish).not.toHaveBeenCalled();
 });
 
@@ -3450,7 +3714,9 @@ it("identifies failed filenames through retry and removal when service errors ma
   await waitFor(() =>
     expect(within(h.form()).queryByText("one.txt")).not.toBeInTheDocument(),
   );
-  expect(within(h.form()).getByText("two.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("two.txt")).toBeVisible(),
+  );
   expect(h.publish).not.toHaveBeenCalled();
 });
 
@@ -3484,7 +3750,9 @@ it("retains successful attachment uploads after a later file fails and retries o
   await userEvent.click(screen.getByRole("button", { name: /Retry/ }));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
-  expect(within(h.form()).getByText(/Uploading/)).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText(/Uploading/)).toBeVisible(),
+  );
   fireEvent.click(h.send());
   await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
   expect(h.uploadCalls[2]?.file.name).toBe("retry.txt");
@@ -3863,7 +4131,9 @@ it("cancels the newest background send, restores its draft and leaves older send
   expect(h.uploadCalls[1]?.signal.aborted).toBe(true);
   expect(h.uploadCalls[0]?.signal.aborted).toBe(false);
   await waitFor(() => expect(h.input()).toHaveValue("second"));
-  expect(within(h.form()).getByText("two.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("two.txt")).toBeVisible(),
+  );
   expect(
     screen.getByRole("button", { name: "Cancel upload to #General" }),
   ).toBeVisible();
@@ -3907,7 +4177,9 @@ it.each([
     h.uploadCalls[0]?.result.resolve(uploadDescriptor());
   });
   await waitFor(() => expect(h.input()).toHaveValue("caption"));
-  expect(within(h.form()).getByText("notes.txt")).toBeVisible();
+  await waitFor(() =>
+    expect(within(h.form()).getByText("notes.txt")).toBeVisible(),
+  );
   expect(
     screen.getByRole("dialog", { name: "Upload to #General failed" }),
   ).toBeVisible();
@@ -4596,7 +4868,7 @@ it("restores an attachment draft instead of publishing when compaction starts du
   await waitFor(() =>
     expect(h.input()).toHaveValue("keep this caption@Honey "),
   );
-  expect(screen.getByText("waiting.txt")).toBeVisible();
+  await waitFor(() => expect(screen.getByText("waiting.txt")).toBeVisible());
   expect(h.publish).not.toHaveBeenCalled();
   expect(h.send()).toHaveAttribute("aria-disabled", "true");
   act(() => agents.setSessionState("idle"));
@@ -5572,7 +5844,9 @@ it("asks a mentioned agent of the viewer's for a model and effort on the next ru
     screen.getByRole("button", { name: "Model for Honey's next run" });
   // Writes the message and mentions an agent before any pick is made.
   const write = async (name: string, text: string) => {
-    await h.user.click(h.input());
+    // Not a click: the editor maps a click to a position, which jsdom lacks
+    // layout for, so it would move the caret to the start of the draft.
+    act(() => h.input().focus());
     await h.user.paste(text);
     await h.user.click(screen.getByRole("button", { name }));
   };
@@ -5950,6 +6224,397 @@ it("keeps initial saved choices pending, then supports retry without submitting 
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual({
     [first.pubkey]: { model: "deep" },
   });
+});
+
+it("reuses confirmed Solo choices across remounts until they change", async () => {
+  const transact = modelStorage.transactModelPicks;
+  // Held storage calls run once released, as IDB does behind a long task.
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) =>
+      held ? held.promise.then(() => transact(...args)) : transact(...args),
+    );
+  onTestFinished(() => storage.mockRestore());
+  const holdReads = () => {
+    held = deferred<void>();
+    return held;
+  };
+  const release = async (reads: ReturnType<typeof deferred<void>>) => {
+    held = undefined;
+    await act(async () => reads.resolve());
+  };
+  const busy = (h: ReturnType<typeof mount>) =>
+    h
+      .input()
+      .closest("form")
+      ?.querySelector('.buzz-loading-region[aria-busy="true"]');
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write, openPicker, modelButton, send } =
+    soloModelPreferenceHarness();
+  const cold = mountChat();
+  await choicesLoaded();
+  cold.unmount();
+
+  // Unchanged: the remount neither waits for storage nor loses the choice.
+  const reads = holdReads();
+  const unchanged = mountChat();
+  expect(busy(unchanged)).toBeNull();
+  await write(unchanged, "Unchanged");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  await openPicker(unchanged);
+  expect(modelButton()).toHaveTextContent("Deep");
+  unchanged.unmount();
+  await release(reads);
+
+  // Another window changes the choice while no composer is mounted.
+  const storageKey = `buzz-view.v1:${JSON.stringify(["scope", "solo:model-picks:channel"])}`;
+  const fast = JSON.stringify({
+    [first.pubkey]: { model: "fast", type: "test/agent" },
+  });
+  act(() => {
+    localStorage.setItem(storageKey, fast);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: storageKey,
+        newValue: fast,
+        storageArea: localStorage,
+      }),
+    );
+  });
+  const fresh = holdReads();
+  const changed = mountChat();
+  await write(changed, "Changed elsewhere");
+  expect(busy(changed)).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await release(fresh);
+  await choicesLoaded();
+  await openPicker(changed);
+  expect(modelButton()).toHaveTextContent("Fast");
+
+  // A remount while a choice made here is saving does not reuse the old copy.
+  const lock = deferred<void>();
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (_name: string, run: () => unknown) => lock.promise.then(run),
+    },
+  });
+  await changed.user.click(modelButton());
+  await changed.user.click(
+    await screen.findByRole("menuitemradio", { name: "Deep" }),
+  );
+  await changed.user.keyboard("{Escape}");
+  changed.unmount();
+  const saving = holdReads();
+  const remounted = mountChat();
+  expect(busy(remounted)).not.toBeNull();
+  await act(async () => lock.resolve());
+  await release(saving);
+  await choicesLoaded();
+  await openPicker(remounted);
+  await waitFor(() => expect(modelButton()).toHaveTextContent("Deep"));
+
+  // The reread after that save is the copy the next remount reuses.
+  // Send waits for the background reread to confirm the copy's version.
+  remounted.unmount();
+  const confirming = holdReads();
+  const next = mountChat();
+  expect(busy(next)).toBeNull();
+  await write(next, "Changed here");
+  await send(next);
+  expect(next.messages.send).not.toHaveBeenCalled();
+  await release(confirming);
+  await waitFor(() => expect(next.messages.send).toHaveBeenCalledOnce());
+  expect(next.messages.send.mock.calls[0]?.at(-1)).toEqual({
+    [first.pubkey]: { model: "deep" },
+  });
+});
+
+it("confirms a reused Solo choice before Send and drops it after a failed read", async () => {
+  const transact = modelStorage.transactModelPicks;
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  let failing = false;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) => {
+      const run = () =>
+        failing
+          ? Promise.reject(new Error("Saved choices are unreadable"))
+          : transact(...args);
+      return held ? held.promise.then(run) : run();
+    });
+  onTestFinished(() => storage.mockRestore());
+  const holdReads = () => {
+    held = deferred<void>();
+    return held;
+  };
+  const release = async (reads: ReturnType<typeof deferred<void>>) => {
+    held = undefined;
+    await act(async () => reads.resolve());
+  };
+  const busy = (h: ReturnType<typeof mount>) =>
+    h
+      .input()
+      .closest("form")
+      ?.querySelector('.buzz-loading-region[aria-busy="true"]');
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write, openPicker, modelButton, send } =
+    soloModelPreferenceHarness();
+  const cold = mountChat();
+  await choicesLoaded();
+  cold.unmount();
+
+  // Another window's write has committed, but its notification has not come.
+  localStorage.setItem(
+    `buzz-view.v1:${JSON.stringify(["scope", "solo:model-picks:channel"])}`,
+    JSON.stringify({ [first.pubkey]: { model: "fast", type: "test/agent" } }),
+  );
+  const reads = holdReads();
+  const warm = mountChat();
+  expect(busy(warm)).toBeNull();
+  await write(warm, "Warm");
+  await send(warm);
+  expect(warm.messages.send).not.toHaveBeenCalled();
+  await release(reads);
+  expect(
+    await screen.findByText(
+      "Saved model and effort choices changed. Check them and send again.",
+    ),
+  ).toBeInTheDocument();
+  expect(warm.messages.send).not.toHaveBeenCalled();
+  await openPicker(warm);
+  expect(modelButton()).toHaveTextContent("Fast");
+  await warm.user.keyboard("{Escape}");
+  await send(warm);
+  await waitFor(() => expect(warm.messages.send).toHaveBeenCalledOnce());
+  expect(warm.messages.send.mock.calls[0]?.at(-1)).toEqual({
+    [first.pubkey]: { model: "fast" },
+  });
+  warm.unmount();
+
+  // A failed reread leaves no copy, so the next mount holds Send for its read.
+  failing = true;
+  const failed = mountChat();
+  expect(busy(failed)).toBeNull();
+  expect(
+    await screen.findByRole("button", { name: "Retry saved choices" }),
+  ).toBeInTheDocument();
+  failed.unmount();
+  failing = false;
+  const retry = holdReads();
+  const after = mountChat();
+  await write(after, "After failure");
+  expect(busy(after)).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await release(retry);
+  await choicesLoaded();
+});
+
+it("holds a Solo Send that a warm composer gets before its mount read starts", async () => {
+  const transact = modelStorage.transactModelPicks;
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) =>
+      held ? held.promise.then(() => transact(...args)) : transact(...args),
+    );
+  composerStrictMode = false;
+  onTestFinished(() => {
+    storage.mockRestore();
+    onComposerCommit = undefined;
+    composerStrictMode = true;
+  });
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write } = soloModelPreferenceHarness();
+  const h = mountChat();
+  await choicesLoaded();
+  await write(h, "Early", "Second Honey");
+  // Another window gives the recipient a choice; its notification has not come.
+  localStorage.setItem(
+    `buzz-view.v1:${JSON.stringify(["scope", "solo:model-picks:channel"])}`,
+    JSON.stringify({
+      [first.pubkey]: { model: "deep", type: "test/agent" },
+      [second.pubkey]: { model: "fast", type: "test/agent" },
+    }),
+  );
+  const reads = deferred<void>();
+  held = reads;
+  let submitted = false;
+  onComposerCommit = () => {
+    if (submitted) return;
+    submitted = true;
+    h.submit();
+  };
+  h.remount();
+  onComposerCommit = undefined;
+  expect(submitted).toBe(true);
+  expect(h.messages.send).not.toHaveBeenCalled();
+  held = undefined;
+  await act(async () => reads.resolve());
+  expect(
+    await screen.findByText(
+      "Saved model and effort choices changed. Check them and send again.",
+    ),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("keeps a pending Solo Send through a scope notification and holds its draft", async () => {
+  const transact = modelStorage.transactModelPicks;
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) =>
+      held ? held.promise.then(() => transact(...args)) : transact(...args),
+    );
+  onTestFinished(() => storage.mockRestore());
+  const holdReads = () => {
+    held = deferred<void>();
+    return held;
+  };
+  const release = async (reads: ReturnType<typeof deferred<void>>) => {
+    held = undefined;
+    await act(async () => reads.resolve());
+  };
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write, send } = soloModelPreferenceHarness();
+  const cold = mountChat();
+  await choicesLoaded();
+  cold.unmount();
+
+  // Another Solo chat in this scope saves its choices while Send waits.
+  const reads = holdReads();
+  const warm = mountChat();
+  await write(warm, "Warm");
+  await send(warm);
+  expect(warm.messages.send).not.toHaveBeenCalled();
+  act(() => {
+    writeView("scope", "solo:model-picks:other-chat", {
+      [first.pubkey]: { model: "fast", type: "test/agent" },
+    });
+  });
+  await release(reads);
+  await waitFor(() => expect(warm.messages.send).toHaveBeenCalledOnce());
+  expect(warm.messages.send.mock.calls[0]?.at(-1)).toEqual({
+    [first.pubkey]: { model: "deep" },
+  });
+  warm.unmount();
+
+  // While Send waits, the draft it will send stays as it was clicked.
+  const loadForward = composerForward.useComposerForward;
+  const forward = vi
+    .spyOn(composerForward, "useComposerForward")
+    .mockImplementation((...args) => ({
+      ...loadForward(...args),
+      problem: undefined,
+      blocked: false,
+    }));
+  onTestFinished(() => forward.mockRestore());
+  writeView("scope", "draft:channel", {
+    text: "",
+    recipients: [],
+    forward: {
+      version: 1,
+      origin: "https://another.example",
+      channelId: "private",
+      id: "c".repeat(64),
+    },
+  });
+  const confirming = holdReads();
+  const forwarding = mountChat();
+  await write(forwarding, "Caption");
+  const remove = () =>
+    screen.getByRole("button", { name: "Remove forwarded message" });
+  expect(remove()).toBeEnabled();
+  forwarding.submit();
+  await waitFor(() => expect(remove()).toBeDisabled());
+  await release(confirming);
+  await waitFor(() => expect(remove()).toBeEnabled());
+  forwarding.unmount();
+  forward.mockRestore();
+  writeView("scope", "draft:channel", null);
+
+  // Loading a saved draft while Send waits does not send that draft.
+  const loading = holdReads();
+  const replaced = mountChat();
+  await write(replaced, "Mine");
+  await send(replaced);
+  expect(replaced.messages.send).not.toHaveBeenCalled();
+  act(() => writeView("scope", "draft:channel", "Theirs"));
+  await replaced.user.click(
+    await screen.findByRole("button", { name: "Load saved draft" }),
+  );
+  expect(replaced.input()).toHaveTextContent("Theirs");
+  await release(loading);
+  expect(
+    await screen.findByText(
+      "The message changed while it waited. Check it and send again.",
+    ),
+  ).toBeInTheDocument();
+  expect(replaced.messages.send).not.toHaveBeenCalled();
+});
+
+it("keeps New chat on its loading gate after a confirmed read", async () => {
+  const transact = modelStorage.transactModelPicks;
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  const storage = vi
+    .spyOn(modelStorage, "transactModelPicks")
+    .mockImplementation((...args) =>
+      held ? held.promise.then(() => transact(...args)) : transact(...args),
+    );
+  onTestFinished(() => storage.mockRestore());
+  const key = "solo:model-picks:solo:new-draft";
+  writeView("scope", key, {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const submission = {
+    draftKey: "solo:new-draft",
+    modelPicksKey: key,
+    locked: false,
+    disabled: false,
+    submit: vi.fn(),
+  };
+  const { mountChat, write } = soloModelPreferenceHarness();
+  const cold = mountChat("channel", { submission });
+  await choicesLoaded();
+  cold.unmount();
+  const reads = deferred<void>();
+  held = reads;
+  const again = mountChat("channel", { submission });
+  const busy = () =>
+    again
+      .input()
+      .closest("form")
+      ?.querySelector('.buzz-loading-region[aria-busy="true"]');
+  expect(busy()).not.toBeNull();
+  held = undefined;
+  await act(async () => reads.resolve());
+  await choicesLoaded();
+
+  // A save in another chat rereads the picks. Keyboard Send stays refused.
+  await write(again, "Start");
+  const rereads = deferred<void>();
+  held = rereads;
+  act(() => {
+    writeView("scope", "solo:model-picks:other-chat", {
+      [first.pubkey]: { model: "fast", type: "test/agent" },
+    });
+  });
+  await waitFor(() => expect(busy()).not.toBeNull());
+  fireEvent.keyDown(again.input(), { key: "Enter", ctrlKey: true });
+  held = undefined;
+  await act(async () => rereads.resolve());
+  await choicesLoaded();
+  expect(submission.submit).not.toHaveBeenCalled();
 });
 
 it.each(["readable", "unreadable"])(
@@ -7507,6 +8172,32 @@ it.each([
   },
 );
 
+it("sends with Ctrl+Enter by default, from prose and from inside a list", async () => {
+  const h = mount();
+  await h.user.type(h.input(), "prose");
+  await h.user.keyboard("{Control>}{Enter}{/Control}");
+  expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    "prose",
+    [],
+    [],
+  );
+  await h.user.type(h.input(), "- one{Enter}two");
+  expect(h.input().querySelectorAll("ul > li")).toHaveLength(2);
+  // A held Ctrl+Enter neither sends nor splits the item.
+  fireEvent.keyDown(h.input(), { key: "Enter", ctrlKey: true, repeat: true });
+  expect(h.messages.send).toHaveBeenCalledTimes(1);
+  expect(h.input().querySelectorAll("ul > li")).toHaveLength(2);
+  await h.user.keyboard("{Control>}{Enter}{/Control}");
+  expect(h.messages.send).toHaveBeenLastCalledWith(
+    "channel",
+    "- one\n- two",
+    [],
+    [],
+  );
+  expect(h.input()).toHaveValue("");
+});
+
 it("exits an empty list item on Enter, then sends from ordinary prose", async () => {
   const h = mount();
   await h.user.type(h.input(), "- first");
@@ -7567,6 +8258,31 @@ it("sends a pasted fenced block verbatim on Enter instead of opening a block fro
     [],
   );
   expect(h.input()).toHaveValue("");
+});
+
+it("opens a link from a thread draft in the source thread", async () => {
+  const onOpenLink = vi.fn(() => true);
+  const h = mount({
+    threadRootId: "task-anchor",
+    sourceRootId: "source-thread",
+    onOpenLink,
+  });
+  const url = "buzz://channel/alpha";
+  await h.user.click(h.input());
+  fireEvent.paste(h.input(), {
+    clipboardData: {
+      items: [],
+      getData: (type: string) =>
+        type === "text/plain" ? `[Alpha](${url})` : "",
+    },
+  });
+  fireEvent.contextMenu(within(h.input()).getByText("Alpha"));
+  await h.user.click(
+    await screen.findByRole("menuitem", { name: "Open link" }),
+  );
+  await waitFor(() =>
+    expect(onOpenLink).toHaveBeenCalledWith(url, { rootId: "source-thread" }),
+  );
 });
 
 it("keeps a composed message unchanged through caret keys at its end and refuses a Right Arrow committed as text in either form", async () => {
@@ -8288,7 +9004,8 @@ it("renders a leading custom emoji inline without changing trailing text", () =>
   h.fill(":bufo:lakjsdlkjflakjsdf");
   expect(h.input()).not.toHaveAttribute("data-single-emoji");
   expect(h.input()).toHaveValue(":bufo:lakjsdlkjflakjsdf");
-  expect(h.container.querySelectorAll("img")).toHaveLength(1);
+  // The editor adds its own empty-alt spacer image before a leading emoji.
+  expect(within(h.container).getAllByRole("img")).toHaveLength(1);
   h.submit();
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
@@ -8678,7 +9395,7 @@ it("restores the typed colon and collapsed caret with one undo, and isolates sub
   expect([h.input().selectionStart, h.input().selectionEnd]).toEqual([10, 10]);
   act(() => h.input().undo(true));
   expect(h.input()).toHaveValue("hello 👎 ");
-  await h.user.type(h.input(), "!");
+  await h.user.type(h.input(), "!", { skipClick: true });
   expect(h.input()).toHaveValue("hello 👎 !");
   act(() => h.input().undo(false));
   expect(h.input()).toHaveValue("hello 👎 ");
@@ -11893,6 +12610,7 @@ describe("repository resource picker", () => {
     expect(choice).toHaveTextContent("Issue · Game repo");
     // Synthetic coverage checks the guard, not native IME behavior.
     const search = screen.getByRole("searchbox");
+    await waitFor(() => expect(search).toHaveFocus());
     for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
       fireEvent.keyDown(search, { key: "ArrowDown", ...composition });
       expect(search).toHaveFocus();
@@ -13681,8 +14399,13 @@ it("holds a conflict raised by the send-start guard through an unrelated write",
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
   // The typed text was saved before the guard ran and focus has left the
-  // composer, so only the shown conflict keeps it.
-  act(() => (document.activeElement as HTMLElement).blur());
+  // composer, so only the shown conflict keeps it. The conflict disabled the
+  // Send button the click focused: a browser moves focus to the page then,
+  // but jsdom keeps it on the button and cannot blur a disabled control.
+  act(() => {
+    h.input().focus();
+    h.input().blur();
+  });
   expect(document.body).toHaveFocus();
   act(() => writeView("scope", "draft:other", "Unrelated"));
   expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);

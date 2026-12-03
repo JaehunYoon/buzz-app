@@ -140,6 +140,41 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "tour",
+    name: "Tour",
+    purpose:
+      "Introduce a shipped change with a few short pages beside the feature they explain.",
+    behavior:
+      "Composes the shared popover surface. Opens without taking focus and ignores outside clicks so work can continue; Escape and Close dismiss it. Each page pairs a decorative visual with a title and optional description. Dots show progress, Back and Next page through, and the forward action carries the device accent. Arrow keys page while focus is inside. Callers own when it appears and remember that it was seen.",
+    variants: ["single page", "multi-page", "final page"],
+    status: "proposed",
+    collection: "components",
+    source: "shared/design-system/ui/Tour.tsx",
+    baseUi: [BASE_UI_PARTS.popover],
+    composes: ["popover", "button", "icon-button"],
+  },
+  {
+    slug: "schematic",
+    name: "Schematic",
+    purpose:
+      "Draw simplified product UI, such as cards, rows, handles and a hand, to illustrate a gesture.",
+    behavior:
+      "Decorative and hidden from assistive tech, so surrounding copy carries the meaning. Parts share one looping timeline (grow, expand, lift, yield, row entry, drag and double-tap); reduced motion holds the finished frame, and a still scene never loops. An alternate drawing takes turns with the main one, one loop each, swapping while the scene is faded out. The resize grip sits inside the card's bottom edge, as in the app. Accent marks only the part a scene is about.",
+    variants: [
+      "grow",
+      "expand",
+      "reorder",
+      "rows entering",
+      "alternating",
+      "still",
+    ],
+    status: "proposed",
+    collection: "components",
+    source: "shared/design-system/ui/Schematic.tsx",
+    baseUi: [],
+    composes: [],
+  },
+  {
     slug: "calendar",
     name: "Calendar",
     purpose: "Choose a date using a month grid.",
@@ -419,7 +454,13 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "Show a quiet item count, such as drafts, at the end of a navigation row.",
     behavior:
       "Image role with an exact spoken count; caps the visible number at 99+. Not interactive.",
-    variants: ["single digit", "multiple digits", "capped", "selected row"],
+    variants: [
+      "single digit",
+      "multiple digits",
+      "capped",
+      "selected row",
+      "corner",
+    ],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",
@@ -590,6 +631,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "avatar",
       "media",
       "bare (no background in any state; glyph-state toggles use 20px artwork at sm; row-revealed actions retain standard artwork sizing)",
+      "glyph (no background in any state; the icon is quiet at rest and full strength on hover, press or focus; for actions inside a row with its own hover)",
       "shape: inset (container radius minus inset via --control-inset-radius) | control (default, 10px) | round (avatar default) | row-end | squircle (prominent avatar edit action)",
       "size: xs (20px, 12px icon) | sm (default, 32px, 16px icon) | md (40px) | lg (52px)",
       "emoji: a glyph in place of the icon, at --size-emoji-inline",
@@ -668,9 +710,9 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     slug: "shimmer-text",
     name: "ShimmerText",
     purpose:
-      "Give a short live-work label, such as an agent's current step, a moving sheen while that work is live.",
+      "Give a short live-work label, such as an agent's current step, a glow from metadata to standard text while that work is live.",
     behavior:
-      "CSS-only decorative motion over subtle-to-standard text roles. Reduced motion shows plain text; the caller decides when work is live.",
+      "CSS-only crossfade between opaque text roles, animating only opacity so it stays on the compositor while agents work. Reduced motion and forced colors show plain text; the caller decides when work is live.",
     variants: ["active (default)", "inactive", "reduced motion"],
     status: "proposed",
     collection: "components",
@@ -707,6 +749,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "message",
       "link",
       "resolved preview",
+      "avatar",
       "loading",
       "unresolved",
     ],
@@ -715,7 +758,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     owner: "desktop-new Messages",
     source: "shared/design-system/ui/InlineChip.tsx",
     baseUi: [],
-    composes: ["preview-card"],
+    composes: ["preview-card", "avatar"],
   },
   {
     slug: "full-page-surface",
@@ -806,7 +849,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     purpose: "A compact filter field with a search cue and clear action.",
     behavior:
       "Base UI Field and Input; trailing actions sit after Clear inside the shared frame.",
-    variants: ["default", "capsule", "palette"],
+    variants: ["default", "capsule", "compact", "palette"],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",

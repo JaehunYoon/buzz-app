@@ -4,6 +4,7 @@ import {
   writeJSON,
 } from "../../features/agent-protection/json-stream";
 import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
+import { until } from "./native";
 import {
   type Attribution,
   customHeaders,
@@ -44,6 +45,7 @@ export type ActivityReceipt = Readonly<{
   /** Presentation destination; channel-shared sessions may handle several threads. */
   activityScope?: string;
   step?: (tool: string, target?: string, origin?: "buzz") => void;
+  action?: (eventId: string) => void;
   acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
   accepted?: () => void;
   superseded?: () => void;
@@ -93,6 +95,11 @@ export type ClaudeLaunch = Readonly<{
   hook?: ClaudeHook;
   /** The agent it works for: the `buzz` it runs acts as that agent. */
   agent?: Readonly<{ pubkey: string; relay: string }>;
+  /** Whether the env it starts with sets custom headers (the host's
+   * presence-only check); absent where the host has none. */
+  inheritedHeaders?: () => Promise<boolean>;
+  /** The computer as `uname -sm` names it, for the protected release. */
+  platform?: () => Promise<string>;
 }>;
 
 /** Answers the in-process server's JSON-RPC for the conversation a process
@@ -163,32 +170,17 @@ export const ENV: Readonly<Record<string, string | null>> = {
   CLAUDE_PID: null,
 };
 
-/** How long `claude.sh`'s inherited-headers check may take. */
+/** How long the inherited-headers check may take. */
 const INHERITED_CHECK_MS = 15_000;
 /** How long a turn or compaction waits on one attribution control call
  * before going on unattributed. */
 const ATTRIBUTION_CALL_MS = 5_000;
 
-/** Whether the env `spawn` starts Claude with sets its custom headers, from
- * `claude.sh`'s presence-only check; undefined when the check fails. */
-async function setsInheritedHeaders(spawn: Spawn) {
-  let answer = "";
-  try {
-    const check = await spawn("inherited-headers", {
-      env: ENV,
-      onStdout: (data) => {
-        answer += data;
-      },
-    });
-    const timer = setTimeout(() => void check.kill(), INHERITED_CHECK_MS);
-    const code = await check.exited;
-    clearTimeout(timer);
-    if (code !== 0) return undefined;
-  } catch {
-    return undefined;
-  }
-  const presence = answer.trim();
-  return presence === "set" ? true : presence === "unset" ? false : undefined;
+/** What `check` says of the env Claude starts with; undefined when it fails
+ * or there is none. */
+async function setsInheritedHeaders(check?: () => Promise<boolean>) {
+  if (!check) return undefined;
+  return until(check(), undefined, INHERITED_CHECK_MS).catch(() => undefined);
 }
 
 export class ClaudeProcess {
@@ -332,7 +324,9 @@ export class ClaudeProcess {
     launch.protection?.gate.assertAvailable();
     const security = launch.protection;
     const pinned =
-      security || launch.pinned ? await protectedRuntime(spawn) : undefined;
+      security || launch.pinned
+        ? await protectedRuntime(launch.platform)
+        : undefined;
     let claude: ClaudeProcess | undefined;
     const early: string[] = [];
     const earlyErrors: string[] = [];
@@ -489,7 +483,8 @@ export class ClaudeProcess {
     claude.protection = launch.protection;
     // Checked once, only when Buzz first attributes this process.
     let inherited: Promise<boolean | undefined> | undefined;
-    claude.inherited = () => (inherited ??= setsInheritedHeaders(spawn));
+    claude.inherited = () =>
+      (inherited ??= setsInheritedHeaders(launch.inheritedHeaders));
     claude.resuming = !!launch.resume;
     claude.protectedInstructions = launch.systemPrompt ?? "";
     for (const data of earlyErrors) claude.readError(data);
@@ -982,6 +977,7 @@ export class ClaudeProcess {
   /** The session's context size, from its model calls' usage. */
   private context = new ContextMeter();
   private readonly activeReceipts = new Map<string, ActivityReceipt>();
+  private readonly actions = new Set<string>();
   private handle(message: Message) {
     // The CLI may emit a tool callback before its asynchronous transcript write.
     // Keep native protocol evidence alongside persisted history, without replacing it.
@@ -1098,6 +1094,28 @@ export class ClaudeProcess {
       // Each model call's usage, repeated on each of its content blocks. A
       // subagent's calls have their own context.
       if (!message.parent_tool_use_id) this.context.report(callSize(message));
+      const content = (message.message as { content?: unknown } | undefined)
+        ?.content;
+      // Child events can outlive the request that started them.
+      if (
+        !message.parent_tool_use_id &&
+        message.isReplay !== true &&
+        Array.isArray(content)
+      ) {
+        for (const block of content) {
+          const id =
+            block?.type === "tool_use" && typeof block.id === "string"
+              ? `tool:${block.id}`
+              : (block?.type === "text" || block?.type === "thinking") &&
+                  typeof message.uuid === "string"
+                ? `message:${message.uuid}`
+                : undefined;
+          if (typeof id !== "string" || !id || this.actions.has(id)) continue;
+          this.actions.add(id);
+          if (this.activeReceipts.size === 1 && !this.stopping)
+            this.activeReceipts.values().next().value?.action?.(id);
+        }
+      }
       const step = stepLabel(message);
       if (step)
         for (const receipt of this.activeReceipts.values())

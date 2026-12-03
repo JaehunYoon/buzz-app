@@ -4,6 +4,7 @@ import { byteSize } from "./budget";
 import type { ChannelQueries } from "./contracts";
 import type { RelayEvent, ReadFilter } from "./events";
 import type { RelayReader } from "./reader";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const mentionKinds = [9, 40002];
 const cursorOf = (event: RelayEvent) => ({
@@ -90,7 +91,7 @@ export function createInboxFeed({
     );
   };
   function project(events: readonly RelayEvent[]) {
-    return Object.freeze(
+    return freezeArray(
       events.filter(
         (event) => mentionKinds.includes(event.kind) && admitted(event),
       ),
@@ -165,7 +166,7 @@ export function createInboxFeed({
             const ids = project(events).map((event) => event.id);
             if (ids.length)
               publish({
-                incomplete: Object.freeze([
+                incomplete: freezeArray([
                   ...new Set([...snapshot.incomplete, ...ids]),
                 ]),
               });
@@ -228,7 +229,7 @@ export function createInboxFeed({
     publish({ status: "idle", incomplete, error: undefined });
   }
   const retainedIncomplete = () =>
-    Object.freeze(snapshot.incomplete.filter((id) => retainedEvent(id)));
+    freezeArray(snapshot.incomplete.filter((id) => retainedEvent(id)));
   return Object.freeze({
     reactions,
     snapshot: () => snapshot,
@@ -242,6 +243,7 @@ export function createInboxFeed({
       work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve()),
     refresh,
     stale() {
+      reactions.stale();
       epoch++;
       controller?.abort();
       controller = undefined;

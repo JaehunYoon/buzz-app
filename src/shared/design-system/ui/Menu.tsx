@@ -111,6 +111,8 @@ type PopupProps = Omit<ComponentProps<typeof BaseMenu.Popup>, "className"> &
     children: ReactNode;
     /** Compact is for short action lists; larger choices retain panel corners. */
     size?: "compact" | "default" | "wide";
+    /** Show context actions immediately when opened without a context trigger. */
+    contextActions?: boolean;
   };
 
 function PositionedPopup({
@@ -120,6 +122,7 @@ function PositionedPopup({
   children,
   collisionAvoidance,
   collisionPadding = 8,
+  contextActions,
   size = "default",
   side = "bottom",
   sideOffset = 4,
@@ -150,7 +153,7 @@ function PositionedPopup({
           finalFocus={focus.finalFocus}
           data-buzz-ui=""
           data-size={size}
-          data-context-menu={contextMenu || undefined}
+          data-context-menu={contextMenu || contextActions || undefined}
           className="buzz-menu-popup text-body-sm"
         >
           {children}
