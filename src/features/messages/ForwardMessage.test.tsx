@@ -217,6 +217,9 @@ function setup({
     ),
   };
   const messages = {
+    forwardChecksEmoji: vi.fn<RelaySession["messages"]["forwardChecksEmoji"]>(
+      () => emoji,
+    ),
     forwardProblem: vi.fn<RelaySession["messages"]["forwardProblem"]>(
       () => undefined,
     ),
@@ -1314,4 +1317,39 @@ it("reports a refused Copy as forward in a toast, and leaves the button's label 
   expect(refusal.closest(".buzz-toast")).not.toBeNull();
   expect(copy).toHaveTextContent(/^Copy as forward$/);
   expect(copyStatus()).toBe("");
+});
+
+it("confirms a custom emoji again on Send, so one deleted after the preview is refused", async () => {
+  const user = userEvent.setup();
+  const { messages, catalog, operations } = setup({ emoji: true });
+  // The preview's check passed; the set is deleted before Send.
+  let deleted = false;
+  let reads = 0;
+  catalog.verify.mockImplementation(async () => {
+    reads++;
+    if (reads > 1) deleted = true;
+    Object.assign(catalog.snapshot(), { verifiedAt: Date.now() });
+    catalog.change();
+  });
+  messages.forward.mockImplementation(() => {
+    if (deleted)
+      throw new Error(
+        "This message contains a custom emoji that was removed, so it can’t be forwarded. Copy its link instead.",
+      );
+    return "f".repeat(64);
+  });
+  await choose(user);
+  expect(catalog.verify).toHaveBeenCalledOnce();
+  await user.click(
+    screen.getByRole("button", { name: "Forward to Avery Chen" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "custom emoji that was removed",
+  );
+  // Send's own fresh read came first, then the guard refused.
+  expect(catalog.verify).toHaveBeenCalledTimes(2);
+  expect(catalog.verify.mock.invocationCallOrder[1] ?? Infinity).toBeLessThan(
+    messages.forward.mock.invocationCallOrder[0] ?? 0,
+  );
+  expect(operations()).toEqual([]);
 });

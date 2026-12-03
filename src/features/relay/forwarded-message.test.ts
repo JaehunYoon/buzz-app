@@ -594,7 +594,7 @@ it("refuses a relay-hosted emoji no confirmed community set publishes, while che
   }));
   expect(
     checking.messages.forwardProblem("destination", checking.row, "Author", ""),
-  ).toMatch(/Checking this message’s custom emoji/);
+  ).toMatch(/Still checking this message’s custom emoji/);
   const failed = setup([emojiSource()], true, new Map(), () => ({
     state: "error",
     message: "Couldn’t check this message’s custom emoji.",
@@ -622,4 +622,22 @@ it("a published emoji hash does not admit the same hash as a Markdown image with
   expect(messages.forwardProblem("destination", row, "Author", "")).toMatch(
     /attachment that can’t be forwarded/,
   );
+});
+it("asks for a catalog check only for relay-hosted custom emoji, as the send guard does", () => {
+  const relay = setup([emojiSource()]);
+  expect(relay.messages.forwardChecksEmoji(relay.row, "Author")).toBe(true);
+  const external = setup([
+    eventDto(
+      message(author, "private-source", "Hi :wave:", 100, [
+        ["emoji", "wave", "https://example.org/wave.png"],
+      ]),
+    ),
+  ]);
+  expect(external.messages.forwardChecksEmoji(external.row, "Author")).toBe(
+    false,
+  );
+  // With no catalog check needed, the guard never consults one.
+  expect(
+    external.messages.forwardProblem("destination", external.row, "Author", ""),
+  ).toBe(undefined);
 });

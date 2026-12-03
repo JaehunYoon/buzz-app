@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
+import { confirmForwardEmoji } from "./resolve-forward";
 import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
@@ -3816,6 +3817,25 @@ function Composer({
           }
         }
       }
+      // The preview's custom emoji check can be up to a minute old: confirm
+      // relay-hosted emoji with a fresh read before a main-window forward is
+      // admitted. Detached and queued forwards confirm when they resolve.
+      const mainSession = fullSession(session);
+      const confirmEmoji = (signal: AbortSignal) =>
+        captured.forward && mainSession && forwarded.row
+          ? confirmForwardEmoji(
+              mainSession,
+              forwarded.row,
+              forwarded.name,
+              signal,
+              15_000,
+            )
+          : Promise.resolve();
+      if (captured.forward && mainSession && forwarded.row) {
+        setSending(true);
+        setError(undefined);
+        await confirmEmoji(attempt.signal);
+      }
       attempt.signal.throwIfAborted();
       if (attachments.store.snapshot().some((item) => item.status === "error"))
         return;
@@ -4118,6 +4138,9 @@ function Composer({
           },
           capturedAttachments,
           async (uploaded) => {
+            // Uploads can outlast the confirmation above, and this job
+            // outlives the composer, so its check has only the bound.
+            await confirmEmoji(new AbortController().signal);
             // Report a synchronous publication before the new row can render.
             const result = publish(uploaded);
             const sent = typeof result === "string" ? result : await result;

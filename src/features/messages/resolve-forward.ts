@@ -1,5 +1,6 @@
 import { isPrivateForwardSource } from "./is-private-forward-source";
 import { snapshotMessage } from "../relay/forwarded-message";
+import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { FORWARD_EMOJI_FRESH_MS } from "../relay/emoji-directory";
 import { splitPartition } from "../relay/partition";
@@ -86,8 +87,13 @@ export async function resolveForward(
     );
     // A detached composer keeps this one answer, so settle the custom emoji
     // check first rather than returning a transient "checking".
-    if (prepared.snapshot.emoji?.length)
-      await settleEmojiCheck(session, signal, emojiTimeoutMs);
+    await confirmForwardEmoji(
+      session,
+      prepared.row,
+      name,
+      signal,
+      emojiTimeoutMs,
+    );
     return {
       row: prepared.row,
       name,
@@ -106,6 +112,21 @@ export async function resolveForward(
 }
 export type ResolvedForward = Awaited<ReturnType<typeof resolveForward>>;
 
+/** Before a forward is admitted or previewed: when it carries relay-hosted
+ * custom emoji (the same test the send guard applies), confirm the catalog
+ * with a fresh read. Externally hosted emoji never wait on it. */
+export function confirmForwardEmoji(
+  session: RelaySession,
+  row: ChannelMessage,
+  authorName: string,
+  signal: AbortSignal,
+  timeoutMs?: number,
+): Promise<void> {
+  signal.throwIfAborted();
+  return session.messages.forwardChecksEmoji(row, authorName)
+    ? settleEmojiCheck(session, signal, timeoutMs)
+    : Promise.resolve();
+}
 /** Verify the community emoji catalog, then wait until this check confirms
  * it or fails for good; transient failures keep the catalog's own backoff.
  * No deadline by default: a detached composer keeps this one answer, so it

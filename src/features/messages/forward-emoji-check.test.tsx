@@ -3,7 +3,8 @@ import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { RelaySession } from "../relay/session";
 import { FORWARD_EMOJI_FRESH_MS } from "../relay/emoji-directory";
-import { settleEmojiCheck } from "./resolve-forward";
+import { confirmForwardEmoji, settleEmojiCheck } from "./resolve-forward";
+import type { ChannelMessage } from "../relay/contracts";
 import { useForwardEmojiCheck } from "./use-forward-emoji-check";
 
 /** A stand-in catalog: verify() starts a read; change() publishes its result. */
@@ -129,4 +130,39 @@ it("an open forward re-verifies once its confirmation goes stale", () => {
   } finally {
     vi.useRealTimers();
   }
+});
+it("a forward with only externally hosted emoji never waits on the catalog", async () => {
+  const { emoji, session } = catalog({
+    status: "error",
+    error: "offline",
+    transient: true,
+  });
+  const checks = vi.fn(() => false);
+  Object.assign(session, { messages: { forwardChecksEmoji: checks } });
+  const row = {} as ChannelMessage;
+  await confirmForwardEmoji(
+    session,
+    row,
+    "Author",
+    new AbortController().signal,
+  );
+  expect(checks).toHaveBeenCalledWith(row, "Author");
+  expect(emoji.verify).not.toHaveBeenCalled();
+  // Relay-hosted emoji wait for this check's fresh read.
+  checks.mockReturnValue(true);
+  let done = false;
+  const waiting = confirmForwardEmoji(
+    session,
+    row,
+    "Author",
+    new AbortController().signal,
+  ).then(() => {
+    done = true;
+  });
+  await Promise.resolve();
+  expect(emoji.verify).toHaveBeenCalledOnce();
+  expect(done).toBe(false);
+  emoji.change(ready());
+  await waiting;
+  expect(done).toBe(true);
 });
