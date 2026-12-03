@@ -10,7 +10,10 @@ import {
   useState,
 } from "react";
 import { SidebarRightIcon, XIcon } from "../../shared/design-system/icons";
-import { behindModal, OverlayPortalProvider } from "../../shared/design-system/overlayLayer";
+import {
+  behindModal,
+  OverlayPortalProvider,
+} from "../../shared/design-system/overlayLayer";
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
@@ -117,19 +120,9 @@ function useDockGeometry(dock: HTMLElement, mounted: boolean) {
       "[data-details-sheet-surface]",
     );
     if (outer) observer?.observe(outer);
-    const opened =
-      outer && typeof MutationObserver !== "undefined"
-        ? new MutationObserver(update)
-        : undefined;
-    if (outer)
-      opened?.observe(outer, {
-        attributes: true,
-        attributeFilter: ["data-opened"],
-      });
     window.addEventListener("resize", update);
     return () => {
       observer?.disconnect();
-      opened?.disconnect();
       window.removeEventListener("resize", update);
     };
   }, [dock, mounted]);
@@ -816,31 +809,31 @@ export function ComposerSheet({
         >
           <div className={styles.content}>
             <OverlayPortalProvider value={sheetPopupContainer}>
-            <SheetHeader
-              title={title}
-              description={description}
-              leading={leading}
-              closeLabel={closeLabel}
-              material={containsComposer || readerOnly}
-              onMoveToTab={onMoveToTab}
-              spotlight={spotlight}
-              onSpotlightAnchor={onSpotlightAnchor}
-              covered={tall}
-            />
-            <div
-              className={`buzz-dialog-body ${styles.body}`}
-              data-sheet-body=""
-            >
-              <div className={styles.reader} key={readerKey}>
-                <SheetRevealContext.Provider
-                  value={quick ? handoff.reveal : undefined}
-                >
-                  <PanelHeadingContext value={readerOnly}>
-                    {children}
-                  </PanelHeadingContext>
-                </SheetRevealContext.Provider>
+              <SheetHeader
+                title={title}
+                description={description}
+                leading={leading}
+                closeLabel={closeLabel}
+                material={containsComposer || readerOnly}
+                onMoveToTab={onMoveToTab}
+                spotlight={spotlight}
+                onSpotlightAnchor={onSpotlightAnchor}
+                covered={tall}
+              />
+              <div
+                className={`buzz-dialog-body ${styles.body}`}
+                data-sheet-body=""
+              >
+                <div className={styles.reader} key={readerKey}>
+                  <SheetRevealContext.Provider
+                    value={quick ? handoff.reveal : undefined}
+                  >
+                    <PanelHeadingContext value={readerOnly}>
+                      {children}
+                    </PanelHeadingContext>
+                  </SheetRevealContext.Provider>
+                </div>
               </div>
-            </div>
             </OverlayPortalProvider>
           </div>
           {quick && (

@@ -5,6 +5,7 @@ const source = "11111111-1111-4111-8111-111111111111";
 const solo = "33333333-3333-4333-8333-333333333333";
 test.use({
   productionBroker: true,
+  olderPageDelayMs: 0,
   threadPlacement: "inline",
   channelIds: [source, solo],
   channelNames: { [source]: "launch", [solo]: "Planning" },
@@ -271,6 +272,10 @@ test("a temporary chat stacks on the inline thread it opens from, and its detail
   const detailsRow = sheet.locator(`[data-message-id="${details.id}"]`);
   await expect(detailsRow).toBeVisible();
   await page.mouse.move(0, 0);
+  // The latest long agent reply opens expanded by default.
+  await detailsRow
+    .getByRole("button", { name: "Show less", exact: true })
+    .click();
   await detailsRow
     .getByRole("button", { name: "Show more", exact: true })
     .click();
@@ -347,6 +352,28 @@ test("a private source names the agent and waits for consent before sharing", as
     chat.getByText("Private planning decision", { exact: true }),
   ).toBeVisible();
   expect(app.report.soloStarts).toHaveLength(1);
+  // The viewer can still read their own chat after losing access to its source.
+  const chatId = app.report.soloStarts[0].tags.find(([key]) => key === "h")[1];
+  const retained = app.soloAgentMessage(chatId, "Retained planning answer");
+  await expect(
+    chat.locator(`[data-message-id="${retained.id}"]`),
+  ).toBeVisible();
+  await chat.getByRole("button", { name: "Close", exact: true }).click();
+  app.removeViewer(solo);
+  await expect(
+    sidebar.getByRole("button", { name: "Planning", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Search Buzz", exact: true }).click();
+  const search = page.getByRole("dialog", { name: "Search Buzz" });
+  await search.getByRole("combobox").fill("Retained planning answer");
+  await search
+    .getByRole("option", { name: /Retained planning answer/ })
+    .click();
+  await expect(
+    page.locator(
+      `[data-channel-workspace="${chatId}"] [data-message-id="${retained.id}"]`,
+    ),
+  ).toBeInViewport();
 });
 
 test.describe("read-only source", () => {
