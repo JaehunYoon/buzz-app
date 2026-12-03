@@ -92,8 +92,13 @@ const profiles = new Map<string, Profile>([
   ]),
 ]);
 const dmId = "00000000-0000-4000-8000-000000000003";
+let channelListReady = !new URLSearchParams(location.search).has(
+  "coldChannelList",
+);
 const channelList = {
-  status: "ready" as const,
+  get status() {
+    return channelListReady ? ("ready" as const) : ("loading" as const);
+  },
   channels: [
     {
       id: destination.channelId,
@@ -128,7 +133,13 @@ const lifecycleEvent = (kind: number, at: number) => ({
   pubkey: kind === 48101 ? viewer : lifecycleCreator,
   kind,
   created_at: at,
-  content: JSON.stringify({ ephemeral_channel_id: lifecycleRoom }),
+  content: JSON.stringify({
+    ephemeral_channel_id: lifecycleRoom,
+    ...(kind === 48100 &&
+      new URLSearchParams(location.search).has("inlineTranscript") && {
+        transcripts_in_origin: true,
+      }),
+  }),
   tags: [
     ["h", lifecycleParent],
     ["p", lifecycleCreator],
@@ -267,11 +278,12 @@ const session = {
         ? { ...room, ...(endedAt ? { archived: true as const } : {}) }
         : channelList.channels.find((c) => c.id === id),
     refer(id: string) {
-      if (id === roomId && !roomMetadataReady)
-        finishRoomLookup = () => {
-          roomMetadataReady = true;
-          for (const listener of channelListeners) listener();
-        };
+      if (id !== roomId || roomMetadataReady || !channelListReady) return;
+      stats.roomLookups++;
+      finishRoomLookup = () => {
+        roomMetadataReady = true;
+        for (const listener of channelListeners) listener();
+      };
       return () => {
         finishRoomLookup = undefined;
       };
@@ -399,6 +411,7 @@ let uploadGate: Promise<void> | undefined;
 let releaseUpload: (() => void) | undefined;
 let receive = (_: HuddleUpdate) => {};
 const stats = {
+  roomLookups: 0,
   invited: [] as string[],
   uploadWaiting: 0,
   layoutWaiting: 0,
@@ -595,6 +608,7 @@ declare global {
     huddleFixture: {
       stats: typeof stats;
       connect(): void;
+      settleChannelList(): void;
       recoverRoomLookup(): void;
       request(room?: string): void;
       holdUpload(): void;
@@ -621,6 +635,10 @@ window.huddleFixture = {
   },
   stats,
   connect: () => connect(),
+  settleChannelList() {
+    channelListReady = true;
+    for (const listener of channelListeners) listener();
+  },
   recoverRoomLookup: () => finishRoomLookup?.(),
   request: (room = roomId) => {
     lifecycleRoom = room;

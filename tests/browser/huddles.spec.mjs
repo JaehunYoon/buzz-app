@@ -994,11 +994,15 @@ test("the originating card opens a dedicated Huddle channel without joining audi
   page,
 }) => {
   await page.goto(
-    `${origin}/tests/fixtures/huddles.html?chrome&roomTranscript&coldRoom`,
+    `${origin}/tests/fixtures/huddles.html?chrome&roomTranscript&coldRoom&coldChannelList`,
   );
   const card = page.getByRole("region", { name: "Huddle", exact: true });
   await expect(card.getByRole("button", { name: "Join" })).toBeVisible();
   await expect(card.getByRole("button", { name: "View chat" })).toHaveCount(0);
+  await page.evaluate(() => window.huddleFixture.settleChannelList());
+  await expect
+    .poll(() => page.evaluate(() => window.huddleFixture.stats.roomLookups))
+    .toBe(1);
   await page.evaluate(() => window.huddleFixture.recoverRoomLookup());
   await card.getByRole("button", { name: "View chat", exact: true }).click();
   await expect(
@@ -1007,6 +1011,20 @@ test("the originating card opens a dedicated Huddle channel without joining audi
       .getByText("Let’s keep our notes here while we talk."),
   ).toBeVisible();
   expect(await page.evaluate(() => window.huddleFixture.stats.opens)).toBe(0);
+});
+
+test("a legacy Huddle with inline transcripts skips the room lookup", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?chrome&inlineTranscript&coldRoom`,
+  );
+  const card = page.getByRole("region", { name: "Huddle", exact: true });
+  await expect(card.getByRole("button", { name: "Join" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "View chat" })).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.huddleFixture.stats.roomLookups),
+  ).toBe(0);
 });
 
 // The chat opens beside the call and shares its messages with the saved panel.

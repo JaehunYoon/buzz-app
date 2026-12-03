@@ -67,6 +67,12 @@ export function HuddleCard({
     roomMetadata,
     roomMetadata,
   );
+  const isChannelListReady = () => channels.list().status === "ready";
+  const channelListReady = useSyncExternalStore(
+    channels.subscribeList,
+    isChannelListReady,
+    isChannelListReady,
+  );
   const current =
     call.room === room &&
     call.destination?.scope === connection.scope &&
@@ -107,9 +113,14 @@ export function HuddleCard({
   const active =
     !ended && start <= now && (current || (loaded && now - start < 3600));
   const finished = ended || (loaded && !active);
+  // Only legacy lifecycle rows use inlineTranscripts to identify origin mode.
+  const legacyOrigin =
+    message.huddle?.inlineTranscripts && !message.huddle.threaded;
   const lookupRoom =
     !!open &&
+    channelListReady &&
     !transcription &&
+    !legacyOrigin &&
     (active || (finished && message.huddle?.threaded === true));
   useEffect(() => {
     if (room && lookupRoom) return channels.refer?.(room);
