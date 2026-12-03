@@ -1,13 +1,6 @@
-# Makes Buzz's goose home and prints it. The plugin runs it as `bash -c` (see
-# home.ts) and starts every goose with the home as `GOOSE_PATH_ROOT`, so Buzz
-# agents' sessions stay out of the ones the user's other goose clients list.
-# goose keeps its config, data and state under that root. Buzz links in only
-# the config, so the provider, model and keys the user set up stay shared, and
-# never replaces a file in the way.
+# Makes and prints Buzz's goose home (`GOOSE_PATH_ROOT`, see home.ts), linking
+# in only the user's goose config and never replacing a file in the way.
 set -eu
-
-# Shared by every Buzz build on this computer, as before, when Buzz used the
-# user's goose home.
 if [ "$(uname)" = Darwin ]; then
   home="$HOME/Library/Application Support/Buzz/goose-home"
 else

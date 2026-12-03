@@ -8,4 +8,4 @@ Create agents that run Goose and answer you in Buzz. Each conversation continues
 2. Configure access to your chosen provider. Buzz includes the Goose executable.
 3. Mention your agent in a conversation to give it work.
 
-Buzz runs goose in its own goose home (`~/Library/Application Support/Buzz/goose-home` on macOS, `~/.local/share/buzz/goose-home` on Linux), so your agents' sessions don't appear in the goose app or `goose session list`. That home links to your goose config, so the providers, models and keys you set up in goose stay shared.
+Your agents' sessions stay out of the goose app, in Buzz's own goose home, which shares your goose config.

@@ -26,15 +26,9 @@ describe("goose-home.sh", () => {
     // Run again, it keeps what's there, even a folder in the link's place.
     expect(run(home)).toBe(root);
     const other = realpathSync(mkdtempSync(join(tmpdir(), "goose-home-")));
-    mkdirSync(
-      join(
-        other,
-        process.platform === "darwin"
-          ? "Library/Application Support/Buzz/goose-home/config"
-          : ".local/share/buzz/goose-home/config",
-      ),
-      { recursive: true },
-    );
+    mkdirSync(join(other, root.slice(home.length), "config"), {
+      recursive: true,
+    });
     expect(() => run(other)).not.toThrow();
   });
 });

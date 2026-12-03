@@ -72,21 +72,18 @@ fails; rerun after the turn ends.
 
 ## Goose
 
-The viewer doesn't read Goose sessions. Buzz runs goose in its own goose
-home, apart from the user's, so its sessions stay out of other goose clients.
-On macOS they're in
-`~/Library/Application Support/Buzz/goose-home/data/sessions/sessions.db`
-(elsewhere, `~/.local/share/buzz/goose-home/data/...`), with
-`session_type = 'acp'`. To find one by a Buzz event ID:
+The viewer doesn't read Goose sessions. Buzz keeps them in its own goose home,
+`~/Library/Application Support/Buzz/goose-home` on macOS
+(`~/.local/share/buzz/goose-home` elsewhere), with `session_type = 'acp'`. To
+find one by a Buzz event ID:
 
 ```sh
-db="$HOME/Library/Application Support/Buzz/goose-home/data/sessions/sessions.db"
-sqlite3 -readonly "$db" \
+export GOOSE_PATH_ROOT="$HOME/Library/Application Support/Buzz/goose-home"
+sqlite3 -readonly "$GOOSE_PATH_ROOT/data/sessions/sessions.db" \
   "SELECT DISTINCT s.id, s.created_at FROM sessions s
    JOIN messages m ON m.session_id = s.id
    WHERE s.session_type = 'acp' AND m.content_json LIKE '%<event-id>%';"
-GOOSE_PATH_ROOT="$HOME/Library/Application Support/Buzz/goose-home" \
-  goose session export --session-id <id> --format html -o session.html
+goose session export --session-id <id> --format html -o session.html
 ```
 
 HTML export needs a Goose build newer than v1.53.0.
