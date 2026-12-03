@@ -30025,6 +30025,10 @@ describe("saved wakes", () => {
   const guard = { current: () => true, recover: true as const };
   const never = () => new Promise<void>(() => {});
   type Answer = NonNullable<AgentType<Config>["run"]>;
+  const declined: Answer = async (d) => {
+    await d.dispatching?.({ payload: "input" });
+    d.dropWake?.("unsupported");
+  };
   /** A harness that marks its handoff and settles it by its receipt, one
    * whose turn ending proves it, and one that does not resume. */
   const tiers = {
@@ -30137,7 +30141,7 @@ describe("saved wakes", () => {
         await second.ctx.fiber.dispose();
       });
 
-      it("never sends again after a crash once its handoff was marked, and retries it only when the owner asks, once, on the same route", async () => {
+      it("shows an uncertain handoff after restart and refuses to resend it", async () => {
         const first = await start(tier, memoryStorage(), async (d) => {
           if (tier === "keyed") await d.dispatching?.({ payload: "input" });
           d.workingUntil(never());
@@ -30150,6 +30154,16 @@ describe("saved wakes", () => {
         );
         const storage = crashed(first.storage);
         await first.ctx.fiber.dispose();
+        if (tier === "keyed") {
+          const ledger = new WakeLedger(storage);
+          const [parent] = await ledger.load(bot);
+          if (!parent?.record) throw new Error("Missing wake");
+          await ledger.prepare({
+            ...parent.record,
+            occurrence: `retry:${wake.occurrence}`,
+            retryOf: parent.id,
+          });
+        }
         const second = await start(tier, storage);
         await vi.waitFor(() =>
           expect(
@@ -30163,6 +30177,7 @@ describe("saved wakes", () => {
           plugin: "example",
           channel,
           root: wake.root,
+          uncertain: true,
         });
         await expect(
           second.plugin.agents.wake(bot, wake, guard),
@@ -30170,29 +30185,12 @@ describe("saved wakes", () => {
           status: "dropped",
           reason: "interrupted",
         });
-        const id = interrupted?.id ?? "";
-        await Promise.all([
-          second.service.retryInterruptedWake(bot, id),
-          second.service.retryInterruptedWake(bot, id).catch(() => {}),
-        ]);
-        await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
-        expect(second.run.mock.calls[0]?.[0].trigger).toMatchObject({
-          type: "plugin",
-          channel,
-          root: wake.root,
-          text: wake.text,
-          occurrence: "retry:check:pr-1",
-          retryOf: id,
-        });
-        await vi.waitFor(() =>
-          expect(wakeStates(second.storage)).resolves.toEqual(
-            expect.arrayContaining([
-              { occurrence: "check:pr-1", state: "interrupted" },
-              { occurrence: "retry:check:pr-1", state: "completed" },
-            ]),
-          ),
-        );
-        expect(second.service.snapshot().interrupted).toEqual([]);
+        await expect(
+          second.service.retryInterruptedWake(bot, interrupted?.id ?? ""),
+        ).rejects.toThrow("Delivery uncertain");
+        second.service.resumeInterrupted();
+        await settle();
+        expect(second.run).not.toHaveBeenCalled();
         await second.ctx.fiber.dispose();
       });
     },
@@ -30466,7 +30464,7 @@ describe("saved wakes", () => {
     await f.ctx.fiber.dispose();
   });
 
-  it("shows an explicitly retryable wake after an interruption write fails", async () => {
+  it("shows an uncertain wake after an interruption write fails", async () => {
     vi.useFakeTimers();
     const { store, when } = gated();
     const f = await start("keyed", store, async (d) => {
@@ -30489,7 +30487,9 @@ describe("saved wakes", () => {
     });
     expect(failed).toBe(true);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(f.service.interruptedWakes(bot)).toHaveLength(1);
+    expect(f.service.interruptedWakes(bot)).toMatchObject([
+      { uncertain: true },
+    ]);
     expect(f.run).toHaveBeenCalledOnce();
     await f.ctx.fiber.dispose();
   });
@@ -30780,14 +30780,11 @@ describe("saved wakes", () => {
   });
 
   it("retries independently of a plugin occurrence with the same display name", async () => {
-    const first = await start("keyed", memoryStorage(), async (d) => {
-      await d.dispatching?.({ payload: "input" });
-      d.workingUntil(never());
-    });
+    const first = await start("keyed", memoryStorage(), declined);
     void first.plugin.agents.wake(bot, wake, guard);
     await vi.waitFor(() =>
       expect(wakeStates(first.storage)).resolves.toEqual([
-        { occurrence: wake.occurrence, state: "dispatching" },
+        { occurrence: wake.occurrence, state: "interrupted" },
       ]),
     );
     const storage = crashed(first.storage);
@@ -30823,14 +30820,11 @@ describe("saved wakes", () => {
 
   it("keeps an interrupted parent hidden after its completed retry ages out", async () => {
     vi.useFakeTimers();
-    const first = await start("keyed", memoryStorage(), async (d) => {
-      await d.dispatching?.({ payload: "input" });
-      d.workingUntil(never());
-    });
+    const first = await start("keyed", memoryStorage(), declined);
     void first.plugin.agents.wake(bot, wake, guard);
     await vi.waitFor(() =>
       expect(wakeStates(first.storage)).resolves.toEqual([
-        { occurrence: wake.occurrence, state: "dispatching" },
+        { occurrence: wake.occurrence, state: "interrupted" },
       ]),
     );
     const storage = crashed(first.storage);
@@ -30895,16 +30889,13 @@ describe("saved wakes", () => {
     "keeps owner plugin retries actionable after %s",
     async (failure) => {
       const source = Object.freeze({ id: "reminders", revision: "one" });
-      const first = await start("keyed", memoryStorage(), async (d) => {
-        await d.dispatching?.({ payload: "input" });
-        d.workingUntil(never());
-      });
+      const first = await start("keyed", memoryStorage(), declined);
       void first.ctx
         .extend({ pluginOwner: source })
         .agents.wake(bot, wake, guard);
       await vi.waitFor(() =>
         expect(wakeStates(first.storage)).resolves.toEqual([
-          { occurrence: wake.occurrence, state: "dispatching" },
+          { occurrence: wake.occurrence, state: "interrupted" },
         ]),
       );
       const { store, when } = gated(crashed(first.storage));
@@ -31351,7 +31342,6 @@ describe("saved timer occurrences", () => {
     "retries a %s timer with a new wake ID and its original conversation and content",
     async (change) => {
       const { store: storage, when } = gated();
-      const stopping = runnerGate();
       const identities: AgentIdentity[] = [];
       const first = await setup({
         storage,
@@ -31359,7 +31349,7 @@ describe("saved timer occurrences", () => {
         wakeReceipts: true,
         answer: async (d) => {
           await d.dispatching?.({ payload: "input" });
-          d.workingUntil(stopping.promise);
+          d.dropWake?.("unsupported");
         },
       });
       await first.service.create({ type: "example/echo", name: "Echo" });
@@ -31391,11 +31381,10 @@ describe("saved timer occurrences", () => {
         saving.resolve();
       }
       await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
-      await expect(states(storage)).resolves.toEqual(["dispatching"]);
+      await expect(states(storage)).resolves.toEqual(["interrupted"]);
       const original = first.run.mock.calls[0]?.[0].trigger;
       const saved = crashed(storage);
       await first.ctx.fiber.dispose();
-      stopping.resolve();
 
       const second = await setup({ storage: saved, identities });
       await vi.waitFor(() =>

@@ -4642,8 +4642,8 @@ export class CodexRuntime {
       this.status(
         request.agent.key,
         sessionKey,
-        "Interrupted, retry?",
-        "A crash left it unknown whether the model received a plugin's wake. It will not be sent again unless you retry it.",
+        "Delivery uncertain",
+        "Buzz couldn’t verify whether the reminder reached the agent. Check the conversation.",
       );
     } else request.dropWake?.(outcome.reason);
     return undefined;
@@ -4678,7 +4678,7 @@ export class CodexRuntime {
     );
   }
   /** Drops a keyed wake: a conflict is permanent and shown to the owner, any
-   * other failure leaves its outcome unknown and the wake retryable. */
+   * other failure leaves its outcome unknown. */
   private dropKeyed(request: Request, sessionKey: string, error: unknown) {
     if (error instanceof KeyedConflict) {
       request.dropWake?.("conflict");

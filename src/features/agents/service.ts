@@ -1018,12 +1018,13 @@ export type ConversationWake = Readonly<
     | { type: "attention" }
   )
 >;
-/** A saved wake whose handoff a crash left uncertain, as the owner is shown
- * it: never sent again unless the owner retries it. */
+/** A saved wake whose handoff or turn needs the owner's attention. */
 export type InterruptedWake = Readonly<{
-  /** The occurrence's id, to retry it by. */
+  /** The saved occurrence's ID. */
   id: string;
   occurrence: string;
+  /** Buzz cannot establish whether the original input reached the harness. */
+  uncertain?: true;
   /** The plugin that sent it, or the timer it is an occurrence of. */
   plugin?: string;
   timer?: string;
@@ -1195,8 +1196,7 @@ export type Delivery<Config = unknown> = Readonly<{
    * but is not yet running; `unavailable`: the outcome is unknown;
    * `conflict`: its key can never settle (it belongs to another thread or
    * other input), so it is never sent again; `interrupted`: it is unknown
-   * whether the model got it, so it is never sent again by itself and only
-   * the owner's retry sends it anew. */
+   * whether the model got it, so it cannot be retried. */
   dropWake?(
     reason:
       | "unsupported"
@@ -2287,8 +2287,8 @@ export type Agents = {
   /** Each mention an `interrupted` agent was working on, with its channel
    * when this device knows it. */
   interruptedTurns(agent: Agent): readonly InterruptedTurn[];
-  /** The saved wakes a crash left an `interrupted` agent handing over, which
-   * Resume retries, each as one new occurrence, and Don't resume forgets. */
+  /** Saved wakes with a failed or uncertain handoff. Resume retries known
+   * failures. Don't resume dismisses both kinds. */
   interruptedWakes(key: AgentKey): readonly InterruptedWake[];
   /** The saved wakes an `interrupted` agent was delivered whose turns a
    * crash left unfinished. They are never sent again by themselves; Resume

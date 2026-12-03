@@ -5366,7 +5366,7 @@ describe("keyed plugin wakes", () => {
     );
     expect(first.accepted).not.toHaveBeenCalled();
     expect(f.runtime.sessions(pubkey).map((view) => view.status)).toContain(
-      "Interrupted, retry?",
+      "Delivery uncertain",
     );
     const sent = wakes(f);
     expect(sent).toHaveLength(1);

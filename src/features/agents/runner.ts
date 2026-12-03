@@ -116,6 +116,7 @@ import { setAttention, type AgentRecord, type TimerProgress } from "./store";
 import {
   fenceTimer,
   failedRetry,
+  knownWakeFailure,
   recordId,
   revisionOf,
   stateOf,
@@ -410,8 +411,9 @@ function conversationWake(
 const shownWakes = (
   entries: readonly WakeEntry[],
 ): readonly InterruptedWake[] =>
-  entries.flatMap(({ id, record }) =>
-    record
+  entries.flatMap((entry) => {
+    const { id, record, outcome } = entry;
+    return record
       ? [
           {
             id,
@@ -421,10 +423,13 @@ const shownWakes = (
               : { timer: record.timer.slug }),
             ...(record.route.channel ? { channel: record.route.channel } : {}),
             ...(record.route.root ? { root: record.route.root } : {}),
+            ...(outcome?.state === "interrupted" && !knownWakeFailure(entry)
+              ? { uncertain: true as const }
+              : {}),
           },
         ]
-      : [],
-  );
+      : [];
+  });
 const channelOf = (event: RelayEvent) =>
   event.tags.find(([key]) => key === "h")?.[1];
 /** The key of the catch-up stream that `trigger`'s event is in. */
@@ -1108,10 +1113,13 @@ export class AgentRunners {
     const agent = this.host.ready(key);
     if (!runner || !agent || !this.runs(key))
       throw new Error("This copy of Buzz does not run that agent");
-    const record = [
-      ...this.host.wakes.interrupted(key),
-      ...this.host.wakes.unfinished(key),
-    ].find((entry) => entry.id === id)?.record;
+    const { wakes } = this.host;
+    const interrupted = wakes.interrupted(key).find((entry) => entry.id === id);
+    if (interrupted && !knownWakeFailure(interrupted))
+      throw new Error("Delivery uncertain. Check the conversation.");
+    const record =
+      interrupted?.record ??
+      wakes.unfinished(key).find((entry) => entry.id === id)?.record;
     if (!record)
       throw new Error("That wake is not interrupted, or was retried");
     const { retryAttempt: _, ...original } = record;
@@ -1137,7 +1145,6 @@ export class AgentRunners {
         },
       };
     }
-    const { wakes } = this.host;
     for (;;) {
       const prior = wakes.entry(key, recordId(retry));
       if (!prior || !failedRetry(prior)) break;
@@ -1160,7 +1167,9 @@ export class AgentRunners {
     for (const key of keys) {
       // A delivered wake's unfinished turn is only shown; Resume clears it.
       this.forgetWakes(key, this.host.wakes.unfinished(key));
-      for (const { id } of this.host.wakes.interrupted(key))
+      for (const { id } of this.host.wakes
+        .interrupted(key)
+        .filter(knownWakeFailure))
         void this.retryWake(key, id).catch((error) =>
           console.warn("An interrupted wake was not retried", error),
         );
@@ -3866,6 +3875,16 @@ export class AgentRunners {
     const { record } = entry;
     if (!record || stateOf(entry) !== "prepared" || this.inflight.has(entry.id))
       return;
+    if (record.retryOf) {
+      const parent = this.host.wakes.entry(agent.key, record.retryOf);
+      if (!knownWakeFailure(parent) && parent?.outcome?.state !== "accepted") {
+        void this.host.wakes
+          .cancel(agent.key, entry.id, "unavailable")
+          .then(() => this.host.interrupted.changed())
+          .catch(() => this.retryWakeLater(runner, entry.id));
+        return;
+      }
+    }
     const occurrence = { id: entry.id, anchor: record.anchor };
     if ("plugin" in record) {
       if (record.recover !== true && !record.retryOf) return;
@@ -5104,6 +5123,7 @@ export class AgentRunners {
       );
     };
     let claim: Promise<boolean> | undefined;
+    let handedOff = false;
     let ending = false;
     let claimFailed = false;
     let receipt: Promise<boolean> | undefined;
@@ -5199,7 +5219,9 @@ export class AgentRunners {
           });
         if (!(await claim)) return false;
         if (revision !== undefined) await this.host.changed(agent.key);
-        return !ending && current();
+        const allowed = !ending && current();
+        handedOff ||= allowed;
+        return allowed;
       },
       received,
       drop: (reason: WakeDropReason = "refused") => {
@@ -5232,8 +5254,17 @@ export class AgentRunners {
             this.host.interrupted.changed();
             return settle({ status: "dropped", reason: "conflict" });
           }
-          if (claimed || dropped === "interrupted") {
-            await wakes.interrupt(agent.key, id);
+          if (
+            claimed ||
+            dropped === "interrupted" ||
+            (dropped === "unsupported" && !record?.retryOf)
+          ) {
+            await wakes.interrupt(
+              agent.key,
+              id,
+              dropped === "unsupported" ||
+                (claimed === true && !handedOff && dropped !== "interrupted"),
+            );
             this.host.interrupted.changed();
             return settle({ status: "dropped", reason: "interrupted" });
           }

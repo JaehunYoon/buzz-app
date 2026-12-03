@@ -1068,7 +1068,21 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             communities={services.communities}
             relay={services.relay}
           />
-          <InterruptedNotice agents={services.agents} />
+          <InterruptedNotice
+            agents={services.agents}
+            openConversation={(agent, channelId, root) =>
+              void services.navigation.open({
+                version: 1,
+                kind: "conversation",
+                scope: {
+                  communityOrigin: communityDestination(agent.relay).url,
+                  viewer: agent.owner,
+                },
+                channelId,
+                ...(root ? { messageId: root, threadRootId: root } : {}),
+              })
+            }
+          />
           <ShellNotices notices={services.notices} plugins={plugins} />
           <MediaMenuDownloadNotice />
           <CreationReview agents={services.agents} />

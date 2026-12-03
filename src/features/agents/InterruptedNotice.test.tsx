@@ -28,6 +28,7 @@ function fake(
   turns: Readonly<Record<string, readonly InterruptedTurn[]>> = {},
   read: Agents["readInterrupted"] = async () => [],
   unfinished: readonly InterruptedWake[] = [],
+  wakes: readonly InterruptedWake[] = [],
 ) {
   let state: AgentsSnapshot = {
     status: "ready",
@@ -56,7 +57,8 @@ function fake(
     resumeInterrupted: vi.fn(forget),
     dismissInterrupted: vi.fn(forget),
     interruptedTurns: (agent: Agent) => turns[agent.key] ?? [],
-    interruptedWakes: () => [],
+    interruptedWakes: () => wakes,
+    openConversation: vi.fn(),
     unfinishedWakes: () => unfinished,
     retryInterruptedWake: vi.fn(async () => {}),
     readInterrupted: vi.fn(read),
@@ -64,6 +66,7 @@ function fake(
   render(
     <ToastProvider>
       <InterruptedNotice
+        openConversation={agents.openConversation}
         agents={
           agents as unknown as Parameters<typeof InterruptedNotice>[0]["agents"]
         }
@@ -122,6 +125,34 @@ it("lets the owner retry one delivered wake that was left unfinished", async () 
   fireEvent.click(await screen.findByRole("button", { name: "Retry wake" }));
   expect(agents.retryInterruptedWake).toHaveBeenCalledWith("Echo", wake.id);
   expect(agents.resumeInterrupted).not.toHaveBeenCalled();
+});
+
+it("opens the conversation without offering to resend an uncertain wake", async () => {
+  const wake = {
+    id: "wake-1",
+    occurrence: "test",
+    channel: "c1",
+    root: "a".repeat(64),
+    uncertain: true as const,
+  };
+  const agents = fake(["Echo"], {}, undefined, [], [wake]);
+  await screen.findByRole("dialog", { name: "Delivery uncertain" });
+  fireEvent.click(screen.getByRole("button", { name: "1 wake" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check conversation" }));
+  expect(agents.openConversation).toHaveBeenCalledWith(
+    expect.objectContaining({ key: "Echo" }),
+    wake.channel,
+    wake.root,
+  );
+  expect(screen.queryByRole("button", { name: /Retry|Resume/ })).toBeNull();
+});
+
+it("offers Retry wake for a confirmed handoff failure", async () => {
+  const wake = { id: "wake-2", occurrence: "test", timer: "watch/reminder" };
+  const agents = fake(["Echo"], {}, undefined, [], [wake]);
+  fireEvent.click(await screen.findByRole("button", { name: "1 wake" }));
+  fireEvent.click(screen.getByRole("button", { name: "Retry wake" }));
+  expect(agents.retryInterruptedWake).toHaveBeenCalledWith("Echo", wake.id);
 });
 
 const id = (n: number) => n.toString(16).padStart(64, "0");

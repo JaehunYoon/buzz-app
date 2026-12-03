@@ -97,7 +97,12 @@ type Outcome = Readonly<
       receipt?: Readonly<Record<string, string>>;
       at: number;
     }
-  | { state: "interrupted"; dismissed?: true; at: number }
+  | {
+      state: "interrupted";
+      handoffFailed?: true;
+      dismissed?: true;
+      at: number;
+    }
   | { state: "conflict"; detail: string; at: number }
 >;
 export type WakeState =
@@ -245,6 +250,13 @@ export function stateOf(entry: WakeEntry): WakeState {
   if (entry.claim?.state === "cancelled") return "cancelled";
   if (entry.claim) return "dispatching";
   return "prepared";
+}
+
+export function knownWakeFailure(entry: WakeEntry | undefined) {
+  return (
+    entry?.outcome?.state === "interrupted" &&
+    entry.outcome.handoffFailed === true
+  );
 }
 
 export function failedRetry(entry: WakeEntry) {
@@ -572,9 +584,10 @@ export class WakeLedger {
       at: Date.now(),
     });
   }
-  interrupt(agent: AgentKey, id: string) {
+  interrupt(agent: AgentKey, id: string, handoffFailed = false) {
     return this.add(agent, id, "outcome", {
       state: "interrupted",
+      ...(handoffFailed ? { handoffFailed: true } : {}),
       at: Date.now(),
     });
   }
