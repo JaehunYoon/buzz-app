@@ -1757,6 +1757,19 @@ function createQueue(session: RelaySession) {
           } catch {
             // An unreadable pause also fails this row's release.
           }
+          // A saved pause no row holds and no Stop here claims is left over:
+          // a new queue starts unpaused, in a new generation as when the
+          // queue empties.
+          if (
+            state?.paused &&
+            !pauses.has(entry.channelId) &&
+            !savedRows(entry.channelId)
+          )
+            state = {
+              ...state,
+              paused: false,
+              generation: state.generation + 1,
+            };
           // The `seq` first: a failed row save then leaves only a gap in it.
           if (state)
             try {

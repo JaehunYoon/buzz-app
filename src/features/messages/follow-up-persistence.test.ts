@@ -2932,6 +2932,35 @@ function deferredVoid() {
 }
 
 describe("Stop pause across windows and restarts", () => {
+  it("retires a saved pause no row holds before it queues a new message", async () => {
+    // A window closed, or its save failed, as the last held row left.
+    writeSavedPause(scope, "chat");
+    expect(followUpStorage(scope).load()).toEqual([]);
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, text: "Fresh" });
+    await admitted();
+    expect(h.queue.pauses().has("chat")).toBe(false);
+    expect(savedPause(scope, "chat")).toBe(false);
+    h.finish();
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+    expect(h.send.mock.calls[0]?.[1]).toBe("Fresh");
+  });
+
+  it("keeps a saved pause a waiting row of another window still holds", async () => {
+    followUpStorage(scope).save({ ...dmMessage, id: "held", createdAt: 1 });
+    writeSavedPause(scope, "chat");
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    h.enqueue({ ...dmMessage, text: "Behind" });
+    await admitted();
+    h.finish();
+    await releasesSettled(scope);
+    expect(h.queue.pauses().has("chat")).toBe(true);
+    expect(savedPause(scope, "chat")).toBe(true);
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
   it("keeps each successor held after overriding an unresolved handoff for one row", async () => {
     const storage = followUpStorage(scope);
     storage.save({ ...dmMessage, id: "second", createdAt: 2 });
