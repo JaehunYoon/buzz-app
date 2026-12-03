@@ -72,9 +72,10 @@ fails; rerun after the turn ends.
 
 ## Goose
 
-The viewer doesn't read Goose sessions. Buzz keeps them in its own goose home,
-`~/Library/Application Support/Buzz/goose-home` on macOS
-(`~/.local/share/buzz/goose-home` elsewhere), with `session_type = 'acp'`. To
+The viewer doesn't read Goose sessions. On macOS and Linux, Buzz keeps them in
+its own goose home, `~/Library/Application Support/Buzz/goose-home` on macOS
+(`~/.local/share/buzz/goose-home` on Linux); Windows keeps them in the user's
+goose home. They have `session_type = 'acp'`. To
 find one by a Buzz event ID:
 
 ```sh

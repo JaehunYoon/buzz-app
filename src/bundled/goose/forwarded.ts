@@ -1,7 +1,8 @@
 // One goose turn through the agent gateway: a generation of its own, opened at
 // the route the turn was dispatched with, given to a dedicated `goose-acp`
 // started on the generation's URL, never the shared one, and one session in
-// it. Nothing is retried: a turn that can't open, start or load fails. Every
+// it. Nothing is retried: a turn that can't open, start or load fails, but
+// one whose saved session goose no longer has starts a new one. Every
 // exit retires it in order (seal, interrupt, close, stop), and the generation
 // is closed only once its process has exited, so nothing of the turn runs on
 // after it, and no other turn's runs on its generation.
