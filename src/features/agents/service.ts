@@ -9338,15 +9338,19 @@ export class AgentsService extends Service implements Agents {
         state: "unavailable" as const,
         reason: "This agent left the community that keeps its config",
       };
-    const merge = this.types().find(
-      (type) => type.key === agent.type,
-    )?.syncedSettings;
-    if (!merge && isSynced(this.configStore, settings))
-      return {
-        ok: false as const,
-        state: "invalid" as const,
-        reason: "This agent type has no synced settings",
-      };
+    const type = this.types().find((type) => type.key === agent.type);
+    let merge = type?.syncedSettings;
+    if (settings && !merge && isSynced(this.configStore, settings)) {
+      const { head } = this.configStore.state(settings.subject);
+      if (!type || !head || settingsType(head) !== type.key)
+        return {
+          ok: false as const,
+          state: "invalid" as const,
+          reason: "This agent type has no synced settings",
+        };
+      // A harness change publishes its type even when its settings stay local.
+      merge = { schema: {}, withSynced: (config) => config };
+    }
     return resolveStart({
       store: this.configStore,
       local: local as object,

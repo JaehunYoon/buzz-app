@@ -130,7 +130,7 @@ import { NoTeamChannel, type TeamSent } from "./team-ops";
 import { importedTeamId } from "./config-channels";
 import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
 import { NoticesService, type ShownNotice } from "../notices/service";
-import { readTeams, writeTeams, type AgentRecord } from "./store";
+import { readTeams, writeRecord, writeTeams, type AgentRecord } from "./store";
 import { createPluginRequests } from "../../plugins/requests";
 import {
   createDeviceSettings,
@@ -5578,7 +5578,7 @@ describe("a type without synced settings", () => {
     channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
     type: "buzz.agent.settings",
   };
-  /** This device once had a synced settings revision of the agent. */
+  /** This device once had synced settings for the agent's previous harness. */
   const withHistory = () => {
     const storage = memoryStorage();
     const store = new AgentConfigStore(storage);
@@ -5588,8 +5588,8 @@ describe("a type without synced settings", () => {
         created_at: 1,
         content: JSON.stringify({
           version: 1,
-          agentType: "example/echo",
-          settings: {},
+          agentType: "example/previous",
+          settings: { model: "old-model" },
         }),
         tags: [["op", "create"]],
       },
@@ -5712,7 +5712,7 @@ describe("a type without synced settings", () => {
   });
 
   it.each(["local", "migrating"] as const)(
-    "refuses to start when settings are %s but this device had a synced revision",
+    "refuses to start when settings are %s but the confirmed revision names an earlier harness",
     async (mode) => {
       await refused(await mention(mode, withHistory()));
     },
@@ -12327,10 +12327,40 @@ describe("a turn closing or reloading the app stopped", () => {
   });
 
   it.each([true, false])(
-    "after a reopen, a harness that can't resume takes a switch-stopped mention (%s) and forgets one Buzz stopped",
+    "after reopening on a local-settings harness, completes only the switch-stopped request (%s)",
     async (switched) => {
       const asked = mention();
       const storage = memoryStorage() as AgentStore;
+      const subject: Subject = {
+        owner: echo.owner,
+        community: "https://relay.example.test",
+        subject: echo.pubkey,
+        channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
+        type: "buzz.agent.settings",
+      };
+      const store = new AgentConfigStore(storage);
+      store.markBound(subject);
+      store.applyRead(subject, store.capture(subject), {
+        kind: "head",
+        event: finalizeEvent(
+          {
+            kind: 45010,
+            created_at: 1,
+            content: JSON.stringify({
+              version: 1,
+              agentType: echo.type,
+              settings: {},
+            }),
+            tags: [["op", "update"]],
+          },
+          generateSecretKey(),
+        ) as RelayEvent,
+      });
+      await writeRecord(storage, {
+        pubkey: bot,
+        attention: {},
+        config: { reply: "Using the destination's saved settings" },
+      });
       await writeInterrupted(storage, bot, {
         [asked.id]: switched ? { channel, switched: true } : channel,
       });
@@ -12338,14 +12368,44 @@ describe("a turn closing or reloading the app stopped", () => {
         storage,
         identities: [echo],
         history: [asked],
+        answer: async ({ agent, config, trigger }) => {
+          if (trigger.type !== "mention") throw new Error("Expected a mention");
+          await agent.publish({
+            kind: 9,
+            content: config.reply,
+            tags: [
+              ["h", channel],
+              ["e", trigger.event.id, "", "reply"],
+            ],
+          });
+        },
       });
       await settle();
       expect(names(app.service.snapshot().interrupted)).toEqual(["Echo"]);
       app.service.resumeInterrupted();
-      await settle();
+      app.service.resumeInterrupted();
+      if (switched)
+        await vi.waitFor(() =>
+          expect(app.activity.reader.work()).toContainEqual(
+            expect.objectContaining({ messageId: asked.id, state: "done" }),
+          ),
+        );
       await settle();
       expect(resumedOf(app.run)).toEqual(
         switched ? ["Echo, go on (resumed)"] : [],
+      );
+      expect(await published(app.native, 9)).toEqual(
+        switched
+          ? [
+              expect.objectContaining({
+                content: "Using the destination's saved settings",
+                tags: [
+                  ["h", channel],
+                  ["e", asked.id, "", "reply"],
+                ],
+              }),
+            ]
+          : [],
       );
       expect(readInterrupted(storage)).toEqual({});
     },
