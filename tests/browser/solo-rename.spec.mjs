@@ -849,6 +849,9 @@ test.describe("plugin-owned Solo lifecycle", () => {
     await row.click();
     await expect(row).toHaveAttribute("aria-current", "page");
     await expect(composer(page)).toBeEnabled();
+    // Selecting the chat also closes New chat. Its leaving row can still shift
+    // this target between right-button mousedown and contextmenu.
+    await expect(sidebar(page).locator("[data-card-leaving]")).toHaveCount(0);
     await row.click({ button: "right" });
     await page
       .getByRole("menuitem", { name: "Delete chat", exact: true })
