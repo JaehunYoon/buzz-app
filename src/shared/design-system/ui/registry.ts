@@ -419,7 +419,13 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "Show a quiet item count, such as drafts, at the end of a navigation row.",
     behavior:
       "Image role with an exact spoken count; caps the visible number at 99+. Not interactive.",
-    variants: ["single digit", "multiple digits", "capped", "selected row"],
+    variants: [
+      "single digit",
+      "multiple digits",
+      "capped",
+      "selected row",
+      "corner",
+    ],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",
@@ -590,6 +596,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "avatar",
       "media",
       "bare (no background in any state; glyph-state toggles use 20px artwork at sm; row-revealed actions retain standard artwork sizing)",
+      "glyph (no background in any state; the icon is quiet at rest and full strength on hover, press or focus; for actions inside a row with its own hover)",
       "shape: inset (container radius minus inset via --control-inset-radius) | control (default, 10px) | round (avatar default) | row-end | squircle (prominent avatar edit action)",
       "size: xs (20px, 12px icon) | sm (default, 32px, 16px icon) | md (40px) | lg (52px)",
       "emoji: a glyph in place of the icon, at --size-emoji-inline",
@@ -668,9 +675,9 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     slug: "shimmer-text",
     name: "ShimmerText",
     purpose:
-      "Give a short live-work label, such as an agent's current step, a moving sheen while that work is live.",
+      "Give a short live-work label, such as an agent's current step, a glow from metadata to standard text while that work is live.",
     behavior:
-      "CSS-only decorative motion over subtle-to-standard text roles. Reduced motion shows plain text; the caller decides when work is live.",
+      "CSS-only crossfade between opaque text roles, animating only opacity so it stays on the compositor while agents work. Reduced motion and forced colors show plain text; the caller decides when work is live.",
     variants: ["active (default)", "inactive", "reduced motion"],
     status: "proposed",
     collection: "components",
@@ -707,6 +714,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "message",
       "link",
       "resolved preview",
+      "avatar",
       "loading",
       "unresolved",
     ],
@@ -715,7 +723,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     owner: "desktop-new Messages",
     source: "shared/design-system/ui/InlineChip.tsx",
     baseUi: [],
-    composes: ["preview-card"],
+    composes: ["preview-card", "avatar"],
   },
   {
     slug: "full-page-surface",
@@ -806,7 +814,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     purpose: "A compact filter field with a search cue and clear action.",
     behavior:
       "Base UI Field and Input; trailing actions sit after Clear inside the shared frame.",
-    variants: ["default", "capsule", "palette"],
+    variants: ["default", "capsule", "compact", "palette"],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",

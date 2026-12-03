@@ -26,22 +26,47 @@ function rootContext() {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("registers a versioned section under its owner and disposes it with the plugin", async () => {
+it("registers rows and custom cards from any plugin as one list of cards, disposed with the plugin", async () => {
   const root = rootContext();
   const registry = new SidebarSectionsService(root);
   const scope = root.extend({
     pluginOwner: { id: "example.plugin", revision: "one" },
   });
-  const fiber = scope.plugin((ctx) => ctx.sidebarSections?.register(section));
+  const Body = () => null;
+  const fiber = scope.plugin((ctx) => {
+    ctx.sidebarSections?.register(section);
+    ctx.sidebarSections?.registerCard?.({
+      id: "chart",
+      title: "Chart",
+      component: Body,
+    });
+    expect(() =>
+      ctx.sidebarSections?.registerCard?.({
+        id: "work",
+        title: "Taken",
+        icon: "T",
+        component: Body,
+      }),
+    ).toThrow();
+    expect(() =>
+      ctx.sidebarSections?.registerCard?.({
+        id: "bare",
+        title: "Bare",
+        icon: "B",
+      } as never),
+    ).toThrow();
+  });
   await fiber.await();
 
   expect(registry.snapshot()).toMatchObject([
     {
-      ...section,
+      id: "work",
+      title: "Work",
       key: "example.plugin/work",
       pluginId: "example.plugin",
       revision: "one",
     },
+    { id: "chart", key: "example.plugin/chart", component: Body },
   ]);
   await fiber.dispose();
   expect(registry.snapshot()).toEqual([]);

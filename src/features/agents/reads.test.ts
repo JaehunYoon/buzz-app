@@ -45,6 +45,7 @@ function session(
   const listeners = new Set<() => void>();
   return {
     workflowAuthority: "c".repeat(64),
+    searchFrom: true,
     listeners,
     channels: {
       list: () => ({ status, channels }),
@@ -86,6 +87,7 @@ describe("readyOwnerReads", () => {
       replacement.relist();
       expect((await reads).connection).toBe(replacement);
       expect((await reads).workflowAuthority()).toBe("c".repeat(64));
+      expect((await reads).searchFrom?.()).toBe(true);
       expect(replacement.listeners.size).toBe(0);
       expect(c.listeners.size).toBe(0);
     },

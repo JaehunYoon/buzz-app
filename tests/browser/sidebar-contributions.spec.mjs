@@ -1,6 +1,7 @@
 import { test as appTest } from "./fixture.mjs";
 import { test, expect } from "./playwright-test.mjs";
 import {
+  clickSidebarHeadingAction,
   closeSettings,
   openPage,
   openSettings,
@@ -176,6 +177,142 @@ test.describe("plugin sidebar contributions", () => {
     },
   );
 
+  appTest(
+    "moves a contributed card among Buzz's own sections",
+    async ({ page, app }) => {
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+
+      const order = () =>
+        page
+          .locator("[data-sidebar-cards] [data-sidebar-section]")
+          .evaluateAll((sections) =>
+            sections
+              .filter(
+                (section) =>
+                  !section.parentElement?.closest("[data-sidebar-section]"),
+              )
+              .map((section) => section.getAttribute("data-sidebar-section")),
+          );
+      const card = "plugin:fixture.sidebar-sections/work";
+      const before = await order();
+      // Team takes rows, which can't move in this host: cards still land by it.
+      const target = "channels";
+      if (before.indexOf(card) < before.indexOf(target))
+        throw new Error(`Unexpected starting order: ${before.join(", ")}`);
+
+      const source = page.locator(`[data-sidebar-section="${card}"]`);
+      const destination = page.locator(`[data-sidebar-section="${target}"]`);
+      const from = await source.locator("summary").boundingBox();
+      if (!from) throw new Error("The card header is unavailable");
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + from.width / 2, from.y - 12, {
+        steps: 3,
+      });
+      await expect(source).toHaveAttribute("data-section-dragging");
+      // Measure after the drag starts: the sidebar may shift as it begins.
+      const to = await destination.locator("summary").boundingBox();
+      if (!to) throw new Error("The target header is unavailable");
+      // Above the section's header middle lands before it.
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 4, {
+        steps: 8,
+      });
+      await expect(destination).toHaveAttribute("data-drop-edge", "before");
+      await page.mouse.up();
+
+      const after = before.filter((key) => key !== card);
+      after.splice(after.indexOf(target), 0, card);
+      await expect.poll(order).toEqual(after);
+      // The move stays local: Buzz's own sections keep their order.
+      await page.reload();
+      await openPage(page, "Messages");
+      await expect.poll(order).toEqual(after);
+    },
+  );
+
+  appTest(
+    "moves a card without a header by its body",
+    async ({ page, app }) => {
+      await page.addInitScript(() => {
+        window.fixtureHeaderlessCard = true;
+      });
+      await page.goto(app.origin);
+      await openPage(page, "Messages");
+
+      const order = () =>
+        page
+          .locator("[data-sidebar-cards] [data-sidebar-section]")
+          .evaluateAll((sections) =>
+            sections
+              .filter(
+                (section) =>
+                  !section.parentElement?.closest("[data-sidebar-section]"),
+              )
+              .map((section) => section.getAttribute("data-sidebar-section")),
+          );
+      const card = "plugin:fixture.sidebar-sections/agenda";
+      const source = page.locator(`[data-sidebar-section="${card}"]`);
+      const body = source.getByRole("group", { name: "Agenda" });
+      await expect(body).toBeVisible();
+      const before = await order();
+      const target = "channels";
+      if (before.indexOf(card) < before.indexOf(target))
+        throw new Error(`Unexpected starting order: ${before.join(", ")}`);
+      const destination = page.locator(`[data-sidebar-section="${target}"]`);
+      await body.scrollIntoViewIfNeeded();
+      await expect(body).toBeInViewport({ ratio: 1 });
+      const header = await destination.locator("summary").boundingBox();
+      const tall = await body.boundingBox();
+      if (!header || !tall) throw new Error("The cards are unavailable");
+      // Tall enough that a preview the size of the body would show.
+      expect(tall.height).toBeGreaterThan(header.height * 4);
+
+      // Grab its text, well below the body's top edge.
+      const grab = await source.getByText("Retro").boundingBox();
+      if (!grab) throw new Error("The card's text is unavailable");
+      const x = grab.x + grab.width / 2;
+      const y = grab.y + grab.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y - 12, { steps: 3 });
+      await expect(source).toHaveAttribute("data-section-dragging");
+      // The preview is the card's header alone, under the pointer.
+      const preview = await page
+        .locator("[data-card-drag-preview]")
+        .boundingBox();
+      if (!preview) throw new Error("The drag preview is unavailable");
+      expect(preview.height).toBeLessThan(header.height * 2);
+      expect(preview.y).toBeLessThan(y - 12);
+      expect(preview.y + preview.height).toBeGreaterThan(y - 12);
+
+      // Measure after the drag starts: the sidebar may shift as it begins.
+      const to = await destination.locator("summary").boundingBox();
+      if (!to) throw new Error("The target header is unavailable");
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 4, {
+        steps: 8,
+      });
+      await expect(destination).toHaveAttribute("data-drop-edge", "before");
+      await page.mouse.up();
+      const after = before.filter((key) => key !== card);
+      after.splice(after.indexOf(target), 0, card);
+      await expect.poll(order).toEqual(after);
+
+      // After the drag, the card's controls and fields take clicks again.
+      const prepared = source.getByRole("checkbox", { name: "Prepared" });
+      await prepared.click();
+      await expect(prepared).toBeChecked();
+      const note = source.getByRole("textbox", { name: "Agenda note" });
+      await note.click();
+      await page.keyboard.type("Bring slides");
+      await expect(note).toHaveValue("Bring slides");
+
+      await page.reload();
+      await openPage(page, "Messages");
+      await expect.poll(order).toEqual(after);
+    },
+  );
+
   appTest.describe("failed section icon recovery", () => {
     appTest.use({ expectedSidebarIconFailure: true });
 
@@ -323,6 +460,320 @@ appTest.describe("workspace composition", () => {
       await expect(
         work.getByRole("button", { name: "Beta", exact: true }),
       ).toHaveCount(0);
+    },
+  );
+});
+
+appTest.describe("independent workspace controls", () => {
+  const ordinary = "61000000-0000-4000-8000-000000000001";
+  const owned = "61000000-0000-4000-8000-000000000002";
+  appTest.use({
+    viewport: { width: 1440, height: 1000 },
+    productionBroker: true,
+    channelIds: ["alpha", "beta", ordinary, owned],
+    channelNames: {
+      alpha: "Alpha",
+      beta: "Beta",
+      [ordinary]: "Ordinary chat",
+      [owned]: "Owned item",
+    },
+    soloChannels: ["beta", ordinary, owned],
+    ownSoloChannels: ["beta", ordinary, owned],
+    savedSidebar: [{ id: "mixed", name: "Mixed", order: 1 }],
+    historyCounts: { alpha: 1, beta: 1, [ordinary]: 1, [owned]: 1 },
+  });
+
+  // Real pointer/keyboard disclosure, creation, workspace routing and reload
+  // persistence across both sections require the built browser shell.
+  appTest(
+    "keeps Solo and an independent source separate with native workspace controls and new-workspace routing across reload",
+    async ({ page, app }) => {
+      await page.goto(
+        `${app.origin}/?solo-region-fixture&independent-workspaces`,
+      );
+      await openPage(page, "Messages");
+      const sidebar = page.getByRole("navigation", {
+        name: "Subscribed channels",
+      });
+      const solo = sidebar.locator('[data-sidebar-section="solo"]');
+      const items = sidebar.locator(
+        '[data-sidebar-section="solo-region:fixture.solo-region/work"]',
+      );
+      const workGroup = sidebar.locator('[data-sidebar-section="group:work"]');
+      const mixedGroup = sidebar.locator(
+        '[data-sidebar-section="group:mixed"]',
+      );
+
+      // Put Alpha in Mixed so Mixed is a real mixed/Team workspace, and classify
+      // Owned item into the independent source.
+      await sidebar
+        .locator('button[data-channel-id="alpha"]')
+        .first()
+        .click({ button: "right" });
+      await page
+        .getByRole("menuitem", { name: "Move to…", exact: true })
+        .hover();
+      await page
+        .getByRole("menuitemradio", { name: "Mixed", exact: true })
+        .click();
+      await expect(
+        mixedGroup.getByRole("button", { name: "Alpha", exact: true }),
+      ).toBeVisible();
+      await page.evaluate((id) => window.fixtureSoloRegion.classify(id), owned);
+
+      await expect(
+        items.getByRole("button", { name: "Owned item", exact: true }),
+      ).toBeVisible();
+      await expect(
+        solo.getByRole("button", { name: "Ordinary chat", exact: true }),
+      ).toBeVisible();
+      await expect(
+        workGroup.getByRole("button", { name: "Beta", exact: true }),
+      ).toBeVisible();
+      await expect(items.locator('[data-solo-workspace="work"]')).toBeVisible();
+      await expect(
+        items.locator('[data-solo-workspace="mixed"]'),
+      ).toBeVisible();
+
+      const expectUniqueRows = async () => {
+        await expect(
+          sidebar.locator(`[data-solo-destination-id="${ordinary}"]`),
+        ).toHaveCount(1);
+        await expect(
+          sidebar.locator('[data-solo-destination-id="beta"]'),
+        ).toHaveCount(1);
+        await expect(
+          sidebar.locator(`[data-solo-destination-id="${owned}"]`),
+        ).toHaveCount(1);
+        await expect(
+          items.locator(
+            `[data-solo-destination-id="${ordinary}"], [data-solo-destination-id="beta"]`,
+          ),
+        ).toHaveCount(0);
+        await expect(
+          solo.locator(`[data-solo-destination-id="${owned}"]`),
+        ).toHaveCount(0);
+      };
+      await expectUniqueRows();
+
+      // Close Items by pointer; Solo navigation and host New chat stay usable.
+      const itemsSummary = items.locator("summary");
+      const soloSummary = solo.locator("summary");
+      await itemsSummary.click();
+      await expect(
+        items.getByRole("button", { name: "Owned item", exact: true }),
+      ).toBeHidden();
+      await solo
+        .getByRole("button", { name: "Ordinary chat", exact: true })
+        .click();
+      await expect(
+        page.getByRole("region", { name: "Chat Ordinary chat", exact: true }),
+      ).toBeVisible();
+      const newSoloChat = solo.getByRole("button", {
+        name: "New Solo chat",
+        exact: true,
+      });
+      await clickSidebarHeadingAction(newSoloChat);
+      await expect(
+        page.getByRole("heading", { name: "New chat", exact: true }),
+      ).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              window.fixtureNavigation.snapshot().entry.target.route?.params,
+          ),
+        )
+        .toEqual({ kind: "solo-draft" });
+
+      // Reopen Items and close Solo by keyboard; Items navigation and source New stay usable.
+      await itemsSummary.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        items.getByRole("button", { name: "Owned item", exact: true }),
+      ).toBeVisible();
+      await soloSummary.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        solo.getByRole("button", { name: "Ordinary chat", exact: true }),
+      ).toBeHidden();
+      await items
+        .getByRole("button", { name: "Owned item", exact: true })
+        .click();
+      await expect(
+        page.getByRole("region", { name: "Chat Owned item", exact: true }),
+      ).toBeVisible();
+      const newItem = items.getByRole("button", {
+        name: "New item",
+        exact: true,
+      });
+      await clickSidebarHeadingAction(newItem);
+      await expect(
+        page.getByRole("heading", { name: "New chat", exact: true }),
+      ).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              window.fixtureNavigation.snapshot().entry.target.route?.params,
+          ),
+        )
+        .toEqual({
+          kind: "solo-draft",
+          region: "buzz.region:fixture.solo-region:work",
+        });
+
+      // Native workspace disclosure inside Items stays independent of unified Work.
+      const itemsWork = items.locator('[data-solo-workspace="work"]');
+      await itemsWork
+        .getByRole("button", { name: "Hide tasks in Work", exact: true })
+        .click();
+      await expect(
+        itemsWork.getByRole("button", { name: "Work task", exact: true }),
+      ).toBeHidden();
+      await expect(
+        workGroup.getByRole("button", { name: "Beta", exact: true }),
+      ).toBeVisible();
+
+      // Reopen Solo by pointer.
+      await soloSummary.click();
+      await expect(
+        solo.getByRole("button", { name: "Ordinary chat", exact: true }),
+      ).toBeVisible();
+
+      // Create a workspace via New options -> New workspace and verify openWorkspace routing.
+      await page
+        .getByRole("button", { name: "New options", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "New workspace", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: "New workspace",
+        exact: true,
+      });
+      await dialog
+        .getByRole("textbox", { name: "Name", exact: true })
+        .fill("Roadmap");
+      await dialog.getByRole("button", { name: "Create", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+
+      const roadmapHeading = items.getByRole("button", {
+        name: "Roadmap",
+        exact: true,
+      });
+      await expect(roadmapHeading).toBeVisible();
+      await expect(roadmapHeading).toHaveAttribute("aria-current", "page");
+      await expect(
+        sidebar.locator('[data-sidebar-section^="group:"] summary', {
+          hasText: "Roadmap",
+        }),
+      ).toHaveCount(1);
+      await expect(
+        items.locator("[data-solo-workspace]", { hasText: "Roadmap" }),
+      ).toHaveCount(1);
+
+      // Reload and verify persisted workspace selection, collapse state, uniqueness and reopening.
+      await page.reload();
+      await expect(
+        solo.getByRole("button", { name: "Ordinary chat", exact: true }),
+      ).toBeVisible();
+      await expect(
+        items.getByRole("button", { name: "Owned item", exact: true }),
+      ).toBeVisible();
+      await expectUniqueRows();
+
+      const reloadedRoadmap = items.getByRole("button", {
+        name: "Roadmap",
+        exact: true,
+      });
+      await expect(reloadedRoadmap).toBeVisible();
+      await expect(reloadedRoadmap).toHaveAttribute("aria-current", "page");
+
+      // Work stays collapsed inside Items while unified Work stays open; keyboard reopens it.
+      const reloadedItemsWork = items.locator('[data-solo-workspace="work"]');
+      const showWork = reloadedItemsWork.getByRole("button", {
+        name: "Show tasks in Work",
+        exact: true,
+      });
+      await expect(showWork).toHaveAttribute("aria-expanded", "false");
+      await expect(
+        workGroup.getByRole("button", { name: "Beta", exact: true }),
+      ).toBeVisible();
+      await showWork.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        reloadedItemsWork.getByRole("button", {
+          name: "Work task",
+          exact: true,
+        }),
+      ).toBeVisible();
+
+      // Reopen destinations in both sections and select a workspace after reload.
+      await items.getByRole("button", { name: "Mixed", exact: true }).click();
+      await expect(
+        items.getByRole("button", { name: "Mixed", exact: true }),
+      ).toHaveAttribute("aria-current", "page");
+      await reloadedRoadmap.focus();
+      await page.keyboard.press("Enter");
+      await expect(reloadedRoadmap).toHaveAttribute("aria-current", "page");
+      const roadmapCard = items.locator("[data-solo-workspace]", {
+        hasText: "Roadmap",
+      });
+      await expect(roadmapCard).toBeVisible();
+      const roadmapId = await roadmapCard.getAttribute("data-solo-workspace");
+      // Native workspace header menu, Workspace settings, and New task work in both dark and light modes.
+      for (const theme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: theme });
+        await expect(page.locator("html")).toHaveAttribute(
+          "data-color-mode",
+          theme,
+        );
+        await reloadedRoadmap.hover();
+        await roadmapCard
+          .getByRole("button", { name: "Actions for Roadmap", exact: true })
+          .click();
+        await page
+          .getByRole("menuitem", { name: "Workspace settings", exact: true })
+          .click();
+        const settings = page.getByRole("dialog", {
+          name: "Workspace settings",
+          exact: true,
+        });
+        await expect(settings).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(settings).toHaveCount(0);
+        await expect(reloadedRoadmap).toBeFocused();
+        await reloadedRoadmap.hover();
+        await roadmapCard
+          .getByRole("button", { name: "New task in Roadmap", exact: true })
+          .click();
+        await expect
+          .poll(() =>
+            page.evaluate(
+              () =>
+                window.fixtureNavigation.snapshot().entry.target.route?.params,
+            ),
+          )
+          .toEqual({
+            kind: "solo-draft",
+            region: "buzz.region:fixture.solo-region:work",
+            project: roadmapId,
+          });
+      }
+      await solo
+        .getByRole("button", { name: "Ordinary chat", exact: true })
+        .click();
+      await expect(
+        page.getByRole("region", { name: "Chat Ordinary chat", exact: true }),
+      ).toBeVisible();
+      await items
+        .getByRole("button", { name: "Owned item", exact: true })
+        .click();
+      await expect(
+        page.getByRole("region", { name: "Chat Owned item", exact: true }),
+      ).toBeVisible();
+      await expectUniqueRows();
     },
   );
 });

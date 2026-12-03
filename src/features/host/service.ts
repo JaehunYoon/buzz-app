@@ -2,10 +2,55 @@ import { runtimePerformance } from "../developer/runtime-performance";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import type {} from "../../plugins/api";
+import type { Inherited } from "../agents/gateway/forwarding";
 import { writeClipboardText } from "../../shared/clipboard";
 import { nativeIdentityEnabled } from "../identity/service";
 import type { SoloRegionBinding } from "../channel-navigation/solo-navigation-contract";
 import { repositoryFolders } from "../communities/repositories";
+import { isBundledOwner } from "../../plugins/provenance";
+
+export type HostListedFile = Readonly<{ path: string; mtimeMs: number }>;
+export type HostFileStat = Readonly<{
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  fileId: string;
+}>;
+export type HostCopyOptions = Readonly<{
+  keepMtime?: boolean;
+  noClobber?: boolean;
+  ensureTrailingNewline?: boolean;
+  replaceLink?: boolean;
+  followFrom?: boolean;
+  unchanged?: Readonly<{ size: number; mtimeMs: number }>;
+}>;
+export type HostPlatform = Readonly<{ os: string; arch: string }>;
+
+/** Versions of a managed process. `install` streams `url` (an https origin
+ * the manifest declares) into its version folder, checking `sha256`; `use`
+ * makes a version current under `lock` and prunes all but it, the previous,
+ * newer ones, `keep` and pinned artifacts; a held `lock` ends with the page
+ * or the plugin. */
+export type HostManaged = Readonly<{
+  install(
+    processId: string,
+    release: Readonly<{
+      version: string;
+      url: string;
+      sha256: string;
+      archive?: "tar.gz";
+    }>,
+  ): Promise<"installed" | "already-installed">;
+  current(processId: string): Promise<string | null>;
+  use(
+    processId: string,
+    version: string,
+    options: Readonly<{ keep: readonly string[]; lock: string }>,
+  ): Promise<
+    Readonly<{ previous: string | null; pruned: string[]; skipped: string[] }>
+  >;
+  lock(processId: string, lock: string): Promise<() => Promise<void>>;
+}>;
 
 export type HostRequest = Readonly<{
   url: string;
@@ -131,6 +176,9 @@ export type HostProcessOptions = Readonly<{
   /** The local agent (pubkey) whose own environment variables `agent-env`
    * adds. Native checks it is a local, unprotected agent here. */
   envAgent?: string;
+  /** The version of a managed process to run; required for one, refused for
+   * any other. A version that is not installed fails with `not-installed`. */
+  version?: string;
   onStdout?(data: string): void;
   onStderr?(data: string): void;
 }>;
@@ -232,6 +280,77 @@ export interface Host {
     path: string,
     options?: Readonly<{ cwd?: string }>,
   ) => Promise<Uint8Array>;
+  /** Files under `dir`, at any depth, whose names end in `suffix`, with
+   * their modification times; links are not followed. `host.files`. */
+  listFiles?: (
+    dir: string,
+    options: Readonly<{ suffix: string }>,
+  ) => Promise<readonly HostListedFile[]>;
+  /** A file's size, times and identity (which changes when the file is
+   * replaced). `host.files`. */
+  stat?: (path: string) => Promise<HostFileStat>;
+  /** Bytes `start` to `end` of a file, at most 32 MiB, with its size measured
+   * after the read. `host.files`. */
+  readFilePage?: (
+    path: string,
+    start: number,
+    end: number,
+  ) => Promise<Readonly<{ bytes: Uint8Array; size: number }>>;
+  /** Writes `bytes` to `path`, replacing it whole through a temp file beside
+   * it, at most 4 MiB. Refuses a link at `path` or any folder above it, as
+   * every write does. `host.fileWrites`, bundled plugins only. */
+  writeFile?: (path: string, bytes: Uint8Array) => Promise<void>;
+  /** Copies `from` to `to`: `keepMtime` gives it `from`'s time,
+   * `ensureTrailingNewline` finishes an unfinished last line, and `noClobber`
+   * adds it only when nothing is at `to`, resolving `false` if something was,
+   * `replaceLink` replaces a link at `to` without following it, and
+   * `followFrom` reads a link at `from` as the file it names.
+   * `host.fileWrites`, bundled plugins only. */
+  copyFile?: (
+    from: string,
+    to: string,
+    options?: HostCopyOptions,
+  ) => Promise<boolean>;
+  /** Removes a file; a missing one is fine. `host.fileWrites`, bundled plugins only. */
+  removeFile?: (path: string) => Promise<void>;
+  /** Deletes a whole private folder, or anything in one; a link goes, never
+   * what it names. `host.fileWrites`, bundled plugins only. */
+  deletePrivate?: (path: string) => Promise<void>;
+  /** Links `path` to `target` unless something is there: a symlink, or on
+   * Windows a junction, for folders only. `host.fileWrites`, bundled plugins only. */
+  link?: (target: string, path: string) => Promise<void>;
+  /** The names directly in the folder `dir`, which must not be a link.
+   * `host.files`. */
+  listEntries?: (dir: string) => Promise<readonly string[]>;
+  /** What the link at `path` names, or `null` when it is not a link.
+   * `host.files`. */
+  readLink?: (path: string) => Promise<string | null>;
+  /** The folder the variable `name` names in the environment the declared
+   * process would start with, when that is an absolute path, for a name in its `managed.envFolders`; bundled plugins only. */
+  envFolder?: (processId: string, name: string) => Promise<string | null>;
+  /** Buzz's private folder `name` beside its data, created only the user can
+   * open; refuses one that is a link. `host.files`. */
+  privateFolder?: (name: string) => Promise<string>;
+  /** Whether `name`, one the manifest lists in the process's
+   * `managed.envPresence`, is set in the environment it would start with,
+   * `envAgent`'s list included. Never the value. */
+  envPresent?: (
+    processId: string,
+    name: string,
+    options?: Readonly<{ envAgent?: string }>,
+  ) => Promise<boolean>;
+  /** NO_PROXY and no_proxy, empty where unset, as the process would start
+   * with them, and whether it would start with a proxy, whose value (it may
+   * hold a password) is never read. */
+  proxyEnvironment?: (
+    processId: string,
+    options?: Readonly<{ envAgent?: string }>,
+  ) => Promise<Inherited>;
+  /** The host's OS and processor, as Rust names them (`macos`, `aarch64`). */
+  platform?: () => Promise<HostPlatform>;
+  /** Buzz's own copies of a manifest `managed` process: one folder per
+   * version under the OS data folder. Desktop only. */
+  managed?: HostManaged;
   /** `path`, absolute or `~/…`, as an absolute directory without symbolic
    * links, created if missing, for a plugin whose manifest declares
    * `host.files`. With `create: false`, a missing path or one that is not a
@@ -442,6 +561,7 @@ export class HostService extends Service implements Host {
       protectedAgent: options.protectedAgent ?? null,
       ...(options.secrets?.length && { secrets: options.secrets }),
       ...(options.envAgent && { envAgent: options.envAgent }),
+      ...(options.version && { version: options.version }),
       onEvent,
     });
     // The host takes at most 1 MiB a write, so a longer one goes in pieces,
@@ -669,6 +789,175 @@ export class HostService extends Service implements Host {
       cwd: cwd ?? null,
     }).catch(rethrow);
     return new Uint8Array(data);
+  }
+
+  /** A file command only bundled plugins may call, refused before any IPC. */
+  private bundled<T>(command: string, args: Record<string, unknown>) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner))
+      return Promise.reject(new Error("Only a bundled plugin can do this"));
+    return this.files<T>(command, args);
+  }
+
+  private files<T>(command: string, args: Record<string, unknown>) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isTauri())
+      return Promise.reject(
+        new Error("Files require an installed desktop plugin"),
+      );
+    return invoke<T>(command, {
+      id: owner.id,
+      revision: owner.revision,
+      ...args,
+    }).catch(rethrow);
+  }
+
+  listFiles(dir: string, { suffix }: Readonly<{ suffix: string }>) {
+    return this.files<HostListedFile[]>("plugin_host_list_files", {
+      dir,
+      suffix,
+    });
+  }
+
+  stat(path: string) {
+    return this.files<HostFileStat>("plugin_host_stat", { path });
+  }
+
+  async readFilePage(path: string, start: number, end: number) {
+    const data = new Uint8Array(
+      await this.files<ArrayBuffer>("plugin_host_read_file_page", {
+        path,
+        start,
+        end,
+      }),
+    );
+    // The host puts the size after the bytes, as 8 little-endian bytes.
+    const at = data.length - 8;
+    const size = Number(
+      new DataView(data.buffer, data.byteOffset + at, 8).getBigUint64(0, true),
+    );
+    return { bytes: data.subarray(0, at), size };
+  }
+
+  privateFolder(name: string) {
+    return this.files<string>("plugin_host_private_folder", { name });
+  }
+
+  writeFile(path: string, bytes: Uint8Array) {
+    return this.bundled<void>("plugin_host_write_file", {
+      path,
+      bytes: Array.from(bytes),
+    });
+  }
+
+  copyFile(from: string, to: string, options: HostCopyOptions = {}) {
+    return this.bundled<boolean>("plugin_host_copy_file", {
+      from,
+      to,
+      options,
+    });
+  }
+
+  removeFile(path: string) {
+    return this.bundled<void>("plugin_host_remove_file", { path });
+  }
+
+  deletePrivate(path: string) {
+    return this.bundled<void>("plugin_host_delete_private", { path });
+  }
+
+  link(target: string, path: string) {
+    return this.bundled<void>("plugin_host_link", { target, path });
+  }
+
+  listEntries(dir: string) {
+    return this.files<string[]>("plugin_host_list_entries", { dir });
+  }
+
+  readLink(path: string) {
+    return this.files<string | null>("plugin_host_read_link", { path });
+  }
+
+  envFolder(processId: string, name: string) {
+    return this.bundled<string | null>("plugin_host_env_folder", {
+      processId,
+      name,
+    });
+  }
+
+  envPresent(
+    processId: string,
+    name: string,
+    { envAgent }: Readonly<{ envAgent?: string }> = {},
+  ) {
+    return this.files<boolean>("plugin_host_env_present", {
+      processId,
+      name,
+      ...(envAgent && { envAgent }),
+    });
+  }
+
+  proxyEnvironment(
+    processId: string,
+    { envAgent }: Readonly<{ envAgent?: string }> = {},
+  ) {
+    return this.files<Inherited>("plugin_host_proxy_environment", {
+      processId,
+      ...(envAgent && { envAgent }),
+    });
+  }
+
+  platform() {
+    if (!isTauri())
+      return Promise.reject(new Error("The platform is desktop only"));
+    return invoke<HostPlatform>("plugin_host_platform").catch(rethrow);
+  }
+
+  get managed(): HostManaged {
+    const call = <T>(command: string, args: Record<string, unknown>) => {
+      const owner = this.ctx.pluginOwner;
+      if (!owner || !isTauri())
+        return Promise.reject(
+          new Error("Managed copies require an installed desktop plugin"),
+        );
+      return invoke<T>(command, {
+        id: owner.id,
+        revision: owner.revision,
+        ...args,
+      }).catch(rethrow);
+    };
+    return Object.freeze({
+      install: (processId, install) =>
+        call("plugin_host_managed_install", { processId, install }),
+      current: (processId) =>
+        call("plugin_host_managed_current", { processId }),
+      use: (processId, version, options) =>
+        call("plugin_host_managed_use", { processId, version, options }),
+      lock: async (processId, lock) => {
+        const id = this.ctx.pluginOwner?.id;
+        const handle = await call<number>("plugin_host_managed_lock", {
+          processId,
+          lock,
+        });
+        const unlock = () =>
+          invoke<void>("plugin_host_managed_unlock", { id, handle }).catch(
+            () => undefined,
+          );
+        // The lock ends with the plugin, including one taken as it was
+        // unloading.
+        let release: () => void;
+        try {
+          release = this.ctx.effect(() => () => void unlock(), "lock");
+        } catch (error) {
+          void unlock();
+          throw error;
+        }
+        return async () => {
+          release();
+          await unlock();
+        };
+      },
+    });
   }
 
   async resolveDirectory(
