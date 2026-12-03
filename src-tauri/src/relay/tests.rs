@@ -188,6 +188,14 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9034, "", &[p, &["grant", "moderator", "false"]]),
         command(9037, "", &[&["channel_creation", "maintainers"]]),
         command(9037, "", &[&["channel_creation", "members"]]),
+        command(
+            9037,
+            "",
+            &[
+                &["channel_creation", "maintainers"],
+                &["client_nonce", "3f902248-c3bd-4157-8ab1-26dd9411e032"],
+            ],
+        ),
     ] {
         assert!(validate_event("https://relay.test", &accepted).is_ok());
     }
@@ -215,6 +223,11 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9034, "", &[p]),
         command(9037, "", &[&["channel_creation", "anyone"]]),
         command(9037, "", &[&["channel_creation", "members"], p]),
+        command(
+            9037,
+            "",
+            &[&["channel_creation", "members"], &["client_nonce", "bad"]],
+        ),
         // Workspace profile edits stay outside this surface.
         command(9033, "", &[]),
     ] {

@@ -504,6 +504,11 @@ fn valid_member_command(event: &EventTemplate) -> bool {
             (9030 | 9032, [p, r]) => target(p) && role(r),
             (9034, [p, g]) => target(p) && grant(g),
             (9037, [c]) => creation(c),
+            (9037, [c, nonce]) => {
+                creation(c)
+                    && matches!(nonce.as_slice(), [name, value] if name == "client_nonce"
+                        && uuid::Uuid::parse_str(value).is_ok())
+            }
             _ => false,
         }
 }
