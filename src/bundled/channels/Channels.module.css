@@ -1260,6 +1260,28 @@ nav:has(> .sheetHost:not(:empty)) ~ .unreadEdge {
 nav:has(> .sheetHost:not(:empty)) {
   overflow-y: hidden;
 }
+/* The subnav: the card itself, filling the list's second page
+   (SidebarListPage), with the card's own surface and padding. */
+.cardPage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The subnav's name is its back button, led by a back chevron. */
+.subnavBack {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.cardPageRows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
 .sheetDismiss {
   position: absolute;
   inset: 0;

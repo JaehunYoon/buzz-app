@@ -10,7 +10,11 @@ import {
 import { readView, subscribeView, writeView } from "../../shared/view-state";
 import { Button } from "../../shared/design-system/ui/Button";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
-import { ArrowsMoveVerticalIcon } from "../../shared/design-system/icons";
+import {
+  ArrowsMoveVerticalIcon,
+  CaretRightIcon,
+} from "../../shared/design-system/icons";
+import { useSeeAllStyle } from "../../shared/see-all-style";
 import { needsYou } from "./conversation-rows";
 import styles from "./Channels.module.css";
 
@@ -92,6 +96,7 @@ export function SidebarCardResize({
   children: ReactNode;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const seeAllStyle = useSeeAllStyle();
   // While the rows are away the card keeps the height it had, and nothing
   // re-measures the empty rows.
   const [heldHeight, setHeldHeight] = useState(0);
@@ -274,10 +279,20 @@ export function SidebarCardResize({
         {onSeeMore && shown < count && (
           <div className={styles.cardSeeMore} data-card-see-more="">
             <NavigationItem
-              label="See more"
-              aria-label={`See more in ${label}, ${count} conversations`}
-              aria-haspopup="dialog"
-              icon={<ArrowsMoveVerticalIcon size={16} aria-hidden="true" />}
+              {...(seeAllStyle === "subnav"
+                ? {
+                    label: "See all",
+                    "aria-label": `See all in ${label}, ${count} conversations`,
+                    trailing: <CaretRightIcon size="1rem" aria-hidden="true" />,
+                  }
+                : {
+                    label: "See more",
+                    "aria-label": `See more in ${label}, ${count} conversations`,
+                    "aria-haspopup": "dialog" as const,
+                    icon: (
+                      <ArrowsMoveVerticalIcon size={16} aria-hidden="true" />
+                    ),
+                  })}
               onClick={(event) => {
                 setHeldHeight(list.current?.offsetHeight ?? 0);
                 onSeeMore(event.currentTarget);

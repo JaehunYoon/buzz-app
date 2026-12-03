@@ -325,18 +325,22 @@ export function SidebarSection({
       )}
     </>
   );
+  // The card's icon and name, shared with its subnav's back button.
+  const headingTitle = (
+    <span className={styles.sectionLabel}>
+      {sectionKey === "starred" ? (
+        <SidebarStarIcon />
+      ) : typeof icon === "string" && session ? (
+        <SidebarGroupIcon icon={icon} session={session} />
+      ) : (
+        icon
+      )}
+      <FadingLabel className={styles.sectionTitle}>{title}</FadingLabel>
+    </span>
+  );
   const headingLabel = (
     <>
-      <span className={styles.sectionLabel}>
-        {sectionKey === "starred" ? (
-          <SidebarStarIcon />
-        ) : typeof icon === "string" && session ? (
-          <SidebarGroupIcon icon={icon} session={session} />
-        ) : (
-          icon
-        )}
-        <FadingLabel className={styles.sectionTitle}>{title}</FadingLabel>
-      </span>
+      {headingTitle}
       <span
         className={`${styles.sidebarIcon} ${styles.sectionChevron}`}
         data-navigation-reveal=""
@@ -513,6 +517,7 @@ export function SidebarSection({
             card={sectionKey}
             title={title}
             heading={headingLabel}
+            name={headingTitle}
             buttons={headingButtons}
           >
             {display === "icons" ? (

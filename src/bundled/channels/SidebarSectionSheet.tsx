@@ -11,11 +11,13 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, usePresence } from "motion/react";
+import { AnimatePresence, useIsPresent, usePresence } from "motion/react";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { useScrollEdges } from "../../shared/design-system/ui/useScrollEdges";
-import { FoldIcon } from "../../shared/design-system/icons";
+import { CaretLeftIcon, FoldIcon } from "../../shared/design-system/icons";
+import { SidebarListPage } from "../../features/channel-navigation/SidebarListPage";
+import { useSeeAllStyle } from "../../shared/see-all-style";
 import { steppingConversation } from "./conversation-rows";
 import styles from "./Channels.module.css";
 
@@ -37,6 +39,8 @@ type SidebarSheet = {
   card: string | undefined;
   /** The card that opened the sheet, which it grows from and shrinks onto. */
   origin: HTMLElement | null;
+  /** The list's rows, which the subnav slides aside while it shows. */
+  rows: RefObject<HTMLElement | null>;
   show(card: string, opener: HTMLElement | null): void;
   /** Focus goes back to "See more" unless told where else. */
   close(focus?: Return): void;
@@ -107,6 +111,18 @@ export function SidebarSheetScope({
     };
   }, [card, list]);
   const opener = opened?.opener ?? null;
+  const rows = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        return (
+          list.current?.querySelector<HTMLElement>(
+            ":scope > [data-sidebar-list-content]",
+          ) ?? null
+        );
+      },
+    }),
+    [list],
+  );
   const forget = useCallback(
     (gone: string) =>
       setOpened((current) => (current?.card === gone ? undefined : current)),
@@ -116,6 +132,7 @@ export function SidebarSheetScope({
     () => ({
       card,
       origin: opener?.closest<HTMLElement>("[data-sidebar-card]") ?? null,
+      rows,
       host,
       setHost,
       show: (card, opener) => setOpened({ card, opener }),
@@ -125,7 +142,7 @@ export function SidebarSheetScope({
       },
       forget,
     }),
-    [card, opener, host, forget],
+    [card, opener, rows, host, forget],
   );
   return <SidebarSheetContext value={value}>{children}</SidebarSheetContext>;
 }
@@ -158,6 +175,7 @@ export function SidebarSectionSheet({
   card,
   title,
   heading,
+  name,
   buttons,
   children,
 }: {
@@ -165,6 +183,8 @@ export function SidebarSectionSheet({
   title: string;
   /** The card's own heading label, so the sheet reads as the same card. */
   heading: ReactNode;
+  /** The card's icon and name alone, which lead the subnav's back button. */
+  name: ReactNode;
   /** The card's own heading buttons, given this sheet's menu. */
   buttons: HeadingButtons;
   children: ReactNode;
@@ -174,7 +194,26 @@ export function SidebarSectionSheet({
   // that empties it) closes its sheet, so the list never stays inert.
   const forget = sheet?.forget;
   useLayoutEffect(() => () => forget?.(card), [forget, card]);
+  const style = useSeeAllStyle();
   if (!sheet?.host) return null;
+  if (style === "subnav")
+    return createPortal(
+      <SidebarListPage
+        id={sheet.card === card ? card : undefined}
+        list={sheet.rows}
+        onBack={() => sheet.close()}
+      >
+        <CardPage
+          title={title}
+          name={name}
+          buttons={buttons}
+          close={sheet.close}
+        >
+          {children}
+        </CardPage>
+      </SidebarListPage>,
+      sheet.host,
+    );
   return createPortal(
     <AnimatePresence>
       {sheet.card === card && (
@@ -305,6 +344,68 @@ function OpenSheet({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The subnav: every conversation of one card, as a second page of the
+ * sidebar's list, under the card's name with a back chevron and its own
+ * heading buttons. SidebarListPage lays it out and slides it. Back takes
+ * focus. Back, the name or Escape returns to the list and sends focus to
+ * "See all". Opening a conversation keeps the page, to open another.
+ */
+function CardPage({
+  title,
+  name,
+  buttons,
+  close,
+  children,
+}: {
+  title: string;
+  name: ReactNode;
+  buttons: HeadingButtons;
+  close(focus?: Return): void;
+  children: ReactNode;
+}) {
+  const back = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const edges = useScrollEdges("block");
+  // Reads presence only; the page, not this, holds it until it slides out.
+  const present = useIsPresent();
+  useLayoutEffect(() => {
+    if (present) back.current?.focus({ preventScroll: true });
+  }, [present]);
+  return (
+    <section
+      className={`${styles.channelSection} ${styles.cardPage}`}
+      aria-label={title}
+      data-sidebar-sheet=""
+      data-sidebar-card=""
+    >
+      <NavigationSectionHeading
+        disclosure
+        actions={buttons({ open: menuOpen, setOpen: setMenuOpen, trigger })}
+      >
+        <button
+          ref={back}
+          type="button"
+          className={styles.subnavBack}
+          aria-label={`Back from ${title}`}
+          onClick={() => close()}
+        >
+          <CaretLeftIcon strokeWidth={2.5} size={15} aria-hidden="true" />
+          {name}
+        </button>
+      </NavigationSectionHeading>
+      <div
+        ref={edges}
+        className={styles.cardPageRows}
+        data-scroll-fade="scrolled"
+      >
+        {children}
+      </div>
+    </section>
   );
 }
 

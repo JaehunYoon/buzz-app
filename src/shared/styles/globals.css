@@ -225,6 +225,16 @@
     width: 100%;
     justify-content: flex-start;
   }
+  /* TEMPORARY: the See more experience switch (SeeAllStyleSwitch) shows
+     only where the title bar has room for it. */
+  .shell-see-all-switch {
+    display: contents;
+  }
+  @media (max-width: 64rem) {
+    .shell-see-all-switch {
+      display: none;
+    }
+  }
   .shell-search-content {
     @apply flex w-full items-center gap-2 text-body-sm text-subtle;
   }

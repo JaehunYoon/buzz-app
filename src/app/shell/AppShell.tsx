@@ -40,6 +40,7 @@ import { CommunityShortcuts } from "./CommunityShortcuts";
 import { MarkAllReadShortcut } from "./MarkAllReadShortcut";
 import type { Appearance } from "../../shared/theme/service";
 import { PageSearch, type SearchServices } from "./PageSearch";
+import { SeeAllStyleSwitch } from "./SeeAllStyleSwitch";
 import { FindInPage } from "./FindInPage";
 import { BestieNavigationProvider } from "./BestieNavigation";
 import type { NavigationOpenOptions } from "../../features/navigation/controller";
@@ -358,6 +359,8 @@ function AppShellContent({
           {...titleBarDragProps}
         >
           <div className="shell-actions-fixed">
+            {/* TEMPORARY: compares the two "See more" experiences. */}
+            <SeeAllStyleSwitch />
             {launchers}
             <CommunityPicker
               communities={communities}
