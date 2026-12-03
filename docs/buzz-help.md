@@ -138,10 +138,11 @@ if that desktop app is up and running.
   computer's identity stop showing until you bring its private key back.
 - **An identity that can't be linked.** If this computer's identity belongs to
   a different Builderlab account, or was unpaired on the Builderlab website,
-  Buzz can't link it to the account you signed in to. Sign in with the other account, or choose **Create a new identity**. That
-  replaces this computer's identity, restarts Buzz and links the new one to your
-  account. It waits until the old identity is backed up or you've copied its
-  private key.
+  Buzz can't link it to the account you signed in to. Sign in with the other
+  account, or choose **Create a new identity**. That replaces this computer's
+  identity, restarts Buzz and links the new one to your account. It waits until
+  you've copied the old identity's private key, since a backup can't bring it
+  back once the new one is linked.
 - **Keep a copy of your key.** Your identity is a private key. Buzz shows
   whether it's backed up in **Settings → Buzz → Identity**, and **Copy private key**
   makes a copy for a password manager. Without a copy, a lost key means a lost

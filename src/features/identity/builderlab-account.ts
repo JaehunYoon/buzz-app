@@ -96,7 +96,8 @@ export type FirstRunAccount = Readonly<{
    * Binds installed old Buzz's key, which native signs with straight from old
    * Buzz's storage and never saves, and resolves to it; then it may be saved
    * here. Resolves null when there is no usable old key: none can be read, or
-   * kgoose refuses it as another account's (`pubkey_already_bound`).
+   * kgoose refuses it as another account's or retired (`pubkey_already_bound`,
+   * `identity_retired`).
    */
   bindLegacy(): Promise<string | null>;
   /**
@@ -620,7 +621,9 @@ function kgooseAccount(
       } catch (error) {
         if (
           error instanceof LegacyUnusable ||
-          (error instanceof ApiFailure && error.code === "pubkey_already_bound")
+          (error instanceof ApiFailure &&
+            (error.code === "pubkey_already_bound" ||
+              error.code === "identity_retired"))
         )
           return null;
         throw error;

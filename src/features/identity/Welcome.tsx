@@ -114,6 +114,7 @@ import {
   requestSignInAfterRestart,
   takeExpectedKey,
   takeNewIdentity,
+  withdrawRestartNote,
   takeSignInRequest,
 } from "./sign-in-requests";
 import { WelcomeBack } from "./WelcomeBack";
@@ -366,6 +367,10 @@ export function Welcome({
   // account linked to any other key, or to none, stops before setup acts on
   // it. Cleared on the landing and by Create account.
   const expectedKey = useRef<string | undefined>(undefined);
+  // The account, by subject, that chose Create a new identity before a
+  // restart: only its sign-in makes one without asking. Cleared with
+  // `expectedKey`.
+  const newIdentityFor = useRef<string | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the landing appearing lets a queued request act.
   useEffect(() => {
     const handle = () => {
@@ -375,8 +380,7 @@ export function Welcome({
       // the one it expects.
       const key = takeExpectedKey();
       if (key) expectedKey.current = key;
-      // A restart for Create a new identity: no second question about it.
-      if (takeNewIdentity()) intent.current = "new";
+      newIdentityFor.current = takeNewIdentity();
       run();
     };
     handle();
@@ -466,13 +470,14 @@ export function Welcome({
   /**
    * Signs this device's key out, which restarts Buzz; the next launch signs in
    * again by itself and, with no key here, takes the lane of the account
-   * linked to `linked`, or stops if it signs in to another. With `create`,
-   * the account has no key and the sign-in makes a new one without asking.
+   * linked to `linked`, or stops if it signs in to another. With `create`, the
+   * subject of the account that has no key, its sign-in makes a new one
+   * without asking.
    * Setup stays on its progress page until the restart, or fails if none comes.
    */
   const replaceKey = (
     linked: string | undefined,
-    create = false,
+    create?: string,
   ): SetupStep => ({
     label: "Signing in…",
     run: async () => {
@@ -523,7 +528,10 @@ export function Welcome({
   const signIn = async (create = false) => {
     signup.current = create;
     // A new account can't be the one Replace restarted for.
-    if (create) expectedKey.current = undefined;
+    if (create) {
+      expectedKey.current = undefined;
+      newIdentityFor.current = undefined;
+    }
     const attempt = cancels.current;
     // A canceled attempt still settles here, possibly after a later sign-in
     // succeeded; it must not read that one's credential.
@@ -531,9 +539,14 @@ export function Welcome({
     if (attempt !== cancels.current || login.snapshot().status !== "signed-in")
       return;
     switching.current = false;
-    // Only someone who said they're new gets a key made without asking.
-    const ask = intent.current !== "new";
-    const current = account(login.credential(), identity);
+    const credential = login.credential();
+    // Only someone who said they're new, or the account that chose Create a
+    // new identity before the restart, gets a key made without asking.
+    const ask =
+      intent.current !== "new" &&
+      newIdentityFor.current !== credential.account.subject;
+    newIdentityFor.current = undefined;
+    const current = account(credential, identity);
     reads.current = current;
     let checkedKey: string | undefined;
     let checkedBackups: readonly string[] | undefined;
@@ -845,6 +858,7 @@ export function Welcome({
   const backToLanding = () => {
     lookups.current++;
     expectedKey.current = undefined;
+    newIdentityFor.current = undefined;
     setOtherOptions(false);
     setFinding(undefined);
     setInviteCode("");
@@ -867,6 +881,8 @@ export function Welcome({
    * completes, so the browser's session can't finish it as that account.
    */
   const switchAccount = () => {
+    // A restart that never came would otherwise sign the next launch in.
+    withdrawRestartNote();
     switching.current = true;
     void login.signOut();
     backToLanding();
@@ -1044,6 +1060,7 @@ export function Welcome({
     takeSignInRequest();
     takeExpectedKey();
     takeNewIdentity();
+    newIdentityFor.current = undefined;
     setLegacyError(undefined);
     try {
       await importLegacyKey(identity, linked);
@@ -1173,8 +1190,9 @@ export function Welcome({
         // Without the account's own key, Builderlab refused this device's key:
         // another account's, or one retired by unpairing it on the website. Switch would remove it with nothing to
         // switch to, so the ways on are another account, keeping the key here,
-        // or a new identity, which removes this key as Switch does and waits
-        // the same way.
+        // or a new identity, which removes this key as Switch does. A backup
+        // receipt doesn't count here: restoring installs only the account's
+        // linked key, which is the new one afterwards, so the key must be copied.
         if (!linked)
           return (
             <>
@@ -1196,12 +1214,11 @@ export function Welcome({
                     </Button>
                     <Button
                       variant="destructive"
-                      disabled={
-                        !replacingBackedUp &&
-                        !(replacingKeyKept && replacingHaveKey)
-                      }
+                      disabled={!(replacingKeyKept && replacingHaveKey)}
                       onClick={() =>
-                        void setup.start([replaceKey(undefined, true)])
+                        void setup.start([
+                          replaceKey(undefined, auth.account?.subject),
+                        ])
                       }
                     >
                       Create a new identity
@@ -1212,29 +1229,20 @@ export function Welcome({
                 <div className="flex flex-col gap-3 text-body text-subtle">
                   <p className="m-0">
                     A new identity replaces this computer’s and restarts Buzz.
-                    Communities tied to the current identity stop showing.{" "}
-                    {replacingBackedUp
-                      ? "It’s backed up, so you can bring it back later by signing in to the account it’s backed up to."
-                      : "You can only come back to it if you’ve saved its private key."}
+                    Communities tied to the current identity stop showing, and
+                    you can only come back to it if you’ve saved its private
+                    key. Copy it first and keep it somewhere safe.
                   </p>
-                  {!replacingBackedUp && (
-                    <>
-                      <p className="m-0">
-                        Buzz can’t confirm a backup of this identity. Copy its
-                        private key first and keep it somewhere safe.
-                      </p>
-                      <PrivateKey
-                        identity={identity}
-                        onInteraction={() => setReplacingKeyKept(true)}
-                      />
-                      <Checkbox
-                        label="I have my key"
-                        checked={replacingHaveKey}
-                        disabled={!replacingKeyKept}
-                        onCheckedChange={setReplacingHaveKey}
-                      />
-                    </>
-                  )}
+                  <PrivateKey
+                    identity={identity}
+                    onInteraction={() => setReplacingKeyKept(true)}
+                  />
+                  <Checkbox
+                    label="I have my key"
+                    checked={replacingHaveKey}
+                    disabled={!replacingKeyKept}
+                    onCheckedChange={setReplacingHaveKey}
+                  />
                 </div>
               </AlertDialog>
             </>

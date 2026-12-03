@@ -972,17 +972,20 @@ describe("bind", () => {
       ]);
     });
 
-    it("resolves null when kgoose refuses old Buzz's key as another account's", async () => {
-      vi.spyOn(console, "warn").mockImplementation(() => {});
-      vi.mocked(invoke).mockResolvedValue(event);
-      const { request } = kgoose(
-        unbound,
-        answer(200, challenge),
-        refusal(409, "pubkey_already_bound"),
-      );
-      const account = forwardedAccount(credential, request, untouched);
-      expect(await account.bindLegacy()).toBeNull();
-    });
+    it.each(["pubkey_already_bound", "identity_retired"])(
+      "resolves null when kgoose refuses old Buzz's key with %s",
+      async (code) => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        vi.mocked(invoke).mockResolvedValue(event);
+        const { request } = kgoose(
+          unbound,
+          answer(200, challenge),
+          refusal(409, code),
+        );
+        const account = forwardedAccount(credential, request, untouched);
+        expect(await account.bindLegacy()).toBeNull();
+      },
+    );
 
     it("resolves null when native can't read old Buzz's key, sending no verify", async () => {
       vi.mocked(invoke).mockResolvedValue(null);

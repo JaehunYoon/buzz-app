@@ -9,8 +9,8 @@ const FRESH_MS = 2 * 60_000;
 
 // A restart Buzz starts itself (first-run sign-in replacing this device's key)
 // asks the next launch to sign in the same way, through this note, and names
-// the key the account it replaced the key for is linked to, or says the
-// person chose a new identity. All live in one item, written in one step, so
+// the key the account it replaced the key for is linked to, or the account
+// whose person chose a new identity. All live in one item, written in one step, so
 // the note can't be saved without them.
 const AFTER_RESTART = "buzz.sign-in-after-restart.v1";
 // Signing out may wait on paired tools and agents before the restart.
@@ -19,8 +19,8 @@ const RESTART_MS = 5 * 60_000;
 let requested: number | undefined;
 // The linked key the restart note just taken expects, until taken itself.
 let expected: string | undefined;
-// Whether the restart note just taken says the person chose a new identity.
-let newIdentity = false;
+// The account the restart note just taken says chose a new identity.
+let newIdentity: string | undefined;
 const listeners = new Set<() => void>();
 
 /** Whether `url` is the sign-in link, and only that: no path, query or fragment. */
@@ -52,26 +52,36 @@ export function takeExpectedKey(): string | undefined {
 }
 
 /**
- * Whether the restart note just taken says the person asked for a new
- * identity, so the sign-in that follows makes one without asking again. Taken
- * once.
+ * The account, by subject, whose person asked for a new identity in the
+ * restart note just taken: only that account's sign-in makes one without
+ * asking again. Taken once.
  */
-export function takeNewIdentity(): boolean {
+export function takeNewIdentity(): string | undefined {
   const chosen = newIdentity;
-  newIdentity = false;
+  newIdentity = undefined;
   return chosen;
+}
+
+/** Withdraws a restart's note that is no longer wanted. */
+export function withdrawRestartNote(): void {
+  try {
+    localStorage.removeItem(AFTER_RESTART);
+  } catch {
+    // Nothing saved to withdraw.
+  }
 }
 
 /**
  * Asks the launch after this restart to sign in again, to the account linked
- * to `linked`, or, with `create`, to make the new identity the person chose.
+ * to `linked`, or, with `create`, the subject of the account that chose to make
+ * a new identity.
  * The returned function withdraws the request, for a restart that didn't
  * happen.
  */
 export function requestSignInAfterRestart(
   linked?: string,
   now = Date.now(),
-  create = false,
+  create?: string,
 ): () => void {
   try {
     localStorage.setItem(
@@ -85,13 +95,7 @@ export function requestSignInAfterRestart(
   } catch {
     // Storage refused: the landing shows Sign in instead.
   }
-  return () => {
-    try {
-      localStorage.removeItem(AFTER_RESTART);
-    } catch {
-      // Nothing saved to withdraw.
-    }
-  };
+  return withdrawRestartNote;
 }
 
 /**
@@ -100,13 +104,13 @@ export function requestSignInAfterRestart(
  */
 function takeRestartNote(now: number): boolean {
   expected = undefined;
-  newIdentity = false;
+  newIdentity = undefined;
   try {
     const note = readNote(localStorage.getItem(AFTER_RESTART));
     localStorage.removeItem(AFTER_RESTART);
     const fresh = note.at > 0 && now - note.at <= RESTART_MS;
     if (fresh && note.expected) expected = note.expected;
-    if (fresh && note.create) newIdentity = true;
+    if (fresh && note.create) newIdentity = note.create;
     return fresh;
   } catch {
     return false;
@@ -117,7 +121,7 @@ function takeRestartNote(now: number): boolean {
 function readNote(saved: string | null): {
   at: number;
   expected?: string;
-  create?: true;
+  create?: string;
 } {
   if (saved === null) return { at: 0 };
   try {
@@ -129,7 +133,7 @@ function readNote(saved: string | null): {
       return {
         at: time,
         ...(typeof expected === "string" ? { expected } : {}),
-        ...(create === true ? { create } : {}),
+        ...(typeof create === "string" && create ? { create } : {}),
       };
     }
   } catch {
