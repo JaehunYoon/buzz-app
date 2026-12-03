@@ -439,16 +439,21 @@ test("a wheel scroll during a row slide stays put through the next reorder", asy
   );
 });
 
-test("a resting pointer stays on its Team row while the row slides to a new slot", async ({
-  page,
-}) => {
+for (const row of ["6", "5"])
+  test(`a resting pointer stays on its Team row while the row slides ${row === "6" ? "up" : "down"} to a new slot`, async ({
+    page,
+  }) => {
+    await heldThroughSlide(page, row);
+  });
+
+async function heldThroughSlide(page, row) {
   await open(page);
   await update(page, { mounted: true, anchored: true, animated: true });
   const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
-  const held = sidebar.locator('[data-row="6"]');
+  const held = sidebar.locator(`[data-row="${row}"]`);
   await expect(held).toBeAttached();
   await sidebar.evaluate((viewport) => {
-    viewport.scrollTop = 160;
+    viewport.scrollTop = 120;
   });
   await settle(page);
   const box = await held.boundingBox();
@@ -464,10 +469,18 @@ test("a resting pointer stays on its Team row while the row slides to a new slot
           ?.getAttribute("data-row"),
       point,
     );
-  const top = () => held.evaluate((row) => row.getBoundingClientRect().top);
-  expect(await under()).toBe("6");
+  const top = () => held.evaluate((el) => el.getBoundingClientRect().top);
+  // The other row of the swap passes over the pointer during the slide.
+  const crossing = () =>
+    sidebar
+      .locator(`[data-row="${row === "6" ? "5" : "6"}"]`)
+      .evaluate((el, y) => {
+        const rect = el.getBoundingClientRect();
+        return rect.top <= y && rect.bottom > y;
+      }, point.y);
+  expect(await under()).toBe(row);
 
-  // The row changes places with the row above it. Hold both slides halfway.
+  // The row changes places with the row next to it. Hold both slides partway.
   // WebKit keeps whole scroll offsets, so the row can sit one pixel off.
   await sidebar.evaluate((viewport) => {
     const observer = new MutationObserver(() => {
@@ -477,7 +490,7 @@ test("a resting pointer stays on its Team row while the row slides to a new slot
       for (const row of moving) {
         for (const slide of row.getAnimations()) {
           slide.pause();
-          slide.currentTime = 70;
+          slide.currentTime = 50;
         }
       }
     });
@@ -492,7 +505,8 @@ test("a resting pointer stays on its Team row while the row slides to a new slot
   const moving = sidebar.locator("[data-moving]");
   await expect(moving).toHaveCount(2);
   await settle(page);
-  expect(await under()).toBe("6");
+  expect(await crossing()).toBe(true);
+  expect(await under()).toBe(row);
   expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
 
   await sidebar.evaluate((viewport) => {
@@ -503,9 +517,10 @@ test("a resting pointer stays on its Team row while the row slides to a new slot
   await expect(moving).toHaveCount(0);
   await settle(page);
   await expect(sidebar.locator("[data-row]").nth(5)).toHaveText("Row 6");
-  expect(await under()).toBe("6");
+  expect(await crossing()).toBe(false);
+  expect(await under()).toBe(row);
   expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
-});
+}
 
 test("a user scroll before contributed rows arrive cancels their reveal", async ({
   page,

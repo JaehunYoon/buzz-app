@@ -385,6 +385,9 @@ export function sidebarScrollAnchor(
   );
   function scrolled() {
     if (inputFrame || pointerDown) onInput();
+    // The correction that follows a slide scrolls too. A hit test now could
+    // find the row that crosses the held one, so keep the samples.
+    if (slideFrame && viewport.scrollTop === scrollTop) return;
     capture();
   }
 
@@ -474,6 +477,12 @@ export function sidebarScrollAnchor(
   }
 
   function followSlide() {
+    // The row that changes places with the held row can pass over it and
+    // take the click. Team resets the stacking order when the slide ends.
+    const moving = anchors
+      .find(({ hovered }) => hovered)
+      ?.row.closest<HTMLElement>("[data-moving]");
+    if (moving && moving.style.zIndex !== "3") moving.style.zIndex = "3";
     slideFrame ||= requestAnimationFrame(() => {
       slideFrame = 0;
       refresh();

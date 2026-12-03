@@ -462,14 +462,12 @@ it("keeps the painted hovered row under the pointer while it slides to its new s
       }
     },
   );
-  const computed = vi
-    .spyOn(window, "getComputedStyle")
-    .mockImplementation(
-      (el) =>
-        ({
-          transform: (el as HTMLElement).style.transform,
-        }) as CSSStyleDeclaration,
-    );
+  const computed = vi.spyOn(window, "getComputedStyle").mockImplementation(
+    (el) =>
+      ({
+        transform: (el as HTMLElement).style.transform,
+      }) as CSSStyleDeclaration,
+  );
   const frames: FrameRequestCallback[] = [];
   vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
     frames.push(frame),
