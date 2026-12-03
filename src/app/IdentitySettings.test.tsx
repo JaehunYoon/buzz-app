@@ -321,16 +321,28 @@ it("shows the organization account and signs out of it once", async () => {
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeVisible();
 });
 
-it("says why recent sign-ins ended, newest first", () => {
+it("lists recent sign-in events newest first, with why a check couldn’t finish", () => {
   const h = federatedFixture();
   h.publish({
     status: "reauthentication-required",
     failure: "reauthentication-required",
     endings: [
+      { at: "2026-01-01T07:00:00Z", reason: "signed-out", failure: null },
+      {
+        at: "2026-01-01T07:30:00Z",
+        reason: "ended-by-server",
+        failure: "reauthentication-required",
+      },
       {
         at: "2026-01-02T08:00:00Z",
         reason: "not-confirmed",
         failure: "network-timeout",
+      },
+      // A code Settings has no sentence for keeps the label alone.
+      {
+        at: "2026-01-02T08:30:00Z",
+        reason: "not-confirmed",
+        failure: "storage-corrupt",
       },
       { at: "2026-01-03T09:00:00Z", reason: "expired", failure: null },
       { at: "2026-01-04T10:00:00Z", reason: "already-ended", failure: null },
@@ -339,16 +351,57 @@ it("says why recent sign-ins ended, newest first", () => {
   render(<IdentitySettings viewer={viewer} federatedIdentity={h.service} />, {
     wrapper: ToastProvider,
   });
-  const endings = within(
-    screen.getByRole("region", { name: "Recent sign-in endings" }),
-  ).getAllByRole("listitem");
-  expect(endings.map((ending) => ending.textContent)).toEqual([
-    expect.stringMatching(/ · It had already ended, in another Buzz window/),
-    expect.stringMatching(/ · The sign-in expired$/),
+  const events = screen.getByRole("region", { name: "Recent sign-in events" });
+  expect(within(events).getByText("Recent sign-in events")).toBeVisible();
+  expect(
+    within(events)
+      .getAllByRole("listitem")
+      .map((event) => event.textContent),
+  ).toEqual([
+    expect.stringMatching(/^Recorded .+ · Sign-in ended$/),
+    expect.stringMatching(/^[^R].* · Sign-in expired$/),
+    expect.stringMatching(/ · Sign-in check couldn’t finish$/),
     expect.stringMatching(
-      / · Couldn’t check the saved sign-in, so Buzz kept it: the sign-in server didn’t answer in time$/,
+      / · Sign-in check couldn’t finish\. The sign-in check took too long\.$/,
     ),
+    expect.stringMatching(/ · The server ended this sign-in$/),
+    expect.stringMatching(/ · Signed out on this device$/),
   ]);
+});
+
+// Each code a check can stop on has its own detail and advice beside Check
+// again; the saved record is why Check again is there.
+it.each([
+  [
+    "network-unavailable",
+    "Buzz couldn’t complete the check with the sign-in server. Check your connection, then choose Check again.",
+  ],
+  [
+    "network-timeout",
+    "The sign-in check took too long. Check your connection, then choose Check again.",
+  ],
+  [
+    "clock-unavailable",
+    "Buzz couldn’t read this device’s clock. Check your device’s date and time settings, then choose Check again.",
+  ],
+  [
+    "storage-unavailable",
+    "Buzz couldn’t access secure storage. Check your system’s credential permissions, then choose Check again.",
+  ],
+  [
+    "storage-busy",
+    "Secure storage was busy. Close another Buzz instance, then choose Check again.",
+  ],
+])("explains a %s check beside Check again", (failure, text) => {
+  const h = federatedFixture();
+  h.publish({ status: "unavailable", failure });
+  render(<IdentitySettings viewer={viewer} federatedIdentity={h.service} />, {
+    wrapper: ToastProvider,
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    `Your sign-in is still saved on this device. ${text}`,
+  );
+  expect(screen.getByRole("button", { name: "Check again" })).toBeVisible();
 });
 
 it("only shows renewal and expiry within seven days, with the default caret and guarded sign-out", async () => {
@@ -1774,7 +1827,7 @@ it("shows the first server's failed restore as its own recovery text", async () 
     await listed.mock.results[0]?.value;
   });
   expect(screen.getByRole("alert")).toHaveTextContent(
-    /^Buzz couldn’t check your saved sign-in\. Check your connection, then choose Check again\.$/,
+    /^Your sign-in is still saved on this device\. Buzz couldn’t complete the check with the sign-in server\. Check your connection, then choose Check again\.$/,
   );
   // Neither a sign-out retry nor a sign-in while the record is unchecked:
   // only a check that retries the restore and keeps the record.
@@ -1792,7 +1845,7 @@ it("shows the first server's failed restore as its own recovery text", async () 
   expect(block.service.recheck).toHaveBeenCalledOnce();
   // A check that fails again keeps its recovery text and its button.
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    /^Buzz couldn’t check your saved sign-in\. Check your connection, then choose Check again\.$/,
+    /^Your sign-in is still saved on this device\. Buzz couldn’t complete the check with the sign-in server\. Check your connection, then choose Check again\.$/,
   );
   expect(
     within(card).getByRole("button", { name: "Check again" }),

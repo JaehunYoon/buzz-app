@@ -672,31 +672,52 @@ function needsRenewal(state: SessionSnapshot) {
 }
 
 const ENDING_REASONS: Record<SignInEnding["reason"], string> = {
-  expired: "The sign-in expired",
-  "ended-by-server": "The sign-in server ended it",
-  "signed-out": "You signed out",
+  expired: "Sign-in expired",
+  "ended-by-server": "The server ended this sign-in",
+  "signed-out": "Signed out on this device",
   // Found marked for removal: by a sign-out, an expiry or the server, in
-  // another Buzz window or before a restart. Which one isn't known.
-  "already-ended":
-    "It had already ended, in another Buzz window or before Buzz restarted",
-  "not-confirmed": "Couldn’t check the saved sign-in, so Buzz kept it",
+  // another Buzz window or before a restart. Only the outcome is known, and
+  // its time is when Buzz logged it.
+  "already-ended": "Sign-in ended",
+  "not-confirmed": "Sign-in check couldn’t finish",
 };
 
 /** What held up a check that left a sign-in unconfirmed (`unconfirmed()` in
  * mod.rs). Settings words its codes rather than showing them. */
-const UNCONFIRMED_CAUSES: Readonly<Record<string, string>> = {
-  "network-unavailable": "the network was unavailable",
-  "network-timeout": "the sign-in server didn’t answer in time",
-  "clock-unavailable": "this computer’s clock couldn’t be read",
-  "storage-unavailable": "secure storage was unavailable",
-  "storage-busy": "secure storage was busy",
+const UNCONFIRMED_DETAILS: Readonly<Record<string, string>> = {
+  "network-unavailable":
+    "Buzz couldn’t complete the check with the sign-in server.",
+  "network-timeout": "The sign-in check took too long.",
+  "clock-unavailable": "Buzz couldn’t read this device’s clock.",
+  "storage-unavailable": "Buzz couldn’t access secure storage.",
+  "storage-busy": "Secure storage was busy.",
 };
+
+/** What lets the next check pass, for each `UNCONFIRMED_DETAILS` code. */
+const UNCONFIRMED_ADVICE: Readonly<Record<string, string>> = {
+  "network-unavailable": "Check your connection, then choose Check again.",
+  "network-timeout": "Check your connection, then choose Check again.",
+  "clock-unavailable":
+    "Check your device’s date and time settings, then choose Check again.",
+  "storage-unavailable":
+    "Check your system’s credential permissions, then choose Check again.",
+  "storage-busy": "Close another Buzz instance, then choose Check again.",
+};
+
+/** A failed check's live error: the record it kept explains Check again. */
+function uncheckedSignIn(failure: string) {
+  const detail = UNCONFIRMED_DETAILS[failure];
+  return (
+    detail &&
+    `Your sign-in is still saved on this device. ${detail} ${UNCONFIRMED_ADVICE[failure]}`
+  );
+}
 
 function endingText({ reason, failure }: SignInEnding) {
   const text = ENDING_REASONS[reason] ?? reason;
-  const cause =
-    reason === "not-confirmed" && failure && UNCONFIRMED_CAUSES[failure];
-  return cause ? `${text}: ${cause}` : text;
+  const detail =
+    reason === "not-confirmed" && failure && UNCONFIRMED_DETAILS[failure];
+  return detail ? `${text}. ${detail}` : text;
 }
 
 /** Why this host's latest sign-ins ended, newest first, so a sign-in
@@ -717,13 +738,12 @@ function SignInEndings({
     return { ending, key: `${same} ${count}` };
   });
   return (
-    <section aria-label="Recent sign-in endings" className="grid gap-1">
-      <p className="m-0 text-caption text-secondary">
-        Why recent sign-ins ended
-      </p>
+    <section aria-label="Recent sign-in events" className="grid gap-1">
+      <p className="m-0 text-caption text-secondary">Recent sign-in events</p>
       <ul className="m-0 grid gap-0.5 p-0 list-none">
         {keyed.reverse().map(({ ending, key }) => (
           <li key={key} className="text-caption text-subtle">
+            {ending.reason === "already-ended" && "Recorded "}
             <time dateTime={ending.at}>
               {new Date(ending.at).toLocaleString(undefined, {
                 dateStyle: "medium",
@@ -953,15 +973,15 @@ function OrganizationSignIn({
   if (!state.authority || state.status === "unconfigured") return null;
   // A failed restore keeps its stored session, which may still be valid: no
   // sign-in or sign-out, only a check that retries the restore.
-  // An unreachable server means no browser step ever ran: say what Check
-  // again does instead of the generic sign-in advice.
+  // A check that couldn't finish ran no browser step: say what kept it
+  // from finishing and what Check again does, not the generic sign-in advice.
   const explanation =
     problem &&
-    (state.status === "unavailable" &&
-    identity.recheck &&
-    /^network-(unavailable|timeout)$/.test(problem)
-      ? "Buzz couldn’t check your saved sign-in. Check your connection, then choose Check again."
-      : recoveryMessage(problem));
+    ((state.status === "unavailable" &&
+      identity.recheck &&
+      !state.cleanup &&
+      uncheckedSignIn(problem)) ||
+      recoveryMessage(problem));
   const recheck = state.status === "unavailable" && identity.recheck && (
     <Button
       size="sm"
