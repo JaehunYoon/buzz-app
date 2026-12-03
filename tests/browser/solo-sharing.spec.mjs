@@ -875,6 +875,8 @@ test.describe("owned Solo invitation headings", () => {
       const dialog = page.getByRole("dialog", { name: "Share access" });
       const search = dialog.getByRole("searchbox");
       await search.fill("Saved helper");
+      // Diagnose the observed WebKit empty-after-fill before checking results.
+      await expect(search).toHaveValue("Saved helper");
       const group = dialog.getByRole("region", {
         name: "Your other agents",
         exact: true,
