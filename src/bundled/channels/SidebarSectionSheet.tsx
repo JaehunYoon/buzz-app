@@ -1,7 +1,6 @@
 import {
   createContext,
   useContext,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -11,17 +10,15 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, usePresence } from "motion/react";
-import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { useScrollEdges } from "../../shared/design-system/ui/useScrollEdges";
-import { FoldIcon } from "../../shared/design-system/icons";
+import { CaretLeftIcon } from "../../shared/design-system/icons";
 import styles from "./Channels.module.css";
 
 type HeadingButtons = (menu: {
   open: boolean;
   setOpen(open: boolean): void;
   trigger: RefObject<HTMLButtonElement | null>;
-  toggle?: ReactNode;
 }) => ReactNode;
 
 type Opened = { card: string; opener: HTMLElement | null };
@@ -29,8 +26,8 @@ type Opened = { card: string; opener: HTMLElement | null };
 type SidebarSheet = {
   /** The card whose conversations the sheet shows, if one is open. */
   card: string | undefined;
-  /** The card that opened the sheet, which it grows from and shrinks onto. */
-  origin: HTMLElement | null;
+  /** The sidebar's list, which slides aside while the subnav shows. */
+  list: RefObject<HTMLElement | null>;
   show(card: string, opener: HTMLElement | null): void;
   /** `focus`: send focus back to "See more"; opening a conversation doesn't. */
   close(focus?: boolean): void;
@@ -86,8 +83,7 @@ export function SidebarSheetScope({
   const value = useMemo<SidebarSheet>(
     () => ({
       card,
-      origin:
-        opened?.opener?.closest<HTMLElement>("[data-sidebar-card]") ?? null,
+      list,
       host,
       setHost,
       show: (card, opener) => setOpened({ card, opener }),
@@ -96,7 +92,7 @@ export function SidebarSheetScope({
         setOpened(undefined);
       },
     }),
-    [card, opened?.opener, host],
+    [card, opened?.opener, host, list],
   );
   return <SidebarSheetContext value={value}>{children}</SidebarSheetContext>;
 }
@@ -109,18 +105,13 @@ export function SidebarSheetHost() {
   ) : null;
 }
 
-/** Opening a conversation from the sheet closes it. */
-const conversation =
-  "button[data-channel-id], button[data-solo-channel-id], a[href]";
-
 /**
- * Every conversation of one card, in the card's own rows, over the sidebar:
- * the card itself, grown up and down from where it sits until it shows them
- * all or nearly fills the list, leaving a sliver of the cards around it. It
- * shrinks back onto the card on close. "See more" opens it; its heading's
- * collapse button takes focus. Escape, the collapse button or the heading
- * closes it and sends focus back to "See more"; opening a conversation closes
- * it too.
+ * Every conversation of one card, in a subnav that slides in over the
+ * sidebar's list from the right as the list slides aside to the left, and
+ * slides back out on Back. It is one card filling the list, under the card's
+ * name with a back chevron and the card's own heading buttons. Back takes
+ * focus. Back, the name or Escape returns to the list and sends focus to
+ * "See all". Opening a conversation keeps the subnav, so you can open another.
  */
 export function SidebarSectionSheet({
   card,
@@ -131,9 +122,9 @@ export function SidebarSectionSheet({
 }: {
   card: string;
   title: string;
-  /** The card's own heading label, so the sheet reads as the same card. */
+  /** The card's own icon and name, so the subnav reads as the same card. */
   heading: ReactNode;
-  /** The card's own heading buttons, given this sheet's menu. */
+  /** The card's own heading buttons, given this subnav's menu. */
   buttons: HeadingButtons;
   children: ReactNode;
 }) {
@@ -148,7 +139,7 @@ export function SidebarSectionSheet({
           heading={heading}
           buttons={buttons}
           close={sheet.close}
-          origin={sheet.origin}
+          list={sheet.list}
         >
           {children}
         </OpenSheet>
@@ -163,99 +154,68 @@ function OpenSheet({
   heading,
   buttons,
   close,
-  origin,
+  list,
   children,
 }: {
   title: string;
   heading: ReactNode;
   buttons: HeadingButtons;
   close(focus?: boolean): void;
-  origin: HTMLElement | null;
+  list: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
-  const layer = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  // The card it grew from, kept for the shrink after the sheet closes.
-  const [card] = useState(origin);
-  const dismiss = useRef<HTMLButtonElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const rows = useId();
   const edges = useScrollEdges("block");
   const [present, remove] = usePresence();
   useLayoutEffect(() => {
-    dismiss.current?.focus({ preventScroll: true });
+    back.current?.focus({ preventScroll: true });
   }, []);
-  useSheetMotion(layer, panel, card, present, remove);
+  useSlide(panel, list, present, remove);
   return (
-    <div ref={layer} className={styles.sheetLayer} inert={!present}>
-      {/* The slivers of the list around the card close it, as clicking
-          outside a popover does; Escape does from the keyboard. */}
-      <div
-        className={styles.sheetDismiss}
-        aria-hidden="true"
-        onClick={() => close()}
-      />
-      <div
-        ref={panel}
-        className={styles.sectionSheet}
-        role="dialog"
-        aria-label={title}
-        data-sidebar-sheet=""
-        data-sidebar-card=""
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || event.defaultPrevented) return;
-          event.preventDefault();
-          event.stopPropagation();
-          close();
-        }}
-        onClick={(event) => {
-          const target = event.target as Element;
-          if (target.closest(conversation)) close(false);
-        }}
+    <section
+      ref={panel}
+      className={styles.sectionSheet}
+      aria-label={title}
+      data-sidebar-sheet=""
+      data-sidebar-card=""
+      inert={!present}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+    >
+      <NavigationSectionHeading
+        disclosure
+        actions={buttons({ open: menuOpen, setOpen: setMenuOpen, trigger })}
       >
-        <NavigationSectionHeading
-          disclosure
-          actions={buttons({
-            open: menuOpen,
-            setOpen: setMenuOpen,
-            trigger,
-            toggle: (
-              <IconButton
-                ref={dismiss}
-                size="compact"
-                aria-label={`Collapse ${title}`}
-                title="Collapse"
-                onClick={() => close()}
-                icon={<FoldIcon strokeWidth={2.5} size={15} />}
-              />
-            ),
-          })}
+        <button
+          ref={back}
+          type="button"
+          className={styles.subnavBack}
+          aria-label={`Back from ${title}`}
+          onClick={() => close()}
         >
-          <button
-            type="button"
-            aria-label={title}
-            aria-expanded="true"
-            aria-controls={rows}
-            onClick={() => close()}
-          >
-            {heading}
-          </button>
-        </NavigationSectionHeading>
-        <div
-          ref={edges}
-          id={rows}
-          className={styles.sectionSheetRows}
-          data-scroll-fade="scrolled"
-        >
-          {children}
-        </div>
+          <CaretLeftIcon strokeWidth={2.5} size={15} aria-hidden="true" />
+          {heading}
+        </button>
+      </NavigationSectionHeading>
+      <div
+        ref={edges}
+        className={styles.sectionSheetRows}
+        data-scroll-fade="scrolled"
+      >
+        {children}
       </div>
-    </div>
+    </section>
   );
 }
 
-/** Motion tokens, read where the sheet paints so scaled themes agree. */
+/** Motion tokens, read where the subnav paints so scaled themes agree. */
 function token(element: Element, name: string, fallback: string) {
   return getComputedStyle(element).getPropertyValue(name).trim() || fallback;
 }
@@ -269,86 +229,52 @@ const immediate = () =>
   window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
   document.documentElement.hasAttribute("data-keyboard-navigation");
 
-type Box = { top: number; height: number };
-const px = (box: Box) => ({
-  top: `${box.top}px`,
-  height: `${box.height}px`,
-});
+/** How far the list slides aside, as a share of its width, while covered. */
+const ASIDE = "-30%";
 
 /**
- * Where the open card sits in the layer: grown from the card's own place
- * until it shows every row, or reaches the layer's padding, which keeps a
- * sliver of the list visible past each end. It grows down first and up once
- * it meets the bottom. A card already near the top keeps its own gap there.
+ * Slides the subnav in from the right as the list slides aside and fades, and
+ * reverses both on Back before presence removes the subnav. Each move starts
+ * from what is painted, so Back during the slide in, or reopening during the
+ * slide out, turns around in place. Scripted, so it plays whatever the style
+ * timing. The list holds its covered pose until the subnav is gone.
  */
-function openBox(layer: HTMLElement, sheet: HTMLElement, card: Box): Box {
-  const style = getComputedStyle(layer);
-  const height = layer.clientHeight;
-  const peek = Number.parseFloat(style.paddingBlockStart) || 0;
-  // It always covers the card it grew from, so none of its rows show twice.
-  const start = Math.min(peek, Math.max(0, card.top));
-  const end = Math.max(
-    card.top + card.height,
-    height - (Number.parseFloat(style.paddingBlockEnd) || 0),
-  );
-  // Its full height, measured unconstrained.
-  sheet.style.height = "auto";
-  const natural = sheet.scrollHeight;
-  sheet.style.height = "";
-  const tall = Math.max(card.height, Math.min(natural, end - start));
-  const top = Math.max(start, Math.min(card.top, end - tall));
-  return { top, height: tall };
-}
-
-/** The card's place in the layer, clamped to what of it shows. */
-function cardBox(layer: HTMLElement, card: HTMLElement | null): Box {
-  const frame = layer.getBoundingClientRect();
-  if (!card?.isConnected) return { top: frame.height, height: 0 };
-  const rect = card.getBoundingClientRect();
-  const top = Math.max(0, rect.top - frame.top);
-  const bottom = Math.min(frame.height, rect.bottom - frame.top);
-  return { top, height: Math.max(0, bottom - top) };
-}
-
-/**
- * Grows from the card's place to its open size, and shrinks back onto the
- * card before presence removes the sheet. Each move starts from what is
- * painted, so a close during the growth, or a reopen during the shrink,
- * turns around in place. Scripted rather than CSS transitions, so the shrink
- * plays whatever the style timing. A resize while open re-places it at once.
- */
-function useSheetMotion(
-  layer: RefObject<HTMLElement | null>,
+function useSlide(
   panel: RefObject<HTMLElement | null>,
-  card: HTMLElement | null,
+  list: RefObject<HTMLElement | null>,
   present: boolean,
   remove: (() => void) | null | undefined,
 ) {
   const running = useRef<Animation[]>([]);
   const mounted = useRef(false);
   useLayoutEffect(() => {
-    const frame = layer.current;
     const sheet = panel.current;
+    const base = list.current;
     const entering = !mounted.current;
     mounted.current = true;
-    if (!frame || !sheet) {
+    if (!sheet || !base) {
       if (!present) remove?.();
       return;
     }
-    const origin = cardBox(frame, card);
-    // Where the sheet is painted now, before the previous move is cancelled.
-    const from: Box = entering
-      ? origin
+    // What is painted now, before the previous move is cancelled.
+    const from = entering
+      ? { sheet: "translateX(100%)", base: "none", opacity: "1" }
       : {
-          top: sheet.offsetTop,
-          height: sheet.getBoundingClientRect().height,
+          sheet: getComputedStyle(sheet).transform,
+          base: getComputedStyle(base).transform,
+          opacity: getComputedStyle(base).opacity,
         };
     for (const animation of running.current) animation.cancel();
     running.current = [];
-    const to = present ? openBox(frame, sheet, origin) : origin;
-    Object.assign(sheet.style, px(to));
+    const to = present
+      ? { sheet: "none", base: `translateX(${ASIDE})`, opacity: "0" }
+      : { sheet: "translateX(100%)", base: "none", opacity: "1" };
     if (immediate() || typeof sheet.animate !== "function") {
       if (!present) remove?.();
+      else
+        running.current = [
+          base.animate([{ opacity: 0 }, { opacity: 0 }], { fill: "forwards" }),
+        ];
       return;
     }
     const options: KeyframeAnimationOptions = present
@@ -359,6 +285,7 @@ function useSheetMotion(
             "--easing-enter",
             "cubic-bezier(0.23, 1, 0.32, 1)",
           ),
+          fill: "forwards",
         }
       : {
           duration: milliseconds(token(sheet, "--duration-settle", "220ms")),
@@ -369,37 +296,36 @@ function useSheetMotion(
           ),
           fill: "forwards",
         };
-    running.current = [sheet.animate([px(from), px(to)], options)];
+    running.current = [
+      sheet.animate(
+        [{ transform: from.sheet }, { transform: to.sheet }],
+        options,
+      ),
+      base.animate(
+        [
+          { transform: from.base, opacity: from.opacity },
+          { transform: to.base, opacity: to.opacity },
+        ],
+        options,
+      ),
+    ];
     if (present) return;
     const finishing = running.current;
     void Promise.all(finishing.map((animation) => animation.finished)).then(
-      () => remove?.(),
-      // A reopen cancelled the shrink; the sheet stays.
+      () => {
+        // The list is back at rest; drop its held pose with the subnav.
+        for (const animation of finishing) animation.cancel();
+        remove?.();
+      },
+      // Reopening cancelled the slide out; the subnav stays.
       () => {},
     );
-  }, [layer, panel, card, present, remove]);
-  // A resized sidebar re-places the open card without motion.
-  useLayoutEffect(() => {
-    const frame = layer.current;
-    const sheet = panel.current;
-    if (!frame || !sheet || !present || typeof ResizeObserver === "undefined")
-      return;
-    let first = true;
-    const observer = new ResizeObserver(() => {
-      if (first) {
-        first = false;
-        return;
-      }
-      if (
-        running.current.some((animation) => animation.playState === "running")
-      )
-        return;
-      Object.assign(
-        sheet.style,
-        px(openBox(frame, sheet, cardBox(frame, card))),
-      );
-    });
-    observer.observe(frame);
-    return () => observer.disconnect();
-  }, [layer, panel, card, present]);
+  }, [panel, list, present, remove]);
+  // Gone mid-slide (the sidebar unmounted), the list keeps no held pose.
+  useLayoutEffect(
+    () => () => {
+      for (const animation of running.current) animation.cancel();
+    },
+    [],
+  );
 }

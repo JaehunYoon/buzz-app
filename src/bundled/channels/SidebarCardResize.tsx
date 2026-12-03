@@ -10,7 +10,7 @@ import {
 import { readView, subscribeView, writeView } from "../../shared/view-state";
 import { Button } from "../../shared/design-system/ui/Button";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
-import { ArrowsMoveVerticalIcon } from "../../shared/design-system/icons";
+import { CaretRightIcon } from "../../shared/design-system/icons";
 import { needsYou } from "./conversation-rows";
 import styles from "./Channels.module.css";
 
@@ -81,7 +81,7 @@ export function SidebarCardResize({
   onResize(size: number): void;
   /** Open full, or close full back to the default. */
   onToggle(): void;
-  /** Show every conversation, from "See more" under the last one that shows. */
+  /** Show every conversation, from "See all" under the last one that shows. */
   onSeeMore?: ((opener: HTMLElement) => void) | undefined;
   children: ReactNode;
 }) {
@@ -253,9 +253,9 @@ export function SidebarCardResize({
         {onSeeMore && shown < count && (
           <div className={styles.cardSeeMore} data-card-see-more="">
             <NavigationItem
-              label="See more"
-              aria-label={`See ${count} in ${label}`}
-              icon={<ArrowsMoveVerticalIcon size={16} aria-hidden="true" />}
+              label="See all"
+              aria-label={`See all ${count} in ${label}`}
+              trailing={<CaretRightIcon size="1rem" aria-hidden="true" />}
               onClick={(event) => onSeeMore(event.currentTarget)}
             />
           </div>

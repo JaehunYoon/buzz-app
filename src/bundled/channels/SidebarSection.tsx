@@ -198,8 +198,6 @@ export function SidebarSection({
     open: boolean;
     setOpen(open: boolean): void;
     trigger: RefObject<HTMLButtonElement | null>;
-    /** The open card's collapse button, after the menu. */
-    toggle?: ReactNode;
   }) => (
     <>
       {showMenu && (
@@ -297,7 +295,6 @@ export function SidebarSection({
           </MenuPopup>
         </MenuRoot>
       )}
-      {menu.toggle}
       {headerActions}
       {newMessage && (
         <IconButton
@@ -325,18 +322,22 @@ export function SidebarSection({
       )}
     </>
   );
+  // The card's icon and name, shared with its subnav.
+  const headingTitle = (
+    <span className={styles.sectionLabel}>
+      {sectionKey === "starred" ? (
+        <SidebarStarIcon />
+      ) : typeof icon === "string" && session ? (
+        <SidebarGroupIcon icon={icon} session={session} />
+      ) : (
+        icon
+      )}
+      <FadingLabel className={styles.sectionTitle}>{title}</FadingLabel>
+    </span>
+  );
   const headingLabel = (
     <>
-      <span className={styles.sectionLabel}>
-        {sectionKey === "starred" ? (
-          <SidebarStarIcon />
-        ) : typeof icon === "string" && session ? (
-          <SidebarGroupIcon icon={icon} session={session} />
-        ) : (
-          icon
-        )}
-        <FadingLabel className={styles.sectionTitle}>{title}</FadingLabel>
-      </span>
+      {headingTitle}
       <span
         className={`${styles.sidebarIcon} ${styles.sectionChevron}`}
         data-navigation-reveal=""
@@ -512,7 +513,7 @@ export function SidebarSection({
           <SidebarSectionSheet
             card={sectionKey}
             title={title}
-            heading={headingLabel}
+            heading={headingTitle}
             buttons={headingButtons}
           >
             {children}

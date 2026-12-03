@@ -1239,37 +1239,29 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 .sheetHost:empty {
   display: none;
 }
-/* Holds the open card over the list. Its block padding is the sliver of
-   list it leaves showing past each end, so you can tell there is more. */
-.sheetLayer {
-  /* At the foot it also stays clear of the sidebar's floating New button. */
-  --sheet-foot-clearance: var(--sidebar-floating-action-clearance, 0px);
+/* A card's subnav: the card itself, filling the list it slides in over.
+   SidebarSectionSheet slides it, and the list aside. Its own surface, corners
+   and padding come from the sidebar card rule in components.css. */
+.sectionSheet {
   position: absolute;
   inset: 0;
   z-index: 4;
-  padding-block: var(--space-6)
-    calc(var(--space-6) + var(--sheet-foot-clearance));
-}
-/* The list's unread cues point into the list, which waits behind the open
-   card, so they step aside until it closes. */
-.unreadEdge:has(~ .sheetHost:not(:empty)) {
-  visibility: hidden;
-}
-.sheetDismiss {
-  position: absolute;
-  inset: 0;
-}
-/* The card itself, open: its own surface, corners and padding (the sidebar
-   card rule in components.css paints them), lifted over the cards around it.
-   SidebarSectionSheet places it and moves it. */
-.sectionSheet {
-  position: absolute;
-  inset-inline: 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
   padding: var(--space-1) var(--space-2);
-  box-shadow: var(--shadow-sheet), var(--shadow-card);
+}
+/* The subnav's name is its back button, led by a back chevron. */
+.subnavBack {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+/* The list's unread cues point into the list, which waits aside behind the
+   subnav, so they step aside until it closes. */
+.unreadEdge:has(~ .sheetHost:not(:empty)) {
+  visibility: hidden;
 }
 .sectionSheetRows {
   flex: 1;
