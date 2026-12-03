@@ -89,7 +89,7 @@ Each line is the main call. Read the types for every field.
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })` |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
-| `speech` | Speech to text | `ctx.speech.listen({ community, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. To be a provider, `ctx.speech.registerProvider(...)`, below. |
+| `speech` | Speech to text | `ctx.speech.listen({ community, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. For a caller-owned WebRTC peer, use `ctx.speech.connect(offer, signal)` when available. To be a provider, use `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
 | `pluginInstaller` (optional) | Inspect one installed plugin package digest | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)` |
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
@@ -211,9 +211,14 @@ page's local state when the same page and route return.
 
 ## Speech providers
 
-The host owns speech to text end to end: the microphone, a WebRTC peer
-connection with one audio track and an `oai-events` data channel, the
-transcript, pauses and the end of a listen. A provider only answers the call.
+With `ctx.speech.listen`, Buzz owns the microphone, a WebRTC peer connection
+with one audio track and an `oai-events` data channel, and transcript delivery.
+With `ctx.speech.connect`, your plugin owns the peer, its tracks and channels,
+and transcript delivery. Check that `ctx.speech.connect` exists before using it.
+Pass a `SpeechOffer` with the peer's SDP and optional community and session limit,
+plus an optional abort signal. Buzz routes the offer to the selected provider
+and returns its answer without opening the microphone. A provider answers the
+offer in either flow.
 `ctx.speech.registerProvider({ id, label, description, status, subscribe,
 connect, Settings? })` adds it to Settings > Speech to text, and the user
 chooses it there. Builderlab is the default; audio never goes to a provider
