@@ -250,9 +250,12 @@ function readRecord(text: string | null | undefined) {
     ? record
     : undefined;
 }
-const requestOf = (record: WakeRecord) => [
+const payloadOf = (record: WakeRecord) => [
   record.route,
   "text" in record ? record.text : undefined,
+];
+const requestOf = (record: WakeRecord) => [
+  ...payloadOf(record),
   ...("plugin" in record && record.recover === true ? [true] : []),
 ];
 function readTombstone(text: string | null | undefined) {
@@ -406,7 +409,7 @@ export class WakeLedger {
       if (
         !entry?.record ||
         stateOf(entry) !== "prepared" ||
-        hash(requestOf(entry.record)) !== hash(requestOf(record))
+        hash(payloadOf(entry.record)) !== hash(payloadOf(record))
       )
         return false;
       this.put(record.agent, entry);

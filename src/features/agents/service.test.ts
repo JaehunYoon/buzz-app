@@ -30400,7 +30400,7 @@ describe("saved wakes", () => {
     await second.ctx.fiber.dispose();
   });
 
-  it("cancels an earlier prepared wake when the same plugin resubmits it stale", async () => {
+  it("cancels a recoverable wake when a stale resubmission omits the opt-in", async () => {
     const { store, base, when } = gated();
     const f = await start("keyed", store);
     when((key) => {
@@ -30414,14 +30414,23 @@ describe("saved wakes", () => {
     when(undefined);
     await expect(
       f.plugin.agents.wake(bot, wake, {
-        ...guard,
         current: () => false,
       }),
     ).resolves.toEqual({ status: "dropped", reason: "stale" });
     await expect(wakeStates(base)).resolves.toEqual([
       { occurrence: wake.occurrence, state: "cancelled" },
     ]);
+    const storage = crashed(base);
     await f.ctx.fiber.dispose();
+    const restarted = await start("keyed", storage);
+    await expect(
+      restarted.plugin.agents.wake(bot, wake, guard),
+    ).resolves.toEqual({
+      status: "dropped",
+      reason: "stale",
+    });
+    expect(restarted.run).not.toHaveBeenCalled();
+    await restarted.ctx.fiber.dispose();
   });
 
   it("waits for a fresh plugin guard before recovering an occurrence by default", async () => {
