@@ -79,6 +79,39 @@ export function featurePresent(agent: Agent, feature: Feature) {
   );
 }
 
+/** Whether the feature's section may still be in use in another of the
+ * agent's communities, which share its instructions while each has its own
+ * Interests and timers. Only a check-in with both a section and a timer, as
+ * Self-review, has a section another community can use alone. It is in use
+ * when another of the agent's memberships on this device has the feature's
+ * Interest or timer, and may be when no one can tell: this device's agents
+ * aren't read yet, or a membership's community isn't connected, so its
+ * Attention isn't read. A membership whose Delete or Remove started uses
+ * nothing. Only when every other membership is read and has none of it is
+ * this one the last, and Off takes the section. */
+export function sectionUsedElsewhere(
+  agent: Agent,
+  feature: Feature,
+  agents: Pick<Agents, "snapshot" | "memberships">,
+) {
+  const { timer } = feature;
+  if (!feature.text || !timer) return false;
+  const { status, running } = agents.snapshot();
+  if (status === "loading" || status === "error") return true;
+  return agents
+    .memberships(agent.pubkey)
+    .some(({ key, connected, deleting }) => {
+      if (key === agent.key || deleting) return false;
+      const other = running.find((each) => each.key === key);
+      return (
+        !connected ||
+        !other ||
+        !!other.attention[interestSlug(timer.id)] ||
+        !!other.attention[watchSlug(timer.id)]
+      );
+    });
+}
+
 /** The latest time at or before `now` that it is `hour` o'clock where this
  * device is, in unix seconds. */
 function lastHour(hour: number, now: Date) {
@@ -144,7 +177,9 @@ function featureAttention(
  * instructions as their editor would. Off also turns off the features that
  * require it. A timer is delivered to `channel`, the owner's DM with the
  * agent. With `timerOnly`, the instructions, which each of the agent's
- * communities shares, are left as they are. Attention is saved first: if the
+ * communities shares, are left as they are. With `keepSection`, Off leaves
+ * the feature's own section, which another community still uses, and takes
+ * out only the sections of the features that require it. Attention is saved first: if the
  * instructions then fail to save, On undoes its timer, and the half Off
  * leaves reads as off, which turning it either way finishes. On refuses a
  * section edited by hand: Restore puts it back first. Once `signal` aborts,
@@ -158,11 +193,13 @@ export async function saveFeature(
   {
     channel,
     timerOnly = false,
+    keepSection = false,
     signal,
     paused = false,
   }: {
     channel?: string;
     timerOnly?: boolean;
+    keepSection?: boolean;
     signal?: AbortSignal;
     paused?: boolean;
   } = {},
@@ -180,7 +217,9 @@ export async function saveFeature(
   const instructions = instructionsOf(agent);
   const next = on
     ? withFeature(instructions, feature, true)
-    : off.reduce((text, item) => withFeature(text, item, false), instructions);
+    : off
+        .filter((item) => !(keepSection && item === feature))
+        .reduce((text, item) => withFeature(text, item, false), instructions);
   if (next === instructions) return;
   // The caller may have stopped while Attention saved.
   signal?.throwIfAborted();

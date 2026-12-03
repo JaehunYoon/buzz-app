@@ -16,11 +16,13 @@ import {
   instructionsOf,
   replaceCheckIn,
   saveFeature,
+  sectionUsedElsewhere,
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
 import { readView, writeView } from "../../shared/view-state";
 
-type ReconcileAgents = FeatureAgents & Pick<Agents, "snapshot" | "subscribe">;
+type ReconcileAgents = FeatureAgents &
+  Pick<Agents, "snapshot" | "subscribe" | "memberships">;
 
 const FORMER = "bestie:former";
 /** The agents this device has seen as the community's Bestie, newest last. */
@@ -357,6 +359,9 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
             if (feature)
               await saveFeature(agents, fresh, feature, false, {
                 timerOnly,
+                // A section another community may still use stays, as in
+                // the tab: one not connected here counts as using it.
+                keepSection: sectionUsedElsewhere(fresh, feature, agents),
                 signal,
               });
             else await replaceCheckIn(agents, fresh, { timerOnly, signal });

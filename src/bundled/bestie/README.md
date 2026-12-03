@@ -180,7 +180,16 @@ are there.
   never sends a message. It never changes Nightly review's steps, edited or
   not: its section tells every turn, the review's too, to leave `mem/lessons`
   and its sections of the notes alone, and to keep lessons about how Bestie
-  works out of `mem/memory`.
+  works out of `mem/memory`. An agent in several communities shares one set of
+  instructions, but each community has its own Interest and timer. So Off,
+  **Remove** and stopping a former Bestie take the section out only in the last
+  community that uses it: one where every other community of the agent on this
+  device is connected, read, and has neither its Interest nor its timer.
+  Otherwise the section stays, and only this community's Interest and timer go.
+  A community that isn't connected counts as using it, as do this device's
+  agents before they are read. In another community, a section that one still
+  uses isn't shown as partly saved. Once that other community connects, it
+  turns Self-review off there to finish.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin
 doesn't call `controlAttention()`, so turning Watching off still turns

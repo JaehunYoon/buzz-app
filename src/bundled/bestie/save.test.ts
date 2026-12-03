@@ -13,6 +13,7 @@ import {
   featurePresent,
   replaceCheckIn,
   saveFeature,
+  sectionUsedElsewhere,
 } from "./save";
 import { v1CheckIn, v1Memory } from "./test-helpers";
 
@@ -304,6 +305,89 @@ it("turns Self-review on as its section, an Interest and a timer at 04:00, and n
       instructions: feature === memory ? "Be brief." : remembering,
     });
   }
+});
+
+it("reads Self-review's shared section as the last one's only when every other community of the agent is read and has none of it", () => {
+  const here = {
+    key: "a".repeat(64),
+    pubkey: "a".repeat(64),
+    attention: {},
+  } as unknown as Agent;
+  const there = (attention: Record<string, unknown>) =>
+    ({
+      key: "c".repeat(64),
+      pubkey: here.pubkey,
+      attention,
+    }) as unknown as Agent;
+  const timer = { "watch/bestie-self-review": { value: { type: "timer" } } };
+  const interest = { "interest/bestie-self-review": { value: {} } };
+  type Member = { key: string; connected: boolean; deleting?: true };
+  const agents = (
+    running: Agent[],
+    members: Member[],
+    status: "ready" | "loading" | "error" = "ready",
+  ) =>
+    ({
+      snapshot: () => ({ status, running }),
+      memberships: () => members,
+    }) as unknown as Pick<Agents, "snapshot" | "memberships">;
+  const a = { key: here.key, connected: true };
+  const c = { key: "c".repeat(64), connected: true };
+  const used = (running: Agent[], members: Member[], status?: "loading") =>
+    sectionUsedElsewhere(here, selfReview, agents(running, members, status));
+  // Only this community, or another read with none of it: the last one.
+  expect(used([here], [a])).toBe(false);
+  expect(used([here, there({})], [a, c])).toBe(false);
+  // Another community with its timer or its Interest uses it.
+  expect(used([here, there(timer)], [a, c])).toBe(true);
+  expect(used([here, there(interest)], [a, c])).toBe(true);
+  // Another community not connected, or connected but not read yet: unknown.
+  expect(used([here], [a, { ...c, connected: false }])).toBe(true);
+  expect(used([here], [a, c])).toBe(true);
+  // One whose Delete or Remove started uses nothing.
+  expect(used([here], [a, { ...c, connected: false, deleting: true }])).toBe(
+    false,
+  );
+  // This device's agents not read yet, or unreadable.
+  expect(used([], [], "loading")).toBe(true);
+  expect(sectionUsedElsewhere(here, selfReview, agents([], [], "error"))).toBe(
+    true,
+  );
+  // Memory has no timer, and Nightly review no section.
+  for (const feature of [memory, dream])
+    expect(
+      sectionUsedElsewhere(here, feature, agents([here, there(timer)], [a, c])),
+    ).toBe(false);
+});
+
+it("leaves Self-review's section with keepSection, taking only its Interest and timer here", async () => {
+  const save = vi.fn<Agents["save"]>(async () => {});
+  const agents = { save, types: () => [] };
+  const instructions = withFeature(
+    withFeature("Be brief.", memory, true),
+    selfReview,
+    true,
+  );
+  const agent = {
+    key: "a".repeat(64),
+    attention: {
+      "interest/bestie-self-review": { value: { type: "interest" } },
+      "watch/bestie-self-review": { value: { type: "timer" } },
+    },
+    config: { instructions },
+  } as unknown as Agent;
+  await saveFeature(agents, agent, selfReview, false, { keepSection: true });
+  expect(save.mock.calls).toEqual([
+    [
+      agent.key,
+      {
+        attention: {
+          "interest/bestie-self-review": null,
+          "watch/bestie-self-review": null,
+        },
+      },
+    ],
+  ]);
 });
 
 it("reads a check-in as off unless its Interest and its timer are both there", () => {

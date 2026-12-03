@@ -99,7 +99,9 @@ function community(channels: readonly ChannelSummary[] = [], account = true) {
   };
 }
 
-function host(list: Agent[], running: Agent[] = []) {
+/** `running` are the agents' memberships in other connected communities,
+ * `offline` those in communities not connected here. */
+function host(list: Agent[], running: Agent[] = [], offline: Agent[] = []) {
   let agents = list;
   const listeners = new Set<() => void>();
   const save = vi.fn<Agents["save"]>(async (key, change) => {
@@ -130,12 +132,27 @@ function host(list: Agent[], running: Agent[] = []) {
     agents: {
       save,
       types: () => [{ key: "test/echo", adopt: () => ({}) }],
-      snapshot: () => ({ agents, running: [...agents, ...running] }),
+      snapshot: () => ({
+        status: "ready",
+        agents,
+        running: [...agents, ...running],
+      }),
+      memberships: (pubkey: string) => [
+        ...[...agents, ...running]
+          .filter((each) => each.pubkey === pubkey)
+          .map(({ key, relay }) => ({ key, origin: relay, connected: true })),
+        ...offline
+          .filter((each) => each.pubkey === pubkey)
+          .map(({ key, relay }) => ({ key, origin: relay, connected: false })),
+      ],
       subscribe: (listener: () => void) => {
         listeners.add(listener);
         return () => void listeners.delete(listener);
       },
-    } as unknown as Pick<Agents, "save" | "types" | "snapshot" | "subscribe">,
+    } as unknown as Pick<
+      Agents,
+      "save" | "types" | "snapshot" | "subscribe" | "memberships"
+    >,
   };
 }
 
@@ -241,6 +258,24 @@ it("stops only Self-review's timer on an agent also in another community, keepin
   notify();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(save).not.toHaveBeenCalled();
+  stop();
+});
+
+it("keeps the Lessons section of a former Bestie whose other community isn't connected, as its use there is unknown", async () => {
+  const { relay, settle } = community();
+  const dora = agent("d", reviewing, SELF_REVIEW);
+  const away = {
+    ...dora,
+    key: "e".repeat(64),
+    relay: "wss://other.example",
+  } as Agent;
+  const { agents, save } = host([dora, bea], [], [away]);
+  const stop = stopFormerCheckIns(relay, agents);
+  await settle(bea.pubkey);
+  await vi.waitFor(() => expect(save).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(save.mock.calls).toEqual([[dora.key, { attention: SELF_REVIEW_OFF }]]);
+  expect(instructionsOf(agents.snapshot().agents[0] as Agent)).toBe(reviewing);
   stop();
 });
 

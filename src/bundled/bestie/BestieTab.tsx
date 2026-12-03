@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { watchSlug } from "../../features/agents/attention";
+import { interestSlug, watchSlug } from "../../features/agents/attention";
 import type {
   Agent,
   AgentAddedTab,
@@ -47,11 +47,13 @@ import {
   instructionsOf,
   restoreFeature,
   saveFeature,
+  sectionUsedElsewhere,
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
 
 /** The agents a tab saves to, and finds to know which are remote. */
-type TabAgents = FeatureAgents & Pick<Agents, "find">;
+type TabAgents = FeatureAgents &
+  Pick<Agents, "find" | "snapshot" | "memberships">;
 type TabCards = Pick<SettingsCards, "subscribe" | "has">;
 
 /** The Bestie tab, on the agent saved as Bestie in its community. */
@@ -339,7 +341,7 @@ function FeatureSwitch({
   saving,
   setSaving,
 }: {
-  agents: FeatureAgents;
+  agents: TabAgents;
   agent: Agent;
   /** A hosted agent's instructions, which are read through its provider. */
   hosted: ReturnType<typeof useHostedInstructions>["hosted"];
@@ -369,8 +371,16 @@ function FeatureSwitch({
     );
   const instructions = instructionsOf(agent);
   const timer = feature.timer && agent.attention[watchSlug(feature.timer.id)];
+  // Its section, in the instructions every community of the agent shares,
+  // may be another community's: then only its Interest and timer here are
+  // parts, and Off leaves the section.
+  const shared = sectionUsedElsewhere(agent, feature, agents);
   // Any of its parts: a section, an Interest or a timer.
-  const part = featurePresent(agent, feature);
+  const part = shared
+    ? !!feature.timer &&
+      (!!agent.attention[interestSlug(feature.timer.id)] ||
+        !!agent.attention[watchSlug(feature.timer.id)])
+    : featurePresent(agent, feature);
   const required = FEATURES.find(({ id }) => id === feature.requires);
   const blocked = !!required && !featureOn(agent, required);
   const checked = featureOn(agent, feature);
@@ -401,6 +411,12 @@ function FeatureSwitch({
           : undefined;
       await saveFeature(agents, agent, feature, on, {
         ...(channel && { channel }),
+        // Read again: another community may have changed while this one
+        // was shown.
+        ...(!on &&
+          sectionUsedElsewhere(agent, feature, agents) && {
+            keepSection: true,
+          }),
       });
     });
   const alert = error && (
@@ -464,7 +480,8 @@ function FeatureSwitch({
       />
       {/* A section, timer or Interest left without the rest, as when undoing
           a failed On failed too, Off saved Attention but not the section, or
-          one was deleted in Attention: Remove takes it away. */}
+          one was deleted in Attention: Remove takes it away. A section
+          another community uses is not left over here. */}
       {part && !checked && (
         <PreferenceRow
           title={`${feature.title} is partly saved`}
