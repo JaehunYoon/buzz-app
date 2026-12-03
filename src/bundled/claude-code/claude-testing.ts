@@ -62,6 +62,8 @@ export type FakeClaude = {
   apiProvider: string;
   /** When set, a turn stays open until `finish()`. */
   hold: boolean;
+  /** What it fails with when its session can't be resumed. */
+  resumeError?: string;
   killed: boolean;
   /** When set, an `interrupt` request is answered with this error. */
   interruptError?: string;
@@ -318,7 +320,17 @@ export function fakeSpawn(
       }
       if (message.type !== "user") return;
       if (resume && !known.has(resume)) {
-        fake.exit(1, `No conversation found with session ID: ${resume}\n`);
+        const error =
+          fake.resumeError ??
+          `No conversation found with session ID: ${resume}`;
+        fake.emit({
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: true,
+          errors: [error],
+          session_id: resume,
+        });
+        fake.exit(1, `${error}\n`);
         return;
       }
       const content = (message.message as { content: string }).content;

@@ -129,6 +129,7 @@ type DeliveryOptions = Readonly<{
   /** A saved wake's handoff mark (`Delivery.dispatching`), awaited with the
    * input immediately before it is written; false sends nothing. */
   dispatching?: (input: string) => Promise<boolean>;
+  restartingWake?: true;
 }> &
   ActivityReceipt;
 
@@ -391,6 +392,7 @@ export class AgentSessions {
       submitted,
       activityScope,
       dispatching,
+      restartingWake,
     }: DeliveryOptions,
     handed: () => void,
   ): Promise<Settled> {
@@ -502,17 +504,18 @@ export class AgentSessions {
       const delivered = await answering;
       // A saved session that no longer loads starts over rather than failing
       // every message in the conversation, shown the conversation so far.
-      // A saved wake Claude may have taken is never sent again to a new one.
+      const missing =
+        saved &&
+        delivered.error ===
+          `No conversation found with session ID: ${saved.id}`;
       if (
         !delivered.ok &&
         saved &&
         !live.process.started &&
-        (!dispatching || echoed)
+        !restartingWake &&
+        (!dispatching || (!echoed && missing))
       ) {
-        if (
-          this.options.strictResume &&
-          !(saved.pending && delivered.error?.includes("No conversation found"))
-        )
+        if (this.options.strictResume && !(saved.pending && missing))
           return {
             ...delivered,
             error:
@@ -538,6 +541,8 @@ export class AgentSessions {
           ...(attribute ? { attribute } : {}),
           ...(refresh ? { refresh: () => refresh(true) } : {}),
           ...(contextRoot ? { contextRoot } : {}),
+          // The durable claim already covers the one retry in a fresh process.
+          ...(dispatching ? { restartingWake: true } : {}),
           ...activity,
         });
       }

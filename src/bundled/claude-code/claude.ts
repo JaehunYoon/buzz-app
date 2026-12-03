@@ -1278,7 +1278,12 @@ export class ClaudeProcess {
       this.lastError =
         typeof message.result === "string" && message.result
           ? message.result
-          : `Claude stopped (${String(message.subtype)})`;
+          : Array.isArray(message.errors) &&
+              message.errors.length === 1 &&
+              typeof message.errors[0] === "string" &&
+              message.errors[0]
+            ? message.errors[0]
+            : `Claude stopped (${String(message.subtype)})`;
     if (!this.reportsState) {
       const active = this.active;
       this.continuation = undefined;

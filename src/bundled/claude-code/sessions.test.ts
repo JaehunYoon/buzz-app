@@ -878,11 +878,33 @@ it("starts over when a saved session no longer loads", async () => {
   expect(store.get("c/root")).toMatchObject({ id: "new-1", seen: 9 });
 });
 
-it("never starts a saved wake over in a new session when Claude may have taken it", async () => {
+it("starts a saved wake over once in a new session when Claude finds no conversation to resume", async () => {
   const store = memoryStore();
   store.set("c/root", { id: "lost", seen: 4, at: 1 });
   const { pool, claudes } = sessions({ store });
   const dispatching = vi.fn(async () => true);
+  await expect(
+    pool.deliver("c/root", "wake", 9, {
+      fresh: async () => "wake, with the thread so far",
+      dispatching,
+    }),
+  ).resolves.toEqual({ ok: true });
+  const [lost, fresh] = claudes();
+  expect(lost?.prompts).toEqual([]);
+  expect(fresh?.prompts).toEqual(["wake, with the thread so far"]);
+  expect(claudes()).toHaveLength(2);
+  expect(dispatching).toHaveBeenCalledOnce();
+});
+
+it("never starts a saved wake over in a new session when Claude may have taken it", async () => {
+  const store = memoryStore();
+  store.set("c/root", { id: "lost", seen: 4, at: 1 });
+  const { pool, claudes } = sessions({ store });
+  const dispatching = vi.fn(async () => {
+    const [claude] = claudes();
+    if (claude) claude.resumeError = "Claude stopped unexpectedly\n";
+    return true;
+  });
   await expect(
     pool.deliver("c/root", "wake", 9, {
       fresh: async () => "wake, with the thread so far",
