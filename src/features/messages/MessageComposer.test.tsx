@@ -77,7 +77,13 @@ import type { LocalAgents } from "../agents/local";
 import { localAgentsFixture } from "../agents/local-testing";
 import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
-import type { Outbox, OutgoingEvent } from "../relay/outbox";
+import {
+  PublishNotSent,
+  PublishRejected,
+  type Outbox,
+  type OutgoingEvent,
+} from "../relay/outbox";
+import { replyTarget, setReplyTarget, threadDraftKey } from "./reply-target";
 import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
@@ -2060,6 +2066,7 @@ async function mountUploadComposer(
     mediaTargetUrl?: string;
     replyParentId?: string;
     onSend?: MessageComposerProps["onSend"];
+    onOpenLink?: MessageComposerProps["onOpenLink"];
     publish?: (event: RelayEvent, signal?: AbortSignal) => Promise<void>;
     emojiRead?: () => Promise<RelayEvent[]>;
     /** Profiles the relay returns; a function signs them for the viewer. */
@@ -2141,6 +2148,52 @@ async function mountUploadComposer(
             .filter((event) =>
               filters.some((filter) => filter.ids?.includes(event.id)),
             );
+        // The relay makes the Solo chat a kind 9007 names: its creator owns
+        // it and the `p` members join in the create, as agents.
+        if (options.soloChats) {
+          const made = publish.mock.calls
+            .map(([event]) => event)
+            .filter((event) => event.kind === 9007)
+            .flatMap((create) => {
+              const id = create.tags.find(([tag]) => tag === "h")?.[1] ?? "";
+              if (!filters.some((filter) => filter["#d"]?.includes(id)))
+                return [];
+              return [
+                signed(relay, {
+                  kind: 39000,
+                  content: "",
+                  created_at: 1700000001,
+                  tags: [
+                    ["d", id],
+                    [
+                      "name",
+                      create.tags.find(([t]) => t === "name")?.[1] ?? "",
+                    ],
+                    ["private"],
+                    ["t", "stream"],
+                    ...create.tags.filter(([tag]) => tag === "t"),
+                    ["P", create.pubkey],
+                  ],
+                }),
+                signed(relay, {
+                  kind: 39002,
+                  content: "",
+                  created_at: 1700000001,
+                  tags: [
+                    ["d", id],
+                    ["p", create.pubkey, "", "owner"],
+                    ...create.tags
+                      .filter(([tag]) => tag === "p")
+                      .map(([, key]) => ["p", key ?? "", "", "bot"]),
+                  ],
+                }),
+              ];
+            })
+            .filter((event) =>
+              filters.some((filter) => filter.kinds?.includes(event.kind)),
+            );
+          if (made.length) return made;
+        }
         if (filters.some((filter) => filter.kinds?.includes(0)))
           return [...profileEvents];
         if (
@@ -2272,6 +2325,7 @@ async function mountUploadComposer(
           ? { replyParentId: options.replyParentId }
           : {})}
         {...(options.onSend ? { onSend: options.onSend } : {})}
+        {...(options.onOpenLink ? { onOpenLink: options.onOpenLink } : {})}
       />
       {probe && <InHeldCommit run={onHeld} />}
     </StillHeld>
@@ -3336,6 +3390,320 @@ it("asks your Viewing-only agent in a Solo chat with the model and effort chosen
   );
   // It went to the Solo chat, not the channel.
   expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+});
+
+/** A composer in #channel where the viewer's own agent Honey is Viewing only,
+ * with the Solo chat the relay makes on request. `ask` mentions Honey, sends
+ * and chooses "Ask in a Solo chat". */
+async function mountViewingOnlyHoney(
+  options: Parameters<typeof mountUploadComposer>[0] = {},
+) {
+  const honey = keypair();
+  const snapshot = {
+    status: "ready",
+    agents: [
+      {
+        key: honey.pubkey,
+        pubkey: honey.pubkey,
+        name: "Honey",
+        type: "test/agent",
+      },
+    ],
+  };
+  const types: readonly unknown[] = [];
+  const agents = {
+    find: (pubkey: string) =>
+      snapshot.agents.find((agent) => agent.pubkey === pubkey),
+    joinable: () => [],
+    sessionState: () => "unavailable" as const,
+    subscribe: () => () => {},
+    snapshot: () => snapshot,
+    types: () => types,
+  } as unknown as Agents;
+  const tools: readonly Contribution<ComposerTool>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture tools",
+      component: (props: ComposerToolProps) => (
+        <button
+          type="button"
+          onClick={() =>
+            props.insertMention({ pubkey: honey.pubkey, name: "Honey" })
+          }
+        >
+          Mention Honey
+        </button>
+      ),
+    },
+  ];
+  const h = await mountUploadComposer({
+    ...options,
+    agents,
+    members: [honey.pubkey],
+    guests: [honey.pubkey],
+    soloChats: true,
+    profiles: (viewer) => [
+      eventDto(
+        signed(honey, {
+          kind: 0,
+          created_at: 1700000000,
+          content: JSON.stringify({ name: "Honey", bot: true }),
+          tags: [
+            [
+              "auth",
+              viewer.pubkey,
+              "",
+              bytesToHex(
+                schnorr.sign(
+                  new Uint8Array(
+                    createHash("sha256")
+                      .update(`nostr:agent-auth:${honey.pubkey}:`)
+                      .digest(),
+                  ),
+                  viewer.secret,
+                ),
+              ),
+            ],
+          ],
+        }),
+      ),
+    ],
+    extensions: {
+      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      inline: { snapshot: () => [], subscribe: () => () => {} },
+    },
+  });
+  await act(() =>
+    h.owner.session.profiles.ensure([honey.pubkey], "background"),
+  );
+  await waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(honey.pubkey)).toBeDefined(),
+  );
+  const draftStorageKey = `buzz-view.v1:${JSON.stringify([
+    h.scope,
+    options.threadRootId
+      ? threadDraftKey("channel", options.threadRootId)
+      : "draft:channel",
+  ])}`;
+  /** `atClick` runs in the click itself, before the composer reacts. */
+  const choose = async (atClick?: () => void) => {
+    const dialog = await screen.findByRole("dialog", {
+      name: "Honey can’t reply here",
+    });
+    const ask = within(dialog).getByRole("button", {
+      name: "Ask in a Solo chat",
+    });
+    if (atClick) ask.addEventListener("click", atClick);
+    await userEvent.click(ask);
+  };
+  return {
+    h,
+    honey,
+    /** Opens the dialog; `choose` then asks in the Solo chat. */
+    draft: async (text: string) => {
+      await userEvent.type(h.input(), text);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Mention Honey" }),
+      );
+      // Edits are saved after a pause in typing; wait for the saved draft.
+      await waitFor(() =>
+        expect(localStorage.getItem(draftStorageKey)).toContain(text),
+      );
+      fireEvent.click(h.send());
+    },
+    choose,
+    draftStorageKey,
+    ask: async (text: string) => {
+      await userEvent.type(h.input(), text);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Mention Honey" }),
+      );
+      fireEvent.click(h.send());
+      await choose();
+    },
+    /** The question's outbox entry: the kind 9 in the Solo chat. */
+    question: () =>
+      h.owner.session.outbox
+        ?.snapshot()
+        .find(
+          (item) =>
+            item.event.kind === 9 &&
+            !item.event.tags.some(([t, v]) => t === "h" && v === "channel"),
+        ),
+  };
+}
+
+it("shows no 'Asked' until the Solo chat's question itself is delivered", async () => {
+  const delivery = deferred<void>();
+  const w = await mountViewingOnlyHoney({
+    publish: async (event) => {
+      if (event.kind === 9) await delivery.promise;
+    },
+  });
+  await w.ask("are we still on for Thursday?");
+  // The chat exists (its create was accepted) and the question is on the wire.
+  await waitFor(() =>
+    expect(w.h.publish.mock.calls.some(([e]) => e.kind === 9)).toBe(true),
+  );
+  expect(w.question()?.delivery).toBe("sending");
+  expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+  await act(async () => delivery.resolve());
+  expect(
+    await screen.findByText("Asked Honey in your Solo chat from #General."),
+  ).toBeVisible();
+});
+
+it.each([
+  {
+    name: "a refusal",
+    failure: () => new PublishRejected("restricted: Solo chats are paused."),
+    notice: /Honey didn’t get your question: Buzz refused it\./,
+    delivery: "failed",
+    refused: true,
+  },
+  {
+    name: "a send that never left this device",
+    failure: () => new PublishNotSent("rate-limited: slow down"),
+    notice: /Your question to Honey wasn’t sent\./,
+    delivery: "failed",
+    refused: undefined,
+  },
+  {
+    name: "a send that can't be confirmed",
+    failure: () => new Error("The connection dropped."),
+    notice: /Couldn’t confirm that Honey got your question\./,
+    delivery: "unknown",
+    refused: undefined,
+  },
+])(
+  "does not confirm a Solo ask after $name of the question, and keeps it to retry once",
+  async ({ failure, notice, delivery, refused }) => {
+    let accept = false;
+    const onOpenLink = vi.fn(() => true);
+    const w = await mountViewingOnlyHoney({
+      onOpenLink,
+      publish: async (event) => {
+        // The chat's create is accepted; its question is not.
+        if (event.kind === 9 && !accept) throw failure();
+      },
+    });
+    await w.ask("are we still on for Thursday?");
+    const failed = await screen.findByText(notice);
+    expect(failed).toBeVisible();
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    // The failed question stays in the outbox, whose retry resends the same
+    // signed event; the source draft is not given the question twice.
+    const item = w.question();
+    expect(item?.delivery).toBe(delivery);
+    expect(item?.refused).toBe(refused);
+    expect(w.h.input()).toHaveValue("");
+    // The notice opens the Solo chat, where the failed question has Retry.
+    fireEvent.click(
+      within(failed.closest("[role=dialog]") as HTMLElement).getByRole(
+        "button",
+        { name: "Open" },
+      ),
+    );
+    const chat = item?.event.tags.find(([name]) => name === "h")?.[1];
+    expect(onOpenLink).toHaveBeenCalledWith(`buzz://channel/${chat}`);
+    accept = true;
+    const id = item?.event.id as string;
+    act(() => w.h.owner.session.outbox?.retry(id));
+    await waitFor(() =>
+      expect(["accepted", "seen"]).toContain(w.question()?.delivery),
+    );
+    const published = w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter(
+        (event) =>
+          event.kind === 9 &&
+          !event.tags.some(([t, v]) => t === "h" && v === "channel"),
+      );
+    expect(new Set(published.map((event) => event.id))).toEqual(new Set([id]));
+  },
+);
+
+it("backs up a draft another window replaced as the Solo ask was chosen", async () => {
+  const w = await mountViewingOnlyHoney();
+  await w.draft("are we still on for Thursday?");
+  // Another window saves its own draft just as the choice is made; no storage
+  // event reaches this one, and nothing reads the draft again first.
+  await w.choose(() =>
+    localStorage.setItem(
+      w.draftStorageKey,
+      JSON.stringify("Saved in another window"),
+    ),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /changed elsewhere/,
+  );
+  // Nothing was asked, and the text is backed up so a remount reopens it.
+  expect(w.h.publish.mock.calls.some(([e]) => e.kind === 9007)).toBe(false);
+  expect(
+    sessionStorage.getItem(conflictDraftKey(w.h.scope, "draft:channel")),
+  ).toContain("are we still on for Thursday?");
+});
+
+describe("from a thread while replying to a message", () => {
+  const root = "a".repeat(64),
+    parent = "b".repeat(64);
+  const threadKey = threadDraftKey("channel", root);
+
+  it("links the question to the reply target and clears it, as a send does", async () => {
+    const w = await mountViewingOnlyHoney({
+      threadRootId: root,
+      replyParentId: parent,
+    });
+    setReplyTarget(w.h.owner.session, w.h.scope, threadKey, parent);
+    await w.ask("is this still true?");
+    await waitFor(() =>
+      expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9)).toBe(true),
+    );
+    const asked = w.h.sign.mock.calls.find(([e]) => e.kind === 9)?.[0];
+    // The agent reads the message that was meant, in its thread.
+    expect(asked?.content).toContain(
+      `buzz://message?channel=channel&id=${parent}&thread=${root}`,
+    );
+    // "Replying to …" no longer holds for the next message typed here.
+    expect(
+      replyTarget(w.h.owner.session, w.h.scope, threadKey),
+    ).toBeUndefined();
+  });
+
+  it("gives the reply target back with a question whose chat the relay refused", async () => {
+    const w = await mountViewingOnlyHoney({
+      threadRootId: root,
+      replyParentId: parent,
+      publish: async (event) => {
+        if (event.kind === 9007)
+          throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    });
+    setReplyTarget(w.h.owner.session, w.h.scope, threadKey, parent);
+    await w.draft("is this still true?");
+    await w.choose();
+    expect(
+      await screen.findByText(/It’s back in your draft in #General\./),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("is this still true?@Honey "),
+    );
+    expect(replyTarget(w.h.owner.session, w.h.scope, threadKey)).toBe(parent);
+  });
+
+  it("links the thread root when no message is selected", async () => {
+    const w = await mountViewingOnlyHoney({ threadRootId: root });
+    await w.ask("is this still true?");
+    await waitFor(() =>
+      expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9)).toBe(true),
+    );
+    expect(
+      w.h.sign.mock.calls.find(([e]) => e.kind === 9)?.[0].content,
+    ).toContain(`buzz://message?channel=channel&id=${root}&thread=${root}`);
+  });
 });
 
 it("never offers a Solo ask for a draft that carries a forwarded message", async () => {

@@ -477,6 +477,61 @@ test("a refused chat gives the question back when clearing the draft had failed"
   expect(errors.unexplained()).toEqual([]);
 });
 
+test("a question the relay refuses after making the chat is not confirmed, and is retried from the chat", async ({
+  page,
+}) => {
+  const errors = watchPageErrors(page);
+  await page.goto("/tests/fixtures/guest-agent-solo-ask.html?refuse-question");
+  await page
+    .getByRole("button", { name: "Launch channel", exact: true })
+    .click();
+  const composer = page.getByRole("textbox", { name: "Message launch" });
+  await mention(page, composer, "are we still on for Thursday?");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Pollen can’t reply here" });
+  // Watch for the confirmation from the moment of the ask: a toast that shows
+  // briefly and is replaced still counts.
+  await page.evaluate(() => {
+    const text = "Asked Pollen in your Solo chat from #launch.";
+    const seen = () => document.body.innerText.includes(text);
+    window.sawAskConfirmation = seen();
+    new MutationObserver(() => {
+      if (seen()) window.sawAskConfirmation = true;
+    }).observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  });
+  await dialog.getByRole("button", { name: "Ask in a Solo chat" }).click();
+  const refused = page.getByRole("dialog", {
+    name: "Pollen didn’t get your question: Buzz refused it. Retry or discard it in your Solo chat.",
+  });
+  await expect(refused).toBeVisible();
+  // The chat exists, but no confirmation was ever shown for its question, and
+  // the draft is not given the question back to send a second time.
+  expect(await page.evaluate(() => window.sawAskConfirmation)).toBe(false);
+  expect(await page.evaluate(() => window.soloCreates.length)).toBe(1);
+  expect(await page.evaluate(() => window.soloMessages)).toEqual([]);
+  await expect(composer).toHaveText("");
+  // The refusal stays on offer, past an ordinary notice's 8 seconds, and
+  // opens the chat, where the failed question has Retry.
+  await page.clock.runFor(9000);
+  await refused.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(soloChat(page)).toContainText("are we still on for Thursday?");
+  await page.evaluate(() => window.acceptQuestions());
+  await soloChat(page).getByRole("button", { name: "Retry" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.soloMessages.length))
+    .toBe(1);
+  // Retry resent the same question to the same chat.
+  expect(await page.evaluate(() => window.soloCreates.length)).toBe(1);
+  await expect(
+    soloChat(page).getByRole("button", { name: "Retry" }),
+  ).toHaveCount(0);
+  expect(errors.unexplained()).toEqual([]);
+});
+
 test("a second ask while the first chat is still starting keeps both questions", async ({
   page,
 }) => {

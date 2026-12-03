@@ -30,7 +30,12 @@ import { TypingIndicator } from "./TypingIndicator";
 import { useComposerDockRef, useComposerScope } from "./composer-overlay";
 import { useComposerWrites } from "./composer-writes";
 import { LayerAddressContext, layerInView } from "./view-layer";
-import { retireReplyTarget, threadDraftKey } from "./reply-target";
+import {
+  replyTarget,
+  retireReplyTarget,
+  setReplyTarget,
+  threadDraftKey,
+} from "./reply-target";
 import { useEffectEvent } from "react";
 import { useMessageEditScope } from "./MessageEditScope";
 import { selectNewestMessage } from "./message-selection";
@@ -3887,7 +3892,7 @@ function Composer({
               const askRevision = viewRevision(scope, draftKey);
               if (askRevision !== savedRevision) {
                 diagnose("send-prepare-conflict", savedRevision, askRevision);
-                setConflict(true);
+                reportConflict();
                 return;
               }
               const asked = askInSolo(relaySession, {
@@ -3896,6 +3901,7 @@ function Composer({
                 channelId,
                 channelName: here.name,
                 ...(threadRootId ? { threadRootId } : {}),
+                ...(replyParentId ? { replyParentId } : {}),
                 ...(tokens.length ? { tokens } : {}),
                 // The model and effort chosen for this agent go with it.
                 ...(capturedRunPicks[agent.pubkey]
@@ -3917,22 +3923,47 @@ function Composer({
               input.current?.reset(handed.next);
               setError(undefined);
               finishDraft(handed);
-              // The confirmation waits for the relay to have the chat. A chat
-              // the relay never made is withdrawn with the question (see
-              // askInSolo), and the question returns to this draft, unless
-              // something new was written there since.
+              // The question names the reply it was aimed at, so, as for a
+              // send, the draft no longer aims at it.
+              const aimedAt =
+                threadKey &&
+                replyTarget(session, scope, threadKey) === replyParentId
+                  ? replyParentId
+                  : undefined;
+              if (threadKey)
+                retireReplyTarget(session, scope, threadKey, replyParentId);
+              // The confirmation waits for the question itself: its chat
+              // existing says nothing of it. A chat the relay never made is
+              // withdrawn with the question (see askInSolo), and the question
+              // returns to this draft, unless something new was written there
+              // since. A question the relay refused, or could not be sent or
+              // confirmed, stays in the outbox of the Solo chat, where Retry
+              // resends the same event, so the draft is not given it twice.
               const link = `buzz://channel/${encodeURIComponent(asked.channelId)}`;
-              void asked.ready.then(
-                () =>
-                  notify(
-                    `Asked ${agent.name} in your Solo chat from #${here.name}.`,
-                    "success",
-                    // The page opens its own buzz: links; canOpenLink covers
-                    // only panel targets.
-                    onOpenLink
-                      ? { label: "Open", onClick: () => void onOpenLink(link) }
-                      : undefined,
-                  ),
+              const open = onOpenLink
+                ? // The page opens its own buzz: links; canOpenLink covers
+                  // only panel targets.
+                  { label: "Open", onClick: () => void onOpenLink(link) }
+                : undefined;
+              void asked.delivery().then(
+                (outcome) => {
+                  if (outcome.status === "delivered")
+                    notify(
+                      `Asked ${agent.name} in your Solo chat from #${here.name}.`,
+                      "success",
+                      open,
+                    );
+                  else
+                    notify(
+                      outcome.status === "refused"
+                        ? `${agent.name} didn’t get your question: Buzz refused it. Retry or discard it in your Solo chat.`
+                        : outcome.status === "not-sent"
+                          ? `Your question to ${agent.name} wasn’t sent. Retry it in your Solo chat.`
+                          : `Couldn’t confirm that ${agent.name} got your question. Check your Solo chat before asking again.`,
+                      "error",
+                      open && { ...open, timeout: Infinity },
+                    );
+                },
                 (reason: unknown) => {
                   if (!(reason instanceof ChatNotStarted)) return;
                   const failed = `Couldn’t start your Solo chat with ${agent.name}, so the question wasn’t sent.`;
@@ -3969,6 +4000,15 @@ function Composer({
                       replaceView(scope, draftKey, current, captured) ===
                         "saved" ||
                       unchanged);
+                  // The reply the question was aimed at comes back with it,
+                  // unless another was chosen meanwhile.
+                  if (
+                    restored &&
+                    threadKey &&
+                    aimedAt &&
+                    replyTarget(session, scope, threadKey) === undefined
+                  )
+                    setReplyTarget(session, scope, threadKey, aimedAt);
                   if (restored)
                     notifyRecovered(session, recoveryKey, {
                       draft: captured,

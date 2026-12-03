@@ -1,4 +1,5 @@
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
+import type { Outbox } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import { validChannelLabel } from "../relay/channel-labels";
 import { eligibleSolo, ownSolo } from "../solo/labels";
@@ -17,6 +18,9 @@ export type SoloAsk = {
   channelId: string;
   channelName: string;
   threadRootId?: string | undefined;
+  /** The message in that thread the question was aimed at ("Replying to …"),
+   * when it is not the thread's root. The question links to it. */
+  replyParentId?: string | undefined;
   /** The question's chips, signed with it as an ordinary send signs them. */
   tokens?: readonly ComposerToken[] | undefined;
   /** The model and effort chosen for the agent's run, sent as an ordinary
@@ -112,11 +116,15 @@ export function soloAskMessage(
   ask: SoloAsk,
   scope: string,
 ): string | undefined {
+  // A reply target other than the root is the message that was meant.
+  const aimed =
+    ask.threadRootId && ask.replyParentId !== ask.threadRootId
+      ? ask.replyParentId
+      : undefined;
   const link = ask.threadRootId
     ? messageCopyLink(
         {
-          // The root itself, opened as its thread.
-          id: ask.threadRootId,
+          id: aimed ?? ask.threadRootId,
           channelId: ask.channelId,
           threadRootId: ask.threadRootId,
         } as ChannelMessage,
@@ -125,10 +133,59 @@ export function soloAskMessage(
     : channelLink(ask.channelId);
   if (!link) return;
   return `${ask.question}\n\n(${
-    ask.threadRootId
-      ? `Asked from a thread you can’t reply in: ${link}`
-      : `Asked from ${link}, where you can’t reply.`
+    aimed
+      ? `Asked about ${link}, in a thread you can’t reply in.`
+      : ask.threadRootId
+        ? `Asked from a thread you can’t reply in: ${link}`
+        : `Asked from ${link}, where you can’t reply.`
   })`;
+}
+
+/** What became of a question once its chat existed. Only `delivered` means
+ * the relay took it. `refused`: the relay said no. `not-sent`: it never left
+ * this device, or the relay asked it to wait. `unconfirmed`: it may or may
+ * not have arrived. The last three leave the question in the outbox, where
+ * Retry resends the same signed event, so it can't arrive twice. */
+export type QuestionOutcome =
+  | { status: "delivered" }
+  | { status: "refused" | "not-sent" | "unconfirmed"; reason: string };
+
+/** Settles with the first outcome the outbox reaches for the event `id`, once
+ * it was sent: the relay accepting it, refusing it, or the attempt ending
+ * without an answer. While the outbox is still delivering it, nothing is
+ * known. An event the outbox no longer holds was confirmed. */
+export function questionOutcome(
+  outbox: Pick<Outbox, "snapshot" | "subscribe"> | undefined,
+  id: string,
+): Promise<QuestionOutcome> {
+  if (!outbox)
+    return Promise.resolve({
+      status: "unconfirmed",
+      reason: "This connection can’t report whether the question arrived.",
+    });
+  return new Promise((resolve) => {
+    let stop: (() => void) | undefined;
+    let settled = false;
+    const inspect = () => {
+      if (settled) return;
+      const item = outbox.snapshot().find((entry) => entry.event.id === id);
+      const reason = item?.error ?? "The question wasn’t delivered.";
+      const outcome: QuestionOutcome | undefined =
+        !item || item.delivery === "accepted" || item.delivery === "seen"
+          ? { status: "delivered" }
+          : item.delivery === "unknown"
+            ? { status: "unconfirmed", reason }
+            : item.delivery === "failed"
+              ? { status: item.refused ? "refused" : "not-sent", reason }
+              : undefined;
+      if (!outcome) return;
+      settled = true;
+      stop?.();
+      resolve(outcome);
+    };
+    stop = outbox.subscribe(inspect);
+    inspect();
+  });
 }
 
 /**
@@ -138,16 +195,23 @@ export function soloAskMessage(
  * later asks from the same channel continue it. Returns the chat's id and
  * `ready`, which rejects with `ChatNotStarted` when the relay never made the
  * chat: then the chat and the question are withdrawn (see
- * `channelWrites.start`). Throws, without creating or sending, when nothing
- * can be asked.
+ * `channelWrites.start`). The chat existing says nothing of the question, so
+ * `delivery()` settles with the question's own outcome once the chat is ready
+ * (rejecting as `ready` does). Throws, without creating or sending, when
+ * nothing can be asked.
  */
 export function askInSolo(
   session: Pick<
     RelaySession,
-    "channels" | "channelWrites" | "messages" | "viewer" | "scope"
+    "channels" | "channelWrites" | "messages" | "outbox" | "viewer" | "scope"
   >,
   ask: SoloAsk,
-): { channelId: string; reused: boolean; ready: Promise<void> } {
+): {
+  channelId: string;
+  reused: boolean;
+  ready: Promise<void>;
+  delivery: () => Promise<QuestionOutcome>;
+} {
   if (!session.viewer || !session.channelWrites.available)
     throw new Error(
       "Solo chats are unavailable right now. Your draft is kept.",
@@ -190,7 +254,7 @@ export function askInSolo(
       { ...(label ? { labels: [label] } : {}), about: soloAskAbout(ask) },
     ));
   }
-  signMessageTokens(ask.tokens ?? [], () =>
+  const question = signMessageTokens(ask.tokens ?? [], () =>
     ask.pick
       ? session.messages.send(
           channelId,
@@ -203,5 +267,10 @@ export function askInSolo(
         )
       : session.messages.send(channelId, text, [ask.agent.pubkey]),
   );
-  return { channelId, reused: !!existing, ready };
+  return {
+    channelId,
+    reused: !!existing,
+    ready,
+    delivery: () => ready.then(() => questionOutcome(session.outbox, question)),
+  };
 }

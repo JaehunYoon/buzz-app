@@ -77,6 +77,15 @@ const refusal =
       })
     : undefined;
 Object.assign(window, { refuseCreate: () => releaseRefusal() });
+// `refuse-question`: the relay makes the Solo chat but refuses the question
+// (kind 9) sent in it, until the walk calls `acceptQuestions()`.
+const refuseQuestion = params.has("refuse-question");
+let questionsAccepted = false;
+Object.assign(window, {
+  acceptQuestions: () => {
+    questionsAccepted = true;
+  },
+});
 // `files`: the composer can attach files; uploads never finish.
 const files = params.has("files");
 // `chips`: #launch's saved draft holds a skill and a folder chip.
@@ -357,7 +366,12 @@ const owner = createRelaySession(
           create(event);
         }
         const channel = event.tags.find(([tag]) => tag === "h")?.[1];
-        if (event.kind === 9 && soloCreates.some((chat) => chat.id === channel))
+        if (
+          event.kind === 9 &&
+          soloCreates.some((chat) => chat.id === channel)
+        ) {
+          if (refuseQuestion && !questionsAccepted)
+            throw new PublishRejected("restricted: Questions are paused.");
           soloMessages.push({
             channel: channel ?? "",
             content: event.content,
@@ -367,6 +381,7 @@ const owner = createRelaySession(
                 .map(([, value]) => ["tokens", value]),
             ),
           });
+        }
         events.push(event);
       },
     },
