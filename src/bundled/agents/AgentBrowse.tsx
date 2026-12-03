@@ -12,8 +12,11 @@ import {
 import {
   checkText,
   type SharedDefinition,
+  type SnapshotDefinition,
   shareable,
 } from "../../features/agents/agent-share";
+import { plural } from "../../features/agents/attention";
+import type { ImportedAttention } from "../../features/agents/snapshot-attention";
 import { useAgents } from "../../features/agents/react";
 import { flushSync } from "react-dom";
 import { AGENT_CATALOG_KIND } from "../../features/agents/catalog-envelope";
@@ -429,6 +432,23 @@ export function SharedAgentCardContent({
   );
 }
 
+/** What a snapshot's attention will wake the imported agent for. */
+function ImportedWakes({ attention }: { attention: ImportedAttention }) {
+  const values = Object.entries(attention);
+  const interests = values.filter(([, value]) => value.type === "interest");
+  const watches = values.length - interests.length;
+  const titles = interests.map(
+    ([slug, value]) =>
+      (value.type === "interest" && value.title) ||
+      slug.slice("interest/".length),
+  );
+  return (
+    <p className="m-0 text-body-sm text-secondary">
+      {`Also imports ${plural(interests.length, "Interest")} (${titles.join(", ")}) and ${plural(watches, "watch")}. Its timers start over from now, and its watches match only new events.`}
+    </p>
+  );
+}
+
 /** Whether importing `shared` would only copy `agent` again. */
 function copies(
   shared: SharedDefinition,
@@ -499,7 +519,7 @@ export function SharedImportDialog({
   onClose,
   finalFocus,
 }: Importing & {
-  shared: SharedDefinition;
+  shared: SnapshotDefinition;
   onClose(): void;
   finalFocus: React.RefObject<HTMLButtonElement | null>;
 }) {
@@ -568,6 +588,7 @@ export function SharedImportDialog({
         ...(shared.picture ? { picture: shared.picture } : {}),
         instructions,
         ...(config !== undefined ? { config } : {}),
+        ...(shared.attention ? { attention: shared.attention } : {}),
       });
       onImported(agent);
     } catch (reason) {
@@ -687,6 +708,7 @@ export function SharedImportDialog({
           disabled={pending}
           onChange={setInstructions}
         />
+        {shared.attention && <ImportedWakes attention={shared.attention} />}
         {(refused || error) && (
           <p role="alert" className="m-0 text-body-sm text-danger">
             {refused || error}

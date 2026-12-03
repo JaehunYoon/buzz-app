@@ -911,6 +911,32 @@ it("imports a shared agent as a new identity with its name and picture, adopting
   ).rejects.toThrow("Name the agent");
 });
 
+it("saves a shared agent's attention with the new identity", async () => {
+  const { service } = await setup();
+  const interest = { type: "interest", instructions: "Review." } as const;
+  const timer = {
+    type: "timer",
+    interest_id: "reviews",
+    prompt: "Sweep.",
+    enabled: true,
+    interval_secs: 3600,
+    armed_at: 1_767_225_600,
+    max_occurrences: null,
+    expires_at: null,
+  } as const;
+  const { agent: waking } = await service.port({
+    source: "shared",
+    type: "example/echo",
+    name: "Waking",
+    attention: { "interest/reviews": interest, "watch/sweep": timer },
+  });
+  expect(
+    Object.fromEntries(
+      Object.values(waking.attention).map(({ slug, value }) => [slug, value]),
+    ),
+  ).toEqual({ "interest/reviews": interest, "watch/sweep": timer });
+});
+
 /** The imported copy of old Buzz team `id` for `owner` in `community`. */
 const betaTeam = (
   id: string,

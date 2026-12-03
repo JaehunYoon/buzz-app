@@ -318,6 +318,7 @@ import {
 } from "./catch-up";
 import { readInterrupted, writeInterrupted } from "./interrupted";
 import { AttentionSources, type AttentionProducer } from "./attention-sources";
+import type { ImportedAttention } from "./snapshot-attention";
 import { type AddedTool, BUZZ_SESSION } from "../../buzz-mcp/session-tools";
 import { openMetadata } from "../relay/discovery";
 import { prepareSoloMove } from "../channel-navigation/solo-navigation";
@@ -1694,6 +1695,8 @@ export type PortInput = Readonly<
       picture?: string;
       instructions?: string;
       config?: unknown;
+      /** A snapshot file's attention, by slug, Interests first. */
+      attention?: ImportedAttention;
     }
 >;
 /** Whether the binding's owner owns the agent, by the partition Yours uses. */
@@ -6210,6 +6213,9 @@ export class AgentsService extends Service implements Agents {
       {
         picture,
         ...(input.config !== undefined ? { config: input.config } : {}),
+        ...(input.attention
+          ? { attention: input.attention, strict: true }
+          : {}),
       },
     );
     return { agent, notes: [] };
@@ -6476,6 +6482,7 @@ export class AgentsService extends Service implements Agents {
     made: Readonly<{
       config?: unknown;
       picture?: string | undefined;
+      attention?: ImportedAttention;
       strict?: true;
     }> = {},
     given?: Binding,
@@ -6499,6 +6506,13 @@ export class AgentsService extends Service implements Agents {
         record = { ...record, config: made.config };
       if (carry && kind.adopt)
         record = { ...record, config: kind.adopt(carry, record.config) };
+      // A snapshot's attention is all of the agent's: it replaces the type's.
+      if (made.attention) {
+        for (const slug of Object.keys(record.attention))
+          record = setAttention(record, slug, null);
+        for (const [slug, value] of Object.entries(made.attention))
+          record = setAttention(record, slug, value);
+      }
       await this.change(identity.pubkey, () => record);
     } catch (error) {
       // The agent exists either way; unsaved settings start from the defaults.

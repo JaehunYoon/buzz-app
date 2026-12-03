@@ -1848,16 +1848,40 @@ it("imports an exported agent file as a new agent of the type that runs it", asy
         },
         profile: { displayName: "Scout" },
         memory: { level: "none", entries: [] },
+        attention: {
+          interests: {
+            sweep: {
+              type: "interest",
+              instructions: "Sweep.",
+              title: "Sweeps",
+            },
+          },
+          watches: {
+            daily: {
+              type: "timer",
+              interest_id: "sweep",
+              prompt: "Sweep now.",
+              enabled: true,
+              interval_secs: 86_400,
+              max_occurrences: null,
+              expires_at: null,
+            },
+          },
+        },
       }),
     ),
   );
   const confirmation = await screen.findByRole("dialog", {
     name: "Scout",
   });
-  // What the new agent will follow is shown before it is accepted.
+  // What the new agent will follow, and what will wake it, are shown before
+  // it is accepted.
   expect(
     within(confirmation).getByRole("textbox", { name: "Instructions" }),
   ).toHaveValue("Scout ahead.");
+  expect(confirmation).toHaveTextContent(
+    "Also imports 1 Interest (Sweeps) and 1 watch.",
+  );
   await user.click(
     within(confirmation).getByRole("button", { name: "Import" }),
   );
@@ -1867,6 +1891,12 @@ it("imports an exported agent file as a new agent of the type that runs it", asy
     name: "Scout",
     instructions: "Scout ahead.",
     config: { model: "scout-1" },
+    attention: {
+      "interest/sweep": expect.objectContaining({ title: "Sweeps" }),
+      "watch/daily": expect.objectContaining({
+        armed_at: expect.any(Number),
+      }),
+    },
   });
   await vi.waitFor(() =>
     expect(

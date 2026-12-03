@@ -82,7 +82,7 @@ import { useRelayConnection } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import {
   readSnapshot,
-  type SharedDefinition,
+  type SnapshotDefinition,
 } from "../../features/agents/agent-share";
 import { useDefaultAgent } from "../../features/solo/default-agent";
 import { useBestieChoice } from "./BestieChoice";
@@ -2506,7 +2506,7 @@ function FileImport({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [shared, setShared] = useState<SharedDefinition>();
+  const [shared, setShared] = useState<SnapshotDefinition>();
   const [error, setError] = useState("");
   const read = async (file: File) => {
     setError("");
