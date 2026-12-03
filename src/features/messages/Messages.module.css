@@ -1117,6 +1117,13 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   margin-top: var(--space-half);
   padding-block: var(--space-half);
 }
+:where(html[data-message-density="compact"])
+  .feed
+  .messageBody
+  > [data-thread-summary][data-has-replies] {
+  align-self: stretch;
+  justify-content: flex-start;
+}
 /* The summary is the thread's own control, so it sits above
    the title line's button. */
 .threadTitleSummary {

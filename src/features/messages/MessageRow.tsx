@@ -1260,6 +1260,7 @@ function MessageRowContent({
             variant="ghost"
             size="sm"
             data-thread-summary=""
+            data-has-replies={row.replyCount > 0 || undefined}
             data-activity-summary={activity ? "" : undefined}
             data-reply-connector={
               (!activity && row.replyCount > 0) || undefined

@@ -1,5 +1,10 @@
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
+import {
+  closeSettings,
+  openSettings,
+  selectSettingsSection,
+} from "./navigation.mjs";
 import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
 
 // Browser-only: the inline thread and details are dialogs on the conversation
@@ -82,13 +87,65 @@ const expandsInPlace = async (page, scope, text, dialogs = 0) => {
 test.describe("Side panel", () => {
   test.use({ threadPlacement: "side" });
 
-  test("a thread still opens in its tab", async ({ page, app }) => {
+  test("the channel reply summary opens its tab from the far right only in Compact", async ({
+    page,
+    app,
+  }, testInfo) => {
     await open(page, app);
-    const [root] = roots(app);
-    await clickRow(page, viewThread(page, root));
+    const [, root] = roots(app);
+    const summary = viewThread(page, root);
+    const farRight = async () => {
+      await summary.scrollIntoViewIfNeeded();
+      await settle(page);
+      return summary.evaluate((button) => {
+        const row = button.parentElement.getBoundingClientRect();
+        const summary = button.getBoundingClientRect();
+        return { x: row.right - 8, y: summary.y + summary.height / 2 };
+      });
+    };
+    const chooseAppearance = async (setting, option) => {
+      await openSettings(page);
+      await selectSettingsSection(page, "Appearance");
+      const choice = page.getByRole("combobox", { name: setting, exact: true });
+      await choice.click();
+      await page.getByRole("option", { name: option, exact: true }).click();
+      await expect(choice).toHaveText(option);
+      await closeSettings(page);
+    };
+    const expectFarRightToStayInChannel = async () => {
+      const { x, y } = await farRight();
+      await page.mouse.click(x, y);
+      await settle(page);
+      await expect(threadTab(page, root)).toHaveCount(0);
+    };
+    await expectFarRightToStayInChannel();
+    await chooseAppearance("Message width", "Wide");
+    await expectFarRightToStayInChannel();
+    await chooseAppearance("Message density", "Compact");
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-color-mode",
+        colorScheme,
+      );
+      const { x, y } = await farRight();
+      await page.mouse.move(x, y);
+      await page.screenshot({
+        animations: "disabled",
+        path: testInfo.outputPath(`compact-reply-summary-${colorScheme}.png`),
+      });
+    }
+    const { x, y } = await farRight();
+    await page.mouse.click(x, y);
     await expect(threadTab(page, root)).toBeVisible();
     await expect(reply(side(page))).toBeFocused();
     await expect(sheet(page)).toHaveCount(0);
+    for (const key of ["Enter", "Space"]) {
+      await summary.focus();
+      await expect(summary).toBeFocused();
+      await summary.press(key);
+      await expect(reply(side(page))).toBeFocused();
+    }
   });
 
   test("details in a thread tab expand in place beside its reply box", async ({
