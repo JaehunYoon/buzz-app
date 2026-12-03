@@ -168,6 +168,7 @@ function keyedPeer(
     disposition: "started" as "started" | "pending" | "interrupted",
     loseReply: false,
     refuse: undefined as string | undefined,
+    rolloutPath: undefined as string | undefined,
     receipt: "matching" as "matching" | "missing" | "foreign",
     inputs: [] as string[],
     unkeyed: [] as string[],
@@ -368,6 +369,8 @@ function fixture(
         };
       if (request.method === "thread/start")
         result = { thread: { id: `thread-${++thread}`, cwd: params.cwd } };
+      if (request.method === "thread/read" && peer?.rolloutPath)
+        result = { thread: { id: params.threadId, path: peer.rolloutPath } };
       if (request.method === "thread/resume")
         result = { thread: { id: params.threadId, cwd: params.cwd } };
       // Ids follow `complete`'s index, so a refused start still takes one.
@@ -5327,63 +5330,117 @@ describe("keyed plugin wakes", () => {
     },
   );
 
-  it("leaves a claimed wake pending when its saved Codex request cannot be read", async () => {
-    peer = keyedPeer();
-    const base = memoryStorage();
-    const threadId = "original-thread";
-    await base.set(
-      `buzz.codex.sessions.v20:${scope}:${pubkey}`,
-      JSON.stringify({
-        [JSON.stringify(["channel", root])]: {
-          threadId,
-          workspace: "/tmp/codex-test",
-          protection: null,
-        },
-      }),
-    );
-    const load = vi.fn(async (key: string) => {
-      if (key.startsWith("buzz.codex.keyed-wake."))
-        throw new Error("Request store unavailable");
-      return base.read(key);
-    });
-    const f = fixture(
-      [],
-      undefined,
-      false,
-      {},
-      undefined,
-      undefined,
-      undefined,
-      { ...base, read: load },
-      undefined,
-      {
-        host: {
-          stat: async () => {
-            throw new Error("Unexpected rollout read");
+  it.each([
+    "request storage",
+    "native admission",
+    "native completion",
+  ] as const)(
+    "leaves a claimed wake pending after a %s read failure",
+    async (failure) => {
+      peer = keyedPeer();
+      const base = memoryStorage();
+      const threadId = "original-thread";
+      await base.set(
+        `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+        JSON.stringify({
+          [JSON.stringify(["channel", root])]: {
+            threadId,
+            workspace: "/tmp/codex-test",
+            protection: null,
           },
-          readFilePage: async () => {
-            throw new Error("Unexpected rollout read");
-          },
-        },
-        handle: undefined,
-      },
-    );
-    const wake = keyed(f);
-    try {
-      await f.runtime.run({
-        ...wake.delivery,
-        recoveringWake: { session: threadId, payload: "[]" },
-      });
-      await vi.waitFor(() =>
-        expect(wake.dropWake).toHaveBeenCalledWith("pending"),
+        }),
       );
-      expect(wake.received).not.toHaveBeenCalled();
-      expect(wake.dispatching).not.toHaveBeenCalled();
-      expect(wakes(f)).toEqual([]);
-    } finally {
-      f.runtime.dispose();
-    }
-  });
+      const rollout = new TextEncoder().encode(
+        [
+          {
+            type: "input_admitted",
+            payload: {
+              key: `buzz-wake:${WAKE_ID}`,
+              thread_id: threadId,
+              turn_id: "saved-turn",
+              item_id: "saved-input",
+              disposition: "started",
+              input: [],
+            },
+          },
+          {
+            type: "event_msg",
+            payload: { type: "task_complete", turn_id: "saved-turn" },
+          },
+        ]
+          .map((record) => JSON.stringify(record))
+          .join("\n") + "\n",
+      );
+      if (failure !== "request storage") {
+        peer.rolloutPath = `/home/test/Buzz/codex-home/sessions/rollout-${threadId}.jsonl`;
+        await base.set(
+          `buzz.codex.keyed-wake.v1:${pubkey}:buzz-wake:${WAKE_ID}`,
+          JSON.stringify({
+            method: "turn/start",
+            routing: { threadId },
+            payload: { input: [] },
+          }),
+        );
+      }
+      const load = vi.fn(async (key: string) => {
+        if (
+          failure === "request storage" &&
+          key.startsWith("buzz.codex.keyed-wake.")
+        )
+          throw new Error("Request store unavailable");
+        return base.read(key);
+      });
+      const f = fixture(
+        [],
+        undefined,
+        false,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        { ...base, read: load },
+        undefined,
+        {
+          host: {
+            stat: async () => {
+              if (failure !== "native completion")
+                throw new Error("Rollout unavailable");
+              return {
+                size: rollout.length,
+                fileId: "rollout",
+                ctimeMs: 0,
+                mtimeMs: 0,
+              };
+            },
+            readFilePage: async () => {
+              return { bytes: rollout, size: rollout.length };
+            },
+          },
+          handle: undefined,
+        },
+      );
+      if (failure === "native completion")
+        f.failures.set(
+          "thread/turns/list",
+          "Completion read temporarily unavailable",
+        );
+      const wake = keyed(f);
+      try {
+        await f.runtime.run({
+          ...wake.delivery,
+          recoveringWake: { session: threadId, payload: "[]" },
+        });
+        await vi.waitFor(() =>
+          expect(wake.dropWake).toHaveBeenCalledWith("pending"),
+        );
+        expect(wake.received).not.toHaveBeenCalled();
+        expect(wake.dispatching).not.toHaveBeenCalled();
+        expect(wakes(f)).toEqual([]);
+      } finally {
+        f.runtime.dispose();
+      }
+    },
+  );
 
   it("recovers a prepared keyed plugin wake after its empty local thread is lost", async () => {
     peer = keyedPeer();

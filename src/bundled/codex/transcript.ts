@@ -570,11 +570,22 @@ export async function savedWakeAdmission(
     page.bytes.at(-1) !== 0x0a
   )
     return;
-  const lines = new TextDecoder("utf-8", { fatal: true })
-    .decode(page.bytes)
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Json);
+  let lines: Json[];
+  try {
+    lines = new TextDecoder("utf-8", { fatal: true })
+      .decode(page.bytes)
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Json);
+  } catch {
+    return;
+  }
+  if (
+    lines.some(
+      (line) => !line || typeof line.payload !== "object" || !line.payload,
+    )
+  )
+    return;
   const admissions = lines
     .filter((line) => line.type === "input_admitted")
     .map((line) => line.payload as Json);

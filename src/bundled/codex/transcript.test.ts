@@ -34,6 +34,7 @@ it.each([
   "different input",
   "already dispatched",
   "other pending input",
+  "malformed evidence",
 ] as const)(
   "uses a native keyed admission as restart evidence only when it matches (%s)",
   async (kind) => {
@@ -75,6 +76,7 @@ it.each([
           },
         }),
       );
+    if (kind === "malformed evidence") lines.push("{");
     const rollout = `${lines.join("\n")}\n`;
     const path = [home, "sessions", `rollout-${threadId}.jsonl`].join(
       separator,

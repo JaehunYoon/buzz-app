@@ -4853,17 +4853,24 @@ export class CodexRuntime {
       record.conflict
     )
       return;
-    const admission = await savedWakeAdmission(
-      rpc,
-      {
-        stat: host.stat.bind(host),
-        readFilePage: host.readFilePage.bind(host),
-      },
-      await buzzHome(this.spawn),
-      claim.session,
-      key,
-      claim.payload,
+    const { session, payload } = claim;
+    const files = {
+      stat: host.stat.bind(host),
+      readFilePage: host.readFilePage.bind(host),
+    };
+    const admission = await this.readNativeWakeEvidence(
+      request,
       signal,
+      async () =>
+        savedWakeAdmission(
+          rpc,
+          files,
+          await buzzHome(this.spawn),
+          session,
+          key,
+          payload,
+          signal,
+        ),
     );
     if (
       record.receipt &&
@@ -4874,13 +4881,31 @@ export class CodexRuntime {
     return admission;
   }
 
+  private async readNativeWakeEvidence<T>(
+    request: Request,
+    signal: AbortSignal,
+    read: () => Promise<T>,
+  ) {
+    try {
+      return await read();
+    } catch (error) {
+      signal.throwIfAborted();
+      request.dropWake?.("pending");
+      throw new WakeUndelivered("The saved Codex evidence could not be read", {
+        cause: error,
+      });
+    }
+  }
+
   private async finishRecoveredWake(
     request: Request,
     signal: AbortSignal,
     receipt: Readonly<{ threadId: string; turnId: string; itemId: string }>,
   ) {
     if (
-      !(await savedWakeCompleted(this.spawn, signal, receipt)) ||
+      !(await this.readNativeWakeEvidence(request, signal, () =>
+        savedWakeCompleted(this.spawn, signal, receipt),
+      )) ||
       request.current?.() !== true
     )
       throw new WakeUndelivered(

@@ -30158,6 +30158,79 @@ describe("saved wakes", () => {
     },
   );
 
+  it("uses the new provider for a mention queued during a parked wake write", async () => {
+    vi.useFakeTimers();
+    const { store, when } = gated();
+    const ledger = new WakeLedger(store);
+    const now = Date.now();
+    const saved = await ledger.prepare({
+      v: 1,
+      agent: bot,
+      plugin: "reminders",
+      pluginRevision: "one",
+      recover: true,
+      occurrence: wake.occurrence,
+      text: wake.text,
+      route: { channel, root: wake.root },
+      anchor: { id: "e".repeat(64), at: now },
+      at: now,
+    });
+    if ("conflict" in saved) throw new Error(saved.conflict);
+    await ledger.claim(bot, saved.id, "nonce", {
+      payload: "input",
+      session: "thread",
+    });
+    const f = await setup({
+      storage: store,
+      starting: true,
+      pluginActive: (id) => id !== "reminders",
+      identities: [echo],
+      supportsGuardedWake: true,
+      wakeReceipts: true,
+      reconcilesKeyedWake: true,
+    });
+    const writing = runnerGate();
+    const held = runnerGate();
+    const replacement = vi.fn(async () => {});
+    f.plugin.agents.register({
+      id: "replacement",
+      title: "Replacement",
+      defaults: () => ({ config: {} }),
+      run: replacement,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      when((key) => {
+        if (!key.endsWith(".outcome")) return;
+        writing.resolve();
+        return held.promise;
+      });
+      f.settleStartup();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await writing.promise;
+      f.emit({
+        events: [
+          event("while-writing", {
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await f.service.retype(bot, "example/replacement");
+      held.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.run).not.toHaveBeenCalled();
+      expect(replacement).toHaveBeenCalledOnce();
+    } finally {
+      held.resolve();
+      await f.ctx.fiber.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("reconciles saved dispatches that do not fit in the initial queue", async () => {
     const storage = memoryStorage();
     const ledger = new WakeLedger(storage);
