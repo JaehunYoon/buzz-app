@@ -31789,6 +31789,53 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("offers Retry when a timer edit prevents a claimed standalone handoff", async () => {
+    const { store, when } = gated();
+    let claiming = false;
+    const release = runnerGate();
+    const sent: string[] = [];
+    const f = await setup({
+      storage: store,
+      identities: [echo],
+      runOnce: async ({ prompt }) => {
+        const input = await prompt();
+        if (input !== undefined) sent.push(input);
+        return { ok: true };
+      },
+    });
+    await f.service.save(bot, {
+      attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+    });
+    when((key) => {
+      if (!key.endsWith(".claim")) return;
+      claiming = true;
+      return release.promise;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(claiming).toBe(true);
+    const saving = f.service.save(bot, {
+      attention: {
+        "watch/tick": timer({ max_occurrences: 1, prompt: "edited" }),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    when(undefined);
+    release.resolve();
+    await saving;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(sent).toEqual([]);
+    await expect(states(store)).resolves.toEqual(["interrupted"]);
+    const [entry] = f.service.interruptedWakes(bot);
+    if (!entry) throw new Error("Expected a retryable reminder");
+    expect(entry.uncertain).toBeUndefined();
+    await f.service.retryInterruptedWake(bot, entry.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([expect.stringContaining("check in")]);
+    expect(f.service.interruptedWakes(bot)).toEqual([]);
+    await f.ctx.fiber.dispose();
+  });
+
   it("offers Retry when standalone session startup reports undelivered after claiming the prompt", async () => {
     let attempts = 0;
     const f = await setup({

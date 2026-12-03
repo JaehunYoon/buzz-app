@@ -5595,7 +5595,7 @@ export class AgentRunners {
         let requeued = false;
         try {
           const claimed = await claim;
-          if (claimed && ok && !receipts && !dropped) received();
+          if (handedOff && ok && !receipts && !dropped) received();
           if (receipt) {
             let accepted = await receipt;
             if (!accepted && receiptRetry !== undefined) {
