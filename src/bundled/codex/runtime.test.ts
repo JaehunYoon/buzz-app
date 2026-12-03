@@ -389,7 +389,7 @@ function fixture(
             : `turn-${starts().indexOf(request) + 1}`,
         );
         if (receipt && peer.loseReply) {
-          emit({ id: request.id, error: { message: "connection lost" } });
+          exits.resolve(1);
           return;
         }
         if (receipt && peer.receipt !== "missing")
@@ -4980,6 +4980,73 @@ describe("keyed plugin wakes", () => {
     f.interrupt();
   });
 
+  it.each(["start", "steer"] as const)(
+    "reports a Codex %s refusal as a confirmed non-delivery",
+    async (method) => {
+      peer = keyedPeer();
+      const f = fixture();
+      if (method === "steer") {
+        await f.runtime.run(f.delivery("@Codex start work"));
+        await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      }
+      peer.refuse = "model busy";
+      const wake = keyed(f);
+      await f.runtime.run(wake.delivery);
+      await vi.waitFor(() =>
+        expect(wake.dropWake).toHaveBeenCalledWith("refused"),
+      );
+      expect(peer.inputs).toHaveLength(0);
+      expect(wake.received).not.toHaveBeenCalled();
+      f.runtime.dispose();
+    },
+  );
+
+  it("can retry a refused first input without the empty Codex thread", async () => {
+    peer = keyedPeer();
+    peer.refuse = "model busy";
+    const storage = memoryStorage();
+    const before = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      storage,
+    );
+    const wake = keyed(before);
+    await before.runtime.run(wake.delivery);
+    await vi.waitFor(() =>
+      expect(wake.dropWake).toHaveBeenCalledWith("refused"),
+    );
+    before.runtime.dispose();
+    for (const name of storage.keys())
+      if (name.startsWith("buzz.codex.sessions")) storage.set(name, null);
+
+    peer.refuse = undefined;
+    const after = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      storage,
+    );
+    const retry = keyed(after, "e".repeat(64));
+    const { trigger } = retry.delivery;
+    if (trigger.type !== "plugin") throw new Error("Expected a plugin wake");
+    await after.runtime.run({
+      ...retry.delivery,
+      trigger: { ...trigger, retryOf: WAKE_ID },
+    });
+    await vi.waitFor(() => expect(retry.received).toHaveBeenCalledOnce());
+    expect(peer.inputs).toHaveLength(1);
+    after.runtime.dispose();
+  });
+
   it("forwards a validated receipt when the keyed receipt write fails", async () => {
     peer = keyedPeer();
     const base = memoryStorage();
@@ -5445,9 +5512,9 @@ describe("keyed plugin wakes", () => {
     peer.loseReply = true;
     const first = keyed(before);
     await before.runtime.run(first.delivery);
-    await vi.waitFor(() =>
-      expect(first.dropWake).toHaveBeenCalledWith("unavailable"),
-    );
+    await vi.waitFor(() => expect(peer?.inputs).toHaveLength(1));
+    expect(first.received).not.toHaveBeenCalled();
+    expect(first.dropWake).not.toHaveBeenCalledWith("refused");
     before.runtime.dispose();
 
     peer.loseReply = false;

@@ -30,6 +30,7 @@ export type KeyedRecord = KeyedSend &
     /** Codex settled it as interrupted with its dispatch uncertain. */
     interrupted?: true;
     refusedSteer?: true;
+    refused?: true;
   }>;
 
 export type KeyedStore = {
@@ -42,6 +43,7 @@ export type KeyedStore = {
 export type KeyedDrop =
   | "unsupported"
   | "pending"
+  | "refused"
   | "unavailable"
   | "conflict"
   | "interrupted";
@@ -101,6 +103,8 @@ async function prepareKeyed(
 ): Promise<{ record: KeyedRecord } | { outcome: KeyedOutcome }> {
   let kept = await keyedRecord(store, storeKey);
   if (kept?.conflict) return { outcome: conflict(kept.conflict) };
+  if (kept?.refused)
+    return { outcome: { status: "dropped", reason: "refused" } };
   if (kept?.interrupted)
     return { outcome: { status: "dropped", reason: "interrupted" } };
   if (kept && kept.routing.threadId !== send.routing.threadId)
@@ -141,8 +145,8 @@ async function prepareKeyed(
  * `dispatchUncertain`, is saved and is never delivered nor sent again by
  * itself: only a new key, by the owner's explicit retry, sends it anew. A
  * recipient that does not offer keyed admission for the
- * method is sent nothing: there is no unkeyed fallback. A transport or Codex
- * error rejects, and the same key stays safe to retry. */
+ * method is sent nothing: there is no unkeyed fallback. An explicit Codex
+ * refusal records non-delivery. A lost transport reply leaves it unknown. */
 export async function sendKeyed<T>(options: {
   rpc: KeyedRpc;
   key: string;
@@ -188,11 +192,21 @@ export async function sendKeyed<T>(options: {
       !record.receipt &&
       reason === "no active turn to steer" &&
       options.isRefused?.(error)
-    )
+    ) {
       await store.set(
         storeKey,
         JSON.stringify({ ...record, refusedSteer: true }),
       );
+      throw error;
+    }
+    if (!record.receipt && options.isRefused?.(error)) {
+      await store
+        .set(storeKey, JSON.stringify({ ...record, refused: true }))
+        .catch((error) => console.warn("A Codex refusal was not saved", error));
+      return {
+        outcome: { status: "dropped", reason: "refused", detail: reason },
+      };
+    }
     throw error;
   }
   const receipt = (response as { receipt?: unknown } | null)?.receipt as

@@ -88,7 +88,12 @@ export type WakeBinding = Readonly<{
   session?: string;
 }>;
 type Claim = Readonly<
-  | ({ state: "dispatching"; nonce: string; at: number } & WakeBinding)
+  | ({
+      state: "dispatching";
+      nonce: string;
+      at: number;
+      timerSnapshot?: Readonly<{ route: WakeRoute; timer: TimerOccurrence }>;
+    } & WakeBinding)
   | { state: "cancelled"; reason: string; at: number }
 >;
 type Outcome = Readonly<
@@ -137,6 +142,13 @@ export type WakeEntry = Readonly<{
   /** A crash left its turn unfinished after its receipt was saved. */
   left?: Readonly<{ at: number; dismissed?: true }>;
 }>;
+
+function withClaimedTimer(entry: WakeEntry): WakeEntry {
+  const { record, claim } = entry;
+  const snapshot = claim?.state === "dispatching" && claim.timerSnapshot;
+  if (!snapshot || !record || !("timer" in record)) return entry;
+  return { ...entry, record: { ...record, ...snapshot } };
+}
 
 const PARTS = ["claim", "outcome", "done", "left", "authorization"] as const;
 type Part = (typeof PARTS)[number];
@@ -323,8 +335,9 @@ export class WakeLedger {
   private put(agent: AgentKey, entry: WakeEntry) {
     const known = this.entries.get(agent) ?? new Map<string, WakeEntry>();
     this.entries.set(agent, known);
-    known.set(entry.id, entry);
-    return entry;
+    const saved = withClaimedTimer(entry);
+    known.set(entry.id, saved);
+    return saved;
   }
   /** Whether this program prepared the occurrence during its current custody. */
   mine(agent: AgentKey, id: string) {
@@ -385,6 +398,7 @@ export class WakeLedger {
         ...(value ? { [part as Part]: value } : {}),
       });
     }
+    for (const [id, entry] of known) known.set(id, withClaimedTimer(entry));
     return known;
   }
   /** Saves the occurrence unless one is saved: an identical request finds
@@ -531,30 +545,31 @@ export class WakeLedger {
       const record = entry.record;
       if (record && "timer" in record && record.timer.revision !== revision)
         return false;
-      let saved = entry;
-      if (
-        record &&
-        "timer" in record &&
-        !record.retryOf &&
-        content &&
-        hash(record.timer.content ?? null) !== hash(content)
-      ) {
-        const next = { ...record, timer: { ...record.timer, content } };
-        await this.storage.set(keyOf(agent, id), JSON.stringify(next));
-        saved = { ...entry, record: next };
-        this.put(agent, saved);
-      }
+      const timerSnapshot =
+        record && "timer" in record
+          ? {
+              route:
+                content && !record.retryOf
+                  ? timerRoute(content.timer)
+                  : record.route,
+              timer:
+                content && !record.retryOf
+                  ? { ...record.timer, content }
+                  : record.timer,
+            }
+          : undefined;
       return this.writePart(agent, id, "claim", {
         state: "dispatching",
         nonce,
         at: Date.now(),
         ...binding,
+        ...(timerSnapshot ? { timerSnapshot } : {}),
       }).catch(async (error) => {
         const kept = parse<Claim>(
           await this.storage.read(keyOf(agent, id, "claim")),
         );
         if (!kept) throw error;
-        this.put(agent, { ...saved, claim: kept });
+        this.put(agent, { ...entry, claim: kept });
         return kept.state === "dispatching" && kept.nonce === nonce;
       });
     });
@@ -581,6 +596,13 @@ export class WakeLedger {
       const record = entry?.record;
       if (!record || entry.claim || !("timer" in record)) return false;
       const revision = revisionOf(content.timer);
+      const claim = parse<Claim>(
+        await this.storage.read(keyOf(agent, id, "claim")),
+      );
+      if (claim) {
+        this.put(agent, { ...entry, claim });
+        return false;
+      }
       if (record.timer.revision === revision) return true;
       const next: WakeRecord = {
         ...record,

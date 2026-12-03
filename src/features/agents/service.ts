@@ -1193,13 +1193,15 @@ export type Delivery<Config = unknown> = Readonly<{
   accepted?(): void;
   /** A saved wake (`ConversationWake.keyed`) was not delivered.
    * `unsupported`: the recipient was sent nothing; `pending`: it was admitted
-   * but is not yet running; `unavailable`: the outcome is unknown;
+   * but is not yet running; `refused`: the harness confirmed non-delivery;
+   * `unavailable`: the outcome is unknown;
    * `conflict`: its key can never settle (it belongs to another thread or
    * other input), so it is never sent again; `interrupted`: it is unknown
    * whether the model got it, so it cannot be retried. */
   dropWake?(
     reason:
       | "unsupported"
+      | "refused"
       | "pending"
       | "unavailable"
       | "conflict"

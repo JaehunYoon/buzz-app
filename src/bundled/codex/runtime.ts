@@ -273,6 +273,7 @@ type StartReply = {
   receipt?: { executionTurnId?: string };
 };
 class WakeUndelivered extends Error {}
+class KeyedRefused extends Refused {}
 /** A keyed wake that cannot go where its key says: it fails closed. */
 class KeyedConflict extends Error {}
 type TextRequest = Request & { event: EventData; adopted?: never };
@@ -4633,6 +4634,7 @@ export class CodexRuntime {
     }
     // Admitted to its thread's queue: the input went in.
     if (outcome.reason === "pending" && receipt) request.received?.(ids);
+    if (outcome.reason === "refused") throw new KeyedRefused(outcome.detail);
     if (outcome.reason === "conflict")
       this.dropKeyed(
         request,
@@ -4653,16 +4655,16 @@ export class CodexRuntime {
   private async claimedWakeThread(request: Request) {
     const wakeId = savedKey(request.wake);
     if (!wakeId) return undefined;
-    const routeOf = async (key: string) =>
-      (await keyedRecord(this.storage, keyedStoreKey(request.agent.key, key)))
-        ?.routing.threadId;
+    const recordOf = (key: string) =>
+      keyedRecord(this.storage, keyedStoreKey(request.agent.key, key));
     try {
-      return (
-        (await routeOf(wakeId)) ??
-        (request.wake?.retryOf
-          ? await routeOf(`buzz-wake:${request.wake.retryOf}`)
-          : undefined)
-      );
+      const own = await recordOf(wakeId);
+      if (own) return own.routing.threadId;
+      if (request.wake?.retryOf) {
+        const parent = await recordOf(`buzz-wake:${request.wake.retryOf}`);
+        if (!parent?.refused) return parent?.routing.threadId;
+      }
+      return undefined;
     } catch (error) {
       request.dropWake?.("pending");
       throw new WakeUndelivered("The saved Codex wake could not be read", {
@@ -4697,8 +4699,11 @@ export class CodexRuntime {
         "Needs attention",
         `A plugin's wake was not delivered and will not be retried: ${error.message}`,
       );
-    } else if (!(error instanceof WakeUndelivered))
+    } else if (error instanceof KeyedRefused) {
+      request.dropWake?.("refused");
+    } else if (!(error instanceof WakeUndelivered)) {
       request.dropWake?.("unavailable");
+    }
   }
   /** A thread's key in its saved prompts. */
   private promptKey(threadId: string) {
@@ -5320,6 +5325,8 @@ export class CodexRuntime {
               return reply;
             });
         const turn = await starting.catch(async (error: unknown) => {
+          if (error instanceof KeyedRefused)
+            this.dropKeyed(request, key, error);
           if (error instanceof Refused) {
             if (!active.turnId) turnMayBeRunning = false;
             if (this.target && !resuming) {
@@ -5432,7 +5439,8 @@ export class CodexRuntime {
       }
     } catch (error) {
       turnFailed = true;
-      if (request.wake?.keyed) this.dropKeyed(request, key, error);
+      if (request.wake?.keyed && !(error instanceof KeyedRefused))
+        this.dropKeyed(request, key, error);
       // Refused before any turn began, it took nothing in.
       if (error instanceof Refused && !active.turnId) restoreNotes(request);
       const ended = active.finished;
