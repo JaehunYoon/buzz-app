@@ -2956,11 +2956,11 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
     ).toBeVisible();
     expect(groups()).toEqual(["group:work", "group:later"]);
     const keys = sidebarKeys();
+    // The saved "channels" key lists nothing, so its card isn't shown.
     expect(keys.slice(keys.indexOf("group:work"))).toEqual([
       "group:work",
       "group:later",
       "plugin:example.plugin/c",
-      "channels",
       "dms",
     ]);
     read.mockRejectedValueOnce(new Error("refresh failed"));
