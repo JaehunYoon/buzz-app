@@ -10413,6 +10413,12 @@ describe("a thread that keeps the base sections it started with", () => {
         ]);
       });
       typedMessage?.({ speaker: "John", text: "The deployment is paused." });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(
+        f.sent.filter((wire) => wire.method === "thread/realtime/appendText"),
+      ).toHaveLength(1);
+      vi.mocked(openVoice).mock.calls.at(-1)?.[9]?.();
+
       await vi.waitFor(() => {
         expect(
           f.sent
