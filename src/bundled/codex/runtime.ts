@@ -313,6 +313,7 @@ type Active = {
   adoptedVoice?: true;
   steeredVoice?: true;
   restoringVoicePolicy?: Promise<void>;
+  identifying?: Promise<void>;
   voiceRetirement?: Promise<void>;
   rejectedSpeech?: Promise<void>;
   steering: Promise<void>;
@@ -1735,7 +1736,9 @@ export class CodexRuntime {
       if (!host?.serveMcp)
         throw new Error("Protected Codex requires the desktop security host");
       const serveMcp = host.serveMcp.bind(host);
-      const rpc = new AppServer((call, tokens) => this.tool(call, tokens));
+      const rpc = new AppServer(
+        (call, tokens): Promise<ToolReply> => this.tool(rpc, call, tokens),
+      );
       const server: Server = {
         rpc,
         protection,
@@ -1902,7 +1905,9 @@ export class CodexRuntime {
    * one: its exit, not a disconnect alone, lets the agent start again. */
   private openOwn(agent: AgentKey) {
     this.assertRetired(agent, true);
-    const rpc = new AppServer((call) => this.tool(call));
+    const rpc = new AppServer(
+      (call): Promise<ToolReply> => this.tool(rpc, call),
+    );
     watchMcpStartup(rpc);
     const open = () => rpc.open(this.spawnOrdinary(agent), defaults.workspace);
     // Like a shared replacement, it starts once a disconnected shared
@@ -1933,7 +1938,9 @@ export class CodexRuntime {
   }
   private shared() {
     if (this.server) return this.server;
-    const rpc = new AppServer((call, tokens) => this.tool(call, tokens));
+    const rpc = new AppServer(
+      (call, tokens): Promise<ToolReply> => this.tool(rpc, call, tokens),
+    );
     watchMcpStartup(rpc);
     // Threads set their own cwd; the process just needs a directory that exists.
     const open = () => rpc.open(this.spawnOrdinary(), defaults.workspace);
@@ -4106,16 +4113,29 @@ export class CodexRuntime {
     });
   }
   private async tool(
+    rpc: AppServer,
     call: ToolCall,
     contextTokens?: number,
   ): Promise<ToolReply> {
     const entries = [...this.entries.values()];
     const matches = (turn?: { threadId?: string; turnId?: string }) =>
       turn?.threadId === call?.threadId && turn?.turnId === call?.turnId;
-    const active = entries
+    const activeTurns = entries
       .flatMap((entry) => [...entry.lanes.values()])
-      .map((lane) => lane.active)
-      .find(matches);
+      .map((lane) => lane.active);
+    let active = activeTurns.find(matches);
+    if (!active) {
+      const preparing = activeTurns.find(
+        (turn) =>
+          turn?.rpc === rpc &&
+          turn.threadId === call?.threadId &&
+          turn.identifying,
+      );
+      if (preparing?.identifying) {
+        await abortable(preparing.identifying, preparing.signal);
+        if (matches(preparing)) active = preparing;
+      }
+    }
     const once = active
       ? undefined
       : entries.flatMap((entry) => [...entry.onces]).find(matches);
@@ -4715,6 +4735,14 @@ export class CodexRuntime {
         receipt.turnId
       )
         return { pendingTurnId: receipt.turnId };
+      if (
+        send.method === "turn/steer" &&
+        receipt.admittedDisposition === "steered" &&
+        receipt.turnId === send.routing.expectedTurnId
+      ) {
+        request.accepted?.();
+        return { response };
+      }
     }
     if (outcome.reason === "refused") throw new WakeRefused(outcome.detail);
     if (outcome.reason === "conflict")
@@ -5135,6 +5163,8 @@ export class CodexRuntime {
       )
         request.action?.(event.id, event.observedAt);
     };
+    const awaitingKeyedTurn =
+      adopted === undefined && savedKey(request.wake) !== undefined;
     const followed = follow(
       server.rpc,
       waitForNative ? undefined : signal,
@@ -5168,8 +5198,9 @@ export class CodexRuntime {
             `${item.command ?? ""}\n${item.aggregatedOutput ?? ""}`,
           );
       },
-      adopted === undefined && savedKey(request.wake) !== undefined,
+      awaitingKeyedTurn,
     );
+    if (awaitingKeyedTurn) active.identifying = followed.identified;
     active.nativeCompleted = followed.completed;
     let hookBridge: Awaited<ReturnType<typeof openHookBridge>> | undefined;
     let explain: (() => string | undefined) | undefined;
@@ -5471,6 +5502,7 @@ export class CodexRuntime {
           pending ?? reply?.receipt?.executionTurnId ?? reply?.turn?.id;
         if (!startedTurn) throw new Error("Codex did not name the turn");
         followed.identify(startedTurn);
+        delete active.identifying;
         if (pending) {
           await followed.waitForStart(pending);
           request.accepted?.();
@@ -5741,6 +5773,10 @@ function follow(
 ) {
   let finish!: (status: string) => void;
   let fail!: (error: Error) => void;
+  let identify!: () => void;
+  const identified = new Promise<void>((resolve) => {
+    identify = resolve;
+  });
   let sawCompletion = false;
   let startedId: string | undefined;
   let completedId: string | undefined;
@@ -5794,11 +5830,13 @@ function follow(
   const off = rpc.onMessage(receive);
   return {
     completed,
+    identified,
     identify(id: string) {
       turn.turnId = id;
       awaitingTurn = false;
       for (const wire of early) receive(wire);
       early.length = 0;
+      identify();
     },
     waitForStart(id: string) {
       if (startedId === id) return Promise.resolve();
@@ -5818,6 +5856,7 @@ function follow(
       return sawCompletion;
     },
     stop() {
+      identify();
       signal?.removeEventListener("abort", abort);
       off();
     },

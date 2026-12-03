@@ -5568,6 +5568,48 @@ describe("keyed plugin wakes", () => {
     expect(wake.dropWake).not.toHaveBeenCalled();
   });
 
+  it("answers a tool call emitted before a keyed start receipt is processed", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    const wake = keyed(f);
+    const admit = peer.admit.bind(peer);
+    const called = deferred<ReturnType<typeof f.tool>>();
+    vi.spyOn(peer, "admit").mockImplementation((method, params, id) => {
+      const receipt = admit(method, params, id);
+      f.emit({
+        method: "turn/started",
+        params: { threadId: params.threadId, turn: { id } },
+      });
+      called.resolve(
+        f.tool("send", {
+          text: "Early keyed reply",
+          audience: "everyone",
+        }),
+      );
+      return receipt;
+    });
+    await f.runtime.run(wake.delivery);
+    expect(await called.promise).toMatchObject({ result: { success: true } });
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+      content: "Early keyed reply",
+    });
+    await f.complete(0, "");
+  });
+
+  it("keeps an admitted pending keyed steer attached to the active turn", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    peer.disposition = "pending";
+    const wake = keyed(f);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
+    expect(wake.accepted).toHaveBeenCalledOnce();
+    expect(wake.dropWake).not.toHaveBeenCalled();
+    await f.complete(0, "Reply from the steered turn");
+  });
+
   it("confirms non-delivery when a keyed steer loses its turn while saving the dispatch claim", async () => {
     peer = keyedPeer();
     const f = fixture();

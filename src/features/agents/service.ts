@@ -3574,6 +3574,7 @@ export class AgentsService extends Service implements Agents {
       },
       scope: (agent) => this.bindingOf(agent)?.scope,
       attentionShown: () => this.attentionShown(),
+      closing: () => this.ctx.pluginStatus.disposing?.() === true,
       pluginsSettled: () => this.ctx.pluginStatus.settled?.() ?? true,
       savedPluginAccess: (agent, plugin, revision, channel) => {
         const status = this.ctx.pluginStatus;

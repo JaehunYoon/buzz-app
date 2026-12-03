@@ -304,6 +304,7 @@ async function setup({
   answer = undefined as AgentType<Config>["run"],
   pluginActive = (_id?: string, _revision?: string): boolean => true,
   subscribePlugin = (_listener: () => void) => () => {},
+  pluginDisposing = (): boolean => false,
   /** Whether the Attention plugin is on once startup is over. */
   attention = true,
   /** Whether another plugin is still starting after setup, so startup is not
@@ -344,6 +345,7 @@ async function setup({
   const inactive = new Set<string>();
   ctx.provide("pluginStatus", {
     isActive: pluginActive,
+    disposing: pluginDisposing,
     promptSections: (id) => owners.get(id)?.agentPromptSections,
     on: (id) => owners.has(id) || inactive.has(id),
     subscribe: (listener: () => void) => {
@@ -32406,8 +32408,32 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("recovers a counted, unclaimed timer after its runner shuts down", async () => {
+    const store = memoryStorage();
+    const ran = runnerGate();
+    const first = await armed(store, async () => ran.promise);
+    await first.service.save(bot, {
+      attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(first.run).toHaveBeenCalledOnce();
+    await expect(states(store)).resolves.toEqual(["prepared"]);
+    await first.ctx.fiber.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    ran.resolve();
+
+    const second = await setup({ storage: crashed(store), identities: [echo] });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(second.run).toHaveBeenCalledOnce();
+    await second.ctx.fiber.dispose();
+  });
+
   it("reserves only one timer occurrence while watch work exhausts the rate limit", async () => {
-    const f = await armed(memoryStorage());
+    let disposing = false;
+    const f = await setup({
+      identities: [echo],
+      pluginDisposing: () => disposing,
+    });
     await f.service.save(bot, {
       attention: { "watch/tick": timer({ interval_secs: 5 }) },
       restart: ["watch/tick"],
@@ -32421,6 +32447,10 @@ describe("saved timer occurrences", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     await expect(states(f.storage)).resolves.toEqual(["prepared"]);
     expect(f.run).toHaveBeenCalledTimes(60);
+    disposing = true;
+    await f.watching?.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(states(f.storage)).resolves.toEqual(["prepared"]);
     await f.ctx.fiber.dispose();
   });
 
