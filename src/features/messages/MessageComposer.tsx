@@ -341,6 +341,9 @@ type KeptQuestion = {
   agent: string;
   draft: MentionDraft;
   picks?: DraftPicks | undefined;
+  /** The reply in its thread the question was aimed at, which comes back with
+   * it. */
+  aimedAt?: string | undefined;
 };
 const noKept: readonly KeptQuestion[] = [];
 const keptViewKey = (draftKey: string) => `kept-questions:${draftKey}`;
@@ -364,7 +367,10 @@ function parseKept(revision: string | null | undefined) {
     if (!Array.isArray(list)) return noKept;
     const kept = list.flatMap((item: unknown): KeptQuestion[] => {
       if (!item || typeof item !== "object") return [];
-      const { id, agent, draft, picks } = item as Record<string, unknown>;
+      const { id, agent, draft, picks, aimedAt } = item as Record<
+        string,
+        unknown
+      >;
       if (typeof id !== "string" || typeof agent !== "string") return [];
       return [
         {
@@ -374,6 +380,7 @@ function parseKept(revision: string | null | undefined) {
           ...(picks && typeof picks === "object"
             ? { picks: picks as DraftPicks }
             : {}),
+          ...(typeof aimedAt === "string" && aimedAt ? { aimedAt } : {}),
         },
       ];
     });
@@ -3547,6 +3554,13 @@ function Composer({
     // It leaves the kept list only once the draft holds it on this device.
     if (viewRevision(scope, draftKey) === JSON.stringify(valueRef.current)) {
       setError(undefined);
+      // So does the reply it was aimed at, unless another was chosen meanwhile.
+      if (
+        threadKey &&
+        item.aimedAt &&
+        replyTarget(session, scope, threadKey) === undefined
+      )
+        setReplyTarget(session, scope, threadKey, item.aimedAt);
       dropQuestion(item.id);
     } else
       setError(
@@ -4293,6 +4307,7 @@ function Composer({
                       agent: agent.name,
                       draft: captured,
                       picks: capturedPicks,
+                      ...(aimedAt ? { aimedAt } : {}),
                     },
                   ]);
                   notify(failed, "error", {

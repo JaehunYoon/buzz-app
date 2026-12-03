@@ -3847,6 +3847,42 @@ describe("from a thread while replying to a message", () => {
     expect(replyTarget(w.h.owner.session, w.h.scope, threadKey)).toBe(parent);
   });
 
+  it("keeps the reply target with a question kept beside a newer draft, and gives it back with Put back in draft", async () => {
+    const refusal = deferred<void>();
+    const w = await mountViewingOnlyHoney({
+      threadRootId: root,
+      replyParentId: parent,
+      publish: async (event) => {
+        if (event.kind !== 9007) return;
+        await refusal.promise;
+        throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    });
+    setReplyTarget(w.h.owner.session, w.h.scope, threadKey, parent);
+    await w.ask("is this still true?");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The question left the draft, so nothing aims at the reply any more.
+    expect(
+      replyTarget(w.h.owner.session, w.h.scope, threadKey),
+    ).toBeUndefined();
+    await userEvent.type(w.h.input(), "something newer");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "something newer",
+      ),
+    );
+    await act(async () => refusal.resolve());
+    expect(await screen.findByText(/is this still true\?/)).toBeVisible();
+    // Kept, not restored: the question is still aimed at the reply, not the
+    // thread root, once it is put back and asked again.
+    fireEvent.change(w.h.input(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("is this still true?@Honey "),
+    );
+    expect(replyTarget(w.h.owner.session, w.h.scope, threadKey)).toBe(parent);
+  });
+
   it("links the thread root when no message is selected", async () => {
     const w = await mountViewingOnlyHoney({ threadRootId: root });
     await w.ask("is this still true?");
