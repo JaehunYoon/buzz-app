@@ -3590,7 +3590,7 @@ it("tells row renderers and sort modes which row is open", async () => {
       assignments: {},
       starred: [],
       muted: [],
-      sort: { channels: "plugin:fixture0/order/open-first" },
+      sort: { solo: "plugin:fixture0/order/open-first" },
     }),
   });
   await preferences.queries.ensure();

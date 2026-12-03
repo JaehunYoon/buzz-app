@@ -1514,9 +1514,7 @@ it("sends someone named outside the new DM as a reference", async () => {
     ],
   });
   t.mount(undefined, first.pubkey);
-  await waitFor(() =>
-    expect(composer()).toHaveTextContent(text),
-  );
+  await waitFor(() => expect(composer()).toHaveTextContent(text));
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
   const [, , mentions, , , references] = t.messages.send.mock.calls[0] ?? [];
