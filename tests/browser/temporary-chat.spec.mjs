@@ -337,3 +337,47 @@ test("a private source names the agent and waits for consent before sharing", as
   ).toBeVisible();
   expect(app.report.soloStarts).toHaveLength(1);
 });
+
+test.describe("read-only source", () => {
+  test.use({
+    lifecycleVisibility: { archived: [source], hidden: [] },
+    historyCounts: { [source]: 1, [solo]: 1 },
+  });
+  test("creates and reopens the chat from an archived conversation", async ({
+    page,
+    app,
+  }) => {
+    await page.goto(app.origin);
+    await page
+      .getByRole("button", { name: "Search Buzz", exact: true })
+      .click();
+    const search = page.getByRole("dialog", { name: "Search Buzz" });
+    await search.getByRole("combobox").fill("launch");
+    await search
+      .getByRole("option", { name: /launch Archived channel/i })
+      .click();
+    const row = page
+      .locator(
+        `[data-channel-workspace="${source}"] [data-channel-history] [data-message-id]`,
+      )
+      .first();
+    await hoverMessage(row);
+    await row
+      .getByRole("button", { name: "More message actions", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Temporary chat", exact: true })
+      .click();
+    const reader = page.getByRole("dialog", {
+      name: "Temporary chat",
+      exact: true,
+    });
+    await expect(reader.getByRole("textbox").last()).toBeVisible();
+    await reader.getByRole("button", { name: "Close", exact: true }).click();
+    await row
+      .getByRole("button", { name: "Your temporary chat", exact: true })
+      .click();
+    await expect(reader.getByRole("textbox").last()).toBeVisible();
+    expect(app.report.soloStarts).toHaveLength(1);
+  });
+});

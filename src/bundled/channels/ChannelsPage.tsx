@@ -685,8 +685,22 @@ function ChannelWorkspace({
   const requestedTemporary = ownTemporaryChat(requestedDestination, viewer)
     ? temporarySource(requestedDestination.description)
     : undefined;
+  // A link to an owned temporary chat still opens the Solo itself when its
+  // original conversation is no longer among the viewer's available channels.
+  const temporaryParent =
+    requestedTemporary &&
+    list.channels.find(
+      (channel) =>
+        channel.id === requestedTemporary.channelId &&
+        !channel.cached &&
+        !channel.unlisted &&
+        !channel.metadataPending,
+    );
+  const standaloneTemporary =
+    !!requestedTemporary && !temporaryParent && !!requestedChannel;
   const current =
-    requestedDestination?.unlisted || requestedDestination?.metadataPending
+    (requestedDestination?.unlisted && !standaloneTemporary) ||
+    requestedDestination?.metadataPending
       ? undefined
       : requestedDestination;
   useLayoutEffect(() => {
@@ -778,7 +792,12 @@ function ChannelWorkspace({
   // Sidebar routing can update the same mounted page. Keep its saved default
   // aligned with the resolved conversation, not only page-local clicks.
   useEffect(() => {
-    if (navigation?.target.kind !== "conversation" || !current) return;
+    if (
+      navigation?.target.kind !== "conversation" ||
+      !current ||
+      current.unlisted
+    )
+      return;
     setSelected(current.id);
     writeView(scope, "selected-channel", current.id);
   }, [navigation?.target, current, scope]);
@@ -803,6 +822,7 @@ function ChannelWorkspace({
       !cached &&
       !resolving &&
       requestedTemporary &&
+      temporaryParent &&
       requestedDestination &&
       navigation &&
       viewer
@@ -867,6 +887,7 @@ function ChannelWorkspace({
     requestedChannel,
     requestedDestination,
     requestedTemporary,
+    temporaryParent,
     resolving,
     current,
     list,
@@ -3228,10 +3249,10 @@ function ChannelWorkspace({
           onResolvedRoot={(root) => resolveInlineRoot(inlineThread, root)}
           // An open thread covers the conversation, so a temporary chat
           // stacks on the thread's reply box.
-          over={temporarySheet}
+          over={composing ? temporarySheet : undefined}
         />
       )}
-      {!inlineThread && temporarySheet}
+      {(!inlineThread || !composing) && temporarySheet}
       {current && <LayerReader channelId={current.id} />}
     </div>
   );

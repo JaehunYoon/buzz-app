@@ -70,7 +70,17 @@ const answer: ChannelMessage = {
   replyCount: 0,
 };
 
-function makeSession(channel: ChannelSummary | undefined = chat) {
+function makeSession(
+  channel: ChannelSummary | undefined = chat,
+  source: Partial<ChannelSummary> = {},
+) {
+  const parent: ChannelSummary = {
+    id: sourceChannel,
+    name: "Launch",
+    channelType: "stream",
+    members: [viewer],
+    ...source,
+  };
   const listResult = {
     status: "ready" as const,
     channels: channel ? [channel] : [],
@@ -82,7 +92,12 @@ function makeSession(channel: ChannelSummary | undefined = chat) {
     channels: {
       ...owner.session.channels,
       list: () => listResult,
-      get: (id: string) => (id === channel?.id ? channel : undefined),
+      get: (id: string) =>
+        id === sourceChannel
+          ? parent
+          : id === channel?.id
+            ? channel
+            : undefined,
     },
     messages: {
       ...owner.session.messages,
@@ -130,6 +145,9 @@ async function clickPostBack(
 it("offers Post to thread only on delivered agent replies in the viewer's temporary chat", () => {
   const session = makeSession();
   expect(canPostBack(answer, session)).toBe(true);
+  expect(canPostBack(answer, makeSession(chat, { archived: true }))).toBe(
+    false,
+  );
   expect(canPostBack({ ...answer, authorId: viewer }, session)).toBe(false);
   expect(canPostBack({ ...answer, delivery: "sending" }, session)).toBe(false);
   expect(canPostBack({ ...answer, content: "   " }, session)).toBe(false);

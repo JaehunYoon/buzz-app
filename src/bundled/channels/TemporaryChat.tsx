@@ -18,8 +18,8 @@ import type { ConversationInteractions } from "../../features/conversation/Conve
 import { useAgentChoices } from "../../features/agents/use-choices";
 import {
   ComposerScopeProvider,
-  composerHost,
-  useComposerDock,
+  useComposerExpected,
+  useComposerHost,
   useComposerScope,
 } from "../../features/messages/composer-overlay";
 import { ComposerSheet } from "../../features/messages/ComposerSheet";
@@ -46,6 +46,7 @@ import {
   type OpenTemporaryChat,
 } from "../../features/solo/temporary-chat";
 import { ArrowUpIcon, ChatCircleIcon } from "../../shared/design-system/icons";
+import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
   MenuIcon,
@@ -217,6 +218,17 @@ export function TemporaryChatMarker({
 /** In a temporary chat, an agent's message can be staged as a forwarded card
  * in the source's thread composer so the viewer can review it, add an optional
  * note, and send with clear agent attribution. */
+function writableSource(session: RelaySession, channelId: string | undefined) {
+  const channel = channelId && session.channels.get?.(channelId);
+  return (
+    !!channel &&
+    !channel.cached &&
+    !channel.archived &&
+    !channel.readOnly &&
+    channel.viewerRole !== "guest"
+  );
+}
+
 export function canPostBack(message: ChannelMessage, session: RelaySession) {
   const chat = session.channels.get?.(message.channelId);
   return (
@@ -225,7 +237,7 @@ export function canPostBack(message: ChannelMessage, session: RelaySession) {
     message.authorId !== session.viewer &&
     !message.threadRootId &&
     (!!message.content.trim() || message.attachments.length > 0) &&
-    !!temporarySource(chat.description) &&
+    writableSource(session, temporarySource(chat.description)?.channelId) &&
     (!message.delivery || ["accepted", "seen"].includes(message.delivery))
   );
 }
@@ -251,7 +263,12 @@ export function PostBackMenuItem({
   async function post() {
     const scope = session.scope;
     const parts = scope ? splitPartition(scope) : undefined;
-    if (!scope || !parts || !source) {
+    if (
+      !scope ||
+      !parts ||
+      !source ||
+      !writableSource(session, source.channelId)
+    ) {
       notify("The thread is unavailable.", "error");
       return;
     }
@@ -406,62 +423,66 @@ export function TemporaryChatSheet({
   open: OpenTemporaryChat;
 }) {
   const view = useComposerScope();
-  const dock = useComposerDock(view?.handle);
+  const host = useComposerHost(view?.handle);
+  const expected = useComposerExpected(view?.handle);
   const list = useSyncExternalStore(
     session.channels.subscribeList,
     session.channels.list,
   );
   const chat = list.channels.find((channel) => channel.id === open.chatId);
-  const host = dock ? composerHost(view?.handle) : null;
-  if (!host || !chat) return null;
-  return (
-    <ComposerSheet
-      open
-      onOpenChange={(next) => {
-        if (!next) showTemporaryChat(session, undefined);
-      }}
-      host={host}
-      title="Temporary chat"
-      description={
-        chat.archived
-          ? "Archived · Only you can see this"
-          : "Only you can see this"
-      }
-      containsComposer
+  if (!chat || (!host && expected)) return null;
+  const content = (
+    <ConversationChannel
+      session={session}
+      scope={scope}
+      extensions={extensions}
+      channel={chat}
+      interactions={interactions}
     >
-      <ConversationChannel
+      <ConfirmedChannel
         session={session}
-        scope={scope}
-        extensions={extensions}
+        view="conversation"
+        channelId={chat.id}
         channel={chat}
-        interactions={interactions}
+        allowArchived
       >
-        <ConfirmedChannel
-          session={session}
-          view="conversation"
-          channelId={chat.id}
-          channel={chat}
-          allowArchived
-        >
-          {() => (
-            // Its own view, which the address never names: its composer
-            // docks here, not in the view it covers, and its details
-            // messages open in place.
-            <ComposerScopeProvider local>
-              <div className={styles.chat} data-temporary-chat={chat.id}>
-                <div className={styles.history}>
-                  <ChannelBody cached={false} viewer={session.viewer} />
-                </div>
-                {chat.archived ? (
-                  <TemporaryChatArchivedFooter chat={chat} session={session} />
-                ) : (
-                  <ConversationComposer autoFocus />
-                )}
+        {() => (
+          // Its own view, which the address never names: its composer
+          // docks here, not in the view it covers, and its details
+          // messages open in place.
+          <ComposerScopeProvider local>
+            <div className={styles.chat} data-temporary-chat={chat.id}>
+              <div className={styles.history}>
+                <ChannelBody cached={false} viewer={session.viewer} />
               </div>
-            </ComposerScopeProvider>
-          )}
-        </ConfirmedChannel>
-      </ConversationChannel>
+              {chat.archived ? (
+                <TemporaryChatArchivedFooter chat={chat} session={session} />
+              ) : (
+                <ConversationComposer autoFocus />
+              )}
+            </div>
+          </ComposerScopeProvider>
+        )}
+      </ConfirmedChannel>
+    </ConversationChannel>
+  );
+  const frame = {
+    open: true,
+    title: "Temporary chat",
+    description: chat.archived
+      ? "Archived · Only you and your agent"
+      : "Only you and your agent",
+    onOpenChange(next: boolean) {
+      if (!next) showTemporaryChat(session, undefined);
+    },
+  };
+  return host ? (
+    <ComposerSheet {...frame} host={host} containsComposer>
+      {content}
     </ComposerSheet>
+  ) : (
+    <Dialog {...frame} size="wide" bodyLayout="flex">
+      {content}
+    </Dialog>
   );
 }

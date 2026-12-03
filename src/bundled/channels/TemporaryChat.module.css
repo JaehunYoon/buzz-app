@@ -4,7 +4,7 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  height: min(36rem, var(--sheet-max-height));
+  height: min(36rem, var(--sheet-max-height, 60dvh));
   min-height: 0;
 }
 .history {
@@ -12,7 +12,7 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding-top: var(--sheet-header-height);
+  padding-top: var(--sheet-header-height, 0px);
 }
 .marker {
   display: inline-flex;
