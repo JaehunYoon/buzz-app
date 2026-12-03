@@ -88,11 +88,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
+      # The install takes about 8 s. npm waits 5 minutes on an idle registry
+      # connection before it fails, so bound each try and retry it.
       - name: Install pinned Pi test dependencies
         run: |
           source bin/activate-hermit
           cd src/bundled/pi/deps
-          npm ci --ignore-scripts --no-audit --no-fund
+          "$GITHUB_WORKSPACE/scripts/ci-retry.sh" 3 120 npm ci --ignore-scripts --no-audit --no-fund
       - name: Real Pi tools, recovery and host
         env:
           PI_DEPS: ${{ github.workspace }}/src/bundled/pi/deps
