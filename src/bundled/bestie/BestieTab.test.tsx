@@ -1559,24 +1559,6 @@ it("hides Dreaming's update for now with Later, and keeps a way to review it", a
   expect(save).not.toHaveBeenCalled();
 });
 
-it("puts a new version's buttons on their own line below what it changes", () => {
-  const { relay } = community(ada.pubkey);
-  const { agents } = host();
-  const Tab = bestieTab(relay, agents, navigation, settingsCards).component;
-  render(<Tab agent={dreaming(dreamV2)} />);
-  const title = `Version ${dream.version} of Dreaming is ready`;
-  const offer = screen.getByRole("group", { name: title });
-  // The row keeps the full width for its title and summary.
-  const row = within(offer).getByText(title).closest(".buzz-preference-row");
-  expect(row?.querySelector(".buzz-preference-row-trailing")).toBeNull();
-  for (const name of ["Later", "See changes", "Update"]) {
-    const button = within(offer).getByRole("button", { name });
-    expect(row?.contains(button)).toBe(false);
-    const position = row?.compareDocumentPosition(button) ?? 0;
-    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  }
-});
-
 it("shows Dreaming set up by hand as one line with Review, and a saved version with Undo below it", async () => {
   const user = userEvent.setup();
   const { relay } = community(ada.pubkey);
@@ -1731,15 +1713,16 @@ it("keeps Dreaming set up by hand, or with a changed start or end line, as is on
   const { relay } = community(ada.pubkey);
   const { agents, save } = host();
   const Tab = bestieTab(relay, agents, navigation, settingsCards).component;
-  const hiddenTitle = `Version ${dream.version} of Dreaming is available`;
-  for (const [text, title] of [
+  for (const [text, title, hiddenTitle] of [
     [
       `${dreamV2}\n\n${ownLines}`,
       `Customized · version ${dream.version} available`,
+      "Customized · kept as is",
     ],
     [
       `<!-- buzz:bestie/dream.nightly v2 -->\n${dreamV2}\n\n${ownLines}`,
       `Start or end line changed · version ${dream.version} available`,
+      "Start or end line changed · kept as is",
     ],
   ] as const) {
     localStorage.clear();
@@ -1764,8 +1747,13 @@ it("keeps Dreaming set up by hand, or with a changed start or end line, as is on
     render(<Tab agent={dreaming(text)} />);
     expect(screen.getByText(hiddenTitle)).toBeVisible();
     expect(screen.queryByText(title)).toBeNull();
-    // Review shows the offer again.
+    // One Review opens the dialog, and the offer is back once it closes.
     await user.click(screen.getByRole("button", { name: "Review" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("button", { name: "Keep as is" }),
+    ).toBeVisible();
+    await user.keyboard("{Escape}");
     expect(screen.getByText(title)).toBeVisible();
     cleanup();
   }

@@ -98,14 +98,18 @@ usage show the row as not available; a read that fails says so quietly with
 **Retry**, and nothing else in the tab waits for it.
 
 **Remembers you** adds memory rules to the agent's instructions, in a section
-marked `<!-- buzz:bestie/memory v3 -->` … `<!-- /buzz:bestie/memory -->`, and
+marked `<!-- buzz:bestie/memory v4 -->` … `<!-- /buzz:bestie/memory -->`, and
 turning it off removes that section. The section is the memory map and its
 rules, which every turn needs: each slug with its size and who writes it
 (`core`, `mem/user`, `mem/memory`, `mem/entities/<type>/<id>` cards,
 `mem/hypotheses`, `mem/notes/YYYY-MM-DD`, `mem/heartbeat`), add-then-organize
 (each card write is linked from that day's note, which is how Dreaming
 finds it), what is a fact and what a guess, and checking a fact against its source before
-relying on it. Sizes are asked for in the text; nothing enforces them yet. An
+relying on it. When the owner asks it to forget something, the chat turn removes
+it at once, from every slug and old `mem/backup/` copy, and appends only
+`forget: <event id>` to `mem/heartbeat`; Dreaming's first step finishes each such
+request and never writes it back. A request found only in the DM's history is
+not one the chat accepted, so Dreaming does nothing with it. Sizes are asked for in the text; nothing enforces them yet. An
 agent with an earlier version's section has it replaced where it is by the
 current one, whenever the account's Bestie is known, but only while its text is
 still that version as it shipped; an edited one stays until Remembers you is
@@ -174,15 +178,15 @@ are there.
 The timers run while Buzz is open and the Watching plugin is on: this plugin
 doesn't call `controlAttention()`, so turning Watching off still turns
 Attention off for every agent. While a timer can't run, its row says it is
-paused, and a timer paused on its own in the Attention tab says to turn the
-switch off and on again to restart it. A check-in whose Interest or timer was
+paused, and a timer paused on its own in the Attention tab shows **Restart**,
+which turns it on again with its steps as they are. Off deletes the steps. A check-in whose Interest or timer was
 deleted shows **Remove** for what is left. Turning it on again keeps an
 Interest whose timer alone was deleted as it is, steps, version and pause too,
 and recreates only the timer, disabled if the Interest is paused. After a sleep
 a timer runs once, not once for each missed run. Dreaming is armed at the
 latest 03:00 here, so its first run is the next 03:00; after each run Attention
 schedules the next one a day later, so a run made late by a sleep moves later
-until the timer is turned off and on again. Each check-in is a feature in `features.ts`, so
+until it is turned off and on again, which also deletes changes to its steps. Each check-in is a feature in `features.ts`, so
 another kind is one more entry.
 
 **Upgrading from Every hour.** Earlier versions had one check-in, `Every hour`:

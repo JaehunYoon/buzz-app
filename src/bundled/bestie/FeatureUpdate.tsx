@@ -154,29 +154,38 @@ export function FeatureUpdate({
     receipts.hide(feature.id, latest, later);
     touched();
   };
-  // An offer kept as is or put off reads as one line until Review shows it
-  // again.
-  const put = status(
-    `Version ${latest} of ${feature.title} is available`,
-    <Button
-      variant="outline"
-      onClick={() => {
-        receipts.show(feature.id);
-        touched();
-      }}
-    >
-      Review
-    </Button>,
-  );
+  // An offer put off or kept as is reads as one line. Review shows a put-off
+  // offer again; for one kept as is, the line still says what the steps are
+  // and Review opens its dialog.
+  const put = (title: string, review?: Review) =>
+    status(
+      title,
+      <Button
+        variant="outline"
+        disabled={saving}
+        onClick={() => {
+          receipts.show(feature.id);
+          touched();
+          if (review) view(review);
+        }}
+      >
+        Review
+      </Button>,
+    );
   const offer = (
     title: string,
     subtitle: string | undefined,
     review: Review,
     reviewLabel: string,
     later: boolean,
+    kept?: string,
   ) =>
     hidden ? (
-      put
+      later || !kept ? (
+        put(`Version ${latest} of ${feature.title} is available`)
+      ) : (
+        put(kept, review)
+      )
     ) : (
       // An offer's text is the owner's reason to choose, so its actions go
       // below it: beside it, two or three buttons would leave the title and
@@ -242,7 +251,10 @@ export function FeatureUpdate({
   // and has Keep as is.
   else if (state.state === "untracked" || state.state === "edited-markers")
     row = hidden
-      ? put
+      ? put(
+          `${state.state === "untracked" ? "Customized" : "Start or end line changed"} · kept as is`,
+          "adopt",
+        )
       : status(
           `${state.state === "untracked" ? "Customized" : "Start or end line changed"} · version ${latest} available`,
           <Button
@@ -268,6 +280,7 @@ export function FeatureUpdate({
       "compare",
       "Compare",
       false,
+      `${feature.title} has changed since version ${state.version} · kept as is`,
     );
   else if (state.state === "customized-latest")
     row = status(
