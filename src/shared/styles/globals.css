@@ -260,7 +260,7 @@
     min-height: calc(var(--size-control-sm) + var(--space-3));
     padding-block: var(--space-1);
     padding-inline: var(--space-2);
-    gap: var(--space-6);
+    column-gap: var(--shell-header-column-gap, var(--space-6));
     /* The active area tint continues beneath the header. */
     background: transparent;
   }
