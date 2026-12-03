@@ -180,21 +180,23 @@ const untouched = (draft: MentionDraft) =>
 /** Moves held text into the confirmed target's draft. A saved draft keeps its
  * content and formatting, and the held text follows it after an empty line.
  * The held text is removed only after the draft has it, so a repeated call
- * adds nothing and a failed write loses nothing. */
+ * adds nothing and a failed write loses nothing. Returns whether the held
+ * slot no longer needs a carry. */
 export function carryHeldDraft(scope: string, from: string, to: string) {
   const stored = readView<unknown>(scope, from, null);
-  if (stored === null) return;
+  if (stored === null) return true;
   const held = mentionDraft(stored);
   if (!untouched(held)) {
     const saved = mentionDraft(readView<unknown>(scope, to, ""));
     if (!writeView(scope, to, untouched(saved) ? stored : append(saved, held)))
-      return;
+      return false;
   }
   try {
     clearView(scope, from);
   } catch {
     // Storage that cannot clear keeps the held text; the draft already has it.
   }
+  return true;
 }
 
 function append(saved: MentionDraft, held: MentionDraft): MentionDraft {

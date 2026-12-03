@@ -811,6 +811,32 @@ it("carries a held edit not yet saved to the target confirmed in the same render
   expect(tool()).toHaveAttribute("data-held", "false");
 });
 
+it("keeps held text in its editor until the release can move it", () => {
+  const c = mount();
+  c.holdReplies(true);
+  fillComposer(c.input(), "Quick words");
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (
+        key.startsWith('buzz-view.v1:["scope"') &&
+        !key.includes("reply-hold:")
+      )
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  const tool = () => screen.getByTestId("tool-hold");
+  c.holdReplies(false, { threadRootId: "root" });
+  expect(c.input()).toHaveProperty("value", "Quick words");
+  expect(tool()).toHaveAttribute("data-held", "true");
+  full.mockRestore();
+  fillComposer(c.input(), "Quick words, more");
+  saveInFocus(c.input());
+  expect(c.input()).toHaveProperty("value", "Quick words, more");
+  expect(tool()).toHaveAttribute("data-held", "false");
+});
+
 it("publishes typing for text edits but not caret-driven token expansion", () => {
   const text = `[Honey](${profileTarget(first.pubkey)})`;
   writeView("scope", "draft:channel", text);

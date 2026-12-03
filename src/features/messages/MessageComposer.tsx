@@ -124,6 +124,7 @@ import {
   useCallback,
   useId,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   useMemo,
@@ -496,27 +497,40 @@ function TargetComposer({
     !pendingDraftSaves.has(`${props.scope}:${heldKey}`);
   const [carried, setCarried] = useState(() => (empty() ? release : undefined));
   const carrying = release !== undefined && carried !== release;
-  // A held composer stays, with its focus, until its text has moved.
+  // A held composer stays, with its focus, until its text has moved. So does
+  // text that could not move yet, so it never leaves the screen.
   const shownHeld = useRef(false);
-  const keepHeld = carrying && shownHeld.current;
+  const [stuck, setStuck] = useState<number>();
+  const keepHeld = carrying && (shownHeld.current || stuck === release);
   // Held text has its own draft; a release reopens the target's.
   const key = (hold.held || keepHeld) && hold.draftKey ? hold.draftKey : "";
+  // A carry that failed tries again once the held text is saved again.
+  const [, retry] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    if (!heldKey || !carrying || stuck !== release) return;
+    return subscribeView(props.scope, retry, heldKey);
+  }, [props.scope, heldKey, carrying, stuck, release]);
   useLayoutEffect(() => {
     shownHeld.current = hold.held;
     if (release === undefined || !heldKey) return;
-    if (carrying && flushPendingDraft(props.scope, heldKey))
-      carryHeldDraft(
-        props.scope,
-        heldKey,
-        props.threadRootId
-          ? threadDraftKey(
-              props.channelId,
-              props.threadRootId,
-              props.sourceRootId,
-            )
-          : `draft:${props.channelId}`,
-      );
-    if (carrying) setCarried(release);
+    if (carrying) {
+      if (
+        flushPendingDraft(props.scope, heldKey) &&
+        carryHeldDraft(
+          props.scope,
+          heldKey,
+          props.threadRootId
+            ? threadDraftKey(
+                props.channelId,
+                props.threadRootId,
+                props.sourceRootId,
+              )
+            : `draft:${props.channelId}`,
+        )
+      )
+        setCarried(release);
+      else setStuck(release);
+    }
     if (empty()) endRelease(release);
   });
   if (carrying && !keepHeld) return null;
