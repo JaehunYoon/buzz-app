@@ -1200,6 +1200,8 @@ export class AgentRunners {
       return Promise.resolve({ status: "dropped", reason: "unavailable" });
     if (runner.type?.supportsGuardedWake !== true)
       return Promise.resolve({ status: "dropped", reason: "refused" });
+    if (trigger.keyed && runner.type.supportsKeyedWake !== true)
+      return Promise.resolve({ status: "dropped", reason: "unsupported" });
     const controller = runner.controller.signal;
     return new Promise((resolve) => {
       let outcome: WakeOutcome | undefined;
@@ -3980,7 +3982,12 @@ export class AgentRunners {
         ...(route ? { route } : {}),
         ...(team ? { team } : {}),
         signal,
-        ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
+        ...(job.guardedWake
+          ? {
+              accepted: job.guardedWake.accepted,
+              dropWake: job.guardedWake.drop,
+            }
+          : {}),
         workingUntil: working.hold,
         ...(job.work
           ? {

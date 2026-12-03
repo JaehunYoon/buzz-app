@@ -1,6 +1,7 @@
 import { writeJSON } from "../../features/agent-protection/json-stream";
 import { ContextMeters } from "../../features/agent-harness/context-meter";
 import type { Model } from "./config";
+import { type KeyedMethod, keyedAdmission } from "./keyed-wake";
 import type {
   HostProcess,
   HostProcessOptions,
@@ -70,6 +71,7 @@ export class AppServer {
   private readonly unconfirmedReleases = new Set<string>();
   private closing?: Promise<void> | undefined;
   private gone = false;
+  private initialized?: unknown;
   private opened?: [Spawn, string | undefined, boolean];
   /** Each thread's context size, from `thread/tokenUsage/updated`. */
   private readonly contexts = new ContextMeters();
@@ -84,6 +86,7 @@ export class AppServer {
 
   async open(spawn: Spawn, cwd?: string, protectedRuntime = false) {
     if (this.failure) throw this.failure;
+    delete this.initialized;
     this.opened = [spawn, cwd, protectedRuntime];
     this.process = await spawn("app-server", {
       ...(cwd ? { cwd } : {}),
@@ -123,6 +126,7 @@ export class AppServer {
         },
       },
     );
+    this.initialized = initialized;
     if (
       protectedRuntime &&
       !initialized.userAgent?.includes("buzz-protection-v2")
@@ -146,6 +150,13 @@ export class AppServer {
     this.unconfirmedReleases.clear();
     this.contexts.clear();
     return this.open(spawn, cwd, protectedRuntime);
+  }
+  /** Whether the process this connection last initialized offers keyed
+   * admission for `method`; false once it has exited or failed. */
+  supportsKeyed(method: KeyedMethod) {
+    return (
+      !this.gone && !this.failure && keyedAdmission(this.initialized, method)
+    );
   }
   /** Whether the process has exited. */
   get exited() {

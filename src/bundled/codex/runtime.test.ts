@@ -154,11 +154,56 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+/** A Codex that keeps admitted keys, as the patched app-server does. It
+ * outlives the runtime that talks to it, as the real one outlives a restart. */
+function keyedPeer(
+  capabilities: { version: number; methods: string[] } | null = {
+    version: 1,
+    methods: ["turn/start", "turn/steer"],
+  },
+) {
+  const admitted = new Map<string, Record<string, unknown>>();
+  return {
+    capabilities,
+    disposition: "started" as "started" | "pending",
+    loseReply: false,
+    receipt: "matching" as "matching" | "missing" | "foreign",
+    inputs: [] as string[],
+    unkeyed: [] as string[],
+    admitted,
+    admit(method: string, params: Record<string, unknown>, turnId: string) {
+      const key = params.idempotencyKey;
+      if (typeof key !== "string") {
+        this.unkeyed.push(method);
+        return undefined;
+      }
+      const kept = admitted.get(key);
+      if (kept) return { ...kept, deduplicated: true };
+      this.inputs.push(JSON.stringify(params.input));
+      const steered = method === "turn/steer";
+      const disposition = steered ? "steered" : "started";
+      const pending = this.disposition === "pending";
+      const receipt = {
+        threadId: params.threadId,
+        turnId,
+        itemId: `item-${admitted.size + 1}`,
+        admittedDisposition: disposition,
+        disposition: pending ? "pending" : disposition,
+        deduplicated: false,
+        ...(pending ? {} : { executionTurnId: turnId }),
+      };
+      admitted.set(key, receipt);
+      return receipt;
+    },
+  };
+}
+let peer: ReturnType<typeof keyedPeer> | undefined;
 const runtimes: CodexRuntime[] = [];
 /** More servers `config/read` lists beside `company.tools`. */
 const ownServers: Record<string, unknown> = {};
 afterEach(() => {
   for (const name of Object.keys(ownServers)) delete ownServers[name];
+  peer = undefined;
   env.own.clear();
   env.unknown.clear();
   for (const runtime of runtimes) runtime.dispose();
@@ -253,7 +298,12 @@ function fixture(
       const params = request.params as Record<string, unknown>;
       let result: unknown = {};
       if (request.method === "initialize")
-        result = { userAgent: "fixture buzz-protection-v2" };
+        result = {
+          userAgent: "fixture buzz-protection-v2",
+          ...(peer?.capabilities
+            ? { capabilities: { keyedAdmission: peer.capabilities } }
+            : {}),
+        };
       if (request.method === "thread/realtime/listVoices")
         result = { voices: voiceCatalog };
       if (request.method === "model/list")
@@ -315,6 +365,32 @@ function fixture(
       // Ids follow `complete`'s index, so a refused start still takes one.
       if (request.method === "turn/start")
         result = { turn: { id: `turn-${starts().indexOf(request) + 1}` } };
+      if (
+        peer &&
+        (request.method === "turn/start" || request.method === "turn/steer")
+      ) {
+        const receipt = peer.admit(
+          request.method,
+          params,
+          request.method === "turn/steer"
+            ? String(params.expectedTurnId)
+            : `turn-${starts().indexOf(request) + 1}`,
+        );
+        if (receipt && peer.loseReply) {
+          emit({ id: request.id, error: { message: "connection lost" } });
+          return;
+        }
+        if (receipt && peer.receipt !== "missing")
+          result = {
+            ...(result as object),
+            receipt: {
+              ...receipt,
+              ...(peer.receipt === "foreign"
+                ? { threadId: "other-thread" }
+                : {}),
+            },
+          };
+      }
       if (request.method === "thread/unsubscribe") result = { ...release };
       if (
         request.method === "turn/interrupt" &&
@@ -4826,6 +4902,188 @@ const pluginWake = (
   },
   ...(ignored ? { ignored } : {}),
 });
+describe("keyed plugin wakes", () => {
+  const keyed = (f: ReturnType<typeof fixture>, id = WAKE_ID) => {
+    const accepted = vi.fn();
+    const dropWake = vi.fn();
+    const base = pluginWake(f, root);
+    if (base.trigger.type !== "plugin") throw new Error("Expected a wake");
+    const delivery: Delivery = {
+      ...base,
+      trigger: { ...base.trigger, id, keyed: true },
+      accepted,
+      dropWake,
+    };
+    return { delivery, accepted, dropWake };
+  };
+  const wakes = (f: ReturnType<typeof fixture>) =>
+    f.sent
+      .filter(
+        (wire) => wire.method === "turn/start" || wire.method === "turn/steer",
+      )
+      .map((wire) => wire.params as Record<string, unknown>);
+
+  it("sends the key on a start and settles on a started receipt", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    const wake = keyed(f);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() => expect(wake.accepted).toHaveBeenCalledOnce());
+    expect(wakes(f)).toMatchObject([
+      { idempotencyKey: `buzz-wake:${WAKE_ID}` },
+    ]);
+    expect(wake.dropWake).not.toHaveBeenCalled();
+    expect(peer.inputs).toHaveLength(1);
+    f.interrupt();
+  });
+
+  it("sends the key on a steer into a running turn", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(wakes(f)).toEqual([
+      expect.not.objectContaining({ idempotencyKey: expect.anything() }),
+    ]);
+    const wake = keyed(f);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() => expect(wake.accepted).toHaveBeenCalledOnce());
+    const steers = f.sent.filter((wire) => wire.method === "turn/steer");
+    expect(steers).toHaveLength(1);
+    expect(steers[0]?.params).toMatchObject({
+      idempotencyKey: `buzz-wake:${WAKE_ID}`,
+      expectedTurnId: "turn-1",
+    });
+    expect(peer.inputs).toHaveLength(1);
+    await f.complete(0, "");
+  });
+
+  it.each([
+    ["no capability", null, "turn/start"],
+    [
+      "an unknown version",
+      { version: 2, methods: ["turn/start", "turn/steer"] },
+      "turn/start",
+    ],
+    ["a missing start", { version: 1, methods: ["turn/steer"] }, "turn/start"],
+  ])(
+    "sends nothing to a Codex with %s",
+    async (_name, capabilities, _method) => {
+      peer = keyedPeer(capabilities);
+      const f = fixture();
+      const wake = keyed(f);
+      await f.runtime.run(wake.delivery);
+      await vi.waitFor(() =>
+        expect(wake.dropWake).toHaveBeenCalledWith("unsupported"),
+      );
+      expect(wakes(f)).toEqual([]);
+      expect(peer.inputs).toEqual([]);
+      expect(wake.accepted).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends nothing into a running turn when only start is keyed", async () => {
+    peer = keyedPeer({ version: 1, methods: ["turn/start"] });
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const wake = keyed(f);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() =>
+      expect(wake.dropWake).toHaveBeenCalledWith("unsupported"),
+    );
+    expect(f.sent.some((wire) => wire.method === "turn/steer")).toBe(false);
+    expect(peer.inputs).toEqual([]);
+    await f.complete(0, "");
+  });
+
+  it("keeps a pending receipt retryable", async () => {
+    peer = keyedPeer();
+    peer.disposition = "pending";
+    const f = fixture();
+    const wake = keyed(f);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() =>
+      expect(wake.dropWake).toHaveBeenCalledWith("pending"),
+    );
+    expect(wake.accepted).not.toHaveBeenCalled();
+  });
+
+  it.each(["missing", "foreign"] as const)(
+    "does not settle on a %s receipt",
+    async (receipt) => {
+      peer = keyedPeer();
+      peer.receipt = receipt;
+      const f = fixture();
+      const wake = keyed(f);
+      await f.runtime.run(wake.delivery);
+      await vi.waitFor(() =>
+        expect(wake.dropWake).toHaveBeenCalledWith("unavailable"),
+      );
+      expect(wake.accepted).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a lost reply retryable, then delivers it once after a restart", async () => {
+    peer = keyedPeer();
+    peer.loseReply = true;
+    const persisted = memoryStorage();
+    const before = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      persisted,
+    );
+    const first = keyed(before);
+    await before.runtime.run(first.delivery);
+    await vi.waitFor(() =>
+      expect(first.dropWake).toHaveBeenCalledWith("unavailable"),
+    );
+    expect(first.accepted).not.toHaveBeenCalled();
+    before.runtime.dispose();
+
+    peer.loseReply = false;
+    const after = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      persisted,
+    );
+    const retry = keyed(after);
+    await after.runtime.run(retry.delivery);
+    await vi.waitFor(() => expect(retry.accepted).toHaveBeenCalledOnce());
+    const [sent] = wakes(before);
+    const [resent] = wakes(after);
+    expect(resent).toEqual(sent);
+    expect(peer.inputs).toHaveLength(1);
+    expect(peer.unkeyed).toEqual([]);
+  });
+
+  it("sends two occurrences under two keys", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    const check = keyed(f, "1".repeat(64));
+    await f.runtime.run(check.delivery);
+    await vi.waitFor(() => expect(check.accepted).toHaveBeenCalledOnce());
+    const deadline = keyed(f, "2".repeat(64));
+    await f.runtime.run(deadline.delivery);
+    await vi.waitFor(() => expect(deadline.accepted).toHaveBeenCalledOnce());
+    expect(wakes(f).map((params) => params.idempotencyKey)).toEqual([
+      `buzz-wake:${"1".repeat(64)}`,
+      `buzz-wake:${"2".repeat(64)}`,
+    ]);
+    expect(peer.inputs).toHaveLength(2);
+  });
+});
+
 it("takes a plugin's wake in its thread's conversation, as the plugin's and not a message", async () => {
   const f = fixture();
   await f.runtime.run(f.delivery("@Codex watch my PR"));

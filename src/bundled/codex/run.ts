@@ -21,6 +21,7 @@ export const codexRun = (
   | "sessionAdmission"
   | "invocationRouting"
   | "supportsGuardedWake"
+  | "supportsKeyedWake"
   | "sessionControls"
   | "run"
   | "runOnce"
@@ -31,6 +32,7 @@ export const codexRun = (
   | "readFile"
 > => ({
   supportsGuardedWake: true,
+  supportsKeyedWake: true,
   sessionAdmission: true,
   invocationRouting: true,
   models: (agent) => runtime.preview(agent),

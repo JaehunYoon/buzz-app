@@ -198,6 +198,7 @@ import { migrateWatchKeywords } from "./migrate-keywords";
 import { agentStorage, executionStorage, type AgentStore } from "./state";
 import { Service, symbols, type Context } from "@deepseek-ai/cordis";
 import { npubEncode } from "nostr-tools/nip19";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "nostr-tools/utils";
 import type { ComponentType, ReactNode } from "react";
 import type { DefinedIcon } from "../../shared/design-system/icons";
@@ -710,6 +711,7 @@ export type SessionUsage = Readonly<{
   lastAt: number;
   observations: readonly UsageObservation[];
 }>;
+const OCCURRENCE = /^[A-Za-z0-9._:-]{1,200}$/;
 /** A conversation to wake an agent in, and what to tell it there. `root` is
  * the thread's root event id; leave it out for a Solo chat. `topLevel` wakes
  * it at the top level of a channel that is not a Solo chat, as a watch on the
@@ -719,6 +721,12 @@ export type AgentWake = Readonly<{
   root?: string;
   topLevel?: true;
   text: string;
+  /** Names one stable occurrence the plugin wakes for (1 to 200 of
+   * `A-Z a-z 0-9 . _ : -`). A guarded wake with one reaches the agent once
+   * per occurrence, however often it is sent again, including across a
+   * restart. It is only ever sent keyed: to an agent whose type cannot do
+   * that, it drops as `unsupported` and stays the plugin's to retry. */
+  occurrence?: string;
 }>;
 /** The conversation a self-handoff came from: no channel for a watch's or
  * timer's standalone turn. `external` for an external app acting as the
@@ -982,6 +990,8 @@ export type ConversationWake = Readonly<
     text: string;
     id: string;
     at: number;
+    /** The wake names an occurrence, which its `id` derives from. */
+    keyed?: true;
   } & (
     | { type: "plugin"; plugin: string }
     | { type: "plugin"; from: HandoffSource }
@@ -1147,6 +1157,12 @@ export type Delivery<Config = unknown> = Readonly<{
    * current/signal check, with no asynchronous work before submission. This
    * is separate from UI acknowledgement and does not imply model consumption. */
   accepted?(): void;
+  /** A keyed wake (`ConversationWake.keyed`) was not delivered: nothing is
+   * `accepted` for it until a receipt proves the input reached a turn, and the
+   * plugin keeps the occurrence to retry. `unsupported`: the recipient was sent
+   * nothing; `pending`: it was admitted but is not yet running; `unavailable`:
+   * the outcome is unknown. */
+  dropWake?(reason: "unsupported" | "pending" | "unavailable"): void;
   /** A newer acknowledged request owns this turn's activity; hide this message's
    * bubble without claiming success or changing the execution outcome. */
   superseded?(): void;
@@ -1293,6 +1309,10 @@ export type AgentType<Config = unknown> = {
   readonly supportsGuardedWake?: true;
   /** Adds the current Attention review when building a conversation turn. */
   conversationAddsAttention?: true;
+  /** Delivers a keyed wake once per occurrence: it sends the input only with
+   * proof of that, resolves it through `Delivery.accepted` only on a receipt
+   * that shows it running, and otherwise calls `Delivery.dropWake`. */
+  readonly supportsKeyedWake?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -2166,7 +2186,9 @@ export type Agents = {
             | "stale"
             | "guard-error"
             | "unavailable"
-            | "refused";
+            | "refused"
+            | "unsupported"
+            | "pending";
         }
     >
   >;
@@ -5471,8 +5493,11 @@ export class AgentsService extends Service implements Agents {
   ) {
     const owner = this.ctx.pluginOwner;
     if (!owner) throw new Error("Only a plugin wakes an agent");
-    const trigger = this.pluginWake(wake, { plugin: owner.id });
-    if (options === undefined) return runnersOf(this).wakeIn(key, trigger);
+    const trigger = this.pluginWake(wake, { plugin: owner.id }, key);
+    if (options === undefined) {
+      if (trigger.keyed) throw new Error("A keyed wake needs a guard");
+      return runnersOf(this).wakeIn(key, trigger);
+    }
     if (typeof options?.current !== "function")
       throw new Error("A guarded wake needs a current predicate");
     // Validate before returning a Promise, as with the wake arguments.
@@ -5536,8 +5561,9 @@ export class AgentsService extends Service implements Agents {
     runnersOf(this).wakeIn(key, this.pluginWake(wake, source));
   }
   private pluginWake(
-    { channel, root, topLevel, text }: AgentWake,
+    { channel, root, topLevel, text, occurrence }: AgentWake,
     source: Readonly<{ plugin: string } | { from: HandoffSource }>,
+    agent?: AgentKey,
   ): Extract<Trigger, { type: "plugin" }> {
     if (!channel || !text.trim())
       throw new Error("A wake needs a channel and text");
@@ -5547,6 +5573,15 @@ export class AgentsService extends Service implements Agents {
       throw new Error("A wake's root must be the thread's 64-hex event id");
     if (topLevel !== undefined && (topLevel !== true || root !== undefined))
       throw new Error("A wake is in a thread or at the top level, not both");
+    if (occurrence !== undefined) {
+      if (!OCCURRENCE.test(occurrence))
+        throw new Error(
+          "A wake's occurrence is 1 to 200 of A-Z a-z 0-9 . _ : -",
+        );
+      if (!("plugin" in source) || agent === undefined)
+        throw new Error("Only a plugin's wake names an occurrence");
+    }
+    const keyed = occurrence !== undefined && "plugin" in source;
     return {
       type: "plugin",
       ...source,
@@ -5554,8 +5589,17 @@ export class AgentsService extends Service implements Agents {
       ...(root ? { root: root.toLowerCase() } : {}),
       ...(topLevel ? { topLevel } : {}),
       text,
-      id: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
+      id: keyed
+        ? bytesToHex(
+            sha256(
+              new TextEncoder().encode(
+                JSON.stringify([source.plugin, agent, occurrence]),
+              ),
+            ),
+          )
+        : bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
       at: Date.now(),
+      ...(keyed ? { keyed: true as const } : {}),
     };
   }
   snapshot = () => this.state;

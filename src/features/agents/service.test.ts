@@ -288,6 +288,7 @@ async function setup({
   resumes = false,
   invocationRouting = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
+  supportsKeyedWake = undefined as AgentType<Config>["supportsKeyedWake"],
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
   protection = undefined as true | undefined,
@@ -398,6 +399,7 @@ async function setup({
   const type: AgentType<Config> = {
     ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
+    ...(supportsKeyedWake ? { supportsKeyedWake } : {}),
     id: typeId,
     title: "Echo",
     timeoutMs,
@@ -3560,6 +3562,97 @@ describe("guarded plugin wakes", () => {
       gate.resolve();
       await f.ctx.fiber.dispose();
     }
+  });
+
+  describe("keyed wakes", () => {
+    const keyed = (occurrence: string) => ({ ...wake, occurrence });
+    const run = async (
+      f: Awaited<ReturnType<typeof setup>>,
+      occurrence: string,
+      settle: (delivery: Delivery<Config>) => void,
+    ) => {
+      f.run.mockImplementationOnce((delivery) => {
+        settle(delivery);
+        delivery.workingUntil(Promise.resolve());
+      });
+      const outcome = await f.plugin.agents.wake(bot, keyed(occurrence), {
+        current: () => true,
+      });
+      const trigger = f.run.mock.calls.at(-1)?.[0].trigger;
+      if (trigger?.type !== "plugin") throw new Error("Expected a wake");
+      return { outcome, trigger };
+    };
+
+    it("derives one trigger id per occurrence and settles only on a receipt", async () => {
+      const f = await setup({
+        supportsGuardedWake: true,
+        supportsKeyedWake: true,
+      });
+      try {
+        await f.service.create({ type: "example/echo", name: "Echo" });
+        const first = await run(f, "check:pr-1", (d) => d.accepted?.());
+        const again = await run(f, "check:pr-1", (d) => d.accepted?.());
+        const other = await run(f, "deadline:pr-1", (d) => d.accepted?.());
+        expect(first.outcome).toEqual({ status: "delivered" });
+        expect(again.trigger).toMatchObject({
+          id: first.trigger.id,
+          keyed: true,
+        });
+        expect(other.trigger.id).not.toBe(first.trigger.id);
+        const unsupported = await run(f, "check:pr-2", (d) =>
+          d.dropWake?.("unsupported"),
+        );
+        const pending = await run(f, "check:pr-3", (d) =>
+          d.dropWake?.("pending"),
+        );
+        expect(unsupported.outcome).toEqual({
+          status: "dropped",
+          reason: "unsupported",
+        });
+        expect(pending.outcome).toEqual({
+          status: "dropped",
+          reason: "pending",
+        });
+      } finally {
+        await f.ctx.fiber.dispose();
+      }
+    });
+
+    it("never sends a keyed wake to a type that cannot key it", async () => {
+      const f = await setup({ supportsGuardedWake: true });
+      try {
+        await f.service.create({ type: "example/echo", name: "Echo" });
+        await expect(
+          f.plugin.agents.wake(bot, keyed("check:pr-1"), {
+            current: () => true,
+          }),
+        ).resolves.toEqual({ status: "dropped", reason: "unsupported" });
+        expect(f.run).not.toHaveBeenCalled();
+      } finally {
+        await f.ctx.fiber.dispose();
+      }
+    });
+
+    it("refuses an unsafe occurrence and an unguarded keyed wake", async () => {
+      const f = await setup({
+        supportsGuardedWake: true,
+        supportsKeyedWake: true,
+      });
+      try {
+        await f.service.create({ type: "example/echo", name: "Echo" });
+        for (const occurrence of ["", "a b", "x".repeat(201)])
+          expect(() =>
+            f.plugin.agents.wake(bot, keyed(occurrence), {
+              current: () => true,
+            }),
+          ).toThrow(/occurrence/);
+        expect(() => f.plugin.agents.wake(bot, keyed("ok"))).toThrow(
+          /needs a guard/,
+        );
+      } finally {
+        await f.ctx.fiber.dispose();
+      }
+    });
   });
 
   it("checks again after harness queue waits and resolves at handoff, before completion", async () => {
