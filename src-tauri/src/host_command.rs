@@ -155,6 +155,9 @@ pub(crate) mod windows_job {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod probe_diagnostics;
+
 const DEADLINE: Duration = Duration::from_secs(5);
 
 // Tokio kills only the direct child on future cancellation; the group also owns descendants.
@@ -305,7 +308,11 @@ pub(crate) fn stop_login_shell_probe() {
 fn kill_published_group(group: &AtomicI32) {
     let process_id = group.load(Ordering::SeqCst);
     if process_id > 0 {
-        unsafe { libc::kill(-process_id, libc::SIGKILL) };
+        let result = unsafe { libc::kill(-process_id, libc::SIGKILL) };
+        #[cfg(all(test, target_os = "macos"))]
+        probe_diagnostics::killed(process_id, result);
+        #[cfg(not(test))]
+        let _ = result;
     }
 }
 
@@ -636,6 +643,8 @@ async fn run_output_with_input(
     let _published = group.map(|group| PublishedGroup::new(group, process_group.process_id));
     #[cfg(not(unix))]
     let _ = group;
+    #[cfg(all(test, target_os = "macos"))]
+    probe_diagnostics::observe(|state| state.published_group = child.id().map(|id| id as i32));
     let stdout = child.stdout.take()?;
     let output = tokio::time::timeout(deadline, async {
         let writer = async {
@@ -648,11 +657,16 @@ async fn run_output_with_input(
         };
         let reader = async {
             let mut bytes = Vec::new();
-            stdout
+            let read = stdout
                 .take(max_output_bytes + 1)
                 .read_to_end(&mut bytes)
-                .await
-                .ok()?;
+                .await;
+            #[cfg(all(test, target_os = "macos"))]
+            probe_diagnostics::observe(|state| {
+                // Below the cap, success means stdout reached EOF.
+                state.stdout_read = Some(read.as_ref().copied().map_err(ToString::to_string));
+            });
+            read.ok()?;
             if bytes.len() as u64 > max_output_bytes {
                 return None;
             }
@@ -662,7 +676,14 @@ async fn run_output_with_input(
         let (written, bytes) = tokio::join!(writer, reader);
         written?;
         let bytes = bytes?;
-        let status = child.wait().await.ok()?;
+        #[cfg(all(test, target_os = "macos"))]
+        probe_diagnostics::observe(|state| state.wait_started = true);
+        let status = child.wait().await;
+        #[cfg(all(test, target_os = "macos"))]
+        probe_diagnostics::observe(|state| {
+            state.child_wait = Some(status.as_ref().copied().map_err(ToString::to_string));
+        });
+        let status = status.ok()?;
         #[cfg(unix)]
         {
             process_group.armed = false;
@@ -675,10 +696,19 @@ async fn run_output_with_input(
         return Some((bytes, status));
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    probe_diagnostics::observe(|state| state.cleanup_started = true);
     #[cfg(unix)]
     process_group.kill();
     let _ = child.start_kill();
-    let _ = child.wait().await;
+    #[cfg(all(test, target_os = "macos"))]
+    probe_diagnostics::observe(|state| state.wait_started = true);
+    let status = child.wait().await;
+    #[cfg(all(test, target_os = "macos"))]
+    probe_diagnostics::observe(|state| {
+        state.child_wait = Some(status.as_ref().copied().map_err(ToString::to_string));
+    });
+    let _ = status;
     #[cfg(unix)]
     {
         process_group.armed = false;
@@ -881,10 +911,15 @@ mod tests {
         use std::sync::atomic::{AtomicI32, Ordering};
         static GROUP: AtomicI32 = AtomicI32::new(0);
         let (_directory, shell) = executable("sleep 30");
-        let probe = tokio::spawn(async move {
-            super::login_shell_exports(&shell, Duration::from_secs(30), &GROUP).await
-        });
-        let process_id = tokio::time::timeout(Duration::from_secs(2), async {
+        let observations = std::sync::Arc::new(std::sync::Mutex::new(
+            super::probe_diagnostics::ProbeDiagnostics::default(),
+        ));
+        let mut probe = tokio::spawn(
+            super::probe_diagnostics::OBSERVATIONS.scope(observations.clone(), async move {
+                super::login_shell_exports(&shell, Duration::from_secs(30), &GROUP).await
+            }),
+        );
+        let started = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 match GROUP.load(Ordering::SeqCst) {
                     0 => tokio::task::yield_now().await,
@@ -892,13 +927,25 @@ mod tests {
                 }
             }
         })
-        .await
-        .expect("probe did not start");
-        super::kill_published_group(&GROUP);
-        let result = tokio::time::timeout(Duration::from_secs(2), probe)
-            .await
-            .expect("probe outlived the kill")
-            .unwrap();
+        .await;
+        let process_id = match started {
+            Ok(process_id) => process_id,
+            Err(error) => {
+                super::probe_diagnostics::report_and_abort(&mut probe, &observations, &GROUP).await;
+                panic!("probe did not start: {error}");
+            }
+        };
+        super::probe_diagnostics::OBSERVATIONS.sync_scope(observations.clone(), || {
+            super::kill_published_group(&GROUP);
+        });
+        let finished = tokio::time::timeout(Duration::from_secs(2), &mut probe).await;
+        let result = match finished {
+            Ok(result) => result.unwrap(),
+            Err(error) => {
+                super::probe_diagnostics::report_and_abort(&mut probe, &observations, &GROUP).await;
+                panic!("probe outlived the kill: {error}");
+            }
+        };
         assert_eq!(result, None);
         assert_eq!(GROUP.load(Ordering::SeqCst), 0);
         assert_eq!(unsafe { libc::kill(process_id, 0) }, -1);
