@@ -54,7 +54,7 @@ it("retries from the failed step and rests where the steps would have", async ()
   expect(after.run).toHaveBeenCalledTimes(1);
 });
 
-it.each(["pubkey_already_bound", "identity_already_bound"])(
+it.each(["pubkey_already_bound", "identity_already_bound", "identity_retired"])(
   "reports a link Builderlab refused as %s as bound, which Try again cannot change",
   async (code) => {
     const setup = createSetup();

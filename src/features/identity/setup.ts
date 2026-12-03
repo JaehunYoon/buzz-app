@@ -66,14 +66,15 @@ export type Resting = Extract<
 >;
 
 /**
- * Builderlab's refusal of a link because the key is another account's, or the
- * account holds another key: asking again gets the same answer.
+ * Builderlab's refusal of a link because the key is another account's, was
+ * retired, or the account holds another key: asking again gets the same answer.
  */
 export function boundElsewhere(error: unknown) {
   if (!(error instanceof Error) || !("code" in error)) return false;
   return (
     error.code === "pubkey_already_bound" ||
-    error.code === "identity_already_bound"
+    error.code === "identity_already_bound" ||
+    error.code === "identity_retired"
   );
 }
 

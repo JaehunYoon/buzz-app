@@ -9386,6 +9386,7 @@ const createIdentityButton = () =>
 it.each([
   ["pubkey_already_bound", false],
   ["identity_already_bound", true],
+  ["identity_retired", false],
 ] as const)(
   "a device key kgoose refuses with %s, for an account with no key, says it is another account's or was unpaired, and offers another account while keeping the key (backed up: %s)",
   async (code, backedUp) => {

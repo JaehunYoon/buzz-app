@@ -1171,8 +1171,7 @@ export function Welcome({
         );
       case "replace-key":
         // Without the account's own key, Builderlab refused this device's key:
-        // another account's, or one retired by unpairing it on the website,
-        // which it reports the same way. Switch would remove it with nothing to
+        // another account's, or one retired by unpairing it on the website. Switch would remove it with nothing to
         // switch to, so the ways on are another account, keeping the key here,
         // or a new identity, which removes this key as Switch does and waits
         // the same way.
@@ -1182,7 +1181,7 @@ export function Welcome({
               <SetupProgress label="Signing in…" />
               <AlertDialog
                 title="This identity can’t be linked to this account"
-                description="This computer’s Buzz identity is linked to a different Builderlab account, or it was unpaired on the Builderlab website, which retires it for good. Sign in with the other account to keep using it, or create a new identity."
+                description="This computer’s Buzz identity is linked to a different Builderlab account, or it was unpaired on the Builderlab website. Sign in with the other account to keep using it, or create a new identity."
                 onClose={switchAccount}
                 initialFocus={keepIdentity}
                 width="onboarding"
