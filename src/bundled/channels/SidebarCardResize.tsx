@@ -72,6 +72,7 @@ export function SidebarCardResize({
   onResize,
   onToggle,
   onSeeMore,
+  away = false,
   children,
 }: {
   label: string;
@@ -83,9 +84,19 @@ export function SidebarCardResize({
   onToggle(): void;
   /** Show every conversation, from "See more" under the last one that shows. */
   onSeeMore?: ((opener: HTMLElement) => void) | undefined;
+  /**
+   * The rows show elsewhere (the open card), so they render only there: the
+   * card holds its place, and what it shows, until they come back.
+   */
+  away?: boolean;
   children: ReactNode;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  // While the rows are away the card keeps the height it had, and nothing
+  // re-measures the empty rows.
+  const [heldHeight, setHeldHeight] = useState(0);
+  const isAway = useRef(away);
+  isAway.current = away;
   const handle = useRef<HTMLHRElement>(null);
   const stop = useRef<() => void>(undefined);
   // This card, as the owner of space held at the end of the sidebar's list.
@@ -149,7 +160,8 @@ export function SidebarCardResize({
   // the grip saves a size; settling never does.
   useLayoutEffect(() => {
     saved.current = size;
-    if (list.current && !stop.current) apply(list.current, size);
+    if (list.current && !stop.current && !isAway.current)
+      apply(list.current, size);
   }, [size, apply]);
   // A row held in view (one just moved here) pins in the same commit, before
   // the sidebar's own layout effects move focus to it: an inert row can't
@@ -157,6 +169,7 @@ export function SidebarCardResize({
   const held = useRef<Element | null>(null);
   useLayoutEffect(() => {
     const rows = list.current;
+    if (isAway.current) return;
     const next = rows?.querySelector(HELD) ?? null;
     if (next === held.current) return;
     held.current = next;
@@ -189,6 +202,7 @@ export function SidebarCardResize({
         }
     };
     const update = () => {
+      if (isAway.current) return;
       const current = rows.querySelectorAll("[data-card-row]");
       track(current);
       setCount(current.length);
@@ -245,8 +259,13 @@ export function SidebarCardResize({
   return (
     <>
       <div className={styles.cardBody} data-card-body="">
-        <div ref={list} className={styles.cardRows} data-card-rows="">
-          {children}
+        <div
+          ref={list}
+          className={styles.cardRows}
+          data-card-rows=""
+          style={away ? { height: heldHeight } : undefined}
+        >
+          {away ? null : children}
         </div>
         {/* Outside the clipped rows, so it follows the edge as the card
             resizes and always ends the card while some don't show. */}
@@ -254,9 +273,13 @@ export function SidebarCardResize({
           <div className={styles.cardSeeMore} data-card-see-more="">
             <NavigationItem
               label="See more"
-              aria-label={`See ${count} in ${label}`}
+              aria-label={`See more in ${label}, ${count} conversations`}
+              aria-haspopup="dialog"
               icon={<ArrowsMoveVerticalIcon size={16} aria-hidden="true" />}
-              onClick={(event) => onSeeMore(event.currentTarget)}
+              onClick={(event) => {
+                setHeldHeight(list.current?.offsetHeight ?? 0);
+                onSeeMore(event.currentTarget);
+              }}
             />
           </div>
         )}

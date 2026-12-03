@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useId,
   useLayoutEffect,
@@ -26,14 +27,20 @@ type HeadingButtons = (menu: {
 
 type Opened = { card: string; opener: HTMLElement | null };
 
+/** Where focus goes once the card closes: "See more", a conversation's row
+ * in the list, or nowhere. */
+type Return = boolean | { conversation: string };
+
 type SidebarSheet = {
   /** The card whose conversations the sheet shows, if one is open. */
   card: string | undefined;
   /** The card that opened the sheet, which it grows from and shrinks onto. */
   origin: HTMLElement | null;
   show(card: string, opener: HTMLElement | null): void;
-  /** `focus`: send focus back to "See more"; opening a conversation doesn't. */
-  close(focus?: boolean): void;
+  /** Focus goes back to "See more" unless told where else. */
+  close(focus?: Return): void;
+  /** The card is gone: close its sheet, if it's the one open. */
+  forget(card: string): void;
   host: HTMLElement | null;
   setHost(host: HTMLElement | null): void;
 };
@@ -45,11 +52,15 @@ export function useSidebarSheet() {
   return useContext(SidebarSheetContext);
 }
 
+const ROW = (id: string) =>
+  `button[data-channel-id="${CSS.escape(id)}"], button[data-solo-channel-id="${CSS.escape(id)}"]`;
+
 /**
  * One card's conversations at a time, in a sheet over the sidebar's list. The
- * list behind keeps its place and goes inert until the sheet closes. Wraps
- * every card, including those a plugin renders outside the list, so each can
- * open the sheet; SidebarSheetHost marks where it shows.
+ * list's rows behind keep their place and go inert until the sheet closes;
+ * the sheet lies inside the list's navigation, so every scan of its rows finds
+ * the open card's. Wraps every card, including those a plugin renders outside
+ * the list, so each can open the sheet; SidebarSheetHost marks where it shows.
  */
 export function SidebarSheetScope({
   list,
@@ -61,42 +72,59 @@ export function SidebarSheetScope({
   const [opened, setOpened] = useState<Opened>();
   const [host, setHost] = useState<HTMLElement | null>(null);
   const card = opened?.card;
-  // Where focus goes back to once the list behind is no longer inert.
-  const restore = useRef<HTMLElement | null>(null);
+  // Where focus goes once the rows behind are no longer inert.
+  const restore = useRef<{ to: Return; opener: HTMLElement | null }>(undefined);
   useLayoutEffect(() => {
-    const nav = list.current;
-    if (!nav) return;
-    nav.inert = !!card;
-    const opener = restore.current;
-    restore.current = null;
-    // The leaving sheet still holds focus while it sinks away.
+    const rows = list.current?.querySelector<HTMLElement>(
+      ":scope > [data-sidebar-list-content]",
+    );
+    if (!rows) return;
+    rows.inert = !!card;
+    const back = restore.current;
+    restore.current = undefined;
+    // The leaving sheet still holds focus while it shrinks away.
     const active = document.activeElement;
     if (
       !card &&
-      opener?.isConnected &&
+      back?.to &&
       (!active ||
         active === document.body ||
         active.closest("[data-sidebar-sheet]"))
-    )
-      opener.focus({ preventScroll: true });
+    ) {
+      const row =
+        typeof back.to === "object"
+          ? rows.querySelector<HTMLElement>(ROW(back.to.conversation))
+          : null;
+      row?.focus({ preventScroll: true });
+      // A row past the card's edge can't take focus; "See more" can.
+      if (!row || document.activeElement !== row)
+        if (back.opener?.isConnected)
+          back.opener.focus({ preventScroll: true });
+    }
     return () => {
-      nav.inert = false;
+      rows.inert = false;
     };
   }, [card, list]);
+  const opener = opened?.opener ?? null;
+  const forget = useCallback(
+    (gone: string) =>
+      setOpened((current) => (current?.card === gone ? undefined : current)),
+    [],
+  );
   const value = useMemo<SidebarSheet>(
     () => ({
       card,
-      origin:
-        opened?.opener?.closest<HTMLElement>("[data-sidebar-card]") ?? null,
+      origin: opener?.closest<HTMLElement>("[data-sidebar-card]") ?? null,
       host,
       setHost,
       show: (card, opener) => setOpened({ card, opener }),
       close: (focus = true) => {
-        restore.current = focus ? (opened?.opener ?? null) : null;
+        restore.current = { to: focus, opener };
         setOpened(undefined);
       },
+      forget,
     }),
-    [card, opened?.opener, host],
+    [card, opener, host, forget],
   );
   return <SidebarSheetContext value={value}>{children}</SidebarSheetContext>;
 }
@@ -112,6 +140,9 @@ export function SidebarSheetHost() {
 /** Opening a conversation from the sheet closes it. */
 const conversation =
   "button[data-channel-id], button[data-solo-channel-id], a[href]";
+const conversationId = (target: Element) =>
+  target.getAttribute("data-channel-id") ??
+  target.getAttribute("data-solo-channel-id");
 
 /**
  * Every conversation of one card, in the card's own rows, over the sidebar:
@@ -138,6 +169,10 @@ export function SidebarSectionSheet({
   children: ReactNode;
 }) {
   const sheet = useSidebarSheet();
+  // A card removed while open (Remove workspace from its own menu, a filter
+  // that empties it) closes its sheet, so the list never stays inert.
+  const forget = sheet?.forget;
+  useLayoutEffect(() => () => forget?.(card), [forget, card]);
   if (!sheet?.host) return null;
   return createPortal(
     <AnimatePresence>
@@ -169,7 +204,7 @@ function OpenSheet({
   title: string;
   heading: ReactNode;
   buttons: HeadingButtons;
-  close(focus?: boolean): void;
+  close(focus?: Return): void;
   origin: HTMLElement | null;
   children: ReactNode;
 }) {
@@ -181,12 +216,21 @@ function OpenSheet({
   const trigger = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const rows = useId();
+  const content = useRef<HTMLDivElement>(null);
   const edges = useScrollEdges("block");
+  const rowsRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      content.current = node;
+      edges(node);
+    },
+    [edges],
+  );
   const [present, remove] = usePresence();
+  // Each time it opens, reopened mid-shrink too, Collapse takes focus.
   useLayoutEffect(() => {
-    dismiss.current?.focus({ preventScroll: true });
-  }, []);
-  useSheetMotion(layer, panel, card, present, remove);
+    if (present) dismiss.current?.focus({ preventScroll: true });
+  }, [present]);
+  useSheetMotion(layer, panel, content, card, present, remove);
   return (
     <div ref={layer} className={styles.sheetLayer} inert={!present}>
       {/* The slivers of the list around the card close it, as clicking
@@ -203,15 +247,24 @@ function OpenSheet({
         aria-label={title}
         data-sidebar-sheet=""
         data-sidebar-card=""
+        // Menus and dialogs opened from the card portal out of it, and their
+        // keys and clicks are theirs, not the card's.
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.defaultPrevented) return;
+          if (!event.currentTarget.contains(event.target as Node)) return;
           event.preventDefault();
           event.stopPropagation();
           close();
         }}
         onClick={(event) => {
-          const target = event.target as Element;
-          if (target.closest(conversation)) close(false);
+          if (!event.currentTarget.contains(event.target as Node)) return;
+          // Stepping with the conversation shortcuts activates rows from
+          // script; the card stays open to step on through.
+          if (!event.nativeEvent.isTrusted) return;
+          const row = (event.target as Element).closest(conversation);
+          if (!row) return;
+          const id = conversationId(row);
+          close(id ? { conversation: id } : false);
         }}
       >
         <NavigationSectionHeading
@@ -243,7 +296,7 @@ function OpenSheet({
           </button>
         </NavigationSectionHeading>
         <div
-          ref={edges}
+          ref={rowsRef}
           id={rows}
           className={styles.sectionSheetRows}
           data-scroll-fade="scrolled"
@@ -320,6 +373,7 @@ function cardBox(layer: HTMLElement, card: HTMLElement | null): Box {
 function useSheetMotion(
   layer: RefObject<HTMLElement | null>,
   panel: RefObject<HTMLElement | null>,
+  rows: RefObject<HTMLElement | null>,
   card: HTMLElement | null,
   present: boolean,
   remove: (() => void) | null | undefined,
@@ -370,7 +424,22 @@ function useSheetMotion(
           fill: "forwards",
         };
     running.current = [sheet.animate([px(from), px(to)], options)];
-    if (present) return;
+    if (present) {
+      // What changed while it grew (the sidebar resized, rows came or went)
+      // re-places it once it settles.
+      const growing = running.current;
+      void Promise.all(growing.map((animation) => animation.finished)).then(
+        () => {
+          if (frame.isConnected)
+            Object.assign(
+              sheet.style,
+              px(openBox(frame, sheet, cardBox(frame, card))),
+            );
+        },
+        () => {},
+      );
+      return;
+    }
     const finishing = running.current;
     void Promise.all(finishing.map((animation) => animation.finished)).then(
       () => remove?.(),
@@ -378,28 +447,51 @@ function useSheetMotion(
       () => {},
     );
   }, [layer, panel, card, present, remove]);
-  // A resized sidebar re-places the open card without motion.
+  // A resized sidebar, or rows coming, going or changing size, re-places the
+  // open card without motion, at most once a frame.
   useLayoutEffect(() => {
     const frame = layer.current;
     const sheet = panel.current;
+    const list = rows.current;
     if (!frame || !sheet || !present || typeof ResizeObserver === "undefined")
       return;
+    let pending: number | undefined;
+    const place = () => {
+      if (pending !== undefined) return;
+      pending = requestAnimationFrame(() => {
+        pending = undefined;
+        if (
+          running.current.some((animation) => animation.playState === "running")
+        )
+          return;
+        Object.assign(
+          sheet.style,
+          px(openBox(frame, sheet, cardBox(frame, card))),
+        );
+      });
+    };
     let first = true;
-    const observer = new ResizeObserver(() => {
+    const sized = new ResizeObserver(() => {
       if (first) {
         first = false;
         return;
       }
-      if (
-        running.current.some((animation) => animation.playState === "running")
-      )
-        return;
-      Object.assign(
-        sheet.style,
-        px(openBox(frame, sheet, cardBox(frame, card))),
-      );
+      place();
     });
-    observer.observe(frame);
-    return () => observer.disconnect();
-  }, [layer, panel, card, present]);
+    sized.observe(frame);
+    const changed = new MutationObserver(place);
+    if (list) changed.observe(list, { childList: true, subtree: true });
+    return () => {
+      if (pending !== undefined) cancelAnimationFrame(pending);
+      sized.disconnect();
+      changed.disconnect();
+    };
+  }, [layer, panel, rows, card, present]);
+  // Gone mid-motion, it leaves nothing running.
+  useLayoutEffect(
+    () => () => {
+      for (const animation of running.current) animation.cancel();
+    },
+    [],
+  );
 }

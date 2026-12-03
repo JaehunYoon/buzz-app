@@ -515,7 +515,15 @@ export function SidebarSection({
             heading={headingLabel}
             buttons={headingButtons}
           >
-            {children}
+            {display === "icons" ? (
+              <div className={styles.cardTiles} data-card-display="icons">
+                <SidebarCardDisplayContext.Provider value="icons">
+                  {children}
+                </SidebarCardDisplayContext.Provider>
+              </div>
+            ) : (
+              children
+            )}
           </SidebarSectionSheet>
         )}
       </div>
@@ -543,6 +551,7 @@ function ResizableRows({
       onResize={resize}
       onToggle={toggle}
       onSeeMore={sheet && ((opener) => sheet.show(card, opener))}
+      away={sheet?.card === card}
     >
       {children}
     </SidebarCardResize>

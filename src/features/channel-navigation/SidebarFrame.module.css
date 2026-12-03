@@ -291,7 +291,8 @@
 /* Cards scroll without a visible scrollbar. Once scrolled, the list's shared
    scroll fade lets cards fade out into the panel's top edge. */
 .cards .sidebar .channelList {
-  /* Outside a sheet there is no bottom overhang. */
+  /* Cards scroll through the shell sheet's bottom gap too, so a cut card
+     fades out at the sheet's edge; outside the shell sheet there is none. */
   --sidebar-list-overhang-end: var(--sidebar-scroll-overhang-end, 0px);
   padding-block: var(--sidebar-scroll-overhang)
     calc(

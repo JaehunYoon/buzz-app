@@ -74,6 +74,8 @@ export const test = base.extend({
   channelWriteKinds: [null, { option: true }],
   sidebarUnread: [false, { option: true }],
   savedSidebar: [false, { option: true }],
+  // More conversations the saved sidebar files under its Work workspace.
+  savedSidebarAssignments: [{}, { option: true }],
   ownSoloChannels: [[], { option: true }],
   soloAgentNames: [[], { option: true }],
   soloOutsideAgentNames: [[], { option: true }],
@@ -182,6 +184,7 @@ export const test = base.extend({
       channelWriteKinds,
       sidebarUnread,
       savedSidebar,
+      savedSidebarAssignments,
       ownSoloChannels,
       soloAgentNames,
       soloOutsideAgentNames,
@@ -460,7 +463,7 @@ export const test = base.extend({
                     ]
                   : []),
               ],
-              assignments: { beta: "work" },
+              assignments: { beta: "work", ...savedSidebarAssignments },
             },
           ],
           [
@@ -1045,6 +1048,7 @@ export const test = base.extend({
         readState,
         sidebarUnread,
         savedSidebar,
+        savedSidebarAssignments,
         sortingSidebar,
         initialSidebarSort,
         dmLabels,

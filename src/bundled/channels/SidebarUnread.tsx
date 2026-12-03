@@ -431,12 +431,8 @@ export function SidebarUnread({
     <SidebarList
       navigation={{ label: CONVERSATION_LIST_LABEL, ref: list }}
       contentRef={content}
-      overlay={
-        <>
-          {edgeCues}
-          <SidebarSheetHost />
-        </>
-      }
+      overlay={edgeCues}
+      layer={<SidebarSheetHost />}
     >
       {children}
     </SidebarList>
