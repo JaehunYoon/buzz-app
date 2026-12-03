@@ -598,16 +598,44 @@ export function setAttention(
       .length >= OBJECT_LIMIT
   )
     throw new Error(`An agent can have at most ${OBJECT_LIMIT} ${kind}`);
-  const kept =
-    value.type === "timer"
-      ? { ...timers, [slug]: scheduled(value, state, prior, now, schedule) }
-      : timers;
-  return {
+  const next = {
     ...record,
     attention: { ...rest, [slug]: { slug, value, modifiedAt: now } },
     skipped,
-    timers: kept,
+    timers:
+      value.type === "timer"
+        ? { ...timers, [slug]: scheduled(value, state, prior, now, schedule) }
+        : timers,
   };
+  return value.type === "interest" &&
+    value.paused &&
+    !(prior?.type === "interest" && prior.paused)
+    ? cancelTimerReservations(next, slug, now)
+    : next;
+}
+
+/** Invalidates prepared occurrences across an Interest pause or Attention
+ * shutdown without resetting the timers' deadlines or counts. */
+export function cancelTimerReservations(
+  record: AgentRecord,
+  interest?: string,
+  now = Math.floor(Date.now() / 1000),
+): AgentRecord {
+  const cancellationId = newGeneration();
+  const prior = record.timers ?? {};
+  let timers = prior;
+  for (const [slug, { value }] of Object.entries(record.attention)) {
+    if (
+      value.type !== "timer" ||
+      (interest && `interest/${value.interest_id}` !== interest)
+    )
+      continue;
+    timers = {
+      ...timers,
+      [slug]: { ...timerState(value, timers[slug], now), cancellationId },
+    };
+  }
+  return timers === prior ? record : { ...record, timers };
 }
 
 /** What one timer pass saw and decided, by slug: `seen` is the run state it
@@ -623,7 +651,9 @@ const sameState = (a: TimerState | undefined, b: TimerState | undefined) =>
     a.armedAt === b.armedAt &&
     a.nextDue === b.nextDue &&
     a.used === b.used &&
-    a.generation === b.generation);
+    a.generation === b.generation &&
+    a.reservationId === b.reservationId &&
+    a.cancellationId === b.cancellationId);
 
 /** `record` with a timer pass's progress, or undefined when that changes
  * nothing. A timer whose state is still what the pass saw takes the pass's
@@ -638,6 +668,7 @@ export function withProgress(
   for (const [slug, { seen, next }] of Object.entries(progress)) {
     if (record.attention[slug]?.value.type !== "timer") continue;
     const state = timers[slug];
+    if (sameState(state, next)) continue;
     const kept =
       !state || sameState(state, seen)
         ? next

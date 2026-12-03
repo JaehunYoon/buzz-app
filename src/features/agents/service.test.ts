@@ -31644,6 +31644,37 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("does not deliver a late reservation recreated after another holder compacted it", async () => {
+    const files = sharedFiles();
+    const { store, when } = gated(files.open());
+    const pending = runnerGate();
+    const saving = vi.fn();
+    const first = await armed(store);
+    when((key) => {
+      if (!key.startsWith(WAKE_PREFIX)) return;
+      saving();
+      return pending.promise;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(saving).toHaveBeenCalledOnce();
+    await first.ctx.fiber.dispose();
+    const second = await setup({ storage: files.open(), identities: [echo] });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(second.run).toHaveBeenCalledOnce();
+    expect(await files.open().scan(WAKE_PREFIX)).toEqual({});
+    await second.ctx.fiber.dispose();
+
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(states(files.open())).resolves.toEqual(["prepared"]);
+    const third = await setup({ storage: files.open(), identities: [echo] });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(third.run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(third.run).toHaveBeenCalledOnce();
+    await third.ctx.fiber.dispose();
+  });
+
   it("coalesces timer intervals missed while saving a reservation", async () => {
     const { store, when } = gated();
     const reservation = runnerGate();
@@ -31843,6 +31874,54 @@ describe("saved timer occurrences", () => {
     expect(f.run).not.toHaveBeenCalled();
     await f.ctx.fiber.dispose();
   });
+
+  it.each(["Interest pause", "Attention hidden"])(
+    "does not recover a timer after %s when its cancellation could not be saved",
+    async (kind) => {
+      const { store, when } = gated();
+      const running = runnerGate();
+      const f = await armed(store, async (delivery) => {
+        await running.promise;
+        if (await delivery.dispatching?.({ payload: "check in" }))
+          delivery.received?.();
+      });
+      const pause = (paused: boolean) =>
+        f.service.save(bot, {
+          attention: {
+            "interest/default": {
+              type: "interest",
+              instructions: "Check in",
+              paused,
+            },
+          },
+        });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      when((key) => {
+        if (key.endsWith(".claim")) throw new Error("Disk full");
+      });
+      if (kind === "Interest pause") {
+        await pause(true);
+        await pause(false);
+      } else {
+        await f.watching?.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+        await showAttention(f.ctx, "two");
+      }
+      const persisted = crashed(store);
+      await expect(states(persisted)).resolves.toEqual(["prepared"]);
+      running.resolve();
+      await f.ctx.fiber.dispose();
+
+      const reopened = await setup({ storage: persisted, identities: [echo] });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(reopened.run).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(reopened.run).toHaveBeenCalledOnce();
+      await reopened.ctx.fiber.dispose();
+    },
+  );
 
   it.each([
     "expiry",

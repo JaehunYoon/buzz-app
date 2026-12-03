@@ -55,6 +55,7 @@ export class PluginRuntime {
       },
       on: (id) => id in this.states,
       subscribe: this.subscribe,
+      disposing: () => this.closed,
       settled: () =>
         !configuring() &&
         Object.values(this.states).every(({ status }) => status !== "starting"),

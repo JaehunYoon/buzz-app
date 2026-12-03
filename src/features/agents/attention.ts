@@ -462,6 +462,9 @@ export type TimerState = Readonly<{
   /** Changes when the timer is created, rearmed, or disabled. Its occurrences
    * are named by it. */
   generation?: string;
+  /** Anchor of the last counted reservation, kept when its wake is compacted. */
+  reservationId?: string;
+  cancellationId?: string;
 }>;
 /** The timer's first occurrence after `after`: one interval later, or the
  * schedule's next local time. */

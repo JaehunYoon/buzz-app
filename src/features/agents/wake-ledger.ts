@@ -53,6 +53,7 @@ export type TimerOccurrence = Readonly<{
   /** The timer's settings as this occurrence runs them. */
   revision: string;
   content?: TimerWakeContent;
+  cancellationId?: string;
 }>;
 type TimerWakeContent = Readonly<{ timer: TimerWatch; interest?: Interest }>;
 export function timerWakeContent(
@@ -219,7 +220,7 @@ export function fenceTimer(
     attentionEnabled?: boolean;
     timers?: Readonly<Record<string, TimerState>>;
   }>,
-  allowExpired = false,
+  { allowExpired = false, settled = false } = {},
 ):
   | Readonly<{
       current: true;
@@ -239,6 +240,8 @@ export function fenceTimer(
   )
     return { current: false, reason: "suppressed" };
   const state = agent.timers?.[occurrence.slug];
+  if (!settled && state?.cancellationId !== occurrence.cancellationId)
+    return { current: false, reason: "suppressed" };
   const same = state?.generation
     ? state.generation === occurrence.generation
     : (state?.armedAt ?? timer.armed_at) === occurrence.armedAt;

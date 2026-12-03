@@ -5517,6 +5517,18 @@ describe("keyed plugin wakes", () => {
     peer = keyedPeer();
     peer.disposition = "pending";
     const f = fixture();
+    const admit = peer.admit.bind(peer);
+    vi.spyOn(peer, "admit").mockImplementation((method, params, id) => {
+      const receipt = admit(method, params, id);
+      f.emit({
+        method: "turn/completed",
+        params: {
+          threadId: params.threadId,
+          turn: { id: "preceding-turn", status: "completed" },
+        },
+      });
+      return receipt;
+    });
     const wake = keyed(f);
     const restoreNotes = vi.fn();
     await f.runtime.run({
@@ -5554,6 +5566,25 @@ describe("keyed plugin wakes", () => {
       content: "Recovered wake reply",
     });
     expect(wake.dropWake).not.toHaveBeenCalled();
+  });
+
+  it("confirms non-delivery when a keyed steer loses its turn while saving the dispatch claim", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const wake = keyed(f);
+    const release = deferred<boolean>();
+    wake.dispatching.mockImplementation(() => release.promise);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() => expect(wake.dispatching).toHaveBeenCalledOnce());
+    await f.complete(0, "");
+    release.resolve(true);
+    await vi.waitFor(() =>
+      expect(wake.dropWake).toHaveBeenCalledWith("refused"),
+    );
+    expect(wake.received).not.toHaveBeenCalled();
+    expect(f.sent.some(({ method }) => method === "turn/steer")).toBe(false);
   });
 
   it("confirms refusal when a saved steer is replayed after its turn ends", async () => {

@@ -157,6 +157,7 @@ import {
   type Spawn,
   type ToolCall,
   type ToolReply,
+  type Wire,
 } from "./rpc";
 import { findConversation } from "./transcript";
 import {
@@ -5167,6 +5168,7 @@ export class CodexRuntime {
             `${item.command ?? ""}\n${item.aggregatedOutput ?? ""}`,
           );
       },
+      adopted === undefined && savedKey(request.wake) !== undefined,
     );
     active.nativeCompleted = followed.completed;
     let hookBridge: Awaited<ReturnType<typeof openHookBridge>> | undefined;
@@ -5417,7 +5419,7 @@ export class CodexRuntime {
               },
               shown,
               current,
-              beforeSend,
+              (input) => this.dispatching(request, input, threadId),
               () => {
                 turnMayBeRunning = true;
               },
@@ -5468,7 +5470,7 @@ export class CodexRuntime {
         const startedTurn =
           pending ?? reply?.receipt?.executionTurnId ?? reply?.turn?.id;
         if (!startedTurn) throw new Error("Codex did not name the turn");
-        active.turnId = startedTurn;
+        followed.identify(startedTurn);
         if (pending) {
           await followed.waitForStart(pending);
           request.accepted?.();
@@ -5735,6 +5737,7 @@ function follow(
   signal: AbortSignal | undefined,
   turn: { threadId?: string; turnId?: string; finished: boolean },
   onItem?: (method: string, item: Item, turnId?: string) => void,
+  awaitingTurn = false,
 ) {
   let finish!: (status: string) => void;
   let fail!: (error: Error) => void;
@@ -5749,7 +5752,8 @@ function follow(
   void completed.catch(() => undefined);
   const abort = () => fail(signal?.reason);
   signal?.addEventListener("abort", abort, { once: true });
-  const off = rpc.onMessage((wire) => {
+  const early: Wire[] = [];
+  const receive = (wire: Wire) => {
     const p = wire.params as
       | {
           threadId?: string;
@@ -5764,6 +5768,10 @@ function follow(
       return;
     }
     if (!p || !turn.threadId || p.threadId !== turn.threadId) return;
+    if (awaitingTurn) {
+      early.push(wire);
+      return;
+    }
     if (p.turn && turn.turnId && p.turn.id !== turn.turnId) return;
     if (p.turnId && turn.turnId && p.turnId !== turn.turnId) return;
     const terminalTurn = wire.method === "turn/completed" ? p.turn : undefined;
@@ -5782,9 +5790,16 @@ function follow(
         fail(new TurnFailed(terminalTurn.error ?? {}));
       else finish(terminalTurn.status);
     }
-  });
+  };
+  const off = rpc.onMessage(receive);
   return {
     completed,
+    identify(id: string) {
+      turn.turnId = id;
+      awaitingTurn = false;
+      for (const wire of early) receive(wire);
+      early.length = 0;
+    },
     waitForStart(id: string) {
       if (startedId === id) return Promise.resolve();
       return Promise.race([

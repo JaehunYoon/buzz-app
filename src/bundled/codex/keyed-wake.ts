@@ -210,17 +210,20 @@ export async function sendKeyed<T>(options: {
     await store.set(storeKey, JSON.stringify({ ...record, conflict: detail }));
     return { outcome: conflict(detail) };
   };
-  if (
-    options.current?.() === false ||
-    (!replacedClaim &&
-      options.beforeSend &&
-      !(await options.beforeSend(record.payload.input))) ||
-    options.current?.() === false
-  )
+  if (options.current?.() === false)
     return {
       outcome: {
         status: "dropped",
         reason: replacedClaim ? "refused" : "unavailable",
+      },
+    };
+  const claimed =
+    replacedClaim || (await options.beforeSend?.(record.payload.input));
+  if (claimed === false || options.current?.() === false)
+    return {
+      outcome: {
+        status: "dropped",
+        reason: claimed ? "refused" : "unavailable",
       },
     };
   let response: T;
