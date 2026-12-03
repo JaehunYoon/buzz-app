@@ -2130,6 +2130,7 @@ it("holds the official set from bounded reads: complete replaces, a full page me
   let version = 1_700_000_000;
   const open = (n: number, extra: string[][] = official) =>
     metadata(relay, id(n), `Official ${n}`, ++version, [["public"], ...extra]);
+  const exactIds: string[] = [];
   const current = new Map<string, RelayEvent>();
   // Answers what an official read's exact resolution asks: the latest signed
   // metadata, and rosters the viewer isn't on.
@@ -2138,6 +2139,7 @@ it("holds the official set from bounded reads: complete replaces, a full page me
     for (const request of h.pending.splice(0)) {
       const filter = request.filters[0];
       const ids = filter?.["#d"] ?? [];
+      if (filter?.kinds?.includes(39000)) exactIds.push(...ids);
       request.respond(
         filter?.kinds?.includes(39000)
           ? ids.flatMap((d) => current.get(d) ?? [])
@@ -2191,9 +2193,11 @@ it("holds the official set from bounded reads: complete replaces, a full page me
     open(6),
     ...Array.from({ length: 499 }, (_, n) => open(100 + n, [])),
   ];
+  exactIds.length = 0;
   await read(page);
   expect(h.channels.officialChannels?.().status).toBe("partial");
   expect(new Set(ids())).toEqual(new Set([id(5), id(6)]));
+  expect(exactIds).toEqual([id(6)]);
 
   // A failed refresh keeps the last set and says it is stale.
   const failing = h.channels.readOfficial?.();

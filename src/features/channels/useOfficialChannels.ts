@@ -12,20 +12,29 @@ const noSubscribe = () => () => {};
 export function useOfficialChannels(
   channels: Pick<
     ChannelQueries,
-    "readOfficial" | "officialChannels" | "subscribeOfficial"
+    | "readOfficial"
+    | "officialChannels"
+    | "officialGeneration"
+    | "subscribeOfficial"
   >,
   active: boolean,
 ) {
-  const { readOfficial, subscribeOfficial } = channels;
-  const official = useSyncExternalStore(
-    active && subscribeOfficial ? subscribeOfficial : noSubscribe,
-    () => (active ? (channels.officialChannels?.() ?? none) : none),
+  const { readOfficial, officialGeneration, subscribeOfficial } = channels;
+  const subscribe =
+    active && subscribeOfficial ? subscribeOfficial : noSubscribe;
+  const generation = useSyncExternalStore(
+    subscribe,
+    () => officialGeneration?.() ?? 0,
+  );
+  const official = useSyncExternalStore(subscribe, () =>
+    active ? (channels.officialChannels?.() ?? none) : none,
   );
   const read = useCallback(
     (signal?: AbortSignal) => {
-      readOfficial?.({ signal }).catch(() => {});
+      if ((officialGeneration?.() ?? 0) === generation)
+        readOfficial?.({ signal }).catch(() => {});
     },
-    [readOfficial],
+    [generation, officialGeneration, readOfficial],
   );
   useEffect(() => {
     if (!active) return;

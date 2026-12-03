@@ -431,6 +431,8 @@ export interface ChannelQueries {
   }): Promise<OfficialChannels>;
   /** The official channels as last read; never reads. */
   officialChannels?(): OfficialChannels;
+  /** Changes when access or cache invalidates the held Official results. */
+  officialGeneration?(): number;
   subscribeOfficial?(listener: () => void): () => void;
   /** Exact re-read of one already-listed channel's roster, merged into the
    * ready list. `resolve` admits channels the list lacks; this confirms a

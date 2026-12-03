@@ -219,6 +219,21 @@ it("lists official channels the viewer hasn't joined when search opens", async (
       official: true,
       readOnly: true,
     });
+
+    discovery.push(
+      metadata(relay, "joined", "Joined", 1700000001, [
+        ["public"],
+        ["t", "stream"],
+        ...designation,
+      ]),
+    );
+    await act(async () => {
+      await owner.clearCache();
+    });
+    expect(await screen.findByRole("option", { name: /Joined/ })).toBeVisible();
+    expect(owner.session.channels.get?.("joined")).toMatchObject({
+      official: true,
+    });
   } finally {
     cleanup();
     owner.dispose();
