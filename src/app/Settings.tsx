@@ -638,6 +638,7 @@ function PluginDetails({
       )}
       {credentials && plugin.enabled && secretSlots.length > 0 && (
         <PluginCredentials
+          key={JSON.stringify([viewer, plugin.manifest.id, plugin.revision])}
           id={plugin.manifest.id}
           revision={plugin.revision}
           slots={secretSlots}

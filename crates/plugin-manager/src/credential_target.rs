@@ -25,6 +25,34 @@ const BUSY: &str = "Plugins are changing; try again in a moment";
 /// How long a credential form waits for a registry read already under way.
 const REGISTRY_WAIT: Duration = Duration::from_millis(250);
 
+/// Why a credential target can't be found, or no longer stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stale {
+    /// The registry lock stayed taken past a short wait. Nothing is known to
+    /// have changed, so the same check may simply run again.
+    Busy,
+    /// The target changed, is gone or couldn't be checked.
+    Refused(String),
+}
+impl From<String> for Stale {
+    fn from(error: String) -> Self {
+        Self::Refused(error)
+    }
+}
+impl From<&str> for Stale {
+    fn from(error: &str) -> Self {
+        Self::Refused(error.into())
+    }
+}
+impl From<Stale> for String {
+    fn from(stale: Stale) -> Self {
+        match stale {
+            Stale::Busy => BUSY.into(),
+            Stale::Refused(error) => error,
+        }
+    }
+}
+
 /// `registry.json` as one look found it, kept open so its file can't be
 /// reused by a later one. Any replacement, even with the same bytes, differs.
 pub struct Incarnation(Option<Seen>);
@@ -101,6 +129,16 @@ impl Manager {
         slot: &str,
         viewer: &str,
     ) -> Result<CredentialTarget> {
+        self.target(id, revision, slot, viewer)
+            .map_err(String::from)
+    }
+    fn target(
+        &self,
+        id: &str,
+        revision: &str,
+        slot: &str,
+        viewer: &str,
+    ) -> std::result::Result<CredentialTarget, Stale> {
         valid_id(id)?;
         valid_id(slot)?;
         let (registry, seen) = self.registry_seen()?;
@@ -147,15 +185,19 @@ impl Manager {
 
     /// Whether `target` still stands: the registry is the very file it was
     /// read from, unchanged, and the slot's policy is the same.
-    pub fn credential_current(&self, target: &CredentialTarget, viewer: &str) -> Result<()> {
-        let now = self.credential_target(&target.id, &target.revision, &target.slot.id, viewer)?;
+    pub fn credential_current(
+        &self,
+        target: &CredentialTarget,
+        viewer: &str,
+    ) -> std::result::Result<(), Stale> {
+        let now = self.target(&target.id, &target.revision, &target.slot.id, viewer)?;
         if now.slot != target.slot || !now.registry.same(&target.registry) {
             return Err(CHANGED.into());
         }
         Ok(())
     }
 
-    fn registry_seen(&self) -> Result<(Registry, Incarnation)> {
+    fn registry_seen(&self) -> std::result::Result<(Registry, Incarnation), Stale> {
         let _lock = self.try_lock()?;
         let registry = self.read()?;
         // After the read, which may have rewritten the file.
@@ -165,7 +207,7 @@ impl Manager {
 
     /// The registry lock, waiting only briefly for a read already under way.
     #[allow(clippy::incompatible_msrv)] // `File` locking, as in `secret_vault`.
-    fn try_lock(&self) -> Result<File> {
+    fn try_lock(&self) -> std::result::Result<File, Stale> {
         std::fs::create_dir_all(&self.root).map_err(err)?;
         let file = OpenOptions::new()
             .create(true)
@@ -181,8 +223,8 @@ impl Manager {
                 Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(std::fs::TryLockError::WouldBlock) => return Err(BUSY.into()),
-                Err(std::fs::TryLockError::Error(error)) => return Err(err(error)),
+                Err(std::fs::TryLockError::WouldBlock) => return Err(Stale::Busy),
+                Err(std::fs::TryLockError::Error(error)) => return Err(err(error).into()),
             }
         }
     }

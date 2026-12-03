@@ -17,6 +17,40 @@ import { selectGatewayDescriptor } from "./src/features/agents/gateway/descripto
 import { parseInstallOnlyRecommendations } from "./src/plugins/managed-config.ts";
 import { parseRecommended } from "./src/features/agents/recommended.ts";
 
+/** Writes native's response policy for the credential form into that page
+ * alone, less `frame-ancestors`, which only a response header can carry. */
+function secretEntryPolicy(): PluginOption {
+  const policy = readFileSync(
+    fileURLToPath(new URL("src-tauri/secret-entry.csp", import.meta.url)),
+    "utf8",
+  )
+    .split(";")
+    .map((directive) => directive.trim())
+    .filter(
+      (directive) => directive && !directive.startsWith("frame-ancestors"),
+    )
+    .join("; ");
+  return {
+    name: "buzz-secret-entry-policy",
+    transformIndexHtml: {
+      order: "pre",
+      handler: (_, { path }) =>
+        path === "/secret-entry.html"
+          ? [
+              {
+                tag: "meta",
+                attrs: {
+                  "http-equiv": "Content-Security-Policy",
+                  content: policy,
+                },
+                injectTo: "head-prepend",
+              },
+            ]
+          : undefined,
+    },
+  };
+}
+
 /** A value native builds also read: process first, then repository-root
  * .env.local, never Vite mode files; undefined when unset. */
 function sharedBuildValue(key: string) {
@@ -188,7 +222,7 @@ export default defineConfig(async ({ command, mode }) => {
     ),
     process.env.BUZZ_DEFAULT_COMMUNITY_URL ?? "",
   );
-  const plugins: PluginOption[] = [react()];
+  const plugins: PluginOption[] = [react(), secretEntryPolicy()];
   if (command === "serve")
     plugins.push(
       (await import("./scripts/developer-settings.ts")).developerSettingsPlugin(

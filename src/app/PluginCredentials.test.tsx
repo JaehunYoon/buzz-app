@@ -11,10 +11,11 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import type {
-  EntryOutcome,
-  SavedCredentials,
-  StatusInvalidated,
+import {
+  type EntryOutcome,
+  entryOutcomes,
+  type SavedCredentials,
+  type StatusInvalidated,
 } from "../features/host/secrets";
 import { PluginCredentials } from "./PluginCredentials";
 
@@ -30,30 +31,41 @@ const BUSY = "Saved plugin credentials are in use; try again in a moment";
 
 const VIEWER = "a".repeat(64);
 
+type SlotNotice = Extract<StatusInvalidated, { scope: "slot" }>;
+type Target = Readonly<{ id: string; revision: string; slot: string }>;
+
 /** Native's credential commands, and its status invalidations as the main
- * window's listeners would receive them. */
+ * window's listeners would receive them: a Clear or Reset that ends says so,
+ * as native's worker does. */
 function credentials(status: SavedCredentials["status"]) {
   const listeners = new Set<(notice: StatusInvalidated) => void>();
+  const emit = (notice: StatusInvalidated) => {
+    for (const on of listeners) on(notice);
+  };
   const native = {
     status: vi.fn(status),
-    open: vi.fn(async (): Promise<EntryOutcome> => null),
-    clear: vi.fn(async () => {}),
-    reset: vi.fn(async () => {}),
+    open: vi.fn(async (_: Target): Promise<EntryOutcome> => null),
+    clear: vi.fn(async (target: Target) => {
+      emit({ scope: "slot", viewer: VIEWER, ...target });
+    }),
+    reset: vi.fn(async (viewer: string) => {
+      emit({ scope: "viewer", viewer });
+    }),
     observeStatus: vi.fn(async (on: (notice: StatusInvalidated) => void) => {
       listeners.add(on);
       return () => listeners.delete(on);
     }),
   };
-  const notify = (notice: Partial<StatusInvalidated> = {}) =>
+  const notify = (notice: Partial<SlotNotice> | StatusInvalidated = {}) =>
     act(async () => {
-      for (const on of listeners)
-        on({
-          viewer: VIEWER,
-          id: "example.keys",
-          revision: "one",
-          slot: "api",
-          ...notice,
-        });
+      emit({
+        scope: "slot",
+        viewer: VIEWER,
+        id: "example.keys",
+        revision: "one",
+        slot: "api",
+        ...notice,
+      } as StatusInvalidated);
     });
   return Object.assign(native, { listeners, notify }) as typeof native &
     SavedCredentials & { listeners: typeof listeners; notify: typeof notify };
@@ -155,7 +167,7 @@ it("offers Reset only for an unreadable credential, after confirming it covers t
       name: "Reset",
     }),
   );
-  expect(native.reset).toHaveBeenCalledOnce();
+  expect(native.reset).toHaveBeenCalledExactlyOnceWith(VIEWER);
   expect(await screen.findByText("Not set")).toBeVisible();
 });
 
@@ -318,7 +330,6 @@ it("keeps an action's failure beside the status it reads again afterwards", asyn
   const UNSURE =
     "Buzz couldn't confirm the result in time; check the credential's status";
   native.clear.mockImplementationOnce(async () => {
-    state = "missing";
     throw UNSURE;
   });
   render(
@@ -328,6 +339,7 @@ it("keeps an action's failure beside the status it reads again afterwards", asyn
       slots={[slot("api", "API key")]}
       viewer={VIEWER}
       credentials={native}
+      entries={entryOutcomes()}
       onRevealed={() => {}}
     />,
   );
@@ -335,11 +347,209 @@ it("keeps an action's failure beside the status it reads again afterwards", asyn
     await screen.findByRole("button", { name: "Clear API key" }),
   );
   expect(
+    await within(row("API key")).findByText(`${UNSURE} · Saved`),
+  ).toBeVisible();
+  // Its worker's later notice reads again without hiding that failure.
+  state = "missing";
+  await native.notify();
+  expect(
     await within(row("API key")).findByText(`${UNSURE} · Not set`),
   ).toBeVisible();
-  // A later notice reads again without hiding that failure.
-  await native.notify();
-  expect(within(row("API key")).getByText(`${UNSURE} · Not set`)).toBeVisible();
   // A form's own failure shows the same way; only a trusted click opens one,
   // so the browser test covers it.
+});
+
+it("reads once for a Clear that ends, from native's notice, and itself only while it can't listen", async () => {
+  const user = userEvent.setup();
+  let state: "saved" | "missing" = "saved";
+  const native = credentials(async () => state);
+  const view = (
+    <PluginCredentials
+      id="example.keys"
+      revision="one"
+      slots={[slot("api", "API key"), slot("backup", "Backup key")]}
+      viewer={VIEWER}
+      credentials={native}
+      entries={entryOutcomes()}
+      onRevealed={() => {}}
+    />
+  );
+  const { unmount } = render(view);
+  await waitFor(() => expect(screen.getAllByText("Saved")).toHaveLength(2));
+  native.status.mockClear();
+  state = "missing";
+  await user.click(screen.getByRole("button", { name: "Clear API key" }));
+  expect(await within(row("API key")).findByText("Not set")).toBeVisible();
+  expect(native.status).toHaveBeenCalledOnce();
+  // A Reset's notice covers every slot of its identity.
+  native.status.mockClear();
+  await native.notify({ scope: "viewer", viewer: "b".repeat(64) });
+  expect(native.status).not.toHaveBeenCalled();
+  await native.notify({ scope: "viewer", viewer: VIEWER });
+  await waitFor(() => expect(screen.getAllByText("Not set")).toHaveLength(2));
+  expect(native.status).toHaveBeenCalledTimes(2);
+  unmount();
+
+  // Without a listener, it reads again itself.
+  state = "saved";
+  native.observeStatus.mockRejectedValueOnce("No event channel");
+  render(view);
+  expect(
+    await within(row("API key")).findByRole("button", {
+      name: "Clear API key",
+    }),
+  ).toBeVisible();
+  native.status.mockClear();
+  state = "missing";
+  native.clear.mockImplementationOnce(async () => {});
+  await user.click(screen.getByRole("button", { name: "Clear API key" }));
+  expect(await within(row("API key")).findByText("Not set")).toBeVisible();
+  expect(native.status).toHaveBeenCalledOnce();
+});
+
+it("keeps one listener when listening is tried again", async () => {
+  const native = credentials(async () => "missing");
+  native.observeStatus.mockRejectedValueOnce("No event channel");
+  render(
+    <PluginCredentials
+      id="example.keys"
+      revision="one"
+      slots={[slot("api", "API key")]}
+      viewer={VIEWER}
+      credentials={native}
+      entries={entryOutcomes()}
+      onRevealed={() => {}}
+    />,
+  );
+  const retry = within(
+    (await screen.findByRole("alert")).parentElement as HTMLElement,
+  ).getByRole("button", { name: "Try again" });
+  // Pressed twice before the first try is answered: only the newest stays.
+  let first!: () => void;
+  native.observeStatus.mockImplementationOnce(async (on) => {
+    await new Promise<void>((resolve) => {
+      first = resolve;
+    });
+    native.listeners.add(on);
+    return () => native.listeners.delete(on);
+  });
+  fireEvent.click(retry);
+  fireEvent.click(retry);
+  await waitFor(() => expect(native.listeners.size).toBe(1));
+  await act(async () => first());
+  expect(native.listeners.size).toBe(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps a form's late failure for when Settings comes back, for its own identity and revision", async () => {
+  const native = credentials(async () => "missing");
+  const entries = entryOutcomes();
+  const LATE =
+    "Buzz couldn't confirm the result in time; check the credential's status";
+  const target = {
+    viewer: VIEWER,
+    id: "example.keys",
+    revision: "one",
+    slot: "api",
+  };
+  const view = (revision: string) => (
+    <PluginCredentials
+      key={revision}
+      id="example.keys"
+      revision={revision}
+      slots={[slot("api", "API key")]}
+      viewer={VIEWER}
+      credentials={native}
+      entries={entries}
+      onRevealed={() => {}}
+    />
+  );
+  // Only a trusted click opens a form, so this starts one as Set does; the
+  // browser test presses Set itself.
+  let fail!: (reason: string) => void;
+  native.open.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const { unmount } = render(view("one"));
+  expect(await screen.findByText("Not set")).toBeVisible();
+  const opened = entries.open(native, target);
+  unmount();
+  await act(async () => {
+    fail(LATE);
+    await opened;
+  });
+  render(view("one"));
+  expect(
+    await within(row("API key")).findByText(`${LATE} · Not set`),
+  ).toBeVisible();
+  // Bringing another form forward doesn't hide it; ending one does.
+  await act(() => entries.open(native, target));
+  expect(within(row("API key")).getByText(`${LATE} · Not set`)).toBeVisible();
+  native.open.mockResolvedValueOnce("cancelled");
+  await act(() => entries.open(native, target));
+  expect(screen.queryByText(LATE, { exact: false })).toBeNull();
+  // Another revision never shows it, and showing one forgets the old one's.
+  native.open.mockRejectedValueOnce(LATE);
+  await act(() => entries.open(native, target));
+  expect(screen.getByText(`${LATE} · Not set`)).toBeVisible();
+  cleanup();
+  render(view("two"));
+  expect(await screen.findByText("Not set")).toBeVisible();
+  expect(screen.queryByText(LATE, { exact: false })).toBeNull();
+  expect(entries.failure(target)).toBeUndefined();
+});
+
+it("drops Reset's confirmation, failure and pending answer when the identity changes", async () => {
+  const user = userEvent.setup();
+  const native = credentials(async () => "unreadable");
+  const OTHER = "b".repeat(64);
+  let fail!: (reason: string) => void;
+  native.reset.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const view = (viewer: string | undefined) => (
+    <PluginCredentials
+      id="example.keys"
+      revision="one"
+      slots={[slot("api", "API key")]}
+      viewer={viewer}
+      credentials={native}
+      entries={entryOutcomes()}
+      onRevealed={() => {}}
+    />
+  );
+  const { rerender } = render(view(VIEWER));
+  await user.click(
+    await screen.findByRole("button", { name: "Reset saved credentials" }),
+  );
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Reset",
+    }),
+  );
+  expect(native.reset).toHaveBeenCalledExactlyOnceWith(VIEWER);
+  rerender(view(undefined));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Reset/ })).toBeNull();
+  rerender(view(OTHER));
+  expect(await screen.findByText("Can’t be read")).toBeVisible();
+  await act(async () => fail("Saved plugin credentials are unavailable"));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  const reset = screen.getByRole("button", { name: "Reset saved credentials" });
+  expect(reset).toBeEnabled();
+  await user.click(reset);
+  native.reset.mockClear();
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Reset",
+    }),
+  );
+  expect(native.reset).toHaveBeenCalledExactlyOnceWith(OTHER);
 });
