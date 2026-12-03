@@ -23,6 +23,7 @@ import type { Identity } from "../features/identity/service";
 import type {
   FederatedIdentity,
   SessionSnapshot,
+  SignInEnding,
 } from "../features/federated-identity/service";
 import { IdentitySettings } from "./IdentitySettings";
 import { FOLLOW_MS, SETTLED_MS } from "./landing";
@@ -321,52 +322,105 @@ it("shows the organization account and signs out of it once", async () => {
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeVisible();
 });
 
-it("lists recent sign-in events newest first, with why a check couldn’t finish", () => {
+const tenEvents: SignInEnding[] = [
+  { at: "2026-01-01T07:00:00Z", reason: "signed-out", failure: null },
+  {
+    at: "2026-01-01T07:30:00Z",
+    reason: "ended-by-server",
+    failure: "reauthentication-required",
+  },
+  {
+    at: "2026-01-02T08:00:00Z",
+    reason: "not-confirmed",
+    failure: "network-timeout",
+  },
+  // A code Settings has no sentence for keeps the label alone.
+  {
+    at: "2026-01-02T08:30:00Z",
+    reason: "not-confirmed",
+    failure: "storage-corrupt",
+  },
+  { at: "2026-01-03T09:00:00Z", reason: "expired", failure: null },
+  {
+    at: "2026-01-03T09:30:00Z",
+    reason: "not-confirmed",
+    failure: "clock-unavailable",
+  },
+  { at: "2026-01-04T10:00:00Z", reason: "already-ended", failure: null },
+  {
+    at: "2026-01-05T11:00:00Z",
+    reason: "not-confirmed",
+    failure: "storage-busy",
+  },
+  { at: "2026-01-06T12:00:00Z", reason: "signed-out", failure: null },
+  { at: "2026-01-07T13:00:00Z", reason: "expired", failure: null },
+];
+
+it("lists recent sign-in events closed, after the account's actions, newest first", async () => {
   const h = federatedFixture();
   h.publish({
     status: "reauthentication-required",
     failure: "reauthentication-required",
-    endings: [
-      { at: "2026-01-01T07:00:00Z", reason: "signed-out", failure: null },
-      {
-        at: "2026-01-01T07:30:00Z",
-        reason: "ended-by-server",
-        failure: "reauthentication-required",
-      },
-      {
-        at: "2026-01-02T08:00:00Z",
-        reason: "not-confirmed",
-        failure: "network-timeout",
-      },
-      // A code Settings has no sentence for keeps the label alone.
-      {
-        at: "2026-01-02T08:30:00Z",
-        reason: "not-confirmed",
-        failure: "storage-corrupt",
-      },
-      { at: "2026-01-03T09:00:00Z", reason: "expired", failure: null },
-      { at: "2026-01-04T10:00:00Z", reason: "already-ended", failure: null },
-    ],
+    endings: tenEvents,
   });
   render(<IdentitySettings viewer={viewer} federatedIdentity={h.service} />, {
     wrapper: ToastProvider,
   });
-  const events = screen.getByRole("region", { name: "Recent sign-in events" });
-  expect(within(events).getByText("Recent sign-in events")).toBeVisible();
+  const events = screen.getByRole("group", { name: "Recent sign-in events" });
+  expect(events.tagName).toBe("DETAILS");
+  expect(events).not.toHaveAttribute("open");
+  // Below the account's status and its recovery action, inside its article.
+  const action = screen.getByRole("button", { name: "Sign in" });
+  expect(events.closest("article")).toBe(action.closest("article"));
   expect(
-    within(events)
-      .getAllByRole("listitem")
-      .map((event) => event.textContent),
-  ).toEqual([
-    expect.stringMatching(/^Recorded .+ · Sign-in ended$/),
-    expect.stringMatching(/^[^R].* · Sign-in expired$/),
-    expect.stringMatching(/ · Sign-in check couldn’t finish$/),
+    action.compareDocumentPosition(events) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  const summary = within(events).getByText("Recent sign-in events");
+  expect(summary.tagName).toBe("SUMMARY");
+  // jsdom has no keyboard activation for a summary: the browser spec
+  // (sign-in-events.spec.mjs) opens it with Enter and Space.
+  const user = userEvent.setup();
+  await user.click(summary);
+  expect(events).toHaveAttribute("open");
+  const rows = within(events).getAllByRole("listitem");
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringMatching(/^Sign-in expiredRecorded .+$/),
+    expect.stringMatching(/^Signed out on this deviceRecorded .+$/),
     expect.stringMatching(
-      / · Sign-in check couldn’t finish\. The sign-in check took too long\.$/,
+      /^Sign-in check couldn’t finishRecorded .+Secure storage was busy\.$/,
     ),
-    expect.stringMatching(/ · The server ended this sign-in$/),
-    expect.stringMatching(/ · Signed out on this device$/),
+    expect.stringMatching(/^Sign-in endedRecorded .+$/),
+    expect.stringMatching(
+      /^Sign-in check couldn’t finishRecorded .+Buzz couldn’t read this device’s clock\.$/,
+    ),
+    expect.stringMatching(/^Sign-in expiredRecorded .+$/),
+    expect.stringMatching(/^Sign-in check couldn’t finishRecorded [^.]+$/),
+    expect.stringMatching(
+      /^Sign-in check couldn’t finishRecorded .+The sign-in check took too long\.$/,
+    ),
+    expect.stringMatching(/^The server ended this sign-inRecorded .+$/),
+    expect.stringMatching(/^Signed out on this deviceRecorded .+$/),
   ]);
+  // Each time keeps its machine-readable value.
+  expect(rows[0]?.querySelector("time")).toHaveAttribute(
+    "dateTime",
+    "2026-01-07T13:00:00Z",
+  );
+  await user.click(summary);
+  expect(events).not.toHaveAttribute("open");
+});
+
+it("shows no sign-in history when there are no events", () => {
+  const h = federatedFixture();
+  h.publish({ status: "signed-in", email: "a@example.com", endings: [] });
+  render(<IdentitySettings viewer={viewer} federatedIdentity={h.service} />, {
+    wrapper: ToastProvider,
+  });
+  expect(screen.getByText("a@example.com")).toBeVisible();
+  expect(screen.queryByText("Recent sign-in events")).toBeNull();
+  expect(
+    screen.queryByRole("group", { name: "Recent sign-in events" }),
+  ).toBeNull();
 });
 
 // Each code a check can stop on has its own detail and advice beside Check

@@ -713,11 +713,11 @@ function uncheckedSignIn(failure: string) {
   );
 }
 
-function endingText({ reason, failure }: SignInEnding) {
-  const text = ENDING_REASONS[reason] ?? reason;
-  const detail =
-    reason === "not-confirmed" && failure && UNCONFIRMED_DETAILS[failure];
-  return detail ? `${text}. ${detail}` : text;
+/** What held up a check that couldn't finish, when Buzz knows. */
+function endingDetail({ reason, failure }: SignInEnding) {
+  return reason === "not-confirmed" && failure
+    ? UNCONFIRMED_DETAILS[failure]
+    : undefined;
 }
 
 /** Why this host's latest sign-ins ended, newest first, so a sign-in
@@ -737,25 +737,41 @@ function SignInEndings({
     repeats.set(same, count + 1);
     return { ending, key: `${same} ${count}` };
   });
+  // Closed at first, below the account's status and actions; opening it
+  // grows the page in place. Every time is when Buzz logged the event.
   return (
-    <section aria-label="Recent sign-in events" className="grid gap-1">
-      <p className="m-0 text-caption text-secondary">Recent sign-in events</p>
-      <ul className="m-0 grid gap-0.5 p-0 list-none">
-        {keyed.reverse().map(({ ending, key }) => (
-          <li key={key} className="text-caption text-subtle">
-            {ending.reason === "already-ended" && "Recorded "}
-            <time dateTime={ending.at}>
-              {new Date(ending.at).toLocaleString(undefined, {
-                dateStyle: "medium",
-                timeStyle: "short",
-              })}
-            </time>
-            {" · "}
-            {endingText(ending)}
-          </li>
-        ))}
+    <details
+      aria-label="Recent sign-in events"
+      className={`text-caption ${styles.signInEvents}`}
+    >
+      <summary className="text-secondary">Recent sign-in events</summary>
+      <ul className={styles.signInEventList}>
+        {keyed.reverse().map(({ ending, key }) => {
+          const detail = endingDetail(ending);
+          return (
+            <li key={key} className={styles.signInEvent}>
+              <span className="text-standard">
+                {ENDING_REASONS[ending.reason] ?? ending.reason}
+              </span>
+              <span className="text-subtle">
+                Recorded{" "}
+                <time dateTime={ending.at}>
+                  {new Date(ending.at).toLocaleString(undefined, {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  })}
+                </time>
+              </span>
+              {detail && (
+                <span className={`text-secondary ${styles.signInEventDetail}`}>
+                  {detail}
+                </span>
+              )}
+            </li>
+          );
+        })}
       </ul>
-    </section>
+    </details>
   );
 }
 
@@ -850,7 +866,6 @@ function AccountCard({
             })}
           </p>
         )}
-        <SignInEndings endings={state.endings} />
         {communities.length > 0 && (
           <section
             aria-label="Saved communities for this host"
@@ -910,6 +925,7 @@ function AccountCard({
         {endnote && <div>{endnote}</div>}
         <div className={styles.accountActions}>{children}</div>
       </div>
+      <SignInEndings endings={state.endings} />
     </article>
   );
 }
