@@ -20,7 +20,6 @@ import {
   followCommunity,
   nativeBuilderlab,
   sessionTarget,
-  sharedSignOut,
   signInAgain,
 } from "./session";
 import { createAgentClient } from "./agents/client";
@@ -343,7 +342,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
         server={server}
         // A server without a wildcard host: no suffix beats a wrong one.
         hostSuffix={agentSession.hostSuffix ?? (dev ? undefined : "")}
-        signOut={sharedSignOut(agentSession, openIdentity)}
       />
     ) : agentSession.target ? (
       // Another server's sign-in is not the account notice's, so it lives here.

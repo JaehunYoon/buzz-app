@@ -454,20 +454,6 @@ export function signInAgain(session: BuilderlabSession) {
   session.signOut();
 }
 
-/**
- * The shared sign-in's sign-out. A native build's ends in Identity, which
- * confirms what signing out disconnects and reports a sign-out that fails,
- * so its label says so; elsewhere it signs out directly.
- */
-export function sharedSignOut(
-  session: BuilderlabSession,
-  openIdentity: (() => void) | undefined,
-): { label: string; run(): void } {
-  return nativeBuilderlab()
-    ? { label: "Sign out in Identity", run: () => openIdentity?.() }
-    : { label: "Sign out", run: () => session.signOut() };
-}
-
 /** The Builderlab API a session's account belongs to: saved agents and
  * registrations are scoped to it. */
 export const sessionTarget = (session: BuilderlabSession) =>

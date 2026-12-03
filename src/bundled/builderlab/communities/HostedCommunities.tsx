@@ -97,7 +97,6 @@ export function HostedCommunities({
   onSwitchAccount,
   server,
   hostSuffix,
-  signOut,
 }: {
   api: Api;
   active(): boolean;
@@ -120,9 +119,6 @@ export function HostedCommunities({
   server?: string | undefined;
   /** The host new communities are created under; see `CommunityAddressField`. */
   hostSuffix?: string | undefined;
-  /** With `sharedSignIn`: the owner's own sign-out, offered with its label
-   * beside a refused link. */
-  signOut?: { label: string; run(): void } | undefined;
 }) {
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -144,9 +140,8 @@ export function HostedCommunities({
   const [action, setAction] = useState<string | null>(null);
   const [error, setError] = useState("");
   // Builderlab refused to link this device's key because another account
-  // holds it, or it was unlinked before: the card offers another email in
-  // place of a Connect that would fail the same way. Its reference code is
-  // for support.
+  // holds it: the card offers another email in place of a Connect that
+  // would fail the same way. Its reference code is for support.
   const [taken, setTaken] = useState<{ reference?: string | undefined } | null>(
     null,
   );
@@ -535,38 +530,23 @@ export function HostedCommunities({
           identityLoadFailed ? null : taken ? (
             <section
               role="alert"
-              aria-label="Identity couldn’t be linked"
+              aria-label="Identity linked to another account"
               className="space-y-3"
             >
               <InlineHeader
                 icon={<WarningCircleIcon size={16} aria-hidden="true" />}
-                title="This identity couldn’t be linked"
-                subtitle={`The Buzz identity on this device can’t be linked to ${auth.email || "this account"}: it’s already linked to a different Builderlab account, or was previously unlinked. Nothing on this device has changed. To keep using it, sign in with the account you used when you set up this identity.`}
+                title="This identity is linked to a different email"
+                subtitle={`The Buzz identity on this device is already linked to another Builderlab account, so it can’t be linked to ${auth.email || "this one"}. To keep using it, sign in with the email you used before. Nothing on this device has changed.`}
               />
-              {(switchAccount || (sharedSignIn && signOut)) && (
-                <div className="flex flex-wrap gap-2">
-                  {switchAccount && (
-                    <Button
-                      ref={takenAction}
-                      variant="primary"
-                      disabled={busy}
-                      onClick={switchAccount}
-                    >
-                      Sign in with a different email
-                    </Button>
-                  )}
-                  {sharedSignIn && signOut && (
-                    <Button
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => {
-                        if (activeRef.current()) signOut.run();
-                      }}
-                    >
-                      {signOut.label}
-                    </Button>
-                  )}
-                </div>
+              {switchAccount && (
+                <Button
+                  ref={takenAction}
+                  variant="primary"
+                  disabled={busy}
+                  onClick={switchAccount}
+                >
+                  Sign in with a different email
+                </Button>
               )}
               <p className="m-0 text-caption text-subtle">
                 If that doesn’t work, contact support.

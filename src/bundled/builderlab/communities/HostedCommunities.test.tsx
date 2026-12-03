@@ -638,7 +638,7 @@ it("offers another email in place of Connect when another account holds this dev
     await screen.findByRole("button", { name: "Connect Buzz identity" }),
   );
   const taken = await screen.findByRole("alert", {
-    name: "Identity couldn’t be linked",
+    name: "Identity linked to another account",
   });
   expect(taken).toHaveTextContent("can’t be linked to a@example.com");
   expect(taken).toHaveTextContent("Nothing on this device has changed.");
@@ -714,30 +714,19 @@ it("leaves a shared sign-in's account change to its owner", async () => {
     error: { code: "pubkey_already_bound" },
   });
   const onSwitchAccount = vi.fn();
-  const signOut = { label: "Sign out in Identity", run: vi.fn() };
   render(
     <HostedCommunities
       api={brokerApi}
       active={() => true}
       sharedSignIn
       onSwitchAccount={onSwitchAccount}
-      signOut={signOut}
     />,
   );
   fireEvent.click(
     await screen.findByRole("button", { name: "Connect Buzz identity" }),
   );
-  const taken = await screen.findByRole("alert", {
-    name: "Identity couldn’t be linked",
-  });
-  // The refusal offers the owner's sign-out itself, wherever the owner's own
-  // notice is on the page.
   fireEvent.click(
-    within(taken).getByRole("button", { name: "Sign out in Identity" }),
-  );
-  expect(signOut.run).toHaveBeenCalledOnce();
-  fireEvent.click(
-    within(taken).getByRole("button", {
+    await screen.findByRole("button", {
       name: "Sign in with a different email",
     }),
   );
