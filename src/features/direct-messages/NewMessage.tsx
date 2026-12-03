@@ -635,7 +635,16 @@ export function NewMessage({
     // A channel not listed yet is waited for, not skipped, until the list is
     // complete. Meanwhile Send is held, so it never reaches whoever the page
     // was addressed to before.
-    if (intent.channel && !intended && !channelsReady) return;
+    if (intent.channel && !intended && !channelsReady) {
+      // While it is looked up, To and the message box leave whoever came
+      // before: their draft stays theirs, and no later choice can move it.
+      if (
+        !pending &&
+        (recipients.length > 0 || channel || draftFor.length || draftForChannel)
+      )
+        change([], true);
+      return;
+    }
     writeView(scope, "direct-message:addressed-at", intent.at);
     if (intent.channel) {
       if (pending) return;
@@ -970,8 +979,8 @@ export function NewMessage({
         )}
         {resolvingChannel && !error && (
           <p role="status">
-            Finding the channel for this draft… To send it somewhere else,
-            choose a person or channel in To.
+            Finding the channel for this draft… To write to someone else
+            instead, choose a person or channel in To.
           </p>
         )}
         {busy && (

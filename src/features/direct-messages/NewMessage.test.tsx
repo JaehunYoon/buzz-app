@@ -2881,23 +2881,34 @@ describe("channels in To", () => {
     expect(send()).toBeEnabled();
   });
 
-  it("lets To choose elsewhere while a draft's channel is looked up", async () => {
+  it("lets To choose elsewhere while a draft's channel is looked up, keeping both drafts", async () => {
     const t = withChannels();
     const [first, , third] = people;
     if (!first || !third) throw new Error("No people");
     t.profiles.set(first.pubkey, { name: first.name });
     t.profiles.set(third.pubkey, { name: third.name });
+    writeView(scope, "direct-message:channel-draft:later", "Later draft");
     const now = Date.now();
     const view = t.mount(undefined, first.pubkey, now + 1);
     await screen.findByRole("button", { name: "Remove Person 1" });
+    await t.user.type(screen.getByRole("textbox"), "For one");
     view.readdress([], now + 2, "later");
     await screen.findByText(/^Finding the channel for this draft/);
-    await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
+    // The person before, and their draft, leave To and the message box.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove Person 1" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("textbox")).not.toHaveTextContent("For one");
+    expect(send()).toBeDisabled();
     await t.user.type(recipient(), "Person 3");
     await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
     expect(
       screen.queryByText(/^Finding the channel for this draft/),
     ).not.toBeInTheDocument();
+    // Person 3 gets their own (empty) draft, not Person 1's.
+    expect(screen.getByRole("textbox")).not.toHaveTextContent("For one");
     await t.user.type(screen.getByRole("textbox"), "For three");
     expect(send()).toBeEnabled();
     // The channel showing up later no longer takes the page over.
@@ -2913,6 +2924,16 @@ describe("channels in To", () => {
     expect(
       screen.getByRole("button", { name: "Remove Person 3" }),
     ).toBeVisible();
+    // Neither earlier draft moved.
+    expect(readView(scope, "direct-message:channel-draft:later", null)).toBe(
+      "Later draft",
+    );
+    await t.user.click(screen.getByRole("button", { name: "Remove Person 3" }));
+    await t.user.type(recipient(), "Person 1");
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+    );
   });
 
   it("will not send to a channel you can no longer post in", async () => {
