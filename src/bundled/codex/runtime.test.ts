@@ -3285,7 +3285,7 @@ it.each([undefined, "other-policy"])(
   async (protection) => {
     const f = fixture();
     f.storage.set(
-      `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+      `buzz.codex.sessions.v21:${scope}:${pubkey}`,
       JSON.stringify({
         [JSON.stringify(["channel", root])]: {
           pending: true,
@@ -5341,7 +5341,7 @@ describe("keyed plugin wakes", () => {
       const base = memoryStorage();
       const threadId = "original-thread";
       await base.set(
-        `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+        `buzz.codex.sessions.v21:${scope}:${pubkey}`,
         JSON.stringify({
           [JSON.stringify(["channel", root])]: {
             threadId,
@@ -5450,7 +5450,7 @@ describe("keyed plugin wakes", () => {
     if (trigger.type !== "plugin") throw new Error("Expected a plugin wake");
     const threadId = "empty-thread";
     await f.storage.set(
-      `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+      `buzz.codex.sessions.v21:${scope}:${pubkey}`,
       JSON.stringify({
         [JSON.stringify(["channel", root])]: {
           threadId,
@@ -5507,7 +5507,7 @@ describe("keyed plugin wakes", () => {
       let saved: unknown;
       wake.dispatching.mockImplementation(async () => {
         saved = JSON.parse(
-          f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
+          f.storage.get(`buzz.codex.sessions.v21:${scope}:${pubkey}`) ?? "{}",
         );
         return true;
       });
@@ -5690,7 +5690,7 @@ describe("keyed plugin wakes", () => {
     expect(wake.accepted).not.toHaveBeenCalled();
     expect(restoreNotes).not.toHaveBeenCalled();
     const bindings = JSON.parse(
-      f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
+      f.storage.get(`buzz.codex.sessions.v21:${scope}:${pubkey}`) ?? "{}",
     );
     expect(bindings[JSON.stringify(["channel", root])]).toMatchObject({
       pending: true,
@@ -5917,7 +5917,7 @@ describe("keyed plugin wakes", () => {
       await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
       expect(wake.accepted).not.toHaveBeenCalled();
       const bindings = JSON.parse(
-        f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
+        f.storage.get(`buzz.codex.sessions.v21:${scope}:${pubkey}`) ?? "{}",
       );
       expect(bindings[JSON.stringify(["channel", root])]).toMatchObject({
         pending: true,
