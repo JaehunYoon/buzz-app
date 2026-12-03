@@ -148,6 +148,13 @@ const firstRunAccount = (
     : federatedBuilderlabAccount(credential, federated, identity);
 };
 
+/** A held link as Join with an invite link shows it: with its code, or the bare host. */
+function entryFor({ community, code }: JoinRequest) {
+  return code
+    ? `${community}/invite/${encodeURIComponent(code)}`
+    : new URL(community).host;
+}
+
 /**
  * First-launch gate: renders children once a human key exists on this device,
  * except while first-run setup is in progress, which creates that key midway.
@@ -382,6 +389,20 @@ export function Welcome({
   // The typed address the restore entered the app without; opened in the
   // join dialog, with its invite code, once the gate lifts.
   const handoff = useRef<string | undefined>(undefined);
+  // A link Back left under Join with an invite link (`leaveFor`), with its
+  // code. Old Buzz's identity, offered on that page, lifts the gate with no
+  // setup, so the link opens in the join dialog then, as a handoff does.
+  const heldEntry = useRef<JoinRequest | undefined>(undefined);
+  // The gate lifted on Join with an invite link, the held link still entered
+  // there: the join dialog takes it, and still waits for Join.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the gate lifting hands the link on.
+  useEffect(() => {
+    const link = heldEntry.current;
+    if (!inApp || !viewer || !link) return;
+    heldEntry.current = undefined;
+    if (otherOptions && !finding && entered === entryFor(link))
+      invites.open(link, viewer);
+  }, [inApp, viewer]);
   useEffect(
     () => () => {
       if (login.snapshot().status === "pending") login.cancel();
@@ -898,6 +919,7 @@ export function Welcome({
         current.viewer,
       );
     handoff.current = undefined;
+    heldEntry.current = undefined;
     setFinding(undefined);
     setInvited(undefined);
     setInviteCode("");
@@ -1018,20 +1040,20 @@ export function Welcome({
   const backHoldingLink = () => leaveFor(true);
   const leaveFor = (holdLink: boolean) => {
     const held = holdLink && finding && invited ? finding : undefined;
+    const entry =
+      held && !invited?.found
+        ? { community: held, code: inviteCode }
+        : undefined;
+    heldEntry.current = entry;
     lookups.current++;
     expectedKey.current = undefined;
-    setOtherOptions(!!held && !invited?.found);
+    setOtherOptions(!!entry);
     if (!held || !invited?.found) {
       setFinding(undefined);
       setInvited(undefined);
       setInviteCode("");
     }
-    if (held && !invited?.found)
-      setEntered(
-        inviteCode
-          ? `${held}/invite/${encodeURIComponent(inviteCode)}`
-          : new URL(held).host,
-      );
+    if (entry) setEntered(entryFor(entry));
     setSwitchError(undefined);
     setLinked(undefined);
     setOwned(undefined);

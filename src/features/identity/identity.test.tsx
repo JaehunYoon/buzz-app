@@ -6191,6 +6191,46 @@ it("Back on the connect choice an invite link led to keeps the link under Join w
   expect(identity.snapshot().status).toBe("missing");
 });
 
+it("old Buzz's identity, taken on Join with an invite link after Back on the connect choice, opens the join dialog on the held link with its code, which still waits for Join", async () => {
+  const relay = landingRelay();
+  relay.info.resolve();
+  const answer = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "identity_legacy_available") return true;
+    if (command === "identity_import_legacy") return viewer;
+    return answer?.(command, args);
+  });
+  const { identity, communities, links } = firstRunWithLinks({
+    launch: [osInvite("https://relay.example.com:8443")],
+  });
+  const user = userEvent.setup();
+  expect(
+    await screen.findByRole("heading", { name: "Connect to your community" }),
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  const offer = await legacyOffer();
+  // Behind the offer, the link waits entered as it was opened.
+  expect(
+    screen.getByRole("textbox", {
+      name: "Community address or invite link",
+      hidden: true,
+    }),
+  ).toHaveValue(`https://relay.example.com:8443/invite/${inviteCode}`);
+  await user.click(within(offer).getByRole("button", { name: BRING_OVER }));
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(identity.snapshot()).toEqual({ status: "ready", viewer });
+  await waitFor(() =>
+    expect(links.requests.snapshot()).toMatchObject({
+      community: "https://relay.example.com:8443",
+      code: inviteCode,
+      viewer,
+    }),
+  );
+  // Opened, not joined: nothing claimed and no membership until Join.
+  expect(relay.relayCalls).toEqual(relay.lookup);
+  expect(communities.snapshot().memberships).toEqual([]);
+});
+
 it("a link taken over the failed sign-in that followed Replace's restart drops the key that restart expected, as returning to the landing does", async () => {
   const relay = nativeRelay(keypair());
   localStorage.setItem(
