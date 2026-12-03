@@ -8,12 +8,13 @@ let home: Promise<string> | undefined;
 export async function homeEnv(
   host: GooseHost,
 ): Promise<Record<string, string>> {
+  // Windows keeps the user's goose home: stock Windows lacks `bash`.
+  if (!/Mac|Linux/i.test(navigator.platform)) return {};
   home ??= make(host).catch((error) => {
     home = undefined;
     throw error;
   });
-  const root = await home;
-  return root ? { GOOSE_PATH_ROOT: root } : {};
+  return { GOOSE_PATH_ROOT: await home };
 }
 
 async function make({ spawn }: GooseHost) {
