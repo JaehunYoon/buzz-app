@@ -4749,3 +4749,38 @@ it("holds later automatic rows while a live owner's earlier send is unfinished, 
   ]);
   expect(storage.held(third)).toBe(false);
 });
+
+it("never publishes a queued row after its edited content was accepted by a gate", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const storage = followUpStorage(scope);
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const remove = Storage.prototype.removeItem;
+  const fault = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (key === rowKey) throw new Error("queue storage unavailable");
+      return remove.call(this, key);
+    });
+  const gate = vi.fn((text: string) => {
+    h.session.messages.send("chat", text, [agent], []);
+    return true;
+  });
+  try {
+    await edit.save("Edited version", gate).catch(() => {});
+  } finally {
+    fault.mockRestore();
+  }
+  // The user leaves the editor after the failed save. The gate already owns
+  // the edited message, so the old queued version must never go out as well.
+  edit.cancel();
+  h.finish();
+  await releasesSettled(scope);
+  const submitted = h.send.mock.calls.map((call) => call[1]);
+  if (submitted.includes("Edited version"))
+    expect(submitted).toEqual(["Edited version"]);
+  else if (submitted.length) expect(submitted).toEqual([message.text]);
+  else expect(storage.has(id)).toBe(true);
+});

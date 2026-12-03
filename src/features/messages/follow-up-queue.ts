@@ -109,6 +109,9 @@ function createQueue(session: RelaySession) {
   let sequence = Date.now();
   const waits = new Map<string, Wait[]>();
   const edits = new Set<string>();
+  // Rows a send gate took from an edit. The gate delivers them; until their
+  // saved copy is gone, this window never sends or shows them again.
+  const gateOwned = new Set<string>();
   // Persist completion of our handoffs so other windows can recognize it.
   const handoffs = new Map<string, FollowUpHandoff>();
   const settlingHandoffs = new Set<string>();
@@ -239,7 +242,7 @@ function createQueue(session: RelaySession) {
   function restore() {
     if (!storage) return;
     try {
-      const saved = storage.load();
+      const saved = storage.load().filter((row) => !gateOwned.has(row.id));
       sequence = Math.max(sequence, ...saved.map((entry) => entry.createdAt));
       // A row still waiting for its save is neither removed nor restored.
       const pending = entries.filter(
@@ -757,7 +760,8 @@ function createQueue(session: RelaySession) {
       !entries.includes(entry) ||
       publishing.has(entry.id) ||
       removing.has(entry.id) ||
-      edits.has(entry.id)
+      edits.has(entry.id) ||
+      gateOwned.has(entry.id)
     )
       return;
     publishing.add(entry.id);
@@ -906,7 +910,10 @@ function createQueue(session: RelaySession) {
       if (storage && entry.message) {
         const first = storage
           .load()
-          .find((row) => row.channelId === entry.channelId);
+          .find(
+            (row) =>
+              row.channelId === entry.channelId && !gateOwned.has(row.id),
+          );
         if (
           !requested.has(entry.id) &&
           (first?.id !== entry.id || livePredecessor)
@@ -1027,6 +1034,24 @@ function createQueue(session: RelaySession) {
     }
     // Presentation failures cannot put an already accepted message back in queue.
     if (id) entry.onSend?.(id);
+  }
+  /**
+   * Remove the saved copy of a row a gate took. If that fails, a saved hold
+   * keeps other windows and a restart from sending it on their own.
+   */
+  function dropGateOwned(id: string) {
+    if (!storage) return;
+    try {
+      storage.remove(id);
+    } catch (error) {
+      try {
+        storage.hold(id);
+      } catch {
+        // This window still never sends it; the error below asks for a retry.
+      }
+      throw error;
+    }
+    gateOwned.delete(id);
   }
   /** Unfinished hand-offs the chat's marker says a Send now went past. */
   function earlierHandoffs(channelId: string): FollowUpHandoff[] {
@@ -1956,6 +1981,8 @@ function createQueue(session: RelaySession) {
             throw new Error("Enter a message or keep an attachment.");
           await storage.lock(id, async () => {
             if (closed) throw new Error("This edit is no longer available.");
+            // A gate already took this edit; a retry only finishes cleanup.
+            if (gateOwned.has(id)) return dropGateOwned(id);
             const saved = storage.load().find((row) => row.id === id);
             if (!saved || saved.sending || entry.deliveryId)
               throw new Error(
@@ -1969,12 +1996,13 @@ function createQueue(session: RelaySession) {
             const verdict = text !== originalText && decide?.(text);
             if (verdict && verdict !== true) throw new Error(verdict.refuse);
             if (verdict) {
-              storage.remove(id);
+              // The gate owns it now, whatever happens to the saved row.
+              gateOwned.add(id);
               requested.delete(id);
               approvals.delete(id);
               entries = entries.filter((item) => item !== entry);
               emit();
-              return;
+              return dropGateOwned(id);
             }
             storage.save({ ...saved, text });
             entry.text = text;

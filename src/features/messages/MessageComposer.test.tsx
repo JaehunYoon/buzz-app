@@ -17092,6 +17092,118 @@ it.each([
   },
 );
 
+it("hands a held edit off once if deleting its queued row fails", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const choice = { ...first, managed: true };
+  const choices = {
+    ...real.snapshot(),
+    complete: true,
+    identities: [choice],
+    selectable: [choice],
+  };
+  const working = {
+    agent: first.pubkey,
+    channelId: "channel",
+    messageId: "previous",
+    state: "working",
+    scope: "scope",
+    threadRootId: "",
+    startedAt: 1,
+  };
+  const activity = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [working],
+  };
+  const listeners = new Set<() => void>();
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => choices },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      snapshot: () => activity,
+    },
+  });
+  const hold = vi.fn((outgoing: OutgoingMessage) =>
+    outgoing.text.includes("restricted"),
+  );
+  const gate = { id: "g", key: "t/g", pluginId: "t", revision: "1", hold };
+  const extensions = h.extensions();
+  if (!extensions) throw new Error("The composer has no extensions.");
+  h.retarget({
+    extensions: {
+      ...extensions,
+      sendGates: { snapshot: () => [gate], subscribe: () => () => {} },
+    },
+  });
+  act(() => h.commands().insertText("Use the other repo"));
+  h.submit();
+  await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+  expect(hold.mock.calls[0]?.[0]).toMatchObject({
+    channelId: "channel",
+    text: "Use the other repo",
+    recipients: [],
+  });
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveProperty("readOnly", false),
+  );
+  await h.user.click(
+    screen.getByRole("button", { name: "Edit queued message" }),
+  );
+  const input = h.input();
+  act(() => {
+    input.setSelectionRange(0, input.value.length);
+    h.commands().insertText("restricted text");
+  });
+  const removeItem = Storage.prototype.removeItem;
+  let failed = false;
+  const cleanup = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (!failed && key.includes("follow-up:")) {
+        failed = true;
+        throw new Error("Could not remove the saved row");
+      }
+      return removeItem.call(this, key);
+    });
+  try {
+    await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText("Could not remove the saved row");
+    await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(followUpQueue(h.session).snapshot()).toEqual([]),
+    );
+    expect(
+      hold.mock.calls.filter(([message]) => message.text === "restricted text"),
+    ).toHaveLength(1);
+  } finally {
+    cleanup.mockRestore();
+  }
+});
+
 it("sends now an untagged DM message to a person", async () => {
   localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
   const h = mount({}, undefined, "viewer");
