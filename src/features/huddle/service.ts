@@ -422,12 +422,6 @@ export function createHuddles(
           ?.start((muted) => {
             if (valid(attempt)) setMuted(muted);
           })
-          .then((token) => {
-            // The OS mute starts unmuted; carry over a mute made meanwhile.
-            if (token !== null && valid(attempt) && snapshot.muted)
-              void bridge.inputMute?.set(true);
-            return token;
-          })
           .catch(() => null);
       }
     };

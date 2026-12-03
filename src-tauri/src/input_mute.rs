@@ -134,13 +134,8 @@ mod platform {
     }
 
     pub(super) fn set(muted: bool) -> Result<(), String> {
-        let app = application()?;
-        let holder = HOLDER.lock().map_err(|e| e.to_string())?;
-        if holder.is_none() {
-            return Err("no Huddle holds the input mute".into());
-        }
-        // SAFETY: a handler is registered while a holder exists.
-        unsafe { app.setInputMuted_error(muted) }.map_err(text)
+        // SAFETY: without a holder's handler macOS refuses the mute.
+        unsafe { application()?.setInputMuted_error(muted) }.map_err(text)
     }
 
     pub(super) fn stop(token: Option<u64>) {
