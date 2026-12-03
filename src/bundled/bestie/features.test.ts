@@ -463,7 +463,7 @@ it("pins each shipped version's text, so a change ships only as a new version", 
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
     "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
-    "dream.nightly interest v3 eaa4a05d5979973186b2d7f34d5a0733505dba7eaa4482b535323651c060dc30",
+    "dream.nightly interest v3 b73fb33bc18726db9aa52f0bb9dca18aab3de1ba0296b07cc03ccbd22dac829c",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",
   ]);
 });
@@ -525,7 +525,10 @@ it("has Nightly review 3 keep its markers, check its evidence and bound each rew
   // removed stays out of the rest of the run.
   for (const rule of [
     '0. FORGET. Do this before you read any other slug. mem_get mem/heartbeat: its "forget_cursor: <event id>" line names the last owner message you finished.',
-    "Call read with this channel and the owner's pubkey as author, and follow each continue line until you reach that event, or a message more than 7 days old if there is no cursor or you don't find it, or the relay returns no older messages.",
+    "Call read with this channel and the owner's pubkey as author, and follow each continue line until you reach that event, or, with no cursor, a message more than 7 days old, or the relay returns no older messages.",
+    // A lost cursor is not a first wake: falling back would replay done
+    // requests, so it waits for the owner.
+    "If there is a cursor and you don't find its event, do no request: add an Open loop to mem/user that gives only the cursor's event id, unless one is there already, and leave forget_cursor as it is.",
     // read pages newest first but lists each page oldest first, so a newer
     // request can sit below the cursor on its page.
     "Each page lists messages oldest first, and each continue line gives an older page. Use only lines from the owner's pubkey newer than the cursor's event: those below it on its page and all those on the pages you read before that one.",
