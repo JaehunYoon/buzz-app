@@ -15,9 +15,8 @@ pub(crate) fn input_mute_start(changes: Channel<bool>) -> Option<u64> {
     platform::start(token, move |muted| {
         let _ = changes.send(muted);
     })
-    .map_err(|error| eprintln!("system input mute is unavailable: {error}"))
-    .ok()
-    .map(|()| token)
+    .is_ok()
+    .then_some(token)
 }
 
 #[tauri::command]
@@ -246,6 +245,7 @@ mod platform {
             drop(holder);
             std::thread::sleep(Duration::from_millis(850));
         }
+        eprintln!("headset mute gestures are unavailable after the input device changed");
     }
 
     #[cfg(test)]
