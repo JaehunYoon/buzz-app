@@ -5338,3 +5338,46 @@ it("edits the original again after a cancel left its mark while storage was fail
   await releasesSettled(scope);
   expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Second try"]);
 });
+
+it("shows a recoverable error while storage still fails after a cancelled edit, then sends once", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  let failing = false;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && failing)
+        throw new Error("Transient storage failure");
+      return setItem.call(this, key, value);
+    });
+  try {
+    await expect(
+      edit.save("Edited version", () => {
+        failing = true;
+        return { refuse: "Not in this chat." };
+      }),
+    ).rejects.toThrow();
+    edit.cancel();
+    await followUpStorage(scope).lock(id, async () => {});
+    // The turn ends while storage still fails: the row stays queued, with
+    // the failure shown beside its Send now, and nothing is sent.
+    h.finish();
+    await releasesSettled(scope);
+    await vi.waitFor(() =>
+      expect(h.queue.snapshot()[0]?.error).toBe(
+        "Could not save queued message delivery. Try again.",
+      ),
+    );
+    expect(h.send).not.toHaveBeenCalled();
+    expect(followUpStorage(scope).load()[0]?.sending).toBe(true);
+  } finally {
+    fault.mockRestore();
+  }
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+});
