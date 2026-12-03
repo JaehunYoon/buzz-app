@@ -87,6 +87,7 @@ import {
 import { replyTarget, setReplyTarget, threadDraftKey } from "./reply-target";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
+import { stableLoadFollowUps } from "./follow-up-stable-reader-testing";
 import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
@@ -2088,6 +2089,9 @@ async function mountUploadComposer(
     requireMention?: boolean;
     /** The channel is a generated huddle room, as a legacy room's metadata shows. */
     huddle?: boolean;
+    /** People the relay's roster shows in the Solo chats it made, besides the
+     * viewer and the agents, as of each read. */
+    soloReaders?: () => readonly string[];
   } = {},
 ) {
   vi.stubGlobal(
@@ -2180,13 +2184,21 @@ async function mountUploadComposer(
                 signed(relay, {
                   kind: 39002,
                   content: "",
-                  created_at: 1700000001,
+                  // A roster that changed is a newer one.
+                  created_at:
+                    1700000001 + (options.soloReaders?.().length ?? 0),
                   tags: [
                     ["d", id],
                     ["p", create.pubkey, "", "owner"],
                     ...create.tags
                       .filter(([tag]) => tag === "p")
                       .map(([, key]) => ["p", key ?? "", "", "bot"]),
+                    ...(options.soloReaders?.() ?? []).map((key) => [
+                      "p",
+                      key,
+                      "",
+                      "member",
+                    ]),
                   ],
                 }),
               ];
@@ -3967,6 +3979,34 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(posted[0]?.content).toContain("are we still on for Thursday?");
   });
 
+  it("won't publish a question a gate kept once its Solo chat has another reader", async () => {
+    const kept: OutgoingMessage[] = [];
+    let from: RelaySession | undefined;
+    const readers: string[] = [];
+    const w = await mountViewingOnlyHoney({
+      soloReaders: () => readers,
+      gates: [
+        gate((message, session) => {
+          kept.push(message);
+          from = session;
+          return true;
+        }),
+      ],
+    });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(kept).toHaveLength(1));
+    await waitFor(() => expect(created(w)).toBe(1));
+    const message = kept[0] as OutgoingMessage;
+    const session = from as RelaySession;
+    // Someone joins the chat while the plugin holds the question.
+    readers.push(keypair().pubkey);
+    await expect(publishOutgoing(session, message)).rejects.toThrow(
+      /no longer private/,
+    );
+    await act(async () => {});
+    expect(questions(w)).toEqual([]);
+  });
+
   it("makes the chat before asking a gate, and gives the question back to the draft when the gate refuses it", async () => {
     const hold = vi.fn<SendGate["hold"]>(() => ({
       refuse: "Messages with secrets can’t be sent.",
@@ -4292,6 +4332,12 @@ it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says 
   expect(posted()).toEqual(["Q1"]);
   expect(asked()).toBe(before);
   expect(await screen.findByText(/Queued your question/)).toBeVisible();
+  // The Stable release reads saved follow-ups and sends them with no check
+  // that their chat is still private: the queued ask is not one of them, and
+  // the ordinary follow-up saved beside it still loads there.
+  expect(stableLoadFollowUps(session.scope).map((saved) => saved.text)).toEqual(
+    ["earlier follow-up"],
+  );
   // Honey finishes: the earlier follow-up goes first, and the ask waits for it.
   const done = (messageId: string) => {
     activity = {
@@ -4311,6 +4357,26 @@ it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says 
   expect(asked()).toBe(before);
   await act(async () => confirm.resolve());
   await waitFor(() => expect(asked()).toBe(before + 1));
+});
+
+it("asks in a new chat when the relay's roster shows the earlier one has another reader, though this device hadn't heard", async () => {
+  const readers: string[] = [];
+  const w = await mountViewingOnlyHoney({ soloReaders: () => readers });
+  await w.ask("Q1 first question");
+  await screen.findByText("Asked Honey in your Solo chat from #General.");
+  expect(soloChatsCreated(w)).toBe(1);
+  // Someone joins that chat; this device's roster doesn't show it yet.
+  readers.push(keypair().pubkey);
+  await w.ask("Q2 second question");
+  await waitFor(() => expect(soloChatsCreated(w)).toBe(2));
+  const chatOf = (text: string) =>
+    w.h.publish.mock.calls
+      .map(([event]) => event)
+      .find((event) => event.kind === 9 && event.content.startsWith(text))
+      ?.tags.find(([t]) => t === "h")?.[1];
+  await waitFor(() => expect(chatOf("Q2")).toBeDefined());
+  // The private question never went where the new reader would read it.
+  expect(chatOf("Q2")).not.toBe(chatOf("Q1"));
 });
 
 describe("a Solo question the relay refused to start a chat for", () => {

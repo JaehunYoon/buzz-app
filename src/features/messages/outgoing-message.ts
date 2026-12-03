@@ -4,6 +4,7 @@ import type { MentionPicks } from "../relay/messages";
 import type { RelaySession } from "../relay/session";
 import { composerToken } from "./composer-token";
 import { signMessageTokens } from "./message-tokens";
+import { soloAskBlocked } from "./solo-ask";
 
 /** A message the composer is about to publish, after its prompts and uploads.
  * Plain JSON, so a send gate can save it and hand it to `publish` later.
@@ -22,6 +23,10 @@ export type OutgoingMessage = Readonly<{
   picks: MentionPicks;
   mediaTarget?: string;
   tokens?: readonly unknown[];
+  /** Set on a question asked in a Solo chat for an agent that can't reply
+   * where it was written: it may only be published while that chat is still
+   * private to the sender and this agent. Host data to keep unchanged. */
+  soloAsk?: Readonly<{ agent: string }>;
 }>;
 
 const freeze = <T extends object>(item: T) => {
@@ -67,6 +72,17 @@ export async function publishOutgoing(
   session: RelaySession,
   message: OutgoingMessage,
 ) {
+  // A held Solo ask is published later, by a plugin, possibly after its chat
+  // opened up to someone else: the roster is read again first.
+  if (message.soloAsk) {
+    const agent = message.soloAsk.agent;
+    if (typeof agent !== "string") throw new Error("This message is invalid.");
+    const chat = await session.channelWrites.refreshMembership(
+      message.channelId,
+    );
+    const blocked = soloAskBlocked(session, chat, agent);
+    if (blocked) throw new Error(blocked);
+  }
   const tokens = (message.tokens ?? []).map((token) => {
     const valid = composerToken(token);
     if (!valid) throw new Error("This message has an invalid chip.");

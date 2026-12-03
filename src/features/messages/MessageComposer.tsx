@@ -237,7 +237,7 @@ import {
   type UnheardAgent,
 } from "./useGuestAgentMentions";
 import { guestKeys, useChannelRoles } from "../channel-members/guests";
-import { askInSolo, QuestionNotSent } from "./solo-ask";
+import { askInSolo, QuestionNotSent, soloAskChat } from "./solo-ask";
 import { ChatNotStarted } from "../relay/channel-writes";
 import {
   carryHeldDraft,
@@ -4090,6 +4090,14 @@ function Composer({
               }
             }
             if (choice === "solo" && agent && relaySession) {
+              // A question goes into an earlier ask's chat only if the
+              // relay's roster, read now, still shows it private to you and
+              // the agent: the roster on this device may be older. A chat
+              // that no longer is gets a new one. One still starting is left
+              // to askInSolo, which asks to wait.
+              const known = soloAskChat(relaySession, agent.pubkey, channelId);
+              if (known && !relaySession.channelWrites.starting(known.id))
+                await relaySession.channelWrites.refreshMembership(known.id);
               // The ordinary send's final checks: a draft another window
               // replaced while the dialog was open is never asked.
               attempt.signal.throwIfAborted();
@@ -4144,9 +4152,11 @@ function Composer({
                   ? (message, onSend) => {
                       const send = followUpMessage(relaySession, message);
                       return followUpQueue(relaySession).submit(
+                        // No `message`: a saved follow-up is read, and sent, by
+                        // an older Buzz with no check that its chat is still
+                        // private, so a queued ask is never saved as one.
                         {
                           ...message,
-                          message,
                           beforeRelease: send.beforeRelease,
                           ready: send.ready,
                           publish: send.publish,

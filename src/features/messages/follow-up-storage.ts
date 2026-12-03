@@ -24,6 +24,13 @@ export type FollowUpMessage = {
   picks: MentionPicks;
   /** The message's chips; publication signs them. */
   tokens?: readonly ComposerToken[];
+  /** A question asked from another channel for an agent that can't reply
+   * there. It may only be published into a Solo chat that is still private to
+   * the sender and this agent, with the agent able to post in it, checked from
+   * the relay's roster right before it goes out. Never saved: an older Buzz
+   * that reads saved follow-ups would send it with no such check, so a queued
+   * ask lives in memory and is kept as a question instead (see the composer). */
+  soloAsk?: { agent: string };
 };
 export type SavedFollowUp = FollowUpMessage & {
   id: string;

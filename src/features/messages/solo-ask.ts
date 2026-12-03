@@ -93,6 +93,32 @@ function privateWith(chat: ChannelSummary, viewer: string, agent: string) {
   );
 }
 
+/** Why `chat` can no longer take a question of `agent`'s asks, or nothing when
+ * it still can: it must stay private to the viewer and the agent, who must be
+ * able to post in it. Checked right before the question is published, not only
+ * when the chat was chosen, since a question can wait in a queue, and a roster
+ * can change, in between. */
+export function soloAskBlocked(
+  session: Pick<RelaySession, "viewer"> &
+    Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
+  chat: ChannelSummary,
+  agent: string,
+): string | undefined {
+  const viewer = session.viewer;
+  if (!viewer) return "Solo chats are unavailable right now.";
+  if (chat.guests?.includes(agent))
+    return "The agent can no longer reply in this Solo chat, so the question wasn’t sent.";
+  if (!chat.pending && (chat.cached || chat.metadataCached))
+    return "Buzz can’t confirm yet that this Solo chat is still private to you and the agent. Try again in a moment.";
+  if (
+    !privateWith(chat, viewer, agent) ||
+    audienceChanging(session.outbox, chat.id) ||
+    detailsUnsettled(session.channelDetails, chat.id)
+  )
+    return "This Solo chat is no longer private to you and the agent, so the question wasn’t sent.";
+  return undefined;
+}
+
 /** Commands that change who can read a chat: members added or removed, or its
  * metadata (visibility) edited. */
 const AUDIENCE_KINDS: readonly number[] = [9000, 9001, 9002];
@@ -393,6 +419,9 @@ export function askInSolo(
     attachments: [],
     picks,
     ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
+    // A plugin that keeps it publishes it later, only into a chat that is
+    // still private to you and the agent.
+    soloAsk: { agent: ask.agent.pubkey },
   };
   const consult = () => {
     try {
@@ -498,6 +527,9 @@ export function askInSolo(
           references: [],
           picks,
           ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
+          // The queue publishes it into this chat only while the chat is
+          // still private to you and the agent.
+          soloAsk: { agent: ask.agent.pubkey },
         },
         (id) => sentLater?.(id),
       )

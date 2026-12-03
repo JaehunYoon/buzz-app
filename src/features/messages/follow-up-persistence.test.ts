@@ -139,10 +139,11 @@ function fixture(
   let channel = {
     id: "chat",
     channelType: "solo",
+    visibility: "private",
     creator: viewer,
     members: [viewer, agent],
     archived: false,
-  };
+  } as Record<string, unknown>;
   let rosterStatus = "ready";
   let channelVisible = true;
   const channelListeners = new Set<() => void>();
@@ -261,10 +262,15 @@ function fixture(
     deny() {
       channel = { ...channel, members: [viewer] };
     },
-    enqueue(value = message) {
+    /** The relay's roster for the chat changes: someone joins, or the agent
+     * becomes Viewing only. */
+    change(roster: Record<string, unknown>) {
+      channel = { ...channel, ...roster };
+    },
+    enqueue(value = message, saved = true) {
       queue.submit({
         ...value,
-        message: value,
+        ...(saved ? { message: value } : {}),
         ...followUpMessage(session, value),
       });
       return queue.snapshot().at(-1)?.id ?? "missing";
@@ -416,6 +422,33 @@ it("revalidates restored recipients and retains the payload on denial", async ()
   );
   expect(restarted.send).not.toHaveBeenCalled();
   expect(followUpStorage(scope).load()).toHaveLength(1);
+});
+
+it("holds a queued Solo ask back, with its question kept, while its chat is shared or its agent can't post, and sends it once it is private again", async () => {
+  const h = fixture();
+  // An ask is never saved as a follow-up: an older Buzz would restore and
+  // send it with no check that its chat is still private.
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  expect(followUpStorage(scope).load()).toEqual([]);
+  // The chat gained a reader while the question waited.
+  h.change({ members: [viewer, agent, "e".repeat(64)] });
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toContain("no longer private"),
+  );
+  // Or the agent was made Viewing only.
+  h.change({ members: [viewer, agent], guests: [agent] });
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toContain("can no longer reply"),
+  );
+  expect(h.send).not.toHaveBeenCalled();
+  // The question is still there to retry.
+  expect(h.queue.snapshot()).toHaveLength(1);
+  // The roster is as it was asked for: the same question goes out, once.
+  h.change({ guests: undefined });
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
 });
 
 it("checks compaction again after fresh membership validation", async () => {

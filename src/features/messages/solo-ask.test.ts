@@ -156,6 +156,25 @@ it("starts one Solo chat for the first ask from a channel, and continues it for 
   expect(f.send.mock.lastCall?.[0]).toBe(first.channelId);
 });
 
+it("hands a question for an existing chat to the follow-up queue bound to that chat staying private to the viewer and the agent", () => {
+  const f = fakeSession();
+  askInSolo(f.session, ask());
+  const queue = vi.fn(() => undefined);
+  const second = askInSolo(
+    f.session,
+    ask({ question: "And the venue?" }),
+    undefined,
+    queue,
+  );
+  expect(second).toMatchObject({ reused: true, queued: true });
+  // What the queue saves and publishes later carries the requirement, so a
+  // wait or a restart can't send it into a chat that has since opened up.
+  expect(queue.mock.calls[0]?.[0]).toMatchObject({
+    recipients: [agent],
+    soloAsk: { agent },
+  });
+});
+
 it("finds the chat by its agent and source channel, not its name", () => {
   const f = fakeSession();
   const first = askInSolo(f.session, ask());
