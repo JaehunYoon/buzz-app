@@ -76,7 +76,59 @@ async function conversationMessages(
         cutoff,
       ) < 0,
   );
-  const ids = earlier.map((message) => message.id);
+  return (
+    await projectMessages(
+      channelId,
+      earlier,
+      read,
+      profiles,
+      signingAuthority,
+      event,
+    )
+  )
+    .filter(({ message }) =>
+      root
+        ? !!conversation.sourceRoot ||
+          message.id === root ||
+          message.threadRootId === root
+        : !!event || !message.threadRootId,
+    )
+    .slice(-50)
+    .map(({ message, original, revision }) =>
+      withNames(
+        {
+          id: message.id,
+          pubkey: message.authorId,
+          created_at: message.createdAt,
+          ...contentFields(
+            message.sourceContent ?? message.content,
+            editedTags(
+              original?.tags ?? [],
+              revision?.tags ?? [],
+              (message.emoji ?? []).map(({ shortcode, url }) => [
+                "emoji",
+                shortcode,
+                url,
+              ]),
+            ),
+          ),
+        },
+        profiles?.authorNames?.(message.authorId),
+      ),
+    );
+}
+
+async function projectMessages(
+  channelId: string,
+  events: readonly EventData[],
+  read: (filters: readonly ReadFilter[]) => Promise<readonly EventData[]>,
+  profiles:
+    | Pick<AgentReads, "profiles" | "profile" | "authorNames">
+    | undefined,
+  signingAuthority: string | undefined,
+  event?: EventData,
+) {
+  const ids = events.map((message) => message.id);
   const changes = ids.length
     ? await read([
         {
@@ -89,16 +141,16 @@ async function conversationMessages(
     : [];
   const owners = new Map<string, { owner: string; profile: RelayEvent }>();
   const authors = [
-    ...new Set(found.map((item) => messageAuthor(item, signingAuthority))),
+    ...new Set(events.map((item) => messageAuthor(item, signingAuthority))),
   ];
-  if (profiles && found.length)
+  if (profiles && events.length)
     // The event's author too, so the turn can name them beside its pubkey.
     await profiles
       .profiles([...new Set([...(event ? [event.pubkey] : []), ...authors])])
       .catch(() => {});
   // With no history, only the name is wanted, which a slow read can skip.
   else if (event) await readAuthorNames(profiles, [event]);
-  if (profiles && found.length) {
+  if (profiles && events.length) {
     await Promise.all(
       authors.map(async (author) => {
         const profile = profiles.profile(author);
@@ -109,8 +161,8 @@ async function conversationMessages(
       }),
     );
   }
-  const raw = new Map([...earlier, ...changes].map((item) => [item.id, item]));
-  return foldMessages(channelId, "", [...earlier, ...changes], {
+  const raw = new Map([...events, ...changes].map((item) => [item.id, item]));
+  return foldMessages(channelId, "", [...events, ...changes], {
     includeReplies: true,
     signingAuthority,
     agentOwner: (author) => {
@@ -119,37 +171,11 @@ async function conversationMessages(
         ? verified.owner
         : undefined;
     },
-  })
-    .filter((message) =>
-      root
-        ? !!conversation.sourceRoot ||
-          message.id === root ||
-          message.threadRootId === root
-        : !!event || !message.threadRootId,
-    )
-    .slice(-50)
-    .map((message) =>
-      withNames(
-        {
-          id: message.id,
-          pubkey: message.authorId,
-          created_at: message.createdAt,
-          ...contentFields(
-            message.sourceContent ?? message.content,
-            editedTags(
-              raw.get(message.id)?.tags ?? [],
-              raw.get(message.editId ?? message.id)?.tags ?? [],
-              (message.emoji ?? []).map(({ shortcode, url }) => [
-                "emoji",
-                shortcode,
-                url,
-              ]),
-            ),
-          ),
-        },
-        profiles?.authorNames?.(message.authorId),
-      ),
-    );
+  }).map((message) => ({
+    message,
+    original: raw.get(message.id),
+    revision: raw.get(message.editId ?? message.id),
+  }));
 }
 
 export async function conversationHistory(
@@ -186,12 +212,83 @@ export async function recentVoiceHistory(
     reads,
     reads.workflowAuthority(),
   );
-  return messages.slice(-20).map((message) => ({
+  return messages
+    .slice(-20)
+    .map((message) => voiceMessage(message, reads, conversation.channelId));
+}
+
+function voiceMessage(
+  message: Pick<EventData, "id" | "pubkey" | "content">,
+  reads: AgentReads,
+  channelId?: string,
+) {
+  return {
+    id: message.id,
+    ...(channelId && {
+      conversation: (reads.channelLabel(channelId)?.name ?? channelId).slice(
+        0,
+        100,
+      ),
+    }),
     speaker: (
       reads.authorNames?.(message.pubkey)?.display_name ||
       reads.name(message.pubkey) ||
       "Unnamed speaker"
     ).slice(0, 100),
     text: message.content.slice(0, 400),
-  }));
+  };
+}
+
+export async function readVoiceSessionMessages(
+  ids: readonly string[],
+  reads: AgentReads,
+  signal: AbortSignal,
+) {
+  if (!ids.length) return [];
+  const events = await reads.read(
+    [{ kinds: [9, 40002], ids, limit: ids.length }],
+    signal,
+  );
+  const wanted = new Set(ids);
+  const byChannel = new Map<string, EventData[]>();
+  for (const event of events) {
+    const channelId = event.tags.find(([name]) => name === "h")?.[1];
+    if (!channelId || !wanted.has(event.id)) continue;
+    if (event.kind !== 9 && event.kind !== 40002) continue;
+    const channel = byChannel.get(channelId) ?? [];
+    channel.push(event);
+    byChannel.set(channelId, channel);
+  }
+  const messages = await Promise.all(
+    [...byChannel].map(async ([channelId, channel]) =>
+      (
+        await projectMessages(
+          channelId,
+          channel,
+          (filters) => reads.read(filters, signal),
+          reads,
+          reads.workflowAuthority(),
+        )
+      ).flatMap(({ message }) => {
+        const content = message.sourceContent ?? message.content;
+        return content.trim()
+          ? [
+              {
+                order: message,
+                context: voiceMessage(
+                  { id: message.id, pubkey: message.authorId, content },
+                  reads,
+                  channelId,
+                ),
+              },
+            ]
+          : [];
+      }),
+    ),
+  );
+  return messages
+    .flat()
+    .sort((a, b) => compareMessages(a.order, b.order))
+    .slice(-20)
+    .map(({ context }) => context);
 }
