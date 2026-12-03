@@ -5,6 +5,7 @@ import {
   communityShareLink,
   isBuzzLink,
   parseBuzzLink,
+  ownCommunityLink,
   parseCommunityShareLink,
 } from "./buzz-links";
 import { deepLinkStep } from "./deep-links";
@@ -597,4 +598,18 @@ it("reads only well-formed shared /open/ links", () => {
     origin: "https://other.example:8443",
     link: `buzz://message?channel=general&id=${id}`,
   });
+});
+
+it("unwraps only a shared link to the given community", () => {
+  const own = "https://community.example/open/channel/general";
+  expect(ownCommunityLink(own, "https://community.example")).toBe(
+    "buzz://channel/general",
+  );
+  // Another community's link, a non-shared link or no community stay as they are.
+  for (const [href, origin] of [
+    ["https://other.example/open/channel/general", "https://community.example"],
+    ["https://community.example/docs/open", "https://community.example"],
+    [own, undefined],
+  ] as const)
+    expect(ownCommunityLink(href, origin), href).toBeUndefined();
 });

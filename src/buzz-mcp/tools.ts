@@ -2308,7 +2308,13 @@ class Tools {
    * or a channel's ID or name (optionally #name). */
   async place(value: string) {
     const v = value.trim();
-    const link = parseBuzzLink(v);
+    // A shared https link names its community; another's ids mean nothing here.
+    const shared = parseCommunityShareLink(v);
+    if (shared && shared.origin !== this.client.community)
+      throw new Error(
+        "That is a link to another community; this agent reads only its own.",
+      );
+    const link = parseBuzzLink(shared?.link ?? v);
     if (link?.format === "legacy") return this.placeOf(link.channelId);
     if (v.startsWith("@")) {
       const person = await this.author(v.slice(1));

@@ -246,6 +246,20 @@ it("copies the whole message or the captured highlight independently", async () 
   expect(controller.quote).not.toHaveBeenCalled();
 });
 
+it("copies a rewritten link's authored https link, not its in-app href", async () => {
+  const user = userEvent.setup();
+  const copy = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue();
+  const { open, link } = setup();
+  const shared = "https://relay.example/open/channel/general";
+  link.setAttribute("href", "buzz://channel/general");
+  link.setAttribute("data-shared-href", shared);
+  open();
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Copy link URL" }),
+  );
+  expect(copy).toHaveBeenCalledExactlyOnceWith(shared);
+});
+
 it.each(["another row", "both rows", "ends at row start"])(
   "limits overflow highlight actions to contributing rows: %s",
   async (mode) => {

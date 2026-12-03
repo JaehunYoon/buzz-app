@@ -40,6 +40,21 @@ const client = () =>
   });
 const message = signed(owner, { kind: 9, content: "hi", tags: [["h", "c"]] });
 
+it("reads a shared https link to its own community", async () => {
+  response = () => [message];
+  expect(client().community).toBe("https://relay.test");
+  await expect(
+    callTool(client(), { channel: "c" }, "read", {
+      message_url: `https://relay.test/open/message?channel=c&id=${message.id}`,
+    }),
+  ).resolves.toContain("hi");
+  await expect(
+    callTool(client(), { channel: "c" }, "read", {
+      message_url: `https://other.test/open/message?channel=c&id=${message.id}`,
+    }),
+  ).rejects.toThrow("another community");
+});
+
 it("returns verified events from a query", async () => {
   response = () => [message];
   expect(await client().query([{ kinds: [9] }])).toMatchObject([

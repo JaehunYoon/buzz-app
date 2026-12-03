@@ -17,6 +17,7 @@ import type {
 import type { NavigationScope } from "../../features/navigation/targets";
 import {
   buzzLinkTarget,
+  communityShareLink,
   isBuzzLink,
 } from "../../features/navigation/buzz-links";
 import { useRelayConnection, useChannelList } from "../../features/relay/react";
@@ -376,7 +377,7 @@ function Destination({
               : detail.entity.name}
           </h1>
         </div>
-        {route && <CopyLink route={route} />}
+        {route && <CopyLink route={route} origin={scope.communityOrigin} />}
       </header>
       {detail.item && (
         <Button variant="link" onClick={() => go(base)}>
@@ -626,8 +627,10 @@ function GitContent({
     </>
   );
 }
-function CopyLink({ route }: { route: EntityRoute }) {
+function CopyLink({ route, origin }: { route: EntityRoute; origin: string }) {
   const [status, setStatus] = useState("");
+  const inApp = entityHref(route);
+  const link = communityShareLink(inApp, origin) ?? inApp;
   return (
     <div>
       <IconButton
@@ -636,7 +639,7 @@ function CopyLink({ route }: { route: EntityRoute }) {
         title="Copy link"
         icon={<CopyIcon size={18} />}
         onClick={() =>
-          void writeClipboardText(entityHref(route)).then(
+          void writeClipboardText(link).then(
             () => setStatus("Link copied"),
             () => setStatus("Could not copy link"),
           )

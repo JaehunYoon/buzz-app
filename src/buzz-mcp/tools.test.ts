@@ -1438,6 +1438,24 @@ it("reads a shared https link only from the community it names", async () => {
   ).rejects.toThrow("another community");
 });
 
+it("searches in a shared https channel link only from its own community", async () => {
+  const { client } = fake([metadata("other", "ops")]);
+  ranking(client, () => []);
+  await search(client, {
+    q: "deploy",
+    in: "https://relay.example/open/channel/other",
+  });
+  expect(client.query).toHaveBeenCalledWith([
+    expect.objectContaining({ search: "deploy", "#h": ["other"] }),
+  ]);
+  await expect(
+    search(client, {
+      q: "deploy",
+      in: "https://other.example/open/channel/other",
+    }),
+  ).rejects.toThrow("another community");
+});
+
 const reply = (id: string, created_at: number) =>
   event({
     id,

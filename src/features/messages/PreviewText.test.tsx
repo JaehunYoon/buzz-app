@@ -344,6 +344,32 @@ it("does not prepare a body without signed mentions or channel links", () => {
   expect(renderedProfileMentionParts).not.toHaveBeenCalled();
 });
 
+it("names a channel this community's shared https link reads as, not another community's", () => {
+  const joined = {
+    ...session,
+    scope: `https://relay.example:${viewer}`,
+    channels: {
+      list: () => ({
+        channels: [{ id: "beta", name: "Beta", channelType: "stream" }],
+      }),
+      subscribeList: () => () => {},
+    },
+  } as unknown as RelaySession;
+  const body =
+    "see https://relay.example/open/channel/beta and https://other.example/open/channel/beta";
+  const { container } = render(
+    <PreviewText
+      text={messagePreview(body)}
+      mentions={{ content: body, mentions: [] }}
+      session={joined}
+      channelId="room"
+    />,
+  );
+  expect(container).toHaveTextContent(
+    "see #Beta and https://other.example/open/channel/beta",
+  );
+});
+
 it("names joined channels a link reads as, as the conversation does", () => {
   const joined = {
     ...session,

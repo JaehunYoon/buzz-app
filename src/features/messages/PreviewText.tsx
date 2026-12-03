@@ -12,11 +12,16 @@ import {
   LinkContentContext,
 } from "../conversation/LinkLabelContext";
 import { useChannelIdentityNames } from "../identity-names/react";
-import { buzzLinkKind, parseBuzzLink } from "../navigation/buzz-links";
+import {
+  buzzLinkKind,
+  ownCommunityLink,
+  parseBuzzLink,
+} from "../navigation/buzz-links";
 import { spoilerText } from "../notifications/content";
 import { profileKey } from "../profiles/target";
 import { PROFILE_CACHE_BASE } from "../relay/budget";
 import type { ChannelMessage, Profile } from "../relay/contracts";
+import { splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
 import { MatchedLabel } from "../search/MatchedLabel";
 import { linkedSoloChatName } from "../solo/labels";
@@ -184,6 +189,7 @@ function flatParts(
   content: string,
   seams: readonly number[] | undefined,
   labels: Labels,
+  communityOrigin: string | undefined,
 ): Part[] | undefined {
   if (content.length > LONGEST_BODY) return undefined;
   const prepared = preparedMarkdown(content);
@@ -207,8 +213,10 @@ function flatParts(
       limit: Number.POSITIVE_INFINITY,
       // The part reads as the URL, as the surface's own flattened text does.
       link: (url) => {
-        if (!channelLink(url)) return undefined;
-        protectedContent.parts.push({ text: url, target: url });
+        // This community's shared https link reads as the Buzz link it is.
+        const target = ownCommunityLink(url, communityOrigin) ?? url;
+        if (!channelLink(target)) return undefined;
+        protectedContent.parts.push({ text: url, target });
         return `${protectedContent.prefix}${protectedContent.parts.length - 1}${placeholder.end}`;
       },
     },
@@ -307,6 +315,9 @@ export function PreviewText({
   const resolveName = useChannelIdentityNames(session, channelId);
   const shown = useNearScreen();
   const { content, edited, attachmentSeams: seams } = mentions;
+  const communityOrigin = session?.scope
+    ? splitPartition(session.scope)?.communityOrigin
+    : undefined;
   // Binding reruns only when what it reads changes: the body and the names
   // its identities bind by, not every profile the directory loads.
   const labels = JSON.stringify(
@@ -319,14 +330,37 @@ export function PreviewText({
     if (!shown.near) return [{ text }];
     const parsed: Labels = edited ? [] : JSON.parse(labels);
     const named = parsed.length > 0 && mayName(text, parsed);
-    if (!named && !/buzz:\/\//i.test(text)) return [{ text }];
+    if (
+      !named &&
+      !/buzz:\/\//i.test(text) &&
+      !(communityOrigin && /\/open\//i.test(text))
+    )
+      return [{ text }];
     const bound = named ? parsed : [];
-    const key = JSON.stringify([bound, seams, content, full, text, start]);
+    const key = JSON.stringify([
+      bound,
+      seams,
+      content,
+      full,
+      text,
+      start,
+      communityOrigin,
+    ]);
     return recentParts(key, () => {
-      const flat = flatParts(content, seams, bound);
+      const flat = flatParts(content, seams, bound, communityOrigin);
       return (flat && previewParts(flat, full, text, start)) ?? [{ text }];
     });
-  }, [shown.near, edited, labels, content, seams, full, text, start]);
+  }, [
+    shown.near,
+    edited,
+    labels,
+    content,
+    seams,
+    full,
+    text,
+    start,
+    communityOrigin,
+  ]);
   // Code points before each part, as `matches` count them.
   let point = 0;
   const shownParts = parts.map((part) => {

@@ -25,6 +25,7 @@ import {
 import {
   BrowserIcon,
   CopyIcon,
+  LinkIcon,
   ThreadIcon,
 } from "../../shared/design-system/icons";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
@@ -266,7 +267,10 @@ export function MessageLink({
           rootId: destination.threadRootId ?? destination.messageId,
         }
       : undefined;
-  const menu = active && interactive && (external || !!thread);
+  // A rewritten link's native menu would copy its in-app href, not the
+  // authored link, so it gets this menu too.
+  const rewritten = sharedUrl !== url;
+  const menu = active && interactive && (external || !!thread || rewritten);
   async function copy() {
     if (!active || busy.current) return;
     busy.current = true;
@@ -366,7 +370,7 @@ export function MessageLink({
           withheld && !preview
             ? previewFailures.withheld
             : !preview && !named
-              ? url
+              ? sharedUrl
               : undefined
         }
         className={entry?.className}
@@ -540,7 +544,7 @@ export function MessageLink({
               </MenuIcon>
               Open link
             </MenuItem>
-          ) : (
+          ) : external ? (
             <MenuLinkItem
               href={url}
               target="_blank"
@@ -552,6 +556,18 @@ export function MessageLink({
               </MenuIcon>
               Open in browser
             </MenuLinkItem>
+          ) : (
+            <MenuItem
+              disabled={withheld}
+              onClick={() => {
+                if (active && !withheld) openInternal();
+              }}
+            >
+              <MenuIcon>
+                <LinkIcon size={16} />
+              </MenuIcon>
+              Open link
+            </MenuItem>
           )}
           <MenuItem disabled={copying} onClick={() => void copy()}>
             <MenuIcon>

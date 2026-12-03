@@ -209,6 +209,49 @@ it.each(["buzz://channel/alpha", threadLink])(
   },
 );
 
+it.each(["buzz://channel/alpha", threadLink])(
+  "gives a rewritten shared link %s a menu that opens it in Buzz and copies the authored link",
+  async (target) => {
+    const user = userEvent.setup();
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue();
+    const onOpenLink = vi.fn(() => true);
+    const shared = `https://relay.example/open/${target.slice("buzz://".length)}`;
+    render(
+      <ToastProvider>
+        <MessageLink
+          url={target}
+          sharedUrl={shared}
+          registry={undefined}
+          onOpenLink={onOpenLink}
+        />
+      </ToastProvider>,
+    );
+    const anchor = screen.getByRole("link");
+    // The tooltip shows what Copy link hands out, not the in-app form.
+    expect(anchor).toHaveAttribute("title", shared);
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+    });
+    fireEvent(anchor, event);
+    // The native menu would copy the anchor's in-app href.
+    expect(event.defaultPrevented).toBe(true);
+    await screen.findByRole("menu");
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Open link", "Copy link"]);
+    await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
+    await waitFor(() => expect(write).toHaveBeenCalledWith(shared));
+    fireEvent.contextMenu(anchor);
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Open link" }),
+    );
+    expect(onOpenLink).toHaveBeenCalledWith(target);
+  },
+);
+
 it("opens a message link's thread in a tab from its context menu, else as a click would", async () => {
   const user = userEvent.setup();
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();

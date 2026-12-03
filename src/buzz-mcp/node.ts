@@ -13,6 +13,7 @@ import { decrypt, encrypt, getConversationKey } from "nostr-tools/nip44";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import { hexToBytes } from "nostr-tools/utils";
 import { CANVAS_MAX_EVENT_BYTES } from "../features/channel-templates/canvas-limits.ts";
+import { relayCommunityOrigin } from "../features/communities/destination";
 import { eventsDto } from "../features/relay/events";
 import {
   effectiveEditDto,
@@ -171,6 +172,7 @@ export function nodeClient(
   return {
     pubkey,
     key: pubkey,
+    community: relayCommunityOrigin(options.relay),
     query: async (filters, { signal } = {}) =>
       eventsDto(await request("/query", JSON.stringify(filters), signal)),
     async effectiveEdit(id, channel) {

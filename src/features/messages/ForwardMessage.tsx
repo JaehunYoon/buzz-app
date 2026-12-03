@@ -39,6 +39,7 @@ import {
   useVerifiedNames,
   withVerifiedNames,
 } from "../profiles/useVerifiedNames";
+import { communityShareLink } from "../navigation/buzz-links";
 import type { Navigation } from "../navigation/controller";
 import type { OpenTarget } from "../navigation/targets";
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
@@ -423,7 +424,10 @@ function ForwardMessageDialog({
   const forwardCopy = useCopyFeedback();
   const linkCopy = useCopyFeedback();
   const copyLink = async () => {
-    const link = `buzz://message?${new URLSearchParams({ channel: source.channelId, id: source.forward })}`;
+    const inApp = `buzz://message?${new URLSearchParams({ channel: source.channelId, id: source.forward })}`;
+    const link =
+      communityShareLink(inApp, splitPartition(scope)?.communityOrigin) ??
+      inApp;
     if ((await linkCopy.copy(() => writeClipboardText(link))) === "failed")
       setError("Couldn’t copy the link. Try again.");
   };

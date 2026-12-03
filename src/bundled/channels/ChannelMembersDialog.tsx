@@ -69,6 +69,7 @@ import {
 } from "../../features/channel-members/members";
 import { ownSolo, soloShareDisclosure } from "../../features/solo/labels";
 import { soloChatLink } from "../../features/solo/share";
+import { communityShareLink } from "../../features/navigation/buzz-links";
 import {
   canonicalPublicKey,
   formatPublicKey,
@@ -2025,8 +2026,14 @@ export function ChannelMembersDialog({
     (person) => person.pubkey === highlight.active,
   );
 
-  const copyLink =
+  const inAppLink =
     shareLink ?? (memberActions ? undefined : soloChatLink(channelId));
+  // The https form names this community, so it opens from anywhere.
+  const copyLink =
+    communityShareLink(
+      inAppLink,
+      splitPartition(session.scope)?.communityOrigin,
+    ) ?? inAppLink;
   const copy = async () => {
     if (!copyLink) return;
     try {

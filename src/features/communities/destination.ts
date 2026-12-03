@@ -81,6 +81,23 @@ export function communityDestination(
   return { id, url, name: new URL(url).host };
 }
 
+/** The https origin of the community a relay URL names, or `undefined` when
+ * it names none. A local `ws://` or `http://` relay keeps its http origin. */
+export function relayCommunityOrigin(relay: string) {
+  try {
+    return communityDestination(relay).url;
+  } catch {
+    try {
+      const url = new URL(relay);
+      return url.protocol === "ws:" || url.protocol === "http:"
+        ? `http://${url.host}`
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+}
+
 /** The account service's spelling of a destination: `wss://host[:port]` with a
  * lowercase host, no default port and no trailing slash. Aliases resolve to
  * their origin first, so a device-local ID never leaves the device. */

@@ -546,10 +546,14 @@ function MessageActionBarControls({
               event.stopPropagation();
               selectedAtPress.current = undefined;
               setSelection(quote);
+              const anchor = (
+                event.target as Element
+              ).closest<HTMLAnchorElement>("a[data-link-label]");
+              // A rewritten link keeps the authored link beside its in-app href.
               setContextLink(
-                (event.target as Element)
-                  .closest<HTMLAnchorElement>("a[data-link-label]")
-                  ?.getAttribute("href") ?? undefined,
+                anchor?.getAttribute("data-shared-href") ??
+                  anchor?.getAttribute("href") ??
+                  undefined,
               );
               setHandingOffFocus(false);
               afterClose.current = undefined;

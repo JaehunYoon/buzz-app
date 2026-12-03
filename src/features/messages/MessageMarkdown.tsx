@@ -13,10 +13,7 @@ import {
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "./composer-session";
 import { MessageLink } from "../conversation/MessageLink";
-import {
-  parseBuzzLink,
-  parseCommunityShareLink,
-} from "../navigation/buzz-links";
+import { parseBuzzLink, ownCommunityLink } from "../navigation/buzz-links";
 import { splitPartition } from "../relay/partition";
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { labelText } from "./label-text";
@@ -657,9 +654,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     const renderLink = (href: string, label?: string, children?: ReactNode) => {
       // A shared https link to this community renders and opens as its
       // `buzz://` link; any other community's stays a web link.
-      const shared = parseCommunityShareLink(href);
-      const url =
-        shared && shared.origin === communityOrigin ? shared.link : href;
+      const url = ownCommunityLink(href, communityOrigin || undefined) ?? href;
       const channel = channelForLink(url, directory.channels);
       return (
         <MessageLink

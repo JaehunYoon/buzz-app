@@ -325,6 +325,17 @@ export function parseCommunityShareLink(
   }
 }
 
+/** The `buzz://` link `href` stands for when it is a shared https link to
+ * community `origin`, which renders and opens in Buzz; `undefined` for any
+ * other link, including another community's. */
+export function ownCommunityLink(
+  href: string,
+  origin: string | undefined,
+): string | undefined {
+  const shared = origin ? parseCommunityShareLink(href) : null;
+  return shared && shared.origin === origin ? shared.link : undefined;
+}
+
 /** A settings link's target; it has no community scope. */
 export const settingsTarget = ({
   section,

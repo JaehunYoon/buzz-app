@@ -30,7 +30,11 @@ import {
 } from "../../features/relay/message-content";
 import { ReadError } from "../../features/relay/errors";
 import type { LiveCallbacks } from "../../features/relay/live";
-import { entityTarget, type EntityRoute } from "../../features/repos/routes";
+import {
+  entityHref,
+  entityTarget,
+  type EntityRoute,
+} from "../../features/repos/routes";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { GitSnapshot } from "../../features/repos/git";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
@@ -303,6 +307,13 @@ it.each([
       screen.getByRole("heading", { name: heading, level: 1 }),
     ).toHaveFocus();
     await expect(t.promise).resolves.toEqual({ status: "opened" });
+    // Copy link hands out the community's https form of the in-app link.
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Copy link" }));
+    await screen.findByText("Link copied");
+    expect(await navigator.clipboard.readText()).toBe(
+      `https://community.example/open/${entityHref(route).slice("buzz://".length)}`,
+    );
   },
 );
 it.each([
