@@ -216,7 +216,7 @@ with one audio track and an `oai-events` data channel, and transcript delivery.
 With `ctx.speech.connect`, your plugin owns the peer, its tracks and channels,
 and transcript delivery. Check that `ctx.speech.connect` exists before using it.
 Pass a `SpeechOffer` with the peer's SDP and optional community and session limit,
-plus an optional abort signal. Buzz routes the offer to the selected provider
+plus an abort signal. Buzz routes the offer to the selected provider
 and returns its answer without opening the microphone. A provider answers the
 offer in either flow.
 `ctx.speech.registerProvider({ id, label, description, status, subscribe,
