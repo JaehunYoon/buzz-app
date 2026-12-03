@@ -2,6 +2,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { RelaySession } from "../relay/session";
+import { FORWARD_EMOJI_FRESH_MS } from "../relay/emoji-directory";
 import { settleEmojiCheck } from "./resolve-forward";
 import { useForwardEmojiCheck } from "./use-forward-emoji-check";
 
@@ -56,7 +57,27 @@ it("huddle composer: a permanent failure or a fresh catalog answers at once; abo
   controller.abort();
   await expect(waiting).rejects.toThrow();
 });
-it("huddle composer: gives up after its bound and lets forwardProblem report", async () => {
+it("huddle composer: with no bound, a late result still arrives", async () => {
+  vi.useFakeTimers();
+  try {
+    const { emoji, session } = catalog();
+    let done = false;
+    const settled = settleEmojiCheck(
+      session,
+      new AbortController().signal,
+    ).then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(done).toBe(false);
+    emoji.change(ready());
+    await settled;
+    expect(done).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("queued follow-up: gives up after its bound and lets forwardProblem report", async () => {
   vi.useFakeTimers();
   try {
     const { session } = catalog();
@@ -90,4 +111,22 @@ it("dialog and attached composer: verify once per opened forward, re-render on c
   const none = catalog();
   renderHook(() => useForwardEmojiCheck(none.session, false));
   expect(none.emoji.verify).not.toHaveBeenCalled();
+});
+it("an open forward re-verifies once its confirmation goes stale", () => {
+  vi.useFakeTimers();
+  try {
+    const { emoji, session } = catalog(ready());
+    renderHook(() => useForwardEmojiCheck(session, true));
+    expect(emoji.verify).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(FORWARD_EMOJI_FRESH_MS - 1);
+    expect(emoji.verify).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(2);
+    expect(emoji.verify).toHaveBeenCalledTimes(2);
+    // Each new confirmation schedules the next recheck.
+    act(() => emoji.change(ready()));
+    vi.advanceTimersByTime(FORWARD_EMOJI_FRESH_MS + 1);
+    expect(emoji.verify).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });

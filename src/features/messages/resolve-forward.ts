@@ -17,11 +17,14 @@ export function prepareForwardSource(
   };
 }
 
-/** Resolve in the owning authorized session, including for detached composers. */
+/** Resolve in the owning authorized session, including for detached composers.
+ * `emojiTimeoutMs` bounds the custom emoji check for a caller whose signal
+ * never aborts; without it the check waits for its result. */
 export async function resolveForward(
   session: RelaySession,
   value: ForwardReference,
   signal: AbortSignal,
+  emojiTimeoutMs?: number,
 ) {
   const reference = forwardReference(value);
   if (
@@ -84,7 +87,7 @@ export async function resolveForward(
     // A detached composer keeps this one answer, so settle the custom emoji
     // check first rather than returning a transient "checking".
     if (prepared.snapshot.emoji?.length)
-      await settleEmojiCheck(session, signal);
+      await settleEmojiCheck(session, signal, emojiTimeoutMs);
     return {
       row: prepared.row,
       name,
@@ -103,15 +106,20 @@ export async function resolveForward(
 }
 export type ResolvedForward = Awaited<ReturnType<typeof resolveForward>>;
 
-/** Verify the community emoji catalog, then wait (bounded) until it is
- * confirmed or has failed for good; transient failures keep the catalog's
- * own backoff. Resolves either way: forwardProblem reports the outcome. */
+/** Verify the community emoji catalog, then wait until this check confirms
+ * it or fails for good; transient failures keep the catalog's own backoff.
+ * No deadline by default: a detached composer keeps this one answer, so it
+ * waits for the late result rather than caching a timeout; unmount or a new
+ * paste aborts. A `timeoutMs` deadline resolves with the check unsettled, so
+ * forwardProblem reports "checking". Resolves either way. */
 export async function settleEmojiCheck(
   session: RelaySession,
   signal: AbortSignal,
-  timeoutMs = 15_000,
+  timeoutMs?: number,
 ) {
   const emoji = session.emoji;
+  // verify() withdraws earlier confirmations, so any confirmation seen after
+  // it is this check's own read.
   const settled = () => {
     const state = emoji.snapshot();
     return (
@@ -122,6 +130,7 @@ export async function settleEmojiCheck(
       (!!state.error && !state.transient)
     );
   };
+  signal.throwIfAborted();
   void emoji.verify();
   if (settled()) return;
   await new Promise<void>((resolve) => {
@@ -131,7 +140,8 @@ export async function settleEmojiCheck(
       signal.removeEventListener("abort", done);
       resolve();
     };
-    const timer = setTimeout(done, timeoutMs);
+    const timer =
+      timeoutMs === undefined ? undefined : setTimeout(done, timeoutMs);
     const stop = emoji.subscribe(() => {
       if (settled()) done();
     });

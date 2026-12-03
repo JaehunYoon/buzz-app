@@ -25,10 +25,12 @@ export function followUpMessage(
     },
     async beforeRelease() {
       if (message.forward)
+        // This release cannot be cancelled, so bound the emoji check.
         source = await resolveForward(
           session,
           message.forward,
           new AbortController().signal,
+          15_000,
         );
       const channel = await session.channelWrites.refreshMembership(
         message.channelId,
