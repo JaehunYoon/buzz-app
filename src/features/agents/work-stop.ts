@@ -5,6 +5,7 @@ import type { LocalWork } from "./local-activity";
 import { localWorkRoot } from "./local-activity";
 import { activityTranscript } from "./activity-transcript";
 import { followUpQueue } from "../messages/follow-up-queue";
+import { followUpRelease } from "../messages/follow-up-release";
 
 export type WorkStopAgents = Pick<Agents, "interruptible" | "interrupt">;
 export type WorkStop = {
@@ -23,10 +24,13 @@ type Scope = {
    * chat's queued follow-ups. A thread's Stop leaves them alone. */
   topLevel?: boolean;
 };
-/** Pauses a chat's queued follow-ups for a top-level Stop. */
+/** Pauses a chat's queued follow-ups for a top-level Stop. Until saved
+ * pauses ship, Stop leaves queued follow-ups as they are. */
 export const queuePause =
   (session: RelaySession | undefined) => (channelId: string) =>
-    session ? followUpQueue(session).pause(channelId) : Promise.resolve();
+    session && followUpRelease.durableIntents
+      ? followUpQueue(session).pause(channelId)
+      : Promise.resolve();
 type Activity = RelaySession["agentActivity"];
 
 /**

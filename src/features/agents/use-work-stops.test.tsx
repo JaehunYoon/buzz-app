@@ -9,6 +9,10 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { useWorkStops } from "./use-work-stops";
 import type { WorkStop } from "./work-stop";
+import { enableFollowUpRelease } from "../messages/follow-up-release-testing";
+
+// These tests cover the queue as it ships once both switches are on.
+enableFollowUpRelease();
 
 const notify = vi.hoisted(() => vi.fn());
 vi.mock("../../shared/design-system/ui/Toast", () => ({

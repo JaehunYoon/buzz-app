@@ -58,21 +58,30 @@ describe("ownAgentDmPending", () => {
       selectable: { pubkey: string; managed?: boolean }[];
     },
     profiles: Parameters<typeof ownAgentDmPending>[3] = new Map(),
+    metadata: (pubkey: string) => boolean = () => false,
   ) =>
     ownAgentDmPending(
       channel,
       viewer,
       choices as unknown as Parameters<typeof ownAgentDmPending>[2],
       profiles,
+      metadata,
     );
   it("waits while discovery runs and the other member is not a known person", () => {
     expect(pending(dm, loading)).toBe(true);
-    expect(pending(dm, loading, new Map([[other, { isAgent: true }]]))).toBe(
-      true,
+    expect(
+      pending(dm, loading, new Map([[other, { isAgent: true }]]), () => true),
+    ).toBe(true);
+  });
+  it("does not take a name that arrives before the profile for a person", () => {
+    // A verified name can be shown before the kind-0 profile loads.
+    expect(pending(dm, loading, new Map([[other, {}]]))).toBe(true);
+    expect(pending(dm, loading, new Map([[other, {}]]), () => true)).toBe(
+      false,
     );
   });
   it("does not wait for a person, once discovery ends, or for another kind of chat", () => {
-    expect(pending(dm, loading, new Map([[other, { isAgent: false }]]))).toBe(
+    expect(pending(dm, loading, new Map([[other, {}]]), () => true)).toBe(
       false,
     );
     expect(pending(dm, { ...loading, pending: false })).toBe(false);

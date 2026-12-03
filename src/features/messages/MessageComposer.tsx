@@ -221,6 +221,7 @@ import { channelText } from "../channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
+import { followUpRelease } from "./follow-up-release";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
 import type { FollowUpMessage } from "./follow-up-storage";
@@ -3719,6 +3720,7 @@ function Composer({
     // a send neither queues nor jumps ahead of rows already queued.
     if (
       host &&
+      followUpRelease.agentDmQueue &&
       !ownSoloConversation &&
       !threadRootId &&
       followUpBehaviorPreference() === "queue" &&
@@ -3727,11 +3729,10 @@ function Composer({
         host.viewer,
         host.agentChoices.snapshot(),
         session.profiles.snapshot(),
+        (pubkey) => !!session.profiles.event?.(pubkey),
       )
     ) {
-      setError(
-        "Checking whether this is your agent's DM. Try sending again shortly.",
-      );
+      setError("Checking the recipient. Try sending again shortly.");
       return;
     }
     const savedRevision = revision.current;
@@ -3775,7 +3776,10 @@ function Composer({
       );
     // The owner's DM with their own agent queues as their Solo chats do.
     const dmAgent =
-      host && !ownSoloConversation && !threadRootId
+      host &&
+      followUpRelease.agentDmQueue &&
+      !ownSoloConversation &&
+      !threadRootId
         ? ownAgentDm(
             host.channels.list().channels.find((row) => row.id === channelId),
             host.viewer,

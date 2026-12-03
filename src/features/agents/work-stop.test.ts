@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { LocalWork } from "./local-activity";
 import { conversationWorkStops, requestTopLevel, workStop } from "./work-stop";
+import { enableFollowUpRelease } from "../messages/follow-up-release-testing";
+
+// These tests cover the queue as it ships once both switches are on.
+enableFollowUpRelease();
 
 const activity = {
   interrupt: vi.fn(async () => {}),

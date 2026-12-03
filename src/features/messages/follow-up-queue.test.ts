@@ -8,6 +8,10 @@ import { finalizeEvent, getPublicKey } from "nostr-tools";
 import { createOutbox } from "../relay/outbox";
 import { createAgentActivity } from "../agents/activity";
 import { followUpQueue } from "./follow-up-queue";
+import { enableFollowUpRelease } from "./follow-up-release-testing";
+
+// These tests cover the queue as it ships once both switches are on.
+enableFollowUpRelease();
 
 type ActivityTyping = ReturnType<
   RelaySession["agentActivity"]["snapshot"]

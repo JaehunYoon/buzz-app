@@ -1,6 +1,7 @@
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery, OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
+import { followUpRelease } from "./follow-up-release";
 import {
   followUpStorage,
   followUpRecovery,
@@ -977,13 +978,19 @@ function createQueue(session: RelaySession) {
         // other row keeps waiting for its own Send. A live owner still
         // reports its own turn, so later rows follow this one as usual. A
         // marker with no owner evidence looks like a closed window's.
-        if (replaces && !(predecessorLive && predecessor?.owner))
-          holdSuccessors(entry.channelId, entry.id);
+        // Until carried evidence ships, a live owner's hand-off is replaced
+        // as any other: later rows wait for their own Send.
+        const carries =
+          replaces &&
+          predecessorLive &&
+          !!predecessor?.owner &&
+          followUpRelease.durableIntents;
+        if (replaces && !carries) holdSuccessors(entry.channelId, entry.id);
         // The replaced hand-off's evidence, and any it carried, stay with
         // this one, so later rows still wait for that earlier work.
         after = [
           ...earlierHandoffs(entry.channelId),
-          ...(replaces && predecessorLive && predecessor?.owner
+          ...(carries && predecessor?.owner
             ? [
                 {
                   id: predecessor.id,
@@ -1345,9 +1352,11 @@ function createQueue(session: RelaySession) {
    */
   function holdSuccessors(channelId: string, except?: string) {
     if (!storage) return;
-    for (const row of storage.load())
-      if (row.channelId === channelId && row.id !== except)
-        storage.hold(row.id);
+    // Until saved holds ship, the hold applies in this window only.
+    if (followUpRelease.durableIntents)
+      for (const row of storage.load())
+        if (row.channelId === channelId && row.id !== except)
+          storage.hold(row.id);
     for (const entry of entries)
       if (entry.channelId === channelId && entry.id !== except) showHold(entry);
   }
@@ -1538,7 +1547,9 @@ function createQueue(session: RelaySession) {
           // Remove only frees space, so it still waits for the lock and drops
           // the row, as it would for a window that never saved a request.
           try {
-            storage.requestRemoval(id);
+            // Until saved Remove requests ship, only the lock below settles
+            // the row.
+            if (followUpRelease.durableIntents) storage.requestRemoval(id);
           } catch {
             // Nothing saved; the lock below still settles the row.
           }
@@ -2230,7 +2241,7 @@ function createQueue(session: RelaySession) {
         ) {
           if ((unresolved && entry.recovered) || held(entry.id)) {
             try {
-              storage?.hold(entry.id);
+              if (followUpRelease.durableIntents) storage?.hold(entry.id);
             } catch {
               // The in-memory hold below still applies in this window.
             }

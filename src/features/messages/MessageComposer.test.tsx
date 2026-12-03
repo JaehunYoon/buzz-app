@@ -149,6 +149,11 @@ import { ResourcePicker } from "../../bundled/repos/ResourcePicker";
 import { entityHref } from "../repos/routes";
 import type { Entity, RepositoryHome } from "../repos/destinations";
 import { HELPFUL_HINT_REST_MS } from "../../shared/design-system/ui/hoverIntent";
+import { enableFollowUpRelease } from "./follow-up-release-testing";
+import { followUpRelease } from "./follow-up-release";
+
+// These tests cover the queue as it ships once both switches are on.
+enableFollowUpRelease();
 
 // Pass-through spies: the real renderers run; tests count chip redraws.
 vi.mock("./MessageMarkdown", async (importOriginal) => {
@@ -16841,6 +16846,77 @@ it.each([
   },
 );
 
+it.each([
+  ["once discovery has found your agent", true],
+  ["while agent discovery is still loading", false],
+] as const)(
+  "sends into your own working agent's DM at once while queued DMs are off, %s",
+  async (_label, discovered) => {
+    followUpRelease.agentDmQueue = false;
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount({}, undefined, "viewer");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    const list = {
+      status: "ready",
+      channels: [
+        {
+          id: "channel",
+          name: "Honey",
+          channelType: "dm",
+          members: ["viewer", first.pubkey],
+        },
+      ],
+    };
+    const real = h.session.agentChoices;
+    const choice = { ...first, managed: true };
+    const choices = {
+      ...real.snapshot(),
+      complete: discovered,
+      pending: !discovered,
+      identities: discovered ? [choice] : [],
+      selectable: discovered ? [choice] : [],
+    };
+    const activity = {
+      status: "listening",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [
+        {
+          agent: first.pubkey,
+          channelId: "channel",
+          messageId: "previous",
+          state: "working",
+          scope: "scope",
+          threadRootId: "",
+          startedAt: 1,
+        },
+      ],
+    };
+    Object.assign(h.session, {
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: { refreshMembership: async () => list.channels[0] },
+      agentChoices: { ...real, snapshot: () => choices },
+      agentActivity: {
+        activate: () => () => {},
+        subscribe: () => () => {},
+        snapshot: () => activity,
+      },
+    });
+    act(() => h.commands().insertText("Use the other repo"));
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(
+      screen.queryByRole("region", { name: "Queued follow-ups" }),
+    ).toBeNull();
+    expect(
+      screen.queryByText("Checking the recipient. Try sending again shortly."),
+    ).toBeNull();
+    expect(followUpQueue(h.session).snapshot()).toEqual([]);
+  },
+);
+
 it("waits for agent discovery before sending into a DM that may be your agent's", async () => {
   localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
   const h = mount({}, undefined, "viewer");
@@ -16906,7 +16982,7 @@ it("waits for agent discovery before sending into a DM that may be your agent's"
   h.submit();
   expect(
     await screen.findByText(
-      "Checking whether this is your agent's DM. Try sending again shortly.",
+      "Checking the recipient. Try sending again shortly.",
     ),
   ).toBeInTheDocument();
   // It neither jumped the queue nor left the draft.

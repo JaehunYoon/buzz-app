@@ -30,14 +30,18 @@ export function ownAgentDm(
 }
 
 /** Whether this is the viewer's one-to-one DM and agent discovery has yet to
- * say if its other member is an agent of theirs: neither a confirmed person
- * (a loaded, non-agent profile) nor a decided agent. Until it ends, a send
- * can neither queue behind that agent nor safely go ahead of the queue. */
+ * say if its other member is an agent of theirs: neither a known person (a
+ * loaded kind-0 profile with no agent flag) nor a decided agent. A verified
+ * name can arrive before the profile, so a name alone decides nothing. Until
+ * it ends, a send can neither queue behind that agent nor safely go ahead of
+ * the queue. */
 export function ownAgentDmPending(
   channel: Parameters<typeof ownAgentDm>[0],
   viewer: string | undefined,
   choices: Pick<AgentChoicesSnapshot, "selectable" | "pending">,
   profiles: ReadonlyMap<string, { isAgent?: boolean | undefined }>,
+  /** Whether the identity's kind-0 profile is loaded. */
+  metadata: (pubkey: string) => boolean,
 ): boolean {
   if (!choices.pending || ownAgentDm(channel, viewer, choices)) return false;
   const members = channel?.members;
@@ -50,6 +54,7 @@ export function ownAgentDmPending(
   )
     return false;
   const other = members.find((key) => key !== viewer);
-  const profile = other ? profiles.get(other) : undefined;
-  return !!other && (!profile || !!profile.isAgent);
+  if (!other) return false;
+  const person = metadata(other) && !profiles.get(other)?.isAgent;
+  return !person;
 }
