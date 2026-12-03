@@ -541,7 +541,7 @@ export function HostedCommunities({
               <InlineHeader
                 icon={<WarningCircleIcon size={16} aria-hidden="true" />}
                 title="This identity couldn’t be linked"
-                subtitle={`The Buzz identity on this device can’t be linked to ${auth.email || "this account"}: it’s already linked to a different Builderlab account, or was previously unlinked. Nothing on this device has changed. Sign in with the account it was linked to.`}
+                subtitle={`The Buzz identity on this device can’t be linked to ${auth.email || "this account"}: it’s already linked to a different Builderlab account, or was previously unlinked. Nothing on this device has changed. To keep using it, sign in with the account you used when you set up this identity.`}
               />
               {(switchAccount || (sharedSignIn && signOut)) && (
                 <div className="flex flex-wrap gap-2">
