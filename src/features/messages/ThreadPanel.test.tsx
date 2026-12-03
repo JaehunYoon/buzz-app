@@ -17,6 +17,7 @@ import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
 import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 import { selectNewestMessage } from "./message-selection";
+import { SheetRevealContext } from "./sheet-reveal";
 import type { MessageRowProps } from "./MessageRow";
 import type { MessageComposerProps } from "./MessageComposer";
 import { createAgentLibrary } from "../agents/library";
@@ -311,12 +312,16 @@ function messagesHarness(
     get element() {
       return element;
     },
-    render(strict = false) {
+    /** Delivers the snapshot to views mounted outside `render`. */
+    publish() {
       act(() => {
         published = { ...snapshot };
         for (const view of views)
           for (const listener of view.listeners) listener();
       });
+    },
+    render(strict = false) {
+      this.publish();
       if (!mounted) {
         const panel = tree();
         mounted = render(strict ? <StrictMode>{panel}</StrictMode> : panel);
@@ -3097,6 +3102,63 @@ it("a retained reader reveals its exact selected message, again for each new req
   h.rerenderProps();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(revealedReply()).toBe(false);
+});
+
+it("a quick-opening sheet draws an exact reply whose parent its first page lacked", async () => {
+  const h = messagesHarness();
+  const parent = {
+    ...row,
+    id: "e".repeat(64),
+    content: "the parent",
+    threadRootId: row.id,
+    replyParentId: row.id,
+  };
+  const reply = {
+    ...row,
+    id: "d".repeat(64),
+    content: "the reply",
+    threadRootId: row.id,
+    replyParentId: parent.id,
+  };
+  // The first page holds the linked reply, but not its parent.
+  h.snapshot.status = "loading";
+  h.snapshot.seeking = true;
+  h.snapshot.replies = [reply];
+  h.snapshot.target = reply;
+  h.snapshot.targetStatus = "ready";
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 500, 20),
+  );
+  const reveal = { ready: vi.fn(), placeholder: vi.fn() };
+  const sheet = () => (
+    // The sheet keeps its body inert until the thread can be drawn.
+    <div inert>
+      <SheetRevealContext.Provider value={reveal}>
+        <ThreadPanel
+          {...(h.props as ThreadPanelProps)}
+          messageId={reply.id}
+          revealSelected
+        />
+      </SheetRevealContext.Provider>
+    </div>
+  );
+  h.publish();
+  const mounted = render(sheet());
+  const scrolledTo = () =>
+    vi
+      .mocked(HTMLElement.prototype.scrollIntoView)
+      .mock.contexts.some(
+        (context) => (context as HTMLElement).dataset.messageId === reply.id,
+      );
+  await waitFor(() => expect(scrolledTo()).toBe(true));
+  // Commits go on while the parent is read.
+  mounted.rerender(sheet());
+  // The page read for the parent lands with no gesture.
+  h.snapshot.status = "ready";
+  h.snapshot.seeking = undefined;
+  h.snapshot.replies = [parent, reply];
+  h.publish();
+  expect(reveal.ready).toHaveBeenCalled();
 });
 
 it("an open relayed group stays open when paging adds an earlier member", async () => {
