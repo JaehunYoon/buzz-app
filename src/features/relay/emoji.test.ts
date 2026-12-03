@@ -1188,3 +1188,25 @@ it("jitters each catalog retry within the upper half of its capped delay", async
     vi.useRealTimers();
   }
 });
+
+it("publishedUrls lists every member set's URLs once ready, and starts a cold load", async () => {
+  const reader = {
+    read: vi.fn(async () => [
+      set(member, 1, [["emoji", "party", "https://a.test/m"]]),
+      set(viewer, 1, [["emoji", "party", "https://a.test/v"]]),
+    ]),
+  };
+  const directory = createEmojiDirectory(reader);
+  owners.push(directory);
+  // Cold: no answer yet, and the call itself starts the catalog read.
+  expect(directory.publishedUrls()).toBeUndefined();
+  await vi.waitFor(() => expect(reader.read).toHaveBeenCalled());
+  await directory.queries.ensure();
+  // Both members' URLs, not only the shortcode winner.
+  expect([...(directory.publishedUrls() ?? [])].sort()).toEqual([
+    "https://a.test/m",
+    "https://a.test/v",
+  ]);
+  directory.accept([set(member, 2, [])]);
+  expect(directory.publishedUrls()).toEqual(["https://a.test/v"]);
+});

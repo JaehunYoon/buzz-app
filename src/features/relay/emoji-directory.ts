@@ -374,6 +374,18 @@ export function createEmojiDirectory(
       if (pending || snapshot.status !== "ready" || snapshot.error || limited)
         reconnect();
     },
+    /** Every URL in the community's current emoji sets (all members, not
+     * only shortcode winners), or undefined until the catalog is ready. */
+    publishedUrls(): readonly string[] | undefined {
+      if (closed) return undefined;
+      if (snapshot.status !== "ready") {
+        void (snapshot.status === "error" && !limited ? refresh() : ensure());
+        return undefined;
+      }
+      return [...sets.values()].flatMap(({ event }) =>
+        emojiTags(event).map(({ url }) => url),
+      );
+    },
     tags(content: string): string[][] {
       const codes = referencedEmoji(content);
       if (!codes.length) return [];

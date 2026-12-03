@@ -86,6 +86,9 @@ export function createMessages(
     channelId: string,
     rootId: string,
   ) => ((agentPubkey: string) => boolean) | undefined,
+  /** Every emoji URL in the community's current emoji sets, or undefined
+   * while the catalog is not ready (the call starts loading it). */
+  communityEmojiUrls?: () => readonly string[] | undefined,
 ) {
   const writer = (
     kind: number,
@@ -434,7 +437,7 @@ export function createMessages(
       ),
     );
     if (
-      [...sourceAttachments, ...(snapshot.emoji ?? [])].some((attachment) => {
+      sourceAttachments.some((attachment) => {
         const hash = localHash(attachment.url);
         return hash && !sharedHashes.has(hash);
       })
@@ -442,6 +445,35 @@ export function createMessages(
       throw new Error(
         "This message contains an attachment that can’t be forwarded. Copy its link instead.",
       );
+    // Custom emoji media is readable by the whole community through the
+    // channel-less emoji sets that reference it (relay media access counts
+    // `emoji` tags on emoji-set kinds, never on messages), so a local emoji
+    // forwards when a current community set still publishes its hash.
+    const localEmoji = (snapshot.emoji ?? []).flatMap(({ url }) => {
+      const hash = localHash(url);
+      return hash ? [hash] : [];
+    });
+    if (localEmoji.length) {
+      if (!communityEmojiUrls)
+        throw new Error(
+          "This message contains an attachment that can’t be forwarded. Copy its link instead.",
+        );
+      const published = communityEmojiUrls();
+      if (!published)
+        throw new Error(
+          "Custom emoji are still loading. Try forwarding again in a moment.",
+        );
+      const publishedHashes = new Set(
+        published.flatMap((url) => {
+          const hash = localHash(url);
+          return hash ? [hash] : [];
+        }),
+      );
+      if (localEmoji.some((hash) => !publishedHashes.has(hash)))
+        throw new Error(
+          "This message contains a custom emoji that was removed, so it can’t be forwarded. Copy its link instead.",
+        );
+    }
     const event = {
       kind: 9,
       content: forwardBody(snapshot, note),

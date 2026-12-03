@@ -404,6 +404,13 @@ function ForwardMessageDialog({
   const privateSource = isPrivateForwardSource(sourceRead.reference);
   const privacy = privateSource && channel?.id !== source.channelId;
 
+  // The forward check reads the community emoji catalog for relay-hosted
+  // custom emoji, so a catalog that finishes loading rechecks it.
+  useSyncExternalStore(
+    session.emoji.subscribe,
+    session.emoji.snapshot,
+    session.emoji.snapshot,
+  );
   const forwardRow = row
     ? { ...row, mentionLabels: sourceSnapshot?.mentionLabels ?? [] }
     : undefined;

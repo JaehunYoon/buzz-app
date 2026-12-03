@@ -247,6 +247,7 @@ function setup({
       },
     ),
   };
+  const emojiCatalog = { status: "ready", entries: [], mine: [] };
   const session = {
     viewer,
     scope,
@@ -267,6 +268,7 @@ function setup({
     },
     profiles: { snapshot: () => profiles, subscribe: () => () => {} },
     agentChoices: { snapshot: () => choices, subscribe: () => () => {} },
+    emoji: { snapshot: () => emojiCatalog, subscribe: () => () => {} },
     media: (url: string) => url,
     thread: () => {
       const snapshot = unavailable
