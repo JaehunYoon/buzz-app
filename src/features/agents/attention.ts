@@ -459,6 +459,9 @@ export type TimerState = Readonly<{
   armedAt: number;
   nextDue: number;
   used: number;
+  /** Minted when the timer is created and each time it is rearmed, and kept
+   * across edits that keep its schedule: its occurrences are named by it. */
+  generation?: string;
 }>;
 /** The timer's first occurrence after `after`: one interval later, or the
  * schedule's next local time. */

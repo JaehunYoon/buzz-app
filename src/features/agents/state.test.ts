@@ -9,6 +9,7 @@ import { storeMemo } from "./store";
 import { memoryStorage } from "./test-fakes";
 import { SyncedTeams, teamSources } from "./team-config";
 import { TeamMoves } from "./team-migration";
+import { stateOf, WAKE_PREFIX, WakeLedger, wakeId } from "./wake-ledger";
 
 const files = (items: Record<string, string> = {}) => {
   const saved = new Map(Object.entries(items));
@@ -356,4 +357,46 @@ it("reads a store without a revision on every call", () => {
   memo("all", compute);
   memo("all", compute);
   expect(compute).toHaveBeenCalledTimes(2);
+});
+
+it("interrupts a saved wake a start without agent storage left unfinished, and keeps one it finished", async () => {
+  const agent = "a".repeat(64);
+  const local = memoryStorage();
+  const record = (occurrence: string) =>
+    JSON.stringify({
+      v: 1,
+      agent,
+      plugin: "example",
+      occurrence,
+      anchor: { id: "f".repeat(64), at: 1 },
+      route: { channel: "c" },
+      text: "wake",
+      at: 1,
+    });
+  const key = (occurrence: string) =>
+    `${WAKE_PREFIX}${agent}:${wakeId(agent, occurrence, "example")}`;
+  local.setItem(key("prepared"), record("prepared"));
+  local.setItem(key("marked"), record("marked"));
+  local.setItem(
+    `${key("marked")}.claim`,
+    JSON.stringify({ state: "dispatching" }),
+  );
+  local.setItem(key("done"), record("done"));
+  local.setItem(
+    `${key("done")}.outcome`,
+    JSON.stringify({ state: "accepted" }),
+  );
+  local.setItem(`${key("done")}.done`, "{}");
+  const storage = await loadAgentStorage(local, files({ [MOVED_KEY]: "1" }));
+  const states = Object.fromEntries(
+    (await new WakeLedger(storage).load(agent)).map((entry) => [
+      entry.record?.occurrence,
+      stateOf(entry),
+    ]),
+  );
+  expect(states).toEqual({
+    prepared: "interrupted",
+    marked: "interrupted",
+    done: "completed",
+  });
 });

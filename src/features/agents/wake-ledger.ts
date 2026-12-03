@@ -1,0 +1,490 @@
+// Wakes the host records before it hands them to a harness, so a crash never
+// loses one and never sends one twice. Each occurrence has its own keys, every
+// one written with an atomic add, so the first writer wins across programs:
+//
+// - the occurrence (`prepared`): who it is for and where it goes, saved before
+//   anything else;
+// - its claim: `dispatching`, saved immediately before the final transport
+//   with what was sent, or `cancelled` by a change that voids it first;
+// - its outcome: `accepted` once the harness's receipt proves the input went
+//   in, or `interrupted` / `conflict`;
+// - its completion, once the turn it started ended.
+//
+// Only a `prepared` occurrence, with no claim, is ever sent again by itself.
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "nostr-tools/utils";
+import {
+  interestPaused,
+  type AttentionObject,
+  type TimerState,
+  type TimerWatch,
+} from "./attention";
+import type { AgentKey } from "./membership";
+import type { AgentStore } from "./store";
+
+export const WAKE_PREFIX = "buzz.agents.wake.v1:";
+const VERSION = 1;
+/** Terminal occurrences older than this are forgotten. */
+const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type WakeRoute = Readonly<{
+  channel?: string;
+  root?: string;
+  topLevel?: true;
+}>;
+/** The synthetic trigger a conversation wake is routed and admitted by: its
+ * id and the time that sets its history cutoff. */
+export type WakeAnchor = Readonly<{ id: string; at: number }>;
+/** A timer's occurrence: the `n`th of the schedule `generation`. */
+export type TimerOccurrence = Readonly<{
+  slug: string;
+  generation: string;
+  n: number;
+  armedAt: number;
+  /** When the schedule's next occurrence is due once this one is used. */
+  nextDue: number;
+  /** The timer's settings as this occurrence runs them. */
+  revision: string;
+}>;
+export type WakeRecord = Readonly<{
+  v: typeof VERSION;
+  agent: AgentKey;
+  occurrence: string;
+  anchor: WakeAnchor;
+  route: WakeRoute;
+  /** The id of the interrupted occurrence the owner retried as this one. */
+  retryOf?: string;
+  at: number;
+}> &
+  (
+    | Readonly<{ plugin: string; text: string }>
+    | Readonly<{ timer: TimerOccurrence }>
+  );
+/** What the harness was handed, bound as it was handed over. */
+export type WakeBinding = Readonly<{
+  payload: string;
+  session?: string;
+}>;
+type Claim = Readonly<
+  | ({ state: "dispatching"; nonce: string; at: number } & WakeBinding)
+  | { state: "cancelled"; reason: string; at: number }
+>;
+type Outcome = Readonly<
+  | {
+      state: "accepted";
+      receipt?: Readonly<Record<string, string>>;
+      at: number;
+    }
+  | { state: "interrupted"; dismissed?: true; at: number }
+  | { state: "conflict"; detail: string; at: number }
+>;
+export type WakeState =
+  | "prepared"
+  | "dispatching"
+  | "accepted"
+  | "completed"
+  | "interrupted"
+  | "conflict"
+  | "cancelled"
+  | "unreadable";
+export type WakeEntry = Readonly<{
+  id: string;
+  /** Undefined when its record is corrupt or from a newer app. */
+  record?: WakeRecord;
+  claim?: Claim;
+  outcome?: Outcome;
+  done?: true;
+}>;
+
+const PARTS = ["claim", "outcome", "done"] as const;
+type Part = (typeof PARTS)[number];
+
+/** The occurrence's id: for a plugin's, also the trigger id its wake keeps. */
+export const wakeId = (
+  agent: AgentKey,
+  occurrence: string,
+  plugin: string | null,
+) =>
+  bytesToHex(
+    sha256(
+      new TextEncoder().encode(JSON.stringify([plugin, agent, occurrence])),
+    ),
+  );
+export const recordId = (record: WakeRecord) =>
+  wakeId(
+    record.agent,
+    record.occurrence,
+    "plugin" in record ? record.plugin : null,
+  );
+
+const canonical = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(canonical)
+    : value && typeof value === "object"
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [
+              key,
+              canonical((value as Record<string, unknown>)[key]),
+            ]),
+        )
+      : value;
+const hash = (value: unknown) =>
+  bytesToHex(
+    sha256(new TextEncoder().encode(JSON.stringify(canonical(value)))),
+  );
+/** The timer's settings, as an occurrence runs them. */
+export const revisionOf = (timer: TimerWatch) => hash(timer);
+export const timerRoute = (timer: TimerWatch): WakeRoute =>
+  timer.channel
+    ? {
+        channel: timer.channel,
+        ...(timer.root ? { root: timer.root } : { topLevel: true }),
+      }
+    : {};
+export const timerOccurrence = (slug: string, generation: string, n: number) =>
+  `timer:${slug.replace(/^watch\//, "")}@${generation}#${n}`;
+
+/** Whether a timer occurrence may still run: its timer is on, of the same
+ * schedule generation, under attention that is on. A state saved before
+ * generations, at the same `armed_at`, is the same one. */
+export function fenceTimer(
+  occurrence: TimerOccurrence,
+  agent: Readonly<{
+    attention: Readonly<Record<string, AttentionObject>>;
+    attentionEnabled?: boolean;
+    timers?: Readonly<Record<string, TimerState>>;
+  }>,
+):
+  | Readonly<{
+      current: true;
+      object: AttentionObject & { value: TimerWatch };
+      state: TimerState | undefined;
+    }>
+  | Readonly<{ current: false; reason: "suppressed" | "rearmed" }> {
+  const object = agent.attention[occurrence.slug];
+  const timer = object?.value;
+  if (
+    !agent.attentionEnabled ||
+    timer?.type !== "timer" ||
+    !timer.enabled ||
+    interestPaused(agent.attention, timer.interest_id)
+  )
+    return { current: false, reason: "suppressed" };
+  const state = agent.timers?.[occurrence.slug];
+  const same = state?.generation
+    ? state.generation === occurrence.generation
+    : (state?.armedAt ?? timer.armed_at) === occurrence.armedAt;
+  return same
+    ? {
+        current: true,
+        object: object as AttentionObject & { value: TimerWatch },
+        state,
+      }
+    : { current: false, reason: "rearmed" };
+}
+
+const agentPrefix = (agent: AgentKey) => `${WAKE_PREFIX}${agent}:`;
+const keyOf = (agent: AgentKey, id: string, part?: Part) =>
+  `${agentPrefix(agent)}${id}${part ? `.${part}` : ""}`;
+
+export function stateOf(entry: WakeEntry): WakeState {
+  if (!entry.record) return "unreadable";
+  if (entry.outcome?.state === "accepted")
+    return entry.done ? "completed" : "accepted";
+  if (entry.outcome) return entry.outcome.state;
+  if (entry.claim?.state === "cancelled") return "cancelled";
+  if (entry.claim) return "dispatching";
+  return "prepared";
+}
+
+const parse = <T>(text: string | null | undefined): T | undefined => {
+  if (text == null) return undefined;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return undefined;
+  }
+};
+function readRecord(text: string | null | undefined) {
+  const record = parse<WakeRecord>(text);
+  return record?.v === VERSION &&
+    typeof record.agent === "string" &&
+    typeof record.occurrence === "string" &&
+    typeof record.anchor?.id === "string" &&
+    typeof record.anchor.at === "number" &&
+    ("plugin" in record
+      ? typeof record.plugin === "string" && typeof record.text === "string"
+      : typeof record.timer?.slug === "string")
+    ? record
+    : undefined;
+}
+const sameRequest = (a: WakeRecord, b: WakeRecord) =>
+  JSON.stringify([a.route, "text" in a ? a.text : undefined]) ===
+  JSON.stringify([b.route, "text" in b ? b.text : undefined]);
+
+export type Prepared =
+  | Readonly<{ id: string; entry: WakeEntry }>
+  | Readonly<{ conflict: string }>;
+
+/** The occurrences of each agent this program knows, read from storage once
+ * and kept up to date with its own writes. */
+export class WakeLedger {
+  private readonly entries = new Map<AgentKey, Map<string, WakeEntry>>();
+  /** Occurrences this program saved or answered from storage. */
+  private readonly own = new Set<string>();
+  /** Edits and claims of one occurrence, one after another. */
+  private readonly locks = new Map<string, Promise<unknown>>();
+  constructor(private readonly storage: AgentStore) {}
+
+  private put(agent: AgentKey, entry: WakeEntry) {
+    const known = this.entries.get(agent) ?? new Map<string, WakeEntry>();
+    this.entries.set(agent, known);
+    known.set(entry.id, entry);
+    return entry;
+  }
+  /** Whether this program saved the occurrence, or asked for it. */
+  mine(id: string) {
+    return this.own.has(id);
+  }
+  entry(agent: AgentKey, id: string) {
+    return this.entries.get(agent)?.get(id);
+  }
+  list(agent: AgentKey): readonly WakeEntry[] {
+    return [...(this.entries.get(agent)?.values() ?? [])];
+  }
+  private locked<T>(id: string, step: () => Promise<T>) {
+    const run = (this.locks.get(id) ?? Promise.resolve()).then(step);
+    const tail = run.catch(() => {});
+    this.locks.set(id, tail);
+    void tail.then(() => {
+      if (this.locks.get(id) === tail) this.locks.delete(id);
+    });
+    return run;
+  }
+  /** Reads every saved occurrence of `agent`, as any program saved it. */
+  async load(agent: AgentKey) {
+    const saved = await this.storage.scan(agentPrefix(agent));
+    const known = new Map<string, WakeEntry>();
+    for (const [key, text] of Object.entries(saved)) {
+      const [id, part] = key.slice(agentPrefix(agent).length).split(".");
+      if (!id || (part && !PARTS.includes(part as Part))) continue;
+      const entry: WakeEntry = known.get(id) ?? { id };
+      const record = part ? undefined : readRecord(text);
+      const value = part && part !== "done" ? parse<object>(text) : undefined;
+      known.set(id, {
+        ...entry,
+        ...(record ? { record } : {}),
+        ...(part === "done" ? { done: true as const } : {}),
+        ...(value ? { [part as Part]: value } : {}),
+      });
+    }
+    this.entries.set(agent, known);
+    return [...known.values()];
+  }
+  /** Saves the occurrence unless one is saved: an identical request finds
+   * the saved one, a changed one is a conflict. Rejects when it isn't saved. */
+  async prepare(record: WakeRecord): Promise<Prepared> {
+    const id = recordId(record);
+    this.own.add(id);
+    const text = JSON.stringify(record);
+    const held = await this.storage.add(keyOf(record.agent, id), text);
+    if (held !== text) {
+      const saved = readRecord(held);
+      if (!saved) throw new Error("The saved wake can't be read");
+      if (!sameRequest(saved, record))
+        return {
+          conflict:
+            "The occurrence was already sent with other text or to another conversation",
+        };
+      const entry = (await this.load(record.agent)).find((e) => e.id === id);
+      return {
+        id,
+        entry: entry ?? this.put(record.agent, { id, record: saved }),
+      };
+    }
+    return { id, entry: this.put(record.agent, { id, record }) };
+  }
+  private async add(agent: AgentKey, id: string, part: Part, value: object) {
+    // Nothing is added to an occurrence this program doesn't know, as one
+    // deleted with its agent.
+    const entry = this.entry(agent, id);
+    if (!entry) return false;
+    const text = JSON.stringify(value);
+    const held = await this.storage.add(keyOf(agent, id, part), text);
+    this.put(agent, {
+      ...(this.entry(agent, id) ?? entry),
+      ...(part === "done" ? { done: true } : { [part]: parse(held) }),
+    });
+    return held === text;
+  }
+  /** Claims the occurrence for its final transport, binding what is sent.
+   * Resolves whether this caller holds the claim: false when a cancel or
+   * another dispatch won, or when a timer's occurrence was revised since
+   * `revision`, which its sender then no longer sends. */
+  claim(
+    agent: AgentKey,
+    id: string,
+    nonce: string,
+    binding: WakeBinding,
+    revision?: string,
+  ) {
+    return this.locked(id, async () => {
+      const entry = this.entry(agent, id);
+      const held = entry?.claim;
+      if (held) return held.state === "dispatching" && held.nonce === nonce;
+      const record = entry?.record;
+      if (record && "timer" in record && record.timer.revision !== revision)
+        return false;
+      return this.add(agent, id, "claim", {
+        state: "dispatching",
+        nonce,
+        at: Date.now(),
+        ...binding,
+      });
+    });
+  }
+  /** Voids the occurrence before any dispatch: resolves whether it is
+   * cancelled, false when a dispatch claimed it first. */
+  cancel(agent: AgentKey, id: string, reason: string) {
+    return this.locked(id, async () => {
+      const held = this.entry(agent, id)?.claim;
+      if (held) return held.state === "cancelled";
+      return this.add(agent, id, "claim", {
+        state: "cancelled",
+        reason,
+        at: Date.now(),
+      });
+    });
+  }
+  /** Moves a still-prepared timer occurrence to the timer's edited settings
+   * and conversation, keeping its place in the schedule. Resolves false once
+   * a claim fixed what it sends. */
+  revise(agent: AgentKey, id: string, revision: string, route: WakeRoute) {
+    return this.locked(id, async () => {
+      const entry = this.entry(agent, id);
+      const record = entry?.record;
+      if (!record || entry.claim || !("timer" in record)) return false;
+      if (record.timer.revision === revision) return true;
+      const next: WakeRecord = {
+        ...record,
+        route,
+        timer: { ...record.timer, revision },
+      };
+      await this.storage.set(keyOf(agent, id), JSON.stringify(next));
+      this.put(agent, { ...entry, record: next });
+      return true;
+    });
+  }
+  /** The harness's receipt: the input went in. The first outcome stays. */
+  accept(
+    agent: AgentKey,
+    id: string,
+    receipt?: Readonly<Record<string, string>>,
+  ) {
+    return this.add(agent, id, "outcome", {
+      state: "accepted",
+      ...(receipt ? { receipt } : {}),
+      at: Date.now(),
+    });
+  }
+  interrupt(agent: AgentKey, id: string) {
+    return this.add(agent, id, "outcome", {
+      state: "interrupted",
+      at: Date.now(),
+    });
+  }
+  conflict(agent: AgentKey, id: string, detail: string) {
+    return this.add(agent, id, "outcome", {
+      state: "conflict",
+      detail,
+      at: Date.now(),
+    });
+  }
+  complete(agent: AgentKey, id: string) {
+    return this.add(agent, id, "done", { at: Date.now() });
+  }
+  /** The owner chose not to retry an interrupted occurrence. */
+  async dismiss(agent: AgentKey, id: string) {
+    const entry = this.entry(agent, id);
+    if (entry?.outcome?.state !== "interrupted") return;
+    const outcome = { ...entry.outcome, dismissed: true as const };
+    await this.storage.set(
+      keyOf(agent, id, "outcome"),
+      JSON.stringify(outcome),
+    );
+    this.put(agent, { ...entry, outcome });
+  }
+  /** Interrupted occurrences the owner has neither retried nor dismissed. */
+  interrupted(agent: AgentKey): readonly WakeEntry[] {
+    const entries = this.list(agent);
+    const retried = new Set(entries.map((entry) => entry.record?.retryOf));
+    return entries.filter(
+      (entry) =>
+        entry.record &&
+        entry.outcome?.state === "interrupted" &&
+        !entry.outcome.dismissed &&
+        !retried.has(entry.id),
+    );
+  }
+  /** Forgets terminal occurrences older than a week. */
+  async prune(agent: AgentKey, now = Date.now()) {
+    for (const entry of this.list(agent)) {
+      const state = stateOf(entry);
+      const old = (entry.record?.at ?? 0) < now - KEEP_MS;
+      const terminal =
+        state === "completed" ||
+        state === "accepted" ||
+        state === "cancelled" ||
+        state === "conflict" ||
+        (state === "interrupted" &&
+          entry.outcome?.state === "interrupted" &&
+          entry.outcome.dismissed);
+      if (old && terminal) await this.forget(agent, entry.id);
+    }
+  }
+  private async forget(agent: AgentKey, id: string) {
+    for (const part of [undefined, ...PARTS])
+      await this.storage.set(keyOf(agent, id, part), null);
+    this.entries.get(agent)?.delete(id);
+  }
+  /** Deletes every occurrence of `agent`, with the agent. */
+  async remove(agent: AgentKey) {
+    for (const key of Object.keys(await this.storage.scan(agentPrefix(agent))))
+      await this.storage.set(key, null);
+    this.entries.delete(agent);
+  }
+}
+
+/** Settles occurrences copied in from another store, such as a window that
+ * ran without agent storage: one that was not finished may have run since,
+ * so it is interrupted, never sent again by itself. */
+export async function settleRestored(
+  storage: AgentStore,
+  keys: readonly string[],
+) {
+  const restored = new Set(
+    keys.flatMap((key) => {
+      if (!key.startsWith(WAKE_PREFIX)) return [];
+      const rest = key.slice(WAKE_PREFIX.length);
+      const at = rest.lastIndexOf(":");
+      const [id] = rest.slice(at + 1).split(".");
+      return id ? [`${rest.slice(0, at)}\0${id}`] : [];
+    }),
+  );
+  for (const pair of restored) {
+    const [agent, id] = pair.split("\0") as [AgentKey, string];
+    const outcome = storage.get(keyOf(agent, id, "outcome"));
+    if (outcome !== null) continue;
+    if (
+      parse<Claim>(storage.get(keyOf(agent, id, "claim")))?.state ===
+      "cancelled"
+    )
+      continue;
+    await storage.add(
+      keyOf(agent, id, "outcome"),
+      JSON.stringify({ state: "interrupted", at: Date.now() }),
+    );
+  }
+}

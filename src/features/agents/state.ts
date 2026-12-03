@@ -18,6 +18,7 @@ import { PROMPT_SECTIONS_KEY } from "./prompt-sections";
 import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
+import { settleRestored, WAKE_PREFIX } from "./wake-ledger";
 import {
   localStore,
   type AgentStore,
@@ -41,6 +42,8 @@ export function isAgentKey(key: string) {
     key.startsWith(CATCH_UP_PREFIX) ||
     key.startsWith(INTERRUPTED_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
+    // Saved wakes, each recorded before it is handed to a harness.
+    key.startsWith(WAKE_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
     // The standing instructions plugins gave agents' conversations.
@@ -153,6 +156,7 @@ export async function loadAgentStorage(
     }
     const finished = storage.get(MOVED_KEY) !== null;
     const copies: Promise<void>[] = [];
+    const copied: string[] = [];
     for (const key of moved) {
       const value = local.getItem(key);
       if (value === null || storage.get(key) === value) continue;
@@ -163,8 +167,10 @@ export async function loadAgentStorage(
         continue;
       }
       copies.push(storage.set(key, value));
+      copied.push(key);
     }
     await Promise.all(copies);
+    await settleRestored(storage, copied);
     if (!finished) await storage.set(MOVED_KEY, "1");
     // Too late: the app already started with localStorage, which keeps them.
     // So this start's keys are again the newer copy.
