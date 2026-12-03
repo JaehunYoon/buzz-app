@@ -30330,20 +30330,64 @@ describe("saved wakes", () => {
   });
 
   it("keeps a queued admission visible as delivered but unfinished", async () => {
-    const f = await start("keyed", memoryStorage(), async (d) => {
+    vi.useFakeTimers();
+    const { store, when } = gated();
+    const f = await start("keyed", store, async (d) => {
       if (!(await d.dispatching?.({ payload: "input" }))) return;
       d.received?.({ turnId: "queued" });
       d.dropWake?.("pending");
     });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    when((key) => {
+      if (key.endsWith(".left")) throw new Error("Disk full");
+    });
     await expect(f.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
       status: "delivered",
     });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.service.unfinishedWakes(bot)).toHaveLength(0);
+    when(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.run).toHaveBeenCalledOnce();
     await vi.waitFor(() =>
       expect(f.service.unfinishedWakes(bot)).toHaveLength(1),
     );
     await expect(wakeStates(f.storage)).resolves.toEqual([
       { occurrence: wake.occurrence, state: "accepted" },
     ]);
+    await f.ctx.fiber.dispose();
+  });
+
+  it("keeps a confirmed refusal retryable after outcome storage recovers", async () => {
+    vi.useFakeTimers();
+    const { store, when } = gated();
+    let first = true;
+    const f = await start("keyed", store, async (d) => {
+      if (!(await d.dispatching?.({ payload: "input" }))) return;
+      if (first) {
+        first = false;
+        d.dropWake?.("refused");
+      } else d.received?.();
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    when((key) => {
+      if (key.endsWith(".outcome")) throw new Error("Disk full");
+    });
+    await expect(f.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
+      status: "dropped",
+      reason: "pending",
+    });
+    when(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const [interrupted] = f.service.interruptedWakes(bot);
+    if (!interrupted) throw new Error("Expected an interrupted wake");
+    expect(interrupted.uncertain).toBeUndefined();
+    await f.service.retryInterruptedWake(bot, interrupted.id);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    await expect(f.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
+      status: "dropped",
+      reason: "interrupted",
+    });
     await f.ctx.fiber.dispose();
   });
 
@@ -30793,8 +30837,10 @@ describe("saved wakes", () => {
   );
 
   it("keeps a cancelled queued plugin wake cancelled after restart", async () => {
+    vi.useFakeTimers();
+    const { store, when } = gated();
     const running = runnerGate();
-    const first = await start("plain", memoryStorage(), () => running.promise);
+    const first = await start("plain", store, () => running.promise);
     first.plugin.agents.wake(bot, { channel, text: "Hold the lane" });
     await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
     const abort = new AbortController();
@@ -30807,11 +30853,21 @@ describe("saved wakes", () => {
         { occurrence: wake.occurrence, state: "prepared" },
       ]),
     );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    when((key) => {
+      if (key.endsWith(".claim")) throw new Error("Disk full");
+    });
     abort.abort();
     await expect(queued).resolves.toEqual({
       status: "dropped",
-      reason: "aborted",
+      reason: "pending",
     });
+    await expect(first.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
+      status: "dropped",
+      reason: "pending",
+    });
+    when(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(await wakeStates(first.storage)).toEqual([
       { occurrence: wake.occurrence, state: "cancelled" },
     ]);
@@ -31253,47 +31309,52 @@ describe("saved timer occurrences", () => {
 
   beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
 
-  it.each(["expiry", "delayed receipt", "delayed completion"] as const)(
-    "removes a completed final timer after %s",
-    async (scenario) => {
-      const { store, base, when } = gated();
-      const turn = runnerGate();
-      const f = await armed(store, async (d) => {
-        if (!(await d.dispatching?.({ payload: "check in" }))) return;
-        d.received?.();
-        await turn.promise;
+  it.each([
+    "expiry",
+    "later expiry",
+    "delayed receipt",
+    "delayed completion",
+  ] as const)("removes a completed final timer after %s", async (scenario) => {
+    const { store, base, when } = gated();
+    const turn = runnerGate();
+    const expires = scenario === "expiry" || scenario === "later expiry";
+    const f = await armed(store, async (d) => {
+      if (!(await d.dispatching?.({ payload: "check in" }))) return;
+      d.received?.();
+      await turn.promise;
+    });
+    await f.service.save(bot, {
+      attention: {
+        "watch/tick": timer({
+          max_occurrences: expires ? null : 1,
+          expires_at:
+            scenario === "later expiry" ? 1_150 : expires ? 1_062 : null,
+        }),
+      },
+    });
+    if (!expires) {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const suffix = scenario === "delayed receipt" ? ".outcome" : ".done";
+      when((key) => {
+        if (key.endsWith(suffix)) throw new Error("Disk full");
       });
-      await f.service.save(bot, {
-        attention: {
-          "watch/tick": timer({
-            max_occurrences: scenario === "expiry" ? null : 1,
-            expires_at: scenario === "expiry" ? 1_062 : null,
-          }),
-        },
-      });
-      if (scenario !== "expiry") {
-        vi.spyOn(console, "warn").mockImplementation(() => {});
-        const suffix = scenario === "delayed receipt" ? ".outcome" : ".done";
-        when((key) => {
-          if (key.endsWith(suffix)) throw new Error("Disk full");
-        });
-      }
-      await vi.advanceTimersByTimeAsync(60_000);
-      if (scenario === "expiry") await vi.advanceTimersByTimeAsync(2_000);
-      turn.resolve();
-      await vi.advanceTimersByTimeAsync(0);
-      if (scenario !== "expiry") {
-        expect(f.service.find(bot)?.attention["watch/tick"]).toBeDefined();
-        when(undefined);
-        await vi.advanceTimersByTimeAsync(5_000);
-      }
-      await expect(states(base)).resolves.toEqual(["completed"]);
-      expect(f.service.find(bot)?.attention["watch/tick"]).toBeUndefined();
-      expect(f.service.find(bot)?.timers["watch/tick"]).toBeUndefined();
-      expect(f.run).toHaveBeenCalledOnce();
-      await f.ctx.fiber.dispose();
-    },
-  );
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    if (expires)
+      vi.setSystemTime(scenario === "expiry" ? 1_062_000 : 1_180_000);
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    if (!expires) {
+      expect(f.service.find(bot)?.attention["watch/tick"]).toBeDefined();
+      when(undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    await expect(states(base)).resolves.toEqual(["completed"]);
+    expect(f.service.find(bot)?.attention["watch/tick"]).toBeUndefined();
+    expect(f.service.find(bot)?.timers["watch/tick"]).toBeUndefined();
+    expect(f.run).toHaveBeenCalledOnce();
+    await f.ctx.fiber.dispose();
+  });
 
   it("keeps the final occurrence queued when an earlier receipt saves late", async () => {
     const { store, when } = gated();

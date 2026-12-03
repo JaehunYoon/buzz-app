@@ -4980,10 +4980,20 @@ describe("keyed plugin wakes", () => {
     f.interrupt();
   });
 
-  it.each(["start", "steer"] as const)(
-    "reports a Codex %s refusal as a confirmed non-delivery",
-    async (method) => {
-      peer = keyedPeer();
+  it.each([
+    ["start", "keyed plugin"],
+    ["steer", "keyed plugin"],
+    ["start", "unkeyed plugin"],
+    ["steer", "unkeyed plugin"],
+    ["start", "timer"],
+    ["steer", "timer"],
+  ] as const)(
+    "reports a Codex %s refusal for a %s as a confirmed non-delivery",
+    async (method, mode) => {
+      peer =
+        mode === "keyed plugin"
+          ? keyedPeer()
+          : keyedPeer({ version: 1, methods: [] });
       const f = fixture();
       if (method === "steer") {
         await f.runtime.run(f.delivery("@Codex start work"));
@@ -4991,12 +5001,22 @@ describe("keyed plugin wakes", () => {
       }
       peer.refuse = "model busy";
       const wake = keyed(f);
-      await f.runtime.run(wake.delivery);
+      const { trigger } = wake.delivery;
+      if (trigger.type !== "plugin") throw new Error("Expected a plugin wake");
+      const { keyed: _, ...unkeyed } = trigger;
+      await f.runtime.run({
+        ...wake.delivery,
+        trigger: mode === "timer" ? { ...unkeyed, type: "attention" } : trigger,
+      });
       await vi.waitFor(() =>
         expect(wake.dropWake).toHaveBeenCalledWith("refused"),
       );
       expect(peer.inputs).toHaveLength(0);
       expect(wake.received).not.toHaveBeenCalled();
+      expect(wake.dispatching).toHaveBeenCalledOnce();
+      expect(wakes(f).at(-1)?.idempotencyKey).toBe(
+        mode === "keyed plugin" ? `buzz-wake:${WAKE_ID}` : undefined,
+      );
       f.runtime.dispose();
     },
   );
@@ -10867,60 +10887,82 @@ it("retries a refused first turn but requires New when an accepted remote rollou
   );
 });
 
-it("resumes the durably saved thread even when the host cache has no thread", async () => {
-  const conversation = JSON.stringify(["channel", root]);
-  const key = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
-  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`;
-  const durable = new Map([
-    [key, JSON.stringify({ key: "durable-session", intent: "existing" })],
-    [
-      savedKey,
-      JSON.stringify({
-        [conversation]: {
-          threadId: "external-thread",
-          workspace: "/guest/project",
-        },
-      }),
-    ],
-  ]);
-  const store = fileStore(
-    new Map(),
-    async (key, value) => {
-      if (value === null) durable.delete(key);
-      else durable.set(key, value);
-    },
-    undefined,
-    async (key) => durable.get(key) ?? null,
-  );
-  const guest = fixture();
-  const execution = vi.fn(async () => guestTarget(guest));
-  const f = fixture(
-    [],
-    undefined,
-    false,
-    {},
-    undefined,
-    undefined,
-    execution,
-    store,
-  );
-  await f.runtime.session(
-    {
-      ...f.delivery("unused").agent,
-      config: f.delivery("unused").config,
-    } as unknown as Agent,
-    { channelId: "channel", root },
-    "interrupt",
-  );
-  expect(execution).not.toHaveBeenCalled();
-  await f.runtime.run(f.delivery("resume"));
-  await vi.waitFor(() => expect(guest.starts()).toHaveLength(1));
-  expect(
-    guest.sent.find((wire) => wire.method === "thread/resume")?.params,
-  ).toMatchObject({ threadId: "external-thread" });
-  expect(guest.sent.some((wire) => wire.method === "thread/start")).toBe(false);
-  await guest.complete();
-});
+it.each([false, true])(
+  "uses durable remote bindings with an empty host cache (legacy pending: %s)",
+  async (pending) => {
+    const conversation = JSON.stringify(["channel", root]);
+    const key = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
+    const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`;
+    const durable = new Map([
+      [key, JSON.stringify({ key: "durable-session", intent: "existing" })],
+      [
+        savedKey,
+        JSON.stringify({
+          [conversation]: {
+            threadId: "external-thread",
+            ...(pending ? { pending: true } : {}),
+            workspace: "/guest/project",
+          },
+        }),
+      ],
+    ]);
+    const store = fileStore(
+      new Map(),
+      async (key, value) => {
+        if (value === null) durable.delete(key);
+        else durable.set(key, value);
+      },
+      undefined,
+      async (key) => durable.get(key) ?? null,
+    );
+    const guest = fixture();
+    const execution = vi.fn(async () => guestTarget(guest));
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      execution,
+      store,
+    );
+    await f.runtime.session(
+      {
+        ...f.delivery("unused").agent,
+        config: f.delivery("unused").config,
+      } as unknown as Agent,
+      { channelId: "channel", root },
+      "interrupt",
+    );
+    expect(execution).not.toHaveBeenCalled();
+    await f.runtime.run(f.delivery("resume"));
+    if (pending) {
+      await vi.waitFor(() =>
+        expect(f.runtime.sessions(pubkey)[0]?.detail).toContain(
+          "Start a new session",
+        ),
+      );
+      expect(
+        guest.sent.filter(({ method }) =>
+          ["thread/start", "thread/resume", "turn/start"].includes(
+            method ?? "",
+          ),
+        ),
+      ).toEqual([]);
+      expect(durable.get(savedKey)).toContain("external-thread");
+      return f.runtime.dispose();
+    }
+    await vi.waitFor(() => expect(guest.starts()).toHaveLength(1));
+    expect(
+      guest.sent.find((wire) => wire.method === "thread/resume")?.params,
+    ).toMatchObject({ threadId: "external-thread" });
+    expect(guest.sent.some((wire) => wire.method === "thread/start")).toBe(
+      false,
+    );
+    await guest.complete();
+  },
+);
 
 it.each([
   ["keeps", { owner: { progress: { mode: "off" } } }],
