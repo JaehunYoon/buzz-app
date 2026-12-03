@@ -30606,6 +30606,27 @@ describe("saved wakes", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("recovers a prepared plugin wake when shutdown interrupts harness setup", async () => {
+    vi.useFakeTimers();
+    const store = memoryStorage();
+    const preparing = runnerGate();
+    const first = await start("keyed", store, async () => preparing.promise);
+    const original = first.plugin.agents.wake(bot, wake, guard);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.run).toHaveBeenCalledOnce();
+    await first.ctx.fiber.dispose();
+    preparing.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await original;
+    await expect(wakeStates(store)).resolves.toEqual([
+      { occurrence: wake.occurrence, state: "prepared" },
+    ]);
+    const restarted = await start("keyed", crashed(store));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(restarted.run).toHaveBeenCalledOnce();
+    await restarted.ctx.fiber.dispose();
+  });
+
   it("shows an uncertain wake after an interruption write fails", async () => {
     vi.useFakeTimers();
     const { store, when } = gated();
@@ -32427,6 +32448,37 @@ describe("saved timer occurrences", () => {
     expect(second.run).toHaveBeenCalledOnce();
     await second.ctx.fiber.dispose();
   });
+
+  it.each([false, true])(
+    "leaves a counted, unclaimed timer prepared after custody loss (reclaimed: %s)",
+    async (reclaimed) => {
+      const store = memoryStorage();
+      const preparing = runnerGate();
+      const sent: string[] = [];
+      const f = await armed(store, receipted(preparing.promise, sent));
+      await f.service.save(bot, {
+        attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.run).toHaveBeenCalledOnce();
+      await expect(states(store)).resolves.toEqual(["prepared"]);
+      f.native.claim.mockResolvedValue(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (reclaimed) {
+        f.native.claim.mockResolvedValue(true);
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      preparing.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([]);
+      await expect(states(store)).resolves.toEqual(["prepared"]);
+      f.native.claim.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent).toEqual(["check in"]);
+      await expect(states(store)).resolves.toEqual(["completed"]);
+      await f.ctx.fiber.dispose();
+    },
+  );
 
   it("reserves only one timer occurrence while watch work exhausts the rate limit", async () => {
     let disposing = false;

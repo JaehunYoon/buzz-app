@@ -1726,6 +1726,28 @@ it("retains a missing remote session until the owner starts a new session", asyn
   }
 });
 
+it("reports non-delivery if a missing wake session cannot start over", async () => {
+  const store = memoryStore();
+  store.set("room", { id: "missing", seen: 10, at: 1 });
+  const { pool, claudes } = sessions({ store });
+  const refused = vi.fn();
+  try {
+    await expect(
+      pool.deliver("room", "continue", 20, {
+        dispatching: async () => true,
+        fresh: async () => {
+          throw new Error("Cannot rebuild the prompt");
+        },
+        refused,
+      }),
+    ).resolves.toMatchObject({ ok: false, undelivered: true });
+    expect(refused).toHaveBeenCalledOnce();
+    expect(claudes()).toHaveLength(1);
+  } finally {
+    await pool.shutdown();
+  }
+});
+
 it("waits for a remote session save before it sends the first prompt", async () => {
   const store = memoryStore();
   let submitting = false;

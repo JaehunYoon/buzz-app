@@ -545,6 +545,7 @@ type Runner = {
   /** Whether native may hold the agent for this copy; true at first, since
    * native outlives a page reload. */
   mayHold: boolean;
+  custodyGeneration: number;
   activityClaimed?: boolean;
   /** Advances each time attention is seen off, which voids queued watch work. */
   epoch: number;
@@ -1938,6 +1939,7 @@ export class AgentRunners {
       held: new Map(),
       notes: new Map(),
       mayHold: true,
+      custodyGeneration: 0,
       epoch: 0,
       classifying: 0,
       classifyingIn: new Map(),
@@ -5274,6 +5276,7 @@ export class AgentRunners {
     if (!occurrence) return undefined;
     const { wakes } = this.host;
     const { id } = occurrence;
+    const custodyGeneration = runner.custodyGeneration;
     const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
     // The timer settings this run renders: an edit that wins first sends
     // the edited occurrence instead.
@@ -5469,6 +5472,7 @@ export class AgentRunners {
           if (
             signal.aborted ||
             lifetime.aborted ||
+            runner.custodyGeneration !== custodyGeneration ||
             !this.runs(agent.key) ||
             !this.stillCurrent(runner, job)
           )
@@ -5544,6 +5548,10 @@ export class AgentRunners {
               wakes.interrupt(agent.key, id, handoffFailed),
             );
           }
+          if (runner.custodyGeneration !== custodyGeneration) {
+            this.retryWakeLater(runner);
+            return settle({ status: "dropped", reason: "pending" });
+          }
           if (
             (claimFailed &&
               (job.trigger.type !== "plugin" || !job.guardedWake)) ||
@@ -5568,8 +5576,7 @@ export class AgentRunners {
           // Never handed over. A plugin's stays saved for it, or a restart,
           // to send again, unless its guard said it is no longer wanted.
           if (job.trigger.type === "plugin") {
-            if (!dropped && job.guardedWake && !job.guardedWake.current())
-              await this.cancelSavedWake(runner, id, "stale");
+            if (!dropped) job.guardedWake?.current();
             return settle({ status: "dropped", reason: dropped ?? "pending" });
           }
           if (
@@ -6098,6 +6105,7 @@ export class AgentRunners {
   private claimed(runner: Runner, held: boolean) {
     const before = this.runs(runner.key);
     if (!held && runner.mayHold) {
+      runner.custodyGeneration++;
       delete runner.wakesRead;
       delete runner.nextWakePrune;
       this.host.wakes.release(runner.key);

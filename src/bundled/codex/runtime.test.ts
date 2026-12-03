@@ -5453,6 +5453,38 @@ describe("keyed plugin wakes", () => {
     await f.complete(1, "");
   });
 
+  it("reports a refused keyed steer when its refusal cannot be saved", async () => {
+    peer = keyedPeer();
+    const storage = memoryStorage();
+    const set = storage.set.bind(storage);
+    vi.spyOn(storage, "set").mockImplementation(async (key, value) => {
+      if (value?.includes('"refusedSteer":true')) throw new Error("Disk full");
+      await set(key, value);
+    });
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      storage,
+    );
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    peer.refuse = "no active turn to steer";
+    const wake = keyed(f);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() =>
+      expect(wake.dropWake).toHaveBeenCalledWith("refused"),
+    );
+    expect(peer.inputs).toHaveLength(0);
+    expect(wake.received).not.toHaveBeenCalled();
+    await f.complete(0, "");
+    expect(f.starts()).toHaveLength(1);
+  });
+
   it.each([
     ["no capability", null],
     [
@@ -5608,6 +5640,36 @@ describe("keyed plugin wakes", () => {
     expect(wake.accepted).toHaveBeenCalledOnce();
     expect(wake.dropWake).not.toHaveBeenCalled();
     await f.complete(0, "Reply from the steered turn");
+  });
+
+  it("follows a saved keyed start replayed while another turn is active", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    const first = keyed(f);
+    await f.runtime.run({ ...first.delivery, dispatching: async () => false });
+    await vi.waitFor(() =>
+      expect(first.dropWake).toHaveBeenCalledWith("unavailable"),
+    );
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    peer.disposition = "pending";
+    const retry = keyed(f);
+    await f.runtime.run(retry.delivery);
+    await f.complete(0, "Existing turn reply");
+
+    await vi.waitFor(() => expect(retry.received).toHaveBeenCalledOnce());
+    const threadId = wakes(f).at(-1)?.threadId;
+    expect(retry.received).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId, turnId: "turn-2" }),
+    );
+    expect(retry.accepted).not.toHaveBeenCalled();
+    f.emit({
+      method: "turn/started",
+      params: { threadId, turn: { id: "turn-2" } },
+    });
+    await vi.waitFor(() => expect(retry.accepted).toHaveBeenCalledOnce());
+    await f.complete(1, "Recovered wake reply");
+    expect(retry.dropWake).not.toHaveBeenCalled();
   });
 
   it("confirms non-delivery when a keyed steer loses its turn while saving the dispatch claim", async () => {

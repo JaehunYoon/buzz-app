@@ -535,6 +535,7 @@ export class AgentSessions {
           retry = fresh ? await fresh() : text;
         } catch (error) {
           console.warn("Claude could not start over", error);
+          if (missing && !echoed) refused?.();
           return {
             ok: false,
             error: `Claude could not start over: ${error instanceof Error ? error.message : String(error)}`,

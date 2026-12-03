@@ -245,10 +245,17 @@ export async function sendKeyed<T>(options: {
       reason === "no active turn to steer" &&
       options.isRefused?.(error)
     ) {
-      await store.set(
-        storeKey,
-        JSON.stringify({ ...record, refusedSteer: true }),
-      );
+      try {
+        await store.set(
+          storeKey,
+          JSON.stringify({ ...record, refusedSteer: true }),
+        );
+      } catch (error) {
+        console.warn("A Codex steer refusal was not saved", error);
+        return {
+          outcome: { status: "dropped", reason: "refused", detail: reason },
+        };
+      }
       throw error;
     }
     if (!record.receipt && options.isRefused?.(error)) {
