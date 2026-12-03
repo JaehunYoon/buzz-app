@@ -1,4 +1,5 @@
 import {
+  type ContextType,
   useContext,
   useLayoutEffect,
   useRef,
@@ -50,6 +51,7 @@ export function QueuedFollowUps({
   const notice = useSyncExternalStore(queue.subscribe, queue.notices).get(
     channelId,
   );
+  const agents = useContext(AgentsContext);
   const section = useRef<HTMLElement>(null);
   const focused = useRef<
     { id: string; action: "send" | "remove" | "preview" | "edit" } | undefined
@@ -106,7 +108,15 @@ export function QueuedFollowUps({
               // Resume removes this button; keep keyboard focus in the chat.
               focusComposer();
               // A failed save is the queue's notice while that Resume holds.
-              queue.resume(channelId).catch(() => {});
+              queue
+                .resume(channelId, (entry) =>
+                  assertNotCompacting(
+                    agents,
+                    entry.channelId,
+                    entry.recipients,
+                  ),
+                )
+                .catch(() => {});
             }}
           >
             Resume queue
@@ -303,6 +313,21 @@ function QueuePreview({ text, onFocus }: { text: string; onFocus(): void }) {
   );
 }
 
+/** The final check before a queued row publishes into a compacting session. */
+function assertNotCompacting(
+  agents: ContextType<typeof AgentsContext>,
+  channelId: string,
+  recipients: readonly string[],
+) {
+  if (
+    recipients.some((pubkey) => {
+      const key = agents?.find(pubkey)?.key;
+      return key && agents?.sessionState(key, { channelId }) === "compacting";
+    })
+  )
+    throw new Error("Wait for compaction to finish, or interrupt it.");
+}
+
 /** A queued message can target different agents from the current draft. */
 function QueuedSend({
   recipients,
@@ -335,20 +360,7 @@ function QueuedSend({
         {...props}
         data-queue-action="send"
         onClick={() =>
-          send(() => {
-            if (
-              recipients.some((pubkey) => {
-                const key = agents?.find(pubkey)?.key;
-                return (
-                  key &&
-                  agents?.sessionState(key, { channelId }) === "compacting"
-                );
-              })
-            )
-              throw new Error(
-                "Wait for compaction to finish, or interrupt it.",
-              );
-          })
+          send(() => assertNotCompacting(agents, channelId, recipients))
         }
         variant="prominent"
         size="xs"

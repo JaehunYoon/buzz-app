@@ -2163,8 +2163,15 @@ function createQueue(session: RelaySession) {
       emit();
       return savePause(channelId, { handoffBefore: handoffAt(channelId) });
     },
-    /** Resume queue: release this chat's held rows in order again. */
-    resume(channelId: string): Promise<void> {
+    /**
+     * Resume queue: release this chat's held rows in order again. `check` is
+     * the final guard a row restored from storage lacks, asked right before
+     * each of them publishes; it throws to keep the row queued.
+     */
+    resume(
+      channelId: string,
+      check?: (entry: Pick<Entry, "channelId" | "recipients">) => void,
+    ): Promise<void> {
       // This Resume overrides only the saved Stop it sees now.
       if (storage) {
         let state: FollowUpPauseState | undefined;
@@ -2211,7 +2218,10 @@ function createQueue(session: RelaySession) {
               // The in-memory hold below still applies in this window.
             }
             showHold(entry);
-          } else entry.restored = false;
+          } else {
+            entry.restored = false;
+            if (check) entry.beforePublish ??= () => check(entry);
+          }
         }
         return entry;
       });

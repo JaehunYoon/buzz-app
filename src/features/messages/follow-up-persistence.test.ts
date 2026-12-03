@@ -3006,6 +3006,35 @@ describe("Stop pause across windows and restarts", () => {
     expect(h.send.mock.calls[0]?.[1]).toBe("Fresh");
   });
 
+  it("checks a restored row again when Resume queue releases it", async () => {
+    const storage = followUpStorage(scope);
+    storage.save({ ...dmMessage, id: "restored", createdAt: 1 });
+    writeSavedPause(scope, "chat");
+    const restarted = fixture(scope, [], false, true);
+    await restarted.owner.ready;
+    restarted.finish();
+    let compacting = true;
+    const guard = vi.fn(() => {
+      if (compacting)
+        throw new Error("Wait for compaction to finish, or interrupt it.");
+    });
+    await restarted.queue.resume("chat", guard);
+    await releasesSettled(scope);
+    // The row stays queued, with the reason, rather than publishing.
+    expect(restarted.send).not.toHaveBeenCalled();
+    expect(guard).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: "chat", recipients: [agent] }),
+    );
+    expect(restarted.queue.snapshot()[0]?.error).toBe(
+      "Wait for compaction to finish, or interrupt it.",
+    );
+    expect(storage.has("restored")).toBe(true);
+    // Send now once compaction ends.
+    compacting = false;
+    restarted.queue.sendNow("restored");
+    await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+  });
+
   it("keeps a saved pause a waiting row of another window still holds", async () => {
     followUpStorage(scope).save({ ...dmMessage, id: "held", createdAt: 1 });
     writeSavedPause(scope, "chat");

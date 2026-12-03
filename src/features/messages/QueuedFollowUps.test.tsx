@@ -243,6 +243,32 @@ it("shows a Stop pause, keeps rows held, and releases them with Resume queue", a
   expect(screen.queryByRole("status")).toBeNull();
 });
 
+it("checks compaction for each row that Resume queue releases", async () => {
+  const h = fixture();
+  h.add("first");
+  h.add("second");
+  const types: readonly never[] = [];
+  let compacting = true;
+  const agents = {
+    types: () => types,
+    find: (pubkey: string) => ({ key: pubkey }),
+    sessionState: () => (compacting ? "compacting" : "idle"),
+    subscribe: () => () => {},
+  } as unknown as Agents;
+  h.mount(agents);
+  await act(() => h.queue.pause("chat"));
+  const resume = vi.spyOn(h.queue, "resume");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Resume queue" }));
+  const check = resume.mock.calls[0]?.[1];
+  const row = { channelId: "chat", recipients: ["agent"] };
+  expect(() => check?.(row)).toThrow(
+    "Wait for compaction to finish, or interrupt it.",
+  );
+  compacting = false;
+  expect(() => check?.(row)).not.toThrow();
+});
+
 it("keeps keyboard focus in the chat when Resume queue is pressed with Enter", async () => {
   const h = fixture();
   h.add("first");
