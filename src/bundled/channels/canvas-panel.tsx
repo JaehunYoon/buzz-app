@@ -90,8 +90,8 @@ function CanvasLauncher({
   }, [active, channelId, session]);
   if (
     !active ||
-    present?.session !== session ||
-    present.channelId !== channelId
+    (!pressed &&
+      (present?.session !== session || present.channelId !== channelId))
   )
     return null;
   return (
@@ -159,8 +159,6 @@ export function registerCanvas(ctx: Context) {
   ctx.panels.register({
     id: "canvas",
     title: "Canvas",
-    // A live editor: it stays a tab until it survives a dialog closing.
-    inline: false,
     matches: () => false,
     channelLauncher: (props) => <CanvasLauncher {...props} relay={ctx.relay} />,
     channelPlacement: "tab",

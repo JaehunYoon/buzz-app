@@ -213,6 +213,7 @@ export function useConversationTabs({
   onClosePanel,
   onCloseTabs,
   openInView,
+  inlinePanelKey,
 }: {
   state: ReturnType<typeof useChannelTabState>;
   relay: RelayData;
@@ -246,6 +247,7 @@ export function useConversationTabs({
         view: Readonly<{ channelId: string; rootId?: string | undefined }>,
       ) => boolean)
     | undefined;
+  inlinePanelKey?: string | undefined;
   fallbackFocus?: RefObject<HTMLElement | null>;
   eligible?(entry: PanelOpening): boolean;
   threadId?: string | undefined;
@@ -592,6 +594,7 @@ export function useConversationTabs({
     {
       paneOpen: tabState.paneOpen,
       pressed: (panel, context) => {
+        if (inlinePanelKey === panel.key) return true;
         const entry = channelTab(panel, context.channelId);
         return !!entry && tabState.paneOpen && selectedTab === tabId(entry);
       },
@@ -606,13 +609,14 @@ export function useConversationTabs({
           document.activeElement instanceof HTMLElement
             ? document.activeElement
             : null;
-        tabState.setPaneOpen(true);
         const opening: Opening = {
           panel,
           channelId: context.channelId,
           target,
           channelContext: context,
         };
+        if (!entry && openInView?.(opening, opening)) return;
+        tabState.setPaneOpen(true);
         // One tab per channel: a new target replaces the launcher's tab in place.
         if (entry && entry.target !== target)
           entryList.current = entryList.current
@@ -1196,6 +1200,7 @@ export function useConversationTabs({
             <PanelView
               panel={entry.panel}
               target={entry.target}
+              channelContext={entry.channelContext}
               context={{
                 channelId: entry.channelId,
                 ...(entry.rootId && { rootId: entry.rootId }),

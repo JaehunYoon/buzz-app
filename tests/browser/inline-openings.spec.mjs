@@ -934,16 +934,13 @@ test.describe("Inline", () => {
   });
 });
 
-// Huddles and apps can't open in this fixture (a Huddle needs a UUID channel,
-// an app the native browser); the placement unit test covers their
-// declarations. Canvas opens here.
-test.describe("Inline, live panels", () => {
+test.describe("Inline Canvas", () => {
   test.use({
     threadPlacement: "inline",
     channelWriteKinds: [9, 9007, 40100],
   });
 
-  test("Canvas still opens as a tab, and a thread link in it opens a tab beside it", async ({
+  test("Canvas opens inline and keeps its draft when moved to the side pane", async ({
     page,
     app,
   }) => {
@@ -978,11 +975,24 @@ test.describe("Inline, live panels", () => {
       exact: true,
     });
     await canvasButton.click();
+    const sheet = titled(page, "Canvas");
+    await expect(canvasButton).toHaveAttribute("aria-expanded", "true");
+    await expect(sheet.getByRole("link", { name: "The thread" })).toBeVisible();
+    await sheet.getByRole("tab", { name: "Edit" }).click();
+    await sheet
+      .getByRole("textbox", { name: "Canvas Markdown" })
+      .fill("Local draft");
+    await sheet.getByRole("button", { name: "Move to side panel" }).click();
     await expect(
       side(page).getByRole("region", { name: "Channel Canvas", exact: true }),
     ).toBeVisible();
     await expect(side(page).getByRole("tab", { name: "Canvas" })).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
+    await side(page).getByRole("tab", { name: "Edit" }).click();
+    await expect(
+      side(page).getByRole("textbox", { name: "Canvas Markdown" }),
+    ).toHaveValue("Local draft");
+    await side(page).getByRole("tab", { name: "View" }).click();
     // The Canvas sits in the side pane, so its thread link opens there.
     await side(page)
       .getByRole("region", { name: "Channel Canvas", exact: true })
@@ -1009,8 +1019,9 @@ test.describe("Inline, live panels", () => {
     await page
       .getByRole("button", { name: "Channel actions", exact: true })
       .click();
-    await expect(
-      page.getByRole("menuitem", { name: "View canvas", exact: true }),
-    ).toBeVisible();
+    await page
+      .getByRole("menuitem", { name: "View canvas", exact: true })
+      .click();
+    await expect(canvasButton).toHaveAttribute("aria-expanded", "true");
   });
 });

@@ -70,12 +70,8 @@ if that desktop app is up and running.
 
 - **Top bar**: your communities and your profile picture, which opens
   **Settings**, sit at its right.
-- **Sidebar cards**: when a card has more conversations than it can show,
-  choose **See all** to browse them in the sidebar. Opening a conversation keeps
-  that card's list open. Use **Back** or press **Escape** in the list to return
-  to the main sidebar.
-- **Threads and tabs**: threads, profiles and link panels open by default as a
-  sheet over the conversation's message box; Back or **X** closes it. **Move to
+- **Threads and tabs**: threads, Canvas, profiles and link panels open by default
+  as a sheet over the conversation's message box; Back or **X** closes it. **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
@@ -84,12 +80,10 @@ if that desktop app is up and running.
   conversation to a thread in another channel opens that thread over the
   conversation you are in. The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
-  with the thread closed. Calls, canvases and apps always open as tabs on the
+  with the thread closed. Calls and apps always open as tabs on the
   right.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
-  header. Use **Channel actions → View canvas** to start one. Agents read
-  channel canvases for shared context. In Solo chats, an approved Canvas can
-  also give the owner's agents standing instructions.
+  header. Use **Channel actions → View canvas** to start one.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in
