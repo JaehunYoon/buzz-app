@@ -394,15 +394,15 @@ export function Welcome({
   // setup, so the link opens in the join dialog then, as a handoff does.
   const heldEntry = useRef<JoinRequest | undefined>(undefined);
   // The gate lifted on Join with an invite link, the held link still entered
-  // there: the join dialog takes it, and still waits for Join.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only the gate lifting hands the link on.
+  // there: the join dialog takes it, and still waits for Join. Only the
+  // render that lifts the gate acts; the link is let go there either way.
   useEffect(() => {
     const link = heldEntry.current;
     if (!inApp || !viewer || !link) return;
     heldEntry.current = undefined;
     if (otherOptions && !finding && entered === entryFor(link))
       invites.open(link, viewer);
-  }, [inApp, viewer]);
+  }, [inApp, viewer, otherOptions, finding, entered, invites]);
   useEffect(
     () => () => {
       if (login.snapshot().status === "pending") login.cancel();
