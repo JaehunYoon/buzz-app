@@ -463,12 +463,6 @@ mod macos {
             .is_some_and(|window| Retained::as_ptr(&window).cast::<c_void>() == host.cast_const())
     }
 
-    /// Whether the guest is shown now. Resizes hide it directly, until the
-    /// host places it again.
-    pub fn shown(guest: &WebView) -> bool {
-        !guest.webview().isHiddenOrHasHiddenAncestor()
-    }
-
     pub fn focused(guest: &WebView) -> bool {
         let view = guest.webview();
         let Some(responder) = view.window().and_then(|window| window.firstResponder()) else {
@@ -582,36 +576,6 @@ mod macos {
     }
 }
 
-/// Whether the trusted main view, or a view inside it, is first responder.
-/// Wry's `focus` drops `makeFirstResponder`'s answer, so this asks AppKit.
-/// Guest pages are siblings of the main view, never inside it.
-#[cfg(target_os = "macos")]
-pub(super) fn main_view_focused<R: tauri::Runtime>(main: &tauri::Webview<R>) -> bool {
-    use objc2_app_kit::NSView;
-    use objc2_web_kit::WKWebView;
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let asked = main.with_webview(move |webview| {
-        let view = unsafe { &*webview.inner().cast::<WKWebView>() };
-        let focused = view
-            .window()
-            .and_then(|window| window.firstResponder())
-            .is_some_and(|responder| {
-                responder
-                    .downcast_ref::<NSView>()
-                    .is_some_and(|focused| focused.isDescendantOf(view))
-            });
-        let _ = sender.send(focused);
-    });
-    // On the UI thread the callback has run before `with_webview` returns.
-    asked.is_ok() && receiver.try_recv().unwrap_or(false)
-}
-
-/// Elsewhere there is no first responder to check; the focus call decides.
-#[cfg(not(target_os = "macos"))]
-pub(super) fn main_view_focused<R: tauri::Runtime>(_main: &tauri::Webview<R>) -> bool {
-    true
-}
-
 #[cfg(target_os = "macos")]
 pub(super) fn resize_guest(
     guest: &WebView,
@@ -696,7 +660,7 @@ pub(super) fn resize_guest(
 pub(super) use macos::{
     back, current_url, deny_permissions, focused, forward, fullscreen, in_host_window,
     install_builderlab_cookie, leave_fullscreen, load, loading, observe_fullscreen,
-    observe_navigation, set_media_suspended, shown, Fullscreen,
+    observe_navigation, set_media_suspended, Fullscreen,
 };
 #[cfg(target_os = "macos")]
 pub(super) type Permissions = objc2::rc::Retained<macos::PermissionDelegate>;
@@ -758,17 +722,6 @@ pub(super) fn observe_fullscreen(
 #[cfg(not(target_os = "macos"))]
 pub(super) fn in_host_window(_guest: &WebView, _host: &tauri::Webview) -> bool {
     true
-}
-
-/// Elsewhere no dock exit gives a guest focus back.
-#[cfg(not(target_os = "macos"))]
-pub(super) fn shown(_guest: &WebView) -> bool {
-    false
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn focused(_guest: &WebView) -> bool {
-    false
 }
 
 #[cfg(not(target_os = "macos"))]

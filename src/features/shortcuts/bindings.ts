@@ -133,48 +133,34 @@ export type BindingRow = Readonly<{
    * way to that saved assignment instead of competing with it. */
   yields?: boolean;
 }>;
-/** What applies now for one action. `masked` names a saved override that a
- * native chord took over; `restored` says whether its default came back. */
-export type ResolvedBinding = Readonly<{
-  effective: readonly KeyBinding[];
-  masked?: Readonly<{ override: readonly KeyBinding[]; restored: boolean }>;
-}>;
+/** What applies now for one action. */
+export type ResolvedBinding = Readonly<{ effective: readonly KeyBinding[] }>;
 
 const answersTo = (chords: readonly KeyBinding[], binding: KeyBinding) =>
   chords.some((chord) => sameBinding(chord, binding));
 
 /**
  * Effective chords for every action at once, shared by dispatch and Settings.
- * A yielding default (one a newer version added, such as Go to dock's Ctrl+D)
- * is left to a saved override that already uses it, and a yielding action with
- * no default left is unbound. Every other default stays listed as shared, for
- * the person to settle, so resetting an action always brings its default back.
- * A native chord (a menu accelerator that must reach the native menu) masks
- * any saved override equal to it. The masked action gets its default back only
- * if no other action answers to it and it is not native itself; otherwise it
- * is unbound, so the other assignment is kept. Among masked
- * actions sharing a default, the earlier row takes it. Saved preferences are
- * never rewritten here.
+ * A yielding default (one a newer version added, such as Go to Plugins'
+ * Ctrl+D) is left to a saved override that already uses it, and a yielding
+ * action with no default left is unbound. Every other default stays listed as
+ * shared, for the person to settle, so resetting an action always brings its
+ * default back. Saved preferences are never rewritten here.
  */
 export function resolveBindings(
   rows: readonly BindingRow[],
   override: (key: string) => readonly KeyBinding[] | undefined,
-  native: readonly KeyBinding[],
 ): ReadonlyMap<string, ResolvedBinding> {
   const resolved = new Map<string, ResolvedBinding>();
-  const masked: { row: BindingRow; override: readonly KeyBinding[] }[] = [];
   const defaulted: BindingRow[] = [];
-  // Saved overrides no native chord masks.
   const assignments: BindingRow[] = [];
   for (const row of rows) {
     const saved = override(row.key);
-    if (!isBindingList(saved)) {
-      if (row.yields) defaulted.push(row);
-      else resolved.set(row.key, { effective: row.defaults });
-    } else if (!saved.some((binding) => answersTo(native, binding))) {
+    if (isBindingList(saved)) {
       resolved.set(row.key, { effective: saved });
       assignments.push(row);
-    } else masked.push({ row, override: saved });
+    } else if (row.yields) defaulted.push(row);
+    else resolved.set(row.key, { effective: row.defaults });
   }
   for (const row of defaulted) {
     const assigned = (binding: KeyBinding) =>
@@ -186,21 +172,6 @@ export function resolveBindings(
     const free = row.defaults.filter((binding) => !assigned(binding));
     resolved.set(row.key, {
       effective: free.length === row.defaults.length ? row.defaults : free,
-    });
-  }
-  for (const { row, override: saved } of masked) {
-    const taken = (binding: KeyBinding) =>
-      answersTo(native, binding) ||
-      rows.some(
-        (other) =>
-          other.key !== row.key &&
-          !!other.local === !!row.local &&
-          answersTo(resolved.get(other.key)?.effective ?? [], binding),
-      );
-    const restored = !row.defaults.some(taken);
-    resolved.set(row.key, {
-      effective: restored ? row.defaults : [],
-      masked: { override: saved, restored },
     });
   }
   return resolved;

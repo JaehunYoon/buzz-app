@@ -2,6 +2,11 @@ import { useToastClearance } from "../../shared/design-system/ui/Toast";
 import { ActivityNavigationProvider } from "./ActivityNavigation";
 import { PageNavigation } from "./PageNavigation";
 import {
+  PLUGIN_KEYS_HINT,
+  PLUGIN_KEYS_HINT_ID,
+  usePluginKeys,
+} from "./PluginKeys";
+import {
   navigationOwner,
   listsInSidebar,
   pinnedPages,
@@ -42,7 +47,10 @@ import type { Appearance } from "../../shared/theme/service";
 import { PageSearch, type SearchServices } from "./PageSearch";
 import { FindInPage } from "./FindInPage";
 import { BestieNavigationProvider } from "./BestieNavigation";
-import type { NavigationOpenOptions } from "../../features/navigation/controller";
+import type {
+  NavigationOpenOptions,
+  OpenResult,
+} from "../../features/navigation/controller";
 import { PanelFrame } from "../../features/panels/PanelFrame";
 import { useRelayConnection } from "../../features/relay/react";
 import { macTitleBarDragHandlers } from "./title-bar";
@@ -107,8 +115,11 @@ function AppShellContent({
   navigationAttempt: string;
   onSelect: (
     key: string,
-    options?: Pick<NavigationOpenOptions, "focus"> & { section?: string },
-  ) => void;
+    options?: Pick<NavigationOpenOptions, "focus" | "onAttempt"> & {
+      section?: string;
+    },
+    // biome-ignore lint/suspicious/noConfusingVoidType: Selectors that ignore the open result stay valid.
+  ) => Promise<OpenResult> | void;
   tone: string;
   workspace?: boolean;
   /** Centered modal frame below window chrome. */
@@ -231,6 +242,11 @@ function AppShellContent({
   const navigationToggle = useRef<HTMLButtonElement>(null);
   const visibleSidebar =
     hasNavigation && (narrow ? navigationOpen : sidebarOpen);
+  const revealSidebar = useCallback(() => {
+    setSidebarOpen(true);
+    setNavigationOpen(true);
+    return true;
+  }, []);
   const creationInNavigation = !!creationAction && creationInSidebar;
   useEffect(
     () =>
@@ -269,13 +285,21 @@ function AppShellContent({
   // Toggling the sidebar changes only this shell's own state. Keep the
   // navigation element stable across those renders so React skips the whole
   // sidebar subtree instead of re-rendering every row on each click.
+  // Sidebars retain their documented app-link and creation slots.
+  const sidebarPages = useMemo(
+    () => pinnedPages(pages.filter(listsInSidebar), pluginPins, selected),
+    [pages, pluginPins, selected],
+  );
+  const pluginKeys = usePluginKeys({
+    shortcuts: searchServices?.shortcuts,
+    communities,
+    navigation: searchServices?.navigation,
+    pages: sidebarPages,
+    onSelect,
+    // A hidden sidebar or closed drawer is shown first, as Open New menu does.
+    reveal: hasNavigation && sidebar ? revealSidebar : undefined,
+  });
   const navigation = useMemo(() => {
-    // Sidebars retain their documented app-link and creation slots.
-    const sidebarPages = pinnedPages(
-      pages.filter(listsInSidebar),
-      pluginPins,
-      selected,
-    );
     const content = sidebar
       ? sidebar(
           (sidebarPages.length > 0 || !!allPlugins) && (
@@ -285,8 +309,14 @@ function AppShellContent({
                 selected={selected}
                 onSelect={onSelect}
                 previews
+                pluginKeys={pluginKeys}
               />
               {allPlugins}
+              {pluginKeys.active && (
+                <span id={PLUGIN_KEYS_HINT_ID} hidden>
+                  {PLUGIN_KEYS_HINT}
+                </span>
+              )}
             </nav>
           ),
           creationInNavigation ? <div ref={setCreationContainer} /> : null,
@@ -294,13 +324,13 @@ function AppShellContent({
       : null;
     return content;
   }, [
-    pages,
+    sidebarPages,
     selected,
     sidebar,
     onSelect,
     creationInNavigation,
-    pluginPins,
     allPlugins,
+    pluginKeys,
   ]);
   return (
     <div

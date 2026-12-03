@@ -20,8 +20,8 @@ mod qr;
 mod quit_signal;
 mod sharing;
 use browser::{
-    browser_action, browser_attach, browser_detach, browser_focus, browser_navigate,
-    browser_set_bounds, browser_set_media_suspended, browser_status,
+    browser_action, browser_attach, browser_detach, browser_navigate, browser_set_bounds,
+    browser_set_media_suspended, browser_status,
 };
 mod agent_state;
 mod app_agents;
@@ -760,7 +760,6 @@ async fn update_restart<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(
 }
 fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
-        browser::focus_main_view,
         credential_service::credential_pair_answer,
         credential_service::credential_pairing_communities,
         credential_service::credential_pair_prompt,
@@ -1381,8 +1380,7 @@ pub fn run() {
                 browser_detach,
                 browser_navigate,
                 browser_action,
-                browser_status,
-                browser_focus
+                browser_status
             ];
             let mesh_commands = mesh_compute::commands();
             // Browser embeds a real native view; existing commands also support MockRuntime.

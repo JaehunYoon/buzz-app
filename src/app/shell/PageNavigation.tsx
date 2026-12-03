@@ -13,7 +13,10 @@ import type {
   PagePreviewProps,
   RegisteredPage,
 } from "../../features/pages/service";
-import type { NavigationOpenOptions } from "../../features/navigation/controller";
+import type {
+  NavigationOpenOptions,
+  OpenResult,
+} from "../../features/navigation/controller";
 import {
   ContributionBoundary,
   contributionKey,
@@ -28,25 +31,35 @@ import {
   PopoverTrigger,
 } from "../../shared/design-system/ui/Popover";
 import { EmptyBestieAvatar } from "../../bundled/bestie/EmptyBestieAvatar";
+import { PLUGIN_KEYS_HINT_ID, type PluginKeyState } from "./PluginKeys";
 
 export function PageNavigation({
   pages,
   selected,
   onSelect,
   previews = false,
+  pluginKeys,
 }: {
   pages: readonly RegisteredPage[];
   selected: string;
-  onSelect(key: string, options?: Pick<NavigationOpenOptions, "focus">): void;
+  onSelect(
+    key: string,
+    options?: Pick<NavigationOpenOptions, "focus" | "onAttempt">,
+    // biome-ignore lint/suspicious/noConfusingVoidType: Selectors that ignore the open result stay valid.
+  ): Promise<OpenResult> | void;
   /** Show inactive page previews in this navigation surface on hover-capable devices. */
   previews?: boolean;
+  /** Go to Plugins: numbers and spoken keys while its keyboard mode is on. */
+  pluginKeys?: PluginKeyState | undefined;
 }) {
   const presentation = usePagePresentation();
   const hover = useHoverPointer();
   const previewed = (page: RegisteredPage) =>
     previews && hover && page.key !== selected;
-  return pages.map((page) => {
+  return pages.map((page, index) => {
     const { label, icon, image, avatar, placeholder } = presentation(page);
+    const numbered =
+      pluginKeys?.active && index < 9 ? String(index + 1) : undefined;
     const Badge = page.badge;
     const badge = Badge && (
       <ContributionBoundary key={contributionKey(page)} fallback={null}>
@@ -88,10 +101,18 @@ export function PageNavigation({
         selected={selected === page.key}
         label={label}
         variant="row"
+        data-page-key={page.key}
+        aria-keyshortcuts={numbered}
+        aria-describedby={numbered && PLUGIN_KEYS_HINT_ID}
         trailing={
           <>
             {badge}
             <BestieUnreadBadge pageKey={page.key} />
+            {numbered && (
+              <span className="shell-plugin-key" aria-hidden="true">
+                {numbered}
+              </span>
+            )}
           </>
         }
         icon={<span className="shell-page-icon">{pageIcon}</span>}

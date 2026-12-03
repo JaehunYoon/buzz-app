@@ -260,8 +260,6 @@
     "allow-browser-navigate",
     "allow-browser-action",
     "allow-browser-status",
-    "allow-browser-focus",
-    "allow-focus-main-view",
     "core:app:allow-version",
     "core:event:allow-listen",
     "core:event:allow-unlisten",

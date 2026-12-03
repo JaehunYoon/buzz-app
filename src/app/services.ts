@@ -1,4 +1,3 @@
-import { nativeShortcutChords } from "./shell/dock-shortcut";
 import { ArtifactStorageService } from "../features/artifact-storage/service";
 import { provideArtifactStoreSync } from "../features/relay/artifact-store-sync";
 import { createAdminAccess } from "../bundled/admin-access";
@@ -117,12 +116,7 @@ export function createServices() {
   const navigationHost = provideNavigation(ctx);
   const navigation = navigationHost.navigation;
   const browser = new BrowserService(ctx);
-  const shortcuts = new ShortcutsService(
-    ctx,
-    undefined,
-    shortcutBindings,
-    nativeShortcutChords(),
-  );
+  const shortcuts = new ShortcutsService(ctx, undefined, shortcutBindings);
   const decisions = new DecisionsService(ctx);
   const speech = new SpeechService(ctx);
   const pages = new PagesService(ctx);

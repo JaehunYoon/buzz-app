@@ -92,12 +92,9 @@ export class ShortcutsService extends Service implements Shortcuts {
       ? undefined
       : window,
     overrides?: BindingOverrides,
-    /** Chords a native menu owns on this platform: dispatch leaves them to it. */
-    native: readonly KeyBinding[] = [],
   ) {
     super(ctx, "shortcuts");
     this.overrides = overrides;
-    this.native = Object.freeze(native.map((chord) => Object.freeze(chord)));
     this.contributions = createContributions<NormalizedShortcut>(ctx);
     const apple = /Mac|iPhone|iPad/.test(host?.navigator.platform ?? "");
     // The effective chord is resolved at match time, so a rebind never requires
@@ -112,9 +109,6 @@ export class ShortcutsService extends Service implements Shortcuts {
         event.getModifierState("AltGraph")
       )
         return;
-      // The native menu owns these: no web action runs and nothing is
-      // prevented, so the key equivalent reaches it.
-      if (matches(this.native, event, apple)) return;
       const table = this.resolved();
       const bindingsFor = (shortcut: NormalizedShortcut, key: string) =>
         table.get(key)?.effective ?? shortcut.binding;
@@ -208,8 +202,6 @@ export class ShortcutsService extends Service implements Shortcuts {
   }
   /** Host composition only: runs a host shortcut if it is eligible now. */
   readonly runHost: (id: string) => boolean;
-  /** Chords owned by a native menu on this platform; never matched here. */
-  readonly native: readonly KeyBinding[];
   private readonly overrides: BindingOverrides | undefined;
   private table:
     | Readonly<{
@@ -233,10 +225,8 @@ export class ShortcutsService extends Service implements Shortcuts {
       (!this.overrides || this.overrides.snapshot)
     )
       return table.value;
-    const value = resolveBindings(
-      this.bindingRows(),
-      (key) => this.overrides?.resolve(key),
-      this.native,
+    const value = resolveBindings(this.bindingRows(), (key) =>
+      this.overrides?.resolve(key),
     );
     this.table = { hosts, contributions, overrides, value };
     return value;

@@ -20,7 +20,6 @@ import {
   sameBinding,
   type KeyBinding,
   type NormalizedShortcut,
-  type ResolvedBinding,
 } from "../features/shortcuts/bindings";
 import { formatBinding, isApplePlatform } from "../features/shortcuts/format";
 import {
@@ -56,8 +55,6 @@ type Row = Readonly<{
   defaults: readonly KeyBinding[];
   override: KeyBinding | undefined;
   effective: readonly KeyBinding[];
-  /** A native menu chord took over this row's saved override. */
-  masked?: ResolvedBinding["masked"];
 }>;
 type Group = Readonly<{
   id: string;
@@ -219,11 +216,7 @@ function useShortcutGroups({
   // biome-ignore lint/correctness/useExhaustiveDependencies: The registries and overrides read here are the snapshots above.
   const resolved = useMemo(
     () =>
-      resolveBindings(
-        shortcuts.bindingRows(),
-        (key) => bindings.resolve(key),
-        shortcuts.native,
-      ),
+      resolveBindings(shortcuts.bindingRows(), (key) => bindings.resolve(key)),
     [shortcuts, bindings, host, contributed, overrides],
   );
 
@@ -249,10 +242,7 @@ function useShortcutGroups({
       local,
       defaults: shortcut.binding,
       override,
-      // A masked override gives way to the native chord, so the fixed chords
-      // join only an override that applies.
-      effective: override && !current?.masked ? [...fixed, ...chords] : chords,
-      ...(current?.masked ? { masked: current.masked } : {}),
+      effective: override ? [...fixed, ...chords] : chords,
     };
   };
   // Group ids are namespaced so a plugin whose manifest id is "buzz" or "host"
@@ -268,12 +258,8 @@ function useShortcutGroups({
           shortcut,
           "Buzz",
           desktop &&
-            shortcut.binding.some(
-              (binding) =>
-                includes(
-                  apple ? MAC_DESKTOP_CHORDS : DESKTOP_CHORDS,
-                  binding,
-                ) || includes(shortcuts.native, binding),
+            shortcut.binding.some((binding) =>
+              includes(apple ? MAC_DESKTOP_CHORDS : DESKTOP_CHORDS, binding),
             ),
           shortcut.local,
           desktop && apple
@@ -388,30 +374,6 @@ export function ShortcutSettings({
         ),
     );
   const modified = Object.keys(overrides).length > 0;
-  // A saved chord a native menu item now owns: say what applies instead.
-  const maskedNote = (row: Row) => {
-    if (!row.masked) return undefined;
-    const saved = row.masked.override[0];
-    const savedText = saved ? formatBinding(saved, apple).text : "";
-    const owner = rows.find(
-      (other) =>
-        other.readOnly &&
-        other.defaults.some((chord) => saved && sameBinding(chord, saved)),
-    );
-    const lead = `${savedText} is now ${owner ? `${owner.title} in the menu` : "a menu shortcut"}.`;
-    const usual = row.defaults[0]
-      ? formatBinding(row.defaults[0], apple).text
-      : "";
-    if (row.masked.restored) return `${lead} This action is back on ${usual}.`;
-    const taker = rows.find(
-      (other) =>
-        competes(row, other) &&
-        other.effective.some((chord) =>
-          row.defaults.some((current) => sameBinding(current, chord)),
-        ),
-    );
-    return `${lead} ${usual} is used by ${taker ? taker.title : "another action"}, so this action has no shortcut. Choose one.`;
-  };
 
   const start = (key: string) => {
     setEditing(key);
@@ -472,16 +434,6 @@ export function ShortcutSettings({
       includes(apple ? MAC_DESKTOP_CHORDS : DESKTOP_CHORDS, binding)
     )
       return refuse(`${chord} is reserved by Buzz. Try another.`);
-    if (includes(shortcuts.native, binding)) {
-      const owner = rows.find(
-        (row) =>
-          row.readOnly &&
-          row.defaults.some((chord) => sameBinding(chord, binding)),
-      );
-      return refuse(
-        `${chord} is reserved for ${owner?.title ?? "the Buzz menu"}. Try another.`,
-      );
-    }
     const conflict = rows.find(
       (row) =>
         competes(target, row) &&
@@ -543,7 +495,6 @@ export function ShortcutSettings({
                       explained={!!group.description}
                       apple={apple}
                       sharedWith={sharedWith(row)}
-                      maskedNote={maskedNote(row)}
                       listening={editing === row.key}
                       notice={notice?.key === row.key ? notice : null}
                       onStart={() => start(row.key)}
@@ -637,7 +588,6 @@ function ShortcutRow({
   explained,
   apple,
   sharedWith,
-  maskedNote,
   listening,
   notice,
   onStart,
@@ -651,8 +601,6 @@ function ShortcutRow({
   apple: boolean;
   /** Other listed shortcuts whose effective chord this row also answers to. */
   sharedWith: readonly Row[];
-  /** Why a saved chord no longer applies, when a menu item took it over. */
-  maskedNote?: string | undefined;
   listening: boolean;
   notice: Notice | null;
   onStart: () => void;
@@ -692,9 +640,6 @@ function ShortcutRow({
             <>
               {row.readOnly && <span className="block">Reserved by Buzz</span>}
               {row.override && <span className="block">Modified</span>}
-              {maskedNote && (
-                <span className="block text-subtle">{maskedNote}</span>
-              )}
               {sharedWith.length > 0 && (
                 <span className="block text-subtle">
                   Also used by{" "}

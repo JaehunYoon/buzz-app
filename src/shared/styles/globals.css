@@ -295,6 +295,20 @@
     place-content: center;
     place-items: center;
   }
+  /* Go to Plugins numbers a row's key after its badges while the keys are on. */
+  .shell-plugin-key {
+    @apply text-caption;
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 1lh;
+    block-size: 1lh;
+    padding-inline: var(--space-1);
+    border-radius: var(--radius-pill);
+    background: var(--surface-dock-count);
+    color: var(--text-dock-count);
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
   .shell-navigation,
   .shell-navigation-content {
     display: contents;
