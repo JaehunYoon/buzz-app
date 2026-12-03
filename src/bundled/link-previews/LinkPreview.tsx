@@ -124,7 +124,7 @@ export function LinkPreview({
             type="button"
             disabled={dismissing}
             aria-label={`Remove preview of ${domain}`}
-            title="Remove preview"
+            title="Remove preview for everyone"
             icon={<XIcon size={16} />}
             onClick={() => {
               setDismissing(true);

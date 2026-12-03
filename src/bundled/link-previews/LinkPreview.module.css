@@ -11,19 +11,19 @@
   height: calc(var(--preview-media) + 2 * var(--space-2) + 2px);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-standard);
-  border-radius: var(--radius-icon-button);
-  background: var(--surface-inset);
+  border-radius: var(--radius-container);
+  background: var(--affordance-subtle);
   color: var(--text-standard);
   text-decoration: none;
   cursor: pointer;
 }
 @media (hover: hover) and (pointer: fine) {
   .card:hover {
-    background: var(--surface-hover);
+    background: var(--affordance-subtle-hover);
   }
 }
 html[data-keyboard-navigation] .card:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
 .body {
@@ -107,15 +107,16 @@ html[data-keyboard-navigation] .card:focus-visible {
 }
 .title.fallback {
   color: var(--text-subtle);
-  font-weight: normal;
+  font-weight: var(--type-weight-normal);
 }
 .media {
   flex-shrink: 0;
   overflow: hidden;
   width: var(--preview-media);
   height: var(--preview-media);
-  border-radius: var(--radius-control);
-  background: var(--surface-hover);
+  /* Concentric with the card: its corner less the padding between them. */
+  border-radius: calc(var(--radius-container) - var(--space-2));
+  background: var(--affordance-subtle-hover);
 }
 .media img {
   display: block;
@@ -134,6 +135,10 @@ html[data-keyboard-navigation] .card:focus-visible {
   position: absolute;
   top: var(--space-1);
   right: var(--space-1);
+}
+/* Without a thumbnail under it, the remove control would cover the text. */
+.frame:has(.dismiss) .card:not(:has(.media)) .body {
+  padding-right: calc(var(--space-5) + var(--space-1) - var(--space-3));
 }
 @media (hover: hover) and (pointer: fine) {
   .frame:not(:hover, :focus-within) .dismiss {
