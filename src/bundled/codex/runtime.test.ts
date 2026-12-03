@@ -14950,7 +14950,7 @@ it("keeps the first observation of an item batched with the native start reply",
 it("lists an execution agent's conversations from one storage scan until agent storage changes", async () => {
   const conversation = JSON.stringify(["channel", root]);
   const pointer = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
-  const savedKey = `buzz.codex.sessions.v20:${scope}:${pubkey}:session:durable-session`;
+  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`;
   const thread = (threadId: string) =>
     JSON.stringify({
       [conversation]: { threadId, workspace: "/guest/project" },
