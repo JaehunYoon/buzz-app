@@ -4807,7 +4807,8 @@ export class AgentsService extends Service implements Agents {
   async claimMemoryNamespace() {
     const owner = this.ctx.pluginOwner;
     if (!owner) throw new Error("Only a plugin claims a memory namespace");
-    return claimMemoryNamespace(this.storage, owner.id);
+    // Native claims keep an agent's last key, so none is granted without them.
+    return claimMemoryNamespace(executionStorage(this.storage), owner.id);
   }
   /** The instructions active plugins give this agent's turns now, ordered by
    * plugin and id so the order plugins start in does not change a prompt. */

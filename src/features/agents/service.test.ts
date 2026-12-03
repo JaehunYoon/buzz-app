@@ -7578,6 +7578,25 @@ describe("an agent in several communities", () => {
   const NEVER_RECORDED =
     "Echo may have plugin data in a community this device never recorded it in";
 
+  it("grants no memory claim while native agent storage is unavailable", async () => {
+    const { ctx, service } = await joined();
+    vi.stubGlobal("isTauri", true);
+    try {
+      await expect(
+        ctx
+          .extend({
+            pluginOwner: Object.freeze({ id: "tables", revision: "one" }),
+          })
+          .agents.claimMemoryNamespace(),
+      ).rejects.toThrow("Native agent storage is unavailable");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(
+      await service.storage.scan("buzz.agents.registered-memory.v1:"),
+    ).toEqual({});
+  });
+
   it("keeps the last credential for an upgraded agent even when every community the owner is in reads clean", async () => {
     const { service, native } = await upgraded();
     const removed = native.remove.mock.calls.length;
