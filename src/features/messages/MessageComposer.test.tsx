@@ -4410,6 +4410,34 @@ describe("a Solo question the relay refused to start a chat for", () => {
     ).toBeNull();
   });
 
+  it("does not give a question back to a community that was purged while it was pending", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("a question for a community I left");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // Another window leaves the community: its device data is purged.
+    act(() => clearViewScope(w.h.scope));
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    // The question is not written back, nor kept beside the draft, on this
+    // device or in this page.
+    expect(screen.queryByText(/It’s back in your draft/)).toBeNull();
+    expect(screen.queryByText(/a question for a community I left/)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Put back in draft" }),
+    ).toBeNull();
+    expect(w.h.input()).toHaveValue("");
+    const stored = Array.from({ length: localStorage.length }, (_, index) =>
+      localStorage.getItem(localStorage.key(index) ?? ""),
+    );
+    expect(stored.some((value) => value?.includes("a community I left"))).toBe(
+      false,
+    );
+    w.h.remount();
+    expect(screen.queryByText(/a question for a community I left/)).toBeNull();
+    expect(w.h.input()).toHaveValue("");
+  });
+
   it("lets the kept question be dropped", async () => {
     const relay = refusing();
     const w = await mountViewingOnlyHoney({ publish: relay.publish });

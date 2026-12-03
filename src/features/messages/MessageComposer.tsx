@@ -4097,6 +4097,9 @@ function Composer({
               // channel or thread, where nothing may publish it. One that
               // keeps it owns it from here (its chat is made for it to land
               // in), and a refusal sends nothing and leaves the draft as it is.
+              // Leaving the community in another window purges its device
+              // data; a question asked before that is not given back after.
+              const askedPurge = viewScopePurgeToken(scope);
               const asked = askInSolo(
                 relaySession,
                 {
@@ -4191,11 +4194,28 @@ function Composer({
                 (reason: unknown) => {
                   if (!(reason instanceof ChatNotStarted)) return;
                   const failed = `Couldn’t start your Solo chat with ${agent.name}, so the question wasn’t sent.`;
+                  // The community was left while this was pending: its draft,
+                  // files and kept questions are gone, and what was asked in
+                  // it is not brought back, here or beside a draft.
+                  const purged = () => {
+                    const now = viewScopePurgeToken(scope);
+                    return now !== undefined && now !== askedPurge;
+                  };
+                  if (purged()) {
+                    if (recoveryFor(session).get(recoveryKey) === handed)
+                      recoveryFor(session).delete(recoveryKey);
+                    notify(failed, "error");
+                    return;
+                  }
                   // A composer mounted since this send holds typing its timer
                   // has not saved yet. It is saved first, so the draft read
                   // below is what is there, never what the question may
                   // replace; a save that can't be confirmed counts as newer.
                   const settled = flushPendingDraft(scope, draftKey);
+                  if (purged()) {
+                    notify(failed, "error");
+                    return;
+                  }
                   const current = viewRevision(scope, draftKey);
                   const question = JSON.stringify(captured);
                   // Still the question: clearing it after the ask failed.
