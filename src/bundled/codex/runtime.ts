@@ -345,8 +345,6 @@ type Lane = {
   voice?: {
     loaded: Loaded;
     signal: AbortSignal;
-    origin?: Readonly<{ channelId: string; root?: string }>;
-    speakText?: (text: string) => void;
     restore(): Promise<void>;
     rejectedSpeechClosing?: Promise<void>;
     /** Set by `end` to the seat's close: typed work queued before it takes
@@ -552,11 +550,7 @@ function restoreNotes(request: Request) {
     );
 }
 /** The note at the end of a request's turn input, if any. */
-function noteOf(
-  request: Request,
-  continuation?: VoiceContinuation,
-  speaking = false,
-) {
+function noteOf(request: Request, continuation?: VoiceContinuation) {
   request.notes ??=
     request.agent.notes?.(
       request.conversation.channelId,
@@ -572,9 +566,6 @@ function noteOf(
       : request.resumed
         ? RESUMED_PROMPT
         : undefined,
-    speaking
-      ? "For this request in the Huddle, put your answer in your final response so the voice session can speak it. Buzz posts that same reply in this conversation. Use send only for separate messages the user explicitly requests."
-      : undefined,
     ...request.notes,
     turnNote(
       request.agent,
@@ -2413,8 +2404,6 @@ export class CodexRuntime {
         lane.voice = {
           loaded,
           signal,
-          ...(inOrigin && { origin: seat.conversation }),
-          ...(seat.speakText && { speakText: seat.speakText }),
           end(error) {
             this.ending = close();
             void this.ending.catch((failure) =>
@@ -4629,20 +4618,12 @@ export class CodexRuntime {
       )
         request.action?.(event.id, event.observedAt);
     };
-    let textReply: string | undefined;
     const followed = follow(
       server.rpc,
       waitForNative ? undefined : signal,
       active,
       (method, item, turnId) => {
         if (signal.aborted) return;
-        if (
-          method === "item/completed" &&
-          item.type === "agentMessage" &&
-          (item.phase === "final_answer" || item.phase === undefined) &&
-          item.text?.trim()
-        )
-          textReply = item.text;
         const step = method === "item/started" ? codexStep(item) : undefined;
         if (
           step &&
@@ -4676,7 +4657,6 @@ export class CodexRuntime {
     let explain: (() => string | undefined) | undefined;
     let turnFailed = false;
     let continuing = false;
-    let speaking = false;
     let turnMayBeRunning = adopted !== undefined;
     /** The voice seat whose thread this turn runs on, if any. */
     let seat: Lane["voice"];
@@ -4866,11 +4846,6 @@ export class CodexRuntime {
               .filter(Boolean)
               .join("\n\n") + "\n\n";
         active.threadId = threadId;
-        speaking =
-          !!seat?.speakText &&
-          seat.origin?.channelId === request.conversation.channelId &&
-          seat.origin.root === request.replyRoot &&
-          !seat.signal.aborted;
         const turnParams = {
           threadId: active.threadId,
           input: input(
@@ -4884,7 +4859,7 @@ export class CodexRuntime {
                 ]
                   .filter(Boolean)
                   .join("\n\n")) ??
-              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, text, false, noteOf(request, continuation, speaking), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
+              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, text, false, noteOf(request, continuation), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
           ),
           model,
           effort,
@@ -5010,10 +4985,6 @@ export class CodexRuntime {
           (taken) => taken.finalDelivery instanceof Error,
         )?.finalDelivery;
         if (failed instanceof Error) throw failed;
-        if (speaking && textReply && request.finalDelivery !== true) {
-          await this.publish(request, textReply);
-          if (!seat?.signal.aborted) seat?.speakText?.(textReply);
-        }
         // A turn may end without a reply when there is nothing new to say.
         for (const taken of active.requests) taken.answered();
         this.status(agent.key, key, "Idle", notice);
