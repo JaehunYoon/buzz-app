@@ -34,7 +34,7 @@ mod media_blocks;
 mod media_cache;
 pub(crate) use media_cache::MediaCache;
 pub(crate) use media_cache::DIR as MEDIA_CACHE_DIR;
-mod media_preparation;
+pub(crate) mod media_preparation;
 mod media_spool;
 mod reminders;
 pub(crate) use reminders::{relay_decode_reminders, relay_sign_reminder};
@@ -466,6 +466,10 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         {
             return Err("Invalid agent presence".into());
         }
+    } else if matches!(event.kind, 40010 | 40011) {
+        if !valid_pin_command(event) {
+            return Err("Invalid pin command".into());
+        }
     } else if matches!(event.kind, 9030..=9032) {
         if !valid_member_command(event) {
             return Err("Invalid member change".into());
@@ -594,6 +598,26 @@ fn valid_reaction_deletion(event: &EventTemplate) -> bool {
             .tags
             .iter()
             .any(|tag| tag[0] == "e" && hex_key(&tag[1]))
+}
+
+/** A pin (40010) or unpin (40011): one channel and one message, as the
+ * broker's `validPinCommand`; the relay decides who may pin what. */
+fn valid_pin_command(event: &EventTemplate) -> bool {
+    let tag = |name: &str| {
+        event
+            .tags
+            .iter()
+            .filter(|tag| tag.first().map(String::as_str) == Some(name))
+            .collect::<Vec<_>>()
+    };
+    event.content.is_empty()
+        && event
+            .tags
+            .iter()
+            .all(|tag| tag.len() == 2 && matches!(tag[0].as_str(), "h" | "e" | "client-id"))
+        && matches!(tag("h").as_slice(), [h] if !h[1].is_empty() && h[1].len() <= 256)
+        && matches!(tag("e").as_slice(), [e] if hex_key(&e[1]))
+        && tag("client-id").len() <= 1
 }
 
 /** Keep the shared kind-5 writer aligned with the broker's channel-local deletion shape. */
@@ -1159,6 +1183,10 @@ async fn send(
     result
 }
 
+/// The relay's NIP-FI denial of an assertion it was sent (buzz-auth
+/// `nip_fi/denial.rs`), as opposed to one it was not sent.
+const EVIDENCE_REJECTED: &str = "evidence rejected\n";
+
 /// What the whole community refused, as `http-admission.ts` reads it: the
 /// relay's exact NIP-FI denial bodies (buzz-auth `nip_fi/denial.rs`), a
 /// community without NIP-FI refusing a key that isn't a member or is banned
@@ -1168,7 +1196,7 @@ async fn send(
 fn community_refusal(result: &Result<RelayResponse>) -> Option<&'static str> {
     match result {
         Ok(response) => match (response.status, response.body.as_str()) {
-            (401, "authentication required\n") | (403, "evidence rejected\n") => Some("sign-in"),
+            (401, "authentication required\n") | (403, EVIDENCE_REJECTED) => Some("sign-in"),
             (403, "authorization denied\n") => Some("access"),
             (403, body) => serde_json::from_str::<serde_json::Value>(body)
                 .ok()
@@ -1311,7 +1339,21 @@ async fn send_authorized(
         {
             return Err(reason.into());
         }
-        read_response(response, response_limit).await
+        let response = read_response(response, response_limit).await?;
+        // The relay refused this assertion itself (NIP-FI `evidence
+        // rejected`): drop it, so the next try is issued a fresh one instead
+        // of sending it again.
+        if (response.status, response.body.as_str()) == (403, EVIDENCE_REJECTED) {
+            if let (Some(fi), Some(assertion)) = (
+                authorization.fi,
+                authorization
+                    .assertion
+                    .and_then(|authorization| authorization.assertion.as_ref()),
+            ) {
+                fi.reject_assertion(assertion).await;
+            }
+        }
+        Ok(response)
     };
     if let (Some(fi), Some(assertion)) = (authorization.fi, authorization.assertion) {
         fi.during_admitted_operation(host, assertion, mutation, operation)
@@ -1742,8 +1784,7 @@ async fn upload_file_authorized(
     let kind = kind
         .filter(|kind| valid_type(kind))
         .unwrap_or("application/octet-stream");
-    let file = std::fs::File::open(path)
-        .map_err(|_| "Media preparation could not access temporary storage")?;
+    let file = std::fs::File::open(path).map_err(upload_spool::storage_error)?;
     let auth = blossom_auth(
         host,
         &url,
@@ -1862,14 +1903,7 @@ pub(crate) fn media_protocol<R: tauri::Runtime>(
     let cache = ctx.app_handle().state::<MediaCache>().inner().clone();
     tauri::async_runtime::spawn(async move {
         let response = match media_request(&request) {
-            Ok(MediaRequest {
-                url,
-                channel,
-                range: None,
-            }) => cached_media(&cache, &host, Some(&fi), url, channel).await,
-            Ok(MediaRequest { url, range, .. }) => serve_media(&host, Some(&fi), url, range)
-                .await
-                .map(|(_, response)| response),
+            Ok(request) => serve_media_request(&cache, &host, Some(&fi), request).await,
             Err(status) => Err(status),
         };
         let mut response = response.unwrap_or_else(|status| {
@@ -1885,6 +1919,31 @@ pub(crate) fn media_protocol<R: tauri::Runtime>(
         }
         responder.respond(response);
     });
+}
+
+async fn serve_media_request(
+    cache: &MediaCache,
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    request: MediaRequest,
+) -> std::result::Result<tauri::http::Response<Vec<u8>>, u16> {
+    let MediaRequest {
+        url,
+        channel,
+        range,
+        cacheable,
+    } = request;
+    if cacheable && range.is_none() {
+        return cached_media(cache, host, fi, url, channel).await;
+    }
+    let (_, mut response) = serve_media(host, fi, url, range).await?;
+    if !cacheable {
+        response.headers_mut().insert(
+            tauri::http::header::CACHE_CONTROL,
+            tauri::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    Ok(response)
 }
 
 /// A whole image from disk, or from the relay and then saved to disk, with
@@ -1966,31 +2025,17 @@ pub(crate) async fn media_cache_clear(
         .map_err(|error| format!("Couldn't clear saved media: {error}"))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MediaCacheUsage {
-    community: u64,
-    total: u64,
-    budget: u64,
-}
-
-/// How much this device saved for one community, in all, and the limit.
+/// Bytes of images this device saved for one community.
 #[tauri::command]
 pub(crate) async fn media_cache_usage(
     cache: tauri::State<'_, MediaCache>,
     community: String,
-) -> Result<MediaCacheUsage> {
+) -> Result<u64> {
     let origin = Url::parse(&community).map_err(|_| "Invalid community URL")?;
     let cache = cache.inner().clone();
-    let (community, total, budget) =
-        tauri::async_runtime::spawn_blocking(move || cache.usage(&origin))
-            .await
-            .map_err(|error| error.to_string())?;
-    Ok(MediaCacheUsage {
-        community,
-        total,
-        budget,
-    })
+    tauri::async_runtime::spawn_blocking(move || cache.usage(&origin))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The serialized origin of a window's page (`tauri://localhost`,
@@ -2005,7 +2050,7 @@ fn window_origin(url: &Url) -> Option<tauri::http::HeaderValue> {
 }
 
 /// Decode only the custom scheme URLs emitted by convertFileSrc, optionally
-/// with the `channel` that shows the image. The media URL is independently
+/// with the image's cache policy. The media URL is independently
 /// checked before any authenticated request is made.
 pub(crate) fn download_target(source: &str) -> Option<Url> {
     let url = Url::parse(source).ok()?;
@@ -2018,7 +2063,9 @@ pub(crate) fn download_target(source: &str) -> Option<Url> {
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.query_pairs().any(|(key, _)| key != "channel")
+        || url
+            .query_pairs()
+            .any(|(key, value)| key != "channel" && (key != "cache" || value != "no-store"))
         || url.fragment().is_some()
     {
         return None;
@@ -2395,8 +2442,33 @@ pub(crate) async fn media_lift_subject(
     Ok(tauri::ipc::Response::new(png))
 }
 
+/// The relay URL and saved name of an attachment this window may download.
+/// The Huddle window may only name attachments its main owner supplied.
+pub(crate) fn download_request<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    webview: &tauri::Webview<R>,
+    source: &str,
+    name: &str,
+) -> Result<(Url, String)> {
+    use tauri::Manager as _;
+    let allowed = match webview.label() {
+        "main" => true,
+        "huddle" => app
+            .try_state::<crate::huddle_window::HuddleWindow>()
+            .is_some_and(|host| host.permits_download(source, name)),
+        _ => false,
+    };
+    if !allowed {
+        return Err("This attachment is no longer available in this window".into());
+    }
+    let url = download_target(source).ok_or("Invalid media URL")?;
+    let filename = download_name(name, &url).to_owned();
+    Ok((url, filename))
+}
+
 /// Persist an authenticated bounded response without replacing an existing file.
-/// The host, not the webview, owns the save path and collision policy.
+/// The host, not the webview, owns the save path and collision policy, and
+/// records the path so the attachment can open its saved copy.
 #[tauri::command]
 pub(crate) async fn media_download<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -2407,23 +2479,16 @@ pub(crate) async fn media_download<R: tauri::Runtime>(
     name: String,
 ) -> Result<()> {
     use tauri::Manager as _;
-    let allowed = match webview.label() {
-        "main" => true,
-        "huddle" => app
-            .try_state::<crate::huddle_window::HuddleWindow>()
-            .is_some_and(|host| host.permits_download(&source, &name)),
-        _ => false,
-    };
-    if !allowed {
-        return Err("This attachment is no longer available in this window".into());
-    }
-    let url = download_target(&source).ok_or("Invalid media URL")?;
+    let (url, filename) = download_request(&app, &webview, &source, &name)?;
+    let key = crate::saved_downloads::key(&url, &filename);
     let directory = app
         .path()
         .download_dir()
         .map_err(|_| "Downloads unavailable")?;
-    save_media(host.inner(), Some(fi.inner()), url, directory, &name).await?;
-    Ok(())
+    let path = save_media(host.inner(), Some(fi.inner()), url, directory, &name).await?;
+    tauri::async_runtime::spawn_blocking(move || crate::saved_downloads::recorded(&app, key, path))
+        .await
+        .map_err(|_| "Media download interrupted".to_owned())
 }
 
 /// Fetches relay media `url` as `buzz-media` serves it and saves it to
@@ -2494,6 +2559,8 @@ struct MediaRequest {
     /// The channel whose message shows the image (`?channel=`).
     channel: Option<String>,
     range: Option<(u64, u64)>,
+    /// Draft previews have no channel to evict from (`?cache=no-store`).
+    cacheable: bool,
 }
 
 fn media_request(
@@ -2511,7 +2578,9 @@ fn media_request(
         None => None,
         Some(value) => Some(media_range(value.to_str().map_err(|_| 416u16)?).ok_or(416u16)?),
     };
-    let channel = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+    let mut query = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes());
+    let channel = query
+        .clone()
         .find(|(key, _)| key == "channel")
         .map(|(_, value)| value.into_owned())
         .filter(|channel| !channel.is_empty());
@@ -2519,6 +2588,7 @@ fn media_request(
         url,
         channel,
         range,
+        cacheable: !query.any(|(key, value)| key == "cache" && value == "no-store"),
     })
 }
 

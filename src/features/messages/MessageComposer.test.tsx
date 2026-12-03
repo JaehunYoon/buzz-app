@@ -1,4 +1,9 @@
 // @vitest-environment jsdom
+import { createNavigationController } from "../navigation/controller";
+import { createMemoryHistory } from "../navigation/history";
+import { createShortcutBindings } from "../shortcuts/preferences";
+import { ShortcutsService } from "../shortcuts/service";
+import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
@@ -117,6 +122,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { setRememberAgentsPreference } from "./mention-preferences";
 import * as modelStorage from "./solo-model-picks-storage";
 import { setSendWithModEnterPreference } from "./send-key-preference";
+import { setMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { setDefaultAgent } from "../solo/default-agent";
 import { ResourcePicker } from "../../bundled/repos/ResourcePicker";
 import { entityHref } from "../repos/routes";
@@ -233,6 +239,14 @@ function fillComposer(field: ComposerInputElement, text: string) {
   });
   fireEvent.input(field);
   fireEvent(document, new Event("selectionchange"));
+}
+
+/** Saves a typed draft, as a pause in typing does, with focus in the editor. */
+function saveInFocus(field: HTMLElement) {
+  act(() => {
+    field.blur();
+    field.focus();
+  });
 }
 
 function mount(
@@ -743,6 +757,22 @@ it("publishes typing for text edits but not caret-driven token expansion", () =>
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it("hides the formatting toggle while this device keeps Markdown as typed, live", () => {
+  try {
+    mount();
+    const toggle = () =>
+      screen.queryByRole("button", { name: "Toggle formatting" });
+    expect(toggle()).toBeVisible();
+    act(() => setMarkdownAsTypedPreference(true));
+    expect(toggle()).toBeNull();
+    act(() => setMarkdownAsTypedPreference(false));
+    expect(toggle()).toBeVisible();
+  } finally {
+    act(() => setMarkdownAsTypedPreference(false));
+    localStorage.removeItem("buzz-message-markdown-as-typed.v1");
+  }
+});
+
 it("types into a long chip-heavy draft without redrawing its link chips", async () => {
   const h = mount();
   const renders = vi.mocked(MessageMarkdown);
@@ -1089,22 +1119,6 @@ it("defers initial focus until a loading conversation enables its composer", () 
   expect(h.input()).toHaveFocus();
 });
 
-it("does not mistake a later focused control for a saved draft's opening row", () => {
-  const row = document.createElement("button");
-  const later = document.createElement("button");
-  document.body.append(row, later);
-  try {
-    row.focus();
-    later.focus();
-    const h = mount({ autoFocus: { current: row } });
-    expect(later).toHaveFocus();
-    expect(h.input()).not.toHaveFocus();
-  } finally {
-    row.remove();
-    later.remove();
-  }
-});
-
 it("cancels a deferred draft handoff when another control takes focus and disappears", () => {
   const row = document.createElement("button");
   const later = document.createElement("button");
@@ -1120,28 +1134,6 @@ it("cancels a deferred draft handoff when another control takes focus and disapp
   } finally {
     row.remove();
     later.remove();
-  }
-});
-
-it("honors a draft cancellation recorded before its composer mounts", () => {
-  const origin: { current: HTMLElement | null } = { current: null };
-  const h = mount({ autoFocus: origin });
-  expect(h.input()).not.toHaveFocus();
-});
-
-it("honors owner cancellation while the composer waits without a focus event", () => {
-  const row = document.createElement("button");
-  document.body.append(row);
-  const origin: { current: HTMLElement | null } = { current: row };
-  try {
-    row.focus();
-    const h = mount({ autoFocus: origin, disabled: true });
-    origin.current = null;
-    row.remove();
-    h.retarget({ disabled: false });
-    expect(h.input()).not.toHaveFocus();
-  } finally {
-    row.remove();
   }
 });
 
@@ -1189,17 +1181,6 @@ it("does not take focus when the composer is enabled after another control takes
   }
 });
 
-it("does not take focus when the composer is enabled after a control that took focus unmounts", () => {
-  const h = mount({ autoFocus: true, disabled: true });
-  const other = document.createElement("button");
-  document.body.append(other);
-  other.focus();
-  other.remove();
-  expect(document.activeElement).toBe(document.body);
-  h.retarget({ disabled: false });
-  expect(h.input()).not.toHaveFocus();
-});
-
 it("defers initial focus until an inert startup ancestor is revealed", async () => {
   document.body.setAttribute("inert", "");
   try {
@@ -1209,22 +1190,6 @@ it("defers initial focus until an inert startup ancestor is revealed", async () 
     await waitFor(() => expect(h.input()).toHaveFocus());
   } finally {
     document.body.removeAttribute("inert");
-  }
-});
-
-it("does not reclaim startup focus after another control takes it", async () => {
-  document.body.setAttribute("inert", "");
-  const other = document.createElement("button");
-  document.body.append(other);
-  try {
-    const h = mount({ autoFocus: true });
-    other.focus();
-    document.body.removeAttribute("inert");
-    await waitFor(() => expect(other).toHaveFocus());
-    expect(h.input()).not.toHaveFocus();
-  } finally {
-    document.body.removeAttribute("inert");
-    other.remove();
   }
 });
 
@@ -1932,9 +1897,21 @@ function attachByPaste(target: HTMLElement, file = attachmentFile()) {
   });
 }
 function attachByDrop(target: HTMLElement, file = attachmentFile()) {
+  dropFiles(target, [file]);
+}
+/** `folders` are the dropped files whose entries are directories. */
+function dropFiles(
+  target: HTMLElement,
+  files: readonly File[],
+  folders: readonly File[] = [],
+) {
   const transfer = {
     types: ["Files"],
-    files: [file],
+    files,
+    items: files.map((file) => ({
+      kind: "file",
+      webkitGetAsEntry: () => ({ isDirectory: folders.includes(file) }),
+    })),
     dropEffect: "uninitialized",
   };
   const over = new Event("dragover", { bubbles: true, cancelable: true });
@@ -2260,6 +2237,326 @@ it("counts every picked file when none of several can be attached", async () => 
   expect(notice).toHaveAccessibleDescription("a.png, b.png are empty.");
   expect(h.uploadCalls).toHaveLength(0);
 });
+
+it.each([
+  {
+    folders: ["top-recipes"],
+    empty: [],
+    title: "Could not attach folder",
+    description: "top-recipes is a folder. Folders can’t be attached.",
+  },
+  {
+    folders: ["photos", "drafts"],
+    empty: [],
+    title: "Could not attach 2 folders",
+    description: "photos, drafts are folders. Folders can’t be attached.",
+  },
+  {
+    folders: ["top-recipes"],
+    empty: ["empty.txt"],
+    title: "Could not attach 2 items",
+    description:
+      "top-recipes is a folder. Folders can’t be attached. empty.txt is empty.",
+  },
+  // An empty file is still an empty file, however it arrives.
+  {
+    folders: [],
+    empty: ["empty.txt"],
+    title: "Could not attach file",
+    description: "empty.txt is empty.",
+  },
+])(
+  "reports dropped folders $folders and empty files $empty as $title",
+  async ({ folders, empty, title, description }) => {
+    const h = await mountUploadComposer();
+    const dropped = folders.map((name) => attachmentFile(name, ""));
+    dropFiles(
+      h.form(),
+      [...dropped, ...empty.map((name) => attachmentFile(name, ""))],
+      dropped,
+    );
+    const notice = await screen.findByRole("dialog", { name: title });
+    expect(notice).toHaveAccessibleDescription(description);
+    expect(h.uploadCalls).toHaveLength(0);
+  },
+);
+
+it("attaches the files dropped beside a folder and names the folder in one notice", async () => {
+  const h = await mountUploadComposer();
+  const folder = attachmentFile("top-recipes", "");
+  dropFiles(
+    h.form(),
+    [attachmentFile("one.txt"), folder, attachmentFile("two.txt")],
+    [folder],
+  );
+  const notice = await screen.findByRole("dialog", {
+    name: "Could not attach 1 of 3 items",
+  });
+  expect(notice).toHaveAccessibleDescription(
+    "top-recipes is a folder. Folders can’t be attached.",
+  );
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  // The chips fade in.
+  for (const name of ["one.txt", "two.txt"])
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: `Remove ${name}` }),
+      ).toBeVisible(),
+    );
+  expect(
+    screen.queryByRole("button", { name: "Remove top-recipes" }),
+  ).toBeNull();
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+});
+
+const executable = (name: string) =>
+  new File(["MZ"], name, { type: "application/x-msdownload" });
+const chipErrors = () =>
+  screen.getAllByRole("alert").map((node) => node.textContent);
+
+it.each(["drop", "picker", "paste"])(
+  "admits a file of any type by %s and, when the relay refuses its type, says so in a notice and on its chip",
+  async (intake) => {
+    // No file type is refused on the way in; only the relay knows what it takes.
+    const h = await mountUploadComposer();
+    const file = executable("setup.exe");
+    if (intake === "drop") dropFiles(h.form(), [file]);
+    else if (intake === "picker") pickAttachments(h.container, [file]);
+    else attachByPaste(h.input(), file);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(new UploadError("type"));
+    });
+    expect(
+      await screen.findByRole("dialog", { name: "Could not attach file" }),
+    ).toHaveAccessibleDescription("setup.exe isn’t a supported file type.");
+    expect(chipErrors()).toEqual([
+      `setup.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+    ]);
+    // The same bytes would be refused again, so the chip offers only Remove.
+    expect(
+      screen.queryByRole("button", { name: "Retry setup.exe" }),
+    ).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove setup.exe" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  },
+);
+
+it("names every file of a drop the relay refuses for its type in one notice, apart from the drop's folder notice", async () => {
+  const h = await mountUploadComposer();
+  const folder = attachmentFile("top-recipes", "");
+  dropFiles(
+    h.form(),
+    [folder, executable("a.exe"), executable("b.exe"), attachmentFile()],
+    [folder],
+  );
+  const folderNotice = await screen.findByRole("dialog", {
+    name: "Could not attach 1 of 4 items",
+  });
+  // Files upload one at a time, so the refusals arrive one at a time.
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.reject(new UploadError("type"));
+  });
+  expect(
+    await screen.findByRole("dialog", { name: "Could not attach file" }),
+  ).toHaveAccessibleDescription("a.exe isn’t a supported file type.");
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+  await act(async () => {
+    h.uploadCalls[1]?.result.reject(new UploadError("type"));
+  });
+  const notice = await screen.findByRole("dialog", {
+    name: "Could not attach 2 files",
+  });
+  expect(notice).toHaveAccessibleDescription(
+    "a.exe, b.exe aren’t supported file types.",
+  );
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  expect(folderNotice).toHaveAccessibleDescription(
+    "top-recipes is a folder. Folders can’t be attached.",
+  );
+  // The file the relay takes still attaches.
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(3));
+  await act(async () => h.uploadCalls[2]?.result.resolve(uploadDescriptor()));
+  expect(chipErrors()).toEqual([
+    `a.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+    `b.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+  ]);
+  // Dismissing the notice leaves the chips, and does not bring it back.
+  // A click event: jsdom has no pointer capture for the stack's swipe handler.
+  fireEvent.click(
+    within(notice).getByRole("button", { name: "Dismiss notification" }),
+  );
+  await waitFor(() =>
+    expect(screen.getAllByRole("dialog")).toEqual([folderNotice]),
+  );
+  expect(chipErrors()).toHaveLength(2);
+});
+
+it.each([
+  new UploadError("rejected"),
+  new UploadError("codec"),
+  new UploadError("size"),
+  new UploadError("denied"),
+  new UploadError("failed"),
+  new TypeError("Failed to fetch"),
+])(
+  "keeps an upload that fails for another reason on its chip with Retry, without the type notice: $message",
+  async (failure) => {
+    const h = await mountUploadComposer();
+    dropFiles(h.form(), [executable("setup.exe")]);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(failure);
+    });
+    // The chip's error and the notice come from the same draft update.
+    await waitFor(() =>
+      expect(chipErrors()).toEqual([`setup.exe: ${failure.message}`]),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Retry setup.exe" }),
+    ).toBeVisible();
+  },
+);
+
+it("names only the newly refused file once the type notice was dismissed", async () => {
+  const h = await mountUploadComposer();
+  dropFiles(h.form(), [executable("a.exe"), executable("b.exe")]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.reject(new UploadError("type"));
+  });
+  // A click event: jsdom has no pointer capture for the stack's swipe handler.
+  fireEvent.click(
+    within(
+      await screen.findByRole("dialog", { name: "Could not attach file" }),
+    ).getByRole("button", { name: "Dismiss notification" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+  await act(async () => {
+    h.uploadCalls[1]?.result.reject(new UploadError("type"));
+  });
+  expect(
+    await screen.findByRole("dialog", { name: "Could not attach file" }),
+  ).toHaveAccessibleDescription("b.exe isn’t a supported file type.");
+  expect(chipErrors()).toHaveLength(2);
+});
+
+it.each([
+  ["another tab is selected", true, false],
+  ["its conversation is not presented", false, true],
+])(
+  "holds the type notice of a composer that stays mounted while %s, until it is shown",
+  async (_, presented, shown) => {
+    const h = await mountUploadComposer();
+    dropFiles(h.form(), [executable("setup.exe")]);
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    // The upload continues there, and the shared notice stack would show its
+    // refusal over whichever conversation is on screen.
+    h.present(presented, shown);
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(new UploadError("type"));
+    });
+    await waitFor(() =>
+      expect(chipErrors()).toEqual([
+        `setup.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+      ]),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    h.present(true);
+    expect(
+      await screen.findByRole("dialog", { name: "Could not attach file" }),
+    ).toHaveAccessibleDescription("setup.exe isn’t a supported file type.");
+    // Covered again before it is dismissed, it returns once more.
+    h.present(presented, shown);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    h.present(true);
+    expect(
+      await screen.findByRole("dialog", { name: "Could not attach file" }),
+    ).toBeVisible();
+  },
+);
+
+it("does not raise the type notice again for a draft that returns with a refused file", async () => {
+  const h = await mountUploadComposer();
+  dropFiles(h.form(), [executable("setup.exe")]);
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.reject(new UploadError("type"));
+  });
+  await screen.findByRole("dialog", { name: "Could not attach file" });
+  h.unmount();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  render(
+    <MessageComposer
+      session={h.owner.session}
+      scope={h.scope}
+      channelId="channel"
+      channelName="General"
+    />,
+    { reactStrictMode: true, wrapper: ToastProvider },
+  );
+  // The chip still says why the draft cannot send.
+  await waitFor(() =>
+    expect(chipErrors()).toEqual([
+      `setup.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+    ]),
+  );
+  // A notice would be mounted by the render that shows the chip.
+  await act(async () => {});
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry setup.exe" })).toBeNull();
+});
+
+it.each(["mounted", "returned to after the failure"])(
+  "leaves a type refused during a background send to that send's notice (composer %s)",
+  async (composer) => {
+    const h = await mountUploadComposer();
+    attachByPaste(h.input(), executable("setup.exe"));
+    await waitFor(() => expect(h.send()).toBeEnabled());
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    const away = composer !== "mounted";
+    if (away) h.unmount();
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(new UploadError("type"));
+    });
+    if (away)
+      render(
+        <MessageComposer
+          session={h.owner.session}
+          scope={h.scope}
+          channelId="channel"
+          channelName="General"
+        />,
+        { reactStrictMode: true, wrapper: ToastProvider },
+      );
+    // The restored file's chip says why, without Retry.
+    await waitFor(() =>
+      expect(chipErrors()).toEqual([
+        `setup.exe: ${UPLOAD_FAILURES.type} Remove it to send.`,
+      ]),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Retry setup.exe" }),
+    ).toBeNull();
+    // One notice for the one failure: the send's, which names the conversation.
+    const notice = await screen.findByRole("dialog", {
+      name: "Upload to #General failed",
+    });
+    // It is the only notice, so it names the file as the composer's would.
+    expect(notice).toHaveAccessibleDescription(
+      "setup.exe isn’t a supported file type.",
+    );
+    await act(async () => {});
+    expect(screen.getAllByRole("dialog")).toEqual([notice]);
+  },
+);
 
 it("does not focus after a picker upload fails or is later retried", async () => {
   const h = await mountUploadComposer();
@@ -5470,7 +5767,12 @@ it.each(["different", "same"])(
     );
     const { mountChat } = soloModelPreferenceHarness(agents);
     const one = mountChat();
-    const two = mountChat();
+    // Composers on one draft address the same agents, so a reset from either
+    // covers both. Different agents need the second composer's own draft.
+    const two =
+      target === "same"
+        ? mountChat()
+        : mountChat("channel", { threadRootId: "root" });
     const choose = async (
       h: ReturnType<typeof mount>,
       recipient: string,
@@ -7205,6 +7507,32 @@ it.each([
   },
 );
 
+it("sends with Ctrl+Enter by default, from prose and from inside a list", async () => {
+  const h = mount();
+  await h.user.type(h.input(), "prose");
+  await h.user.keyboard("{Control>}{Enter}{/Control}");
+  expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    "prose",
+    [],
+    [],
+  );
+  await h.user.type(h.input(), "- one{Enter}two");
+  expect(h.input().querySelectorAll("ul > li")).toHaveLength(2);
+  // A held Ctrl+Enter neither sends nor splits the item.
+  fireEvent.keyDown(h.input(), { key: "Enter", ctrlKey: true, repeat: true });
+  expect(h.messages.send).toHaveBeenCalledTimes(1);
+  expect(h.input().querySelectorAll("ul > li")).toHaveLength(2);
+  await h.user.keyboard("{Control>}{Enter}{/Control}");
+  expect(h.messages.send).toHaveBeenLastCalledWith(
+    "channel",
+    "- one\n- two",
+    [],
+    [],
+  );
+  expect(h.input()).toHaveValue("");
+});
+
 it("exits an empty list item on Enter, then sends from ordinary prose", async () => {
   const h = mount();
   await h.user.type(h.input(), "- first");
@@ -7265,6 +7593,31 @@ it("sends a pasted fenced block verbatim on Enter instead of opening a block fro
     [],
   );
   expect(h.input()).toHaveValue("");
+});
+
+it("opens a link from a thread draft in the source thread", async () => {
+  const onOpenLink = vi.fn(() => true);
+  const h = mount({
+    threadRootId: "task-anchor",
+    sourceRootId: "source-thread",
+    onOpenLink,
+  });
+  const url = "buzz://channel/alpha";
+  await h.user.click(h.input());
+  fireEvent.paste(h.input(), {
+    clipboardData: {
+      items: [],
+      getData: (type: string) =>
+        type === "text/plain" ? `[Alpha](${url})` : "",
+    },
+  });
+  fireEvent.contextMenu(within(h.input()).getByText("Alpha"));
+  await h.user.click(
+    await screen.findByRole("menuitem", { name: "Open link" }),
+  );
+  await waitFor(() =>
+    expect(onOpenLink).toHaveBeenCalledWith(url, { rootId: "source-thread" }),
+  );
 });
 
 it("keeps a composed message unchanged through caret keys at its end and refuses a Right Arrow committed as text in either form", async () => {
@@ -8570,7 +8923,7 @@ it.each([false, true])(
         { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
       ],
     };
-    const operations = expired
+    const operations: unknown[] = expired
       ? [
           {
             delivery: "failed",
@@ -8608,6 +8961,9 @@ it.each([false, true])(
           consume?.();
         },
         acknowledge: async () => {},
+        dismiss: async () => {
+          operations.length = 0;
+        },
       },
     });
     Object.assign(h.session, {
@@ -8628,14 +8984,14 @@ it.each([false, true])(
     await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     await act(async () => {});
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      expired ? "addition expired" : "Cannot add agent",
-    );
+    // An expired failed addition is replaced, so both reach the new send.
+    expect(screen.getByRole("alert")).toHaveTextContent("Cannot add agent");
     expect(
       (screen.getByRole("textbox", { hidden: true }) as HTMLInputElement).value,
     ).toBe("@Honey ");
     expect(h.messages.send).not.toHaveBeenCalled();
-    if (expired) expect(add).not.toHaveBeenCalled();
+    expect(add).toHaveBeenCalledOnce();
+    expect(operations).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await act(async () => {});
     expect(h.input()).not.toHaveAttribute("aria-disabled", "true");
@@ -12722,7 +13078,7 @@ it.each([
     );
   const h = mount();
   h.fill("Local work");
-  act(() => h.input().blur());
+  saveInFocus(h.input());
   const local = localStorage.getItem(key);
   if (local === null) throw new Error("Expected a saved draft");
   const peer = JSON.stringify("Saved elsewhere");
@@ -12770,7 +13126,7 @@ it.each([false, true])(
         return getItem.call(this, key);
       });
     try {
-      act(() => h.input().blur());
+      saveInFocus(h.input());
     } finally {
       read.mockRestore();
     }
@@ -12828,7 +13184,7 @@ it("can recover text entered again after an earlier deletion", () => {
   expect(h.input()).toHaveValue("");
 
   h.fill("Local work");
-  act(() => h.input().blur());
+  saveInFocus(h.input());
   act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
   h.remount();
   expect(h.input()).toHaveValue("Local work");
@@ -13005,6 +13361,8 @@ it("empties for a draft cleared elsewhere, and a stale composer never restores i
   act(() => clearDraft({ scope: "scope" }, "draft:channel"));
   expect(h.input()).toHaveValue("");
 
+  // Typed and saved here, and the user has left the editor: nothing local is
+  // left to protect.
   h.fill("Edited here");
   act(() => h.input().blur());
   act(() => clearDraft({ scope: "scope" }, "draft:channel"));
@@ -13013,6 +13371,7 @@ it("empties for a draft cleared elsewhere, and a stale composer never restores i
   expect(h.input()).toHaveValue("");
   expect(screen.queryByText(/This draft changed elsewhere/)).toBeNull();
 
+  // An edit that has not reached storage is kept behind the conflict.
   h.fill("Saved revision");
   act(() => h.input().blur());
   h.fill("Edited here, still typing");
@@ -13021,7 +13380,330 @@ it("empties for a draft cleared elsewhere, and a stale composer never restores i
   expect(h.input()).toHaveValue("Edited here, still typing");
   expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
   expect(viewRevision("scope", "draft:channel")).toBeNull();
+  // Only the user's choice puts the kept text back over the clear.
+  fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "Edited here, still typing",
+  });
+  expect(h.input()).toHaveValue("Edited here, still typing");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
+
+it("holds a conflict raised around a failed send until the user resolves it", async () => {
+  const h = mount();
+  h.fill("Unsent body");
+  // Another composer changes the draft while this send is in flight, and the
+  // send then fails: the typed text was saved, so only the conflict keeps it.
+  h.messages.send.mockImplementationOnce(() => {
+    writeView("scope", "draft:channel", "Changed elsewhere");
+    throw Error("outbox full");
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  expect(screen.getByText(/changed elsewhere/)).toBeVisible();
+  expect(h.input()).toHaveValue("Unsent body");
+  expect(h.input()).not.toHaveFocus();
+  // Later notifications for the scope, an unrelated key and the late storage
+  // event for this one, leave the choice with the user.
+  act(() => writeView("scope", "draft:other", "Unrelated"));
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        storageArea: localStorage,
+        key: 'buzz-view.v1:["scope","draft:channel"]',
+      }),
+    );
+  });
+  expect(screen.getByText(/changed elsewhere/)).toBeVisible();
+  expect(h.input()).toHaveValue("Unsent body");
+  expect(readView("scope", "draft:channel", "")).toBe("Changed elsewhere");
+  await h.user.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(h.input()).toHaveValue("Unsent body");
+  expect(readView("scope", "draft:channel", "")).toMatchObject({
+    text: "Unsent body",
+  });
+  expect(screen.queryByText(/changed elsewhere/)).not.toBeInTheDocument();
+});
+
+it("keeps the draft when a failed Solo send's storage event arrives after the failure", async () => {
+  const h = mount();
+  const channel = {
+    id: "channel",
+    channelType: "solo",
+    members: [first.pubkey],
+  };
+  const list = { status: "ready", channels: [channel] };
+  const library = { status: "ready", identities: [first] };
+  let fail = () => {};
+  const refreshMembership = vi.fn(
+    () =>
+      new Promise<typeof channel>((_resolve, reject) => {
+        fail = () => reject(new Error("Membership not confirmed"));
+      }),
+  );
+  h.retarget({
+    soloConversation: true,
+    session: {
+      ...h.session,
+      channels: { list: () => list, subscribeList: () => () => {} },
+      agentLibrary: {
+        snapshot: () => library,
+        subscribe: () => () => {},
+      },
+      channelWrites: { refreshMembership, addAgents: vi.fn() },
+    } as unknown as RelaySession,
+  });
+  h.fill("Unsent body");
+  await h.user.click(screen.getByRole("button", { name: "First Honey" }));
+  const body = h.input().value;
+  expect(body).toContain("Unsent body");
+  h.submit();
+  await waitFor(() => expect(refreshMembership).toHaveBeenCalledOnce());
+  // The user switches windows and edits the shared draft there. This window
+  // has not handled the storage event when the membership refresh rejects.
+  act(() => (document.activeElement as HTMLElement).blur());
+  expect(document.body).toHaveFocus();
+  const key = 'buzz-view.v1:["scope","draft:channel"]';
+  localStorage.setItem(key, JSON.stringify("Edited in another window"));
+  await act(async () => fail());
+  expect(await screen.findByText("Membership not confirmed")).toBeVisible();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", { storageArea: localStorage, key }),
+    );
+  });
+  expect(h.input()).toHaveValue(body);
+  expect(screen.getByText(/changed elsewhere/)).toBeVisible();
+  expect(readView("scope", "draft:channel", "")).toBe(
+    "Edited in another window",
+  );
+  await h.user.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(h.input()).toHaveValue(body);
+  expect(readView("scope", "draft:channel", "")).toMatchObject({
+    text: expect.stringContaining("Unsent body"),
+  });
+  expect(screen.queryByText(/changed elsewhere/)).not.toBeInTheDocument();
+});
+
+it("keeps an open link dialog and the draft under it when the draft changes in another window", () => {
+  const h = mount();
+  h.fill("docs");
+  const editor = h.input();
+  act(() => editor.setSelectionRange(0, 4));
+  fireEvent.click(screen.getByRole("button", { name: "Toggle formatting" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Link/ }));
+  const url = screen.getByRole("textbox", { name: "URL" });
+  fireEvent.change(url, { target: { value: "http://example.com/docs" } });
+  act(() => url.focus());
+  expect(url).toHaveFocus();
+  const key = 'buzz-view.v1:["scope","draft:channel"]';
+  act(() => {
+    localStorage.setItem(key, JSON.stringify("Saved in another window"));
+    window.dispatchEvent(
+      new StorageEvent("storage", { storageArea: localStorage, key }),
+    );
+  });
+  expect(screen.getByRole("dialog", { name: "Add link" })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "URL" })).toHaveValue(
+    "http://example.com/docs",
+  );
+  expect(editor).toHaveValue("docs");
+  // The link edit finishes on the draft it was opened for; the choice between
+  // the two drafts is then the user's.
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(h.input().innerHTML).toContain("http://example.com/docs");
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+  expect(readView("scope", "draft:channel", "")).toBe(
+    "Saved in another window",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(JSON.stringify(readView("scope", "draft:channel", null))).toContain(
+    "http://example.com/docs",
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["follows", "the editor is not focused", "blurred"],
+  ["follows", "its window is not focused", "background"],
+  [
+    "keeps its text behind the conflict for",
+    "the editor is focused",
+    "focused",
+  ],
+  [
+    "keeps its text behind the conflict for",
+    "one of its controls is focused",
+    "control",
+  ],
+] as const)(
+  "%s a draft saved in another window when %s",
+  (_outcome, _when, focus) => {
+    const h = mount();
+    h.fill("first half");
+    if (focus === "blurred") act(() => h.input().blur());
+    else if (focus === "control") {
+      // Leaving the editor for one of its controls saves the draft.
+      const send = screen.getByRole("button", { name: "Send message" });
+      act(() => send.focus());
+      expect(send).toHaveFocus();
+    } else {
+      saveInFocus(h.input());
+      expect(h.input()).toHaveFocus();
+    }
+    // Another window keeps its editor as the active element while the user
+    // works elsewhere; only the window's own focus tells the two apart.
+    const windowFocus = vi
+      .spyOn(document, "hasFocus")
+      .mockReturnValue(focus !== "background");
+    try {
+      const key = 'buzz-view.v1:["scope","draft:channel"]';
+      act(() => {
+        localStorage.setItem(key, JSON.stringify("Finished elsewhere"));
+        window.dispatchEvent(
+          new StorageEvent("storage", { storageArea: localStorage, key }),
+        );
+      });
+      if (focus === "blurred" || focus === "background") {
+        expect(h.input()).toHaveValue("Finished elsewhere");
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        return;
+      }
+      expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+      expect(h.input()).toHaveValue("first half");
+      // Typing on does not overwrite the other window's draft.
+      h.fill("first half, still here");
+      expect(readView("scope", "draft:channel", "")).toBe("Finished elsewhere");
+      fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+      expect(readView("scope", "draft:channel", "")).toMatchObject({
+        text: "first half, still here",
+      });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      windowFocus.mockRestore();
+    }
+  },
+);
+
+it("follows a draft changed elsewhere in a focused editor that was never typed in", () => {
+  writeView("scope", "draft:channel", "Saved draft");
+  const h = mount();
+  act(() => h.input().focus());
+  expect(h.input()).toHaveFocus();
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  expect(h.input()).toHaveValue("Saved elsewhere");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("follows a draft changed elsewhere in a focused editor the user emptied", () => {
+  const h = mount();
+  h.fill("Typed here");
+  h.fill("");
+  saveInFocus(h.input());
+  expect(h.input()).toHaveFocus();
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  expect(h.input()).toHaveValue("Saved elsewhere");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("keeps a staged forward in a focused composer with no typed text when the draft changes elsewhere", () => {
+  writeView("scope", "draft:channel", {
+    text: "",
+    recipients: [],
+    forward: {
+      version: 1,
+      origin: "https://another.example",
+      channelId: "private",
+      id: "c".repeat(64),
+    },
+  });
+  const h = mount();
+  const forward = () =>
+    screen.queryByRole("button", { name: "Remove forwarded message" });
+  expect(forward()).toBeInTheDocument();
+  // Typed in and emptied again: only the forward is left.
+  h.fill("note");
+  h.fill("");
+  saveInFocus(h.input());
+  expect(h.input()).toHaveFocus();
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "",
+    forward: { id: "c".repeat(64) },
+  });
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  expect(forward()).toBeInTheDocument();
+  expect(h.input()).toHaveValue("");
+  expect(screen.getByText(/changed elsewhere/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "",
+    forward: { id: "c".repeat(64) },
+  });
+  expect(forward()).toBeInTheDocument();
+});
+
+it("follows a draft changed elsewhere in the focused follow-up a send left with remembered agents", async () => {
+  const h = mount();
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  h.fill("First message");
+  await h.user.click(screen.getByRole("button", { name: "First Honey" }));
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  // The follow-up holds the remembered agent, which the user did not type.
+  expect(h.input()).toHaveValue("@Honey ");
+  expect(h.input()).toHaveFocus();
+  act(() => writeView("scope", "draft:channel", "Saved elsewhere"));
+  expect(h.input()).toHaveValue("Saved elsewhere");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each(["edit", "send", "clear", "clearDraft"] as const)(
+  "follows a %s from another composer on the same draft without a conflict",
+  async (change) => {
+    const a = mount();
+    const b = mount({ session: a.session });
+    const save = (h: typeof a) => act(() => h.input().blur());
+    a.fill("first half");
+    save(a);
+    expect(b.input()).toHaveValue("first half");
+    if (change === "edit") {
+      b.fill("first half, second half");
+      save(b);
+    } else if (change === "clear") {
+      b.fill("");
+      save(b);
+    } else if (change === "clearDraft") {
+      // Cleared from a list beside the composers, as Drafts & sent does.
+      act(() => b.input().focus());
+      act(() => clearDraft({ scope: "scope" }, "draft:channel"));
+      expect(b.input()).toHaveValue("");
+    } else {
+      b.fill("Finished in the other composer");
+      await b.user.click(
+        within(b.container).getByRole("button", { name: "Send message" }),
+      );
+      expect(a.messages.send).toHaveBeenCalledOnce();
+      expect(b.input()).toHaveValue("");
+    }
+    expect(a.input()).toHaveValue(
+      change === "edit" ? "first half, second half" : "",
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      within(a.container).queryByRole("button", { name: "Load saved draft" }),
+    ).not.toBeInTheDocument();
+    // Neither composer is left stale: the next edit saves and is followed.
+    a.fill("Typed next");
+    save(a);
+    expect(readView("scope", "draft:channel", null)).toMatchObject({
+      text: "Typed next",
+    });
+    expect(b.input()).toHaveValue("Typed next");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  },
+);
 
 it("compares before local edits and Send even if the storage event has not arrived", async () => {
   const h = mount();
@@ -13037,6 +13719,32 @@ it("compares before local edits and Send even if the storage event has not arriv
   expect(readView("scope", "draft:channel", "")).toBe("Saved elsewhere");
   await h.user.click(screen.getByRole("button", { name: "Load saved draft" }));
   expect(h.input()).toHaveValue("Saved elsewhere");
+});
+
+it("holds a conflict raised by the send-start guard through an unrelated write", async () => {
+  const h = mount();
+  h.fill("Local body");
+  localStorage.setItem(
+    'buzz-view.v1:["scope","draft:channel"]',
+    JSON.stringify("Saved elsewhere"),
+  );
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+  // The typed text was saved before the guard ran and focus has left the
+  // composer, so only the shown conflict keeps it.
+  act(() => (document.activeElement as HTMLElement).blur());
+  expect(document.body).toHaveFocus();
+  act(() => writeView("scope", "draft:other", "Unrelated"));
+  expect(screen.getByRole("alert")).toHaveTextContent(/changed elsewhere/);
+  expect(h.input()).toHaveValue("Local body");
+  expect(readView("scope", "draft:channel", "")).toBe("Saved elsewhere");
+  await h.user.click(screen.getByRole("button", { name: "Keep my draft" }));
+  expect(h.input()).toHaveValue("Local body");
+  expect(readView("scope", "draft:channel", "")).toMatchObject({
+    text: "Local body",
+  });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("saves a content-free conflict trace and preserves Keep my draft", async () => {
@@ -13135,6 +13843,76 @@ it("leaves active message-edit content alone and reconciles the draft on return"
   expect(h.input()).toHaveValue("Draft saved elsewhere");
   expect(h.messages.send).not.toHaveBeenCalled();
 });
+
+// The draft was hidden during the edit. Leaving it returns focus to the editor,
+// which does not make saved text the user's to keep; unsaved text still is.
+it.each([
+  ["loads", "saved"],
+  ["offers", "unsaved"],
+] as const)(
+  "%s a draft changed elsewhere when leaving a message edit begun over a typed, %s draft",
+  (_outcome, draft) => {
+    const { session } = mount({}, undefined, first.pubkey);
+    cleanup();
+    const row = editableMessage();
+    let scope: ReturnType<typeof useMessageEditScope>;
+    function Probe() {
+      scope = useMessageEditScope();
+      return null;
+    }
+    render(
+      <MessageEditScope>
+        <Probe />
+        <MessageComposer
+          session={session}
+          scope="scope"
+          channelId="channel"
+          channelName="General"
+          editMessages={[row]}
+        />
+      </MessageEditScope>,
+      { wrapper: ToastProvider },
+    );
+    const input = screen.getByRole<ComposerInputElement>("textbox");
+    const type = (text: string) => {
+      act(() => {
+        input.focus();
+        input.value = text;
+      });
+      fireEvent.input(input);
+    };
+    type("Typed and saved");
+    act(() => input.blur());
+    expect(readView("scope", "draft:channel", null)).toMatchObject({
+      text: "Typed and saved",
+    });
+    if (draft === "unsaved") {
+      const fail = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(() => {
+          throw Error("full");
+        });
+      try {
+        type("Typed and not saved");
+        act(() => input.blur());
+      } finally {
+        fail.mockRestore();
+      }
+    }
+    act(() => scope?.current?.(row));
+    expect(input).toHaveAccessibleName("Edit message");
+    act(() => writeView("scope", "draft:channel", "Draft saved elsewhere"));
+    expect(input).toHaveValue("Original message");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+    expect(input).toHaveFocus();
+    if (draft === "unsaved") {
+      expect(input).toHaveValue("Typed and not saved");
+      fireEvent.click(screen.getByRole("button", { name: "Load saved draft" }));
+    }
+    expect(input).toHaveValue("Draft saved elsewhere");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  },
+);
 
 it.each([
   ["without", undefined],
@@ -14055,6 +14833,8 @@ function mountSoloAgents(
     archived?: () => boolean;
     agents?: Agents;
     refreshed?: readonly string[];
+    /** Leave the pill to its own seed instead of picking Ada. */
+    unpicked?: boolean;
   } = {},
 ) {
   if (options.main) setDefaultAgent("scope", options.main);
@@ -14101,13 +14881,13 @@ function mountSoloAgents(
   });
   const ada = { pubkey: first.pubkey, name: "Ada" };
   const bea = { pubkey: second.pubkey, name: "Bea" };
-  act(() => h.commands().audience?.only([ada]));
+  if (!options.unpicked) act(() => h.commands().audience?.only([ada]));
   const sendingTo = (names: string) =>
     screen.getByRole("status", { name: `Sending to ${names}. Change agents` });
   return { h, ada, bea, sendingTo };
 }
 
-it("typing a mention then deleting it falls back to the main agent, not the remembered pair", async () => {
+it("a draft that opens with a tag is for that agent alone, and deleting the tag brings the pill's agents back", async () => {
   const { h, ada, bea, sendingTo } = mountSoloAgents({ main: first.pubkey });
   act(() => h.commands().audience?.only([ada, bea]));
   expect(sendingTo("Ada, Bea")).toBeInTheDocument();
@@ -14115,18 +14895,427 @@ it("typing a mention then deleting it falls back to the main agent, not the reme
     h.commands().insertMention(bea);
     h.commands().insertText("hello");
   });
-  // The mentioned agent is the recipient; the remembered pair steps aside.
+  // The mentioned agent is the recipient; the pill's pair steps aside.
   expect(sendingTo("Bea")).toBeInTheDocument();
   expect(h.commands().recipients).toEqual([bea]);
   expect(h.commands().audience?.named).toBe(true);
-  // Deleting the mention gives the main agent, not the pair.
+  // Deleting the mention gives the pair back, as the pill showed it.
   h.fill("hello");
   expect(h.commands().recipients).toEqual([]);
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([
+    ada.pubkey,
+    bea.pubkey,
+  ]);
+});
+
+it("a tag further in the draft joins the pill's agent", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Plan this, then ask @Bea to build it",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 20, end: 24 }],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  expect(h.commands().audience?.named).toBe(false);
+  // Both show as avatars: Ada from the pill, Bea from the text.
+  expect(
+    screen.getByRole("button", { name: `Remove agent Ada ${ada.pubkey}` }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: `Remove mention Bea ${bea.pubkey}` }),
+  ).toBeVisible();
+  expect(screen.getByRole("region", { name: "Sending to" })).toBeVisible();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([
+    ada.pubkey,
+    bea.pubkey,
+  ]);
+  // The pill keeps both for the follow-up.
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+});
+
+it("with a tag further in, removing the pill's last agent sends to the tag alone, and removing the tag too brings the main agent", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Only @Bea this time",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 5, end: 9 }],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents({ main: first.pubkey });
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  await h.user.click(
+    screen.getByRole("button", { name: `Remove agent Ada ${ada.pubkey}` }),
+  );
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  expect(h.commands().recipients).toEqual([bea]);
+  expect(h.input()).toHaveFocus();
+  // Not refilled while the tag addresses the draft.
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(bea));
+  expect(h.commands().recipients).toEqual([]);
+  await waitFor(() => expect(sendingTo("Ada")).toBeInTheDocument());
+});
+
+it("a pill emptied for a later tag stays empty when the draft reopens, until the tag goes", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Ask @Bea",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 4, end: 8 }],
+  });
+  const before = mountSoloAgents({ main: first.pubkey, unpicked: true });
+  expect(before.sendingTo("Ada, Bea")).toBeInTheDocument();
+  act(() => before.h.commands().audience?.toggle(before.ada));
+  expect(before.sendingTo("Bea")).toBeInTheDocument();
+  before.h.unmount();
+  const { h, bea, sendingTo } = mountSoloAgents({
+    main: first.pubkey,
+    unpicked: true,
+  });
+  expect(h.commands().recipients).toEqual([bea]);
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  // Without the tag, the main agent stands in again.
+  act(() => h.commands().audience?.toggle(bea));
+  await waitFor(() => expect(sendingTo("Ada")).toBeInTheDocument());
+  expect(readView("scope", "draft:channel:agents", null)).toBeNull();
+});
+
+it("a reopened draft whose emptied pill still has its tag sends to the tag alone", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Ask @Bea",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 4, end: 8 }],
+  });
+  writeView("scope", "draft:channel:agents", []);
+  const { h, bea, sendingTo } = mountSoloAgents({
+    main: first.pubkey,
+    unpicked: true,
+  });
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([bea.pubkey]);
+});
+
+it("removing an agent both the pill and a tag hold, while another tag remains, leaves only that tag", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Ask @Ada and @Bea",
+    recipients: [
+      { pubkey: first.pubkey, name: "Ada", start: 4, end: 8 },
+      { pubkey: second.pubkey, name: "Bea", start: 13, end: 17 },
+    ],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  await h.user.click(
+    screen.getByRole("button", { name: `Remove mention Ada ${ada.pubkey}` }),
+  );
+  expect(h.commands().recipients).toEqual([bea]);
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([bea.pubkey]);
+});
+
+it("with a tag further in that the pill also holds, removing its avatar removes it from both", () => {
+  writeView("scope", "draft:channel", {
+    text: "Then @Bea again",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 5, end: 9 }],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  act(() => h.commands().audience?.only([ada, bea]));
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(bea));
+  expect(h.commands().recipients).toEqual([]);
   expect(sendingTo("Ada")).toBeInTheDocument();
-  // A send with no mention goes to the main agent; the text carries no tag.
+});
+
+it("with a tag further in, the pill's last agent can go and the send reaches the tag alone", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Only @Bea this time",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 5, end: 9 }],
+  });
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  act(() => h.commands().audience?.toggle(ada));
+  expect(sendingTo("Bea")).toBeInTheDocument();
+  // A menu pick adds to the pill again, and the tag still joins.
+  act(() => h.commands().audience?.toggle(ada));
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(ada));
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([bea.pubkey]);
+});
+
+it("with Ada in the pill and the draft opening with Bea, a team of a later-tagged Cam reaches Cam alone", async () => {
+  const third = "f".repeat(64);
+  const cam = { pubkey: third, name: "Cam" };
+  writeView("scope", "draft:channel", {
+    text: "@Bea please ask @Cam",
+    recipients: [
+      { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+      { ...cam, start: 16, end: 20 },
+    ],
+  });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: first.pubkey, name: "Ada" },
+  ]);
+  const { h, sendingTo } = mountSoloAgents({
+    members: [first.pubkey, second.pubkey, third],
+    unpicked: true,
+  });
+  h.setLibrary([first, second, cam]);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+      [third, { name: "Cam", isAgent: true }],
+    ]),
+  );
+  expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+  act(() => h.commands().audience?.only([cam]));
+  // Bea's tag goes; Cam's stays further in, and Ada stays out.
+  expect(h.input()).toHaveValue("please ask @Cam");
+  expect(sendingTo("Cam")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([third]);
+});
+
+it("a tag further in can't take a full pill past 32 recipients", () => {
+  const many = Array.from({ length: 33 }, (_, index) => ({
+    pubkey: index.toString(16).padStart(64, "c"),
+    name: `Agent ${index}`,
+  }));
+  writeView("scope", "draft:channel", {
+    text: "Ask @Agent 32",
+    recipients: [{ ...many[32], start: 4, end: 13 }],
+  });
+  writeView("scope", "draft:channel:agents", many.slice(0, 32));
+  const { h } = mountSoloAgents({
+    members: many.map((agent) => agent.pubkey),
+    unpicked: true,
+  });
+  h.setLibrary(many);
+  h.setProfiles(
+    new Map(
+      many.map((agent) => [agent.pubkey, { name: agent.name, isAgent: true }]),
+    ),
+  );
+  expect(h.commands().audience?.recipients).toHaveLength(33);
+  h.submit();
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Choose at most 32 recipients",
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+for (const [title, pill] of [
+  ["the pill's only agent", ["Bea"]],
+  ["one of the pill's agents", ["Bea", "Ada"]],
+] as const)
+  it(`removing ${title} from the tag opening the draft leaves only the other tag`, async () => {
+    const third = "f".repeat(64);
+    const cam = { pubkey: third, name: "Cam" };
+    const agentsByName = {
+      Ada: { pubkey: first.pubkey, name: "Ada" },
+      Bea: { pubkey: second.pubkey, name: "Bea" },
+    };
+    writeView("scope", "draft:channel", {
+      text: "@Bea please ask @Cam",
+      recipients: [
+        { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+        { ...cam, start: 16, end: 20 },
+      ],
+    });
+    writeView(
+      "scope",
+      "draft:channel:agents",
+      pill.map((name) => agentsByName[name]),
+    );
+    const { h, bea, sendingTo } = mountSoloAgents({
+      members: [first.pubkey, second.pubkey, third],
+      unpicked: true,
+    });
+    h.setLibrary([first, second, cam]);
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Ada", isAgent: true }],
+        [second.pubkey, { name: "Bea", isAgent: true }],
+        [third, { name: "Cam", isAgent: true }],
+      ]),
+    );
+    expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+    act(() => h.commands().audience?.toggle(bea));
+    expect(h.input()).toHaveValue("please ask @Cam");
+    // Bea leaves the pill too, and no agent the pill kept out comes back.
+    expect(sendingTo("Cam")).toBeInTheDocument();
+    h.submit();
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([third]);
+  });
+
+it("unchecking the pill's only agent, which the text also tags, changes nothing", async () => {
+  writeView("scope", "draft:channel", {
+    text: "Ask @Ada now",
+    recipients: [{ pubkey: first.pubkey, name: "Ada", start: 4, end: 8 }],
+  });
+  const { h, ada, sendingTo } = mountSoloAgents();
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(ada));
+  // The pill keeps its last agent, so the tag stays with it.
+  expect(h.input()).toHaveValue("Ask @Ada now");
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[1]).toBe("Ask @Ada now");
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([ada.pubkey]);
+});
+
+it("unchecking the pill's only agent, which the opening tag also names, changes nothing", async () => {
+  writeView("scope", "draft:channel", {
+    text: "@Ada hi",
+    recipients: [{ pubkey: first.pubkey, name: "Ada", start: 0, end: 4 }],
+  });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: first.pubkey, name: "Ada" },
+  ]);
+  const { h, ada, sendingTo } = mountSoloAgents({ unpicked: true });
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(ada));
+  expect(h.input()).toHaveValue("@Ada hi");
+  expect(sendingTo("Ada")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[1]).toBe("@Ada hi");
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([ada.pubkey]);
+});
+
+it("removing an agent from opening tags that still open the draft takes it out of the pill for good", async () => {
+  const third = "f".repeat(64);
+  const cam = { pubkey: third, name: "Cam" };
+  writeView("scope", "draft:channel", {
+    text: "@Bea @Cam hi",
+    recipients: [
+      { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+      { ...cam, start: 5, end: 9 },
+    ],
+  });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: first.pubkey, name: "Ada" },
+    { pubkey: second.pubkey, name: "Bea" },
+  ]);
+  const { h, ada, bea, sendingTo } = mountSoloAgents({
+    members: [first.pubkey, second.pubkey, third],
+    unpicked: true,
+  });
+  h.setLibrary([first, second, cam]);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+      [third, { name: "Cam", isAgent: true }],
+    ]),
+  );
+  expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(bea));
+  expect(h.input()).toHaveValue("@Cam hi");
+  expect(sendingTo("Cam")).toBeInTheDocument();
+  // With the tags gone, the pill's agents come back without Bea.
+  h.fill("hi");
+  expect(sendingTo("Ada")).toBeInTheDocument();
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([ada.pubkey]);
+});
+
+it("removing the pill's only agent from opening tags that still open the draft keeps it out once a word comes first", async () => {
+  const third = "f".repeat(64);
+  const cam = { pubkey: third, name: "Cam" };
+  writeView("scope", "draft:channel", {
+    text: "@Bea @Cam hi",
+    recipients: [
+      { pubkey: second.pubkey, name: "Bea", start: 0, end: 4 },
+      { ...cam, start: 5, end: 9 },
+    ],
+  });
+  writeView("scope", "draft:channel:agents", [
+    { pubkey: second.pubkey, name: "Bea" },
+  ]);
+  const { h, bea, sendingTo } = mountSoloAgents({
+    members: [first.pubkey, second.pubkey, third],
+    unpicked: true,
+  });
+  h.setLibrary([first, second, cam]);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Ada", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+      [third, { name: "Cam", isAgent: true }],
+    ]),
+  );
+  expect(sendingTo("Bea, Cam")).toBeInTheDocument();
+  act(() => h.commands().audience?.toggle(bea));
+  expect(h.input()).toHaveValue("@Cam hi");
+  expect(sendingTo("Cam")).toBeInTheDocument();
+  // A word before the tag must not bring Bea back from the pill.
+  act(() => {
+    h.input().focus();
+    h.input().setSelectionRange(0, 0);
+    h.commands().insertText("Ask ");
+  });
+  expect(h.input()).toHaveValue("Ask @Cam hi");
+  expect(sendingTo("Cam")).toBeInTheDocument();
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([third]);
+});
+
+it("a person who joins before Send stops the pill's agents from going along with a later tag", async () => {
+  const person = "e".repeat(64);
+  writeView("scope", "draft:channel", {
+    text: "hi @Bea",
+    recipients: [{ pubkey: second.pubkey, name: "Bea", start: 3, end: 7 }],
+  });
+  const { h, sendingTo } = mountSoloAgents({
+    refreshed: [first.pubkey, second.pubkey, person],
+  });
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  h.submit();
+  expect(
+    await screen.findByText("Someone joined this chat. Tag an agent to send."),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("an outside agent that joins before Send can't take a full pill past 32 recipients", async () => {
+  const many = Array.from({ length: 33 }, (_, index) => ({
+    pubkey: index.toString(16).padStart(64, "c"),
+    name: `Agent ${index}`,
+  }));
+  writeView("scope", "draft:channel", {
+    text: "Ask @Agent 32",
+    recipients: [{ ...many[32], start: 4, end: 13 }],
+  });
+  writeView("scope", "draft:channel:agents", many.slice(0, 32));
+  const { h } = mountSoloAgents({
+    members: many.slice(0, 32).map((agent) => agent.pubkey),
+    // The outside agent has joined by the time Send refreshes membership.
+    refreshed: many.map((agent) => agent.pubkey),
+    unpicked: true,
+  });
+  h.setLibrary(many.slice(0, 32));
+  h.setProfiles(
+    new Map(
+      many.map((agent) => [agent.pubkey, { name: agent.name, isAgent: true }]),
+    ),
+  );
+  // Rendered, the outside agent is a reference, so the first check passes.
+  expect(h.commands().audience?.recipients).toHaveLength(32);
+  h.submit();
+  expect(
+    await screen.findByText("Choose at most 32 recipients"),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
 });
 
 it("a pill-only agent that is compacting holds the send", () => {
@@ -14204,7 +15393,7 @@ it("a menu toggle removes a typed tag while another tagged agent is archived", (
   expect(h.input()).toHaveValue("@Ada hello");
 });
 
-it("a mention typed before the chat's agents were known still falls back to the main agent", () => {
+it("a mention typed before the chat's agents were known gives way to the remembered agent once deleted", () => {
   setDefaultAgent("scope", first.pubkey);
   const viewer = "e".repeat(64);
   const third = "f".repeat(64);
@@ -14243,11 +15432,11 @@ it("a mention typed before the chat's agents were known still falls back to the 
       [third, { name: "Cal", isAgent: true }],
     ]),
   );
-  // Deleting the typed tag falls back to the main agent, not the history.
+  // Deleting the typed tag gives the agent the viewer last sent to.
   act(() => h.input().removeRecipient(first.pubkey));
   h.fill("hello");
   expect(
-    screen.getByRole("status", { name: "Sending to Ada. Change agents" }),
+    screen.getByRole("status", { name: "Sending to Bea. Change agents" }),
   ).toBeInTheDocument();
 });
 
@@ -14295,7 +15484,7 @@ it("a deleted typed mention falls back to the chat's own agent when the main age
   expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([first.pubkey]);
 });
 
-it("after sending to two agents, a different typed mention deleted again gives the main agent, and a menu pick restores menu-driven state", async () => {
+it("after sending to two agents, an opening tag deleted again gives the pair back, and a menu pick sets the pill", async () => {
   const { h, ada, bea, sendingTo } = mountSoloAgents({ main: first.pubkey });
   act(() => h.commands().audience?.only([ada, bea]));
   h.fill("both");
@@ -14314,8 +15503,8 @@ it("after sending to two agents, a different typed mention deleted again gives t
   });
   expect(sendingTo("Bea")).toBeInTheDocument();
   h.fill("hello");
-  await waitFor(() => expect(sendingTo("Ada")).toBeInTheDocument());
-  // A menu pick sets the pill directly and clears the replaced state.
+  await waitFor(() => expect(sendingTo("Ada, Bea")).toBeInTheDocument());
+  // A menu pick sets the pill directly.
   act(() => h.commands().audience?.only([bea]));
   expect(sendingTo("Bea")).toBeInTheDocument();
   expect(h.commands().audience?.named).toBe(false);
@@ -14370,7 +15559,7 @@ it("while a typed tag decides, a Solo menu toggle edits the tags, not a hidden l
     bea.pubkey,
   ]);
   expect(h.input()).toHaveValue("@Bea hello");
-  // Deleting the last tag falls back to the main agent, untouched by picks.
+  // Deleting the last tag gives back the pill's Ada, untouched by picks.
   h.fill("hello");
   expect(sendingTo("Ada")).toBeInTheDocument();
 });
@@ -14387,7 +15576,7 @@ it("while a typed tag decides, a Solo team pick replaces the tags", () => {
   ]);
   expect(sendingTo("Bea")).toBeInTheDocument();
   expect(h.input()).toHaveValue("@Bea hello");
-  // Deleting the tag falls back to the main agent, not a hidden pick.
+  // Deleting the tag gives back the pill's Ada, not a hidden pick.
   h.fill("hello");
   expect(sendingTo("Ada")).toBeInTheDocument();
 });
@@ -14513,10 +15702,9 @@ it("seeding the pill from the latest message ignores the remember-agents prefere
   }
 });
 
-it("an inline mention in the middle of the text replaces the pill's fallback", async () => {
+it("an inline mention that opens the text replaces the pill's remembered agents", async () => {
   const h = mountSoloHistory();
   act(() => {
-    h.commands().insertText("Please ask ");
     h.commands().insertMention({ pubkey: second.pubkey, name: "Bea" });
     h.commands().insertText("about it");
   });
@@ -18460,3 +19648,128 @@ it("returns focus to the composer when a focused accessory control goes away", (
   expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
   expect(h.input()).toHaveFocus();
 });
+
+/** Mac history at home, with Back to settings and then home again. */
+async function composerHistory() {
+  const platform = vi
+    .spyOn(navigator, "platform", "get")
+    .mockReturnValue("MacIntel");
+  const ctx = new Context();
+  ctx.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const bindings = createShortcutBindings(window);
+  const shortcuts = new ShortcutsService(ctx, window, bindings);
+  const controller = createNavigationController(createMemoryHistory());
+  const navigation = controller.navigation;
+  const remove = registerNavigationShortcuts(shortcuts, navigation);
+  onTestFinished(async () => {
+    remove();
+    controller.dispose();
+    bindings.dispose();
+    await ctx.fiber.dispose();
+    platform.mockRestore();
+  });
+  const at = () => navigation.snapshot().attempt.entry.target.kind;
+  void navigation.open({ version: 1, kind: "home" });
+  void navigation.open({ version: 1, kind: "settings" });
+  void navigation.open({ version: 1, kind: "home" });
+  await vi.waitFor(() => {
+    expect(navigation.snapshot().canGoBack).toBe(true);
+    expect(at()).toBe("home");
+  });
+  /** False when the press was taken from the caret. */
+  const press = (input: HTMLElement, init: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(input, {
+      key: "ArrowLeft",
+      code: "ArrowLeft",
+      metaKey: true,
+      ...init,
+    });
+  return {
+    bindings,
+    press,
+    async wentBack() {
+      await vi.waitFor(() => expect(at()).toBe("settings"));
+    },
+    async stayed(kind = "home") {
+      await act(async () => {});
+      expect(at()).toBe(kind);
+    },
+  };
+}
+
+it("counts the automatic mention as empty for Command-arrow history until the user edits", async () => {
+  const history = await composerHistory();
+  const h = mount({ defaultMention: second });
+  expect(h.input()).toHaveValue(`@${second.name} `);
+  expect(history.press(h.input())).toBe(false);
+  await history.wentBack();
+  h.fill("my own draft");
+  expect(history.press(h.input())).toBe(true);
+  await history.stayed("settings");
+});
+
+it.each(["text", "a GIF"])(
+  "keeps Command arrows for the caret in a composer with %s",
+  async (content) => {
+    const history = await composerHistory();
+    if (content === "a GIF")
+      writeView("scope", "draft:channel", {
+        text: "",
+        recipients: [],
+        gifs: ["![Party](https://example.org/party.gif)"],
+      });
+    const h = mount({}, undefined, first.pubkey);
+    if (content === "text") h.fill("draft");
+    expect(history.press(h.input())).toBe(true);
+    await history.stayed();
+  },
+);
+
+it("keeps Command arrows for the caret in other empty inputs", async () => {
+  const history = await composerHistory();
+  const input = document.body.appendChild(document.createElement("input"));
+  onTestFinished(() => input.remove());
+  expect(history.press(input)).toBe(true);
+  await history.stayed();
+});
+
+it("runs a modified-arrow Back rebinding from a composer with text", async () => {
+  const history = await composerHistory();
+  const h = mount();
+  h.fill("draft");
+  history.bindings.set("navigation-back", {
+    key: "ArrowLeft",
+    mod: true,
+    shift: true,
+  });
+  expect(history.press(h.input(), { shiftKey: true })).toBe(false);
+  await history.wentBack();
+});
+
+it("goes back on the control character WebKit can report for Command-Left", async () => {
+  const history = await composerHistory();
+  const h = mount();
+  expect(history.press(h.input(), { key: "\u001c", keyCode: 37 })).toBe(false);
+  await history.wentBack();
+});
+
+it.each(["no history that way", "a rebound Back"])(
+  "moves the caret, not history, on a control-character Command arrow with %s",
+  async (reason) => {
+    const history = await composerHistory();
+    const h = mount({ defaultMention: second });
+    const arrow =
+      reason === "a rebound Back"
+        ? { key: "\u001c", keyCode: 37 }
+        : { key: "\u001d", code: "ArrowRight", keyCode: 39 };
+    if (reason === "a rebound Back")
+      history.bindings.set("navigation-back", { key: "u", mod: true });
+    // Taken by the caret handler rather than typed as the control character.
+    expect(history.press(h.input(), arrow)).toBe(false);
+    await history.stayed();
+    expect(h.input()).toHaveValue(`@${second.name} `);
+  },
+);

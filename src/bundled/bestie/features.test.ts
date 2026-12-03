@@ -341,7 +341,7 @@ it("has Nightly review silent, strict about promotion and bounded in what it cha
   const link = "[[mem/entities/<type>/<id>]]";
   expect(steps).toContain(`each card those notes link as ${link}`);
   expect(memory.text).toContain(
-    `Each time you write to a card, also append a line to mem/notes/<today> with the source event id that links the card as ${link}`,
+    `Each card write also appends a line with its source event id and a ${link} link to mem/notes/<today>`,
   );
   expect(notes.timer?.interest).toContain(
     `link the card from the note line as ${link}`,
@@ -393,6 +393,16 @@ it("leaves an earlier version's section the owner edited inside its markers as i
     expect(featureState(edited, memory)).toBe("on");
     expect(upgradedFeature(edited, memory)).toBe(edited);
   }
+});
+
+it("upgrades a stock version 2 Remembers you and keeps an edited one", () => {
+  const v2 = { ...memory, version: 2, text: memory.earlier?.[2] ?? "" };
+  const stock = withFeature("Be brief.", v2, true);
+  expect(upgradedFeature(stock, memory)).toBe(
+    withFeature("Be brief.", memory, true),
+  );
+  const edited = stock.replace("Rules:", "Rules:\n- Never store my address.");
+  expect(upgradedFeature(edited, memory)).toBe(edited);
 });
 
 it("pins version 1 of Remembers you as it shipped", () => {
@@ -447,8 +457,9 @@ it("pins each shipped version's text, so a change ships only as a new version", 
   // Changing shipped text fails here: give it a new version, keep the old
   // text in `earlier`, and pin both. Never change a pin in place.
   expect(pinned).toEqual([
-    "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
+    "memory text v3 7616f2f0e5e32772d43678e0a3bb023be44ee8b6a2231de975d52a0751592459",
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
+    "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
     "dream.nightly interest v3 a9a81f5b2ddc056aaed54c486cb676c06f13f692d12aa59f0f8e62de7b8053d1",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",

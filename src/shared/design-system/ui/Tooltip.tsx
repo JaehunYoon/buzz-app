@@ -44,7 +44,10 @@ export function Tooltip({
   onOpenChange,
 }: {
   children: ReactElement<
-    Pick<AriaAttributes, "aria-describedby" | "aria-expanded"> & {
+    Pick<
+      AriaAttributes,
+      "aria-describedby" | "aria-expanded" | "aria-haspopup"
+    > & {
       "data-accent"?: string;
       "data-color-mode"?: string;
     }
@@ -96,9 +99,16 @@ export function Tooltip({
     };
   }, [trigger]);
   const open = controlledOpen ?? localOpen;
+  // A trigger whose popup is open, such as a menu or picker, hides its hint
+  // under that popup. A disclosure, such as a sidebar or pane toggle, keeps
+  // its hint while what it shows is open: its next press closes it.
+  const popup = children.props["aria-haspopup"];
   const expanded =
-    children.props["aria-expanded"] === true ||
-    children.props["aria-expanded"] === "true";
+    (children.props["aria-expanded"] === true ||
+      children.props["aria-expanded"] === "true") &&
+    popup !== undefined &&
+    popup !== false &&
+    popup !== "false";
   const describedBy =
     [children.props["aria-describedby"], open && !expanded ? id : undefined]
       .filter(Boolean)

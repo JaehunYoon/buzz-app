@@ -19,6 +19,9 @@ mod enterprise_relay_url;
 mod federated_identity_config;
 #[path = "src/nsec_backup_config.rs"]
 mod nsec_backup_config;
+#[path = "src/update_channel_config.rs"]
+#[allow(dead_code)]
+mod update_channel_config;
 
 #[cfg_attr(test, allow(dead_code))]
 fn main() {
@@ -35,6 +38,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BUZZ_UPDATER_ENDPOINT");
     println!("cargo:rustc-check-cfg=cfg(buzz_updater_enabled)");
     let configured = |name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+    println!("cargo:rerun-if-env-changed=BUZZ_UPDATER_CHANNELS");
+    update_channel_config::parse(
+        std::env::var("BUZZ_UPDATER_CHANNELS").ok().as_deref(),
+        std::env::var("BUZZ_UPDATER_ENDPOINT").ok().as_deref(),
+        configured("BUZZ_UPDATER_PUBLIC_KEY"),
+    )
+    .expect("Invalid update channel configuration");
     if configured("BUZZ_UPDATER_PUBLIC_KEY") && configured("BUZZ_UPDATER_ENDPOINT") {
         println!("cargo:rustc-cfg=buzz_updater_enabled");
     }
@@ -167,6 +177,9 @@ fn main() {
             "media_cache_clear",
             "media_cache_forget",
             "media_cache_usage",
+            "install_ffmpeg",
+            "media_download_status",
+            "media_download_open",
             "file_download",
             "media_copy_image",
             "media_lift_subject",
@@ -251,6 +264,8 @@ fn main() {
             "app_agent_remember",
             "app_agent_claim",
             "app_agent_release",
+            "agent_env_status",
+            "agent_env_set",
             "claude_api_key_status",
             "claude_api_key_set",
             "claude_api_key_clear",
@@ -260,6 +275,7 @@ fn main() {
             "app_agent_state_load",
             "app_agent_state_set",
             "decide",
+            "speech_connect",
             "title_bar_double_click",
             "notification_show",
             "notification_permission_state",
@@ -277,6 +293,8 @@ fn main() {
             "terminal_close",
             "terminal_close_owner",
             "update_restart",
+            "update_channels",
+            "update_channel_check",
             "browser_attach",
             "browser_set_bounds",
             "browser_set_media_suspended",

@@ -8,7 +8,11 @@ import type { ReadTransport } from "./transport";
 import { byteSize } from "./budget";
 import { ReadError } from "./errors";
 import type { AgentLibrary } from "../agents/library";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
+/** Reads running at once; at most one of them is background. Below the API
+ * lane's `API_ACTIVE_LIMIT` of ten, so writes keep three slots. */
+export const ACTIVE_READS = 7;
 export type Priority = "foreground" | "background";
 export type ReadOptions = {
   signal?: AbortSignal;
@@ -159,7 +163,7 @@ export function createRelayReader(
     if (closed || suspended || recovering || !transport) return;
     while (!closed && !suspended && !recovering) {
       const active = [...jobs.values()].filter((job) => job.running);
-      if (active.length >= 3) return;
+      if (active.length >= ACTIVE_READS) return;
       const background = active.some((job) => job.priority === "background");
       const queued = [...jobs.values()].filter((job) => !job.running);
       const job =
@@ -220,7 +224,7 @@ export function createRelayReader(
               transport.viewer,
               transport.relayAuthor,
             );
-            finish(job, Object.freeze([...events]));
+            finish(job, freezeArray([...events]));
           })
           .catch((error) => failed(job, error));
       } catch (error) {

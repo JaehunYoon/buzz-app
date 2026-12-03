@@ -560,6 +560,17 @@ describe("a session without hooks", () => {
       ["tool_call_update", false],
     ]);
   });
+  it("keeps the context size of the harness's last usage report", async () => {
+    const harness = fakeHarness();
+    const acp = await start(harness);
+    const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+    // A new session reports no calls yet.
+    session.update({ sessionUpdate: "usage_update", used: 0, size: 1000 });
+    expect(session.contextTokens).toBeUndefined();
+    session.update({ sessionUpdate: "usage_update", used: 435_123, size: 1e6 });
+    session.update({ sessionUpdate: "usage_update", used: "lots" });
+    expect(session.contextTokens).toBe(435_123);
+  });
   it("handles each update and answer even when its observer throws", async () => {
     const harness = fakeHarness();
     const acp = await start(harness);
@@ -753,6 +764,35 @@ describe("a session without hooks", () => {
     await expect(done).resolves.toMatchObject({ ok: false });
   });
 
+  it("gives each Buzz tool call its session's context size", async () => {
+    const fake = fakeGoose({ hold: true });
+    const sizes: (number | undefined)[] = [];
+    const handler: ToolServer = async (_conversation, message, _signal, n) => {
+      sizes.push(n);
+      return { jsonrpc: "2.0", id: message.id, result: {} };
+    };
+    const acp = await AcpProcess.start(fake.spawn, GOOSE, {
+      cwd: "/work",
+      serve: fake.serve,
+    });
+    const session = await acp.open({
+      cwd: "/work",
+      systemPrompt: "",
+      tools: handler,
+    });
+    const process = fake.geese[0];
+    if (!process) throw new Error("Missing process");
+    await process.mcp(session.id, "tools/list");
+    process.update(session.id, {
+      sessionUpdate: "usage_update",
+      used: 435_123,
+      size: 1_000_000,
+    });
+    await vi.waitFor(() => expect(session.contextTokens).toBe(435_123));
+    await process.mcp(session.id, "tools/list");
+    expect(sizes).toEqual([undefined, 435_123]);
+  });
+
   it("keeps the harness's error code on a failed turn", async () => {
     const harness = fakeHarness({
       promptError: { code: -32000, message: "Authentication required" },
@@ -929,6 +969,7 @@ describe("resuming a saved session", () => {
         first.id,
         "Be Buzz.",
         undefined,
+        undefined,
       );
     } finally {
       updates.mockRestore();
@@ -1026,6 +1067,34 @@ describe("resuming a saved session", () => {
     await expect(
       acp.open({ cwd: "/work", systemPrompt: "", load: "saved-1" }),
     ).resolves.toMatchObject({ id: "saved-1" });
+  });
+
+  it("opens untimed without the deadline that stops the harness, for a caller that bounds its own wait", async () => {
+    vi.useFakeTimers();
+    const harness = fakeHarness({
+      capabilities: LOADS,
+      silent: ["session/load", "session/new"],
+    });
+    const acp = await start(harness);
+    // Neither is ever answered: the harness stopping later ends them.
+    const untimed = Promise.allSettled([
+      acp.open({
+        cwd: "/work",
+        systemPrompt: "",
+        load: "saved-1",
+        untimed: true,
+      }),
+      acp.open({ cwd: "/work", systemPrompt: "", untimed: true }),
+    ]);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS * 2);
+    expect(harness.started[0]?.killed).toBe(false);
+    const timed = expect(
+      acp.open({ cwd: "/work", systemPrompt: "", load: "saved-2" }),
+    ).rejects.toThrow("did not answer session/load");
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await timed;
+    expect(harness.started[0]?.killed).toBe(true);
+    await untimed;
   });
 
   it("waits for the harness to acknowledge a close before loading it again", async () => {

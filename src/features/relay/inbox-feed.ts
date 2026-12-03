@@ -1,8 +1,10 @@
 import { createInboxReactions } from "./inbox-reactions";
+import { viewerMember } from "./membership";
 import { byteSize } from "./budget";
 import type { ChannelQueries } from "./contracts";
 import type { RelayEvent, ReadFilter } from "./events";
 import type { RelayReader } from "./reader";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const mentionKinds = [9, 40002];
 const cursorOf = (event: RelayEvent) => ({
@@ -84,12 +86,12 @@ export function createInboxFeed({
               channel.id === hs[0]?.[1] &&
               !channel.huddle &&
               !channel.cached &&
-              channel.members?.includes(viewer),
+              viewerMember(channel, viewer),
           ))
     );
   };
   function project(events: readonly RelayEvent[]) {
-    return Object.freeze(
+    return freezeArray(
       events.filter(
         (event) => mentionKinds.includes(event.kind) && admitted(event),
       ),
@@ -164,7 +166,7 @@ export function createInboxFeed({
             const ids = project(events).map((event) => event.id);
             if (ids.length)
               publish({
-                incomplete: Object.freeze([
+                incomplete: freezeArray([
                   ...new Set([...snapshot.incomplete, ...ids]),
                 ]),
               });
@@ -227,7 +229,7 @@ export function createInboxFeed({
     publish({ status: "idle", incomplete, error: undefined });
   }
   const retainedIncomplete = () =>
-    Object.freeze(snapshot.incomplete.filter((id) => retainedEvent(id)));
+    freezeArray(snapshot.incomplete.filter((id) => retainedEvent(id)));
   return Object.freeze({
     reactions,
     snapshot: () => snapshot,

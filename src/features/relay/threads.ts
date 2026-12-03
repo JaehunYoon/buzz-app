@@ -20,13 +20,14 @@ import { foldMessages } from "./fold";
 import { compareMessages, MessageClock } from "./message-order";
 import { shareMessageRows } from "./row-identity";
 import { RESUME_READ_AGE } from "./live";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const AUX = new Set([5, 7, 9005, 40003, 39005, 39006]);
 const PAGE_SIZE = 50;
 const INITIAL_WINDOW_SIZE = 10;
-const MAX_PAGES = 10;
-const MAX_EVENTS = 2000;
-const MAX_BYTES = 4 * 1024 * 1024;
+const MAX_PAGES = 50;
+const MAX_EVENTS = 25_000;
+const MAX_BYTES = 32 * 1024 * 1024;
 /** The relay's `thread_window` row allowlist excludes legacy diffs (kind 40008). */
 const STRICT_WINDOW_KINDS = [9, 40002];
 const inChannel = (event: EventData, channelId: string) =>
@@ -38,6 +39,8 @@ const compare = (a: ThreadCursor, b: ThreadCursor) =>
 export type ThreadSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
   root: ChannelMessage | undefined;
+  /** Live root evidence, withdrawn when stream continuity is unknown. */
+  rootVerified?: true | undefined;
   replies: readonly ChannelMessage[];
   error: string | undefined;
   /** Continuation is possible, not a claim about total thread size or exhaustion. */
@@ -57,6 +60,9 @@ export type ThreadSnapshot = Readonly<{
   seeking?: true | undefined;
   /** A read failed and waits on session recovery, which retries it. */
   recovering?: true | undefined;
+  /** The relay answered without this view's message or its thread root, as
+   * after a deletion; a failed read never sets it. */
+  missing?: true | undefined;
 }>;
 /** What a closed ordinary thread last showed. A view opened from it shows
  * these rows at once, as display only: they are never evidence, and the
@@ -142,6 +148,7 @@ export function createThreadView({
   visible,
   notify,
   exact = false,
+  openedRoot,
   subthread = false,
   priority = "foreground",
   admit = (events) => events,
@@ -149,6 +156,7 @@ export function createThreadView({
   dropped: openedDropped = false,
   now = Date.now,
   recover,
+  maxEvents = MAX_EVENTS,
 }: {
   channelId: string;
   messageId: string;
@@ -169,6 +177,10 @@ export function createThreadView({
   visible(events: readonly RelayEvent[]): readonly RelayEvent[];
   notify(listener: () => void): void;
   exact?: boolean;
+  /** The root the opening named for this thread, a hint only. When it names
+   * the opened message itself, an exact read answered without that message
+   * confirms the root missing. It never shows two messages share a thread. */
+  openedRoot?: string | undefined;
   /** Project the branch anchored by the opening message. */
   subthread?: boolean;
   /** Admission for every read this view makes. A passive reader, one that
@@ -191,6 +203,7 @@ export function createThreadView({
    * retry, and older pages are read for a loaded reply's missing parent.
    * Called when `recovery()` may have changed. */
   recover?: (() => void) | undefined;
+  maxEvents?: number | undefined;
 }) {
   // Only a view with `recover` is a session recovery source. The existing
   // selection/page controllers still own cancellation and stale-result fencing.
@@ -212,7 +225,12 @@ export function createThreadView({
   let branchOpening: Parameters<ThreadView["refresh"]>[0];
   let disposed = false;
   let rootId: string | undefined;
+  let verifiedRootId: string | undefined;
+  let rootProofAtDrop: string | undefined;
+  let rootProofEpoch = 0;
   let rootUnavailable = false;
+  // The relay's answer lacked the opened message or its root.
+  let missing = false;
   let targetStatus: ThreadSnapshot["targetStatus"] = exact
     ? "loading"
     : undefined;
@@ -280,7 +298,7 @@ export function createThreadView({
   let snapshot: ThreadSnapshot = Object.freeze({
     status: "idle",
     root: undefined,
-    replies: Object.freeze([]),
+    replies: freezeArray([]),
     error: undefined,
     canLoadMore: false,
     limited: false,
@@ -367,6 +385,7 @@ export function createThreadView({
       ...next,
       seeking: seeking || undefined,
       recovering: failed ? true : undefined,
+      missing: missing || undefined,
     };
     const keys = Object.keys(next) as (keyof ThreadSnapshot)[];
     if (keys.every((key) => next[key] === snapshot[key])) return;
@@ -453,6 +472,19 @@ export function createThreadView({
           : row;
       }),
     );
+    // A verified deletion folded away the root this thread was opened at, so
+    // that root is missing. The fold drops a root only for a deletion it
+    // applies (see `deletionApplies`); a reply's deletion, a deletion the fold
+    // ignores, or an unread root never marks it.
+    if (
+      !subthreadId &&
+      rootId &&
+      rootId === messageId &&
+      inputs.has(rootId) &&
+      deletionTargets(inputs.values()).has(rootId) &&
+      !sourceRows.some((row) => row.id === rootId)
+    )
+      missing = true;
     const displayedRoot = subthreadId ?? rootId;
     let rows = sourceRows;
     if (subthreadId) {
@@ -504,18 +536,20 @@ export function createThreadView({
       snapshot.replies.length === nextReplies.length &&
       snapshot.replies.every((row, index) => row === nextReplies[index])
         ? snapshot.replies
-        : Object.freeze(nextReplies);
+        : freezeArray(nextReplies);
     emit({
       ...snapshot,
       ...patch,
       root: nextRoot,
+      rootVerified:
+        nextRoot && nextRoot.id === verifiedRootId ? true : undefined,
       replies,
       resumed: shown ? true : undefined,
       ...(exact ? { target, targetStatus } : {}),
     });
   }
   function retain(events: readonly RelayEvent[], commit = true) {
-    if (events.length > MAX_EVENTS || listByteSize(events) > MAX_BYTES) {
+    if (events.length > maxEvents || listByteSize(events) > MAX_BYTES) {
       // Never silently evict a deletion/ancestor then display resurrected content.
       controller?.abort();
       selectionController?.abort();
@@ -609,6 +643,8 @@ export function createThreadView({
   function purge(clear = false) {
     // A purged view no longer holds what the stream delivered before the drop.
     liveAtDrop = false;
+    verifiedRootId = undefined;
+    rootProofAtDrop = undefined;
     readAt = -Infinity;
     controller?.abort();
     selectionController?.abort();
@@ -625,6 +661,7 @@ export function createThreadView({
       remote = [];
       staged = [];
       rootId = undefined;
+      missing = false;
       cursor = undefined;
       pages = 0;
       held = undefined;
@@ -650,6 +687,7 @@ export function createThreadView({
     selecting = false,
   ): Promise<ThreadRetarget> {
     if (!/^[0-9a-f]{64}$/.test(id)) return "unavailable";
+    const proofEpoch = rootProofEpoch;
     const active = () =>
       !disposed &&
       !owned.signal.aborted &&
@@ -766,6 +804,8 @@ export function createThreadView({
       publish();
       return "unavailable";
     }
+    if (proofEpoch === rootProofEpoch && !threadReference(event))
+      verifiedRootId = id;
     return "selected";
   }
   async function retarget(
@@ -852,6 +892,7 @@ export function createThreadView({
     // A read for a missing parent yields to the reads a person waits on.
     const yielding = sought ? { priority: "background" as const } : {};
     const startedAt = now();
+    const proofEpoch = rootProofEpoch;
     // A read after the drop can fail or replace the rows the stream kept live,
     // so only an untouched view may skip its establishment refresh.
     liveAtDrop = false;
@@ -890,6 +931,15 @@ export function createThreadView({
         );
         if (!active()) return;
         if (anchorResult !== "selected" && revision === selectionRevision) {
+          // The relay answered without a message opened as its own thread's
+          // root, so that root is missing. A selected reply's absence says
+          // nothing about its root, and a failed read throws before this.
+          if (
+            anchorResult === "unavailable" &&
+            !subthreadId &&
+            openedRoot === selectedId
+          )
+            missing = true;
           targetStatus = "unavailable";
           publish({ status: "ready", canLoadMore: false });
           return;
@@ -920,7 +970,10 @@ export function createThreadView({
             isThreadContent(event) &&
             inChannel(event, channelId),
         );
-        if (!event) throw new Error("The selected message is unavailable.");
+        if (!event) {
+          missing = true;
+          throw new Error("The selected message is unavailable.");
+        }
         rootId = threadReference(event)?.rootId ?? event.id;
       }
       const rootFilter: ReadFilter = {
@@ -982,12 +1035,22 @@ export function createThreadView({
           )
         ) {
           rootUnavailable = true;
+          missing = true;
           cursor = undefined;
           pages = 0;
           publish({ canLoadMore: false });
           throw new Error("The original thread message is unavailable.");
         }
+        if (proofEpoch === rootProofEpoch) verifiedRootId = rootId;
         if (!retain(union(remote, related(root)))) return;
+        // An exact link can use proof for a root the reader already displays.
+        // The ordinary window still controls when a newly read root is shown.
+        if (
+          snapshot.root?.id === rootId &&
+          verifiedRootId === rootId &&
+          !snapshot.rootVerified
+        )
+          publishStatus({ rootVerified: true });
       }
       // A strict refresh re-reads from the newest end. Live replay covers
       // minutes, not a long disconnect, so keep paging until a reply kept
@@ -1070,11 +1133,13 @@ export function createThreadView({
         ) {
           // Hide unavailable history without throwing away known tombstones.
           rootUnavailable = true;
+          missing = true;
           cursor = undefined;
           pages = 0;
           publish({ canLoadMore: false });
           throw new Error("The original thread message is unavailable.");
         }
+        if (proofEpoch === rootProofEpoch) verifiedRootId = rootId;
         // Count traversal rows before presentation filtering. The bridge may return
         // other content kinds, and appended auxiliaries do not consume its page limit.
         const replies = events.filter(isReply).sort(compare);
@@ -1093,7 +1158,7 @@ export function createThreadView({
           : (replies.at(-1) ?? nextCursor);
         nextPages++;
         fetched = union(fetched, related(events));
-        if (fetched.length > MAX_EVENTS || listByteSize(fetched) > MAX_BYTES) {
+        if (fetched.length > maxEvents || listByteSize(fetched) > MAX_BYTES) {
           retain(fetched);
           return;
         }
@@ -1132,6 +1197,7 @@ export function createThreadView({
       )
         return;
       rootUnavailable = false;
+      missing = false;
       cursor = nextCursor;
       pages = nextPages;
       if (replace) readAt = startedAt;
@@ -1254,17 +1320,22 @@ export function createThreadView({
      * refresh must reach. */
     stale() {
       // Only the first drop: a later one keeps the views the first took.
-      if (!dropped)
+      if (!dropped) {
+        rootProofAtDrop = verifiedRootId;
         liveAtDrop =
           snapshot.status === "ready" &&
           !controller &&
           !again &&
           !failed &&
           now() - readAt <= RESUME_READ_AGE;
+      }
       dropped = true;
       held ??= unverified();
+      rootProofEpoch++;
+      verifiedRootId = undefined;
       // A queued establishment was for the stream that just dropped.
       if (again === "established") again = "refresh";
+      if (snapshot.rootVerified) publishStatus({ rootVerified: undefined });
     },
     /** The stream is back: refresh, reaching the replies held across the drop.
      * When the channel's replay was continuous (`resumed`) and the view was
@@ -1277,9 +1348,14 @@ export function createThreadView({
         !controller &&
         snapshot.status === "ready";
       liveAtDrop = false;
+      const retainedProof = rootProofAtDrop;
+      rootProofAtDrop = undefined;
       if (!live) return run(true, true);
       dropped = false;
       held = undefined;
+      verifiedRootId ??= retainedProof;
+      if (snapshot.root && snapshot.root.id === verifiedRootId)
+        publishStatus({ rootVerified: true });
       return Promise.resolve();
     },
     localChanged() {

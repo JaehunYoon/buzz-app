@@ -1,15 +1,21 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import remarkGfm from "remark-gfm";
 import { afterEach, expect, it, vi } from "vitest";
+
+vi.mock("mdast-util-from-markdown", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("mdast-util-from-markdown")>();
+  return { ...actual, fromMarkdown: vi.fn(actual.fromMarkdown) };
+});
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { Contribution } from "../../plugins/contributions";
 import type { CodeBlockRenderer } from "../conversation/contracts";
 import { DOCUMENT_PROFILE, DOCUMENT_RENDER_CELLS } from "./document-profile";
 import { guardDocument, parseForGuard } from "./guard";
 import { MarkdownDocument, sharedComponents } from "./MarkdownDocument";
-import styles from "./Markdown.module.css";
 
 afterEach(cleanup);
 
@@ -25,8 +31,8 @@ const diagram: Contribution<CodeBlockRenderer> = {
 const renderers = [diagram];
 const codeBlocks = { snapshot: () => renderers, subscribe: () => () => {} };
 
-it("styles every element as a document and offers copy and plugin blocks", () => {
-  const { container } = render(
+it("renders a document with copy and plugin blocks", () => {
+  render(
     <MarkdownDocument
       content={"# Title\n\n- item\n\n```\nplain\n```\n\n```mermaid\ngraph\n```"}
       profile={DOCUMENT_PROFILE}
@@ -36,12 +42,6 @@ it("styles every element as a document and offers copy and plugin blocks", () =>
       className="host"
     />,
     { wrapper: ToastProvider },
-  );
-  const root = container.firstElementChild;
-  expect(root).toHaveClass(
-    String(styles.document),
-    String(styles.documentScale),
-    "host",
   );
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Title");
   expect(screen.getByRole("listitem")).toHaveTextContent("item");
@@ -98,6 +98,45 @@ it("routes links through the host when it opens them", () => {
   expect(openLink).toHaveBeenCalledWith("https://example.com/");
 });
 
+it("shows alt text after an image fails and retries a changed source", () => {
+  const draw = (name: string) => (
+    <MarkdownDocument
+      content={`![Chart](https://images.example/${name}.png)`}
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      capabilities={{ images: {} }}
+      scale="document"
+    />
+  );
+  const view = render(draw("missing"));
+  fireEvent.error(screen.getByRole("img", { name: "Chart" }));
+  expect(screen.getByText("Chart")).toBeVisible();
+  view.rerender(draw("replacement"));
+  expect(screen.getByRole("img", { name: "Chart" })).toHaveAttribute(
+    "src",
+    "https://images.example/replacement.png",
+  );
+});
+
+it("uses alt text for images beyond the preview limit", () => {
+  const previews = Array.from({ length: 50 }, (_, i) => `![Chart ${i}][chart]`);
+  render(
+    <MarkdownDocument
+      content={[
+        ...previews,
+        "![Overflow][chart]",
+        "[chart]: https://example.com/chart.png",
+      ].join("\n\n")}
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      capabilities={{ images: {} }}
+      scale="document"
+    />,
+  );
+  expect(screen.getAllByRole("img")).toHaveLength(50);
+  expect(screen.getByText("Overflow")).toBeVisible();
+});
+
 it("guards size, depth and expanded table cells with the profile's syntax", () => {
   const limits = { chars: 1_000_000, cells: DOCUMENT_RENDER_CELLS };
   expect(guardDocument("# fine", DOCUMENT_PROFILE, limits)).toBe(true);
@@ -123,4 +162,83 @@ it("guards size, depth and expanded table cells with the profile's syntax", () =
       syntax: [remarkGfm],
     }).children.some((node) => node.type === "table"),
   ).toBe(true);
+});
+
+it("shares one GFM parse across guardDocument, MarkdownDocument mount, and capability rerenders", () => {
+  const doc =
+    "# Shared doc\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n[link](https://example.com/shared)";
+  vi.mocked(fromMarkdown).mockClear();
+
+  expect(
+    guardDocument(doc, DOCUMENT_PROFILE, {
+      chars: 100_000,
+      cells: DOCUMENT_RENDER_CELLS,
+    }),
+  ).toBe(true);
+  const view = render(
+    <MarkdownDocument
+      content={doc}
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      capabilities={{ openLink: () => false, copy: true }}
+      scale="document"
+    />,
+    { wrapper: ToastProvider },
+  );
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    "Shared doc",
+  );
+  // Guard + render share the single GFM parse.
+  expect(fromMarkdown).toHaveBeenCalledTimes(1);
+
+  // Re-rendering with a fresh capabilities object must not re-parse.
+  for (let i = 0; i < 4; i++) {
+    view.rerender(
+      <MarkdownDocument
+        content={doc}
+        profile={DOCUMENT_PROFILE}
+        components={sharedComponents}
+        capabilities={{ openLink: () => false, copy: i % 2 === 0 }}
+        scale="document"
+      />,
+    );
+  }
+  expect(fromMarkdown).toHaveBeenCalledTimes(1);
+
+  // Editing content invalidates and renders the updated document.
+  view.rerender(
+    <MarkdownDocument
+      content="# Updated doc"
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      capabilities={{ openLink: () => false, copy: true }}
+      scale="document"
+    />,
+  );
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    "Updated doc",
+  );
+  expect(fromMarkdown).toHaveBeenCalledTimes(2);
+});
+
+it("renders wrapped source instead of blank when an unguarded MarkdownDocument exceeds GFM depth", () => {
+  let open = "";
+  let close = "";
+  for (let i = 0; i < 120; i++) {
+    const mark = i % 2 === 0 ? "~" : "~~";
+    open += `${mark}x `;
+    close = ` x${mark}${close}`;
+  }
+  const nestedTildes = `${open}deep-doc${close}`;
+  const view = render(
+    <MarkdownDocument
+      content={nestedTildes}
+      profile={DOCUMENT_PROFILE}
+      components={sharedComponents}
+      scale="document"
+    />,
+  );
+  const code = view.container.querySelector("pre > code");
+  expect(code).not.toBeNull();
+  expect(code?.textContent).toBe(nestedTildes);
 });

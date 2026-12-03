@@ -47,6 +47,11 @@ export function isBuzzLink(href: string): boolean {
   }
 }
 
+/** Installed plugin ids that a bundled plugin replaced; mirrors `RETIRED_INSTALLS` in the plugin manager. */
+const RETIRED_PLUGIN_IDS: Readonly<Record<string, string>> = {
+  "xyz.block.community-marketplace": "buzz.community-marketplace",
+};
+
 /** `buzz://plugin?id=<plugin>[&page=<page>][&route.<key>=<value>...]`. Ids and route
  * data pass the same bounds as the navigation target they become. */
 function parsePluginLink(url: URL, href: string): BuzzLink | null {
@@ -72,7 +77,7 @@ function parsePluginLink(url: URL, href: string): BuzzLink | null {
     const target = parseOpenTarget({
       version: 1,
       kind: "plugin",
-      pluginId: id ?? "",
+      pluginId: (id !== null && RETIRED_PLUGIN_IDS[id]) || (id ?? ""),
       ...(page !== null ? { pageId: page } : {}),
       ...(params.size ? { params: Object.fromEntries(params) } : {}),
     });
@@ -318,6 +323,7 @@ export function buzzLinkTarget(href: string, scope: NavigationScope) {
       kind: link.format === "plugin" ? "plugin" : "conversation",
       scope,
       ...destination,
+      ...(link.format === "legacy" && link.messageId && { messageLink: true }),
     });
   } catch {
     return null;
