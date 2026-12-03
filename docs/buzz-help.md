@@ -222,7 +222,8 @@ if that desktop app is up and running.
   messages in direct messages and group chats with them), `in:#channel`,
   `in:@person`, `is:dm`, `is:thread` (replies), `has:link`, `after:`,
   `before:`, `"exact phrase"` and `-word`; type `?` for the full list. A space
-  is fine after `from:`, `to:` and `in:` (`from: @name`). A date that isn't
+  is fine after `from:`, `to:` and `in:` before an `@name` or `#channel`
+  (`from: @name`); write `from:people` and `from:agents` without one. A date that isn't
   one, such as `after:soon`, is searched as text, and the results say so. `ask:`
   sends the query to your default agent as a new chat. With **Settings →
   Appearance → Search this device as you type** on, search also finds
