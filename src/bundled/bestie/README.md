@@ -169,14 +169,18 @@ are there.
   notes. It never sends a message. It does not need Hourly notes.
 - **Self-review** (`bestie-self-review`, once a day, about 04:00, after the
   review) looks back at Bestie's own recent work in the channels it is in for
-  mistakes it repeats. A lesson needs two distinct incidents; it adds or
+  mistakes it repeats. A lesson needs two distinct incidents, each a
+  correction from you or a failure Bestie saw in its own work; anyone else's
+  report stays on its watch list as theirs and never counts. It adds or
   changes at most three a night and keeps at most six, in `mem/lessons`
   (2,000 bytes), with a capped read (20 calls, about 60 KB) of a window from
   its cursor of at most 48 hours. What the cap leaves out is named, not read
   later. Its section, `<!-- buzz:bestie/improve.daily v1 -->`, has every turn
   read the lessons before work like theirs. It never changes core or the
   instructions: a lesson broken twice becomes a proposal, which Bestie may
-  raise once in your DM, and applies only if you approve its exact text. It
+  raise once in your DM: it records the ask first, against your message, and
+  asks only once that record is saved, so a repeat delivery or a failed save
+  never asks again. It applies only if you approve its exact text. It
   never sends a message. It never changes Nightly review's steps, edited or
   not: its section tells every turn, the review's too, to leave `mem/lessons`
   and its sections of the notes alone, and to keep lessons about how Bestie
