@@ -772,6 +772,8 @@ export class PiRuntime {
       step,
       acknowledged,
       accepted,
+      dispatching,
+      received,
       superseded,
       interruptible,
       gateway,
@@ -925,7 +927,7 @@ export class PiRuntime {
       // withdrawn, or is answered by an earlier submission leaves them for
       // the next. An Attention wake's or an accepted turn's text is built
       // again then, so it reads what is current.
-      const refresh = !!(attention || accepted);
+      const refresh = !!(attention || accepted || dispatching);
       let turned: { text: string; sections: string } | undefined;
       // What each attempt sets Pi up with before it asks for the prompt,
       // and the instructions the turn last ran with.
@@ -1009,9 +1011,16 @@ export class PiRuntime {
           // What this attempt runs with: its own, else what it was set up with.
           if (!steers) instructed = instructions;
           if (!steers) entry.located.set(key, sections);
-          accepted?.();
           notes ??= agent.notes?.(channel, replyRoot) ?? [];
           const text = this.review(entry, base, notes, channel, replyRoot, key);
+          if (
+            dispatching &&
+            (!(await dispatching({ payload: text, session: key })) ||
+              interrupted ||
+              current?.() === false)
+          )
+            return;
+          accepted?.();
           return {
             text,
             steer: steerPrompt(text),
@@ -1074,6 +1083,10 @@ export class PiRuntime {
       if (submitted === false && notes)
         agent.restoreNotes?.(channel, notes, replyRoot);
       if (!submitted) return;
+      received?.({
+        submission: String(submitted.submission),
+        conversation: String(submitted.conversation),
+      });
       acceptProject?.();
       if (submitted.session !== undefined)
         void this.prompts(agent.key).save(

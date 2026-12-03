@@ -63,7 +63,12 @@ export type WakeRecord = Readonly<{
   at: number;
 }> &
   (
-    | Readonly<{ plugin: string; pluginRevision?: string; text: string }>
+    | Readonly<{
+        plugin: string;
+        pluginRevision?: string;
+        text: string;
+        recover?: true;
+      }>
     | Readonly<{ timer: TimerOccurrence }>
   );
 /** What the harness was handed, bound as it was handed over. */
@@ -130,11 +135,13 @@ export const wakeId = (
     ),
   );
 export const recordId = (record: WakeRecord) =>
-  wakeId(
-    record.agent,
-    record.occurrence,
-    "plugin" in record ? record.plugin : null,
-  );
+  record.retryOf
+    ? hash(["owner", "retry", record.agent, record.retryOf])
+    : wakeId(
+        record.agent,
+        record.occurrence,
+        "plugin" in record ? record.plugin : null,
+      );
 
 const canonical = (value: unknown): unknown =>
   Array.isArray(value)
@@ -189,6 +196,7 @@ export function fenceTimer(
   if (
     timer?.type !== "timer" ||
     !timer.enabled ||
+    (timer.max_occurrences !== null && occurrence.n > timer.max_occurrences) ||
     timerExpired(timer, Math.floor(Date.now() / 1000)) ||
     interestPaused(agent.attention, timer.interest_id)
   )
@@ -245,6 +253,7 @@ function readRecord(text: string | null | undefined) {
 const requestOf = (record: WakeRecord) => [
   record.route,
   "text" in record ? record.text : undefined,
+  ...("plugin" in record && record.recover === true ? [true] : []),
 ];
 function readTombstone(text: string | null | undefined) {
   const tombstone = parse<WakeTombstone>(text);
@@ -302,7 +311,10 @@ export class WakeLedger {
   /** Reads every saved occurrence of `agent`, as any program saved it. */
   async load(agent: AgentKey) {
     const before = new Map(this.entries.get(agent));
-    const known = await this.read(agent, agentPrefix(agent));
+    const known = this.readEntries(
+      agent,
+      Object.entries(await this.storage.scan(agentPrefix(agent))),
+    );
     // A scan can overlap handoff writes. Keep writes that finished while it
     // was reading, while replacing entries cached by a previous custody.
     for (const [id, entry] of this.entries.get(agent) ?? [])
@@ -312,10 +324,13 @@ export class WakeLedger {
     this.entries.set(agent, known);
     return [...known.values()];
   }
-  private async read(agent: AgentKey, prefix: string) {
-    const saved = await this.storage.scan(prefix);
+  private readEntries(
+    agent: AgentKey,
+    saved: ReadonlyArray<readonly [string, string | null]>,
+  ) {
     const known = new Map<string, WakeEntry>();
-    for (const [key, text] of Object.entries(saved)) {
+    for (const [key, text] of saved) {
+      if (text === null) continue;
       const [id, part] = key.slice(agentPrefix(agent).length).split(".");
       if (!id || (part && !PARTS.includes(part as Part))) continue;
       const entry: WakeEntry = known.get(id) ?? { id };
@@ -364,20 +379,42 @@ export class WakeLedger {
           conflict:
             "The occurrence was already sent with other text or to another conversation",
         };
-      const entry = (
-        await this.read(record.agent, keyOf(record.agent, id))
-      ).get(id);
-      return {
-        id,
-        entry: this.put(
-          record.agent,
-          entry ?? {
-            id,
-            ...(saved ? { record: saved } : {}),
-            ...(tombstone ? { tombstone } : {}),
-          },
-        ),
-      };
+      if (tombstone)
+        return { id, entry: this.put(record.agent, { id, tombstone }) };
+      const entry = await this.readOccurrence(record.agent, id);
+      if (!entry?.record && !entry?.tombstone)
+        throw new Error("The saved wake can't be read");
+      return { id, entry: this.put(record.agent, entry) };
+    });
+  }
+  private async readOccurrence(agent: AgentKey, id: string) {
+    const parts = await Promise.all(
+      PARTS.map(async (part) => {
+        const key = keyOf(agent, id, part);
+        return [key, await this.storage.read(key)] as const;
+      }),
+    );
+    // Compaction publishes the tombstone before removing its parts.
+    const key = keyOf(agent, id);
+    const head = await this.storage.read(key);
+    return this.readEntries(agent, [...parts, [key, head]]).get(id);
+  }
+  async cancelPrepared(record: WakeRecord, reason: string) {
+    const id = recordId(record);
+    return this.locked(id, async () => {
+      const entry = await this.readOccurrence(record.agent, id);
+      if (
+        !entry?.record ||
+        stateOf(entry) !== "prepared" ||
+        hash(requestOf(entry.record)) !== hash(requestOf(record))
+      )
+        return false;
+      this.put(record.agent, entry);
+      return this.writePart(record.agent, id, "claim", {
+        state: "cancelled",
+        reason,
+        at: Date.now(),
+      });
     });
   }
   private add(agent: AgentKey, id: string, part: Part, value: object) {

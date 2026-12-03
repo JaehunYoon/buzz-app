@@ -1707,13 +1707,21 @@ it("does not credit the default thread for a subthread under another thread", as
   finished.resolve(undefined);
 });
 
-it.each([true, false])(
-  "rechecks guarded Pi input after native queue waits (current=%s)",
-  async (valid) => {
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+])(
+  "rechecks Pi wake input after native queue waits (current=%s, saved=%s)",
+  async (valid, saved) => {
     const waiting = deferred();
     const ready = deferred();
     let current = true;
     const accepted = vi.fn();
+    const dispatching = vi.fn(async () => true);
+    const received = vi.fn();
+    let transported: boolean | undefined;
     const f = setup({
       deliver: async (params, process) => {
         ready.resolve();
@@ -1722,13 +1730,14 @@ it.each([true, false])(
           { agent: self, request: params.request },
           "prompt",
         );
+        transported = Boolean(response.result);
         return response.result
           ? { submission: 1, conversation: CONVERSATION }
           : false;
       },
     });
     const turn = f.deliver(pluginWake(root.id), {
-      accepted,
+      ...(saved ? { dispatching, received } : { accepted }),
       current: () => current,
     });
     await ready.promise;
@@ -1739,7 +1748,10 @@ it.each([true, false])(
       waiting.resolve();
     }
     await turn.run;
-    expect(accepted).toHaveBeenCalledTimes(valid ? 1 : 0);
+    expect(transported).toBe(valid);
+    expect(accepted).toHaveBeenCalledTimes(valid && !saved ? 1 : 0);
+    expect(dispatching).toHaveBeenCalledTimes(valid && saved ? 1 : 0);
+    expect(received).toHaveBeenCalledTimes(valid && saved ? 1 : 0);
     expect(f.host.requests("deliver")[0]?.params.refresh).toBe(true);
   },
 );

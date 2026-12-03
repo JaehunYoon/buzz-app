@@ -2221,11 +2221,18 @@ export type Agents = {
   /** Checks the caller's guard at admission and before
    * prompt/steer submission. Delivered means transport handoff, not completion;
    * cancellation cannot retract accepted input. Host authority still applies.
+   * Keyed wakes normally wait for a fresh guard when a different host takes
+   * over. Set recover only when the occurrence can be authorized durably by
+   * the plugin's current revision and its access to the conversation.
    * Invalid arguments throw synchronously; guard errors drop the wake. */
   wake(
     agent: AgentKey,
     wake: AgentWake,
-    options: Readonly<{ signal?: AbortSignal; current: () => boolean }>,
+    options: Readonly<{
+      signal?: AbortSignal;
+      current: () => boolean;
+      recover?: true;
+    }>,
   ): Promise<
     Readonly<
       | { status: "delivered" }
@@ -5605,7 +5612,7 @@ export class AgentsService extends Service implements Agents {
     const ctx = this.ctx;
     const owner = ctx.pluginOwner;
     if (!owner) throw new Error("Only a plugin wakes an agent");
-    const { signal, current: isCurrent } = options;
+    const { signal, current: isCurrent, recover } = options;
     const agent = this.ready(key);
     const binding = agent && this.bindingOf(agent);
     if (!agent || !binding) return { status: "dropped", reason: "unavailable" };
@@ -5637,7 +5644,11 @@ export class AgentsService extends Service implements Agents {
       return await runnersOf(this).wakeGuarded(
         key,
         trigger,
-        { ...(signal ? { signal } : {}), current: isCurrent },
+        {
+          ...(signal ? { signal } : {}),
+          current: isCurrent,
+          ...(recover === true ? { recover } : {}),
+        },
         available,
         AbortSignal.any([lifetime.signal, binding.controller.signal]),
         owner.revision,
