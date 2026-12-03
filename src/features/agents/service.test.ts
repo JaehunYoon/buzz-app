@@ -30688,6 +30688,82 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("does not send an occurrence whose timer's disable is saving as it hands over", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const sent: string[] = [];
+    const base = memoryStorage();
+    const written = runnerGate();
+    let holding = false;
+    const store: AgentStore = {
+      ...base,
+      set: async (key, value) => {
+        await base.set(key, value);
+        if (holding && key.startsWith("buzz.agent.v1:")) await written.promise;
+      },
+    };
+    const f = await armed(store, receipted(gate, sent));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.run).toHaveBeenCalledOnce();
+    holding = true;
+    const saving = f.service.save(bot, {
+      attention: { "watch/tick": timer({ enabled: false }) },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    // The disable is written but its save has not returned.
+    release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sent).toEqual([]);
+    written.resolve();
+    await saving;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(sent).toEqual([]);
+    expect(f.run).toHaveBeenCalledOnce();
+    await expect(states(base)).resolves.toEqual(["cancelled"]);
+    await f.ctx.fiber.dispose();
+  });
+
+  it.each([
+    ["re-enabled", timer()],
+    ["rearmed", timer({ armed_at: 2_000 })],
+  ] as const)(
+    "never sends a waiting occurrence cancelled while its Interest was full, once its timer is %s",
+    async (_name, after) => {
+      const { store, when } = gated();
+      const f = await armed(store);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const busy = runnerGate();
+      f.run.mockImplementation(async (d: Delivery<Config>) => {
+        if (d.trigger.type === "watch") await busy.promise;
+      });
+      const saving = runnerGate();
+      when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+      await vi.advanceTimersByTimeAsync(60_000);
+      // While the occurrence is being saved, one watch turn starts and eight
+      // wait, filling its Interest.
+      f.emit({
+        events: Array.from({ length: 9 }, (_, i) => deploy(`full${i}`)),
+      });
+      when(undefined);
+      saving.resolve();
+      await vi.advanceTimersByTimeAsync(1_000);
+      const timers = () =>
+        f.run.mock.calls.filter(([{ trigger }]) => trigger.type === "timer");
+      expect(timers()).toHaveLength(0);
+      await expect(states(f.storage)).resolves.toEqual(["prepared"]);
+      await f.service.save(bot, {
+        attention: { "watch/tick": timer({ enabled: false }) },
+      });
+      await expect(states(f.storage)).resolves.toEqual(["cancelled"]);
+      await f.service.save(bot, { attention: { "watch/tick": after } });
+      busy.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(timers()).toHaveLength(0);
+      await expect(states(f.storage)).resolves.toEqual(["cancelled"]);
+      await f.ctx.fiber.dispose();
+    },
+  );
+
   it("sends an occurrence edited before its handoff as edited, once, counting it once", async () => {
     let release = () => {};
     const gate = new Promise<void>((resolve) => (release = resolve));

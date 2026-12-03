@@ -337,7 +337,8 @@ export class WakeLedger {
       const entry = this.entry(agent, id);
       const held = entry?.claim;
       if (held) return held.state === "dispatching" && held.nonce === nonce;
-      const record = entry?.record;
+      if (!entry || stateOf(entry) !== "prepared") return false;
+      const record = entry.record;
       if (record && "timer" in record && record.timer.revision !== revision)
         return false;
       return this.add(agent, id, "claim", {

@@ -756,6 +756,8 @@ export type RunnerHost = {
   /** Whether a change other than timer progress is waiting or saving. Its
    * timers wait for it, since it may rearm, restart or remove one. */
   changing(key: AgentKey): boolean;
+  /** Resolves once no change is waiting or saving. */
+  changed(key: AgentKey): Promise<void>;
   /** Its timers' run state, with progress still being saved. */
   timers(key: AgentKey): Readonly<Record<string, TimerState>>;
   /** Saves a timer pass's progress. Its timers see it at once, and it stays
@@ -3692,7 +3694,8 @@ export class AgentRunners {
    * schedule; one a change voided is cancelled. */
   private redispatch(runner: Runner, agent: Agent, entry: WakeEntry) {
     const { record } = entry;
-    if (!record || this.inflight.has(entry.id)) return;
+    if (!record || stateOf(entry) !== "prepared" || this.inflight.has(entry.id))
+      return;
     const occurrence = { id: entry.id, anchor: record.anchor };
     if ("plugin" in record) {
       const { channel = "", root, topLevel } = record.route;
@@ -4735,9 +4738,12 @@ export class AgentRunners {
     };
     return {
       dispatching: async (binding: WakeBinding) => {
-        // A timer disabled meanwhile whose cancel was not saved is not sent.
-        if (revision !== undefined && !this.stillCurrent(runner, job))
-          return false;
+        // A timer occurrence is sent as its timer is once a change saving
+        // meanwhile settles, so a disable that is saved is never outrun.
+        if (revision !== undefined) {
+          await this.host.changed(agent.key);
+          if (!this.stillCurrent(runner, job)) return false;
+        }
         claimed = await wakes
           .claim(agent.key, id, nonce, binding, revision)
           .catch(warn("was not marked as handing over, so it was not sent"));
