@@ -278,3 +278,36 @@ it("stops waiting at the deadline and when the listen ends", async () => {
   });
   expect(seen?.aborted).toBe(true);
 });
+
+it("answers a caller's WebRTC offer without opening a host microphone", async () => {
+  const { service, plugin } = await setup();
+  const connect = vi.fn<SpeechProvider["connect"]>(async () => ({
+    outcome: "answered",
+    sdp: "v=0 answer",
+    maxSeconds: 600,
+  }));
+  await plugin("example.speech", { connect });
+  service.setBackend("example.speech/main");
+  const request = {
+    offer: "v=0 offer",
+    community: "wss://community.example",
+    maxSeconds: 3_600,
+  };
+  const call = new AbortController();
+  await expect(service.connect(request, call.signal)).resolves.toEqual({
+    outcome: "answered",
+    sdp: "v=0 answer",
+    maxSeconds: 600,
+  });
+  expect(connect).toHaveBeenCalledWith(
+    { ...request, timeoutMs: 20_000 },
+    { signal: expect.any(AbortSignal) },
+  );
+  expect(listenHosted).not.toHaveBeenCalled();
+  call.abort();
+  await expect(service.connect(request, call.signal)).resolves.toEqual({
+    outcome: "failed",
+    reason: "timeout",
+  });
+  expect(connect).toHaveBeenCalledOnce();
+});

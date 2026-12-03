@@ -59,6 +59,9 @@ export type SpeechConnectReply =
   | Readonly<{ outcome: "answered"; sdp: string; maxSeconds?: number }>
   | Readonly<{ outcome: "failed"; reason: SpeechFailure }>;
 
+/** An offer from a caller that owns its WebRTC connection. */
+export type SpeechOffer = Omit<SpeechConnectRequest, "timeoutMs">;
+
 /** A speech provider, as a plugin registers it. It answers the host's
  * offer with a transcription session's SDP answer; audio then streams peer to
  * peer and transcripts arrive on the data channel as Realtime events. */
@@ -89,6 +92,11 @@ export interface Speech {
   /** Starts listening with the provider this device uses. Failures arrive
    * on `onError`; it never throws. */
   listen(options: ListenOptions): Listening;
+  /** Connects the caller’s peer through the selected speech provider. */
+  connect(
+    request: SpeechOffer,
+    signal: AbortSignal,
+  ): Promise<SpeechConnectReply>;
   /** The key of the provider that listens, or undefined when none can. */
   backend(): string | undefined;
   /** That provider's status, or `unavailable` when there is none. */
@@ -224,8 +232,7 @@ export class SpeechService extends Service implements Speech {
     return () => void this.listeners.delete(listener);
   };
   listen(options: ListenOptions): Listening {
-    const key = this.backend();
-    const provider = this.sorted.find((entry) => entry.key === key);
+    const provider = this.selectedProvider();
     if (!provider) {
       queueMicrotask(() => {
         options.onError?.(
@@ -236,60 +243,92 @@ export class SpeechService extends Service implements Speech {
       });
       return { stop() {}, cancel() {} };
     }
-    return listenHosted(options, async (offer, signal) => {
-      const abort = new AbortController();
-      const stop = () => abort.abort();
-      signal.addEventListener("abort", stop, { once: true });
-      const timer = setTimeout(stop, CONNECT_TIMEOUT_MS);
-      try {
-        const reply = await Promise.race([
-          provider.connect(
-            Object.freeze({
-              offer,
-              ...(options.community === undefined
-                ? {}
-                : { community: options.community }),
-              ...(isCallSeconds(options.maxSeconds)
-                ? { maxSeconds: options.maxSeconds }
-                : {}),
-              timeoutMs: CONNECT_TIMEOUT_MS,
-            }),
-            { signal: abort.signal },
-          ),
-          new Promise<SpeechConnectReply>((resolve) =>
-            abort.signal.addEventListener(
-              "abort",
-              () => resolve({ outcome: "failed", reason: "timeout" }),
-              { once: true },
-            ),
-          ),
-        ]);
-        if (
-          reply?.outcome === "answered" &&
-          typeof reply.sdp === "string" &&
-          reply.sdp
-        )
-          return isCallSeconds(reply.maxSeconds)
-            ? {
-                outcome: "answered",
-                sdp: reply.sdp,
-                maxSeconds: reply.maxSeconds,
-              }
-            : { outcome: "answered", sdp: reply.sdp };
-        if (reply?.outcome === "failed")
-          return {
-            outcome: "failed",
-            reason: SPEECH_FAILURES.includes(reply.reason)
-              ? reply.reason
-              : "invalid_response",
-          };
-        return { outcome: "failed", reason: "invalid_response" };
-      } catch {
-        return { outcome: "failed", reason: "service_error" };
-      } finally {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", stop);
-      }
-    });
+    return listenHosted(options, (offer, signal) =>
+      this.connectWith(
+        provider,
+        {
+          offer,
+          ...(options.community === undefined
+            ? {}
+            : { community: options.community }),
+          ...(options.maxSeconds === undefined
+            ? {}
+            : { maxSeconds: options.maxSeconds }),
+        },
+        signal,
+      ),
+    );
+  }
+
+  private selectedProvider() {
+    const key = this.backend();
+    return this.sorted.find((entry) => entry.key === key);
+  }
+
+  async connect(
+    request: SpeechOffer,
+    signal: AbortSignal,
+  ): Promise<SpeechConnectReply> {
+    const provider = this.selectedProvider();
+    if (!provider) return { outcome: "failed", reason: "unavailable" };
+    return this.connectWith(provider, request, signal);
+  }
+
+  private async connectWith(
+    provider: RegisteredSpeechProvider,
+    { offer, community, maxSeconds }: SpeechOffer,
+    signal: AbortSignal,
+  ): Promise<SpeechConnectReply> {
+    if (signal.aborted) return { outcome: "failed", reason: "timeout" };
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(stop, CONNECT_TIMEOUT_MS);
+    const aborted = new Promise<SpeechConnectReply>((resolve) =>
+      abort.signal.addEventListener(
+        "abort",
+        () => resolve({ outcome: "failed", reason: "timeout" }),
+        { once: true },
+      ),
+    );
+    try {
+      const reply = await Promise.race([
+        provider.connect(
+          Object.freeze({
+            offer,
+            ...(community === undefined ? {} : { community }),
+            ...(isCallSeconds(maxSeconds) ? { maxSeconds } : {}),
+            timeoutMs: CONNECT_TIMEOUT_MS,
+          }),
+          { signal: abort.signal },
+        ),
+        aborted,
+      ]);
+      if (
+        reply?.outcome === "answered" &&
+        typeof reply.sdp === "string" &&
+        reply.sdp
+      )
+        return isCallSeconds(reply.maxSeconds)
+          ? {
+              outcome: "answered",
+              sdp: reply.sdp,
+              maxSeconds: reply.maxSeconds,
+            }
+          : { outcome: "answered", sdp: reply.sdp };
+      if (reply?.outcome === "failed")
+        return {
+          outcome: "failed",
+          reason: SPEECH_FAILURES.includes(reply.reason)
+            ? reply.reason
+            : "invalid_response",
+        };
+      return { outcome: "failed", reason: "invalid_response" };
+    } catch {
+      return { outcome: "failed", reason: "service_error" };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+    }
   }
 }

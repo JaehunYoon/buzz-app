@@ -188,6 +188,7 @@ export type {
   SpeechProviderStatus,
   SpeechConnectRequest,
   SpeechConnectReply,
+  SpeechOffer,
   SpeechFailure,
   ListenOptions,
   Listening,
