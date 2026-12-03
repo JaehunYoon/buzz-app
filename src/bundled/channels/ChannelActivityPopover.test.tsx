@@ -29,6 +29,8 @@ afterEach(cleanup);
 const settled: InboxFeedSnapshot = { status: "ready", incomplete: [] };
 // No message's edits or deletions are still being checked.
 const settledFeed = { snapshot: () => settled, subscribe: () => () => {} };
+// A store snapshot stays identical until it changes.
+const noProfiles = new Map();
 
 test("closes activity while its row exits and does not reopen on re-entry", async () => {
   const user = userEvent.setup();
@@ -120,7 +122,7 @@ test("mouse presses do not pin the hover preview open, and only hover marks it a
       subscribeActivity: () => () => {},
     },
     profiles: {
-      snapshot: () => new Map(),
+      snapshot: () => noProfiles,
       subscribe: () => () => {},
       ensure: async () => {},
     },
@@ -158,13 +160,18 @@ test("mouse presses do not pin the hover preview open, and only hover marks it a
 
 test("activity keeps profile loading lazy, explains stale results and opens the selected thread", async () => {
   const user = userEvent.setup();
+  const mic = "c".repeat(64);
   const item: ThreadActivityItem = {
     channelId: "studio",
     rootId: "thread",
     latestMessageId: "message",
     authorId: "alex",
     createdAt: 1,
-    preview: "Please review the designs",
+    preview: "**Please** review the designs, @Mic",
+    previewMentions: {
+      content: "**Please** review the designs, @Mic",
+      mentions: [mic],
+    },
     unreadCount: 2,
   };
   const snapshot: ThreadActivitySnapshot = {
@@ -173,7 +180,10 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
     coverage: "observed",
     freshness: "stale",
   };
-  const profiles = new Map([["alex", { name: "Alex" }]]);
+  const profiles = new Map([
+    ["alex", { name: "Alex" }],
+    [mic, { name: "Mic" }],
+  ]);
   const ensure = vi.fn(async () => {});
   const open = vi.fn();
   const markThrough = vi
@@ -215,7 +225,8 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
   expect(
     await screen.findByRole("dialog", { name: "Activity in Studio" }),
   ).toBeVisible();
-  expect(ensure).toHaveBeenCalledExactlyOnceWith(["alex"], "background");
+  // Mentioned people load with authors, so the preview names them.
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["alex", mic], "background");
   expect(
     screen.queryByRole("heading", { name: "Channel activity" }),
   ).not.toBeInTheDocument();
@@ -223,12 +234,15 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
     screen.getByRole("heading", { level: 2, name: "Unread threads" }),
   ).toBeVisible();
   const unreadRow = screen.getByRole("button", {
-    name: "Open unread thread from Alex: Please review the designs",
+    name: "Open unread thread from Alex: Please review the designs, @Mic",
   });
   expect(
     unreadRow.querySelector('[data-avatar-shape="squircle"]'),
   ).not.toBeNull();
-  expect(unreadRow).not.toHaveTextContent(/\bThread\b|2 unread/);
+  expect(unreadRow).not.toHaveTextContent(/\bThread\b|2 unread|\*/);
+  expect(unreadRow.querySelector("[data-mention-kind]")).toHaveTextContent(
+    "Mic",
+  );
   expect(screen.getByText("May be out of date")).toBeVisible();
   const markRead = screen.getByRole("button", {
     name: "Mark thread from Alex as read",
@@ -248,7 +262,7 @@ test("activity keeps profile loading lazy, explains stale results and opens the 
   expect(markThrough).toHaveBeenCalledTimes(2);
   await user.click(
     screen.getByRole("button", {
-      name: "Open unread thread from Alex: Please review the designs",
+      name: "Open unread thread from Alex: Please review the designs, @Mic",
     }),
   );
   expect(open).toHaveBeenCalledExactlyOnceWith(item);
@@ -792,7 +806,7 @@ test("a press while there is no activity does not block the hover preview once a
       },
     },
     profiles: {
-      snapshot: () => new Map(),
+      snapshot: () => noProfiles,
       subscribe: () => () => {},
       ensure: async () => {},
     },

@@ -36,7 +36,11 @@ import activityStyles from "../../features/agents/ActivityRows.module.css";
 import { AgentActivityRow } from "../../features/agents/AgentActivityRow";
 import { workingAgentDetails } from "./working-agents";
 import { avatarMedia } from "../../shared/avatar-source";
-import { incompletePreview } from "../inbox/InboxRow";
+import { incompletePreview, rowPreview } from "../inbox/InboxRow";
+import {
+  PreviewText,
+  withMentionedIds,
+} from "../../features/messages/PreviewText";
 import { shortRelativeTimestamp } from "../../shared/relative-timestamp";
 
 const workingDuration = (startedAt: number, now: number) => {
@@ -47,6 +51,7 @@ const workingDuration = (startedAt: number, now: number) => {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${seconds % 60}s`;
 };
 const noSubscribe = () => () => {};
+const noMentions = { content: "", mentions: [] };
 
 function ActivityRow({
   item,
@@ -90,7 +95,8 @@ function ActivityRow({
     session.inboxFeed.snapshot,
     session.inboxFeed.snapshot,
   );
-  const preview = incompletePreview(feed, [previewId]) ?? item.preview;
+  const incomplete = incompletePreview(feed, [previewId]);
+  const preview = incomplete ?? rowPreview(item.preview);
   const isAgent =
     agents.includes(item.authorId) ||
     !!profile?.isAgent ||
@@ -146,7 +152,16 @@ function ActivityRow({
                   {shortRelativeTimestamp(item.createdAt)}
                 </span>
               </span>
-              <span className={styles.activityItemPreview}>{preview}</span>
+              <span className={styles.activityItemPreview}>
+                {incomplete ?? (
+                  <PreviewText
+                    text={preview}
+                    mentions={item.previewMentions ?? noMentions}
+                    session={session}
+                    channelId={item.channelId}
+                  />
+                )}
+              </span>
             </span>
           }
           trailing={
@@ -320,14 +335,15 @@ export function ChannelActivityPopover({
         if (next && unread)
           void session.profiles
             .ensure(
-              [
-                ...new Set(
-                  [...mentions, ...items].map(
-                    ({ authorId, workflowOwnerId }) =>
-                      workflowOwnerId ?? authorId,
-                  ),
+              withMentionedIds(
+                [...mentions, ...items].map(
+                  ({ authorId, workflowOwnerId }) =>
+                    workflowOwnerId ?? authorId,
                 ),
-              ],
+                [...mentions, ...items].flatMap(({ previewMentions }) =>
+                  previewMentions ? [previewMentions] : [],
+                ),
+              ),
               "background",
             )
             .catch(() => {});

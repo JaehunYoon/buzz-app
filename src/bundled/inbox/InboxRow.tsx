@@ -42,7 +42,7 @@ type ResolveName = (
  * rows again, remounting rows a filter hid. The budget counts the source
  * text, which is the key. */
 const previews = new ByteLru<string>(500, 1024 * 1024);
-const rowPreview = (content: string) => {
+export const rowPreview = (content: string) => {
   let text = previews.get(content);
   if (text === undefined) {
     text = messagePreview(content);

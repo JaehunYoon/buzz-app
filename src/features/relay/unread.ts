@@ -10,6 +10,7 @@ import {
 } from "./inbox";
 import type { ChannelMessage, ChannelQueries } from "./contracts";
 import type { RelayEvent } from "./events";
+import type { PreviewMentions } from "../messages/PreviewText";
 import {
   effectiveFrontier,
   overrideActive,
@@ -120,6 +121,8 @@ export type ThreadActivityItem = Readonly<{
   workflowOwnerId?: string | undefined;
   createdAt: number;
   preview: string;
+  /** What the preview's chips bind by; absent binds no one. */
+  previewMentions?: PreviewMentions | undefined;
   unreadCount: number;
   /** An unread reply is in a conversation of the viewer's own, rather than
    * counting only as a mention or broadcast. */
@@ -134,6 +137,8 @@ export type MentionActivityItem = Readonly<{
   workflowOwnerId?: string | undefined;
   createdAt: number;
   preview: string;
+  /** What the preview's chips bind by; absent binds no one. */
+  previewMentions?: PreviewMentions | undefined;
 }>;
 export type ThreadActivitySnapshot = Readonly<{
   channelId: string;
@@ -352,6 +357,30 @@ const previewText = (message: ChannelMessage) => {
     ? `${noun[0]?.toUpperCase()}${noun.slice(1)}`
     : `${count} ${noun}s`;
 };
+/** Only what a preview binds, so other changes to the message keep a
+ * snapshot equal. */
+const previewMentions = (row: ChannelMessage): PreviewMentions => ({
+  content: row.content,
+  // A patch shows as raw text, so it binds no one.
+  mentions: row.diff ? [] : row.mentions,
+  ...(row.mentionReferences && !row.diff
+    ? { mentionReferences: row.mentionReferences }
+    : {}),
+  ...(row.edited ? { edited: true as const } : {}),
+  ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
+});
+const sameList = (a?: readonly unknown[], b?: readonly unknown[]) =>
+  a === b ||
+  (a?.length === b?.length && !!a?.every((item, index) => item === b?.[index]));
+const samePreviewMentions = (a?: PreviewMentions, b?: PreviewMentions) =>
+  a === b ||
+  (!!a &&
+    !!b &&
+    a.content === b.content &&
+    a.edited === b.edited &&
+    sameList(a.mentions, b.mentions) &&
+    sameList(a.mentionReferences, b.mentionReferences) &&
+    sameList(a.attachmentSeams, b.attachmentSeams));
 
 /** Rendered message order: effective ms, then event id. */
 const order = (a: RelayEvent, b: RelayEvent) =>
@@ -1470,8 +1499,11 @@ export function createUnread({
       );
       const row = rowsById.get(event.id);
       return row
-        ? previewText(row)
-        : previewBody(event.content, messageAudience(event));
+        ? { preview: previewText(row), previewMentions: previewMentions(row) }
+        : {
+            preview: previewBody(event.content, messageAudience(event)),
+            previewMentions: noMentions,
+          };
     };
     for (const evidence of byChannel.get(channelId) ?? []) {
       const { event, rootId } = evidence;
@@ -1490,7 +1522,7 @@ export function createUnread({
               authorId: event.pubkey,
               workflowOwnerId: workflowOwner(event, workflowAuthority),
               createdAt: event.created_at,
-              preview: previewOf(event),
+              ...previewOf(event),
             }),
           );
         continue;
@@ -1502,7 +1534,7 @@ export function createUnread({
       )
         continue;
       const current = grouped.get(rootId);
-      const preview = previewOf(event);
+      const shown = previewOf(event);
       const participating = conversation(evidence)
         ? true
         : current?.participating;
@@ -1518,7 +1550,7 @@ export function createUnread({
               authorId: event.pubkey,
               workflowOwnerId: workflowOwner(event, workflowAuthority),
               createdAt: event.created_at,
-              preview,
+              ...shown,
             })
           : current?.mention;
       const marks = {
@@ -1535,7 +1567,7 @@ export function createUnread({
             authorId: event.pubkey,
             workflowOwnerId: workflowOwner(event, workflowAuthority),
             createdAt: event.created_at,
-            preview,
+            ...shown,
             unreadCount: 1,
             ...marks,
           }),
@@ -1557,7 +1589,10 @@ export function createUnread({
             ? workflowOwner(event, workflowAuthority)
             : current.workflowOwnerId,
           createdAt: latest ? event.created_at : current.createdAt,
-          preview: latest ? preview : current.preview,
+          preview: latest ? shown.preview : current.preview,
+          previewMentions: latest
+            ? shown.previewMentions
+            : current.previewMentions,
           unreadCount: current.unreadCount + 1,
           ...marks,
         }),
@@ -1603,11 +1638,16 @@ export function createUnread({
             item.workflowOwnerId === other.workflowOwnerId &&
             item.createdAt === other.createdAt &&
             item.preview === other.preview &&
+            samePreviewMentions(item.previewMentions, other.previewMentions) &&
             item.unreadCount === other.unreadCount &&
             item.participating === other.participating &&
             item.mention?.messageId === other.mention?.messageId &&
             item.mention?.authorId === other.mention?.authorId &&
-            item.mention?.preview === other.mention?.preview
+            item.mention?.preview === other.mention?.preview &&
+            samePreviewMentions(
+              item.mention?.previewMentions,
+              other.mention?.previewMentions,
+            )
           );
         }))) &&
     (a.mentions?.length ?? 0) === (b.mentions?.length ?? 0) &&
@@ -1618,7 +1658,8 @@ export function createUnread({
         mention.authorId === other.authorId &&
         mention.workflowOwnerId === other.workflowOwnerId &&
         mention.createdAt === other.createdAt &&
-        mention.preview === other.preview
+        mention.preview === other.preview &&
+        samePreviewMentions(mention.previewMentions, other.previewMentions)
       );
     });
   function activity(channelId: string) {
@@ -1850,20 +1891,6 @@ export function createUnread({
         }
         const rows = folded(channel.id);
         const rowsById = new Map(rows.map((row) => [row.id, row]));
-        // Only what a preview binds, so other changes to the message keep
-        // the snapshot equal.
-        const previewMentions = (row: ChannelMessage) => ({
-          content: row.content,
-          // A patch shows as raw text, so it binds no one.
-          mentions: row.diff ? [] : row.mentions,
-          ...(row.mentionReferences && !row.diff
-            ? { mentionReferences: row.mentionReferences }
-            : {}),
-          ...(row.edited ? { edited: true as const } : {}),
-          ...(row.attachmentSeams
-            ? { attachmentSeams: row.attachmentSeams }
-            : {}),
-        });
         // A session's top-level row shows its newest message from someone
         // else, unless that message is the root of its own thread row. This
         // mostly matches its newest evidence, but follows a relay-signed row's
