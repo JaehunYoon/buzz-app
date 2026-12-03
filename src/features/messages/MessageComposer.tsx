@@ -243,7 +243,6 @@ import {
   QuestionTakenBack,
   soloAskChat,
 } from "./solo-ask";
-import { ChatNotStarted } from "../relay/channel-writes";
 import {
   carryHeldDraft,
   endRelease,
@@ -4368,16 +4367,11 @@ function Composer({
                     );
                     return;
                   }
-                  // The relay never made the chat, or it did and the gate
-                  // refused the question or it could not be sent: either way
-                  // nothing of it was sent, and it goes back to the draft.
-                  if (
-                    !(
-                      reason instanceof ChatNotStarted ||
-                      reason instanceof QuestionNotSent
-                    )
-                  )
-                    return;
+                  // The chat didn't start (the relay refused it, or the
+                  // connection was replaced first), or it did and the gate
+                  // refused the question or it could not be sent: whichever
+                  // it was, nothing of it was sent, and it goes back to the
+                  // draft.
                   const failed =
                     reason instanceof QuestionNotSent
                       ? `Your question to ${agent.name} wasn’t sent: ${reason.message}`

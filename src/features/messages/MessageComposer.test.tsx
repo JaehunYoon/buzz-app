@@ -4844,6 +4844,25 @@ describe("a Solo question the relay refused to start a chat for", () => {
     }
   });
 
+  it("gives the question back when the relay connection is replaced while its chat is starting", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The connection is replaced: the session is disposed, and the chat's
+    // start ends with an ordinary connection error, not a refusal.
+    act(() => w.h.owner.dispose());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    // It is back in the saved draft, for the next connection to open.
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "first question",
+      ),
+    );
+    expect(localStorage.getItem(keptKey(w))).toBeNull();
+    expect(w.question()).toBeUndefined();
+  });
+
   it("lets the kept question be dropped", async () => {
     const relay = refusing();
     const w = await mountViewingOnlyHoney({ publish: relay.publish });
