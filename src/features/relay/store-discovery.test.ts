@@ -2206,6 +2206,28 @@ it("holds the official set from bounded reads: complete replaces, a full page me
   expect(h.channels.officialChannels?.().status).toBe("stale");
   expect(new Set(ids())).toEqual(new Set([id(5), id(6)]));
 
+  // A superseded retry cannot overwrite the newer completed result.
+  const staleRetry = expect(h.channels.readOfficial?.()).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  const staleRequest = await h.next(39000);
+  await read([open(7)]);
+  staleRequest.respond([]);
+  await staleRetry;
+  expect(ids()).toEqual([id(7)]);
+
+  // Signed metadata updates the result already held by an open Search.
+  h.emit([open(7, []), open(5)]);
+  await vi.waitFor(() => expect(ids()).toEqual([id(5)]));
+
+  const refreshing = h.channels.readOfficial?.();
+  const pending = await h.next(39000);
+  h.emit([open(5, []), open(6)]);
+  await vi.waitFor(() => expect(ids()).toEqual([id(6)]));
+  pending.respond([]);
+  await refreshing;
+  expect(ids()).toEqual([id(6)]);
+
   // A complete empty answer clears every designation.
   await read([]);
   expect(h.channels.officialChannels?.()).toEqual({

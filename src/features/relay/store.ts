@@ -505,6 +505,9 @@ export function createChannelStore(
         snapshot: OfficialChannels;
       }
     | undefined;
+  let officialRead:
+    | { changed: Set<string>; controller: AbortController }
+    | undefined;
   const windowListeners = new Map<string, Set<Listener>>();
   let intent: string | undefined = options.initialChannelId;
   let current: string | undefined;
@@ -2433,7 +2436,12 @@ export function createChannelStore(
     let discoveryChanged = false;
     const receivedAt = now();
     const removals = new Map<string, RosterRemoval>();
+    const changedOfficial = new Set<string>();
     for (const event of events) {
+      const metadataId = event.kind === 39000 ? tag(event, "d") : undefined;
+      const previousMetadata = metadataId
+        ? discovery.metadataVersion(metadataId)
+        : undefined;
       if (
         persistence?.roster &&
         !cached &&
@@ -2464,10 +2472,17 @@ export function createChannelStore(
           scanObservations,
         ) || discoveryChanged;
       if (event.kind === 39000) {
-        const id = tag(event, "d");
+        const id = metadataId;
         if (id && discovery.metadataVersion(id)?.id === event.id) {
           if (cached) pendingMetadata.add(id);
           else pendingMetadata.delete(id);
+          if (
+            !cached &&
+            previousMetadata?.id !== event.id &&
+            (officialMetadata(event) ||
+              (previousMetadata && officialMetadata(previousMetadata)))
+          )
+            changedOfficial.add(id);
         }
       }
     }
@@ -2537,6 +2552,14 @@ export function createChannelStore(
     if (discovery.accessRevision !== accessRevision)
       transport.revokeAccess(commit);
     else commit();
+    if (changedOfficial.size) {
+      for (const id of changedOfficial) officialRead?.changed.add(id);
+      if (officialSet?.generation === epoch) {
+        const ids = new Set(officialSet.ids);
+        reconcileOfficial(ids, changedOfficial);
+        holdOfficial(epoch, ids, officialSet.snapshot.status);
+      }
+    }
     // Discovery authorizes disk reuse, not speculative reads of the roster.
     // Network heads belong to explicit demand/intent and retained live catch-up.
     // Only a whole roster, saved or complete, can authorize the saved heads: a
@@ -3669,17 +3692,33 @@ export function createChannelStore(
       ? officialSet.snapshot
       : noOfficialChannels;
   }
+  function isOfficial(event: RelayEvent) {
+    return (
+      officialMetadata(event) &&
+      openMetadata(event) &&
+      !hasTag(event, "archived", "true")
+    );
+  }
+  function officialChannel(id: string) {
+    const metadata = discovery?.metadataVersion(id);
+    if (!metadata || !isOfficial(metadata)) return undefined;
+    const channel = discovery?.authorized(id)
+      ? discovery.get(id)
+      : previewable(id);
+    return channel?.cached ? undefined : channel;
+  }
+  function reconcileOfficial(ids: Set<string>, changed: ReadonlySet<string>) {
+    for (const id of changed) {
+      if (officialChannel(id)) ids.add(id);
+      else ids.delete(id);
+    }
+  }
   function holdOfficial(
     generation: number,
     ids: ReadonlySet<string>,
     status: OfficialChannels["status"],
   ) {
-    const channels = [...ids].flatMap((id) => {
-      const channel = discovery?.authorized(id)
-        ? discovery.get(id)
-        : previewable(id);
-      return channel?.official ? [channel] : [];
-    });
+    const channels = [...ids].flatMap((id) => officialChannel(id) ?? []);
     officialSet = {
       generation,
       ids,
@@ -3701,7 +3740,22 @@ export function createChannelStore(
       throw new Error("Relay is unavailable");
     const relay = transport;
     const generation = epoch;
-    const signal = settings?.signal;
+    settings?.signal?.throwIfAborted();
+    const previous = officialRead;
+    const request = {
+      changed: new Set<string>(),
+      controller: new AbortController(),
+    };
+    officialRead = request;
+    previous?.controller.abort();
+    const signal = settings?.signal
+      ? AbortSignal.any([settings.signal, request.controller.signal])
+      : request.controller.signal;
+    const current = () =>
+      !disposed &&
+      generation === epoch &&
+      officialRead === request &&
+      !signal.aborted;
     const held = () =>
       officialSet?.generation === generation
         ? officialSet.ids
@@ -3716,23 +3770,19 @@ export function createChannelStore(
             limit: OFFICIAL_CHANNEL_LIMIT,
           },
         ],
-        { ...(signal ? { signal } : {}), priority: "foreground", fresh: true },
+        { signal, priority: "foreground", fresh: true },
       );
-      if (disposed || generation !== epoch)
+      if (!current())
         throw new DOMException("Stale official channels", "AbortError");
       const latest = latestPublicMetadata(
         events.filter(
           (event) => event.kind === 39000 && event.pubkey === relay.relayAuthor,
         ),
       );
-      const designated = (event: RelayEvent) =>
-        officialMetadata(event) &&
-        openMetadata(event) &&
-        !hasTag(event, "archived", "true");
       const partial = events.length >= OFFICIAL_CHANNEL_LIMIT;
       const ids = new Set(partial ? held() : []);
       for (const [id, event] of latest) {
-        if (designated(event)) ids.add(id);
+        if (isOfficial(event)) ids.add(id);
         else ids.delete(id);
       }
       const joinedMetadata: RelayEvent[] = [];
@@ -3740,21 +3790,26 @@ export function createChannelStore(
       for (const [id, event] of latest) {
         if (discovery.authorized(id) && !discovery.get(id)?.cached)
           joinedMetadata.push(event);
-        else if (designated(event)) unresolved.push(id);
+        else if (isOfficial(event)) unresolved.push(id);
       }
       if (joinedMetadata.length) applyDiscovery(joinedMetadata);
-      for (let start = 0; start < unresolved.length; start += RESOLVE_BATCH)
+      for (let start = 0; start < unresolved.length; start += RESOLVE_BATCH) {
+        if (!current())
+          throw new DOMException("Stale official channels", "AbortError");
         await resolve(unresolved.slice(start, start + RESOLVE_BATCH), {
-          ...(signal ? { signal } : {}),
+          signal,
           viewerLookup: true,
         });
-      if (disposed || generation !== epoch)
+      }
+      if (!current())
         throw new DOMException("Stale official channels", "AbortError");
+      reconcileOfficial(ids, request.changed);
       holdOfficial(generation, ids, partial ? "partial" : "complete");
     } catch (error) {
-      if (!disposed && generation === epoch && !signal?.aborted)
-        holdOfficial(generation, held(), "stale");
+      if (current()) holdOfficial(generation, held(), "stale");
       throw error;
+    } finally {
+      if (officialRead === request) officialRead = undefined;
     }
     return officialChannels();
   }
