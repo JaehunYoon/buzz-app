@@ -2080,6 +2080,8 @@ async function mountUploadComposer(
     guests?: readonly string[];
     /** The relay can start Solo chats (kind 9007). */
     soloChats?: boolean;
+    /** The relay takes member additions (kind 9000). */
+    memberAdditions?: boolean;
     defaultMention?: MessageComposerProps["defaultMention"];
     requireMention?: boolean;
     /** The channel is a generated huddle room, as a legacy room's metadata shows. */
@@ -2255,7 +2257,10 @@ async function mountUploadComposer(
                                     ["t", "stream"],
                                     ["t", "buzz.solo"],
                                   ]
-                                : [],
+                                : // Members can be added to a stream.
+                                  options.memberAdditions
+                                  ? [["t", "stream"]]
+                                  : [],
                         ),
                   ]
                 : [],
@@ -2266,6 +2271,7 @@ async function mountUploadComposer(
           9,
           ...(options.editable ? [40003, 5] : []),
           ...(options.soloChats ? [9007] : []),
+          ...(options.memberAdditions ? [9000] : []),
         ],
         sign,
         publish,
@@ -3429,9 +3435,11 @@ async function mountViewingOnlyHoney(
     legacy?: { port(...args: unknown[]): void };
     /** Honey offers a model and effort to choose for its next run. */
     tuned?: boolean;
+    /** Honey is not in the channel at all (and the viewer may add it). */
+    outside?: boolean;
   } = {},
 ) {
-  const { gates, legacy, tuned, ...mount } = options;
+  const { gates, legacy, tuned, outside, ...mount } = options;
   const honey = keypair();
   const here = {
     key: honey.pubkey,
@@ -3509,9 +3517,10 @@ async function mountViewingOnlyHoney(
   const h = await mountUploadComposer({
     ...mount,
     agents,
-    members: [honey.pubkey],
-    guests: [honey.pubkey],
+    members: outside ? [] : [honey.pubkey],
+    ...(outside ? {} : { guests: [honey.pubkey] }),
     soloChats: true,
+    ...(outside ? { memberAdditions: true } : {}),
     profiles: (viewer) => [
       eventDto(
         signed(honey, {
@@ -3716,6 +3725,57 @@ it.each([
   },
 );
 
+it("adds nobody to the channel for a draft another window replaced while the dialog was open", async () => {
+  const w = await mountViewingOnlyHoney({ outside: true });
+  await w.draft("are we still on for Thursday?");
+  const dialog = await screen.findByRole("dialog", {
+    name: "Honey can’t reply here",
+  });
+  // Another window saves its own draft; no storage event reaches this one.
+  localStorage.setItem(
+    w.draftStorageKey,
+    JSON.stringify("Saved in another window"),
+  );
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Add to channel and send" }),
+  );
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "The draft changed.",
+  );
+  // The agent was not given access to a channel for a message that isn't sent.
+  expect(w.h.publish.mock.calls.map(([event]) => event.kind)).not.toContain(
+    9000,
+  );
+  expect(w.h.publish.mock.calls.map(([event]) => event.kind)).not.toContain(9);
+});
+
+it("confirms no 'Asked' for a question discarded before its chat was ready", async () => {
+  const create = deferred<void>();
+  const w = await mountViewingOnlyHoney({
+    publish: async (event) => {
+      if (event.kind === 9007) await create.promise;
+    },
+  });
+  // The question can't be signed while its chat is still being made.
+  const sign = w.h.sign.getMockImplementation();
+  w.h.sign.mockImplementation(async (template) => {
+    if (template.kind === 9) throw new Error("The signer is unavailable.");
+    return (sign as NonNullable<typeof sign>)(template);
+  });
+  await w.ask("are we still on for Thursday?");
+  await waitFor(() => expect(w.question()?.delivery).toBe("failed"));
+  // The user discards the failed question from the outbox status.
+  await act(async () =>
+    w.h.owner.session.outbox?.dismiss(w.question()?.event.id as string),
+  );
+  expect(w.question()).toBeUndefined();
+  // The chat is made; nothing ever reached the relay.
+  await act(async () => create.resolve());
+  await act(async () => {});
+  expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+  expect(w.h.publish.mock.calls.some(([e]) => e.kind === 9)).toBe(false);
+});
+
 it("backs up a draft another window replaced as the Solo ask was chosen", async () => {
   const w = await mountViewingOnlyHoney();
   await w.draft("are we still on for Thursday?");
@@ -3895,6 +3955,52 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(questions(w)).toHaveLength(1);
   });
 
+  it("makes the private Solo chat while a plugin holds the question; if the relay refuses the chat the question comes back to the draft, and a retry sends it once", async () => {
+    // The first ask is kept by the plugin; the retry is let through.
+    let asks = 0;
+    const hold = vi.fn<SendGate["hold"]>(() => ++asks === 1);
+    const refusal = deferred<void>();
+    let creates = 0;
+    const w = await mountViewingOnlyHoney({
+      gates: [gate(hold)],
+      publish: async (event) => {
+        if (event.kind !== 9007 || creates++) return;
+        await refusal.promise;
+        throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    // Held, yet the private chat is still being made, so what the plugin
+    // publishes later has somewhere to land. Nothing is sent from here.
+    await waitFor(() => expect(created(w)).toBe(1));
+    expect(questions(w)).toEqual([]);
+    await act(async () => refusal.resolve());
+    // The chat was refused and withdrawn: the question is not lost.
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
+    );
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    // Asking again starts a new chat and sends the question exactly once.
+    fireEvent.click(w.h.send());
+    await w.choose();
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+    expect(
+      await screen.findByText("Asked Honey in your Solo chat from #General."),
+    ).toBeVisible();
+    expect(created(w)).toBe(2);
+    const published = w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter(
+        (event) =>
+          event.kind === 9 &&
+          !event.tags.some(([t, v]) => t === "h" && v === "channel"),
+      );
+    expect(published).toHaveLength(1);
+    expect(published[0]?.content).toContain("are we still on for Thursday?");
+  });
+
   it("hands a gate the question as sent: with its video time and thread link, but no thread of its own", async () => {
     const url = `https://relay.example.test/media/${"c".repeat(64)}.mp4`;
     const hold = vi.fn<SendGate["hold"]>(() => true);
@@ -3954,6 +4060,41 @@ it("imports an agent an earlier Buzz runs before offering a Solo ask for it", as
   await screen.findByRole("dialog", { name: "Honey can’t reply here" });
   expect(port).toHaveBeenCalledOnce();
   expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9007)).toBe(false);
+});
+
+it("remembers an import declined with Just send once the question is asked in Solo, and not before", async () => {
+  const w = await mountViewingOnlyHoney({ legacy: { port: vi.fn() } });
+  const send = async (text: string) => {
+    await userEvent.type(w.h.input(), text);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Mention Honey" }),
+    );
+    fireEvent.click(w.h.send());
+  };
+  await send("are we still on for Thursday?");
+  await screen.findByRole("dialog", { name: "Import Honey?" });
+  fireEvent.click(screen.getByRole("button", { name: "Just send" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Honey can’t reply here",
+  });
+  // Cancelling asks nothing, so the decline isn't remembered.
+  await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Honey can’t reply here" }),
+    ).toBeNull(),
+  );
+  fireEvent.click(w.h.send());
+  await screen.findByRole("dialog", { name: "Import Honey?" });
+  fireEvent.click(screen.getByRole("button", { name: "Just send" }));
+  await w.choose();
+  await waitFor(() => expect(w.question()).toBeDefined());
+  // The question went to its Solo chat: the next send doesn't offer the
+  // import again, as an ordinary send after "Just send" doesn't.
+  await waitFor(() => expect(w.h.input()).toHaveValue(""));
+  await send("and the venue?");
+  await screen.findByRole("dialog", { name: "Honey can’t reply here" });
+  expect(screen.queryByRole("dialog", { name: "Import Honey?" })).toBeNull();
 });
 
 describe("a Solo question the relay refused to start a chat for", () => {
@@ -4185,6 +4326,85 @@ describe("a Solo question the relay refused to start a chat for", () => {
     );
     expect(localStorage.getItem(w.draftStorageKey)).toContain("first question");
     expect(screen.queryByText(/Put back in draft/)).toBeNull();
+  });
+
+  it("keeps the question beside the draft when it can't be written back and the saved draft is only an older one", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    // An older draft is saved; from then on, draft writes fail.
+    w.h.fill("older draft");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain("older draft"),
+    );
+    const setItem = Storage.prototype.setItem;
+    const fail = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === w.draftStorageKey) throw Error("no space");
+        setItem.call(this, key, value);
+      });
+    try {
+      w.h.fill("older draft are we on for Thursday?");
+      await userEvent.click(
+        screen.getByRole("button", { name: "Mention Honey" }),
+      );
+      fireEvent.click(w.h.send());
+      await w.choose();
+      await waitFor(() => expect(w.question()).toBeDefined());
+      await act(async () => relay.refuse());
+      await screen.findAllByText(/so the question wasn’t sent\./);
+      // Storage still holds the older draft, which never had the question: it
+      // is not back in the draft, so it is kept where it can be copied.
+      expect(screen.queryByText(/It’s back in your draft/)).toBeNull();
+      expect(screen.queryByText(/Your draft is back/)).toBeNull();
+      expect(await screen.findByText(/are we on for Thursday\?/)).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeVisible();
+    } finally {
+      fail.mockRestore();
+    }
+    expect(localStorage.getItem(w.draftStorageKey)).not.toContain("Thursday");
+  });
+
+  it("forgets a kept question that could not be saved when its community is purged", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    // The device can't save what is kept, so it lives only in this page.
+    const saved = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+    const setItem = Storage.prototype.setItem;
+    const fail = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === saved) throw Error("no space");
+        setItem.call(this, key, value);
+      });
+    try {
+      await act(async () => relay.refuse());
+      expect(await screen.findByText(/first question/)).toBeVisible();
+      expect(localStorage.getItem(saved)).toBeNull();
+    } finally {
+      fail.mockRestore();
+    }
+    // Leaving the community purges its device data; coming back, with no
+    // restart, must not bring the question's text back.
+    act(() => clearViewScope(w.h.scope));
+    await waitFor(() =>
+      expect(screen.queryByText(/first question/)).toBeNull(),
+    );
+    w.h.remount();
+    expect(screen.queryByText(/first question/)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Put back in draft" }),
+    ).toBeNull();
   });
 
   it("lets the kept question be dropped", async () => {

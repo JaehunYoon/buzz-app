@@ -344,8 +344,13 @@ type KeptQuestion = {
 const noKept: readonly KeptQuestion[] = [];
 const keptViewKey = (draftKey: string) => `kept-questions:${draftKey}`;
 const keptListeners = new Set<() => void>();
-/** Questions that could not be saved on this device, kept for this page only. */
-const keptUnsaved = new Map<string, readonly KeptQuestion[]>();
+/** Questions that could not be saved on this device, kept for this page only,
+ * with the scope's purge token at the time: leaving the community purges its
+ * device data, and what was only in memory must not outlive that. */
+const keptUnsaved = new Map<
+  string,
+  { purge: string | null | undefined; kept: readonly KeptQuestion[] }
+>();
 /** The last parse of each saved list, so a snapshot is stable until it changes. */
 const keptParsed = new Map<
   string,
@@ -379,7 +384,10 @@ function parseKept(revision: string | null | undefined) {
 function keptAt(scope: string, draftKey: string) {
   const id = `${scope}\n${draftKey}`;
   const unsaved = keptUnsaved.get(id);
-  if (unsaved) return unsaved;
+  if (unsaved) {
+    if (unsaved.purge === viewScopePurgeToken(scope)) return unsaved.kept;
+    keptUnsaved.delete(id);
+  }
   const revision = viewRevision(scope, keptViewKey(draftKey));
   const parsed = keptParsed.get(id);
   if (parsed && parsed.revision === revision) return parsed.kept;
@@ -407,7 +415,7 @@ function keepQuestions(
     : forgetKept(scope, draftKey);
   // What storage refused stays here, over whatever it still holds.
   if (saved) keptUnsaved.delete(id);
-  else keptUnsaved.set(id, next);
+  else keptUnsaved.set(id, { purge: viewScopePurgeToken(scope), kept: next });
   for (const listener of keptListeners) listener();
 }
 /** A saved draft with nothing in it, like the one a send leaves. */
@@ -4048,6 +4056,9 @@ function Composer({
                     attachments.store.snapshot(),
                     capturedAttachments,
                   ) &&
+                  // A draft another window saved meanwhile is never sent, so
+                  // nothing may change who can post for it either.
+                  viewRevision(scope, draftKey) === savedRevision &&
                   permitted.current,
               },
               attempt.signal,
@@ -4108,6 +4119,10 @@ function Composer({
                 (message) =>
                   heldBySendGate(extensions?.sendGates, message, relaySession),
               );
+              // The question moved on, so, as after any send, an import the
+              // owner declined with "Just send" isn't offered again. A
+              // cancelled or failed ask returned before this.
+              oldAgents.decline(declinedImports);
               // The question moved to the Solo chat, or to the gate that kept
               // it; clear it like a send.
               const handed = {
@@ -4152,6 +4167,10 @@ function Composer({
                 (outcome) => {
                   // A gate that kept it owns what becomes of it.
                   if (asked.held) return;
+                  // Discarded from the outbox by the user before the relay took
+                  // it: nothing was delivered, so nothing is confirmed, and
+                  // there is nothing left to retry.
+                  if (outcome.status === "dismissed") return;
                   if (outcome.status === "delivered")
                     notify(
                       `Asked ${agent.name} in your Solo chat from #${here.name}.`,
@@ -4203,14 +4222,17 @@ function Composer({
                     recoveryFor(session).get(recoveryKey) === handed
                   )
                     recoveryFor(session).delete(recoveryKey);
-                  // A saved question that can't be rewritten still stands.
+                  // Back in the draft only if storage holds the question: it
+                  // already did, or it was just written over what was there.
+                  // An older revision that merely remains (the draft writes
+                  // had been failing) never had it, so the question is kept
+                  // beside the draft instead.
                   const restored =
                     recoverable &&
                     current !== undefined &&
                     (current === question ||
                       replaceView(scope, draftKey, current, captured) ===
-                        "saved" ||
-                      unchanged);
+                        "saved");
                   // The reply the question was aimed at comes back with it,
                   // unless another was chosen meanwhile.
                   if (
