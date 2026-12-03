@@ -9,8 +9,16 @@
 // adds nothing; a thread's first update counts `last`, as does one whose
 // total went down. A spawned agent runs on a thread of its own, on the same
 // connection: it is this turn's when the spawn call (`collabAgentToolCall`)
-// names it, or its turn serves this turn (`rootTurnId`). Its own updates
-// count only its responses, so nothing is counted twice.
+// names it, or its turn serves this turn (`rootTurnId`; the turn's own start
+// names itself so). Its own updates count only its responses, so nothing is
+// counted twice.
+//
+// A response is the thread's model's unless Codex says otherwise: it sends
+// `model/rerouted` as the first response of a turn that another model served
+// starts, before that response's update, and not again that turn. So the next
+// response counted is `toModel`'s, and those after it in the turn are of no
+// known model (`UNKNOWN_MODEL`), their cost unknown, until the thread's next
+// turn starts.
 import type {
   TokenCounts,
   UsageObservation,
@@ -18,6 +26,9 @@ import type {
 import type { TurnUsage } from "../../features/agents/standalone-sessions";
 import type { AppServer } from "./rpc";
 
+/** The model of a response whose model Codex did not say: no model has its
+ * rates, so Usage counts its cost as unknown. */
+export const UNKNOWN_MODEL = "unknown";
 /** How long after the turn ends its spawned agents are still waited on. */
 export const LATE_MS = 60_000;
 
@@ -100,10 +111,18 @@ export function onceUsage(
   model: string,
   now: () => number = Date.now,
 ) {
-  const threads = new Map<
-    string,
-    { model: string; total?: Breakdown; running: boolean }
-  >([[threadId, { model, running: false }]]);
+  type Thread = {
+    model: string;
+    total?: Breakdown;
+    running: boolean;
+    /** The model of the next response, after a reroute. */
+    next?: string | undefined;
+    /** Whether responses this turn are of no known model. */
+    unknown?: boolean;
+  };
+  const threads = new Map<string, Thread>([
+    [threadId, { model, running: false }],
+  ]);
   const observations: UsageObservation[] = [];
   let lastAt = now();
   let rootTurn: string | undefined;
@@ -111,7 +130,7 @@ export function onceUsage(
   const join = (id: string, model: string) => {
     const thread = threads.get(id);
     if (thread) return thread;
-    const joined = { model, running: true };
+    const joined: Thread = { model, running: true };
     threads.set(id, joined);
     return joined;
   };
@@ -122,14 +141,21 @@ export function onceUsage(
     const turn = object(p.turn);
     if (
       method === "turn/started" &&
+      id !== threadId &&
       rootTurn &&
       str(turn?.rootTurnId) === rootTurn
     )
       join(id, model).running = true;
     const thread = threads.get(id);
     if (!thread) return;
-    if (method === "model/rerouted")
-      thread.model = str(p.toModel) ?? thread.model;
+    if (method === "turn/started") {
+      thread.next = undefined;
+      thread.unknown = false;
+    }
+    if (method === "model/rerouted") {
+      thread.next = str(p.toModel);
+      thread.unknown = !thread.next;
+    }
     const item = object(p.item);
     if (item?.type === "collabAgentToolCall") {
       const spawned = str(item.model);
@@ -158,9 +184,15 @@ export function onceUsage(
       before && total ? (less(total, before) ?? last) : (last ?? total);
     if (!used || FIELDS.every((field) => !used[field])) return;
     lastAt = now();
+    const served =
+      thread.next ?? (thread.unknown ? UNKNOWN_MODEL : thread.model);
+    if (thread.next) {
+      thread.next = undefined;
+      thread.unknown = true;
+    }
     observations.push({
       at: lastAt,
-      model: thread.model || "codex",
+      model: served || "codex",
       tokens: tokens(used),
     });
   });

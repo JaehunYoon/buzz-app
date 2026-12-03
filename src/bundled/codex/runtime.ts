@@ -3332,15 +3332,17 @@ export class CodexRuntime {
     }
   }
 
-  /** Starts deleting, on `rpc`, the threads an earlier build kept for
-   * one-off turns now past keeping, of every Codex agent here, since they
-   * share Buzz's Codex home; a pass already running covers them. Usage on or
-   * off, and never awaited: a delete can take many seconds in a large home.
-   * Days of temporary threads' usage records just go. */
+  /** Removes one-off turns' records past keeping, then starts deleting, on
+   * `rpc`, the threads an earlier build kept for them, of every Codex agent
+   * here, since they share Buzz's Codex home; a pass already running covers
+   * them. Usage on or off, and never awaited: a delete can take many
+   * seconds in a large home. */
   private expireOnces(rpc: AppServer) {
     if (this.expiring || this.disposed) return;
-    this.expiring = standaloneSessions(this.storage, "codex", "")
-      .expire((ids) => forget(rpc, ids))
+    const record = standaloneSessions(this.storage, "codex", "");
+    this.expiring = record
+      .expire()
+      .then(() => record.cleanup((threadId) => forget(rpc, threadId)))
       .finally(() => {
         this.expiring = undefined;
       });
@@ -5020,21 +5022,14 @@ export class CodexRuntime {
     }
   }
 }
-/** Deletes the one-off threads `ids` an earlier build kept, and their
- * rollouts, one at a time: Codex runs deletes one at a time anyway, and each
- * holds the lock `thread/name/set` waits on. A thread Codex no longer has is
- * already gone. Rejects when any other delete fails, so their record stays
- * for a later try. */
-async function forget(rpc: AppServer, ids: readonly string[]) {
-  let failed: unknown;
-  for (const threadId of ids)
-    await rpc.request("thread/delete", { threadId }).catch((error) => {
-      if (
-        !(error instanceof Refused && /no rollout found/i.test(error.message))
-      )
-        failed ??= error;
-    });
-  if (failed) throw failed;
+/** Deletes a one-off thread an earlier build kept, and its rollout. One
+ * Codex no longer has is already gone. Each delete holds the lock
+ * `thread/name/set` waits on, so they are sent one at a time. */
+async function forget(rpc: AppServer, threadId: string) {
+  await rpc.request("thread/delete", { threadId }).catch((error) => {
+    if (!(error instanceof Refused && /no rollout found/i.test(error.message)))
+      throw error;
+  });
 }
 /** A started or completed item, as the app-server reports it. */
 type Item = {

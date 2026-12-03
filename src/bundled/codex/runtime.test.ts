@@ -6818,14 +6818,26 @@ it("deletes the threads an earlier build kept once past keeping, without holding
     { lastAt: 1, gaps: [], observations: [] },
     "timer/daily",
   );
-  const day = `buzz.standalone-sessions.v1:codex:${pubkey}:0`;
-  const ids = (storage: Map<string, string>) =>
-    (
-      JSON.parse(storage.get(day) ?? "null") as {
-        sessions: [string][];
-      } | null
-    )?.sessions.map(([id]) => id);
-  expect(ids(f.storage)).toEqual(["kept", "temporary"]);
+  // A later day past keeping, of recorded usage only.
+  await standaloneSessions(f.store, "codex", pubkey, () => 86_400_000).record(
+    "later",
+    86_400_000,
+    { lastAt: 86_400_001, gaps: [], observations: [] },
+  );
+  const days = (storage: Map<string, string>) =>
+    [...storage.keys()].filter((key) =>
+      key.startsWith("buzz.standalone-sessions.v1:codex:"),
+    );
+  const cleanup = (storage: Map<string, string>) => {
+    const ids = [...storage]
+      .filter(([key]) => key.startsWith("buzz.standalone-cleanup.v1:codex:"))
+      .flatMap(
+        ([, text]) => (JSON.parse(text) as { sessions: [string][] }).sessions,
+      )
+      .map(([id]) => id);
+    return ids.length ? ids : undefined;
+  };
+  expect(days(f.storage)).toHaveLength(2);
   const deleting = deferred<void>();
   f.held.set("thread/delete", deleting.promise);
   f.failures.set("thread/delete", "database is locked");
@@ -6840,29 +6852,31 @@ it("deletes the threads an earlier build kept once past keeping, without holding
   await vi.waitFor(() =>
     expect(deletes(f.sent)).toEqual([{ threadId: "kept" }]),
   );
+  // While Codex still works on that delete, both expired days are gone,
+  // recorded usage with them; the kept thread's id waits to be deleted.
+  expect(days(f.storage)).toEqual([]);
+  expect(cleanup(f.storage)).toEqual(["kept"]);
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   deleting.resolve();
   await f.complete(0, "");
   await vi.waitFor(() =>
     expect(error).toHaveBeenCalledWith(
-      "A past day's one-off sessions were kept",
+      "A past one-off session was kept",
       expect.any(Error),
     ),
   );
   error.mockRestore();
-  // Refused: the kept thread's entry stays, unlisted, for a later try; the
-  // recorded usage goes on time.
-  expect(ids(f.storage)).toEqual(["kept"]);
+  // Refused, so its id stays for a later try.
+  expect(cleanup(f.storage)).toEqual(["kept"]);
   expect(standaloneSessions(f.store, "codex", pubkey).list()).toEqual([]);
   f.runtime.dispose();
   // After a restart, the next one-off turn tries again, and succeeds.
   const restarted = fixture();
   restarted.attention.on = true;
   for (const [key, value] of f.storage) restarted.storage.set(key, value);
-  expect(ids(restarted.storage)).toEqual(["kept"]);
   timerTurns(restarted)();
   await vi.waitFor(() => expect(restarted.starts()).toHaveLength(1));
-  await vi.waitFor(() => expect(restarted.storage.has(day)).toBe(false));
+  await vi.waitFor(() => expect(cleanup(restarted.storage)).toBeUndefined());
   expect(deletes(restarted.sent)).toEqual([{ threadId: "kept" }]);
   await restarted.complete(0, "");
 });

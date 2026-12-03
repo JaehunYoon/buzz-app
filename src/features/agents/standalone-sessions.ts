@@ -14,15 +14,22 @@
 // is on: that record is then all Usage has of the turn. It sits in the same
 // entry, past the turn's key, where readers that predate it ignore it.
 //
-// Each day's starts are a value of their own, so a turn rewrites only its
-// day's value, and whole days past keeping are removed: the agent's at each
-// of its one-off turns, and every agent's of the type at `expire`. A type in
-// `KEEPS_PAST_DAYS` removes its days only at `expire`, and removing an agent
-// leaves them until then, so the ids of sessions an earlier build kept are
-// still there to delete by. Agent storage takes
-// 4 MiB a value: about 70,000 starts in one day, far more than one timer's
-// 1,440 at its shortest interval, or about 7,000 turns' recorded usage at
-// 4 model responses each. A save past that fails and is logged.
+// Each day's starts are values of their own, so a turn rewrites only one of
+// its day's, and whole days past keeping are removed: the agent's at each of
+// its one-off turns, and every agent's of the type at `expire`, which runs as
+// Buzz opens too. Agent storage takes 4 MiB a value, so a day's starts fill
+// values of up to `PART_BYTES` each, the day's key and then `day:1`,
+// `day:2`…: a busy day's recorded usage needs several. A build that predates
+// them reads only the day's key, which never holds less than before, and
+// removes them with the agent's other days.
+//
+// An earlier Codex build kept each one-off turn's thread instead, recorded
+// with no usage, for Usage to read; Buzz deletes those threads once past
+// keeping. Before any day goes, their ids are copied to a cleanup record of
+// the type (`CLEANUP_PREFIX`), which `cleanup` empties as each delete
+// succeeds. It sits apart from the days, so removing an agent here, or on a
+// build that predates it, never loses an id still to delete, and is split as
+// they are, by the day each session started.
 import { validTime } from "../agent-harness/acp/agent-sessions";
 import type { AgentKey } from "./membership";
 import type { TokenCounts, UsageObservation } from "./service";
@@ -40,11 +47,14 @@ export const usageOn = (cards: Pick<SettingsCards, "has">) => () =>
 /** Usage reads 30 days back, and a turn can answer a day after it started. */
 export const STANDALONE_DAYS = 32;
 const DAY = 86_400_000;
-/** The agent types whose harness deletes what their one-off sessions left
- * behind, as Codex deletes the threads an earlier build kept, and then
- * expires the day with `expire`. Their days stay until then, past keeping or
- * with the agent removed, so their ids are still there to delete by. */
-export const KEEPS_PAST_DAYS: readonly string[] = ["codex"];
+/** Each agent type's sessions still to clean up, of every agent, by day. */
+export const CLEANUP_PREFIX = "buzz.standalone-cleanup.v1:";
+/** The most a value of a day's sessions holds, well inside agent storage's
+ * 4 MiB a value, so that adding a session never makes one too big. */
+export const PART_BYTES = 1_048_576;
+/** The agent types whose harness deletes what the sessions an earlier build
+ * kept, with no recorded usage, left behind: Codex deletes their threads. */
+export const CLEANS_UP: readonly string[] = ["codex"];
 
 /** `[id, startedAt]`, then the key of the turn that started it when that
  * was kept (null when not), then the turn's usage when the harness recorded
@@ -100,9 +110,55 @@ function recorded(value: unknown): TurnUsage | undefined {
 }
 
 /** The key of an agent's sessions that started on `day` (days since 1970,
- * UTC), of one agent type. */
-const dayKey = (type: string, agent: AgentKey, day: number) =>
-  `${STANDALONE_PREFIX}${type}:${agent}:${day}`;
+ * UTC), of one agent type, or of the day's `part` past the first. */
+const dayKey = (type: string, agent: AgentKey, day: number, part = 0) =>
+  `${STANDALONE_PREFIX}${type}:${agent}:${day}${part ? `:${part}` : ""}`;
+/** A day, and a part past the first, as a key ends with them. */
+const DAY_PART = /^(\d{1,9})(?::([1-9]\d{0,5}))?$/;
+const encode = (sessions: Entry[]) =>
+  JSON.stringify({ version: 1, sessions } satisfies Stored);
+const bytes = (text: string) => new TextEncoder().encode(text).length;
+
+/** Adds `added` to a day's last value, the parts it has as `parts`, and to
+ * new ones past it as each fills up to `PART_BYTES`. The last value is read
+ * and written with no wait between, so adds never drop each other's. */
+async function append(
+  storage: AgentStore,
+  keyOf: (part: number) => string,
+  parts: readonly number[],
+  added: readonly Entry[],
+) {
+  let part = parts.length ? Math.max(...parts) : 0;
+  let sessions = parts.length ? read(storage.get(keyOf(part))) : [];
+  let size = bytes(encode(sessions));
+  let changed = false;
+  for (const entry of added) {
+    const more = bytes(JSON.stringify(entry)) + 1;
+    if (sessions.length && size + more > PART_BYTES) {
+      if (changed) await storage.set(keyOf(part), encode(sessions));
+      part += 1;
+      sessions = [];
+      size = bytes(encode(sessions));
+    }
+    sessions.push(entry);
+    size += more;
+    changed = true;
+  }
+  if (changed) await storage.set(keyOf(part), encode(sessions));
+}
+/** Removes the sessions `ids` from each of `keys` that holds one. */
+async function remove(
+  storage: AgentStore,
+  keys: readonly string[],
+  ids: ReadonlySet<string>,
+) {
+  for (const key of keys) {
+    const sessions = read(storage.get(key));
+    const rest = sessions.filter(([found]) => !ids.has(found));
+    if (rest.length < sessions.length)
+      await storage.set(key, rest.length ? encode(rest) : null);
+  }
+}
 
 const short = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 256;
@@ -129,25 +185,30 @@ export function standaloneSessions(
 ) {
   const prefix = dayKey(type, agent, 0).slice(0, -1);
   const typePrefix = `${STANDALONE_PREFIX}${type}:`;
-  /** The stored days, each with its key: the agent's, or with `every`, those
-   * of every agent of the type, removed ones too. */
+  /** The stored days' values, each with its key and part: the agent's, or
+   * with `every`, those of every agent of the type, removed ones too. */
   const days = (every = false) =>
     storage.keys().flatMap((key) => {
-      const day = every
-        ? /^[^:]+:(\d{1,9})$/.exec(key.slice(typePrefix.length))?.[1]
+      if (!key.startsWith(every ? typePrefix : prefix)) return [];
+      const rest = every
+        ? /^[^:]+:(.*)$/.exec(key.slice(typePrefix.length))?.[1]
         : key.slice(prefix.length);
-      return key.startsWith(every ? typePrefix : prefix) &&
-        day &&
-        /^\d{1,9}$/.test(day)
-        ? [{ key, day: Number(day) }]
+      const found = DAY_PART.exec(rest ?? "");
+      return found
+        ? [{ key, day: Number(found[1]), part: Number(found[2] ?? 0) }]
         : [];
     });
-  /** The days `add` and `record` remove: none of a type that waits for
-   * `expire`. */
-  const past = (after: number) =>
-    KEEPS_PAST_DAYS.includes(type)
-      ? []
-      : days().filter(({ day }) => (day + 1) * DAY <= after);
+  /** The parts stored of the agent's `day`, and its key of each. */
+  const partsOf = (day: number) => days().filter((found) => found.day === day);
+  /** Removes the days past keeping: the agent's, or with `every`, every
+   * agent's of the type. What is still to clean up is noted first. */
+  const prune = async (every = false) => {
+    const after = cutoff();
+    const gone = days(every).filter(({ day }) => (day + 1) * DAY <= after);
+    if (!gone.length) return;
+    if (CLEANS_UP.includes(type)) await noteCleanup(storage, type);
+    for (const { key } of gone) await storage.set(key, null);
+  };
   const cutoff = () => now() - STANDALONE_DAYS * DAY;
   const kept = () => {
     const after = cutoff();
@@ -173,24 +234,22 @@ export function standaloneSessions(
         };
       }),
     /** Records a one-off turn's new session, and the turn's key when given,
-     * then removes the days past keeping, unless the type is one of
-     * `KEEPS_PAST_DAYS`. A failed save is logged, never
-     * thrown, so the agent keeps working. */
+     * then removes the agent's days past keeping. A failed save is logged,
+     * never thrown, so the agent keeps working. */
     async add(id: string, wake?: string) {
       try {
         // Read, changed and written with no wait between, so adds never
         // drop each other's sessions.
         if (kept().some(([found]) => found === id)) return;
         const at = now();
-        const key = dayKey(type, agent, Math.floor(at / DAY));
-        const sessions = read(storage.get(key));
-        sessions.push(short(wake) ? [id, at, wake] : [id, at]);
-        const gone = past(cutoff());
-        await storage.set(
-          key,
-          JSON.stringify({ version: 1, sessions } satisfies Stored),
+        const day = Math.floor(at / DAY);
+        await append(
+          storage,
+          (part) => dayKey(type, agent, day, part),
+          partsOf(day).map(({ part }) => part),
+          [short(wake) ? [id, at, wake] : [id, at]],
         );
-        for (const { key } of gone) await storage.set(key, null);
+        await prune();
       } catch (error) {
         console.error("A one-off turn's session was not recorded", error);
       }
@@ -201,10 +260,11 @@ export function standaloneSessions(
      * logged, never thrown, so the agent keeps working. */
     async record(id: string, at: number, usage: TurnUsage, wake?: string) {
       try {
-        const key = dayKey(type, agent, Math.floor(at / DAY));
-        // Read, changed and written with no wait between, as `add`.
-        const sessions = read(storage.get(key)).filter(
-          ([found]) => found !== id,
+        const day = Math.floor(at / DAY);
+        await remove(
+          storage,
+          partsOf(day).map(({ key }) => key),
+          new Set([id]),
         );
         const saved: Recorded = {
           v: 1,
@@ -216,63 +276,155 @@ export function standaloneSessions(
           ]),
           ...(usage.gaps.length ? { gaps: [...usage.gaps] } : {}),
         };
-        sessions.push([id, at, short(wake) ? wake : null, saved]);
-        const gone = past(cutoff());
-        await storage.set(
-          key,
-          JSON.stringify({ version: 1, sessions } satisfies Stored),
+        await append(
+          storage,
+          (part) => dayKey(type, agent, day, part),
+          partsOf(day).map(({ part }) => part),
+          [[id, at, short(wake) ? wake : null, saved]],
         );
-        for (const { key } of gone) await storage.set(key, null);
+        await prune();
       } catch (error) {
         console.error("A one-off turn's usage was not recorded", error);
       }
     },
-    /** Removes the days past keeping, of every agent of the type. The
-     * sessions with no recorded usage, which an earlier build kept for Usage
-     * to read, stay until `drop` has removed what they left behind, such as
-     * their transcripts: when it fails, they alone stay, unlisted, for a
-     * later try, and recorded usage goes on time whatever `drop` does. A
-     * failure is logged, never thrown, so the agent keeps working. */
-    async expire(drop: (ids: string[]) => Promise<void>) {
+    /** Notes what is still to clean up, then removes the days past
+     * keeping, of every agent of the type: at each one-off turn, Usage on or
+     * off, and as Buzz opens, so recorded usage goes on time. A failure is
+     * logged, never thrown. */
+    async expire() {
       try {
-        const after = cutoff();
-        // Every agent's of the type: a removed agent's record stays until
-        // its days pass, so what they left can still be dropped.
-        for (const { key, day } of days(true)) {
-          if ((day + 1) * DAY > after) continue;
-          const sessions = read(storage.get(key));
-          const kept = sessions.filter(([, , , saved]) => !recorded(saved));
-          try {
-            if (kept.length) await drop(kept.map(([found]) => found));
-          } catch (error) {
-            console.error("A past day's one-off sessions were kept", error);
-            if (kept.length < sessions.length)
-              await storage.set(
-                key,
-                JSON.stringify({ version: 1, sessions: kept } satisfies Stored),
-              );
-            continue;
-          }
-          await storage.set(key, null);
-        }
+        // Noted even with nothing past keeping, so an agent removed later,
+        // by any build, leaves its ids to clean up.
+        if (CLEANS_UP.includes(type)) await noteCleanup(storage, type);
+        await prune(true);
       } catch (error) {
         console.error("Past one-off sessions were not removed", error);
+      }
+    },
+    /** Deletes, with `drop`, one at a time, what each session an earlier
+     * build kept left behind once past keeping, of every agent of the type,
+     * and stops cleaning up after it once `drop` resolves. One `drop`
+     * rejects for stays for a later try. A failure is logged, never thrown,
+     * so the agent keeps working. */
+    async cleanup(drop: (id: string) => Promise<void>) {
+      try {
+        await noteCleanup(storage, type);
+        const after = cutoff();
+        // Each value's ids that are done are removed together once its due
+        // ones were tried: a delete repeated after a restart in between
+        // finds nothing left and succeeds.
+        const due = new Map<string, string[]>();
+        for (const { key, id, at } of readCleanup(storage, type))
+          if (at < after) {
+            const ids = due.get(key) ?? [];
+            ids.push(id);
+            due.set(key, ids);
+          }
+        const done = new Map<string, boolean>();
+        for (const [key, ids] of due) {
+          for (const id of ids) {
+            if (done.has(id)) continue;
+            try {
+              await drop(id);
+              done.set(id, true);
+            } catch (error) {
+              done.set(id, false);
+              console.error("A past one-off session was kept", error);
+            }
+          }
+          // Read again: others may have been noted while `drop` ran.
+          await remove(
+            storage,
+            [key],
+            new Set(ids.filter((id) => done.get(id))),
+          );
+        }
+      } catch (error) {
+        console.error("Past one-off sessions were not cleaned up", error);
       }
     },
   };
 }
 
-/** Removes a membership's one-off turn sessions, of every agent type but
- * those in `KEEPS_PAST_DAYS`, whose days `expire` at the next one-off turn of
- * any agent of the type removes once past keeping. */
+/** The key of the sessions of `type` still to clean up that started on
+ * `day`, or of the day's `part` past the first. */
+const cleanupKey = (type: string, day: number, part = 0) =>
+  `${CLEANUP_PREFIX}${type}:${day}${part ? `:${part}` : ""}`;
+/** The stored values of what `type` has still to clean up, each with its
+ * key, day and part. */
+function cleanupParts(storage: AgentStore, type: string) {
+  const prefix = `${CLEANUP_PREFIX}${type}:`;
+  return storage.keys().flatMap((key) => {
+    const found = key.startsWith(prefix)
+      ? DAY_PART.exec(key.slice(prefix.length))
+      : null;
+    return found
+      ? [{ key, day: Number(found[1]), part: Number(found[2] ?? 0) }]
+      : [];
+  });
+}
+/** The sessions of `type` still to clean up, oldest first, each with the
+ * key of the value that holds it. */
+function readCleanup(storage: AgentStore, type: string) {
+  return cleanupParts(storage, type)
+    .flatMap(({ key }) =>
+      read(storage.get(key)).map(([id, at]) => ({ key, id, at })),
+    )
+    .sort((a, b) => a.at - b.at);
+}
+/** Adds the sessions of `type`, of every agent, that have no recorded usage
+ * to what is still to clean up, each by the day it started. */
+async function noteCleanup(storage: AgentStore, type: string) {
+  const known = new Set(readCleanup(storage, type).map(({ id }) => id));
+  const prefix = `${STANDALONE_PREFIX}${type}:`;
+  const added = new Map<number, Entry[]>();
+  for (const key of storage.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    for (const [id, at, , saved] of read(storage.get(key)))
+      if (!recorded(saved) && !known.has(id)) {
+        known.add(id);
+        const day = Math.floor(at / DAY);
+        const sessions = added.get(day) ?? [];
+        sessions.push([id, at]);
+        added.set(day, sessions);
+      }
+  }
+  for (const [day, sessions] of added)
+    await append(
+      storage,
+      (part) => cleanupKey(type, day, part),
+      cleanupParts(storage, type)
+        .filter((found) => found.day === day)
+        .map(({ part }) => part),
+      sessions,
+    );
+}
+
+/** Removes the one-off turn sessions past keeping of every agent and agent
+ * type, as `expire` does, the types that clean up included even with none
+ * kept. A failure is logged, never thrown. */
+export async function expireStandaloneSessions(storage: AgentStore) {
+  const types = new Set(CLEANS_UP);
+  for (const key of storage.keys())
+    if (key.startsWith(STANDALONE_PREFIX)) {
+      const type = key.slice(STANDALONE_PREFIX.length).split(":")[0];
+      if (type) types.add(type);
+    }
+  for (const type of types)
+    await standaloneSessions(storage, type, "").expire();
+}
+
+/** Removes a membership's one-off turn sessions, of every agent type, once
+ * what they leave to clean up is noted. */
 export async function removeStandaloneSessions(
   storage: AgentStore,
   agent: AgentKey,
 ) {
-  for (const key of storage.keys()) {
-    if (!key.startsWith(STANDALONE_PREFIX)) continue;
-    const [type = "", owner] = key.slice(STANDALONE_PREFIX.length).split(":");
-    if (owner === agent && !KEEPS_PAST_DAYS.includes(type))
+  for (const type of CLEANS_UP) await noteCleanup(storage, type);
+  for (const key of storage.keys())
+    if (
+      key.startsWith(STANDALONE_PREFIX) &&
+      key.slice(STANDALONE_PREFIX.length).split(":")[1] === agent
+    )
       await storage.set(key, null);
-  }
 }

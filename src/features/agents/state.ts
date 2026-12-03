@@ -16,6 +16,7 @@ import { INTERRUPTED_PREFIX } from "./interrupted";
 import { CONVERSATION_SECTIONS_PREFIX } from "./conversation-sections";
 import { PROMPT_SECTIONS_KEY } from "./prompt-sections";
 import { PROMPTS_PREFIX } from "./session-prompts";
+import { expireStandaloneSessions } from "./standalone-sessions";
 import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
 import {
@@ -129,6 +130,19 @@ export async function loadAgentStorage(
   local: Storage = globalThis.localStorage,
   files: Native | undefined = isTauri() ? native : undefined,
   timeoutMs = 15_000,
+): Promise<AgentStore> {
+  const storage = await openAgentStorage(local, files, timeoutMs);
+  // One-off turns' sessions past keeping go as Buzz opens, of every agent
+  // type, whichever harnesses are on: a profile whose routines stopped
+  // running, or whose harness was switched off, still drops their usage.
+  void expireStandaloneSessions(storage);
+  return storage;
+}
+
+async function openAgentStorage(
+  local: Storage,
+  files: Native | undefined,
+  timeoutMs: number,
 ): Promise<AgentStore> {
   loaded = undefined;
   if (!files) return localStore(local);

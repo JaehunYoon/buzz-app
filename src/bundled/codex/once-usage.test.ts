@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
-import { LATE_MS, onceUsage } from "./once-usage";
+import { LATE_MS, onceUsage, UNKNOWN_MODEL } from "./once-usage";
 import type { Wire } from "./rpc";
 
 afterEach(() => {
@@ -152,4 +152,98 @@ it("stops waiting on a spawned agent that never finishes, and says so", async ()
   expect(found.gaps).toEqual(["child"]);
   expect(found.observations).toHaveLength(1);
   expect(rpc.listening).toBe(0);
+});
+
+it("saves a turn as soon as it ends when its own start arrives after the reply, as Codex sends it", async () => {
+  vi.useFakeTimers();
+  const rpc = connection();
+  const recorder = onceUsage(rpc, "root", "gpt-a");
+  recorder.turn("turn-1");
+  // Codex 0.172.0 names the turn's own id as its root turn.
+  rpc.send("turn/started", {
+    threadId: "root",
+    turn: { id: "turn-1", rootTurnId: "turn-1" },
+  });
+  rpc.send(...update("root", usage(100, 0, 5), usage(100, 0, 5)));
+  rpc.send("turn/completed", {
+    threadId: "root",
+    turn: { id: "turn-1", status: "completed" },
+  });
+  let found: Awaited<ReturnType<typeof recorder.finish>> | undefined;
+  void recorder.finish().then((usage) => {
+    found = usage;
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(found?.gaps).toEqual([]);
+  expect(found?.observations).toHaveLength(1);
+  expect(rpc.listening).toBe(0);
+});
+
+it("counts a rerouted response under the model that served it, and what follows in that turn at no known model", async () => {
+  const rpc = connection();
+  const recorder = onceUsage(rpc, "root", "gpt-5.2", () => 7);
+  recorder.turn("turn-1");
+  // Codex says once a turn that a response came from another model, as
+  // that response starts; it does not say which model served the next.
+  rpc.send("model/rerouted", {
+    threadId: "root",
+    turnId: "turn-1",
+    fromModel: "gpt-5.2",
+    toModel: "gpt-6.1-sol",
+  });
+  rpc.send(...update("root", usage(1000, 0, 20), usage(1000, 0, 20)));
+  rpc.send(...update("root", usage(1000, 0, 20), usage(1000, 0, 20)));
+  rpc.send(...update("root", usage(2200, 1000, 30), usage(1200, 1000, 10)));
+  rpc.send("turn/completed", {
+    threadId: "root",
+    turn: { id: "turn-1", status: "completed" },
+  });
+  const found = await recorder.finish();
+  expect(found.observations.map(({ model }) => model)).toEqual([
+    "gpt-6.1-sol",
+    UNKNOWN_MODEL,
+  ]);
+});
+
+it("knows a spawned agent's model again at its next turn after a reroute", async () => {
+  const rpc = connection();
+  const recorder = onceUsage(rpc, "root", "gpt-a", () => 7);
+  recorder.turn("turn-1");
+  rpc.send("item/completed", {
+    threadId: "root",
+    turnId: "turn-1",
+    item: {
+      type: "collabAgentToolCall",
+      receiverThreadIds: ["child"],
+      model: "gpt-luna",
+    },
+  });
+  rpc.send("model/rerouted", {
+    threadId: "child",
+    turnId: "c1",
+    fromModel: "gpt-luna",
+    toModel: "gpt-b",
+  });
+  rpc.send(...update("child", usage(10, 0, 1), usage(10, 0, 1)));
+  rpc.send(...update("child", usage(30, 0, 2), usage(20, 0, 1)));
+  rpc.send("turn/completed", {
+    threadId: "child",
+    turn: { id: "c1", status: "completed" },
+  });
+  rpc.send("turn/started", {
+    threadId: "child",
+    turn: { id: "c2", rootTurnId: "turn-1" },
+  });
+  rpc.send(...update("child", usage(60, 0, 3), usage(30, 0, 1)));
+  rpc.send("turn/completed", {
+    threadId: "child",
+    turn: { id: "c2", status: "completed" },
+  });
+  const found = await recorder.finish();
+  expect(found.observations.map(({ model }) => model)).toEqual([
+    "gpt-b",
+    UNKNOWN_MODEL,
+    "gpt-luna",
+  ]);
+  expect(found.gaps).toEqual([]);
 });

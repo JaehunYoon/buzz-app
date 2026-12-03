@@ -301,3 +301,54 @@ it("scans saved entries beyond the startup copy after its pending writes", async
   native.load.mockRejectedValueOnce(new Error("Storage denied"));
   await expect(storage.scan(prefix)).rejects.toThrow("Storage denied");
 });
+
+it("expires one-off turns' sessions past keeping as it loads, with no agent type's plugin on", async () => {
+  const DAY = 86_400_000;
+  const agent = "a".repeat(64);
+  const day = (at: number) => Math.floor(at / DAY);
+  const old = Date.now() - 40 * DAY;
+  const recent = Date.now() - 5 * DAY;
+  const value = (sessions: unknown[]) =>
+    JSON.stringify({ version: 1, sessions });
+  const native = files({
+    [MOVED_KEY]: "1",
+    // A Codex routine's recorded usage, and a thread an earlier build kept,
+    // from before Codex was switched off; a recent kept thread; and another
+    // type's old sessions.
+    [`buzz.standalone-sessions.v1:codex:${agent}:${day(old)}`]: value([
+      [
+        "temporary",
+        old,
+        "timer/daily",
+        { v: 1, last: old, obs: [[old, "gpt-5.2", 1, 1, 0, 0]] },
+      ],
+      ["kept-old", old + 1, "timer/daily"],
+    ]),
+    [`buzz.standalone-sessions.v1:codex:${agent}:${day(recent)}`]: value([
+      ["kept-recent", recent, "timer/daily"],
+    ]),
+    [`buzz.standalone-sessions.v1:pi:${agent}:${day(old)}`]: value([
+      ["pi-old", old],
+    ]),
+  });
+  const storage = await loadAgentStorage(memoryStorage(), native);
+  await vi.waitFor(() =>
+    expect(
+      [...native.saved.keys()].filter((key) =>
+        key.startsWith("buzz.standalone-sessions.v1:"),
+      ),
+    ).toEqual([`buzz.standalone-sessions.v1:codex:${agent}:${day(recent)}`]),
+  );
+  // Both of the earlier build's threads stay noted for a later delete.
+  const noted = [...native.saved]
+    .filter(([key]) => key.startsWith("buzz.standalone-cleanup.v1:codex:"))
+    .flatMap(
+      ([, text]) => (JSON.parse(text) as { sessions: [string][] }).sessions,
+    )
+    .map(([id]) => id)
+    .sort();
+  expect(noted).toEqual(["kept-old", "kept-recent"]);
+  expect(
+    storage.get(`buzz.standalone-sessions.v1:codex:${agent}:${day(old)}`),
+  ).toBeNull();
+});
