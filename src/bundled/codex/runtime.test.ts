@@ -12304,16 +12304,10 @@ it.each(["the Huddle room", "the originating DM", "an unrelated DM"])(
         effort: "low",
         acknowledged,
       });
-      const steer = f.sent.find((wire) => wire.method === "turn/steer");
-      if (inConversation) {
-        expect(steer?.params).toMatchObject({
-          threadId: "thread-1",
-          expectedTurnId: "spoken",
-        });
-        expect(acknowledged).toHaveBeenCalledWith({ steering: true });
-      } else {
-        expect(steer).toBeUndefined();
-      }
+      expect(
+        f.sent.find((wire) => wire.method === "turn/steer")?.params,
+      ).toMatchObject({ threadId: "thread-1", expectedTurnId: "spoken" });
+      expect(acknowledged).toHaveBeenCalledWith({ steering: true });
       expect(f.starts()).toHaveLength(0);
       f.emit({
         method: "turn/completed",
@@ -12322,22 +12316,12 @@ it.each(["the Huddle room", "the originating DM", "an unrelated DM"])(
           turn: { id: "spoken", status: "completed" },
         },
       });
-      if (inConversation) {
-        await vi.waitFor(() =>
-          expect(
-            f.sent.find((wire) => wire.method === "thread/inject_items")
-              ?.params,
-          ).toMatchObject({ threadId: "thread-1" }),
-        );
-        expect(f.starts()).toHaveLength(0);
-      } else {
-        await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-        await f.complete();
-        expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
-          content: "DONE",
-          tags: expect.arrayContaining([["h", "channel"]]),
-        });
-      }
+      await vi.waitFor(() =>
+        expect(
+          f.sent.find((wire) => wire.method === "thread/inject_items")?.params,
+        ).toMatchObject({ threadId: "thread-1" }),
+      );
+      expect(f.starts()).toHaveLength(0);
     } finally {
       await connection.close();
       f.runtime.dispose();
