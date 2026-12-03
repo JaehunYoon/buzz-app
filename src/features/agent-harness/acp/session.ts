@@ -510,7 +510,14 @@ export class AcpSession {
       }
       const { steering } = this.acp.hooks;
       if (runId && steering) {
-        if (activity.dispatching && !(await activity.dispatching(said))) {
+        if (
+          activity.dispatching &&
+          (!(await activity.dispatching(said)) ||
+            !live() ||
+            this.closed ||
+            this.runId !== runId ||
+            activity.current?.() === false)
+        ) {
           this.discard(waiter);
           return;
         }
@@ -549,6 +556,9 @@ export class AcpSession {
           ...(activity.delivered ? { delivered: activity.delivered } : {}),
           ...(activity.accepted ? { accepted: activity.accepted } : {}),
           ...(activity.current ? { current: activity.current } : {}),
+          ...(activity.dispatching
+            ? { dispatching: activity.dispatching }
+            : {}),
           ...(activity.refresh ? { refresh: activity.refresh } : {}),
           waiter,
           ...(model ? { model } : {}),
@@ -684,9 +694,17 @@ export class AcpSession {
             else this.lastFailure = { error: refused };
             continue;
           }
-          if (dispatching && !(await dispatching(prompt))) {
-            if (waiter) this.discard(waiter);
-            continue;
+          if (dispatching) {
+            const claimed = await dispatching(prompt);
+            if (this.stopped) {
+              this.cancelEnded();
+              continue;
+            }
+            if (this.closed) break;
+            if (!claimed || current?.() === false) {
+              if (waiter) this.discard(waiter);
+              continue;
+            }
           }
           accepted?.();
           this.confirmPrompt = () => {

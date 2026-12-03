@@ -1,3 +1,8 @@
+import {
+  codexWakeKey,
+  keyedStoreKey,
+  keyedStorePrefix,
+} from "../agent-harness/codex-wake-key";
 // Wakes the host records before it hands them to a harness, so a crash never
 // loses one and never sends one twice. Each occurrence has its own keys, every
 // one written with an atomic add, so the first writer wins across programs:
@@ -58,7 +63,7 @@ export type WakeRecord = Readonly<{
   at: number;
 }> &
   (
-    | Readonly<{ plugin: string; text: string }>
+    | Readonly<{ plugin: string; pluginRevision?: string; text: string }>
     | Readonly<{ timer: TimerOccurrence }>
   );
 /** What the harness was handed, bound as it was handed over. */
@@ -588,12 +593,14 @@ export class WakeLedger {
       const { record: _, ...parts } = entry;
       this.put(agent, { ...parts, tombstone });
     }
+    await this.storage.set(keyedStoreKey(agent, codexWakeKey(id)), null);
     for (const part of PARTS)
       await this.storage.set(keyOf(agent, id, part), null);
     this.put(agent, { id, tombstone });
     this.own.get(agent)?.delete(id);
   }
   private async forget(agent: AgentKey, id: string) {
+    await this.storage.set(keyedStoreKey(agent, codexWakeKey(id)), null);
     for (const part of [undefined, ...PARTS])
       await this.storage.set(keyOf(agent, id, part), null);
     this.entries.get(agent)?.delete(id);
@@ -601,8 +608,9 @@ export class WakeLedger {
   }
   /** Deletes every occurrence of `agent`, with the agent. */
   async remove(agent: AgentKey) {
-    for (const key of Object.keys(await this.storage.scan(agentPrefix(agent))))
-      await this.storage.set(key, null);
+    for (const prefix of [agentPrefix(agent), keyedStorePrefix(agent)])
+      for (const key of Object.keys(await this.storage.scan(prefix)))
+        await this.storage.set(key, null);
     this.entries.delete(agent);
     this.release(agent);
   }

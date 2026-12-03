@@ -1,3 +1,7 @@
+import { codexWakeKey } from "../../features/agent-harness/codex-wake-key";
+
+export { keyedStoreKey } from "../../features/agent-harness/codex-wake-key";
+
 export type KeyedMethod = "turn/start" | "turn/steer";
 
 export type KeyedRpc = {
@@ -65,7 +69,7 @@ export const keyedAdmission = (initialized: unknown, method: KeyedMethod) => {
 
 /** The key of a saved wake, whose earlier keyed sends pin its thread. */
 export const savedKey = (wake: { id: string; keyed?: true } | undefined) =>
-  wake?.keyed ? `buzz-wake:${wake.id}` : undefined;
+  wake?.keyed ? codexWakeKey(wake.id) : undefined;
 /** The key a saved wake is sent with, when the recipient offers keyed
  * admission for `method`; otherwise it is sent unkeyed. */
 export const wakeKey = (
@@ -73,9 +77,6 @@ export const wakeKey = (
   rpc: Pick<KeyedRpc, "supportsKeyed">,
   method: KeyedMethod,
 ) => (rpc.supportsKeyed(method) ? savedKey(wake) : undefined);
-
-export const keyedStoreKey = (agent: string, key: string) =>
-  `buzz.codex.keyed-wake.v1:${agent}:${key}`;
 
 const parse = (text: string | null) =>
   text === null ? undefined : (JSON.parse(text) as KeyedRecord);
@@ -111,6 +112,7 @@ export async function sendKeyed<T>(options: {
   send: KeyedSend;
   store: KeyedStore;
   storeKey: string;
+  current?: () => boolean;
 }): Promise<{ outcome: KeyedOutcome; response?: T }> {
   const { rpc, key, store, storeKey } = options;
   let kept = await keyedRecord(store, storeKey);
@@ -137,6 +139,8 @@ export async function sendKeyed<T>(options: {
     await store.set(storeKey, JSON.stringify({ ...record, conflict: detail }));
     return { outcome: conflict(detail) };
   };
+  if (options.current?.() === false)
+    return { outcome: { status: "dropped", reason: "unavailable" } };
   let response: T;
   try {
     response = await rpc.request<T>(record.method, {

@@ -3556,6 +3556,23 @@ export class AgentsService extends Service implements Agents {
       scope: (agent) => this.bindingOf(agent)?.scope,
       attentionShown: () => this.attentionShown(),
       pluginsSettled: () => this.ctx.pluginStatus.settled?.() ?? true,
+      savedPluginAccess: (agent, plugin, revision, channel) => {
+        const status = this.ctx.pluginStatus;
+        if (status.settled?.() === false) return undefined;
+        if (!channel || !status.isActive(plugin, revision)) return false;
+        const binding = this.bindingOf(agent);
+        if (
+          !binding ||
+          binding.connection.since === undefined ||
+          this.communities.snapshot().viewer !== binding.viewer
+        )
+          return undefined;
+        const address = { tags: [["h", channel]] };
+        const member = this.member(agent, address);
+        const reads = this.reads({ ...agent, pubkey: binding.viewer }, address);
+        if (member === false || reads === false) return false;
+        return member === true && reads === true ? true : undefined;
+      },
       record: (key) => {
         const member = this.liveMember(key);
         if (!member) throw new Error("No such agent on this device");
@@ -5623,6 +5640,7 @@ export class AgentsService extends Service implements Agents {
         { ...(signal ? { signal } : {}), current: isCurrent },
         available,
         AbortSignal.any([lifetime.signal, binding.controller.signal]),
+        owner.revision,
       );
     } finally {
       pending = false;

@@ -76,9 +76,12 @@ export class PluginRuntime {
       this.listeners.delete(listener);
     };
   };
-  isActive = (id: string, revision: string) => {
+  isActive = (id: string, revision?: string) => {
     const activation = this.states[id];
-    return activation?.status === "active" && activation.revision === revision;
+    return (
+      activation?.status === "active" &&
+      (revision === undefined || activation.revision === revision)
+    );
   };
   private publish() {
     for (const listener of this.listeners) listener();

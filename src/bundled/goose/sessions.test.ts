@@ -454,6 +454,19 @@ describe("AgentSessions", () => {
     );
   });
 
+  it("checks whether a saved wake is current after its dispatch write", async () => {
+    const { fake, sessions } = setup();
+    let current = true;
+    await sessions.deliver("a", "wake", 1, {
+      current: () => current,
+      dispatching: async () => {
+        current = false;
+        return true;
+      },
+    });
+    expect(fake.geese.flatMap((goose) => goose.turns)).toEqual([]);
+  });
+
   it("never sends a saved wake again after a steer goose may have taken", async () => {
     const { fake, sessions } = setup({}, true);
     const first = sessions.deliver("a", "one", 1);
