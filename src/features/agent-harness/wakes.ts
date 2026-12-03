@@ -68,7 +68,9 @@ export async function wakePrompt(
 ) {
   const { attention } = agent;
   if (!stillCurrent()) return undefined;
-  const current = (await attention.show(trigger.slug)).object;
+  const frozen =
+    trigger.type === "timer" && trigger.frozen ? trigger : undefined;
+  const current = frozen?.timer ?? (await attention.show(trigger.slug)).object;
   const type =
     trigger.type === "timer"
       ? "timer"
@@ -76,8 +78,9 @@ export async function wakePrompt(
         ? "source"
         : "event";
   if (!current || current.type !== type) return undefined;
-  const interest = (await attention.show(`interest/${current.interest_id}`))
-    .object;
+  const interest = frozen
+    ? frozen.interest
+    : (await attention.show(`interest/${current.interest_id}`)).object;
   const instructions =
     interest?.type === "interest"
       ? { instructions: interest.instructions }

@@ -3277,6 +3277,33 @@ describe("saved threads and protection state", () => {
   });
 });
 
+it.each([undefined, "other-policy"])(
+  "refuses to compact a pending binding with protection stamp %s",
+  async (protection) => {
+    const f = fixture();
+    f.storage.set(
+      `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+      JSON.stringify({
+        [JSON.stringify(["channel", root])]: {
+          pending: true,
+          protection,
+          threadId: "pending-thread",
+          workspace: "/tmp/codex-test",
+        },
+      }),
+    );
+    const { agent, config } = f.delivery("unused");
+    await expect(
+      f.runtime.session(
+        { ...agent, config } as unknown as Agent,
+        { channelId: "channel", root },
+        "compact",
+      ),
+    ).rejects.toThrow("There is no session here to compact yet.");
+    expect(f.spawn).not.toHaveBeenCalled();
+  },
+);
+
 it("stops a protected worker that served only a preview once its agent goes", async () => {
   const f = protectedPreview();
   await f.runtime.preview(f.agent);
@@ -5065,6 +5092,96 @@ describe("keyed plugin wakes", () => {
       expect(wake.dropWake).toHaveBeenCalledWith("pending"),
     );
     expect(wake.accepted).not.toHaveBeenCalled();
+    const bindings = JSON.parse(
+      f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
+    );
+    expect(bindings[JSON.stringify(["channel", root])]).toMatchObject({
+      pending: true,
+      protection: null,
+    });
+  });
+
+  it.each([true, false])(
+    "requires a durable local binding before dispatch (write succeeds: %s)",
+    async (succeeds) => {
+      peer = keyedPeer();
+      const values = new Map<string, string>();
+      const base = localStore({
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+      } as unknown as Storage);
+      const saving = deferred<void>();
+      const gate = deferred<void>();
+      const storage: AgentStore = {
+        ...base,
+        async set(key, value) {
+          if (value?.includes('"pending":true')) {
+            saving.resolve();
+            await gate.promise;
+            if (!succeeds) throw new Error("Binding write failed");
+          }
+          await base.set(key, value);
+        },
+      };
+      const f = fixture(
+        [],
+        undefined,
+        false,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        storage,
+      );
+      const wake = keyed(f);
+      try {
+        await f.runtime.run(wake.delivery);
+        await saving.promise;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(wake.dispatching).not.toHaveBeenCalled();
+        expect(wakes(f)).toEqual([]);
+      } finally {
+        gate.resolve();
+      }
+      if (succeeds) {
+        await vi.waitFor(() => expect(wake.accepted).toHaveBeenCalledOnce());
+        await f.complete();
+      } else {
+        await vi.waitFor(() =>
+          expect(wake.dropWake).toHaveBeenCalledWith("unavailable"),
+        );
+        expect(wake.dispatching).not.toHaveBeenCalled();
+        expect(wakes(f)).toEqual([]);
+      }
+    },
+  );
+
+  it("persists the protection stamp on a pending keyed wake session", async () => {
+    peer = keyedPeer();
+    peer.disposition = "pending";
+    const f = protectedPreview();
+    const handle = f.handle;
+    if (!handle?.protection) throw new Error("Missing protected handle");
+    const wake = keyed(f);
+    try {
+      await f.runtime.run({
+        ...wake.delivery,
+        agent: handle,
+        config: f.agent.config,
+      });
+      await vi.waitFor(() =>
+        expect(wake.dropWake).toHaveBeenCalledWith("pending"),
+      );
+      const bindings = JSON.parse(
+        f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
+      );
+      expect(bindings[JSON.stringify(["channel", root])]).toMatchObject({
+        pending: true,
+        protection: handle.protection.stateKey,
+      });
+    } finally {
+      f.runtime.dispose();
+    }
   });
 
   it.each(["missing", "foreign"] as const)(
@@ -10772,6 +10889,7 @@ it("keeps restored history when the next turn is refused after a lost first resp
         threadId: "accepted-history",
         workspace: "/guest/project",
         pending: true,
+        protection: null,
       },
     }),
   );

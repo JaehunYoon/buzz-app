@@ -267,8 +267,11 @@ export function fileStore(
   return Object.freeze({
     keys: () => [...items.keys()],
     get: (key: string) => items.get(key) ?? null,
-    read: async (key: string) => {
-      await pending.get(key);
+    read: async (
+      key: string,
+      options?: Readonly<{ waitForPending: false }>,
+    ) => {
+      if (options?.waitForPending !== false) await pending.get(key);
       return read ? read(key) : (durable.get(key) ?? null);
     },
     scan: async (prefix: string) => {

@@ -22,11 +22,12 @@ import {
   interestPaused,
   timerExpired,
   type AttentionObject,
+  type Interest,
   type TimerState,
   type TimerWatch,
 } from "./attention";
 import type { AgentKey } from "./membership";
-import type { AgentStore } from "./store";
+import { readSavedRecord, type AgentStore } from "./store";
 
 export const WAKE_PREFIX = "buzz.agents.wake.v1:";
 const VERSION = 1;
@@ -51,7 +52,16 @@ export type TimerOccurrence = Readonly<{
   nextDue: number;
   /** The timer's settings as this occurrence runs them. */
   revision: string;
+  content?: TimerWakeContent;
 }>;
+type TimerWakeContent = Readonly<{ timer: TimerWatch; interest?: Interest }>;
+export function timerWakeContent(
+  timer: TimerWatch,
+  attention: Readonly<Record<string, AttentionObject>>,
+): TimerWakeContent {
+  const interest = attention[`interest/${timer.interest_id}`]?.value;
+  return { timer, ...(interest?.type === "interest" ? { interest } : {}) };
+}
 export type WakeRecord = Readonly<{
   v: typeof VERSION;
   agent: AgentKey;
@@ -60,6 +70,7 @@ export type WakeRecord = Readonly<{
   route: WakeRoute;
   /** The id of the interrupted occurrence the owner retried as this one. */
   retryOf?: string;
+  retryAttempt?: string;
   at: number;
 }> &
   (
@@ -107,6 +118,7 @@ type WakeTombstone = Readonly<{
   request: string;
   terminal: TerminalState;
   retryOf?: string;
+  forget?: true;
 }>;
 export type WakeEntry = Readonly<{
   id: string;
@@ -136,7 +148,13 @@ export const wakeId = (
   );
 export const recordId = (record: WakeRecord) =>
   record.retryOf
-    ? hash(["owner", "retry", record.agent, record.retryOf])
+    ? hash([
+        "owner",
+        "retry",
+        record.agent,
+        record.retryOf,
+        ...(record.retryAttempt ? [record.retryAttempt] : []),
+      ])
     : wakeId(
         record.agent,
         record.occurrence,
@@ -227,6 +245,11 @@ export function stateOf(entry: WakeEntry): WakeState {
   if (entry.claim?.state === "cancelled") return "cancelled";
   if (entry.claim) return "dispatching";
   return "prepared";
+}
+
+export function failedRetry(entry: WakeEntry) {
+  const state = stateOf(entry);
+  return state === "cancelled" || state === "conflict";
 }
 
 const parse = <T>(text: string | null | undefined): T | undefined => {
@@ -377,7 +400,19 @@ export class WakeLedger {
       const tombstone = saved ? undefined : readTombstone(held);
       if (!saved && !tombstone) throw new Error("The saved wake can't be read");
       const request = hash(requestOf(record));
-      if ((saved ? hash(requestOf(saved)) : tombstone?.request) !== request)
+      const sameTimer =
+        "timer" in record &&
+        !record.retryOf &&
+        saved &&
+        "timer" in saved &&
+        !saved.retryOf &&
+        saved.timer.slug === record.timer.slug &&
+        saved.timer.generation === record.timer.generation &&
+        saved.timer.n === record.timer.n;
+      if (
+        !sameTimer &&
+        (saved ? hash(requestOf(saved)) : tombstone?.request) !== request
+      )
         return {
           conflict:
             "The occurrence was already sent with other text or to another conversation",
@@ -490,16 +525,21 @@ export class WakeLedger {
   /** Moves a still-prepared timer occurrence to the timer's edited settings
    * and conversation, keeping its place in the schedule. Resolves false once
    * a claim fixed what it sends. */
-  revise(agent: AgentKey, id: string, revision: string, route: WakeRoute) {
+  revise(agent: AgentKey, id: string, content: TimerWakeContent) {
     return this.locked(id, async () => {
       const entry = this.entry(agent, id);
       const record = entry?.record;
       if (!record || entry.claim || !("timer" in record)) return false;
+      const revision = revisionOf(content.timer);
       if (record.timer.revision === revision) return true;
       const next: WakeRecord = {
         ...record,
-        route: record.retryOf ? record.route : route,
-        timer: { ...record.timer, revision },
+        route: record.retryOf ? record.route : timerRoute(content.timer),
+        timer: {
+          ...record.timer,
+          revision,
+          ...(!record.retryOf ? { content } : {}),
+        },
       };
       await this.storage.set(keyOf(agent, id), JSON.stringify(next));
       this.put(agent, { ...entry, record: next });
@@ -592,7 +632,9 @@ export class WakeLedger {
   }
   private retryParents(entries: readonly WakeEntry[]) {
     return new Set(
-      entries.map((entry) => entry.record?.retryOf ?? entry.tombstone?.retryOf),
+      entries
+        .filter((entry) => !failedRetry(entry))
+        .map((entry) => entry.record?.retryOf ?? entry.tombstone?.retryOf),
     );
   }
   /** Removes old payloads while preserving plugin outcomes and retry links. */
@@ -602,7 +644,7 @@ export class WakeLedger {
     for (const { id, record, tombstone, claim, outcome, done, left } of entries)
       if (
         tombstone
-          ? claim || outcome || done || left
+          ? tombstone.forget || claim || outcome || done || left
           : record && record.at < now - KEEP_MS
       )
         await this.locked(id, () =>
@@ -627,13 +669,15 @@ export class WakeLedger {
           !(entry.outcome?.state === "interrupted" && entry.outcome.dismissed))
       )
         return;
-      if (!("plugin" in record) && !record.retryOf)
-        return this.forget(agent, id);
+      const forget = "timer" in record && !record.retryOf;
+      if (forget && !(await this.timerProgressSaved(agent, record.timer)))
+        return;
       tombstone = {
         v: VERSION,
         request: hash(requestOf(record)),
         terminal,
         ...(record.retryOf ? { retryOf: record.retryOf } : {}),
+        ...(forget ? { forget: true } : {}),
       };
       // The replacement keeps the outcome even if deleting the parts stops.
       await this.storage.set(keyOf(agent, id), JSON.stringify(tombstone));
@@ -643,15 +687,33 @@ export class WakeLedger {
     await this.storage.set(keyedStoreKey(agent, codexWakeKey(id)), null);
     for (const part of PARTS)
       await this.storage.set(keyOf(agent, id, part), null);
+    if (tombstone.forget) {
+      await this.storage.set(keyOf(agent, id), null);
+      this.entries.get(agent)?.delete(id);
+      this.own.get(agent)?.delete(id);
+      return;
+    }
     this.put(agent, { id, tombstone });
     this.own.get(agent)?.delete(id);
   }
-  private async forget(agent: AgentKey, id: string) {
-    await this.storage.set(keyedStoreKey(agent, codexWakeKey(id)), null);
-    for (const part of [undefined, ...PARTS])
-      await this.storage.set(keyOf(agent, id, part), null);
-    this.entries.get(agent)?.delete(id);
-    this.own.get(agent)?.delete(id);
+  private async timerProgressSaved(
+    agent: AgentKey,
+    occurrence: TimerOccurrence,
+  ) {
+    const saved = await readSavedRecord(this.storage, agent);
+    if (!saved) return false;
+    if (saved.skipped?.[occurrence.slug]) return false;
+    const timer = saved.attention[occurrence.slug]?.value;
+    if (timer?.type !== "timer") return true;
+    const state = saved.timers?.[occurrence.slug];
+    if (state?.generation)
+      return (
+        state.generation !== occurrence.generation || state.used >= occurrence.n
+      );
+    return (
+      (state?.armedAt ?? timer.armed_at) !== occurrence.armedAt ||
+      (state?.used ?? 0) >= occurrence.n
+    );
   }
   /** Deletes every occurrence of `agent`, with the agent. */
   async remove(agent: AgentKey) {

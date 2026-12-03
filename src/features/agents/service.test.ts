@@ -30730,6 +30730,73 @@ describe("saved wakes", () => {
     await third.ctx.fiber.dispose();
   });
 
+  it.each(["claim failure", "access refused"] as const)(
+    "keeps owner plugin retries actionable after %s",
+    async (failure) => {
+      const source = Object.freeze({ id: "reminders", revision: "one" });
+      const first = await start("keyed", memoryStorage(), async (d) => {
+        await d.dispatching?.({ payload: "input" });
+        d.workingUntil(never());
+      });
+      void first.ctx
+        .extend({ pluginOwner: source })
+        .agents.wake(bot, wake, guard);
+      await vi.waitFor(() =>
+        expect(wakeStates(first.storage)).resolves.toEqual([
+          { occurrence: wake.occurrence, state: "dispatching" },
+        ]),
+      );
+      const { store, when } = gated(crashed(first.storage));
+      await first.ctx.fiber.dispose();
+      let active = failure !== "access refused";
+      const sent = vi.fn();
+      const second = await setup({
+        storage: store,
+        identities: [echo],
+        supportsGuardedWake: true,
+        wakeReceipts: true,
+        pluginActive: (id) => id !== source.id || active,
+        answer: async (d) => {
+          if (!(await d.dispatching?.({ payload: "input" }))) return;
+          sent();
+          d.received?.();
+        },
+      });
+      await vi.waitFor(() =>
+        expect(second.service.interruptedWakes(bot)).toHaveLength(1),
+      );
+      const parent = second.service.interruptedWakes(bot)[0];
+      if (!parent) throw new Error("Expected the interrupted reminder");
+      if (failure === "claim failure") {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        when((key) => {
+          if (key.endsWith(".claim")) throw new Error("Disk full");
+        });
+      }
+      await second.service.retryInterruptedWake(bot, parent.id);
+      await vi.waitFor(() =>
+        expect(wakeStates(store)).resolves.toContainEqual({
+          occurrence: `retry:${wake.occurrence}`,
+          state: failure === "claim failure" ? "prepared" : "cancelled",
+        }),
+      );
+      expect(sent).not.toHaveBeenCalled();
+      when(undefined);
+      if (failure === "access refused") {
+        expect(second.service.interruptedWakes(bot)).toHaveLength(1);
+        active = true;
+        await second.service.retryInterruptedWake(bot, parent.id);
+      }
+      await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce(), {
+        timeout: 6_000,
+      });
+      await vi.waitFor(() =>
+        expect(second.service.interruptedWakes(bot)).toEqual([]),
+      );
+      await second.ctx.fiber.dispose();
+    },
+  );
+
   it("compacts an aged transport payload while the same host keeps running", async () => {
     vi.useFakeTimers();
     const first = await start("keyed", memoryStorage(), async (d) => {
@@ -31076,7 +31143,7 @@ describe("saved timer occurrences", () => {
     finishing.resolve();
   });
 
-  it("gives an explicit timer retry a new wake ID in the original conversation", async () => {
+  it("gives an explicit timer retry a new wake ID with its original conversation and content", async () => {
     const storage = memoryStorage();
     const stopping = runnerGate();
     const identities: AgentIdentity[] = [];
@@ -31108,7 +31175,7 @@ describe("saved timer occurrences", () => {
     const [interrupted] = second.service.interruptedWakes(bot);
     if (!interrupted) throw new Error("Expected an interrupted timer");
     await second.service.save(bot, {
-      attention: { "watch/tick": timer() },
+      attention: { "watch/tick": timer({ prompt: "Edited prompt" }) },
     });
     await second.service.retryInterruptedWake(bot, interrupted.id);
     await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
@@ -31118,6 +31185,8 @@ describe("saved timer occurrences", () => {
     if (retry?.type !== "attention" || original?.type !== "attention")
       throw new Error("Expected two conversation timer wakes");
     expect(retry.id).not.toBe(original.id);
+    expect(original.text).toContain("Prompt: check in");
+    expect(retry.text).toContain("Prompt: check in");
     await second.ctx.fiber.dispose();
   });
 
@@ -31149,6 +31218,7 @@ describe("saved timer occurrences", () => {
     "a fresh process",
     "a fresh process awaiting the roster",
     "a legacy timer on the same holder",
+    "a destination edit on the same holder",
   ] as const)(
     "sends an occurrence whose save was kept but not acknowledged with its saved trigger and schedule, from %s",
     async (path) => {
@@ -31193,6 +31263,25 @@ describe("saved timer occurrences", () => {
       const [saved] = await new WakeLedger(base).load(bot);
       const record = saved?.record;
       if (!record || !("timer" in record)) throw new Error("Expected a timer");
+      if (path === "a destination edit on the same holder") {
+        await first.service.save(bot, {
+          attention: {
+            "watch/tick": timer({ prompt: "Edited", max_occurrences: null }),
+          },
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+        await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
+        expect(first.run.mock.calls[0]?.[0].trigger).toMatchObject({
+          type: "timer",
+          timer: { prompt: "Edited" },
+        });
+        expect(first.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+          used: 1,
+        });
+        await expect(states(base)).resolves.toEqual(["completed"]);
+        await first.ctx.fiber.dispose();
+        return;
+      }
       let f = first;
       if (
         path === "a fresh process" ||
@@ -31458,6 +31547,120 @@ describe("saved timer occurrences", () => {
     await vi.waitFor(() => expect(sent).toEqual(["Check the new plan"]));
     await expect(states(store)).resolves.toEqual(["completed"]);
     await f.ctx.fiber.dispose();
+  });
+
+  it("keeps a counted queued one-shot eligible when its edited revision cannot be saved yet", async () => {
+    const { store, when } = gated();
+    const sent: string[] = [];
+    const working = runnerGate();
+    const f = await armed(store, async (d) => {
+      if (d.trigger.type === "watch") return working.promise;
+      if (d.trigger.type !== "timer") return;
+      const { prompt } = d.trigger.timer;
+      if (!(await d.dispatching?.({ payload: prompt }))) return;
+      sent.push(prompt);
+      d.received?.();
+    });
+    await f.service.save(bot, {
+      attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+    });
+    const saving = runnerGate();
+    when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+    await vi.advanceTimersByTimeAsync(60_000);
+    f.emit({ events: [deploy("holds-interest")] });
+    when(undefined);
+    saving.resolve();
+    await vi.waitFor(() =>
+      expect(f.run.mock.calls[0]?.[0].trigger.type).toBe("watch"),
+    );
+    expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    when((key) => {
+      if (key.startsWith(WAKE_PREFIX) && /:[0-9a-f]{64}$/.test(key))
+        throw new Error("Revision write failed");
+    });
+    await f.service.save(bot, {
+      attention: {
+        "watch/tick": timer({ max_occurrences: 1, prompt: "Edited" }),
+      },
+    });
+    working.resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(states(store)).resolves.toEqual(["prepared"]);
+    expect(sent).toEqual([]);
+    when(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => expect(sent).toEqual(["Edited"]));
+    await expect(states(store)).resolves.toEqual(["completed"]);
+    await f.ctx.fiber.dispose();
+  });
+
+  it("uses the edited occurrence limit for a queued timer's final notice", async () => {
+    const { store, when } = gated();
+    const working = runnerGate();
+    const f = await armed(store);
+    f.run.mockImplementation(async ({ trigger }) => {
+      if (trigger.type === "watch") await working.promise;
+    });
+    const saving = runnerGate();
+    when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+    await vi.advanceTimersByTimeAsync(60_000);
+    f.emit({ events: [deploy("holds-interest")] });
+    when(undefined);
+    saving.resolve();
+    await vi.waitFor(() =>
+      expect(f.run.mock.calls[0]?.[0].trigger.type).toBe("watch"),
+    );
+    await expect(states(store)).resolves.toEqual(["prepared"]);
+    await f.service.save(bot, {
+      attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+    });
+    working.resolve();
+    await vi.waitFor(() =>
+      expect(f.run.mock.calls[1]?.[0].trigger).toMatchObject({
+        type: "timer",
+        spent: true,
+      }),
+    );
+    await expect(states(store)).resolves.toEqual(["completed"]);
+    await f.ctx.fiber.dispose();
+  });
+
+  it("keeps timer dedup until its count is saved and resumes interrupted pruning", async () => {
+    const storage = memoryStorage();
+    const first = await armed(storage);
+    const key = `buzz.agent.v1:${bot}`;
+    const uncounted = storage.get(key);
+    if (!uncounted) throw new Error("Expected a saved timer");
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(states(storage)).resolves.toEqual(["completed"]);
+    const counted = storage.get(key);
+    if (!counted || counted === uncounted)
+      throw new Error("Expected the durable count");
+    await first.ctx.fiber.dispose();
+    await storage.set(key, uncounted);
+
+    const now = Date.now() + 8 * 24 * 60 * 60 * 1000;
+    const { store, when } = gated(storage);
+    const ledger = new WakeLedger(store);
+    await ledger.load(bot);
+    await ledger.prune(bot, now);
+    await expect(states(storage)).resolves.toEqual(["completed"]);
+    await storage.set(key, counted);
+    when((part) => {
+      if (part.endsWith(".outcome")) throw new Error("Cleanup stopped");
+    });
+    await expect(ledger.prune(bot, now)).rejects.toThrow("Cleanup stopped");
+    const saved = crashed(storage);
+    const restarted = new WakeLedger(saved);
+    const [entry] = await restarted.load(bot);
+    expect(entry?.tombstone).toMatchObject({
+      terminal: "completed",
+      forget: true,
+    });
+    await restarted.prune(bot, now);
+    expect(Object.keys(await saved.scan(WAKE_PREFIX))).toEqual([]);
   });
 
   it("recovers an occurrence behind watch work that fills its Interest, once", async () => {

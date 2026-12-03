@@ -27,8 +27,11 @@ import { bytesToHex } from "nostr-tools/utils";
 export type AgentStore = Readonly<{
   keys(): readonly string[];
   get(key: string): string | null;
-  /** Reads saved state after this program's pending writes to the key. */
-  read(key: string): Promise<string | null>;
+  /** Reads saved state, waiting for this program's pending writes by default. */
+  read(
+    key: string,
+    options?: Readonly<{ waitForPending: false }>,
+  ): Promise<string | null>;
   /** Reads saved entries under a prefix without changing this program's copy. */
   scan(prefix: string): Promise<Record<string, string>>;
   /** Saves `value` under `key`; null removes the key. */
@@ -227,6 +230,11 @@ export function readRecords(storage: AgentStore): Record<string, AgentRecord> {
     if (read) records[key] = read;
   }
   return records;
+}
+
+export async function readSavedRecord(storage: AgentStore, key: AgentKey) {
+  const saved = await storage.read(recordKey(key), { waitForPending: false });
+  return readRecord(key, parsed(saved) as AgentRecord | undefined);
 }
 
 function parsed(text: string | null): unknown {
