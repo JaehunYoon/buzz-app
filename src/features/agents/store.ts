@@ -560,7 +560,8 @@ function skippedValue(
 export async function writeRecord(storage: AgentStore, record: AgentRecord) {
   const text = recordText(record);
   const key = recordKey(record.pubkey);
-  if (storage.get(key) !== text) await storage.set(key, text);
+  if (storage.get(key) !== text || (await storage.read(key)) !== text)
+    await storage.set(key, text);
 }
 
 /** Replaces or deletes (`value: null`) one attention object, after validating it

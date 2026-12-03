@@ -31837,6 +31837,30 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("persists a revert to the local snapshot after refreshing the timer holder's record", async () => {
+    const files = sharedFiles();
+    const first = await armed(files.open());
+    const secondStorage = files.open();
+    const second = await setup({ storage: secondStorage, identities: [echo] });
+    second.native.claim.mockResolvedValue(false);
+    await first.service.save(bot, {
+      config: { reply: "Updated by the holder" },
+    });
+    await first.ctx.fiber.dispose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    second.native.claim.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(second.service.find(bot)?.config).toEqual({
+      reply: "Updated by the holder",
+    });
+    await second.service.save(bot, { config: { reply: "ok" } });
+    await second.ctx.fiber.dispose();
+
+    const reopened = await setup({ storage: files.open(), identities: [echo] });
+    expect(reopened.service.find(bot)?.config).toEqual({ reply: "ok" });
+    await reopened.ctx.fiber.dispose();
+  });
+
   it("does not resend a timer when a custody scan races compaction", async () => {
     const files = sharedFiles();
     const writer = files.open();
@@ -32832,49 +32856,55 @@ describe("saved timer occurrences", () => {
     await second.ctx.fiber.dispose();
   });
 
-  it("offers Retry when a recovered one-shot timer cannot open its harness", async () => {
-    const store = memoryStorage();
-    const ran = runnerGate();
-    const first = await armed(store, async () => ran.promise);
-    await first.service.save(bot, {
-      attention: { "watch/tick": timer({ max_occurrences: 1 }) },
-    });
-    await vi.advanceTimersByTimeAsync(60_000);
-    await expect(states(store)).resolves.toEqual(["prepared"]);
-    await first.ctx.fiber.dispose();
-    ran.resolve();
+  it.each([false, true])(
+    "offers Retry when a recovered one-shot timer cannot open its harness (explicit refusal: %s)",
+    async (refused) => {
+      const store = memoryStorage();
+      const ran = runnerGate();
+      const first = await armed(store, async () => ran.promise);
+      await first.service.save(bot, {
+        attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(states(store)).resolves.toEqual(["prepared"]);
+      await first.ctx.fiber.dispose();
+      ran.resolve();
 
-    const sent = vi.fn();
-    let open = false;
-    const second = await setup({
-      storage: crashed(store),
-      identities: [echo],
-      wakeReceipts: true,
-      standaloneWakeReceipts: true,
-      runOnce: async ({ delivery, prompt }) => {
-        if (!open) return { ok: false, error: "Cannot open the harness" };
-        const input = await prompt();
-        if (input) {
-          sent(input);
-          delivery.received?.();
-        }
-        return { ok: true };
-      },
-    });
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(sent).not.toHaveBeenCalled();
-    expect(second.service.interruptedWakes(bot)).toHaveLength(1);
-    const [notice] = second.service.interruptedWakes(bot);
-    if (!notice) throw new Error("Expected a retryable wake");
-    expect(notice.uncertain).toBeUndefined();
+      const sent = vi.fn();
+      let open = false;
+      const second = await setup({
+        storage: crashed(store),
+        identities: [echo],
+        wakeReceipts: true,
+        standaloneWakeReceipts: true,
+        runOnce: async ({ delivery, prompt }) => {
+          if (!open) {
+            if (refused) delivery.dropWake?.("refused");
+            return { ok: false, error: "Cannot open the harness" };
+          }
+          const input = await prompt();
+          if (input) {
+            sent(input);
+            delivery.received?.();
+          }
+          return { ok: true };
+        },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent).not.toHaveBeenCalled();
+      expect(second.service.interruptedWakes(bot)).toHaveLength(1);
+      const [notice] = second.service.interruptedWakes(bot);
+      if (!notice) throw new Error("Expected a retryable wake");
+      expect(notice.uncertain).toBeUndefined();
 
-    open = true;
-    await second.service.retryInterruptedWake(bot, notice.id);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(sent).toHaveBeenCalledOnce();
-    expect(second.service.interruptedWakes(bot)).toEqual([]);
-    await second.ctx.fiber.dispose();
-  });
+      open = true;
+      await second.service.retryInterruptedWake(bot, notice.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveBeenCalledOnce();
+      expect(second.service.interruptedWakes(bot)).toEqual([]);
+      await second.ctx.fiber.dispose();
+    },
+  );
 
   it.each([false, true])(
     "leaves a counted, unclaimed timer prepared after custody loss (reclaimed: %s)",
