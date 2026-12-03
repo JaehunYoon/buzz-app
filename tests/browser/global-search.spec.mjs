@@ -390,8 +390,12 @@ test.describe("public search destination", () => {
   }) => {
     const release = app.holdJoin();
     await page.goto(app.origin);
+    // Ordering mitigation only; the WebKit empty-after-fill cause is unknown.
+    await expect(page.locator("[data-message-id]").first()).toBeVisible();
     await button(page, "Search Buzz").click();
-    await page.getByRole("combobox", { name: "Search Buzz" }).fill("ope");
+    const input = page.getByRole("combobox", { name: "Search Buzz" });
+    await input.fill("ope");
+    await expect(input).toHaveValue("ope");
     await page
       .locator(
         '[role="group"][aria-label="Channels"], [role="rowgroup"][aria-label="Channels"]',
