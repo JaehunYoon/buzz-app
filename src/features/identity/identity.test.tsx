@@ -6231,6 +6231,37 @@ it("old Buzz's identity, taken on Join with an invite link after Back on the con
   expect(communities.snapshot().memberships).toEqual([]);
 });
 
+it("Back on Enter your private key, opened from Let's find your account with a hosted invite held, returns to Let's find your account with the invite still next", async () => {
+  const relay = nativeRelay(keypair());
+  const connect = vi.fn();
+  const { identity, links, container } = firstRunWithLinks({
+    launch: [osInvite(relay.origin)],
+    connect,
+    servers: hostingServers,
+  });
+  const user = userEvent.setup();
+  await invitedHeading("relay.example.com:8443");
+  await user.click(screen.getByRole("button", { name: RETURNING }));
+  expect(await findAccountHeading()).toBeVisible();
+  await user.click(screen.getByRole("button", { name: /^Use my private key/ }));
+  expect(
+    await screen.findByRole("heading", { name: "Enter your private key" }),
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(await findAccountHeading()).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: "Connect to your community" }),
+  ).toBeNull();
+  expectNext(container, "an invite link");
+  // Its Back is still the invited page, with nothing looked up again.
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(await invitedHeading("relay.example.com:8443")).toBeVisible();
+  expect(relay.calls).toEqual(lookupCalls(relay));
+  expect(connect).not.toHaveBeenCalled();
+  expect(links.requests.snapshot()).toBeUndefined();
+  expect(identity.snapshot().status).toBe("missing");
+});
+
 it("a link taken over the failed sign-in that followed Replace's restart drops the key that restart expected, as returning to the landing does", async () => {
   const relay = nativeRelay(keypair());
   localStorage.setItem(

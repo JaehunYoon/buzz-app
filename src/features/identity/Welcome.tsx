@@ -1324,9 +1324,13 @@ export function Welcome({
                 : undefined
             }
             onBack={() => {
-              // Let's find your account opened it, with no account or found
-              // community: its list is the landing's, so setup rests idle.
-              if (!current && !finding) {
+              // Let's find your account opened it, with no account: its list
+              // is the landing's, so setup rests idle, and an invite this
+              // build's Builderlab hosts stays held there.
+              if (
+                !current &&
+                (!finding || (findingAccount && invited?.found))
+              ) {
                 returnFocus.current = "import";
                 setup.reset();
                 return;
