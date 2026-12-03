@@ -90,6 +90,7 @@ function setup({
   platform = "Linux x86_64",
   conversation,
   hidden = false,
+  collapsed = false,
   extra,
 }: {
   pages?: readonly RegisteredPage[];
@@ -98,6 +99,8 @@ function setup({
   conversation?: { session: RelaySession; channelId: string };
   /** The sidebar starts hidden; ⌘D shows it. */
   hidden?: boolean;
+  /** The Plugins card starts collapsed; ⌘D expands it. */
+  collapsed?: boolean;
   extra?: ReactNode;
 } = {}) {
   const ctx = new Context();
@@ -143,12 +146,14 @@ function setup({
   );
   const reveal = vi.fn(() => {
     setShown(true);
-    return true;
+    return () => setShown(false);
   });
+  const allPlugins = vi.fn();
   let setShown: (shown: boolean) => void = () => {};
   function Harness() {
     const [shown, show] = useState(!hidden);
     setShown = show;
+    const [open, setOpen] = useState(!collapsed);
     const pluginKeys = usePluginKeys({
       shortcuts,
       communities,
@@ -162,26 +167,42 @@ function setup({
     return (
       <>
         <input aria-label="Draft" />
-        <nav aria-label="Pages" className="shell-pages" hidden={!shown}>
-          {/* The DM's unread badge needs a real session; the keys don't. */}
-          <BestieConversationContext value={undefined}>
-            <PageNavigation
-              pages={pages}
-              selected=""
-              onSelect={onSelect}
-              previews
-              pluginKeys={pluginKeys}
-            />
-          </BestieConversationContext>
-          <button type="button" className="navigation-item">
-            All plugins
+        <div data-testid="sidebar" hidden={!shown}>
+          {/* The card header controls the region holding the list. */}
+          <button
+            type="button"
+            aria-controls="plugins-card"
+            onClick={() => setOpen((was) => !was)}
+          >
+            Plugins
           </button>
-          {pluginKeys.active && (
-            <span id={PLUGIN_KEYS_HINT_ID} hidden>
-              {PLUGIN_KEYS_HINT}
-            </span>
-          )}
-        </nav>
+          <div id="plugins-card" hidden={!open}>
+            <nav aria-label="Pages" className="shell-pages">
+              {/* The DM's unread badge needs a real session; the keys don't. */}
+              <BestieConversationContext value={undefined}>
+                <PageNavigation
+                  pages={pages}
+                  selected=""
+                  onSelect={onSelect}
+                  previews
+                  pluginKeys={pluginKeys}
+                />
+              </BestieConversationContext>
+              <button
+                type="button"
+                className="navigation-item"
+                onClick={allPlugins}
+              >
+                All plugins
+              </button>
+              {pluginKeys.active && (
+                <span id={PLUGIN_KEYS_HINT_ID} hidden>
+                  {PLUGIN_KEYS_HINT}
+                </span>
+              )}
+            </nav>
+          </div>
+        </div>
         <main id="main-content" tabIndex={-1}>
           <textarea aria-label="Bestie composer" />
         </main>
@@ -203,6 +224,7 @@ function setup({
     opens,
     onSelect,
     reveal,
+    allPlugins,
     row,
     draft,
     main: () => document.getElementById("main-content"),
@@ -350,6 +372,18 @@ it("Return and a second ⌘D open the focused row once", () => {
   ctrlD();
   expect(onSelect).toHaveBeenCalledOnce();
   expect(onSelect).toHaveBeenCalledWith(WORKFLOWS.key, expect.anything());
+});
+
+it("a second ⌘D on All plugins does what Return does there", () => {
+  const { draft, onSelect, allPlugins, row } = setup();
+  draft.focus();
+  ctrlD();
+  press("ArrowUp");
+  expect(row("All plugins")).toHaveFocus();
+  ctrlD();
+  expect(allPlugins).toHaveBeenCalledOnce();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(numbers()).toEqual([]);
 });
 
 it("outside the keys a row's Return is its own", () => {
@@ -671,19 +705,65 @@ it("without a Bestie DM, Bestie opens like any page and the main content takes f
   expect(main()).toHaveFocus();
 });
 
-it("a hidden sidebar is shown, then its Bestie row focused", async () => {
+const frames = async (count: number) => {
+  for (let index = 0; index < count; index += 1)
+    await act(
+      () => new Promise((done) => requestAnimationFrame(() => done(undefined))),
+    );
+};
+
+it("a hidden sidebar is shown, its Bestie row focused, and Escape hides it again", async () => {
   const { row, draft, reveal } = setup({ hidden: true });
   draft.focus();
   expect(ctrlD().defaultPrevented).toBe(true);
   expect(reveal).toHaveBeenCalledOnce();
-  await act(
-    () => new Promise((done) => requestAnimationFrame(() => done(undefined))),
-  );
-  await act(
-    () => new Promise((done) => requestAnimationFrame(() => done(undefined))),
-  );
+  await frames(2);
   expect(row("Bestie")).toHaveFocus();
   expect(numbers()).toHaveLength(3);
+  press("Escape", { code: "Escape" });
+  expect(screen.getByTestId("sidebar")).not.toBeVisible();
+  expect(draft).toHaveFocus();
+});
+
+it.each([
+  ["a click and focus elsewhere", "click"],
+  ["the window losing focus", "blur"],
+  ["a community change", "community"],
+] as const)(
+  "%s while a hidden sidebar shows cancels the press",
+  async (_, how) => {
+    const { draft, client } = setup({ hidden: true, collapsed: true });
+    draft.focus();
+    ctrlD();
+    const other = document.createElement("input");
+    document.body.append(other);
+    act(() => {
+      if (how === "click") {
+        window.dispatchEvent(new PointerEvent("pointerdown"));
+        other.focus();
+      } else if (how === "blur") window.dispatchEvent(new Event("blur"));
+      else client.selected = "other";
+    });
+    await frames(4);
+    expect(document.activeElement).toBe(how === "click" ? other : draft);
+    expect(numbers()).toEqual([]);
+    other.remove();
+  },
+);
+
+it.each([
+  ["a collapsed Plugins card", { collapsed: true }],
+  ["a collapsed card in a hidden sidebar", { collapsed: true, hidden: true }],
+])("%s is expanded, then its Bestie row focused", async (_, options) => {
+  const { row, draft } = setup(options);
+  draft.focus();
+  expect(ctrlD().defaultPrevented).toBe(true);
+  await frames(4);
+  expect(row("Bestie")).toHaveFocus();
+  expect(numbers()).toHaveLength(3);
+  // Typing goes back to the field after Escape.
+  press("Escape", { code: "Escape" });
+  expect(draft).toHaveFocus();
 });
 
 it("removing the focused row ends the keys, and ⌘D starts again", async () => {

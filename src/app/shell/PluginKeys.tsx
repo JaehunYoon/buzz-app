@@ -28,10 +28,50 @@ export const PLUGIN_KEYS_HINT =
   "Press 1 to 9 to open a plugin, Up and Down to move, Return to open, Escape to go back.";
 /** How long a press may wait for its open before focus is left alone. */
 const PRESS_LIFETIME_MS = 1000;
-/** Frames to wait for a sidebar that was just shown to render its rows. */
-const REVEAL_FRAMES = 2;
+/** Frames to wait for a sidebar or card that was just shown to render its
+ * rows. */
+const SHOW_FRAMES = 4;
 
 export type PluginKeyState = Readonly<{ active: boolean }>;
+
+type Shown = {
+  revealed: boolean;
+  expanded: boolean;
+  restore?: (() => void) | undefined;
+  /** Armed while entry waits for the list to show. */
+  pending?: ReturnType<typeof armPending> | undefined;
+};
+
+const MODIFIER_KEYS = ["Meta", "Shift", "Control", "Alt", "AltGraph"];
+
+/**
+ * Armed while a press waits a frame for the list to show: a click, another
+ * key, focus moving, the window losing focus or a community change means the
+ * person has moved on, so the press never takes focus.
+ */
+function armPending(communities: Communities) {
+  const inScope = pressScope(communities);
+  let moved = false;
+  const cancel = () => {
+    moved = true;
+  };
+  const key = (event: KeyboardEvent) => {
+    if (!event.repeat && !MODIFIER_KEYS.includes(event.key)) cancel();
+  };
+  window.addEventListener("pointerdown", cancel, true);
+  window.addEventListener("keydown", key, true);
+  window.addEventListener("blur", cancel);
+  document.addEventListener("focusin", cancel, true);
+  return {
+    stale: () => moved || !inScope(),
+    dispose() {
+      window.removeEventListener("pointerdown", cancel, true);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("focusin", cancel, true);
+    },
+  };
+}
 
 type SelectPage = (
   key: string,
@@ -51,6 +91,18 @@ const listRows = (list: HTMLElement) =>
   );
 const rowKey = (element: Element | null | undefined) =>
   element?.closest<HTMLElement>("[data-page-key]")?.dataset.pageKey;
+/** The control that expands the collapsed region holding the Plugins list,
+ * such as a sidebar card's header, when it can be used now. */
+const collapsedControl = () => {
+  const region = document
+    .querySelector("nav.shell-pages")
+    ?.closest<HTMLElement>("[hidden]");
+  if (!region?.id) return null;
+  const control = document.querySelector<HTMLElement>(
+    `[aria-controls="${CSS.escape(region.id)}"]`,
+  );
+  return control && !unavailable(control) ? control : null;
+};
 const mainContent = () => document.getElementById("main-content");
 const unavailable = (element: Element) =>
   !element.isConnected ||
@@ -85,11 +137,7 @@ function armCancellation(expected: (target: Element) => boolean) {
     moved = true;
   };
   const key = (event: KeyboardEvent) => {
-    if (
-      event.repeat ||
-      ["Meta", "Shift", "Control", "Alt", "AltGraph"].includes(event.key)
-    )
-      return;
+    if (event.repeat || MODIFIER_KEYS.includes(event.key)) return;
     cancel();
   };
   const focus = (event: FocusEvent) => {
@@ -154,15 +202,19 @@ export function usePluginKeys({
   /** The Plugins list's live order; digits read it at the press. */
   pages: readonly RegisteredPage[];
   onSelect: SelectPage;
-  /** Shows a hidden sidebar; false when it can't be shown. */
-  reveal?: (() => boolean) | undefined;
+  /** Shows a hidden sidebar, returning how to hide it again; false when it
+   * can't be shown. */
+  reveal?: (() => (() => void) | false) | undefined;
   desktop?: boolean;
   platform?: string;
 }): PluginKeyState {
   const [active, setActive] = useState(false);
-  const mode = useRef<{ returnTo: Element | null; inScope: () => boolean }>(
-    undefined,
-  );
+  const mode = useRef<{
+    returnTo: Element | null;
+    inScope: () => boolean;
+    /** Puts back a sidebar or drawer this press showed. */
+    restore: (() => void) | undefined;
+  }>(undefined);
   const latest = useRef({ pages, onSelect, navigation, reveal });
   latest.current = { pages, onSelect, navigation, reveal };
 
@@ -172,7 +224,7 @@ export function usePluginKeys({
   bestieConversation.current = conversation;
 
   const actions = useRef<{
-    enter(returnTo: Element | null, frames?: number): void;
+    enter(returnTo: Element | null, frames?: number, shown?: Shown): void;
     open(key: string): void;
     leave(): void;
     end(): void;
@@ -183,17 +235,42 @@ export function usePluginKeys({
       mode.current = undefined;
       setActive(false);
     },
-    enter(returnTo, frames = REVEAL_FRAMES) {
+    enter(
+      returnTo,
+      frames = SHOW_FRAMES,
+      shown: Shown = { revealed: false, expanded: false },
+    ) {
       const list = pluginList();
-      if (!list) {
-        // A hidden sidebar is shown first; its rows arrive a frame or two later.
-        if (frames === REVEAL_FRAMES && !latest.current.reveal?.()) return;
-        if (frames > 0)
-          requestAnimationFrame(() =>
-            actions.current?.enter(returnTo, frames - 1),
-          );
+      const pending = shown.pending;
+      if (pending?.stale() || (!list && frames <= 0)) {
+        pending?.dispose();
         return;
       }
+      if (!list) {
+        // A hidden sidebar is shown first, then a collapsed Plugins card is
+        // expanded; the rows arrive a frame or two after each.
+        shown.pending ??= armPending(communities);
+        const control = collapsedControl();
+        if (control) {
+          if (!shown.expanded) {
+            shown.expanded = true;
+            control.click();
+          }
+        } else if (!shown.revealed) {
+          shown.revealed = true;
+          const restore = latest.current.reveal?.();
+          if (!restore) {
+            shown.pending.dispose();
+            return;
+          }
+          shown.restore = restore;
+        }
+        requestAnimationFrame(() =>
+          actions.current?.enter(returnTo, frames - 1, shown),
+        );
+        return;
+      }
+      pending?.dispose();
       const rows = listRows(list);
       const target =
         rows.find((row) => rowKey(row) === BESTIE_PAGE) ??
@@ -204,7 +281,9 @@ export function usePluginKeys({
       // Refocusing an already-focused row can blur it first. Start the mode
       // only after, so a previous mode's focusout cannot end this one.
       focusWithKeyboard(target);
-      mode.current = { returnTo, inScope };
+      // The list can sit below the sidebar's scrolled view.
+      target.scrollIntoView?.({ block: "nearest" });
+      mode.current = { returnTo, inScope, restore: shown.restore };
       setActive(true);
     },
     open(key) {
@@ -292,7 +371,9 @@ export function usePluginKeys({
       const state = mode.current;
       if (!state) return;
       actions.current?.end();
-      const { returnTo, inScope } = state;
+      const { returnTo, inScope, restore } = state;
+      // A drawer this press opened would stay over the field focus goes to.
+      restore?.();
       if (
         returnTo instanceof HTMLElement &&
         returnTo !== document.body &&
@@ -318,16 +399,26 @@ export function usePluginKeys({
         binding: GO_TO_PLUGINS_BINDING,
         order: HOST_SHORTCUT_ORDER.goToPlugins,
         allowInEditable: true,
-        // Ctrl+D in a terminal is end of input; a collapsed Plugins card or
-        // one with nothing in it leaves the chord alone.
+        // Ctrl+D in a terminal is end of input; with no Plugins list to show
+        // the chord is left alone.
         when: () =>
           !(!isApplePlatform(platform) && inTerminal()) &&
-          (!!pluginList() || !!latest.current.reveal),
+          (!!pluginList() || !!collapsedControl() || !!latest.current.reveal),
         run: () => {
           if (mode.current) {
-            const key = rowKey(document.activeElement);
-            if (key && pluginList()?.contains(document.activeElement)) {
-              actions.current?.open(key);
+            const focused = document.activeElement;
+            if (
+              focused instanceof HTMLElement &&
+              pluginList()?.contains(focused)
+            ) {
+              const key = rowKey(focused);
+              if (key) actions.current?.open(key);
+              else {
+                // A row that isn't a page, such as All plugins, does what
+                // Return would.
+                actions.current?.end();
+                focused.click();
+              }
               return;
             }
             // Focus left the list without a focusout, as WebKit does when the

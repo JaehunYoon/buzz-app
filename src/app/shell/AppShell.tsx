@@ -242,10 +242,16 @@ function AppShellContent({
   const navigationToggle = useRef<HTMLButtonElement>(null);
   const visibleSidebar =
     hasNavigation && (narrow ? navigationOpen : sidebarOpen);
+  const shown = useRef({ sidebarOpen, navigationOpen });
+  shown.current = { sidebarOpen, navigationOpen };
   const revealSidebar = useCallback(() => {
+    const before = shown.current;
     setSidebarOpen(true);
     setNavigationOpen(true);
-    return true;
+    return () => {
+      setSidebarOpen(before.sidebarOpen);
+      setNavigationOpen(before.navigationOpen);
+    };
   }, []);
   const creationInNavigation = !!creationAction && creationInSidebar;
   useEffect(
