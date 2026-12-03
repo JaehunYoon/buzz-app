@@ -14,7 +14,8 @@ import { formatPublicKey } from "../../shared/identity/public-key";
 import { avatarMedia } from "../../shared/avatar-source";
 import { DocAuthor, DocTime } from "./DocMetadata";
 import readerStyles from "./DocsPage.module.css";
-import { useDocImages, useDocsUi } from "./ui";
+import { useDocsUi } from "./ui";
+import { DocImageNotice, useDocImages } from "./doc-images";
 import { docUrl, type Doc } from "./model";
 import type { DocsWorkspace } from "./workspace";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -258,7 +259,11 @@ export function DocRevisionPreview({
   label: string;
 }) {
   const Markdown = useDocsUi().conversation.Markdown;
-  const images = useDocImages(workspace.session, revision.channel);
+  const { images, notice } = useDocImages({
+    session: workspace.session,
+    markdown: revision.markdown,
+    channel: revision.channel,
+  });
   const authors = useMemo(
     () => [revision.event.pubkey],
     [revision.event.pubkey],
@@ -275,6 +280,7 @@ export function DocRevisionPreview({
           <DocTime doc={revision.event} /> · {revision.revision.slice(0, 8)}
         </p>
       </header>
+      {notice && <DocImageNotice {...notice} />}
       <div className={`${styles.revisionPreview} ${readerStyles.markdown}`}>
         {revision.markdown ? (
           <Markdown
@@ -509,6 +515,7 @@ export function DocHistory({
       {busy && <p role="status">Reading revision…</p>}
       {selected && (
         <DocRevisionPreview
+          key={selected.revision}
           revision={selected}
           workspace={workspace}
           label="Selected revision"

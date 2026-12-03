@@ -58,6 +58,7 @@ import {
 import { DocTitle } from "./DocTitle";
 import readerStyles from "./DocsPage.module.css";
 import { DocMarkdown } from "./DocMarkdown";
+import { DocImageNotice, useDocImages } from "./doc-images";
 import styles from "./WorkingDocs.module.css";
 import type { DocumentView } from "./working-route";
 
@@ -73,6 +74,7 @@ export type CreatedDoc = {
   doc: Doc;
   focus: DocFocus | undefined;
   source: boolean;
+  imagesShown: boolean;
 };
 
 const nothing = () => {};
@@ -124,6 +126,13 @@ export function DocDocument({
   );
   const [localEditing, setLocalEditing] = useState(true);
   const [source, setSource] = useState(created?.source ?? false);
+  const { images, notice } = useDocImages({
+    session: workspace.session,
+    markdown,
+    channel: address.channel,
+    active,
+    initiallyShown: created?.imagesShown,
+  });
   const titleInput = useRef<HTMLTextAreaElement>(null);
   const pendingFocus = useRef(created?.focus);
   const needsFocus = useRef(true);
@@ -885,10 +894,10 @@ export function DocDocument({
             ref={body}
             className={source && editing ? styles.sourceBody : styles.stack}
           >
+            {notice && !(source && editing) && <DocImageNotice {...notice} />}
             <DocEditor
               ref={editor}
-              session={workspace.session}
-              channel={doc.channel}
+              images={images}
               source={source}
               onSourceChange={setSource}
               toolbarTarget={toolbarTarget}
@@ -907,7 +916,7 @@ export function DocDocument({
                 community={community}
                 onOpen={onOpen}
                 session={workspace.session}
-                channel={doc.channel}
+                images={images}
                 openLink={onOpenLink}
               />
             </DocEditor>
@@ -1038,6 +1047,7 @@ export function DocDocument({
             }
           >
             <DocRevisionPreview
+              key={conflict.revision}
               revision={conflict}
               workspace={workspace}
               label="Latest revision"

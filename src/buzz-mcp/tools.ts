@@ -64,6 +64,7 @@ import {
 import { attestedOwner } from "../features/agents/owner-attestation";
 import type { AgentSettingsProposal } from "../features/agents/settings-proposal";
 import { type BuzzToolName, TOOL_TITLES } from "./tool-titles";
+import { checkCodeBlocks } from "./code-blocks";
 import type {
   BuzzClient,
   BuzzEvent,
@@ -843,6 +844,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const channel = tag(target, "h");
     if (!channel) throw new Error(`${id} is not a channel message.`);
     const content = required(args, "text");
+    await checkCodeBlocks(content);
     if (!tools.client.effectiveEdit)
       throw new Error("This host cannot obtain effective edit state.");
     const effective = await tools.client.effectiveEdit(id, channel);
@@ -1702,6 +1704,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const name = noteSlug(args.name);
     const body = (await tools.body(args, true)) as string;
     if (!body.trim()) throw new Error("A note needs text.");
+    await checkCodeBlocks(body);
     const given = (key: string) => {
       const value = args[key];
       if (value !== undefined && typeof value !== "string")
@@ -1808,6 +1811,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const channel = text(args.channel) ?? context.channel;
     if (!channel) throw new Error("channel is required here.");
     const content = (await tools.body(args, true, "content")) as string;
+    await checkCodeBlocks(content);
     const expected = text(args.expected);
     // A copied canvas_get reply would save its header into the canvas.
     if (/^version: [0-9a-f]{64}\n/.test(content))
@@ -2139,8 +2143,9 @@ async function post(
 ) {
   const paths = list(args.files);
   const body = (await tools.body(args, !paths.length)) ?? "";
-  // Refuse an overlong message before uploading its files.
+  // Refuse an overlong message or invalid code block before uploading its files.
   checkLength(args.audience as "everyone" | "details" | "agents", body);
+  await checkCodeBlocks(body);
   // Uploads come after every refusal; their links name no one.
   // One deadline bounds every relay read the recipients need, so a stalled
   // relay delays a send once, not once per read.

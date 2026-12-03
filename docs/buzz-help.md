@@ -225,8 +225,7 @@ if that desktop app is up and running.
   is fine after `from:`, `to:` and `in:` before an `@name` or `#channel`
   (`from: @name`); write `from:people` and `from:agents` without one. A date that isn't
   one, such as `after:soon`, is searched as text, and the results say so. `ask:`
-  sends the query to your default agent as a new chat. With **Settings →
-  Appearance → Search this device as you type** on, search also finds
+  sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
   results arrive. Sorting a conversation's results by **Most recent** shows
@@ -278,7 +277,8 @@ if that desktop app is up and running.
   error and offers **Remove from Buzz anyway**. That takes the agent out of
   Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
-  defaults**, is one list every local agent on this device starts with. An
+  defaults**, is one list every local agent on this device except custom ACP
+  agents starts with. An
   agent's own list wins over it for a variable with the same name. **Restart
   agents** asks first, then reloads Buzz, which ends calls and turns in
   progress, so every local agent's next message starts it with the saved list.
@@ -295,6 +295,11 @@ if that desktop app is up and running.
   a section, or put the default text back in the editor for you to save.
 - **Sessions.** By default an agent starts a fresh conversation for each
   thread. Its settings can make it one per channel or one per community.
+- **Custom ACP agents** run the command you confirmed. A conversation a plugin
+  gave its own folder works there, and a change to a conversation's
+  instructions starts a new session on its next turn. The agent's **History**
+  tab replays a session only when the harness supports it. A custom ACP agent
+  starts with only its own environment list, never the device list.
 - **Auto models.** Some builds add choices such as **Auto Balanced** to the
   Model menu of Claude Code, Codex and Goose agents. Before each new turn, the build
   picks a model and thinking level for that message, and the turn's activity
@@ -419,6 +424,12 @@ Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
 Formatted Editing previews inline image syntax and keeps reference-style images
 as editable Markdown. Images that fail to load show their alt text or “Image
 unavailable”. Docs displays up to 50 previews per document.
+External images are hidden by default. Each placeholder shows the image's host.
+Choose **Show images** to load external images while viewing the doc or revision.
+Then choose **Always show images** to load them across Docs on this device.
+Choose **Open settings** in the confirmation toast or go to **Settings →
+Plugins → Docs** to switch off **Load external images automatically**. Buzz-hosted
+images load automatically.
 Use Markdown source to edit image URLs, alt text, and table cells.
 Agents can call `doc_help`, create and verify a Doc,
 post its returned reference, then update the same document on follow-ups. The execution

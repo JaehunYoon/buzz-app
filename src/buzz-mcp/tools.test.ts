@@ -567,6 +567,69 @@ it("refuses an everyone message over 128 words, or a brief over 50, on send but 
   expect(published).toHaveLength(3);
 });
 
+it("refuses invalid Mermaid diagrams before publishing and allows valid or quoted ones", async () => {
+  const { client, published } = fake(community);
+  const context = { channel: "chan", root };
+  const broken =
+    "```mermaid\nsequenceDiagram\n  Note over A: first; second\n```";
+  const valid =
+    "```mermaid\nsequenceDiagram\n  Note over A: first, second\n```";
+  const huge = `\`\`\`mermaid\nflowchart LR\n${Array.from({ length: 1000 }, (_, i) => `n${i}`).join("-->")}\n\`\`\``;
+
+  await expect(
+    callTool(client, context, "send", { text: broken, audience: "details" }),
+  ).rejects.toThrow(/Parse error on line 2[\s\S]*Nothing was published/);
+  await expect(
+    callTool(client, context, "send", {
+      text: "```mermaid\n\n```",
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Empty mermaid code block/);
+  await expect(
+    callTool(client, context, "send", { text: huge, audience: "details" }),
+  ).rejects.toThrow(/longer than the limit/);
+  // GFM footnote fences must match the client's GFM parser.
+  await expect(
+    callTool(client, context, "send", {
+      text: "See note[^1].\n\n[^1]:\n    ```mermaid\n    flowchart LR\n      A --> (\n    ```",
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "reply_in_subthread", {
+      parent: root,
+      text: broken,
+      audience: "details",
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "edit", { id: root, text: broken }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "notes_set", {
+      name: "diagram-note",
+      title: "Diagram",
+      text: broken,
+    }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  await expect(
+    callTool(client, context, "canvas_set", { content: broken }),
+  ).rejects.toThrow(/Parse error on line 2/);
+  expect(published).toHaveLength(0);
+
+  // Valid diagrams and broken syntax quoted in non-mermaid fences publish normally.
+  await callTool(client, context, "send", { text: valid, audience: "details" });
+  await callTool(client, context, "send", {
+    text: `\`\`\`\`markdown\n${broken}\n\`\`\`\``,
+    audience: "details",
+  });
+  await callTool(client, context, "send", {
+    text: "```text\nsequenceDiagram\n  Note over A: first; second\n```",
+    audience: "details",
+  });
+  expect(published).toHaveLength(3);
+});
+
 it("stamps each message with its session's context size, when known", async () => {
   const { client, published } = fake(community);
   const context = { channel: "chan", root };
