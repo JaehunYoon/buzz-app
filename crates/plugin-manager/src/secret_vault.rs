@@ -439,13 +439,10 @@ impl Root {
     }
 
     fn read_owner(&self, viewer: &str) -> Result<Option<OwnerFile>> {
-        self.read_owner_seen(viewer)?.1
-    }
-    /// What the owner's vault file is, and its contents. The fingerprint is
-    /// set even when the contents are invalid, so a change is still seen.
-    fn read_owner_seen(&self, viewer: &str) -> Result<(Fingerprint, Result<Option<OwnerFile>>)> {
-        let (seen, payload) = self.read_payload(viewer)?;
-        Ok((seen, payload.transpose().map_err(Error::Invalid)))
+        Ok(match self.read_payload(viewer)? {
+            None => None,
+            Some(payload) => Some(payload.map_err(Error::Invalid)?),
+        })
     }
 
     /// `viewer`'s vault, telling apart a file that was read but is positively
@@ -453,28 +450,22 @@ impl Root {
     fn read_payload(
         &self,
         viewer: &str,
-    ) -> Result<(
-        Fingerprint,
-        Option<std::result::Result<OwnerFile, &'static str>>,
-    )> {
+    ) -> Result<Option<std::result::Result<OwnerFile, &'static str>>> {
         let file = match open_nofollow(&self.owner_file(viewer), false, false) {
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok((Fingerprint::Absent, None))
-            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             other => other.map_err(io)?,
         };
         let bytes = match read_bounded(file, MAX_FILE) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == ErrorKind::FileTooLarge => {
-                return Ok((Fingerprint::Unknown, Some(Err("vault size"))))
+                return Ok(Some(Err("vault size")))
             }
             Err(error) => return Err(io(error)),
         };
-        let seen = Fingerprint::Bytes(digest(&[&bytes]));
         let Ok(owner) = serde_json::from_slice::<OwnerFile>(&bytes) else {
-            return Ok((seen, Some(Err("vault format"))));
+            return Ok(Some(Err("vault format")));
         };
-        Ok((seen, Some(owner.check(self.build, viewer).map(|()| owner))))
+        Ok(Some(owner.check(self.build, viewer).map(|()| owner)))
     }
 
     fn write_owner(&self, viewer: &str, owner: &OwnerFile) -> Result<()> {
@@ -829,7 +820,7 @@ impl Management<'_> {
     ) -> Result<()> {
         let lock = self.root.lock_file(&self.root.owner_lock(viewer), true)?;
         let _owner = Lock::take(lock.expect("created"), true)?;
-        let (_, Some(Ok(mut owner))) = self.root.read_payload(viewer)? else {
+        let Some(Ok(mut owner)) = self.root.read_payload(viewer)? else {
             return Ok(());
         };
         let before = owner.entries.len();
@@ -855,20 +846,56 @@ pub fn policies(slots: &[SecretSlot]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// An owner's vault file as one look at it found it. Any change to the file,
-/// its appearing or its going changes it; an unknown one never matches.
-#[derive(Clone, Copy, Debug)]
-pub enum Fingerprint {
-    Absent,
-    Bytes([u8; 32]),
+/// One slot's saved row as a form saw it, with the vault it was in: what a
+/// later save of that slot must still find. Other rows may change freely.
+/// A missing row is only what was observed under the vault's locks; the vault
+/// format doesn't authenticate which rows it lists.
+#[derive(Clone, Debug)]
+pub struct Fingerprint(Seen);
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Seen {
+    NoVault,
+    Vault {
+        /// The vault's ID and key check: a Reset or new key changes them.
+        vault: [u8; 32],
+        /// The row's policy, nonce and ciphertext; `None` when it has none.
+        row: Option<[u8; 32]>,
+    },
+    /// Couldn't be read; never matches.
     Unknown,
 }
 impl Fingerprint {
-    fn matches(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Absent, Self::Absent) => true,
-            (Self::Bytes(a), Self::Bytes(b)) => a == b,
-            _ => false,
+    /// `owner` as read: `None` when it was unreadable.
+    fn of(owner: Option<Option<&OwnerFile>>, namespace: &str, plugin: &str, slot: &str) -> Self {
+        Self(match owner {
+            None => Seen::Unknown,
+            Some(None) => Seen::NoVault,
+            Some(Some(owner)) => Seen::Vault {
+                vault: digest(&[
+                    owner.vault_id.as_bytes(),
+                    owner.key_check.nonce.as_bytes(),
+                    owner.key_check.ciphertext.as_bytes(),
+                ]),
+                row: owner
+                    .entries
+                    .iter()
+                    .find(|e| e.namespace == namespace && e.plugin == plugin && e.slot == slot)
+                    .map(|e| {
+                        digest(&[
+                            e.policy_hash.as_bytes(),
+                            e.nonce.as_bytes(),
+                            e.ciphertext.as_bytes(),
+                        ])
+                    }),
+            },
+        })
+    }
+    fn admits(&self, now: &Self) -> bool {
+        match (&self.0, &now.0) {
+            (Seen::Unknown, _) | (_, Seen::Unknown) => false,
+            // Another save made the first vault since; the row is still missing.
+            (Seen::NoVault, Seen::Vault { row: None, .. }) => true,
+            (seen, now) => seen == now,
         }
     }
 }
@@ -984,8 +1011,8 @@ impl Vault {
         })
     }
 
-    /// What `slot` holds under its current policy, and the owner's vault file
-    /// as it was. A saved row is authenticated with its key, which is then
+    /// What `slot` holds under its current policy, and what a save of it must
+    /// still find. A saved row is authenticated with its key, which is then
     /// dropped; nothing is created. An owner that has saved before is missing
     /// a row only while a save could add it; otherwise it's unreadable, so
     /// Reset is offered. Busy, signing out and the like are errors.
@@ -998,14 +1025,22 @@ impl Vault {
     ) -> Result<(SlotState, Fingerprint)> {
         let _admitted = self.admit()?;
         let Some(_owner) = self.owner(viewer, false, false)? else {
-            return Ok((SlotState::Missing, Fingerprint::Absent));
+            return Ok((
+                SlotState::Missing,
+                Fingerprint::of(Some(None), namespace, plugin, &slot.id),
+            ));
         };
-        let (seen, owner) = self.root.read_owner_seen(viewer)?;
-        let owner = match owner {
+        let owner = match self.root.read_owner(viewer) {
             Ok(owner) => owner,
-            Err(Error::Invalid(_)) => return Ok((SlotState::Unreadable, seen)),
+            Err(Error::Invalid(_)) => {
+                return Ok((
+                    SlotState::Unreadable,
+                    Fingerprint::of(None, namespace, plugin, &slot.id),
+                ))
+            }
             Err(error) => return Err(error),
         };
+        let seen = Fingerprint::of(Some(owner.as_ref()), namespace, plugin, &slot.id);
         let entry = owner.as_ref().and_then(|owner| {
             owner.entries.iter().find(|e| {
                 e.namespace == namespace
@@ -1065,9 +1100,9 @@ impl Vault {
         )
     }
 
-    /// [`Self::save`], refusing with Changed unless the owner's vault file is
-    /// still `expected`, and publishing only through `gate`, after every key
-    /// and file step but the rename.
+    /// [`Self::save`], refusing with Changed unless the slot's row and its
+    /// vault are still as `expected` saw them, and publishing only through
+    /// `gate`, after every key and file step but the rename.
     #[allow(clippy::too_many_arguments)]
     pub fn save_checked(
         &self,
@@ -1091,11 +1126,20 @@ impl Vault {
         }
         let _admitted = self.admit()?;
         let (_owner, lock) = self.owner(viewer, true, true)?.expect("created");
-        let (seen, owner) = self.root.read_owner_seen(viewer)?;
-        if expected.is_some_and(|expected| !expected.matches(&seen)) {
+        let owner = match self.root.read_owner(viewer) {
+            Err(Error::Invalid(what)) => Err(what),
+            other => Ok(other?),
+        };
+        let seen = Fingerprint::of(
+            owner.as_ref().ok().map(Option::as_ref),
+            namespace,
+            plugin,
+            &slot.id,
+        );
+        if expected.is_some_and(|expected| !expected.admits(&seen)) {
             return Err(Error::Changed);
         }
-        let (mut owner, kek) = match owner? {
+        let (mut owner, kek) = match owner.map_err(Error::Invalid)? {
             Some(owner) => {
                 let kek = self.read_key(viewer)?;
                 owner.verify(&kek)?;

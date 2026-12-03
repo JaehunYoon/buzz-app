@@ -1351,31 +1351,76 @@ async fn clear_and_reset_ask_the_main_view_to_read_again_when_they_really_end() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_save_refused_while_plugins_are_changing_can_be_tried_again_on_its_form() {
+async fn each_save_checks_the_form_afresh_and_holds_to_that_until_it_saves() {
     let f = fixture();
-    f.vault
-        .save(&f.viewer, &f.namespace, PLUGIN, &f.slot, b"old")
-        .unwrap();
+    // Another copy of Buzz, which retires none of this copy's forms.
+    let home = f.manager.storage_root().parent().unwrap().parent().unwrap();
+    let other = Manager::open_test(home, "test").unwrap();
+    let registry = f.manager.storage_root().join("registry.json");
+    let rewrite = || {
+        let copy = registry.with_extension("json.copy");
+        std::fs::copy(&registry, &copy).unwrap();
+        std::fs::rename(&copy, &registry).unwrap();
+    };
     let (session, context, mut answer) = f.request().await;
+    // While the form sits open: the registry is rewritten, the plugin is
+    // turned off and on again elsewhere, and another row is saved. With no
+    // credential saved for it, turning it off erased nothing.
+    rewrite();
+    other.change("disable", PLUGIN).unwrap();
+    other.change("enable", PLUGIN).unwrap();
+    f.vault
+        .save(&f.viewer, &"0".repeat(64), PLUGIN, &f.slot, b"elsewhere")
+        .unwrap();
     // Another copy of Buzz holds the registry lock past the form's short wait.
-    let registry = std::fs::OpenOptions::new()
+    let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(f.manager.storage_root().join("registry.lock"))
         .unwrap();
     #[allow(clippy::incompatible_msrv)] // `File` locking, as in the manager.
-    registry.lock().unwrap();
+    lock.lock().unwrap();
     assert_eq!(
         f.submit(&session, &context.token, "new").await,
         Err(String::from(Stale::Busy))
     );
-    assert_eq!(f.saved().as_deref(), Some(&b"old"[..]));
+    assert_eq!(f.saved(), None);
     assert!(answer.try_recv().is_err());
     #[allow(clippy::incompatible_msrv)]
-    registry.unlock().unwrap();
+    lock.unlock().unwrap();
+    // A new Save of the unchanged plugin is authorized afresh.
     f.submit(&session, &context.token, "new").await.unwrap();
     assert_eq!(answer.await.unwrap(), Ok(EntryOutcome::Saved));
     assert_eq!(f.saved().as_deref(), Some(&b"new"[..]));
+
+    // A change during the save refuses it, even back to the same bytes.
+    let (session, context, answer) = f.request().await;
+    f.keys.hold(true);
+    let saving = f.submit_task(&session, &context.token, "during");
+    f.key_waits(1).await;
+    rewrite();
+    f.keys.hold(false);
+    assert!(saving.await.unwrap().is_err());
+    assert!(answer.await.unwrap().is_err());
+    // So does this slot's credential being replaced while the form is open.
+    let (session, context, answer) = f.request().await;
+    f.vault
+        .save(&f.viewer, &f.namespace, PLUGIN, &f.slot, b"replaced")
+        .unwrap();
+    assert_eq!(
+        f.submit(&session, &context.token, "late").await,
+        Err(secret_vault::Error::Changed.to_string())
+    );
+    assert!(answer.await.unwrap().is_err());
+    // And the plugin being off when Save is pressed.
+    let (session, context, answer) = f.request().await;
+    other.change("disable", PLUGIN).unwrap();
+    assert!(f.submit(&session, &context.token, "late").await.is_err());
+    assert!(answer.await.unwrap().is_err());
+    other.change("enable", PLUGIN).unwrap();
+    assert!(f.submit(&session, &context.token, "late").await.is_err());
+    // Turning it off erased the saved one; nothing took its place.
+    assert_eq!(f.saved(), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
