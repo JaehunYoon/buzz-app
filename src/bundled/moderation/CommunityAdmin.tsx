@@ -512,7 +512,7 @@ function ChannelCreationSetting({
   community: string;
   disabled: boolean;
 }) {
-  const policy = useChannelCreation(community);
+  const { policy, readError, retry } = useChannelCreation(community);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const choose = async (next: string) => {
@@ -542,6 +542,16 @@ function ChannelCreationSetting({
       <p className="m-0 text-caption text-subtle">
         Everyone can still start DMs and chats.
       </p>
+      {readError && (
+        <div>
+          <p role="status" className="m-0 text-body-sm">
+            {readError}
+          </p>
+          <Button variant="ghost" size="sm" onClick={() => void retry()}>
+            Retry reading channel policy
+          </Button>
+        </div>
+      )}
       {error && (
         <p role="alert" className="m-0 text-body-sm">
           {error}

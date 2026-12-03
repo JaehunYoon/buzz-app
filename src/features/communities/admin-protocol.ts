@@ -172,7 +172,10 @@ export function communitySettingsCommand(
     kind: COMMUNITY_SETTINGS_KIND,
     content: "",
     created_at: now,
-    tags: [["channel_creation", creation]],
+    tags: [
+      ["channel_creation", creation],
+      ["client_nonce", crypto.randomUUID()],
+    ],
   };
 }
 

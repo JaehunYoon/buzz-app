@@ -10,7 +10,12 @@ import type { CommunityMembership } from "./membership";
 export type ChannelCreation = "members" | "maintainers";
 
 const TTL = 5 * 60_000;
-type Entry = { value?: ChannelCreation; at?: number; read?: Promise<void> };
+type Snapshot = Readonly<{
+  value?: ChannelCreation;
+  error?: string;
+  nextReadAt: number;
+}>;
+type Entry = { snapshot?: Snapshot; read?: Promise<boolean> };
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 const notify = () => {
@@ -24,32 +29,50 @@ export function channelCreationFromInfo(info: unknown): ChannelCreation {
     : "members";
 }
 
-/** Reads the policy unless a recent answer is held; a failed read keeps the last one. */
-export function loadChannelCreation(community: string, fresh = false) {
+function loadChannelCreation(
+  community: string,
+  fresh = false,
+): Promise<boolean> {
   const entry = entries.get(community) ?? {};
   entries.set(community, entry);
-  if (entry.read) return entry.read;
-  if (!fresh && entry.at !== undefined && Date.now() - entry.at < TTL)
-    return Promise.resolve();
+  if (entry.read) {
+    if (fresh)
+      return entry.read.then(() => loadChannelCreation(community, true));
+    return entry.read;
+  }
+  if (
+    !fresh &&
+    entry.snapshot &&
+    !entry.snapshot.error &&
+    Date.now() < entry.snapshot.nextReadAt
+  )
+    return Promise.resolve(true);
   entry.read = readPublicRelayInfo(community, AbortSignal.timeout(12_000), {
     fresh,
   })
     .then(
       (info) => {
-        entry.value = channelCreationFromInfo(info);
-        entry.at = Date.now();
+        entry.snapshot = {
+          value: channelCreationFromInfo(info),
+          nextReadAt: Date.now() + TTL,
+        };
+        return true;
       },
-      () => {},
+      () => {
+        const value = entry.snapshot?.value;
+        entry.snapshot = {
+          ...(value === undefined ? {} : { value }),
+          error: "Could not read who can create channels.",
+          nextReadAt: Date.now() + TTL,
+        };
+        return false;
+      },
     )
     .finally(() => {
       delete entry.read;
       notify();
     });
   return entry.read;
-}
-
-export function channelCreation(community: string | undefined) {
-  return community ? entries.get(community)?.value : undefined;
 }
 
 /** Sends the owner/admin kind 9037 change, then re-reads what the relay serves. */
@@ -63,7 +86,10 @@ export async function saveChannelCreation(
   }>(community, "settings", { channel_creation: value });
   if (!receipt.accepted)
     throw new Error(receipt.message || "The relay did not accept the change");
-  await loadChannelCreation(community, true);
+  if (!(await loadChannelCreation(community, true)))
+    throw new Error(
+      "The relay accepted the change, but its policy could not be refreshed.",
+    );
 }
 
 const subscribe = (listener: () => void) => {
@@ -71,12 +97,26 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
-/** The community's policy; `undefined` until its first read settles. */
 export function useChannelCreation(community: string | undefined) {
+  const snapshot = useSyncExternalStore(subscribe, () =>
+    community ? entries.get(community)?.snapshot : undefined,
+  );
   useEffect(() => {
     if (community) void loadChannelCreation(community);
   }, [community]);
-  return useSyncExternalStore(subscribe, () => channelCreation(community));
+  useEffect(() => {
+    if (!community || !snapshot) return;
+    const timer = setTimeout(
+      () => void loadChannelCreation(community),
+      Math.max(0, snapshot.nextReadAt - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [community, snapshot]);
+  return {
+    policy: snapshot?.value,
+    readError: snapshot?.error,
+    retry: () => community && loadChannelCreation(community, true),
+  };
 }
 
 /**
@@ -87,7 +127,7 @@ export function useSharedChannelCreation(
   community: string | undefined,
   membership: CommunityMembership | undefined,
 ): { allowed: boolean; reason?: string } {
-  const policy = useChannelCreation(community);
+  const { policy } = useChannelCreation(community);
   const self = useSyncExternalStore(
     membership?.subscribe ?? subscribe,
     () => membership?.snapshot().self,
