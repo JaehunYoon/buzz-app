@@ -20111,11 +20111,16 @@ it("removes a spent timer whose last task ran across the move to the community",
       },
     },
   });
-  // The task starts while its attention is here; the owner moves it.
+  // The task starts while its attention is here; the owner moves it, and
+  // a move back is refused meanwhile.
   f.run.mockImplementationOnce(async () => {
     await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
       migrated: true,
     });
+    await f.seed("interest/bad", { type: "interest", instructions: "" });
+    await expect(f.service.revertAttention(bot)).rejects.toThrow(
+      "Fix or remove its unreadable attention",
+    );
   });
   await vi.advanceTimersByTimeAsync(60_000);
   await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
@@ -20546,6 +20551,57 @@ it("deletes what only the community holds when a move prunes, watches before the
   expect(Object.keys(f.service.find(bot)?.attention ?? {})).toEqual([
     "interest/default",
   ]);
+});
+
+it("deletes a community-only watch before the unreadable Interest it names when a prune replaces it", async () => {
+  const f = await relayAttentionSetup({
+    device: {
+      "interest/bad": {
+        slug: "interest/bad",
+        value: { type: "interest", instructions: "Here." },
+        modifiedAt: 1,
+      },
+    },
+  });
+  await f.seed("interest/bad", {
+    type: "interest",
+    instructions: "",
+  } as AttentionValue);
+  await f.seed("watch/there", { ...chat["watch/chat"], interest_id: "bad" });
+  const shown = await f.service.migrateAttention(bot);
+  await expect(
+    f.service.migrateAttention(bot, { prune: shown.heads }),
+  ).resolves.toMatchObject({ migrated: true });
+  // A failure after any write leaves no watch without its Interest.
+  const d = (event: RelayEvent) => event.tags.find((t) => t[0] === "d")?.[1];
+  expect(f.ownerWrites.slice(0, 2).map(d)).toEqual([
+    await attentionD(f.home, "watch/there"),
+    await attentionD(f.home, "interest/bad"),
+  ]);
+});
+
+it("adopts nothing that would leave its community over a limit", async () => {
+  const watch = { ...chat["watch/chat"], interest_id: "default" };
+  const f = await relayAttentionSetup({
+    device: {
+      "interest/default": {
+        slug: "interest/default",
+        value: { type: "interest", instructions: "Here." },
+        modifiedAt: 1,
+      },
+      "watch/mine": { slug: "watch/mine", value: watch, modifiedAt: 1 },
+    },
+  });
+  await f.seed("interest/default", { type: "interest", instructions: "Here." });
+  for (let n = 0; n < 250; n++)
+    await f.seed(`watch/w${String(n).padStart(3, "0")}`, watch);
+  const shown = await f.service.migrateAttention(bot);
+  expect(shown.migrated).toBe(false);
+  // Adding this device's watch would put 251 there.
+  await expect(
+    f.service.migrateAttention(bot, { adopt: shown.heads }),
+  ).rejects.toThrow("251 watches in its community, over the limit of 250");
+  expect(f.ownerWrites).toHaveLength(0);
 });
 
 it("prunes only the objects named, at the heads the owner saw, so one added or changed since stays", async () => {

@@ -10075,12 +10075,8 @@ export class AgentsService extends Service implements Agents {
   }
   async revertAttention(key: AgentKey) {
     await this.change(key, async (saved) => {
-      // In its turn: a move queued ahead of this one may have just set them.
-      this.attentionRefusals.delete(key);
-      this.attentionVerified.delete(key);
-      this.attentionMoved.delete(key);
-      if (!saved) throw new Error("No such agent on this device");
-      if (saved.attentionStorage !== "relay") return saved;
+      // Its attention is on this device already: nothing to move back.
+      if (saved?.attentionStorage !== "relay") return saved as AgentRecord;
       // `attention` mirrors the community's set while this session's read of
       // it is live. A live set that arrived just now may not be mirrored
       // yet, so read the set once more and keep that as the device's.
@@ -10101,6 +10097,11 @@ export class AgentsService extends Service implements Agents {
         throw new Error(
           `Fix or remove its unreadable attention in its community first: ${skipped.join(", ")}`,
         );
+      // Only once it moves back, in its turn: a refused revert keeps what a
+      // move queued ahead of it just set.
+      this.attentionRefusals.delete(key);
+      this.attentionVerified.delete(key);
+      this.attentionMoved.delete(key);
       const { attentionStorage: _, ...rest } = fresh;
       return rest;
     });

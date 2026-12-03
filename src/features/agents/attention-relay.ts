@@ -778,31 +778,66 @@ export async function moveAttention(
   if (choice ? !sameSnapshot(choice.snapshot, snapshot) : differs)
     return refused;
   if (choice?.use === "community" && first.skipped.length) return refused;
+  // Interests a watch here names stay, even when only the relay holds them.
+  const named = namedInterests(attention);
+  const onlyThere =
+    choice?.use === "device"
+      ? [
+          ...Object.keys(before.attention),
+          ...Object.keys(before.skipped),
+        ].filter((slug) => !attention[slug] && !named.has(slug))
+      : [];
+  // A writer refuses a change over a limit (NIP-AP Limits): count what the
+  // community holds once the move is done, before anything is written.
+  const after = new Map<string, AttentionValue>();
+  for (const [slug, object] of Object.entries(before.attention))
+    after.set(slug, object.value);
+  for (const [slug, object] of Object.entries(before.skipped))
+    if (object.problem.startsWith("Over the limit"))
+      after.set(slug, object.value as AttentionValue);
+  for (const slug of onlyThere) after.delete(slug);
+  for (const [slug, object] of Object.entries(attention))
+    if (choice?.use === "device" || !after.has(slug))
+      after.set(slug, object.value);
+  const counts = { Interests: 0, watches: 0 };
+  for (const value of after.values()) counts[group(value)]++;
+  for (const [kind, count] of Object.entries(counts))
+    if (count > OBJECT_LIMIT)
+      throw new AttentionError(
+        "invalid",
+        `The move would leave ${count} ${kind} in its community, over the limit of ${OBJECT_LIMIT}; remove some first`,
+      );
   if (choice?.use === "device") {
-    // A record it can't read under a slug this device holds: delete that
-    // head first, so the add below restores this device's value over it.
-    // Each at the head the owner saw, as every write below: the set is
-    // not read again in between.
-    const replaced = Object.keys(attention)
-      .filter((slug) => before.skipped[slug])
+    // First every watch only the relay holds, then each record it can't
+    // read under a slug this device holds, so no watch is left without its
+    // Interest (NIP-AP removes watches first). A replaced record's head is
+    // deleted so the add below restores this device's value over it. Each
+    // at the head the owner saw, as every write below: the set is not read
+    // again in between.
+    const removed = [
+      ...onlyThere.filter((slug) => !slug.startsWith("interest/")),
+      ...Object.keys(attention).filter((slug) => before.skipped[slug]),
+    ]
       .map((slug) => ({ slug, value: null }))
       .sort((a, b) => rank(a) - rank(b) || (a.slug < b.slug ? -1 : 1));
-    if (replaced.length) {
-      await publishChanges(io, before, replaced);
-      const gone = new Set(replaced.map(({ slug }) => slug));
+    if (removed.length) {
+      await publishChanges(io, before, removed);
+      const gone = new Set(removed.map(({ slug }) => slug));
       const keep = <T>(record: Readonly<Record<string, T>>) =>
         Object.fromEntries(
           Object.entries(record).filter(([slug]) => !gone.has(slug)),
         );
       before = {
         ...before,
+        attention: keep(before.attention),
         skipped: keep(before.skipped),
         heads: keep(before.heads),
+        // A deleted head is no longer live, so it no longer counts.
+        count:
+          before.count - [...gone].filter((slug) => before.heads[slug]).length,
       };
     }
   }
-  // Interests a watch here names stay, even when only the relay holds them.
-  const named = namedInterests(attention);
   const changes: AttentionEdit[] = [
     ...Object.values(attention)
       .filter(({ slug, value }) => {
@@ -812,11 +847,9 @@ export async function moveAttention(
         return !there || !sameValue(there.value, value);
       })
       .map(({ slug, value }) => ({ slug, value })),
-    ...(choice?.use === "device"
-      ? [...Object.keys(before.attention), ...Object.keys(before.skipped)]
-          .filter((slug) => !attention[slug] && !named.has(slug))
-          .map((slug) => ({ slug, value: null }))
-      : []),
+    ...onlyThere
+      .filter((slug) => slug.startsWith("interest/"))
+      .map((slug) => ({ slug, value: null })),
   ];
   changes.sort((a, b) =>
     rank(a) !== rank(b) ? rank(a) - rank(b) : a.slug < b.slug ? -1 : 1,
