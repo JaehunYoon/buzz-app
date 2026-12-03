@@ -774,14 +774,6 @@ function ThreadMessages({
     else if (resolvedRoot)
       markThreadRoot(session.scope, channelId, resolvedRoot, true);
   }, [rootMissing, resolvedRoot, session.scope, channelId, messageId]);
-  // `messageId` is the message this reader settled on: a reply selected in
-  // the shown thread is confirmed under its root only once retarget agrees.
-  // Each routed selection reports again, even one leaving both unchanged: a
-  // fresh visit to the message already shown has its own record to verify.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: navigation changes only once a routed selection is confirmed.
-  useEffect(() => {
-    if (resolvedRoot) reportRoot.current?.(resolvedRoot, messageId);
-  }, [resolvedRoot, messageId, navigation]);
   // Read the current root only when sharing; paging must not invalidate every reply row.
   const getThreadRoot = useCallback(() => {
     const current = view.snapshot();
@@ -1209,15 +1201,20 @@ function ThreadMessages({
     navigation?.target.kind === "conversation" &&
     navigation.target.threadRootId === messageId;
   const verifiedRoot = useCallback(() => {
-    const { rootVerified, root, target, targetStatus } = view.snapshot();
+    const { rootVerified, root, target, targetStatus, replies } =
+      view.snapshot();
     if (!rootVerified || !root || root.delivery || root.threadRootId)
       return undefined;
     if (root.id === messageId) return root.id;
+    // Ordinary readers have no exact-target slot; their admitted reply is
+    // the evidence. Exact readers must confirm their independently read target.
     if (
-      targetStatus === "ready" &&
-      target?.id === messageId &&
-      target.threadRootId === root.id &&
-      !target.delivery
+      targetStatus === undefined
+        ? replies.some((reply) => reply.id === messageId && !reply.delivery)
+        : targetStatus === "ready" &&
+          target?.id === messageId &&
+          target.threadRootId === root.id &&
+          !target.delivery
     )
       return root.id;
   }, [view, messageId]);
@@ -1238,9 +1235,17 @@ function ThreadMessages({
     )
       linkNavigation.complete({ status: "opened" });
   }, [linkNavigation, offeringLink, snapshot.status, snapshot.targetStatus]);
+  // A displayed root may be resumed or its selected reply still unconfirmed.
+  // Use the reader's proof for both, just as the link offer does. Projected
+  // inline visits leave resolution to that offer, not host canonicalization.
+  const confirmedRoot = verifiedRoot();
+  // Each settled routed selection reports again, even for the same message:
+  // a fresh visit has its own record to verify. Retarget retains the previous
+  // navigation until the reader confirms the new selection.
   useEffect(() => {
-    if (resolvedRoot && !linkNavigation) reportRoot.current?.(resolvedRoot);
-  }, [resolvedRoot, linkNavigation]);
+    if (confirmedRoot && !linkNavigation && !navigation?.signal.aborted)
+      reportRoot.current?.(confirmedRoot, messageId);
+  }, [confirmedRoot, messageId, navigation, linkNavigation]);
   // Ordinary opens are positioned, not revealed; so is a return to a saved place.
   const positionedVisit = rootTarget || returning;
   // Reopening an already-shown thread selects nothing new, so its reader needs

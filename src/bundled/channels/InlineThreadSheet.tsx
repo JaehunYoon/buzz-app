@@ -115,6 +115,7 @@ export function InlineThreadSheet({
   rootId,
   messageId,
   linkNavigation,
+  navigation,
   tall,
   seen,
   close,
@@ -135,6 +136,8 @@ export function InlineThreadSheet({
   /** The reply a link named, which the thread opens at. */
   messageId?: string | undefined;
   linkNavigation?: PageNavigation | undefined;
+  /** The addressed thread visit, independent of inline placement. */
+  navigation?: PageNavigation | undefined;
   /** A layer sits over it: it grows to fit that layer until it closes. */
   tall: boolean;
   /** Records that the viewer has been shown the intro. */
@@ -143,9 +146,8 @@ export function InlineThreadSheet({
   close(): void;
   /** Moves the thread to a side-pane tab. */
   moveToTab(): void;
-  /** The thread's verified root, which a link to one of its replies names
-   * only once the reply is read. */
-  onResolvedRoot?: ((rootId: string) => void) | undefined;
+  /** The thread's verified root and the message the reader confirmed under it. */
+  onResolvedRoot?: ((rootId: string, messageId: string) => void) | undefined;
 }) {
   const view = useComposerScope();
   const dock = useComposerDock(view?.handle);
@@ -219,6 +221,7 @@ export function InlineThreadSheet({
                     messageId={messageId ?? rootId}
                     revealSelected={messageId !== undefined}
                     linkNavigation={linkNavigation}
+                    navigation={navigation}
                     focusRequest={focusRequest}
                     onResolvedRoot={onResolvedRoot}
                     threadRootId={rootId}
