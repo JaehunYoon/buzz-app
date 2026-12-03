@@ -725,7 +725,9 @@ export type AgentWake = Readonly<{
    * `A-Z a-z 0-9 . _ : -`). A guarded wake with one reaches the agent once
    * per occurrence, however often it is sent again, including across a
    * restart. It is only ever sent keyed: to an agent whose type cannot do
-   * that, it drops as `unsupported` and stays the plugin's to retry. */
+   * that, it drops as `unsupported` and stays the plugin's to retry. A drop as
+   * `conflict` is permanent: the occurrence was never delivered and cannot
+   * be, so stop retrying it and tell the owner. */
   occurrence?: string;
 }>;
 /** The conversation a self-handoff came from: no channel for a watch's or
@@ -1161,8 +1163,11 @@ export type Delivery<Config = unknown> = Readonly<{
    * `accepted` for it until a receipt proves the input reached a turn, and the
    * plugin keeps the occurrence to retry. `unsupported`: the recipient was sent
    * nothing; `pending`: it was admitted but is not yet running; `unavailable`:
-   * the outcome is unknown. */
-  dropWake?(reason: "unsupported" | "pending" | "unavailable"): void;
+   * the outcome is unknown; `conflict`: its key can never settle (it belongs
+   * to another thread or other input), so it is never sent again. */
+  dropWake?(
+    reason: "unsupported" | "pending" | "unavailable" | "conflict",
+  ): void;
   /** A newer acknowledged request owns this turn's activity; hide this message's
    * bubble without claiming success or changing the execution outcome. */
   superseded?(): void;
@@ -2188,7 +2193,8 @@ export type Agents = {
             | "unavailable"
             | "refused"
             | "unsupported"
-            | "pending";
+            | "pending"
+            | "conflict";
         }
     >
   >;

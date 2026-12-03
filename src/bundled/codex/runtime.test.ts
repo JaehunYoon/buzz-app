@@ -167,6 +167,7 @@ function keyedPeer(
     capabilities,
     disposition: "started" as "started" | "pending",
     loseReply: false,
+    refuse: undefined as string | undefined,
     receipt: "matching" as "matching" | "missing" | "foreign",
     inputs: [] as string[],
     unkeyed: [] as string[],
@@ -369,6 +370,10 @@ function fixture(
         peer &&
         (request.method === "turn/start" || request.method === "turn/steer")
       ) {
+        if (peer.refuse) {
+          emit({ id: request.id, error: { message: peer.refuse } });
+          return;
+        }
         const receipt = peer.admit(
           request.method,
           params,
@@ -5065,6 +5070,119 @@ describe("keyed plugin wakes", () => {
     expect(resent).toEqual(sent);
     expect(peer.inputs).toHaveLength(1);
     expect(peer.unkeyed).toEqual([]);
+  });
+
+  it("keeps a key Codex says belongs to another thread unsent, and says so", async () => {
+    peer = keyedPeer();
+    peer.refuse = "idempotency key `k` belongs to thread other-thread";
+    const f = fixture();
+    const first = keyed(f);
+    await f.runtime.run(first.delivery);
+    await vi.waitFor(() =>
+      expect(first.dropWake).toHaveBeenCalledWith("conflict"),
+    );
+    expect(first.accepted).not.toHaveBeenCalled();
+    expect(f.runtime.sessions(pubkey).map((view) => view.status)).toContain(
+      "Needs attention",
+    );
+    const sent = wakes(f).length;
+    peer.refuse = undefined;
+    const again = keyed(f);
+    await f.runtime.run(again.delivery);
+    await vi.waitFor(() =>
+      expect(again.dropWake).toHaveBeenCalledWith("conflict"),
+    );
+    expect(wakes(f)).toHaveLength(sent);
+    expect(peer.inputs).toEqual([]);
+  });
+
+  it("fails closed rather than keying a wake to a fresh thread", async () => {
+    peer = keyedPeer();
+    peer.loseReply = true;
+    const persisted = memoryStorage();
+    const before = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      persisted,
+    );
+    const first = keyed(before);
+    await before.runtime.run(first.delivery);
+    await vi.waitFor(() => expect(first.dropWake).toHaveBeenCalled());
+    before.runtime.dispose();
+    for (const name of persisted.keys())
+      if (name.startsWith("buzz.codex.sessions")) persisted.set(name, null);
+
+    peer.loseReply = false;
+    const after = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      persisted,
+    );
+    const retry = keyed(after);
+    await after.runtime.run(retry.delivery);
+    await vi.waitFor(() =>
+      expect(retry.dropWake).toHaveBeenCalledWith("conflict"),
+    );
+    expect(retry.accepted).not.toHaveBeenCalled();
+    expect(after.sent.filter((wire) => wire.method === "thread/start")).toEqual(
+      [],
+    );
+    expect(wakes(after)).toEqual([]);
+    expect(peer.inputs).toHaveLength(1);
+  });
+
+  it("retries a steer as the same steer after a restart", async () => {
+    peer = keyedPeer();
+    const persisted = memoryStorage();
+    const before = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      persisted,
+    );
+    await before.runtime.run(before.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(before.starts()).toHaveLength(1));
+    peer.loseReply = true;
+    const first = keyed(before);
+    await before.runtime.run(first.delivery);
+    await vi.waitFor(() =>
+      expect(first.dropWake).toHaveBeenCalledWith("unavailable"),
+    );
+    before.runtime.dispose();
+
+    peer.loseReply = false;
+    const after = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      persisted,
+    );
+    const retry = keyed(after);
+    await after.runtime.run(retry.delivery);
+    await vi.waitFor(() => expect(retry.accepted).toHaveBeenCalledOnce());
+    const [steered] = wakes(before).filter((p) => "expectedTurnId" in p);
+    expect(wakes(after)).toEqual([steered]);
+    expect(peer.inputs).toHaveLength(1);
+    // Only the owner's own mention, which carries no key.
+    expect(peer.unkeyed).toEqual(["turn/start"]);
   });
 
   it("sends two occurrences under two keys", async () => {

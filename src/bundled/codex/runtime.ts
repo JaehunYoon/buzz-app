@@ -13,8 +13,9 @@ import {
 } from "../../features/agent-harness/session-scope";
 import { openVoice } from "./voice";
 import {
-  type KeyedMethod,
-  type KeyedPayload,
+  type KeyedSend,
+  keyedRecord,
+  keyedStoreKey,
   sendKeyed,
   wakeKey,
 } from "./keyed-wake";
@@ -264,7 +265,13 @@ type Request = {
   /** Why a wake ran without the gateway, for its Activity status. */
   gatewayFallback?: Delivery["gatewayFallback"];
 };
+type StartReply = {
+  turn?: { id: string };
+  receipt?: { executionTurnId?: string };
+};
 class WakeUndelivered extends Error {}
+/** A keyed wake that cannot go where its key says: it fails closed. */
+class KeyedConflict extends Error {}
 type TextRequest = Request & { event: EventData; adopted?: never };
 /** `at` is when the binding last took in a message or ended a turn; bindings
  * saved before it existed have none. `tools` is the `addedKey` of the
@@ -3174,14 +3181,11 @@ export class CodexRuntime {
               );
               const steered =
                 wakeId && threadId
-                  ? this.sendKeyedWake(
-                      request,
-                      active.rpc,
-                      "turn/steer",
-                      wakeId,
-                      { threadId, expectedTurnId: active.turnId },
-                      { input: steerInput, settings: {} },
-                    ).then((sent) => {
+                  ? this.sendKeyedWake(request, active.rpc, key, wakeId, {
+                      method: "turn/steer",
+                      routing: { threadId, expectedTurnId: active.turnId },
+                      payload: { input: steerInput, settings: {} },
+                    }).then((sent) => {
                       if (!sent) throw new WakeUndelivered();
                     })
                   : active.rpc.request("turn/steer", {
@@ -3240,7 +3244,7 @@ export class CodexRuntime {
               // A refused steer took nothing in, so its notes are the next turn's.
               if (error instanceof Refused) restoreNotes(request);
               if (request.wake?.keyed) {
-                request.dropWake?.("unavailable");
+                this.dropKeyed(request, key, error);
                 request.failActivity(message(error));
                 request.answered();
                 return;
@@ -4537,26 +4541,42 @@ export class CodexRuntime {
   private async sendKeyedWake<T>(
     request: Request,
     rpc: AppServer,
-    method: KeyedMethod,
+    sessionKey: string,
     key: string,
-    routing: { threadId: string } & Record<string, unknown>,
-    payload: KeyedPayload,
+    send: KeyedSend,
   ) {
     const { outcome, response } = await sendKeyed<T>({
       rpc,
-      method,
       key,
-      routing,
-      payload,
+      send,
       store: this.storage,
-      storeKey: `buzz.codex.keyed-wake.v1:${request.agent.key}:${key}`,
+      storeKey: keyedStoreKey(request.agent.key, key),
     });
     if (outcome.status === "delivered") {
       request.accepted?.();
       return response;
     }
-    request.dropWake?.(outcome.reason);
+    if (outcome.reason === "conflict")
+      this.dropKeyed(
+        request,
+        sessionKey,
+        new KeyedConflict(outcome.detail ?? "The wake's key conflicts"),
+      );
+    else request.dropWake?.(outcome.reason);
     return undefined;
+  }
+  /** Drops a keyed wake: a conflict is permanent and shown to the owner, any
+   * other failure leaves its outcome unknown and the wake retryable. */
+  private dropKeyed(request: Request, sessionKey: string, error: unknown) {
+    if (error instanceof KeyedConflict) {
+      request.dropWake?.("conflict");
+      this.status(
+        request.agent.key,
+        sessionKey,
+        "Needs attention",
+        `A plugin's wake was not delivered and will not be retried: ${error.message}`,
+      );
+    } else request.dropWake?.("unavailable");
   }
   /** A thread's key in its saved prompts. */
   private promptKey(threadId: string) {
@@ -4632,6 +4652,15 @@ export class CodexRuntime {
     signal.throwIfAborted();
     const saved = entry.saved[key];
     const existing = resumable(saved, agent.protection);
+    const wakeId = wakeKey(request.wake);
+    const claimed = wakeId
+      ? (await keyedRecord(this.storage, keyedStoreKey(agent.key, wakeId)))
+          ?.routing.threadId
+      : undefined;
+    const claimLost = () =>
+      new KeyedConflict(
+        `The wake is keyed to thread ${claimed}, which this conversation no longer has`,
+      );
     const prepared = await this.prepare(
       rpc,
       agent,
@@ -4665,6 +4694,8 @@ export class CodexRuntime {
       const same =
         existing?.workspace === workspace && (existing.tools ?? "") === tools;
       const resuming = same && this.keepsSections(existing?.sections, base);
+      if (claimed && !(resuming && existing?.threadId === claimed))
+        throw claimLost();
       /** The Buzz session a gateway thread runs under. */
       let binding = resuming ? existing.gateway : undefined;
       // The whole table replaces the provider's headers on every start and
@@ -4736,6 +4767,7 @@ export class CodexRuntime {
           })
           .catch(async (error) => {
             missing(error);
+            if (claimed) throw claimLost();
             fresh = true;
             // A lost thread is a new Buzz session.
             bind("new_generation");
@@ -5129,15 +5161,12 @@ export class CodexRuntime {
           ...startSettings
         } = turnParams;
         const starting = wakeId
-          ? this.sendKeyedWake<{ turn: { id: string } }>(
-              request,
-              rpc,
-              "turn/start",
-              wakeId,
-              { threadId: active.threadId },
-              { input: startInput, settings: startSettings },
-            )
-          : rpc.request<{ turn: { id: string } }>("turn/start", turnParams);
+          ? this.sendKeyedWake<StartReply>(request, rpc, key, wakeId, {
+              method: "turn/start",
+              routing: { threadId: active.threadId },
+              payload: { input: startInput, settings: startSettings },
+            })
+          : rpc.request<StartReply>("turn/start", turnParams);
         const turn = await starting.catch(async (error: unknown) => {
           if (error instanceof Refused) {
             if (!active.turnId) turnMayBeRunning = false;
@@ -5151,7 +5180,6 @@ export class CodexRuntime {
         });
         if (!turn) {
           request.answered();
-          this.status(agent.key, key, "Idle");
           active.finished = true;
           ready();
           return;
@@ -5161,7 +5189,10 @@ export class CodexRuntime {
             request.unaddressed ? undefined : request.conversation.channelId,
             request.solo ? request.canvas : NO_PROJECT,
           );
-        active.turnId = turn.turn.id;
+        // A key first sent as a steer answers with the turn that holds it.
+        const startedTurn = turn.turn?.id ?? turn.receipt?.executionTurnId;
+        if (!startedTurn) throw new Error("Codex did not name the turn");
+        active.turnId = startedTurn;
         this.keepShown(threadId, request, [
           ...shown,
           ...(request.wake ? [] : [request.event.id]),
@@ -5249,7 +5280,7 @@ export class CodexRuntime {
       }
     } catch (error) {
       turnFailed = true;
-      if (request.wake?.keyed) request.dropWake?.("unavailable");
+      if (request.wake?.keyed) this.dropKeyed(request, key, error);
       // Refused before any turn began, it took nothing in.
       if (error instanceof Refused && !active.turnId) restoreNotes(request);
       const ended = active.finished;
