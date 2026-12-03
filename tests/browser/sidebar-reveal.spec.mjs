@@ -449,10 +449,16 @@ for (const row of ["6", "5"])
 test("a click on the held Team row lands on it while the row still slides", async ({
   page,
 }) => {
-  await heldThroughSlide(page, "5", true);
+  await heldThroughSlide(page, "5", "click");
 });
 
-async function heldThroughSlide(page, row, press = false) {
+test("a drag that starts on the held Team row during a slide ends the hold", async ({
+  page,
+}) => {
+  await heldThroughSlide(page, "5", "drag");
+});
+
+async function heldThroughSlide(page, row, press) {
   await open(page);
   await update(page, { mounted: true, anchored: true, animated: true });
   const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
@@ -521,7 +527,16 @@ async function heldThroughSlide(page, row, press = false) {
   await expect(sidebar.locator("[data-pointer-held]")).toHaveCount(1);
   expect(await under()).toBe(row);
 
-  if (press) {
+  if (press === "drag") {
+    // Team starts a drag past 6 px. The drag owns the pointer from there.
+    await page.mouse.down();
+    await page.mouse.move(point.x, point.y + 8, { steps: 4 });
+    await settle(page);
+    await expect(sidebar.locator("[data-pointer-held]")).toHaveCount(0);
+    await page.mouse.up();
+    return;
+  }
+  if (press === "click") {
     // The slide goes on between the press and the release. The click still
     // lands on the row that the press began on.
     await sidebar.evaluate((viewport) => {
@@ -536,6 +551,8 @@ async function heldThroughSlide(page, row, press = false) {
       );
     });
     await page.mouse.down();
+    // Team still treats a move of this length as a click.
+    await page.mouse.move(point.x, point.y + 5, { steps: 2 });
     await sidebar.evaluate((viewport) => {
       for (const moved of viewport.querySelectorAll("[data-moving]")) {
         for (const slide of moved.getAnimations()) slide.currentTime = 110;

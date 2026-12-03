@@ -379,7 +379,8 @@ export function sidebarScrollAnchor(
       press &&
       !pointerDown &&
       next &&
-      Math.hypot(next.x - press.x, next.y - press.y) > 4
+      // Team starts a drag past 6 px. A shorter move is still a click.
+      Math.hypot(next.x - press.x, next.y - press.y) > 6
     ) {
       dragged();
       return;

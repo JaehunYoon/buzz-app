@@ -235,20 +235,21 @@ it("lets the top of the list stay in view once the pointer is beside the rows or
   const dragged = pointerList({ at: 2 });
   dragged.point(120, 220);
   dragged.press(120, 220);
-  dragged.move(120, 226);
+  dragged.move(120, 227);
   dragged.state.added = 40;
   dragged.anchor.refresh();
   expect(dragged.adjustments).toEqual([]);
   dragged.anchor.dispose();
 });
 
-it("holds the hovered row through a click that stays in place", () => {
+it("holds the hovered row through a click that moves less than a drag", () => {
   const { state, adjustments, anchor, point, press, move } = pointerList({
     at: 2,
   });
   point(120, 220);
   press(120, 220);
-  move(121, 221);
+  // Team still treats a move of this length as a click.
+  move(120, 226);
   state.added = 40;
   anchor.refresh();
   expect(adjustments).toEqual([40]);
