@@ -2758,7 +2758,11 @@ export class CodexRuntime {
       (!communityTarget ||
         (!nextCommunityTurn &&
           (activeCommunityTurn?.finished || activeCommunityTurn?.stopped)) ||
-        communityLane.voice?.signal.aborted ||
+        (communityLane.voice &&
+          (communityLane.voice.signal.aborted ||
+            request.conversation.channelId !==
+              communityTarget.conversation.channelId ||
+            request.replyRoot !== communityTarget.replyRoot)) ||
         communityLane.voiceOpening ||
         communityTarget.unaddressed ||
         (request.model && request.model !== targetModel) ||
