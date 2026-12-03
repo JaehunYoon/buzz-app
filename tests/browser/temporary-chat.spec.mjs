@@ -223,6 +223,14 @@ test("a temporary chat stacks on the inline thread it opens from, and its detail
   const thread = page.getByRole("dialog", { name: "Thread" });
   const replyRow = thread.locator(`[data-message-id="${answer.id}"]`);
   await expect(replyRow).toBeVisible();
+  const caption = thread.getByRole("textbox", {
+    name: "Reply to thread",
+    exact: true,
+  });
+  await caption.click();
+  await caption.press("ControlOrMeta+b");
+  await page.keyboard.type("Existing caption");
+  await caption.press("ControlOrMeta+b");
   await hoverMessage(replyRow);
   await replyRow
     .getByRole("button", { name: "More message actions", exact: true })
@@ -280,6 +288,7 @@ test("a temporary chat stacks on the inline thread it opens from, and its detail
     name: /Forwarded message from Honey/,
   });
   await expect(staged).toBeVisible();
+  await expect(caption.locator("strong")).toHaveText("Existing caption");
   await expect(staged).toContainText(
     "Drill needs a staging snapshot and 15 minutes with on-call.",
   );

@@ -177,6 +177,29 @@ it("stages the reply as an attributed forward card in the source thread without 
   });
 });
 
+it("keeps the existing forwarded card when the thread draft already has one", async () => {
+  const session = makeSession();
+  const key = `draft:${sourceChannel}:thread:${root}`;
+  const draft = {
+    text: "First update",
+    forward: {
+      version: 1,
+      origin: "https://relay.test",
+      channelId: chatId,
+      id: reply,
+    },
+  };
+  writeView(scope, key, draft);
+  await clickPostBack(session, {
+    version: 1,
+    kind: "conversation",
+    channelId: sourceChannel,
+    scope: { communityOrigin: "https://relay.test", viewer },
+  });
+  expect(readView(scope, key, null)).toEqual(draft);
+  expect(await screen.findByText(/Remove the forwarded message/)).toBeVisible();
+});
+
 it("stays on the already-open inline thread when posting back from over it", async () => {
   const session = makeSession();
   const draftKey = `draft:${sourceChannel}:thread:${root}`;

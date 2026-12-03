@@ -22,6 +22,7 @@ import {
 } from "../../features/messages/composer-overlay";
 import { ComposerSheet } from "../../features/messages/ComposerSheet";
 import type { ForwardReference } from "../../features/messages/forward-clipboard";
+import { flushPendingDraft } from "../../features/messages/MessageComposer";
 import { mentionDraft } from "../../features/messages/mention-draft";
 import type { Navigation } from "../../features/navigation/controller";
 import { ChannelLifecycleUnconfirmed } from "../../features/relay/channel-lifecycle";
@@ -45,7 +46,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import referenceStyles from "../../shared/InlineReference.module.css";
-import { readView, writeView } from "../../shared/view-state";
+import { readView, replaceView, viewRevision } from "../../shared/view-state";
 import { ChannelBody } from "./ChannelBody";
 import { useLifecycleOffer } from "./useLifecycleOffer";
 import styles from "./TemporaryChat.module.css";
@@ -233,16 +234,26 @@ export function PostBackMenuItem({
       return;
     }
     const key = `draft:${source.channelId}:thread:${source.rootId}`;
-    const { document: _, ...saved } = mentionDraft(
-      readView<unknown>(scope, key, ""),
-    );
+    if (!flushPendingDraft(scope, key)) {
+      notify("The thread’s draft couldn’t be saved. Try again.", "error");
+      return;
+    }
+    const revision = viewRevision(scope, key);
+    const saved = mentionDraft(readView<unknown>(scope, key, ""));
+    if (saved.forward) {
+      notify(
+        "Remove the forwarded message in the thread draft before adding another.",
+        "error",
+      );
+      return;
+    }
     const forward: ForwardReference = {
       version: 1,
       origin: parts.communityOrigin,
       channelId: message.channelId,
       id: message.id,
     };
-    if (!writeView(scope, key, { ...saved, forward })) {
+    if (replaceView(scope, key, revision, { ...saved, forward }) !== "saved") {
       notify("The thread’s draft couldn’t be saved. Try again.", "error");
       return;
     }
