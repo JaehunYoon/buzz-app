@@ -249,7 +249,8 @@ export function NewMessage({
   visit?: PageNavigation | undefined;
   extensions?: ConversationExtensions | undefined;
   channels: readonly ChannelSummary[];
-  /** Whether `channels` is the complete list, so a channel it lacks is gone. */
+  /** Whether `channels` is the complete list (ready, not a partial roster),
+   * so a channel it lacks is gone. */
   channelsReady?: boolean | undefined;
   host: ConversationHostServices;
   onPreparing?(pubkeys: readonly string[]): void;
@@ -294,6 +295,12 @@ export function NewMessage({
   // A channel this visit was opened for, still being looked up: until it is
   // taken, To may still show whoever came before, so nothing is sent.
   const resolvingChannel = !!intent?.channel && untaken(scope, intent);
+  // Choosing in To while a draft's channel is still looked up is the choice:
+  // the lookup no longer addresses the page, so it can't take over later.
+  function takeChoice() {
+    if (resolvingChannel && intent)
+      writeView(scope, "direct-message:addressed-at", intent.at);
+  }
   const shownKey = useRef(draftKey);
   shownKey.current = draftKey;
   const draftEdited = usePassThroughUntilDrafted(
@@ -902,11 +909,17 @@ export function NewMessage({
         selected={recipients}
         labels={named}
         disabled={locked}
-        onChange={(people) => change(people)}
+        onChange={(people) => {
+          takeChoice();
+          change(people);
+        }}
         channelOptions={options}
         channelsOnSearch
         selectedChannel={channel}
-        onChannelChange={(picked) => change([], false, picked)}
+        onChannelChange={(picked) => {
+          takeChoice();
+          change([], false, picked);
+        }}
         initiallyOpen={!addressing}
         onComplete={focusComposer}
         onTyped={setTyped}
@@ -956,7 +969,10 @@ export function NewMessage({
           <p role="status">Choose a person or channel in To to send.</p>
         )}
         {resolvingChannel && !error && (
-          <p role="status">Finding the channel for this draft…</p>
+          <p role="status">
+            Finding the channel for this draft… To send it somewhere else,
+            choose a person or channel in To.
+          </p>
         )}
         {busy && (
           <p role="status">

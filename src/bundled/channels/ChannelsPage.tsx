@@ -398,12 +398,13 @@ function LiveNewMessage(
     "channels" | "channelsReady"
   >,
 ) {
-  const { channels, status } = useChannelList(props.session.channels);
+  const { channels, status, coverage } = useChannelList(props.session.channels);
   return (
     <NewMessage
       {...props}
       channels={channels}
-      channelsReady={status === "ready"}
+      // A partial roster's omissions are not evidence a channel is gone.
+      channelsReady={status === "ready" && coverage !== "partial"}
     />
   );
 }

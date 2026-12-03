@@ -2818,7 +2818,7 @@ describe("channels in To", () => {
       view.readdress([], now + 2, target);
       if (target === "gone") {
         expect(
-          await screen.findByText("Finding the channel for this draft…"),
+          await screen.findByText(/^Finding the channel for this draft/),
         ).toBeVisible();
         expect(send()).toBeDisabled();
         await t.user.keyboard("{Enter}");
@@ -2848,6 +2848,72 @@ describe("channels in To", () => {
       expect(send()).toBeEnabled();
     },
   );
+
+  // A partial roster is not a complete list: a channel it lacks is waited
+  // for, and addresses the draft once it is listed.
+  it("waits for a draft's channel missing from an incomplete list", async () => {
+    const t = withChannels();
+    const [first] = people;
+    if (!first) throw new Error("No people");
+    t.profiles.set(first.pubkey, { name: first.name });
+    writeView(scope, "direct-message:channel-draft:later", "Later draft");
+    const now = Date.now();
+    const view = t.mount(undefined, first.pubkey, now + 1);
+    await screen.findByRole("button", { name: "Remove Person 1" });
+    await t.user.type(screen.getByRole("textbox"), "For one");
+    view.readdress([], now + 2, "later");
+    expect(
+      await screen.findByText(/^Finding the channel for this draft/),
+    ).toBeVisible();
+    expect(send()).toBeDisabled();
+    t.channels.channels.push({
+      id: "later",
+      name: "later",
+      channelType: "stream",
+    } as ChannelSummary);
+    view.readdress([], now + 2, "later");
+    expect(
+      await screen.findByRole("button", { name: "Remove later" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("Later draft"),
+    );
+    expect(send()).toBeEnabled();
+  });
+
+  it("lets To choose elsewhere while a draft's channel is looked up", async () => {
+    const t = withChannels();
+    const [first, , third] = people;
+    if (!first || !third) throw new Error("No people");
+    t.profiles.set(first.pubkey, { name: first.name });
+    t.profiles.set(third.pubkey, { name: third.name });
+    const now = Date.now();
+    const view = t.mount(undefined, first.pubkey, now + 1);
+    await screen.findByRole("button", { name: "Remove Person 1" });
+    view.readdress([], now + 2, "later");
+    await screen.findByText(/^Finding the channel for this draft/);
+    await t.user.click(screen.getByRole("button", { name: "Remove Person 1" }));
+    await t.user.type(recipient(), "Person 3");
+    await t.user.click(await screen.findByRole("option", { name: "Person 3" }));
+    expect(
+      screen.queryByText(/^Finding the channel for this draft/),
+    ).not.toBeInTheDocument();
+    await t.user.type(screen.getByRole("textbox"), "For three");
+    expect(send()).toBeEnabled();
+    // The channel showing up later no longer takes the page over.
+    t.channels.channels.push({
+      id: "later",
+      name: "later",
+      channelType: "stream",
+    } as ChannelSummary);
+    view.readdress([], now + 2, "later");
+    expect(
+      screen.queryByRole("button", { name: "Remove later" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove Person 3" }),
+    ).toBeVisible();
+  });
 
   it("will not send to a channel you can no longer post in", async () => {
     const t = withChannels();
