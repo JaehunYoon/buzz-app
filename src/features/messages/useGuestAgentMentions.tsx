@@ -46,11 +46,15 @@ export function useGuestAgentMentions(restoreFocus: () => void) {
     if (!request?.join || joining.current) return;
     joining.current = true;
     setPending({ ...request, busy: true, error: undefined });
+    const changed = () =>
+      new Error("The draft changed. Close this dialog and send again.");
     try {
+      // Only the draft this dialog was opened for may change who can post:
+      // checked before the change as well as after it.
+      if (!request.current()) throw changed();
       await request.join(request.signal);
       request.signal.throwIfAborted();
-      if (!request.current())
-        throw new Error("The draft changed. Close this dialog and send again.");
+      if (!request.current()) throw changed();
       request.finish("joined");
     } catch (reason) {
       if (!request.signal.aborted)

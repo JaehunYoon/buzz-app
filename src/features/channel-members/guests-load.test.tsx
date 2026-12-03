@@ -207,6 +207,23 @@ it("reads roles once the relay confirms the roster, and again only when its memb
   await waitFor(() => expect(h.reads()).toBe(2));
 });
 
+it("reads the new roster once a read of the old one settles", async () => {
+  const h = relay([viewer], undefined, { hold: true });
+  h.confirm();
+  renderHook(() => useChannelRoles(h.session, id));
+  await waitFor(() => expect(h.holding()).toBe(1));
+  // The members change while that read is under way. A read asked for now is
+  // skipped until it settles, and it began before this roster existed.
+  h.addGuest();
+  h.unhold();
+  h.release();
+  await waitFor(() => expect(h.reads()).toBe(2));
+  await waitFor(() => expect(h.status()).toBe("ready"));
+  // Settled: nothing more to read for this roster.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.reads()).toBe(2);
+});
+
 it("reads roles again when only the viewer's own role changes", async () => {
   const h = relay([viewer, agent], "guest");
   h.confirm();

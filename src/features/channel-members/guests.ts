@@ -68,13 +68,43 @@ export function useChannelRoles(
     const forget = () => {
       if (asked.get(channelId) === roster) asked.delete(channelId);
     };
-    // A failed read settles with an error state rather than rejecting.
-    void roles
-      .refresh(channelId)
-      .then(() => {
-        if (roles.snapshot(channelId).status === "error") forget();
-      })
-      .catch(forget);
+    let cancelled = false;
+    let done = false;
+    let wake: (() => void) | undefined;
+    // The next change to this channel's roles, or leaving.
+    const changed = () =>
+      new Promise<void>((resolve) => {
+        const stop = roles.subscribe(() => {
+          stop();
+          resolve();
+        });
+        wake = () => {
+          stop();
+          resolve();
+        };
+      });
+    void (async () => {
+      // A read asked for while another is under way returns at once, and that
+      // one began before this roster existed. A read that ran leaves a new
+      // state; otherwise wait out the one under way, then ask again.
+      for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
+        const before = roles.snapshot(channelId);
+        await roles.refresh(channelId);
+        if (roles.snapshot(channelId) !== before) break;
+        await changed();
+        // The read that just settled is still being released.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      // A failed read settles with an error state rather than rejecting.
+      if (roles.snapshot(channelId).status === "error") forget();
+      done = true;
+    })().catch(forget);
+    return () => {
+      cancelled = true;
+      wake?.();
+      // Left before it was read: the next visit reads again.
+      if (!done) forget();
+    };
   }, [roles, channelId, roster]);
   // Session access invalidation can clear roles without changing the roster.
   const idle = state?.status === "idle";

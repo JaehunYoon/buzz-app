@@ -107,6 +107,25 @@ it("keeps the draft and shows why when the change fails", async () => {
   await expect(choice).resolves.toBeNull();
 });
 
+it("changes no membership when the draft changed while the dialog was open", async () => {
+  // Another window replaced the draft; this send is no longer the one asked.
+  let draft = true;
+  const join = vi.fn(async () => {});
+  const choice = open({ join, current: () => draft });
+  await screen.findByRole("button", { name: "Make member and send" });
+  draft = false;
+  await userEvent.click(
+    screen.getByRole("button", { name: "Make member and send" }),
+  );
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "The draft changed. Close this dialog and send again. Your draft is kept.",
+  );
+  // The agent stays Viewing only: a change nobody now asks for is not made.
+  expect(join).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  await expect(choice).resolves.toBeNull();
+});
+
 it("doesn't send after the change when the draft changed meanwhile", async () => {
   let draft = true;
   const choice = open({
