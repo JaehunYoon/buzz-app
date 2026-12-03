@@ -411,9 +411,12 @@ it.each(["resolve", "reject"])(
   },
 );
 
-function lifecycle(available = true) {
+function lifecycle(available = true, officialChannelUpdates = true) {
   return {
     available,
+    ...(officialChannelUpdates
+      ? { officialChannelUpdates: true as const }
+      : {}),
     load: vi.fn(),
     run: vi.fn<ChannelLifecycleCapability["run"]>(async () => {}),
     snapshot: () => ({ status: "ready", hidden: [] }),
@@ -614,32 +617,39 @@ it.each<[string, Role | undefined, string[], boolean]>([
   },
 );
 
-it("offers a maintainer the official switch on a public channel they haven't joined", async () => {
-  const user = userEvent.setup();
-  const capability = lifecycle();
-  const preview: ChannelSummary = {
-    ...publicStream,
-    readOnly: true,
-    viewerMembership: { pubkey: "viewer", joined: false },
-  };
-  render(
-    autoJoinPanel(
-      preview,
-      "member",
-      capability,
-      membership("member", ["maintainer"]),
-    ),
-  );
-  noAutoJoinSwitch();
-  const control = officialSwitch();
-  assert(control);
-  await user.click(control);
-  expect(capability.run).toHaveBeenCalledExactlyOnceWith(
-    "official-on",
-    preview.id,
-    expect.any(AbortSignal),
-  );
-});
+it.each([false, true])(
+  "gates an unjoined maintainer's Official edit on relay support (%s)",
+  async (supported) => {
+    const user = userEvent.setup();
+    const capability = lifecycle(true, supported);
+    const preview: ChannelSummary = {
+      ...publicStream,
+      readOnly: true,
+      viewerMembership: { pubkey: "viewer", joined: false },
+    };
+    render(
+      autoJoinPanel(
+        preview,
+        "member",
+        capability,
+        membership("member", ["maintainer"]),
+      ),
+    );
+    noAutoJoinSwitch();
+    const control = officialSwitch();
+    if (!supported) {
+      expect(control).toBeNull();
+      return;
+    }
+    assert(control);
+    await user.click(control);
+    expect(capability.run).toHaveBeenCalledExactlyOnceWith(
+      "official-on",
+      preview.id,
+      expect.any(AbortSignal),
+    );
+  },
+);
 
 it("hides the switch without a membership owner and reflects the signed flag", () => {
   const { rerender } = render(

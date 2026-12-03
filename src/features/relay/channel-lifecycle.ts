@@ -1,7 +1,7 @@
 import { getEventHash } from "nostr-tools";
 import { attestedOwner } from "../agents/owner-attestation";
 import type { RelayReader } from "./reader";
-import type { RelayWriter } from "./transport";
+import type { ReadTransport } from "./transport";
 import { PublishRejected } from "./outbox";
 import { isTransientFailure, readErrorKind } from "./errors";
 import { retryRead } from "./read-retry";
@@ -43,6 +43,7 @@ export type DmVisibility = Readonly<{
 }>;
 export interface ChannelLifecycleCapability {
   readonly available: boolean;
+  readonly officialChannelUpdates?: true;
   load(
     channelId: string,
     signal?: AbortSignal,
@@ -83,7 +84,7 @@ export function createChannelLifecycle({
   deleted,
 }: {
   reader?: RelayReader | undefined;
-  writer?: RelayWriter | undefined;
+  writer?: ReadTransport["channelLifecycle"];
   viewer: string;
   relayAuthor: string;
   canAccess(id: string): boolean;
@@ -322,6 +323,9 @@ export function createChannelLifecycle({
   }
   const capability: ChannelLifecycleCapability = Object.freeze({
     available,
+    ...(available && writer?.officialChannelUpdates
+      ? { officialChannelUpdates: true as const }
+      : {}),
     observeRemoval(listener: (channelId: string) => void) {
       removalListeners.add(listener);
       return () => {
@@ -437,6 +441,9 @@ export function createChannelLifecycle({
     ) {
       if (!available || !writer)
         throw new Error("Channel actions are unavailable on this connection");
+      const flag = communityFlagCommand(action);
+      if (flag?.flag === "official" && writer.officialChannelUpdates !== true)
+        throw new Error("This relay does not support Official channel edits");
       if (busy) throw new Error("Another channel action is still in progress");
       const id = lifecycleChannelId(value);
       busy = true;
@@ -469,7 +476,6 @@ export function createChannelLifecycle({
           // (owner/admin, or a maintainer for official) that the channel's
           // own records cannot show. Check what signed metadata can: an
           // active public channel of a type the flag applies to.
-          const flag = communityFlagCommand(action);
           // Official needs a community role, not membership: reading the
           // channel's public metadata is enough to send it.
           const readOnly = flag?.flag === "official";
@@ -591,7 +597,6 @@ export function createChannelLifecycle({
                 read([kind], id, signal, action === "leave", true),
               );
               const record = lifecycleRecord(events, kind, id, relayAuthor);
-              const flag = communityFlagCommand(action);
               if (flag) {
                 // Readback is the effective-state tag, not the written value.
                 const effective =

@@ -51,7 +51,13 @@ function deferred<T>() {
 }
 /** How the shared reader rejects a job it retired or whose consumer aborted. */
 const cancelled = () => new DOMException("Relay read cancelled", "AbortError");
-function harness(role = "owner", type = "stream", owners = 1, joined = true) {
+function harness(
+  role = "owner",
+  type = "stream",
+  owners = 1,
+  joined = true,
+  officialChannelUpdates = false,
+) {
   let timestamp = 100;
   const record = (kind: number, tags: string[][], content = "") =>
     finalizeEvent({ kind, tags, content, created_at: timestamp++ }, relayKey);
@@ -139,7 +145,13 @@ function harness(role = "owner", type = "stream", owners = 1, joined = true) {
   const acceptDiscovery = vi.fn();
   const owner = createChannelLifecycle({
     reader: { read },
-    writer: { sign, publish },
+    writer: {
+      sign,
+      publish,
+      ...(officialChannelUpdates
+        ? { officialChannelUpdates: true as const }
+        : {}),
+    },
     viewer,
     relayAuthor,
     canAccess: () => active && joined,
@@ -2326,8 +2338,13 @@ describe("auto-join switch", () => {
 });
 
 describe("official switch", () => {
-  function channel(tags: string[][], type = "forum", joined = true) {
-    const h = harness("member", type, 1, joined);
+  function channel(
+    tags: string[][],
+    type = "forum",
+    joined = true,
+    officialChannelUpdates = true,
+  ) {
+    const h = harness("member", type, 1, joined, officialChannelUpdates);
     const designation = [
       ["L", "buzz.community"],
       ["l", "official", "buzz.community"],
@@ -2364,6 +2381,18 @@ describe("official switch", () => {
         ["official", "true"],
       ]);
       expect(h.acceptDiscovery).toHaveBeenCalledOnce();
+    } finally {
+      h.owner.dispose();
+    }
+  });
+
+  it("declines an Official edit on a relay without the capability", async () => {
+    const h = channel([["public"]], "stream", false, false);
+    try {
+      await expect(h.owner.capability.run("official-on", id)).rejects.toThrow(
+        "This relay does not support Official channel edits",
+      );
+      expect(h.publish).not.toHaveBeenCalled();
     } finally {
       h.owner.dispose();
     }

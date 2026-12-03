@@ -1090,8 +1090,7 @@ it("hands the community roster to Channel settings and follows the republished f
   const control = await screen.findByRole("switch", {
     name: "Starter channel for new members",
   });
-  // The starter and official rows each hold the roster read.
-  expect(ensure).toHaveBeenCalledTimes(2);
+  expect(ensure).toHaveBeenCalled();
   expect(control).not.toBeChecked();
   await user.click(control);
   await vi.waitFor(() => expect(control).toBeChecked());

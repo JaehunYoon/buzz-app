@@ -180,9 +180,12 @@ export function ChannelSettingsPanel({
         channel.visibility !== undefined ||
         !!edit);
     const communityFlagsShown =
-      channel?.visibility === "public" && !!lifecycle && !!membership
-        ? (["auto-join", "official"] as const).filter((flag) =>
-            communityFlags[flag].eligible(channel, !!editable),
+      channel?.visibility === "public" && lifecycle && membership
+        ? (["auto-join", "official"] as const).filter(
+            (flag) =>
+              (flag !== "official" ||
+                lifecycle.officialChannelUpdates === true) &&
+              communityFlags[flag].eligible(channel, !!editable),
           )
         : [];
     const durationValue =
