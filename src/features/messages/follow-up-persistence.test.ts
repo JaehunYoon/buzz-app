@@ -365,7 +365,8 @@ function fixture(
       selectable = choice ? [{ pubkey: agent, ...choice }] : [];
       for (const listener of listeners) listener();
     },
-    enqueue(value = message, validated = false) {
+    // A copy each time: saving an edit changes the queued message's text.
+    enqueue(value = { ...message }, validated = false) {
       const admission = queue.submit(
         {
           ...value,
@@ -4892,6 +4893,47 @@ it("honors a pending Remove before a queued edit can transfer delivery to a gate
   expect(other.send).not.toHaveBeenCalled();
 });
 
+it("keeps an allowed edit retryable when its longer text can't be saved", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const set = Storage.prototype.setItem;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && value.includes("A much longer edited version"))
+        throw new Error("queue storage full");
+      return set.call(this, key, value);
+    });
+  const gate = vi.fn((_text: string) => false);
+  let error: unknown;
+  try {
+    await edit.save("A much longer edited version", gate).catch((reason) => {
+      error = reason;
+    });
+  } finally {
+    fault.mockRestore();
+  }
+  // The gate allowed it, the text didn't fit, and the original isn't left
+  // marked as handed off.
+  expect(error).toBeInstanceOf(Error);
+  expect(gate).toHaveBeenCalledOnce();
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    id,
+    text: "Remember this",
+  });
+  expect(followUpStorage(scope).load()[0]?.sending).toBeFalsy();
+  // A shorter retry still edits the original.
+  await edit.save("Shorter", gate);
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    id,
+    text: "Shorter",
+  });
+  expect(followUpStorage(scope).load()[0]?.sending).toBeFalsy();
+});
+
 it("hands nothing to a gate when the row can't first be marked as handed off", async () => {
   const h = fixture();
   const id = h.enqueue();
@@ -4921,4 +4963,120 @@ it("hands nothing to a gate when the row can't first be marked as handed off", a
   // It can be saved once storage works again.
   await edit.save("Edited version", (_text) => false);
   expect(followUpStorage(scope).load()[0]?.text).toBe("Edited version");
+});
+
+it("lets the user retry an allowed queued edit whose larger text did not fit", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const storage = followUpStorage(scope);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const enlarged = "Longer edit ".repeat(500);
+  const write = Storage.prototype.setItem;
+  const quota = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && value.includes(enlarged))
+        throw new DOMException(
+          "The quota has been exceeded.",
+          "QuotaExceededError",
+        );
+      return write.call(this, key, value);
+    });
+  const allow = vi.fn(() => false);
+  try {
+    await expect(edit.save(enlarged, allow)).rejects.toThrow(/Could not save/);
+  } finally {
+    quota.mockRestore();
+  }
+  expect(allow).toHaveBeenCalledOnce();
+  await edit.save("Short retry", allow);
+  expect(storage.load().find((row) => row.id === id)?.text).toBe("Short retry");
+  h.finish();
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Short retry"]);
+});
+
+it.each([
+  ["allows", false],
+  ["refuses", { refuse: "Not in this chat." }],
+] as const)(
+  "lets a queued edit retry if the row write fails after a gate %s it",
+  async (_answer, verdict) => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    const edit = h.queue.edit(id);
+    const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const setItem = Storage.prototype.setItem;
+    let failWrite = false;
+    const fault = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === rowKey && failWrite) {
+          failWrite = false;
+          throw new Error("Transient storage failure");
+        }
+        return setItem.call(this, key, value);
+      });
+    const decide = () => {
+      failWrite = true;
+      return verdict;
+    };
+    let error: unknown;
+    try {
+      await edit.save("Edited version", decide).catch((reason) => {
+        error = reason;
+      });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(error).toBeInstanceOf(Error);
+    await edit.save("Edited version", () => false);
+    h.finish();
+    await releasesSettled(scope);
+    expect(h.send.mock.calls.map((call) => call[1])).toEqual([
+      "Edited version",
+    ]);
+  },
+);
+
+it("sends the original when an edit is cancelled after its row write failed", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  let failWrite = false;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && failWrite) {
+        failWrite = false;
+        throw new Error("Transient storage failure");
+      }
+      return setItem.call(this, key, value);
+    });
+  const refuse = () => {
+    failWrite = true;
+    return { refuse: "Not in this chat." };
+  };
+  try {
+    await expect(edit.save("Edited version", refuse)).rejects.toThrow(
+      "Could not save the queued message.",
+    );
+  } finally {
+    fault.mockRestore();
+  }
+  // The handed-off mark is still on the row; cancelling puts it back.
+  expect(followUpStorage(scope).load()[0]?.sending).toBe(true);
+  edit.cancel();
+  await vi.waitFor(() =>
+    expect(followUpStorage(scope).load()[0]?.sending).toBeUndefined(),
+  );
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Remember this"]);
 });
