@@ -429,11 +429,12 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
     page.getByRole("option", { name: "Avery Chen", exact: true }),
   ).toBeVisible();
   await expect(page.locator("[data-new-message-body]")).toBeEmpty();
+  // Write first: the message box takes text before anyone is chosen.
   await expect(
     page.getByRole("textbox", {
       name: "New message",
     }),
-  ).toHaveAttribute("contenteditable", "false");
+  ).toHaveAttribute("contenteditable", "true");
   await expect(
     page
       .getByRole("textbox", { name: "New message", exact: true })
@@ -441,7 +442,8 @@ test("empty compose, keyboard selection, pagination, removal effects, retry, the
   ).toHaveAttribute("data-placeholder", "");
   for (const name of ["Mention a member", "Emoji and GIFS"]) {
     const tool = page.getByRole("button", { name, exact: true });
-    await expect(tool).toBeDisabled();
+    // Write first: the composer's tools work before anyone is chosen too.
+    await expect(tool).toBeEnabled();
     await expect(tool).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   }
   await expect(page.locator("[data-message-id]")).toHaveCount(0);
