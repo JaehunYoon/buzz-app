@@ -82,8 +82,11 @@ The value is typed into a separate private window that Buzz opens itself. It
 loads only its own built page, with no plugins, app code or network access, and
 only that window can save. The main window never sees the value. Cancel, closing
 the window, or a plugin change before the new value is written leaves the old
-value as it was; once it's written, it stays. If Buzz can't confirm a save or
-Reset finished, it says so; check the status rather than trying again.
+value as it was; once it's written, it stays. Each Save checks the plugin again,
+so changes to other plugins or credentials don't block an open form. If this
+plugin is off or no longer what the form shows, or its saved value changed since
+the form opened, Save refuses; open the form again. If Buzz can't confirm a save
+or Reset finished, it says so; check the status rather than trying again.
 
 - The window opens only in a packaged build, debug or release, never from the
   development server, and not while automation is attached. On Windows it

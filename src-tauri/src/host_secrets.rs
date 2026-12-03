@@ -115,7 +115,9 @@ pub(crate) struct Session {
     token: String,
     viewer: String,
     page: u64,
+    /// What the form shows; each Save checks it afresh.
     target: CredentialTarget,
+    /// The slot's saved row as the form found it.
     seen: Fingerprint,
     replace: bool,
     /// The publication gate: held only around the vault file's rename.
@@ -790,24 +792,31 @@ impl HostSecrets {
         let saved = self
             .spawn(permit, move || {
                 let mut changed = None;
-                let saved = vault.save_checked(
-                    &worker.viewer,
-                    &namespace,
-                    &worker.target.id,
-                    &worker.target.slot,
-                    &value,
-                    Some(&worker.seen),
-                    &mut |publish| {
-                        // After any OS prompt, with the vault's locks still held.
-                        if let Err(error) =
-                            manager.credential_current(&worker.target, &worker.viewer)
-                        {
-                            changed = Some(error);
-                            return Err(secret_vault::Error::Closed);
-                        }
-                        owner.commit(&worker, &worker_identity, publish)
-                    },
-                );
+                // Each Save authorizes what the form shows afresh, then holds
+                // to that until its rename.
+                let saved = match manager.credential_attempt(&worker.target, &worker.viewer) {
+                    Err(stale) => {
+                        changed = Some(stale);
+                        Err(secret_vault::Error::Closed)
+                    }
+                    Ok(attempt) => vault.save_checked(
+                        &worker.viewer,
+                        &namespace,
+                        &attempt.id,
+                        &attempt.slot,
+                        &value,
+                        Some(&worker.seen),
+                        &mut |publish| {
+                            // After any OS prompt, with the vault's locks still held.
+                            if let Err(error) = manager.credential_current(&attempt, &worker.viewer)
+                            {
+                                changed = Some(error);
+                                return Err(secret_vault::Error::Closed);
+                            }
+                            owner.commit(&worker, &worker_identity, publish)
+                        },
+                    ),
+                };
                 drop(value);
                 #[cfg(test)]
                 if saved.is_ok() {

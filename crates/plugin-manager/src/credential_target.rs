@@ -183,6 +183,22 @@ impl Manager {
         })
     }
 
+    /// A fresh target for one new save of what `shown` shows, refused unless
+    /// the plugin, release, name and slot policy are all the same. Changes
+    /// since `shown` was read, even turning the plugin off and on again, don't
+    /// refuse it; [`Self::credential_current`] then holds this attempt to it.
+    pub fn credential_attempt(
+        &self,
+        shown: &CredentialTarget,
+        viewer: &str,
+    ) -> std::result::Result<CredentialTarget, Stale> {
+        let now = self.target(&shown.id, &shown.revision, &shown.slot.id, viewer)?;
+        if now.name != shown.name || now.slot != shown.slot {
+            return Err(CHANGED.into());
+        }
+        Ok(now)
+    }
+
     /// Whether `target` still stands: the registry is the very file it was
     /// read from, unchanged, and the slot's policy is the same.
     pub fn credential_current(

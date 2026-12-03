@@ -459,7 +459,7 @@ fn a_failed_publication_keeps_the_old_vault_or_reports_uncertainty() {
 }
 
 #[test]
-fn a_form_saves_only_through_its_gate_and_over_the_file_it_saw() {
+fn a_form_saves_only_through_its_gate_and_over_the_row_it_saw() {
     let f = fixture();
     let status = |vault: &Vault| vault.status(A, &ns("p"), PLUGIN, &api());
     let (state, absent) = status(&f.vault).unwrap();
@@ -469,16 +469,23 @@ fn a_form_saves_only_through_its_gate_and_over_the_file_it_saw() {
         f.vault
             .save_checked(A, &ns("p"), PLUGIN, &api(), value, Some(seen), gate)
     };
+    // Another profile's row of the same owner.
+    let other = |value: &[u8]| f.vault.save(A, &ns("q"), PLUGIN, &api(), value).unwrap();
     // A form closed before the rename saves nothing, even a first vault.
     assert_eq!(save(VALUE, &absent, refuse), Err(Error::Closed));
     assert_eq!(f.file(A), None);
     assert_eq!(f.owner_files(), [format!("{A}.lock")]);
-    f.vault.save(A, &ns("p"), PLUGIN, &api(), VALUE).unwrap();
+    // Another row made the first vault since the form looked, and this slot
+    // is still missing: the form saves into that vault.
+    other(b"other");
+    let allow: Gate<'_> = &mut |publish| publish();
+    save(VALUE, &absent, allow).unwrap();
     f.keys.calls();
     let (state, saved) = status(&f.vault).unwrap();
     assert_eq!(state, SlotState::Saved);
+    // Other rows may change; this slot's row changing refuses, writing nothing.
+    other(b"changed");
     let before = f.file(A).unwrap();
-    // The vault changed since the form looked: nothing is written.
     let allow: Gate<'_> = &mut |publish| publish();
     assert_eq!(save(b"new", &absent, allow), Err(Error::Changed));
     let refuse: Gate<'_> = &mut |_publish| Err(Error::Closed);
@@ -496,6 +503,27 @@ fn a_form_saves_only_through_its_gate_and_over_the_file_it_saw() {
     );
     let allow: Gate<'_> = &mut |publish| publish();
     assert_eq!(save(b"newer", &saved, allow), Err(Error::Changed));
+    // Once a form saw a vault, a Reset and any vault made after it differ,
+    // even for a row that vault didn't have.
+    let (state, current) = f.vault.status(A, &ns("r"), PLUGIN, &api()).unwrap();
+    assert_eq!(state, SlotState::Missing);
+    f.vault.reset(A).unwrap();
+    let save_r = |seen: &Fingerprint| {
+        f.vault.save_checked(
+            A,
+            &ns("r"),
+            PLUGIN,
+            &api(),
+            b"newer",
+            Some(seen),
+            &mut |publish| publish(),
+        )
+    };
+    assert_eq!(save_r(&current), Err(Error::Changed));
+    other(b"other");
+    assert_eq!(save_r(&current), Err(Error::Changed));
+    f.vault.save(A, &ns("p"), PLUGIN, &api(), b"new").unwrap();
+    f.keys.calls();
     // Clearing goes through the gate too.
     let refuse: Gate<'_> = &mut |_publish| Err(Error::Closed);
     assert_eq!(

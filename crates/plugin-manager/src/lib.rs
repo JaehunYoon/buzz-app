@@ -3535,8 +3535,14 @@ mod tests {
             before
         );
         assert!(manager.credential_current(&form, &viewer).is_err());
+        // A new save of what the form shows may authorize it afresh.
+        let attempt = manager.credential_attempt(&form, &viewer).unwrap();
+        manager.credential_current(&attempt, &viewer).unwrap();
+        other.change("disable", "example.page").unwrap();
+        assert!(manager.credential_attempt(&form, &viewer).is_err());
+        assert!(manager.credential_current(&attempt, &viewer).is_err());
+        other.change("enable", "example.page").unwrap();
         let form = target(&manager).unwrap();
-        manager.credential_current(&form, &viewer).unwrap();
         // Every route that changes plugins tells the form first.
         retired.lock().unwrap().clear();
         manager.change("disable", "example.page").unwrap();
