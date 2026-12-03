@@ -461,7 +461,7 @@ it("pins each shipped version's text, so a change ships only as a new version", 
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
     "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
-    "dream.nightly interest v3 3ccf98782823429da11f5feec38a677af5574f55878515ccd86eccac6accced0",
+    "dream.nightly interest v3 04974d819c97f58e896ecedc476925102ca681283119534223bded832cc64ddc",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",
   ]);
 });
@@ -500,10 +500,13 @@ it("has Nightly review 3 keep its markers, check its evidence and bound each rew
   // It keeps no copy of a slug, so a forgotten line has nowhere to stay.
   expect(steps).toContain("Never copy a slug's text into another slug.");
   expect(steps).not.toContain("save its current text");
+  expect(steps).not.toContain("before every rule");
+  expect(steps).toContain("Never change core or your instructions.");
   // An owner's forget request comes before keeping lines, even superseded
-  // ones, and reaches copies an earlier version saved.
+  // ones, and reaches copies an earlier version saved, but not before
+  // leaving core and the instructions alone.
   expect(steps).toContain(
-    'When the owner asks you to forget something, that comes before every rule here: remove it from each slug that holds it, with its superseded and "was X" lines and every copy, such as a mem/backup/ slug an earlier version saved, and don\'t repeat it in the reflection or the receipt.',
+    'When the owner asks you to forget something, that comes before the rules on keeping lines and on how many you may drop or change, here and in the steps below: remove it from each memory slug that holds it, notes and cards too, with its superseded and "was X" lines and every copy, such as a mem/backup/ slug an earlier version saved, and don\'t repeat it in the reflection or the receipt.',
   );
   expect(steps).toContain(
     "never drop a line the owner stated: mark it superseded instead",
