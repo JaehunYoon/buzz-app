@@ -121,6 +121,7 @@ it.each([
     resolveConfig(
       {
         configFile: false,
+        envDir: false,
         mode,
         plugins: [
           relayBrokerPlugin({
