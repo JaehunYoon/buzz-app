@@ -86,10 +86,6 @@ pub(crate) mod windows_job {
             })
         }
 
-        pub(super) fn spawn(&self, command: &mut Command) -> std::io::Result<Child> {
-            self.spawn_with_check(command, 0, |_, _| {})
-        }
-
         pub(crate) fn spawn_hidden(&self, command: &mut Command) -> std::io::Result<Child> {
             self.spawn_with_check(command, CREATE_NO_WINDOW, |_, _| {})
         }
@@ -440,20 +436,52 @@ pub(crate) fn effective_path() -> OsString {
             .find(|(name, _)| name == "PATH")
             .map(|(_, value)| value.as_os_str())
             .filter(|value| !value.is_empty());
-        compose_path(std::env::var_os("HOME").as_deref(), login_shell, &path)
+        compose_path(
+            std::env::var_os("HOME").as_deref(),
+            login_shell,
+            &path,
+            &["/opt/homebrew/bin", "/usr/local/bin"],
+        )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        compose_path(std::env::var_os("HOME").as_deref(), None, &path, &[])
+    }
+    #[cfg(windows)]
+    {
+        // Per-user installs first, as on macOS and Linux: Claude's official
+        // installer puts `claude.exe` in `%USERPROFILE%\.local\bin`.
+        let local = std::env::var_os("USERPROFILE")
+            .filter(|home| !home.is_empty())
+            .map(|home| Path::new(&home).join(".local").join("bin"));
+        // Windows folder names ignore case.
+        let same = |dir: &PathBuf| {
+            local
+                .as_ref()
+                .is_some_and(|local| local.as_os_str().eq_ignore_ascii_case(dir.as_os_str()))
+        };
+        let inherited =
+            std::env::split_paths(&path).filter(|dir| !dir.as_os_str().is_empty() && !same(dir));
+        std::env::join_paths(local.clone().into_iter().chain(inherited)).unwrap_or(path)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         path
     }
 }
 
-#[cfg(target_os = "macos")]
-fn compose_path(home: Option<&OsStr>, login_shell: Option<&OsStr>, inherited: &OsStr) -> OsString {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn compose_path(
+    home: Option<&OsStr>,
+    login_shell: Option<&OsStr>,
+    inherited: &OsStr,
+    extras: &[&str],
+) -> OsString {
     // Per-user installs, such as Claude's official installer, come first:
     // an older system-wide copy in /usr/local/bin would otherwise run instead,
     // and installing again could not replace it.
     let mut directories = home
+        .filter(|home| !home.is_empty())
         .map(|home| Path::new(home).join(".local/bin"))
         .into_iter()
         .collect::<Vec<_>>();
@@ -461,7 +489,7 @@ fn compose_path(home: Option<&OsStr>, login_shell: Option<&OsStr>, inherited: &O
         .into_iter()
         .chain([inherited])
         .flat_map(std::env::split_paths)
-        .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
+        .chain(extras.iter().map(PathBuf::from));
     for directory in candidates {
         if !directory.as_os_str().is_empty() && !directories.contains(&directory) {
             directories.push(directory);
@@ -469,6 +497,10 @@ fn compose_path(home: Option<&OsStr>, login_shell: Option<&OsStr>, inherited: &O
     }
     std::env::join_paths(directories).unwrap_or_else(|_| inherited.to_owned())
 }
+
+/// What a bare program name on Windows may end in, in the order tried.
+#[cfg(windows)]
+const WINDOWS_EXTENSIONS: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
 pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf {
     #[cfg(target_os = "macos")]
@@ -486,7 +518,28 @@ pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf 
             return executable;
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    // A bare name runs the first PATH match with one of the usual program
+    // extensions. Batch files are safe to run: std refuses arguments cmd.exe
+    // would reinterpret.
+    #[cfg(windows)]
+    if !program.contains(['/', '\\'])
+        && !WINDOWS_EXTENSIONS.iter().any(|extension| {
+            program
+                .to_ascii_lowercase()
+                .ends_with(&format!(".{extension}"))
+        })
+    {
+        // Appended, so a dotted name such as `python3.12` keeps its dot.
+        if let Some(executable) = std::env::split_paths(effective_path)
+            .flat_map(|dir| {
+                WINDOWS_EXTENSIONS.map(|extension| dir.join(format!("{program}.{extension}")))
+            })
+            .find(|path| std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()))
+        {
+            return executable;
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = effective_path;
     PathBuf::from(program)
 }
@@ -609,7 +662,7 @@ async fn run_output_with_input(
     #[cfg(windows)]
     let _job = windows_job::WindowsJob::new()?;
     #[cfg(windows)]
-    let mut child = _job.spawn(&mut command).ok()?;
+    let mut child = _job.spawn_hidden(&mut command).ok()?;
     #[cfg(not(windows))]
     let mut child = command.spawn().ok()?;
     #[cfg(unix)]
@@ -698,7 +751,7 @@ mod tests {
         (directory, path)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn per_user_installs_come_before_system_wide_ones() {
         let home = std::env::var_os("HOME").unwrap();
@@ -706,7 +759,39 @@ mod tests {
         let directories = std::env::split_paths(&path).collect::<Vec<_>>();
         let first = |directory: &Path| directories.iter().position(|item| item == directory);
         assert_eq!(first(&Path::new(&home).join(".local/bin")), Some(0));
+        #[cfg(target_os = "macos")]
         assert!(first(Path::new("/usr/local/bin")) > Some(0));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn linux_path_prepends_local_bin_without_duplicating_or_empty_home() {
+        assert_eq!(
+            super::compose_path(
+                Some("/home/me".as_ref()),
+                None,
+                "/usr/local/bin:/usr/bin:/bin".as_ref(),
+                &[],
+            ),
+            "/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin"
+        );
+        assert_eq!(
+            super::compose_path(
+                Some("/home/me".as_ref()),
+                None,
+                "/usr/local/bin:/home/me/.local/bin:/usr/bin".as_ref(),
+                &[],
+            ),
+            "/home/me/.local/bin:/usr/local/bin:/usr/bin"
+        );
+        assert_eq!(
+            super::compose_path(None, None, "/usr/bin:/bin".as_ref(), &[]),
+            "/usr/bin:/bin"
+        );
+        assert_eq!(
+            super::compose_path(Some("".as_ref()), None, "/usr/bin:/bin".as_ref(), &[]),
+            "/usr/bin:/bin"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -716,6 +801,7 @@ mod tests {
             Some("/Users/me".as_ref()),
             Some("/opt/homebrew/bin:/usr/bin:/bin".as_ref()),
             "/usr/bin:/bin:/usr/sbin:/sbin".as_ref(),
+            &["/opt/homebrew/bin", "/usr/local/bin"],
         );
         assert_eq!(
             path,
@@ -1239,7 +1325,7 @@ mod windows_tests {
         fs::write(
             &script,
             format!(
-                "$child = Start-Process -FilePath ping.exe -ArgumentList '-n 30 127.0.0.1' -PassThru -WindowStyle Hidden\n[System.IO.File]::WriteAllText('{marker_literal}', [string]$child.Id)\n$child.WaitForExit()\n"
+                "try {{\n$child = Start-Process -FilePath ping.exe -ArgumentList '-n 60 127.0.0.1' -PassThru -WindowStyle Hidden\n[System.IO.File]::WriteAllText('{marker_literal}', [string]$child.Id)\n$child.WaitForExit()\n}} catch {{\n[System.IO.File]::WriteAllText('{marker_literal}.err', [string]$_)\n}}\n"
             ),
         )
         .unwrap();
@@ -1247,7 +1333,8 @@ mod windows_tests {
     }
 
     async fn descendant_id(marker: &Path) -> u32 {
-        tokio::time::timeout(Duration::from_secs(8), async {
+        // A cold PowerShell start on a busy CI runner can take several seconds.
+        let deadline = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 if let Ok(process_id) = fs::read_to_string(marker) {
                     if let Ok(process_id) = process_id.parse::<u32>() {
@@ -1257,8 +1344,9 @@ mod windows_tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await
-        .expect("descendant did not start")
+        .await;
+        let error = fs::read_to_string(marker.with_extension("pid.err")).unwrap_or_default();
+        deadline.unwrap_or_else(|_| panic!("descendant did not start: {error}"))
     }
 
     fn assert_descendant_exited(process_id: u32) {
@@ -1328,7 +1416,7 @@ mod windows_tests {
                     "-File".into(),
                     script.to_string_lossy().into_owned(),
                 ],
-                Duration::from_secs(10),
+                Duration::from_secs(60),
                 &[],
                 &effective_path(),
                 super::DEFAULT_HOST_COMMAND_OUTPUT_BYTES,
@@ -1357,7 +1445,7 @@ mod windows_tests {
                     "-File".into(),
                     script.to_string_lossy().into_owned(),
                 ],
-                Duration::from_secs(5),
+                Duration::from_secs(40),
                 &[],
                 &effective_path(),
                 super::DEFAULT_HOST_COMMAND_OUTPUT_BYTES,
@@ -1368,5 +1456,52 @@ mod windows_tests {
         let process_id = descendant_id(&marker).await;
         assert_eq!(reader.await.unwrap(), None);
         assert_descendant_exited(process_id);
+    }
+
+    #[test]
+    fn a_bare_name_finds_its_program_on_path() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        for name in ["tool.cmd", "python3.12.exe", "named.exe"] {
+            fs::write(second.path().join(name), "").unwrap();
+        }
+        fs::write(first.path().join("tool.bat"), "").unwrap();
+        let path = std::env::join_paths([first.path(), second.path()]).unwrap();
+        // The first folder with any match wins, as cmd.exe picks.
+        assert_eq!(
+            super::resolve_program("tool", &path),
+            first.path().join("tool.bat")
+        );
+        assert_eq!(
+            super::resolve_program("python3.12", &path),
+            second.path().join("python3.12.exe")
+        );
+        // A name with its extension, or a path, is left to Windows.
+        assert_eq!(
+            super::resolve_program("named.EXE", &path),
+            PathBuf::from("named.EXE")
+        );
+        assert_eq!(
+            super::resolve_program("missing", &path),
+            PathBuf::from("missing")
+        );
+    }
+
+    #[test]
+    fn the_users_own_bin_comes_first_once() {
+        let Some(home) = std::env::var_os("USERPROFILE") else {
+            return;
+        };
+        let local = Path::new(&home).join(".local").join("bin");
+        let path = effective_path();
+        let folders: Vec<_> = std::env::split_paths(&path).collect();
+        assert_eq!(folders.first(), Some(&local));
+        assert_eq!(
+            folders
+                .iter()
+                .filter(|dir| dir.as_os_str().eq_ignore_ascii_case(local.as_os_str()))
+                .count(),
+            1
+        );
     }
 }

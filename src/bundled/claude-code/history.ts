@@ -3,7 +3,7 @@
 // nothing here writes them. A later look lists the directory again and
 // searches only the files new since.
 import { limited } from "../../features/agents/session-usage";
-import type { Spawn } from "./claude";
+import type { ClaudeNative } from "./native";
 import type { Digest } from "./usage";
 
 /** Minutes a changed-files listing looks back past the previous one, as
@@ -49,51 +49,14 @@ export type Project = {
   digests: Map<string, Promise<Digest | undefined>>;
 };
 /** Per host, so a plugin that reloads starts over. */
-const cache = new WeakMap<Spawn, Map<string, Project>>();
+const cache = new WeakMap<ClaudeNative, Map<string, Project>>();
 
-/** The lines a process prints and its exit, failing on any exit but those in
- * `ok`. */
-async function output(
-  spawn: Spawn,
-  id: string,
-  project: string,
-  args: readonly string[],
-  ok: readonly number[],
-) {
-  let text = "";
-  let errors = "";
-  const process = await spawn(id, {
-    args: [...args],
-    cwd: `~/.claude/projects/${project}`,
-    onStdout: (data) => {
-      text += data;
-    },
-    onStderr: (data) => {
-      errors += data;
-    },
-  });
-  const code = await process.exited;
-  const error = new Error(
-    `Couldn’t read the Claude Code history: ${errors.trim() || `exit ${code}`}`,
-  );
-  if (code === null || !ok.includes(code)) throw error;
-  const lines = text
-    .split("\n")
-    .map((line) => line.trim().replace(/^\.\//, ""))
-    .filter(Boolean);
-  return { lines, code, error, errors };
-}
+const projectDir = (project: string) => `~/.claude/projects/${project}`;
 
 /** The project's `.jsonl` files, subagents' included, changed in the last
  * `minutes` when given. */
-const list = (spawn: Spawn, project: string, minutes?: number) =>
-  output(
-    spawn,
-    "list",
-    project,
-    minutes === undefined ? [] : ["-mmin", `-${minutes}`],
-    [0],
-  ).then(({ lines }) => lines);
+const list = (native: ClaudeNative, project: string, minutes?: number) =>
+  native.list(projectDir(project), minutes);
 
 const FIELD =
   /^([^/]+\.jsonl):(Session scope|Channel|Thread root|Agent): (.*)$/;
@@ -104,22 +67,19 @@ const CONTEXT_TAG = /^([^/]+\.jsonl):<(\/?)(?:thread|conversation)-context>$/;
  * search for every file: the search stops at a file's first prompt. Returns
  * why the search failed for some files, which it leaves unrecorded. */
 async function search(
-  spawn: Spawn,
+  native: ClaudeNative,
   project: string,
   state: Project,
   paths: readonly string[],
 ) {
-  // No match exits 1. A file it cannot read exits 2 after searching the rest;
-  // grep names that file, or, when it names none, any not found started may
-  // be it.
-  const {
-    lines: found,
-    code,
-    error,
-    errors,
-  } = await output(spawn, "starts", project, paths, [0, 1, 2]);
-  const blamed = paths.filter((name) => errors.includes(`${name}:`));
-  const unread = new Set(code === 2 ? (blamed.length ? blamed : paths) : []);
+  const { found: matches, failed } = await native.starts(
+    projectDir(project),
+    paths,
+  );
+  const found = [...matches].flatMap(([name, fields]) =>
+    fields.map((field) => `${name}:${field}`),
+  );
+  const unread = new Set(failed.keys());
   const fields = new Map<string, Map<string, string>>();
   const quoting = new Set<string>();
   for (const line of found) {
@@ -162,13 +122,17 @@ async function search(
     });
     state.unstarted.delete(name);
   }
-  return code === 2 ? error : undefined;
+  return failed.size
+    ? new Error(
+        `Couldn’t read the Claude Code history: ${[...failed.values()].join("; ")}`,
+      )
+    : undefined;
 }
 
 /** Brings `state` up to date with the project's files: the digests of files
  * changed, gone or new since its last listing are dropped, and new session
  * files are searched for where they were started. */
-async function refresh(spawn: Spawn, project: string, state: Project) {
+async function refresh(native: ClaudeNative, project: string, state: Project) {
   const startedAt = Date.now();
   // After a clock set back, file ages say nothing about the last listing:
   // everything is read and searched again.
@@ -179,11 +143,11 @@ async function refresh(spawn: Spawn, project: string, state: Project) {
     state.unstarted.clear();
   }
   const [all, changed] = await Promise.all([
-    list(spawn, project),
+    list(native, project),
     fresh
       ? []
       : list(
-          spawn,
+          native,
           project,
           Math.ceil((startedAt - state.listedAt) / 60_000) + LIST_SLACK_MINUTES,
         ),
@@ -224,7 +188,7 @@ async function refresh(spawn: Spawn, project: string, state: Project) {
   );
   const failures = await Promise.all(
     batches.map((batch) =>
-      searching(() => search(spawn, project, state, batch)),
+      searching(() => search(native, project, state, batch)),
     ),
   );
   state.incomplete = failures.find(Boolean);
@@ -237,9 +201,9 @@ async function refresh(spawn: Spawn, project: string, state: Project) {
  * one listing; files changed while it ran are listed next time. A session file
  * it could not search leaves `incomplete` set; each reader decides whether
  * what it did find will do. */
-export async function readProject(spawn: Spawn, project: string) {
-  const projects = cache.get(spawn) ?? new Map<string, Project>();
-  cache.set(spawn, projects);
+export async function readProject(native: ClaudeNative, project: string) {
+  const projects = cache.get(native) ?? new Map<string, Project>();
+  cache.set(native, projects);
   let state = projects.get(project);
   if (!state) {
     state = {
@@ -253,7 +217,7 @@ export async function readProject(spawn: Spawn, project: string) {
     projects.set(project, state);
   }
   const current = state;
-  current.listing ??= refresh(spawn, project, current).finally(() => {
+  current.listing ??= refresh(native, project, current).finally(() => {
     current.listing = undefined;
   });
   await current.listing;

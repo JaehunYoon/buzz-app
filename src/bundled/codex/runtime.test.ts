@@ -21,6 +21,10 @@ import {
 import { pubkeyOf } from "../../features/agents/membership";
 import { createSessionAdmissions } from "../../features/agents/session-admission";
 import { memoryStorage } from "../../features/agents/test-fakes";
+import {
+  createLocalAgentActivity,
+  stepText,
+} from "../../features/agents/local-activity";
 import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
 import { ReadError } from "../../features/relay/errors";
 import {
@@ -28,7 +32,10 @@ import {
   fileStore,
   type AgentStore,
 } from "../../features/agents/state";
-import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
+import {
+  RESUMED_PROMPT,
+  TOP_LEVEL_MENTION_PROMPT,
+} from "../../buzz-mcp/prompt";
 import type {
   Agent,
   AgentHandle,
@@ -67,6 +74,16 @@ import {
   VECTOR_IDENTITY,
   VECTOR_PROFILE,
 } from "../../features/agents/gateway/vectors";
+
+vi.mock("./launcher", () => ({
+  // Buzz's file commands are the launcher's own tests'; these start steps
+  // by name, as the launcher does.
+  codexLauncher: (host: { spawn?: (...args: never[]) => unknown }) =>
+    host.spawn && {
+      spawn: host.spawn.bind(host),
+      dispose: async () => {},
+    },
+}));
 
 vi.mock("./voice", () => ({
   openVoice: vi.fn(async () => ({ input: vi.fn(), close: vi.fn() })),
@@ -317,10 +334,7 @@ function fixture(
   /** Whether Buzz's Codex home can be found. */
   const home = { failing: false };
   const spawn = vi.fn(async (_id: string, value?: HostProcessOptions) => {
-    // The plugin starts the app server as a step of Buzz's `codex.sh`.
-    const appServer =
-      _id === "app-server" ||
-      value?.args?.slice(2, 4).join(" ") === "run app-server";
+    const appServer = _id === "app-server";
     if (plugin && appServer && appServerSpawns++ === 0) {
       const catalogExit = deferred<number | null>();
       return {
@@ -364,7 +378,7 @@ function fixture(
       return { ...process, exited: Promise.resolve(0) };
     }
     // The plugin's setup checks find Buzz's copy installed and signed in.
-    const step = value?.args?.slice(3).join(" ");
+    const step = value?.args?.join(" ");
     if (step === "--version" || step === "login status") {
       value?.onStdout?.("codex-cli 0.162.1\n");
       return { ...process, exited: Promise.resolve(0) };
@@ -374,6 +388,10 @@ function fixture(
   });
   const emit = (value: Wire) =>
     options?.onStdout?.(`${JSON.stringify(value)}\n`);
+  const emitBatch = (values: Wire[]) =>
+    options?.onStdout?.(
+      values.map((value) => `${JSON.stringify(value)}\n`).join(""),
+    );
   const publish = vi.fn(async (event: unknown) => ({
     ...(event as object),
     id: "d".repeat(64),
@@ -760,6 +778,7 @@ function fixture(
     delayedInterruptCompletions,
     held,
     emit,
+    emitBatch,
     publish,
     read,
     storage,
@@ -1347,7 +1366,7 @@ it("keeps an agent's two communities' threads apart, each under its membership's
   await f.complete(0, "HERE");
   await vi.waitFor(() => expect(f.runtime.sessions(elsewhere)).toHaveLength(1));
   const saved = (key: string) =>
-    f.storage.get(`buzz.codex.sessions.v19:${scope}:${key}`);
+    f.storage.get(`buzz.codex.sessions.v21:${scope}:${key}`);
   expect(saved(pubkey)).toBeTruthy();
   expect(saved(elsewhere)).toBeTruthy();
   expect(f.runtime.conversations(pubkey)).toHaveLength(1);
@@ -2532,6 +2551,134 @@ it.each([
     }
   },
 );
+
+/** The provider's refusal of every request on a thread holding a voice clip. */
+const AUDIO_REFUSED = `{
+  "error": {
+    "message": "Audio input is not available.",
+    "type": "invalid_request_error",
+    "param": "input",
+    "code": null
+  }
+}`;
+const FRESH_SESSION = "Your next mention starts a fresh Codex session.";
+
+/** Ends the latest turn as failed, with Codex's error class. */
+const failTurn = (
+  f: ReturnType<typeof fixture>,
+  message: string,
+  codexErrorInfo: unknown,
+) => {
+  const index = f.starts().length - 1;
+  const params = f.starts()[index]?.params as { threadId: string };
+  f.emit({
+    method: "turn/completed",
+    params: {
+      threadId: params.threadId,
+      turn: {
+        id: `turn-${index + 1}`,
+        status: "failed",
+        error: { message, codexErrorInfo, additionalDetails: null },
+      },
+    },
+  });
+};
+
+it.each([
+  ["a bad request", "Unsupported operation", "badRequest"],
+  ["the provider's invalid request", AUDIO_REFUSED, "other"],
+])(
+  "starts a fresh Codex thread on the next mention after %s",
+  async (_, error, codexErrorInfo) => {
+    const f = fixture();
+    await f.runtime.run(f.delivery("first"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    failTurn(f, error, codexErrorInfo);
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+      content: `Codex could not finish: ${error}. ${FRESH_SESSION}`,
+    });
+    expect(
+      JSON.parse(
+        [...f.storage].find(([key]) =>
+          key.startsWith("buzz.codex.sessions."),
+        )?.[1] ?? "{}",
+      ),
+    ).toEqual({});
+    await f.runtime.run(f.delivery("follow-up"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(
+      f.sent.filter((wire) => wire.method === "thread/resume"),
+    ).toHaveLength(0);
+    expect(
+      f.sent.filter((wire) => wire.method === "thread/start"),
+    ).toHaveLength(2);
+  },
+);
+
+it.each([
+  ["another failure", "model busy", "other"],
+  ["a usage limit", "You've hit your usage limit.", "usageLimitExceeded"],
+  ["a rate limit", "Rate limit reached", "rateLimitExceeded"],
+])("keeps the Codex thread after %s", async (_, error, codexErrorInfo) => {
+  const f = fixture();
+  await f.runtime.run(f.delivery("first"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  failTurn(f, error, codexErrorInfo);
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+  expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+    content: `Codex could not finish: ${error}.`,
+  });
+  await f.runtime.run(f.delivery("follow-up"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  expect(
+    f.sent.filter((wire) => wire.method === "thread/resume")[0]?.params,
+  ).toMatchObject({ threadId: "thread-1" });
+  expect(f.sent.filter((wire) => wire.method === "thread/start")).toHaveLength(
+    1,
+  );
+});
+
+it("starts a remote Codex thread fresh after the provider's invalid request, without asking for a new session", async () => {
+  const lifetime = new AbortController();
+  let f!: ReturnType<typeof fixture>;
+  const target: AgentExecution = {
+    workspace: "/guest/project",
+    signal: lifetime.signal,
+    spawn: vi.fn(async (_program, options) => {
+      options?.onStdout?.(
+        `${JSON.stringify({ buzzCodexHook: "ready", url: "http://127.0.0.1:1234" })}\n`,
+      );
+      return f.spawn("app-server", options);
+    }),
+    resolveDirectory: vi.fn(async (path) => path),
+    readFile: vi.fn(async () => new Uint8Array()),
+    dispose: vi.fn(async () => lifetime.abort(new Error("unloaded"))),
+  };
+  f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => target,
+  );
+  try {
+    await f.runtime.run(f.delivery("first"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    failTurn(f, AUDIO_REFUSED, "other");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    await f.runtime.run(f.delivery("follow-up"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(
+      f.sent.filter((wire) => wire.method === "thread/resume"),
+    ).toHaveLength(0);
+    expect(f.publish).toHaveBeenCalledOnce();
+  } finally {
+    await target.dispose();
+  }
+});
 
 it.each(["thread/start", "turn/start"])(
   "links Codex's Settings and quotes Codex when Codex refuses %s for its sign-in, keeping Codex's words for the Activity tab",
@@ -4420,6 +4567,70 @@ it("takes a plugin's wake in its thread's conversation, as the plugin's and not 
   expect(input).not.toContain("<buzz-event");
   expect(input).not.toContain(WAKE_ID);
 });
+it("answers a placed mention where the matching wake goes, framed as the owner's request", async () => {
+  const earlier = "d".repeat(64);
+  const turn = async (
+    make: (f: ReturnType<typeof fixture>) => Delivery,
+  ): Promise<{ context?: string; tags?: string[][]; text: string }> => {
+    const f = fixture();
+    try {
+      await f.runtime.run(make(f));
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      const text = JSON.parse(inputText(f.starts()[0]) ?? "[]")
+        .map((part: { text?: string }) => part.text ?? "")
+        .join("\n");
+      await f.tool("send", { audience: "everyone", text: "Placed" });
+      const context = text.match(/<context>[\s\S]*?<\/context>/)?.[0];
+      const tags = tagsOf(f).at(-1);
+      await f.complete(0);
+      return {
+        ...(context ? { context } : {}),
+        ...(tags ? { tags } : {}),
+        text,
+      };
+    } finally {
+      f.runtime.dispose();
+    }
+  };
+  /** The owner's top-level mention, placed by a plugin. */
+  const placed =
+    (placement: NonNullable<Delivery["placement"]>) =>
+    (f: ReturnType<typeof fixture>): Delivery => {
+      const delivery = f.delivery("@Codex back to the checklist");
+      if (delivery.trigger.type !== "mention")
+        throw new Error("Expected a mention");
+      return {
+        ...delivery,
+        trigger: {
+          ...delivery.trigger,
+          event: { ...delivery.trigger.event, tags: [["h", "channel"]] },
+        },
+        placement,
+      };
+    };
+  const woken =
+    (extra: { topLevel: true } | { root: string }) =>
+    (f: ReturnType<typeof fixture>): Delivery => {
+      const wake = pluginWake(f);
+      if (wake.trigger.type !== "plugin") throw new Error("Expected a wake");
+      return { ...wake, trigger: { ...wake.trigger, ...extra } };
+    };
+  for (const place of [{ topLevel: true }, { root: earlier }] as const) {
+    const { text, ...answer } = await turn(placed(place));
+    const { text: wokenText, ...wake } = await turn(woken(place));
+    expect(answer.context, JSON.stringify(place)).toBeDefined();
+    expect(answer.tags, JSON.stringify(place)).toBeDefined();
+    // The same session, context and default `send` target as the wake.
+    expect(answer, JSON.stringify(place)).toEqual(wake);
+    // Framed as the owner's mention, not the wake's channel-level text.
+    expect(text).toContain("<buzz-event>");
+    expect(wokenText).not.toContain("<buzz-event>");
+    if ("topLevel" in place) {
+      expect(text).toContain(TOP_LEVEL_MENTION_PROMPT);
+      expect(text).not.toContain("Interest");
+    }
+  }
+});
 it("keeps a wake's text from posing as the turn's event", async () => {
   const f = fixture();
   const delivery = pluginWake(f, root);
@@ -4515,6 +4726,121 @@ it("gives a fresh wake the thread's earlier messages of its same second, and non
       (message: { content: string }) => message.content,
     ),
   ).toEqual(["ORIGINAL_REQUEST", "EARLIER_REPLY"]);
+});
+it("gives a Codex thread's next turn only the messages it was not given", async () => {
+  const f = fixture();
+  const first = f.delivery("FIRST_REQUEST");
+  if (!("event" in first.trigger)) throw new Error("Expected a mention");
+  const asked = first.trigger.event as EventData;
+  const earlier = {
+    ...asked,
+    id: "d".repeat(64),
+    content: "EARLIER",
+    created_at: asked.created_at - 1,
+    tags: asked.tags.filter(([key]) => key !== "ms"),
+  };
+  f.read.mockResolvedValueOnce([earlier, asked]);
+  await f.runtime.run(first);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete();
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  const next = f.delivery("NEXT_REQUEST");
+  if (!("event" in next.trigger)) throw new Error("Expected a mention");
+  // The earlier message and the first turn's own request were given already.
+  f.read.mockResolvedValueOnce([
+    earlier,
+    asked,
+    next.trigger.event as EventData,
+  ]);
+  await f.runtime.run(next);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  const text = JSON.stringify(f.starts()[1]?.params);
+  expect(text).toContain("NEXT_REQUEST");
+  expect(text).not.toContain("EARLIER");
+  expect(text).not.toContain("FIRST_REQUEST");
+});
+it("gives a later turn none of the messages a steer gave the thread", async () => {
+  const f = fixture();
+  const first = f.delivery("FIRST_REQUEST");
+  if (!("event" in first.trigger)) throw new Error("Expected a mention");
+  const asked = first.trigger.event as EventData;
+  f.read.mockResolvedValueOnce([asked]);
+  await f.runtime.run(first);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const steer = f.delivery("STEERED_REQUEST");
+  if (!("event" in steer.trigger)) throw new Error("Expected a mention");
+  const steered = steer.trigger.event as EventData;
+  f.read.mockResolvedValueOnce([asked, steered]);
+  await f.runtime.run(steer);
+  await vi.waitFor(() =>
+    expect(f.sent.filter((wire) => wire.method === "turn/steer")).toHaveLength(
+      1,
+    ),
+  );
+  await f.complete();
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  const next = f.delivery("NEXT_REQUEST");
+  if (!("event" in next.trigger)) throw new Error("Expected a mention");
+  f.read.mockResolvedValueOnce([
+    asked,
+    steered,
+    next.trigger.event as EventData,
+  ]);
+  await f.runtime.run(next);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  const text = JSON.stringify(f.starts()[1]?.params);
+  expect(text).toContain("NEXT_REQUEST");
+  expect(text).not.toContain("STEERED_REQUEST");
+  expect(text).not.toContain("FIRST_REQUEST");
+});
+it("gives a retry after a refused start the context the refused turn missed", async () => {
+  const f = fixture();
+  const first = f.delivery("FIRST_REQUEST");
+  if (!("event" in first.trigger)) throw new Error("Expected a mention");
+  const asked = first.trigger.event as EventData;
+  f.read.mockResolvedValueOnce([asked]);
+  await f.runtime.run(first);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete();
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  const refused = f.delivery("REFUSED_REQUEST");
+  if (!("event" in refused.trigger)) throw new Error("Expected a mention");
+  const missed = refused.trigger.event as EventData;
+  const between = {
+    ...missed,
+    id: "d".repeat(64),
+    content: "BETWEEN",
+    created_at: missed.created_at - 1,
+    tags: missed.tags.filter(([key]) => key !== "ms"),
+  };
+  f.failing.add("turn/start");
+  f.read.mockResolvedValueOnce([asked, between, missed]);
+  await f.runtime.run(refused);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Needs attention"),
+  );
+  f.failing.delete("turn/start");
+  const next = f.delivery("NEXT_REQUEST");
+  if (!("event" in next.trigger)) throw new Error("Expected a mention");
+  f.read.mockResolvedValueOnce([
+    asked,
+    between,
+    missed,
+    next.trigger.event as EventData,
+  ]);
+  await f.runtime.run(next);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+  const text = JSON.stringify(f.starts()[2]?.params);
+  expect(text).toContain("NEXT_REQUEST");
+  expect(text).toContain("BETWEEN");
+  expect(text).not.toContain("FIRST_REQUEST");
 });
 it("names each message's author beside their pubkey", async () => {
   const f = fixture();
@@ -4921,7 +5247,7 @@ it.each(["/queue", "/stop", "/steer", "/reset"])(
     const steer = f.sent.find((wire) => wire.method === "turn/steer")
       ?.params as { input: { text: string }[] };
     expect(steer.input[0]?.text).toContain(
-      `Request: ${JSON.stringify(content)}`,
+      `"content":${JSON.stringify(content)}`,
     );
     expect(f.publish).not.toHaveBeenCalled();
     f.complete();
@@ -5346,13 +5672,18 @@ it("uses the launched workspace for shared file tools and the owner view for enc
   });
   expect(f.media).toHaveBeenCalledWith("shot.png");
   expect(f.remember).toHaveBeenCalledWith("mem/test", "remembered", 0);
-  // mem_set's read and a fresh post-write read, each of one entry by its slug;
-  // the turn's `core` came from the host.
+  // mem_set's check and read-back from the writer, then mem_get's fresh read,
+  // each of one entry by its slug; the turn's `core` came from the host.
   expect(
-    f.memoryRead.mock.calls.map((call: unknown[]) => [call[0], call[2]]),
+    f.memoryRead.mock.calls.map((call: unknown[]) => [
+      call[0],
+      call[2],
+      call[3],
+    ]),
   ).toEqual([
-    [pubkey, "mem/test"],
-    [pubkey, "mem/test"],
+    [pubkey, "mem/test", true],
+    [pubkey, "mem/test", true],
+    [pubkey, "mem/test", undefined],
   ]);
   expect(
     (
@@ -5581,7 +5912,7 @@ it.each([
         params: { threadId, item: { type: "commandExecution", command } },
       });
     step("sleep 20");
-    expect(first.step).toHaveBeenLastCalledWith("Shell", "sleep");
+    expect(first.step).toHaveBeenLastCalledWith("Shell", "sleep", undefined);
     const requested = deferred<void>();
     const response = deferred<void>();
     const write = f.process.write;
@@ -5604,7 +5935,7 @@ it.each([
       await f.runtime.run({ ...delivery("follow-up"), ...next });
       await requested.promise;
       step("ls");
-      expect(first.step).toHaveBeenLastCalledWith("Shell", "ls");
+      expect(first.step).toHaveBeenLastCalledWith("Shell", "ls", undefined);
       expect(first.superseded).not.toHaveBeenCalled();
       expect(next.acknowledged).not.toHaveBeenCalled();
       expect(next.step).not.toHaveBeenCalled();
@@ -5615,8 +5946,8 @@ it.each([
         );
         expect(first.superseded).toHaveBeenCalledOnce();
         step("pwd");
-        expect(next.step).toHaveBeenLastCalledWith("Shell", "pwd");
-        expect(first.step).toHaveBeenLastCalledWith("Shell", "ls");
+        expect(next.step).toHaveBeenLastCalledWith("Shell", "pwd", undefined);
+        expect(first.step).toHaveBeenLastCalledWith("Shell", "ls", undefined);
         await f.tool("send", {
           audience: "everyone",
           text: "Updated answer",
@@ -5631,7 +5962,7 @@ it.each([
         expect(first.superseded).not.toHaveBeenCalled();
         expect(next.acknowledged).not.toHaveBeenCalled();
         step("pwd");
-        expect(first.step).toHaveBeenLastCalledWith("Shell", "pwd");
+        expect(first.step).toHaveBeenLastCalledWith("Shell", "pwd", undefined);
         await f.tool("send", {
           audience: "everyone",
           text: "Original answer",
@@ -5722,8 +6053,16 @@ it.each(["stream", "dm"])(
       method: "item/started",
       params: { threadId, item: { type: "reasoning" } },
     });
-    expect(first.step).toHaveBeenLastCalledWith("Thinking", undefined);
-    expect(second.step).toHaveBeenLastCalledWith("Thinking", undefined);
+    expect(first.step).toHaveBeenLastCalledWith(
+      "Thinking",
+      undefined,
+      undefined,
+    );
+    expect(second.step).toHaveBeenLastCalledWith(
+      "Thinking",
+      undefined,
+      undefined,
+    );
     expect(first.superseded).not.toHaveBeenCalled();
     expect(second.superseded).not.toHaveBeenCalled();
     expect(watched.acknowledged).not.toHaveBeenCalled();
@@ -5973,7 +6312,7 @@ it("lists readable saved conversations newest first from storage, and moves a st
   const channel = JSON.stringify(["channel", "channel"]);
   const elsewhere = JSON.stringify(["unlisted", root]);
   f.storage.set(
-    `buzz.codex.sessions.v19:${scope}:${pubkey}`,
+    `buzz.codex.sessions.v21:${scope}:${pubkey}`,
     JSON.stringify({
       [channel]: { threadId: "before-timestamps", workspace: "/w" },
       [thread]: { threadId: "older", workspace: "/w", at: 1 },
@@ -6005,7 +6344,7 @@ it("lists readable saved conversations newest first from storage, and moves a st
   expect(latest?.at).toBeGreaterThan(2);
   const stored = Object.keys(
     JSON.parse(
-      f.storage.get(`buzz.codex.sessions.v19:${scope}:${pubkey}`) ?? "{}",
+      f.storage.get(`buzz.codex.sessions.v21:${scope}:${pubkey}`) ?? "{}",
     ),
   );
   expect(stored.at(-1)).toBe(latest?.key);
@@ -6253,7 +6592,7 @@ it("offers the tools plugins add, runs them as the agent here, and starts a new 
     1,
   );
   const saved = JSON.parse(
-    f.storage.get(`buzz.codex.sessions.v19:${scope}:${pubkey}`) ?? "{}",
+    f.storage.get(`buzz.codex.sessions.v21:${scope}:${pubkey}`) ?? "{}",
   );
   expect(Object.values(saved)).toEqual([
     expect.objectContaining({ tools: expect.any(String) }),
@@ -6554,6 +6893,23 @@ describe("codexStep", () => {
     expect(codexStep({ type: "mcpToolCall", tool: "send_message" })).toEqual({
       tool: "send_message",
     });
+    // A Buzz tool is a dynamic tool in the `buzz` namespace, reported by its
+    // bare name and its origin, which the step text titles.
+    const buzz = codexStep({
+      type: "dynamicToolCall",
+      namespace: "buzz",
+      tool: "search",
+    });
+    expect(buzz).toEqual({ tool: "search", origin: "buzz" });
+    expect(buzz && stepText(buzz)).toBe("Search messages");
+    // Another server's tool of the same name is not Buzz's.
+    const docs = codexStep({
+      type: "mcpToolCall",
+      server: "docs",
+      tool: "search",
+    });
+    expect(docs).toEqual({ tool: "search" });
+    expect(docs && stepText(docs)).toBe("search");
     expect(codexStep({ type: "reasoning" })).toEqual({ tool: "Thinking" });
     expect(codexStep({ type: "userMessage" })).toBeUndefined();
     expect(codexStep(undefined)).toBeUndefined();
@@ -7744,9 +8100,19 @@ describe("voice seats", () => {
   async function seated(
     overrides: Partial<AgentVoiceSeat> = {},
     configure: (f: ReturnType<typeof fixture>) => void = () => {},
+    persisted?: AgentStore,
   ) {
     vi.stubGlobal("RTCPeerConnection", class {});
-    const f = fixture();
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      persisted,
+    );
     configure(f);
     f.huddleChannels.add("channel");
     const delivery = f.delivery("hello");
@@ -8094,6 +8460,158 @@ describe("voice seats", () => {
     f.complete(0, "DONE");
     await vi.waitFor(() => expect(f.publish).toHaveBeenCalled());
   });
+  it("ends the seat on a thread the provider refused, so the next mention starts fresh", async () => {
+    const f = await seated();
+    await f.runtime.run(f.delivery("typed work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
+    failTurn(f, AUDIO_REFUSED, "other");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+      content: `Codex could not finish: ${AUDIO_REFUSED}. ${FRESH_SESSION}`,
+    });
+    await vi.waitFor(() => expect(f.ended).toHaveBeenCalledOnce());
+    await f.runtime.run(f.delivery("follow-up"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]?.params).not.toMatchObject({ threadId: "thread-1" });
+    expect(
+      f.sent.filter((wire) => wire.method === "thread/start"),
+    ).toHaveLength(2);
+  });
+  it("starts a mention queued behind the refused turn fresh, not on the ending seat", async () => {
+    // Hold the refused turn while it forgets its thread, so the mention
+    // queues behind it before the seat ends.
+    const saved = new Map<string, string>();
+    const base = localStore({
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    } as unknown as Storage);
+    let forgetting: Promise<void> | undefined;
+    const held = vi.fn();
+    const store: AgentStore = {
+      ...base,
+      async set(key, value) {
+        if (forgetting) {
+          held();
+          await forgetting;
+        }
+        return base.set(key, value);
+      },
+    };
+    const f = await seated({}, () => {}, store);
+    await f.runtime.run(f.delivery("typed work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const gate = deferred<void>();
+    forgetting = gate.promise;
+    failTurn(f, AUDIO_REFUSED, "other");
+    await vi.waitFor(() => expect(held).toHaveBeenCalled());
+    forgetting = undefined;
+    await f.runtime.run(f.delivery("queued follow-up"));
+    expect(f.starts()).toHaveLength(1);
+    gate.resolve();
+    await vi.waitFor(() => expect(f.ended).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]?.params).not.toMatchObject({ threadId: "thread-1" });
+    expect(
+      f.sent.filter((wire) => wire.method === "thread/start"),
+    ).toHaveLength(2);
+    const [, bindings = "{}"] =
+      [...saved].find(([key]) => key.startsWith("buzz.codex.sessions.")) ?? [];
+    expect(
+      Object.values(JSON.parse(bindings)).map(
+        (binding) => (binding as { threadId: string }).threadId,
+      ),
+    ).toEqual(["thread-2"]);
+  });
+  /** A seat ending on refused thread-1, with a queued mention running on
+   * thread-2 before the seat's close can finish. */
+  async function queuedBehindRefusal() {
+    const base = localStore({
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    } as unknown as Storage);
+    let forgetting: Promise<void> | undefined;
+    const held = vi.fn();
+    const store: AgentStore = {
+      ...base,
+      async set(key, value) {
+        if (forgetting) {
+          held();
+          await forgetting;
+        }
+        return base.set(key, value);
+      },
+    };
+    const f = await seated({}, () => {}, store);
+    await f.runtime.run(f.delivery("typed work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const gate = deferred<void>();
+    forgetting = gate.promise;
+    failTurn(f, AUDIO_REFUSED, "other");
+    await vi.waitFor(() => expect(held).toHaveBeenCalled());
+    forgetting = undefined;
+    await f.runtime.run(f.delivery("queued follow-up"));
+    gate.resolve();
+    await vi.waitFor(() => expect(f.ended).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]?.params).toMatchObject({ threadId: "thread-2" });
+    return f;
+  }
+  it("lets a rejoin wait for the ending seat to close instead of refusing it", async () => {
+    const f = await queuedBehindRefusal();
+    let settled = false;
+    const rejoining = f.runtime
+      .voice(
+        { ...f.seat, signal: new AbortController().signal, ended: vi.fn() },
+        f.initial.agent,
+      )
+      .finally(() => {
+        settled = true;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    f.complete(1, "DONE");
+    const connection = await rejoining;
+    await connection.close();
+  });
+  it("runs the seat guard, not the close error, when an ending seat fails to close", async () => {
+    vi.mocked(openVoice).mockResolvedValueOnce({
+      input() {},
+      close: async () => {
+        throw new Error("media stuck");
+      },
+    });
+    const f = await queuedBehindRefusal();
+    const rejoining = f.runtime.voice(
+      { ...f.seat, signal: new AbortController().signal, ended: vi.fn() },
+      f.initial.agent,
+    );
+    f.complete(1, "DONE");
+    await expect(rejoining).rejects.toThrow(
+      "This conversation already has a voice seat",
+    );
+  });
+  it("ends a seat once when a queued turn on another thread is refused too", async () => {
+    const f = await queuedBehindRefusal();
+    failTurn(f, AUDIO_REFUSED, "other");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
+    expect(f.ended).toHaveBeenCalledOnce();
+  });
+  it("leaves a seat on another Codex thread when the provider refuses a thread", async () => {
+    const f = await seated({ conversation: { channelId: "other" } }, (f) =>
+      f.huddleChannels.add("other"),
+    );
+    await f.runtime.run(f.delivery("typed work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-2" });
+    failTurn(f, AUDIO_REFUSED, "other");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    expect(f.ended).not.toHaveBeenCalled();
+    expect(f.abort.signal.aborted).toBe(false);
+    await f.connection.close();
+  });
   it("keeps a running typed turn alive when its seat aborts", async () => {
     vi.mocked(openVoice).mockImplementationOnce(async (rpc, threadId) => ({
       input() {},
@@ -8241,7 +8759,7 @@ describe("voice seats", () => {
   it("ends a seat on a thread from before sections were kept once the owner changes one, and goes on in a fresh thread", async () => {
     const f = await seated({}, (f) =>
       f.storage.set(
-        `buzz.codex.sessions.v19:${scope}:${pubkey}`,
+        `buzz.codex.sessions.v21:${scope}:${pubkey}`,
         JSON.stringify({
           [JSON.stringify(["channel", "channel"])]: {
             threadId: "kept",
@@ -9097,7 +9615,7 @@ it("retries a refused first turn but requires New when an accepted remote rollou
 it("resumes the durably saved thread even when the host cache has no thread", async () => {
   const conversation = JSON.stringify(["channel", root]);
   const key = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
-  const savedKey = `buzz.codex.sessions.v19:${scope}:${pubkey}:session:durable-session`;
+  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`;
   const durable = new Map([
     [key, JSON.stringify({ key: "durable-session", intent: "existing" })],
     [
@@ -9170,7 +9688,7 @@ it.each([
         JSON.stringify({ key: "durable-session", intent: "existing" }),
       ],
       [
-        `buzz.codex.sessions.v19:${scope}:${pubkey}:session:durable-session`,
+        `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`,
         JSON.stringify({
           [conversation]: { threadId: "kept", workspace: "/guest/project" },
         }),
@@ -9291,7 +9809,7 @@ it("keeps restored history when the next turn is refused after a lost first resp
     `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`,
     JSON.stringify({ key: "restored", intent: "existing" }),
   );
-  const savedKey = `buzz.codex.sessions.v19:${scope}:${pubkey}:session:restored`;
+  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:restored`;
   f.storage.set(
     savedKey,
     JSON.stringify({
@@ -9638,7 +10156,7 @@ it("keeps thread session context and defers its admission during New", async () 
 
 describe("a thread that keeps the base sections it started with", () => {
   const conversation = JSON.stringify(["channel", root]);
-  const bindings = `buzz.codex.sessions.v19:${scope}:${pubkey}`;
+  const bindings = `buzz.codex.sessions.v21:${scope}:${pubkey}`;
   const current = composeBase({ scope: "thread", place: "thread" });
   const context = (wire: Wire | undefined) =>
     Object.values(
@@ -10857,7 +11375,7 @@ it("steers community follow-ups into an earlier queued human turn", async () => 
   });
   const admitted = deferred<void>();
   const followUp = f.runtime.run({
-    ...f.delivery("Follow-up to the next task", "f".repeat(64)),
+    ...f.delivery("Follow-up to the next task", "e".repeat(64)),
     config,
     prepareSession: async () => {
       admitted.resolve();
@@ -11601,6 +12119,48 @@ it("runs an unaddressed wake in the community session without inheriting a posti
   expect(f.publish).toHaveBeenCalledTimes(1);
   await f.complete(1, "");
   await expect(once).resolves.toEqual({ ok: true });
+});
+
+it("joins only the matching queued conversation while a finished turn releases its thread", async () => {
+  const f = fixture();
+  const base = f.delivery("Check status");
+  const { config } = scoped(base);
+  const delivery = (text: string, channelId: string) => ({
+    ...f.delivery(text),
+    channelId,
+    config,
+  });
+  await f.runtime.run({ ...base, config });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const cleanup = deferred<void>();
+  f.held.set("thread/unsubscribe", cleanup.promise);
+  await f.complete(0, "");
+  await vi.waitFor(() =>
+    expect(f.sent.some((wire) => wire.method === "thread/unsubscribe")).toBe(
+      true,
+    ),
+  );
+  await f.runtime.run(delivery("Work in the first chat", "first"));
+  await f.runtime.run(delivery("Work in the second chat", "second"));
+  await f.runtime.run(delivery("Follow up in the first chat", "first"));
+  await f.runtime.run(delivery("Work in a third chat", "third"));
+
+  cleanup.resolve();
+  await vi.waitFor(() => {
+    expect(inputText(f.starts()[1])).toContain("Work in the first chat");
+    const steer = f.sent.find((wire) => wire.method === "turn/steer");
+    expect(inputText(steer)).toContain("Follow up in the first chat");
+    expect(steer?.params).toMatchObject({ expectedTurnId: "turn-2" });
+  });
+  await f.complete(1);
+  await vi.waitFor(() =>
+    expect(inputText(f.starts()[2])).toContain("Work in the second chat"),
+  );
+  await f.complete(2);
+  await vi.waitFor(() =>
+    expect(inputText(f.starts()[3])).toContain("Work in a third chat"),
+  );
+  await f.complete(3);
 });
 
 it("restores the saved community session from a different channel", async () => {
@@ -13462,6 +14022,144 @@ describe("gateway turns", () => {
     "x-gw-ctx-community-id": "22222222-2222-4222-8222-222222222222",
   };
 
+  it.each(["plugin", "typed"] as const)(
+    "steers across gateway conversations during a %s turn with other work queued",
+    async (start) => {
+      const { f, gatewayed } = routed();
+      f.soloChannels.add("channel");
+      const otherChannel = "44444444-4444-4444-8444-444444444444";
+      const lastChannel = "55555555-5555-4555-8555-555555555555";
+      const followChannel = "66666666-6666-4666-8666-666666666666";
+      const { config } = scoped(gatewayed("Call started", null));
+      const deliveryFor = (text: string, channel = CHANNEL) => {
+        const delivery = gatewayed(text);
+        const gateway = delivery.gateway;
+        if (!gateway) throw new Error("Expected gateway delivery");
+        return {
+          ...delivery,
+          config,
+          channelId: channel === CHANNEL ? "channel" : channel,
+          gateway: {
+            ...gateway,
+            turn: { ...gateway.turn, channel_id: channel, thread_id: null },
+          },
+        };
+      };
+      const initial = deliveryFor("Call started");
+      await f.runtime.run(
+        start === "typed"
+          ? initial
+          : {
+              ...initial,
+              trigger: pluginWake(f).trigger,
+              gateway: {
+                ...initial.gateway,
+                turn: { ...initial.gateway.turn, message_id: null },
+              },
+            },
+      );
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      const first = {
+        ...deliveryFor("Close the diagnostics draft", otherChannel),
+        model: "deep-model",
+      };
+      await f.runtime.run(first);
+      const last = {
+        ...deliveryFor("Update the release draft", lastChannel),
+        model: "deep-model",
+      };
+      const lastQueued = f.runtime.run(last);
+      const firstFollow = f.runtime.run(
+        deliveryFor("Keep the diagnostics branch", otherChannel),
+      );
+      const cue = pluginWake(f).trigger;
+      if (cue.type !== "plugin") throw new Error("Expected plugin wake");
+      const cueDelivery = deliveryFor("A second cue");
+      const cueFollow = f.runtime.run({
+        ...cueDelivery,
+        trigger: { ...cue, id: "e".repeat(64), text: "A second cue" },
+        gateway: {
+          ...cueDelivery.gateway,
+          turn: { ...cueDelivery.gateway.turn, message_id: null },
+        },
+      });
+
+      const follow = deliveryFor(
+        "Are you receiving these messages?",
+        followChannel,
+      );
+      const followed = f.runtime.run(follow);
+      await vi.waitFor(() =>
+        expect(methods(f, "turn/steer").map(inputText)).toEqual([
+          expect.stringContaining("A second cue"),
+          expect.stringContaining("Are you receiving these messages?"),
+        ]),
+      );
+      await Promise.all([cueFollow, followed]);
+      if (follow.trigger.type !== "mention")
+        throw new Error("Expected mention");
+      await f.tool("send", {
+        audience: "everyone",
+        request: follow.trigger.event.id,
+        text: "Yes, I received this.",
+        final: true,
+      });
+      expect(
+        (f.publish.mock.calls[0]?.[0] as EventData | undefined)?.tags,
+      ).toEqual(
+        expect.arrayContaining([
+          ["h", followChannel],
+          ["buzz:request", follow.trigger.event.id],
+        ]),
+      );
+      expect(f.starts()).toHaveLength(1);
+      expect(
+        headersOf(methods(f, "thread/start")[0])?.["x-gw-ctx-channel-id"],
+      ).toBe(CHANNEL);
+
+      const newCallTurn = deliveryFor("Use a different model");
+      await f.runtime.run({ ...newCallTurn, model: "deep-model" });
+      const laterCallInput = f.runtime.run(
+        deliveryFor("Keep the model choice"),
+      );
+
+      await f.complete(0);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+      expect(inputText(f.starts()[1])).toContain("Close the diagnostics draft");
+      expect(headersOf(methods(f, "thread/resume")[0])).toMatchObject({
+        "x-gw-ctx-channel-id": otherChannel,
+        "x-gw-ctx-message-id": first.gateway.turn.message_id,
+      });
+      await firstFollow;
+      await vi.waitFor(() => {
+        const queuedSteer = methods(f, "turn/steer").at(-1);
+        expect(inputText(queuedSteer)).toContain("Keep the diagnostics branch");
+        expect(queuedSteer?.params).toMatchObject({ expectedTurnId: "turn-2" });
+      });
+      await f.complete(1);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+      expect(inputText(f.starts()[2])).toContain("Update the release draft");
+      expect(headersOf(methods(f, "thread/resume")[1])).toMatchObject({
+        "x-gw-ctx-channel-id": lastChannel,
+        "x-gw-ctx-message-id": last.gateway.turn.message_id,
+      });
+      await lastQueued;
+      await f.complete(2);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(4));
+      expect(inputText(f.starts()[3])).toContain("Use a different model");
+      await laterCallInput;
+      await vi.waitFor(() => {
+        const steers = methods(f, "turn/steer");
+        expect(steers).toHaveLength(4);
+        expect(inputText(steers.at(-1))).toContain("Keep the model choice");
+        expect(steers.at(-1)?.params).toMatchObject({
+          expectedTurnId: "turn-4",
+        });
+      });
+      await f.complete(3);
+    },
+  );
+
   it("replaces the AI Gateway provider's headers with its own plus each turn's bundle, on start and resume", async () => {
     const { f, gatewayed } = routed();
     const first = gatewayed("@Codex one");
@@ -14112,4 +14810,193 @@ describe("gateway turns", () => {
     ).toBe(previous);
     await f.complete(2);
   });
+});
+
+it("reports identified items from the exact native turn without replay freshness", async () => {
+  const f = fixture();
+  const local = createLocalAgentActivity();
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+  const send = async (id: string) => {
+    const work = local.begin({
+      scope: "s",
+      agent: pubkey,
+      channelId: "channel",
+      messageId: id,
+      threadRootId: id,
+    });
+    await f.runtime.run({
+      ...f.delivery(id),
+      step: work.step,
+      action: work.action,
+      acknowledged: work.started,
+      superseded: work.supersede,
+    });
+    return work;
+  };
+  const row = (id: string) =>
+    local.reader.work().find((work) => work.messageId === id);
+  try {
+    await send("first");
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const started = f.starts()[0];
+    if (!started) throw new Error("Expected started turn");
+    const threadId = (started.params as { threadId: string }).threadId;
+    const item = (id: string, turnId = "turn-1", type = "commandExecution") =>
+      f.emit({
+        method: "item/started",
+        params: { threadId, turnId, item: { id, type, command: "echo hello" } },
+      });
+    item("one");
+    expect(row("first")?.lastAction?.sequence).toBe(1);
+    now.mockReturnValue(1_001_000);
+    item("two");
+    const action = row("first")?.lastAction;
+    expect(action).toEqual({
+      turnId: expect.any(String),
+      sequence: 2,
+      occurredAt: 1_001_000,
+    });
+    now.mockReturnValue(4_661_000);
+    item("two");
+    item("foreign", "turn-other");
+    item("human", "turn-1", "userMessage");
+    f.emit({
+      method: "item/started",
+      params: { threadId, item: { id: "unbound", type: "reasoning" } },
+    });
+    expect(row("first")?.lastAction).toBe(action);
+    await send("second");
+    await vi.waitFor(() => expect(row("second")?.state).toBe("working"));
+    item("two");
+    expect(row("second")?.lastAction).toBeUndefined();
+    item("three");
+    expect(row("second")?.lastAction).toBeUndefined();
+    expect(row("first")?.lastAction).toBe(action);
+    await f.complete(0, "");
+    await send("third");
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    item("next-turn", "turn-2");
+    expect(row("third")?.lastAction).toMatchObject({
+      sequence: 1,
+      occurredAt: 4_661_000,
+    });
+    await f.complete(1, "");
+  } finally {
+    now.mockRestore();
+    await f.runtime.dispose();
+  }
+});
+
+it("keeps the first observation of an item batched with the native start reply", async () => {
+  const f = fixture();
+  const local = createLocalAgentActivity();
+  const work = local.begin({
+    scope: "s",
+    agent: pubkey,
+    channelId: "channel",
+    messageId: "first",
+    threadRootId: "first",
+  });
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+  const write = f.process.write;
+  f.process.write = async (data) => {
+    const wire: Wire = JSON.parse(data);
+    if (wire.method !== "turn/start" || wire.id === undefined)
+      return write(data);
+    f.sent.push(wire);
+    // Real stdout reads dispatch every JSONL frame before promise continuations.
+    const { threadId } = wire.params as { threadId: string };
+    const item = (turnId: string): Wire => ({
+      method: "item/started",
+      params: {
+        threadId,
+        turnId,
+        item: {
+          id: "first-item",
+          type: "commandExecution",
+          command: "sleep 60",
+        },
+      },
+    });
+    f.emitBatch([
+      { id: wire.id, result: { turn: { id: "turn-1" } } },
+      item("foreign-turn"),
+      item("turn-1"),
+      item("turn-1"),
+    ]);
+    now.mockReturnValue(1_001_000);
+  };
+  try {
+    await f.runtime.run({
+      ...f.delivery("first"),
+      step: work.step,
+      action: work.action,
+      acknowledged: work.started,
+    });
+    await vi.waitFor(() =>
+      expect(local.reader.work()[0]?.lastAction).toEqual({
+        turnId: expect.any(String),
+        sequence: 1,
+        occurredAt: 1_000_000,
+      }),
+    );
+    await f.complete(0, "");
+  } finally {
+    now.mockRestore();
+    await f.runtime.dispose();
+  }
+});
+
+it("lists an execution agent's conversations from one storage scan until agent storage changes", async () => {
+  const conversation = JSON.stringify(["channel", root]);
+  const pointer = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
+  const savedKey = `buzz.codex.sessions.v20:${scope}:${pubkey}:session:durable-session`;
+  const thread = (threadId: string) =>
+    JSON.stringify({
+      [conversation]: { threadId, workspace: "/guest/project" },
+    });
+  const store = fileStore(
+    new Map([
+      [pointer, JSON.stringify({ key: "durable-session", intent: "existing" })],
+      [savedKey, thread("kept")],
+    ]),
+    async () => {},
+  );
+  let scans = 0;
+  const counted = Object.freeze({
+    ...store,
+    keys: () => {
+      scans++;
+      return store.keys();
+    },
+  });
+  const guest = fixture();
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => guestTarget(guest),
+    counted,
+  );
+  const threads = () =>
+    f.runtime.conversations(pubkey).map(({ threadId }) => threadId);
+  expect(threads()).toEqual(["kept"]);
+  expect(threads()).toEqual(["kept"]);
+  expect(threads()).toEqual(["kept"]);
+  expect(scans).toBe(1);
+  await counted.set(savedKey, thread("changed"));
+  expect(threads()).toEqual(["changed"]);
+  expect(scans).toBe(2);
+  await counted.set(pointer, null);
+  expect(threads()).toEqual([]);
+  await counted.add(
+    pointer,
+    JSON.stringify({ key: "durable-session", intent: "existing" }),
+  );
+  expect(threads()).toEqual(["changed"]);
+  expect(threads()).toEqual(["changed"]);
+  expect(scans).toBe(4);
 });

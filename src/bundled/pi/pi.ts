@@ -30,6 +30,9 @@ export type ToolCall = Readonly<{
   conversation: number;
   /** Where the tools default to for that conversation. */
   context: Context;
+  /** That conversation's context size when it called: the tokens of its
+   * latest model call; absent when unknown. */
+  contextTokens?: number;
   name: string;
   arguments: Record<string, unknown>;
 }>;
@@ -42,7 +45,7 @@ export type ToolResult = Readonly<{
 export type PiEvent = Readonly<
   { agent: string; conversation: number } & (
     | { type: "placed"; request: string; entry: number }
-    | { type: "step"; tool: string; target?: string }
+    | { type: "step"; tool: string; target?: string; origin?: "buzz" }
   )
 >;
 export type PiHookCall = Readonly<{
@@ -77,6 +80,9 @@ export type PiGatewayAnswer =
       /** Where an admitted request goes: the gateway's root for Pi, ahead
        * of each protocol's path, and the build's header profile. */
       root?: string;
+      /** The gateway's root for each pass-through provider, ahead of the
+       * provider's own paths. */
+      passThrough?: Readonly<Record<string, string>>;
       profile?: GatewayProfile;
       /** Whether a refusal dropped the route's current access. */
       applied?: boolean;

@@ -29,8 +29,15 @@ export type {
   PagePreviewProps,
   PageSidebarProps,
   Pages,
+  QuickView,
+  QuickViewProps,
 } from "../features/pages/service";
 export type { Seen } from "../features/seen/service";
+export type {
+  TourKind,
+  TourDeclaration,
+  Tours,
+} from "../features/tours/service";
 export type { Backdrop, Backdrops } from "../features/backdrops/service";
 export type { Notices } from "../features/notices/service";
 export type { SubjectLift } from "../features/messages/subject-lift";
@@ -51,12 +58,16 @@ export type {
   SidebarRows,
 } from "../features/channel-navigation/sidebar-rows-service";
 export type {
+  SidebarCardBodyProps,
+  SidebarCardContribution,
+  SidebarCardRowProps,
   SidebarSectionAction,
   SidebarSectionContribution,
   SidebarSectionRow,
   SidebarSections,
 } from "../features/channel-navigation/sidebar-sections-service";
 export type {
+  PluginInstallationArtifactHash,
   PluginInstallOutcome,
   PluginInstallSource,
   PluginInstaller,
@@ -77,6 +88,7 @@ export type {
 } from "../features/panels/service";
 export type { PanelSplit } from "../features/panels/usePanelSplit";
 export type { MarkdownProps } from "../features/messages/PluginMarkdown";
+export type { MessageBodyProps } from "../features/messages/PluginMessageBody";
 export type { ImageViewerProps } from "../features/messages/ImageViewer";
 export type { Conversation } from "../features/conversation/service";
 export type { ChannelMembersDialogProps } from "../bundled/channels/ChannelMembersDialog";
@@ -159,6 +171,7 @@ export type {
 
 export type {
   Decisions,
+  DecisionsAnswerable,
   DecisionProvider,
   DecisionProviderStatus,
   DecisionReply,
@@ -192,13 +205,17 @@ export type {
   NavigationScope,
   JsonValue,
 } from "../features/navigation/targets";
-export type { PageNavigation } from "../features/navigation/service";
+export type {
+  PageNavigation,
+  PageReloadHandler,
+} from "../features/navigation/service";
 
 export type {
   Notifications,
   NotificationInput,
   NotificationCategoryDescriptor,
   NotificationGate,
+  NotificationDockBadge,
 } from "../features/notifications/service";
 
 export type { VoiceRecording } from "../features/relay/voice-media";

@@ -3,6 +3,8 @@ import { createServer } from "./vite-server.mjs";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { watchPageErrors } from "./page-errors.mjs";
+import { animationsSettled } from "./animations.mjs";
+import { pauseClock } from "./clock.mjs";
 
 const fixtureImage = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#666"/></svg>`;
 
@@ -409,9 +411,12 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       history.evaluate(
         (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
       );
-    await expect(history.locator("[data-message-id]")).toHaveCount(62);
+    await expect(history.locator("[data-message-id]")).toHaveCount(11);
     // Loading belongs to history; the composer retains its live region idle.
-    await expect(history.getByRole("status")).toHaveCount(0);
+    // A message's toolbar keeps an empty status for its copy; none speaks.
+    await expect(
+      history.getByRole("status").filter({ hasText: /\S/ }),
+    ).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Load more replies", exact: true }),
     ).toHaveCount(0);
@@ -638,12 +643,12 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       el.dispatchEvent(new Event("scroll"));
     });
     await page.evaluate(() => window.messagesFixture.live());
-    await expect(history.locator("[data-message-id]")).toHaveCount(63);
+    await expect(history.locator("[data-message-id]")).toHaveCount(12);
     await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(100);
     await draft.fill("keep first draft");
     await choose("Second root");
     await expect(draft).toHaveJSProperty("value", "");
-    await expect(history.locator("[data-message-id]")).toHaveCount(61);
+    await expect(history.locator("[data-message-id]")).toHaveCount(10);
     await expect.poll(gap).toBeLessThan(2);
     await draft.fill("reject second reply");
     await draft.press("Enter");
@@ -690,7 +695,7 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     for (const [index, kind] of [9, 40002].entries()) {
       await page.evaluate((value) => window.messagesFixture.deep(value), kind);
       await expect(history.locator("[data-message-id]")).toHaveCount(
-        64 + index,
+        13 + index,
       );
       const literal = history
         .getByText("literal deep message", { exact: false })
@@ -1166,12 +1171,43 @@ for (const privateSource of [false, true]) {
         await dialog
           .getByRole("textbox", { name: "Note (optional)" })
           .fill("Please keep my review note");
-        await dialog
-          .getByRole("button", { name: "Copy as forward", exact: true })
-          .click();
+        // The button shows its own copy, and where to paste it stands in the
+        // dialog before any copy: a copy adds no line, resizes nothing and
+        // raises no toast. Hold the clock so "Copied" stays until it is read.
+        const copyForward = dialog.getByRole("button", {
+          name: "Copy as forward",
+          exact: true,
+        });
+        const pasteHint = dialog.getByText(
+          "Paste the copy in any message box to forward it.",
+        );
+        await expect(pasteHint).toBeVisible();
+        await expect(copyForward).toHaveAccessibleDescription(
+          "Paste the copy in any message box to forward it.",
+        );
+        const layout = async () => [
+          await copyForward.boundingBox(),
+          await pasteHint.boundingBox(),
+          await dialog.boundingBox(),
+        ];
+        // The dialog scales in as it opens. Measure once it has stopped.
+        await animationsSettled(dialog, { subtree: true });
+        await pauseClock(page);
+        const atRest = await layout();
+        await copyForward.click();
+        await expect(copyForward).toHaveText("Copied");
+        await expect(copyForward.locator(".tabler-icon-check")).toBeVisible();
+        await expect(copyForward).toHaveAccessibleName("Copy as forward");
         await expect(
-          page.getByText("Copied. Paste it in any message box to forward it."),
-        ).toBeVisible();
+          dialog.getByRole("status").filter({ hasText: /^Copied$/ }),
+        ).toHaveCount(1);
+        expect(await layout()).toEqual(atRest);
+        await page.clock.runFor(1500);
+        await expect(copyForward).toHaveText("Copy as forward");
+        // The clock a toast mounts on has run.
+        await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+        expect(await layout()).toEqual(atRest);
+        await page.clock.resume();
         await dialog.getByRole("button", { name: "Cancel" }).click();
         if (privateSource)
           await page

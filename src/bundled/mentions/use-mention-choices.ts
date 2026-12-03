@@ -32,6 +32,7 @@ import {
 import { useListedChannel } from "../../features/relay/listed-channel";
 import { useProfileGeneration } from "../../features/relay/react";
 import { useNamesRevision } from "../../features/identity-names/react";
+import { splitChecked } from "../../features/search/checked-first";
 import {
   useVerifiedNames,
   withVerifiedNames,
@@ -475,15 +476,37 @@ export function useMentionChoices(
         .ensure(readKeys.split(":"), "background")
         .catch(() => {});
   }, [session, readKeys, profileGeneration, evictions]);
+  // Your verified agent that the loaded Agents page doesn't list is likely an
+  // old copy. Its inventory also holds unfinished agents the menu leaves out.
+  const shown =
+    agents.complete && revision?.status === "ready"
+      ? new Set(revision.agents.map((agent) => agent.pubkey))
+      : undefined;
+  const unlisted = shown
+    ? candidates
+        .flatMap((c) =>
+          !c.owned &&
+          attestedMine.has(c.recipient.pubkey) &&
+          !shown.has(c.recipient.pubkey)
+            ? [c.recipient.pubkey]
+            : [],
+        )
+        .join(":")
+    : "";
   const managedBy = useMemo(
     () =>
-      new Map(
-        [...owners].flatMap(([key, owner]) => {
+      new Map([
+        ...[...owners].flatMap(([key, owner]) => {
           const label = managedByDetail(owner, session.viewer, profiles);
           return label ? [[key, label] as const] : [];
         }),
-      ),
-    [owners, profiles, session.viewer],
+        ...(unlisted
+          ? unlisted
+              .split(":")
+              .map((key) => [key, "Not in your Agents list"] as const)
+          : []),
+      ]),
+    [owners, profiles, session.viewer, unlisted],
   );
   const matches = matchingMentions(candidates, query);
   // Ranking needs only the rows that can show.
@@ -492,7 +515,7 @@ export function useMentionChoices(
       attestedMine.size
         ? choices.map((c) =>
             !c.owned && attestedMine.has(c.recipient.pubkey)
-              ? { ...c, owned: true }
+              ? { ...c, owned: true, attested: true }
               : c,
           )
         : choices,
@@ -502,17 +525,15 @@ export function useMentionChoices(
       MENTION_ROWS,
     );
   // Browse addressed agents before the cap; typed searches keep match quality first.
-  const rank = (choices: readonly MentionChoice[]) =>
-    addressed?.size && !query.trim()
-      ? [
-          ...normalRank(
-            choices.filter((c) => addressed.has(c.recipient.pubkey)),
-          ),
-          ...normalRank(
-            choices.filter((c) => !addressed.has(c.recipient.pubkey)),
-          ),
-        ].slice(0, MENTION_ROWS)
-      : normalRank(choices);
+  const rank = (choices: readonly MentionChoice[]) => {
+    if (!addressed?.size || query.trim()) return normalRank(choices);
+    const [first, rest] = splitChecked(
+      choices,
+      addressed,
+      (choice) => choice.recipient.pubkey,
+    );
+    return [...normalRank(first), ...normalRank(rest)].slice(0, MENTION_ROWS);
+  };
   // Ranked only when read: a full set of installed rows never needs outside choices.
   let outsideRows: readonly MentionChoice[] | undefined;
   const outside = () =>

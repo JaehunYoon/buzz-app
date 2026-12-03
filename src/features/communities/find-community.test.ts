@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
 import {
   FindCommunityError,
+  failureDetail,
   findCommunity,
   nativeRelayFetch,
   type RelayFetch,
@@ -171,6 +172,32 @@ it.each([
     expect(result).toBe(expected);
   },
 );
+
+it("says which read failed", async () => {
+  const error = await find({
+    "/": Response.json(buzz),
+    "/api/join-policy": html(502),
+  }).catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(FindCommunityError);
+  expect(failureDetail(error)).toBe("GET /api/join-policy returned HTTP 502");
+});
+
+it("keeps what the native command rejected with, in a bounded detail", async () => {
+  // Tauri commands reject with a plain string, not an Error.
+  const native = `error sending request ${"x".repeat(500)}`;
+  const request: RelayFetch = (_origin, path) =>
+    path === "/" ? Promise.reject(native) : Promise.resolve(html(404));
+  const error = await findCommunity(
+    url,
+    request,
+    new AbortController().signal,
+  ).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({ failure: "unreachable", cause: native });
+  expect(failureDetail(error)).toMatch(
+    /^GET \/ did not complete: error sending request x+…$/,
+  );
+  expect(failureDetail(error).length).toBeLessThan(250);
+});
 
 it("reads both documents at once and lets the NIP-11 verdict win", async () => {
   const paths: string[] = [];

@@ -40,6 +40,8 @@ import gooseManifest from "./goose/manifest.json";
 import * as goose from "./goose";
 import piManifest from "./pi/manifest.json";
 import * as pi from "./pi";
+import acpManifest from "./acp/manifest.json";
+import * as acp from "./acp";
 import channelsManifest from "./channels/manifest.json";
 import githubManifest from "./github/manifest.json";
 import * as channels from "./channels";
@@ -51,8 +53,8 @@ import * as usage from "./usage";
 import inboxManifest from "./inbox/manifest.json";
 import * as inbox from "./inbox";
 import focusManifest from "./focus/manifest.json";
-import finderManifest from "./finder/manifest.json";
-import * as finder from "./finder";
+import communityMarketplaceManifest from "./community-marketplace/manifest.json";
+import * as communityMarketplace from "./community-marketplace";
 import * as focus from "./focus";
 import remindersManifest from "./reminders/manifest.json";
 import * as reminders from "./reminders";
@@ -210,8 +212,8 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
   },
   {
-    manifest: { ...finderManifest, apiVersion: 1 },
-    module: finder,
+    manifest: { ...communityMarketplaceManifest, apiVersion: 1 },
+    module: communityMarketplace,
     enabledByDefault: false,
   },
   {
@@ -247,6 +249,13 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...changesetsManifest, apiVersion: 1 },
     module: changesets,
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...acpManifest, apiVersion: 1 },
+    module: acp,
+    // Off by default: its agents run a command the owner types in, so turning
+    // it on is a deliberate choice.
     enabledByDefault: false,
   },
   {

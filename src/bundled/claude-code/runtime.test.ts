@@ -16,7 +16,7 @@ import {
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { withLatest } from "../../features/agents/TranscriptPanel";
 import { ownerReads } from "../../features/agents/reads";
-import { localStore } from "../../features/agents/state";
+import { fileStore, localStore } from "../../features/agents/state";
 import {
   PROMPTS_BUDGET,
   sessionPrompts,
@@ -45,8 +45,20 @@ import {
   STANDALONE_PREFIX,
   standaloneSessions,
 } from "../../features/agents/standalone-sessions";
-import { CLAUDES, type FakeClaude, fakeSpawn, flush } from "./claude-testing";
-import { RESUMED_PROMPT, TOP_LEVEL_PROMPT } from "../../buzz-mcp/prompt";
+import {
+  CLAUDES,
+  type FakeClaude,
+  fakeSpawn,
+  flush,
+  fsHost,
+  nativeFor,
+} from "./claude-testing";
+import { tmpdir } from "node:os";
+import {
+  RESUMED_PROMPT,
+  TOP_LEVEL_MENTION_PROMPT,
+  TOP_LEVEL_PROMPT,
+} from "../../buzz-mcp/prompt";
 import { ClaudeRuntime, config, DEFAULT_CONFIG, modelName } from "./runtime";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
@@ -234,10 +246,29 @@ function setup(
     }
     return process;
   };
+  // The host's typed calls: the workspace resolves to /Users/me/.buzz and a
+  // session's saved title is its only file.
+  const native = nativeFor({
+    ...fsHost(tmpdir()),
+    resolveDirectory: async (path) => {
+      // Claude's own folders hold no history here.
+      if (path.startsWith("~/.claude"))
+        throw new Error(`Could not find ${path}`);
+      return "/Users/me/.buzz";
+    },
+    readFile: async () =>
+      Buffer.from(
+        options.title
+          ? `${JSON.stringify({ type: "ai-title", aiTitle: options.title })}\n`
+          : "",
+      ),
+    envPresent: () => fake.inheritedHeaders(),
+  });
   const host = {
     spawn,
     request: vi.fn(),
     resolveDirectory: options.resolveDirectory,
+    native,
   } as unknown as Host;
   const read = vi.fn(async (_filters: readonly ReadFilter[]) => thread);
   const memoryRead = vi.fn(
@@ -434,6 +465,7 @@ function setup(
     fake.processes.filter((process) => CLAUDES.has(process.id));
   return {
     runtime,
+    native,
     transcriptReaders,
     spawns,
     added,
@@ -510,7 +542,7 @@ it("hands a mention to its thread's session", async () => {
       content: "Build is red",
     }),
   );
-  expect(prompt).toContain(`Request: ${quoted("@Claude can you look?")}`);
+  expect(prompt).not.toContain("\nRequest: ");
   expect(promptContent(prompt)).toBe("@Claude can you look?");
   expect(prompt).not.toContain(RESUMED_PROMPT);
   // The process holds no key: it acts through the tools.
@@ -2379,7 +2411,7 @@ it("answers Claude's tool calls as the agent, in the thread it is working in", a
 });
 
 it("reads a file outside its turns in its saved workspace, but not on an execution target", async () => {
-  const { runtime, fake } = setup();
+  const { runtime, fake, native } = setup();
   const agent = {
     key: self,
     pubkey: self,
@@ -2389,10 +2421,8 @@ it("reads a file outside its turns in its saved workspace, but not on an executi
   const read = runtime.workspaceFile(agent, "report.md", controller.signal);
   read.catch(() => {});
   await flush(10);
-  const reads = () => fake.processes.filter((process) => process.id === "read");
-  expect(reads().map((read) => [read.options.args, read.options.cwd])).toEqual([
-    [["report.md"], "/saved"],
-  ]);
+  const reads = () => native.readFile.mock.calls;
+  expect(reads()).toEqual([["report.md", "/saved"]]);
   controller.abort();
   const remote = new ClaudeRuntime(
     { spawn: fake.spawn } as unknown as Host,
@@ -2419,7 +2449,7 @@ it("reads a busy turn's files from the workspace it started in", async () => {
       ["p", self],
     ],
   });
-  const { runtime, deliver, claudes, fake } = setup();
+  const { runtime, deliver, claudes, native } = setup();
   runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG } as Agent]);
   await flush(10);
   const [spare] = claudes();
@@ -2455,9 +2485,8 @@ it("reads a busy turn's files from the workspace it started in", async () => {
     },
   });
   await flush(10);
-  const reads = fake.processes.filter((process) => process.id === "read");
-  expect(reads.map((read) => [read.options.args, read.options.cwd])).toEqual([
-    [["report.md"], DEFAULT_CONFIG.workspace],
+  expect(native.readFile.mock.calls).toEqual([
+    ["report.md", DEFAULT_CONFIG.workspace],
   ]);
 });
 
@@ -2734,6 +2763,67 @@ it("stops a routed community wake before Claude receives its prompt", async () =
     release();
     await Promise.allSettled([running]);
     f.runtime.dispose();
+  }
+});
+
+it("answers a placed mention where the matching wake goes, framed as the owner's request", async () => {
+  const earlier = message("1", "The checklist");
+  const mention = message("2", "@Claude back to the checklist", {
+    created_at: 101,
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const turn = async (
+    trigger: Delivery["trigger"],
+    picks: Partial<Delivery> = {},
+  ) => {
+    const f = setup([earlier], { hold: true });
+    try {
+      await f.deliver(trigger, picks);
+      await vi.waitFor(() =>
+        expect(f.claudes().some((process) => process.prompts.length)).toBe(
+          true,
+        ),
+      );
+      const claude = f.claudes().find((process) => process.prompts.length);
+      const prompt = claude?.prompts[0] ?? "";
+      await send(claude, "placed-send", { text: "Placed" });
+      return {
+        context: prompt.match(/<context>[\s\S]*?<\/context>/)?.[0],
+        tags: f.published.filter((event) => event.kind === 9).at(-1)?.tags,
+      };
+    } finally {
+      f.runtime.dispose();
+    }
+  };
+  for (const [placement, wake] of [
+    [{ topLevel: true }, { ...pluginWake(), topLevel: true }],
+    [{ root: earlier.id }, pluginWake(earlier.id)],
+  ] as const) {
+    const placed = await turn(
+      { type: "mention", event: mention },
+      { placement },
+    );
+    const woken = await turn(wake);
+    const where = (context = "") =>
+      context
+        .split("\n")
+        .filter((line) =>
+          /^(Scope|Session scope|Channel|Thread root):/.test(line),
+        );
+    // The same session and default `send` target as the wake.
+    expect(where(placed.context), JSON.stringify(placement)).toEqual(
+      where(woken.context),
+    );
+    expect(placed.tags, JSON.stringify(placement)).toEqual(woken.tags);
+    // Framed as a mention: no wake or Interest wording at the top level.
+    if ("topLevel" in placement) {
+      expect(placed.context).toContain(TOP_LEVEL_MENTION_PROMPT);
+      expect(placed.context).not.toContain("Interest");
+      expect(placed.tags).toEqual([["h", channel]]);
+    } else expect(placed.context).toEqual(woken.context);
   }
 });
 
@@ -4375,10 +4465,8 @@ it("checks for custom headers in the environment the agent's claude starts with"
   const { root } = threadPair();
   await f.deliver({ type: "mention", event: root }, dispatched(root.id));
   await settled(f);
-  const check = f.spawns.find(([id]) => id === "inherited-headers")?.[1];
   // The agent's own list can set `ANTHROPIC_CUSTOM_HEADERS`.
-  expect(check?.secrets).toEqual(["agent-env"]);
-  expect(check?.envAgent).toBe(self);
+  expect(f.native.inheritedHeaders).toHaveBeenCalledWith(self);
   f.runtime.dispose();
 });
 
@@ -4972,7 +5060,9 @@ describe("a conversation given its own folder", () => {
   });
 
   it("reads its sessions' history from the folder without visiting it", async () => {
-    const { runtime, data, fake } = setup([], { resolveDirectory: folders() });
+    const { runtime, data, native } = setup([], {
+      resolveDirectory: folders(),
+    });
     await assign(data, "/repos/worktree");
     const saved = localSessions(
       localStore({
@@ -4999,10 +5089,8 @@ describe("a conversation given its own folder", () => {
       "~/.buzz",
       new AbortController().signal,
     );
-    // Finding the workspace starts `pwd` there; the folder's project is known.
-    expect(fake.processes.some((process) => process.id === "workspace")).toBe(
-      false,
-    );
+    // Only the workspace needs resolving; the folder's project is known.
+    expect(native.workspace).not.toHaveBeenCalled();
     const shared = {
       agent: self,
       channelId: channel,
@@ -5012,9 +5100,7 @@ describe("a conversation given its own folder", () => {
     const signal = new AbortController().signal;
     await runtime.transcript(shared, "~/.buzz", false, signal);
     await runtime.latestTurns(shared, "~/.buzz", false, signal, []);
-    expect(
-      fake.processes.filter((process) => process.id === "workspace"),
-    ).toHaveLength(2);
+    expect(native.workspace).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -6348,4 +6434,35 @@ it("starts no process for a presence answer that comes after the agent stops", a
     env.gate = undefined;
     answer();
   }
+});
+
+it("reads an agent's saved sessions once until agent storage changes", async () => {
+  const store = fileStore(new Map(), async () => {});
+  let reads = 0;
+  const counted = Object.freeze({
+    ...store,
+    get: (key: string) => {
+      reads++;
+      return store.get(key);
+    },
+  });
+  const runtime = new ClaudeRuntime(
+    {} as Host,
+    () => undefined,
+    async () => null,
+    counted,
+  );
+  const sessions = () =>
+    runtime.conversations(self).map(({ sessionId }) => sessionId);
+  const saved = localSessions(counted, self);
+  saved.set(channel, { id: "s1", seen: 100, at: 5 });
+  expect(sessions()).toEqual(["s1"]);
+  const listed = reads;
+  expect(sessions()).toEqual(["s1"]);
+  expect(sessions()).toEqual(["s1"]);
+  expect(reads).toBe(listed);
+  saved.set("chan-2", { id: "s2", seen: 100, at: 9 });
+  expect(sessions()).toEqual(["s2", "s1"]);
+  await saved.delete(channel);
+  expect(sessions()).toEqual(["s2"]);
 });

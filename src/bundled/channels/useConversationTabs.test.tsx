@@ -308,7 +308,7 @@ it("retained offline tabs can close and open threads without activating connecte
     channels: {
       list: () => ({ channels }),
       window: () => ({
-        rows: [{ id: "root", content: "Original message title" }],
+        rows: [{ id: "root", content: "\\#weekly was **better**" }],
       }),
     },
   } as unknown as RelaySession;
@@ -360,7 +360,7 @@ it("retained offline tabs can close and open threads without activating connecte
     h.result.current.workspace.items.find(
       (tab) => tab.id === "thread:alpha:hint",
     )?.label;
-  expect(label()).toBe("Original message title");
+  expect(label()).toBe("#weekly was better");
   // A given name replaces the root's text until it is cleared.
   act(() => {
     channelTabs(session).rename("alpha", "root", "Launch plan");
@@ -369,7 +369,7 @@ it("retained offline tabs can close and open threads without activating connecte
   act(() => {
     channelTabs(session).rename("alpha", "root", "");
   });
-  expect(label()).toBe("Original message title");
+  expect(label()).toBe("#weekly was better");
   const staleOpen = h.result.current.workspace.openConversationThread;
   const staleCloseAll = h.result.current.workspace.closeAllTabs;
   h.unmount();
@@ -2209,7 +2209,7 @@ it("a hidden retained thread tab's rows re-render for new panels, not channel-li
   expect(rowOpeners.get(`${roots.r1}:reply`)?.("https://example.com/")).toBe(
     true,
   );
-  expect(latest).toHaveBeenCalledWith("https://example.com/");
+  expect(latest).toHaveBeenCalledWith("https://example.com/", "side");
   expect(first).not.toHaveBeenCalled();
   // Rows decide which links are openable while rendering, so new panels reach them.
   available = [{ key: "app", title: "App" } as RegisteredPanel];
