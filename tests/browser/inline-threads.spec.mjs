@@ -378,11 +378,14 @@ test.describe("Inline", () => {
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
     // A long one takes the maximum and reads up from its reply box.
     await expect.poll(() => sheet(page).evaluate(room)).toBeLessThan(1);
-    await sheet(page)
-      .locator("[data-message-scroller]")
-      .evaluate((element) => {
-        element.scrollTop = 0;
-      });
+    const scroller = sheet(page).locator("[data-message-scroller]");
+    // Rows and the sheet's maximum height can appear before opening finishes.
+    // Let positioning and its resize corrections land before scrolling away.
+    await expect(scroller).toHaveAttribute("aria-busy", "false");
+    await settle(page, scroller);
+    await scroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
     await expect(
       sheet(page).getByRole("button", { name: "Jump to latest", exact: true }),
     ).toBeVisible();
