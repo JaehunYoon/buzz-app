@@ -24,6 +24,46 @@ import {
 export type FeatureAgents = Pick<Agents, "save" | "types"> &
   Partial<Pick<Agents, "hostedInstructions">>;
 
+/** The Bestie feature saves under way for each agent on this device, by
+ * pubkey: each of its communities shares its instructions, so they wait
+ * for each other. */
+const queues = new Map<string, Promise<void>>();
+
+/** Runs `task` once every Bestie feature save of the same agent on this
+ * device has settled, in any of its communities, and holds the next one until
+ * this one settles, through both its writes and any undo. A failure doesn't
+ * hold up the next. The task gets the membership as the agents service holds
+ * it when the task starts, with the instructions, the revision they were read
+ * at and the Attention saved since; a hosted agent's instructions come from
+ * its provider, so it gets `agent` as it was read. */
+export function queuedSave<T>(
+  agents: Partial<Pick<Agents, "snapshot">>,
+  agent: Agent,
+  task: (current: Agent) => Promise<T>,
+): Promise<T> {
+  const before = queues.get(agent.pubkey) ?? Promise.resolve();
+  const run = before.then(() => task(currentMembership(agents, agent)));
+  const settled = run.then(
+    () => {},
+    () => {},
+  );
+  queues.set(agent.pubkey, settled);
+  void settled.then(() => {
+    if (queues.get(agent.pubkey) === settled) queues.delete(agent.pubkey);
+  });
+  return run;
+}
+
+/** `agent`'s membership as the agents service holds it now. */
+function currentMembership(
+  agents: Partial<Pick<Agents, "snapshot">>,
+  agent: Agent,
+) {
+  if (agent.place === "hosted" || !agents.snapshot) return agent;
+  const { agents: here = [], running = [] } = agents.snapshot();
+  return [...here, ...running].find((each) => each.key === agent.key) ?? agent;
+}
+
 /** The agent's instructions, as its synced editor shows them. */
 export function instructionsOf(agent: Agent) {
   const { instructions } = (agent.config ?? {}) as { instructions?: unknown };

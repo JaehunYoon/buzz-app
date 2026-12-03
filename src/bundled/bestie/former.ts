@@ -15,6 +15,7 @@ import {
   featurePresent,
   instructionsOf,
   replaceCheckIn,
+  queuedSave,
   saveFeature,
   sectionUsedElsewhere,
 } from "./save";
@@ -350,30 +351,36 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
       void Promise.resolve()
         .then(async () => {
           for (const feature of replacing ? [undefined] : on) {
-            // Each save starts from the agent as the last one left it, and
-            // stops if the saved Bestie changed or stopped being known
-            // meanwhile, as when it is made Bestie again.
-            const fresh = agents
-              .snapshot()
-              .agents.find((each) => each.key === agent.key);
-            if (signal.aborted || !fresh) return;
-            if (!bestie.known() || bestie.snapshot() !== current) {
-              // Tried again once the saved Bestie is known.
-              tried.delete(agent.key);
-              return;
-            }
-            if (feature)
-              await saveFeature(agents, fresh, feature, false, {
-                // An old check-in's section stays wherever the agent is in
-                // another community. A section of today's, as Self-review's,
-                // goes once no other community uses it, as in the tab: one not
-                // connected here counts as using it.
-                timerOnly: timerOnly && LEGACY.includes(feature),
-                usedElsewhere: (item) =>
-                  sectionUsedElsewhere(fresh, item, agents),
-                signal,
-              });
-            else await replaceCheckIn(agents, fresh, { timerOnly, signal });
+            // Each save starts from the agent as the last one left it, in
+            // the queue every Bestie save of this agent shares, and stops if
+            // the saved Bestie changed or stopped being known meanwhile, as
+            // when it is made Bestie again.
+            const stopped = await queuedSave(agents, agent, async (fresh) => {
+              if (
+                signal.aborted ||
+                !agents.snapshot().agents.some((each) => each.key === agent.key)
+              )
+                return true;
+              if (!bestie.known() || bestie.snapshot() !== current) {
+                // Tried again once the saved Bestie is known.
+                tried.delete(agent.key);
+                return true;
+              }
+              if (feature)
+                await saveFeature(agents, fresh, feature, false, {
+                  // An old check-in's section stays wherever the agent is in
+                  // another community. A section of today's, as
+                  // Self-review's, goes once no other community uses it, as
+                  // in the tab: one not connected here counts as using it.
+                  timerOnly: timerOnly && LEGACY.includes(feature),
+                  usedElsewhere: (item) =>
+                    sectionUsedElsewhere(fresh, item, agents),
+                  signal,
+                });
+              else await replaceCheckIn(agents, fresh, { timerOnly, signal });
+              return false;
+            });
+            if (stopped) return;
           }
         })
         .catch((error: unknown) => {
@@ -421,5 +428,9 @@ export function rememberNewBestie(
     featureState(instructionsOf(agent), memory) !== "off"
   )
     return Promise.resolve();
-  return saveFeature(agents, agent, memory, true);
+  return queuedSave(agents, agent, (current) =>
+    featureState(instructionsOf(current), memory) === "off"
+      ? saveFeature(agents, current, memory, true)
+      : Promise.resolve(),
+  );
 }

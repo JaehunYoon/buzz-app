@@ -62,7 +62,7 @@ function host(types = ["test/echo"], listed: Agent[] = [ada, bea]) {
   const save = vi.fn<Agents["save"]>(async () => {});
   const running = {
     status: "ready" as AgentsSnapshot["status"],
-    running: listed as readonly Agent[],
+    running: [] as readonly Agent[],
     offline: [] as Agent[],
   };
   const agents = {
@@ -1126,6 +1126,7 @@ it("leaves Self-review's section to another community that still uses it: first 
 
   // A timer left in A without its Interest: Remove takes only A's parts.
   const halfTimer = { [timer]: parts[timer] };
+  running.running = [inA(withLessons, halfTimer), inB(withLessons, parts), bea];
   rerender(<Tab agent={inA(withLessons, halfTimer)} />);
   save.mockClear();
   await user.click(remove() as HTMLElement);
@@ -1176,6 +1177,7 @@ it("leaves Self-review's section to another community that still uses it: first 
   const { rerender: again } = render(<Former agent={inA(withLessons)} />);
   expect(self()).toHaveAttribute("aria-disabled", "true");
   expect(remove()).toBeNull();
+  running.running = [inA(withLessons, parts), inB(withLessons, parts), bea];
   again(<Former agent={inA(withLessons, parts)} />);
   expect(self()).toBeChecked();
   save.mockClear();
@@ -1186,7 +1188,8 @@ it("leaves Self-review's section to another community that still uses it: first 
 
 /** Ada in this community and in another, as the agents service keeps her:
  * one instructions value they share, and each membership's own Attention.
- * `hold` makes this membership's next Attention save wait for it. */
+ * `hold` makes this membership's next Attention save, or its next
+ * instructions save, wait until released; `waiting` says one is waiting. */
 function twoCommunities(
   instructions: string,
   here: Record<string, unknown>,
@@ -1201,6 +1204,8 @@ function twoCommunities(
   let version = 0;
   const listeners = new Set<() => void>();
   let hold: Promise<void> | undefined;
+  let holding: "attention" | "config" = "attention";
+  let waiting = false;
   const view = (key: string) =>
     ({
       ...ada,
@@ -1211,10 +1216,12 @@ function twoCommunities(
       attention: attention[key],
     }) as unknown as Agent;
   const save = vi.fn<Agents["save"]>(async (key, change) => {
-    if (change.attention && key === ada.key && hold) {
+    if (change[holding] && key === ada.key && hold) {
       const wait = hold;
       hold = undefined;
+      waiting = true;
       await wait;
+      waiting = false;
     }
     if (change.attention)
       attention[key] = Object.fromEntries(
@@ -1268,7 +1275,9 @@ function twoCommunities(
     Live,
     instructions: () => config.instructions,
     attention: (key: string) => attention[key] ?? {},
-    hold: () => {
+    waiting: () => waiting,
+    hold: (what: "attention" | "config" = "attention") => {
+      holding = what;
       let release = () => {};
       hold = new Promise<void>((resolve) => {
         release = resolve;
@@ -1315,34 +1324,57 @@ it("keeps the Lessons section another community uses when Remembers you is turne
   first.unmount();
   other.unmount();
 
-  // Self-review on in A only. A's Off pauses while saving Attention; B turns
-  // it on meanwhile, seeing the section there; then A's Off finishes.
-  shared = twoCommunities(withLessons, parts, {});
-  Tab = bestieTab(relay, shared.agents, navigation, settingsCards).component;
-  const a = render(<shared.Live Tab={Tab} at={ada.key} />);
-  const b = render(<shared.Live Tab={Tab} at={shared.B} />);
-  const release = shared.hold();
-  await user.click(self(a.container));
-  await user.click(self(b.container));
-  await vi.waitFor(() =>
-    expect(Object.keys(shared.attention(shared.B))).toEqual(slugs),
-  );
-  // B's On saved only its Attention: the section was there.
-  expect(shared.instructions()).toBe(withLessons);
-  release();
-  await vi.waitFor(() =>
-    expect(Object.keys(shared.attention(ada.key))).toEqual([]),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  // A asked once its Attention was saved, so B's On counts: B's timer and
-  // the section it reads are both still there.
-  expect(shared.instructions()).toBe(withLessons);
-  expect(Object.keys(shared.attention(shared.B))).toEqual(slugs);
-  expect(self(b.container)).toBeChecked();
-  expect(self(a.container)).not.toBeChecked();
-  expect(
-    within(a.container).queryByText("Self-review is partly saved"),
-  ).toBeNull();
+  // Self-review on in A only. A's Off pauses while saving its Attention, or
+  // its instructions; B turns it on meanwhile; then A's Off finishes. B's On
+  // waits for it, and starts from what it left.
+  for (const what of ["attention", "config"] as const) {
+    shared = twoCommunities(withLessons, parts, {});
+    Tab = bestieTab(relay, shared.agents, navigation, settingsCards).component;
+    const a = render(<shared.Live Tab={Tab} at={ada.key} />);
+    const b = render(<shared.Live Tab={Tab} at={shared.B} />);
+    const release = shared.hold(what);
+    await user.click(self(a.container));
+    await vi.waitFor(() => expect(shared.waiting()).toBe(true));
+    await user.click(self(b.container));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Nothing of B's is saved while A's Off is.
+    expect(
+      shared.save.mock.calls.map(([key]) => key),
+      what,
+    ).not.toContain(shared.B);
+    release();
+    await vi.waitFor(() =>
+      expect(
+        shared.save.mock.calls.map(([key, change]) => [
+          key,
+          Object.keys(change),
+        ]),
+      ).toEqual([
+        [ada.key, ["attention"]],
+        [ada.key, ["config"]],
+        [shared.B, ["attention"]],
+        [shared.B, ["config"]],
+      ]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // A is off; B is on, with its 04:00 timer and the section it reads.
+    expect(Object.keys(shared.attention(ada.key)), what).toEqual([]);
+    expect(Object.keys(shared.attention(shared.B)), what).toEqual(slugs);
+    const daily = shared.attention(shared.B)["watch/bestie-self-review"] as {
+      value: { interval_secs: number; armed_at: number; enabled: boolean };
+    };
+    expect(daily.value).toMatchObject({ interval_secs: 86_400, enabled: true });
+    expect(new Date(daily.value.armed_at * 1000).getHours()).toBe(4);
+    expect(shared.instructions(), what).toBe(withLessons);
+    expect(self(b.container)).toBeChecked();
+    expect(self(a.container)).not.toBeChecked();
+    for (const where of [a, b])
+      expect(
+        within(where.container).queryByText("Self-review is partly saved"),
+      ).toBeNull();
+    a.unmount();
+    b.unmount();
+  }
 });
 
 it("says a check-in paused in Attention is paused, and how to restart it", async () => {

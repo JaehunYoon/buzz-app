@@ -6,7 +6,7 @@ import type { RelayData, RelaySnapshot } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { chooseDefaultAgent } from "../../features/solo/default-agent";
 import { dream, memory, notes, selfReview, withFeature } from "./features";
-import { instructionsOf } from "./save";
+import { instructionsOf, queuedSave } from "./save";
 import { v1CheckIn } from "./test-helpers";
 import {
   formerWithSettings,
@@ -259,6 +259,41 @@ it("stops a former Bestie's Self-review in the last community that uses it, its 
     [dora.key, { attention: SELF_REVIEW_OFF }],
     [dora.key, { config: { instructions: remembering } }],
   ]);
+  stop();
+});
+
+it("waits for a Bestie tab's save of the agent in another community, and stops Self-review from where it left the agent", async () => {
+  const { relay, settle } = community();
+  const dora = agent("d", reviewing, SELF_REVIEW);
+  const elsewhere = {
+    ...dora,
+    key: "e".repeat(64),
+    relay: "wss://other.example",
+    attention: {},
+  } as Agent;
+  const running = [elsewhere];
+  const { agents, save } = host([dora, bea], running);
+  // Self-review turning on in the other community, from its tab: its save
+  // holds while the former Bestie's is due.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const on = queuedSave(agents, elsewhere, async () => {
+    await held;
+    running[0] = { ...elsewhere, attention: SELF_REVIEW } as unknown as Agent;
+  });
+  const stop = stopFormerCheckIns(relay, agents);
+  await settle(bea.pubkey);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(save).not.toHaveBeenCalled();
+  release();
+  await on;
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // The other community uses the Lessons section now: only the timer goes.
+  expect(save.mock.calls).toEqual([[dora.key, { attention: SELF_REVIEW_OFF }]]);
+  expect(instructionsOf(agents.snapshot().agents[0] as Agent)).toBe(reviewing);
   stop();
 });
 

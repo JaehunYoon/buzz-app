@@ -189,8 +189,12 @@ are there.
   section stays, and only this community's Interest and timer go. A community
   that isn't connected counts as using it, as do this device's agents before
   they are read. The check runs once this community's Attention is saved, just
-  before the instructions are, so an On saved in another community meanwhile
-  counts. In another community, a section that one still uses isn't shown as
+  before the instructions are. The tabs and the former Bestie stop save each
+  agent's Bestie features one at a time on this device, in any community, each
+  from the agent as it is when its turn comes, through both its writes and any
+  undo. So an On in another community waits for an Off here, and adds the
+  section back if the Off took it; a save that failed doesn't hold up the
+  next. In another community, a section that one still uses isn't shown as
   partly saved. A former Bestie's section that was kept is tried again when
   only another community changes: once that community turns Self-review off, or
   connects with it off, the section goes.

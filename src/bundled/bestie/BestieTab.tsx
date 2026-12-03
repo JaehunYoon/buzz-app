@@ -45,6 +45,7 @@ import {
   featureOn,
   featurePresent,
   instructionsOf,
+  queuedSave,
   restoreFeature,
   saveFeature,
   sectionUsedElsewhere,
@@ -409,12 +410,15 @@ function FeatureSwitch({
               AbortSignal.timeout(30_000),
             )
           : undefined;
-      await saveFeature(agents, agent, feature, on, {
-        ...(channel && { channel }),
-        // Asked as the instructions are saved, for each section Off takes,
-        // Self-review's too when Remembers you is turned off.
-        usedElsewhere: (item) => sectionUsedElsewhere(agent, item, agents),
-      });
+      // After any other save of this agent, from where that one left it.
+      await queuedSave(agents, agent, (current) =>
+        saveFeature(agents, current, feature, on, {
+          ...(channel && { channel }),
+          // Asked as the instructions are saved, for each section Off takes,
+          // Self-review's too when Remembers you is turned off.
+          usedElsewhere: (item) => sectionUsedElsewhere(current, item, agents),
+        }),
+      );
     });
   const alert = error && (
     <p role="alert" className="buzz-field-error">
@@ -439,7 +443,11 @@ function FeatureSwitch({
                 variant="outline"
                 disabled={saving}
                 onClick={() =>
-                  void run(() => restoreFeature(agents, agent, feature))
+                  void run(() =>
+                    queuedSave(agents, agent, (current) =>
+                      restoreFeature(agents, current, feature),
+                    ),
+                  )
                 }
               >
                 Restore

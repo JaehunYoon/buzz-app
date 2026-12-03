@@ -11,6 +11,8 @@ import {
   cannotEdit,
   featureOn,
   featurePresent,
+  instructionsOf,
+  queuedSave,
   replaceCheckIn,
   saveFeature,
   sectionUsedElsewhere,
@@ -655,3 +657,48 @@ function attentionOf({ timer }: typeof notes): Record<string, unknown> {
     [`watch/${timer?.id}`]: { type: "timer" },
   };
 }
+
+it("runs one Bestie save of an agent at a time across its communities, each from the membership as it is then, and after one that failed", async () => {
+  const pubkey = "d".repeat(64);
+  const inA = { key: "a".repeat(64), pubkey, place: "here" } as Agent;
+  const inB = { key: "b".repeat(64), pubkey, place: "here" } as Agent;
+  const other = { key: "e".repeat(64), pubkey: "e".repeat(64) } as Agent;
+  let saved: Agent[] = [inA, inB, other];
+  const agents = {
+    snapshot: () => ({ agents: [], running: saved }),
+  } as unknown as Pick<Agents, "snapshot">;
+  const order: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  // A's save in A holds; B's, in its other community, waits for it; another
+  // agent's doesn't.
+  const first = queuedSave(agents, inA, async () => {
+    order.push("A starts");
+    await held;
+    // What A's save left, as the agents service holds it.
+    saved = [{ ...inB, config: { instructions: "A's" } } as Agent, inA, other];
+    order.push("A ends");
+    throw new Error("A failed");
+  });
+  const second = queuedSave(agents, inB, async (current) => {
+    order.push(`B starts from ${instructionsOf(current)}`);
+  });
+  await queuedSave(agents, other, async () => {
+    order.push("other");
+  });
+  await Promise.resolve();
+  expect(order).toEqual(["A starts", "other"]);
+  release();
+  await expect(first).rejects.toThrow("A failed");
+  await second;
+  expect(order).toEqual(["A starts", "other", "A ends", "B starts from A's"]);
+
+  // A hosted agent's instructions come from its provider: its save gets the
+  // agent as it was read.
+  await queuedSave(agents, hosted, async (current) => {
+    expect(current).toBe(hosted);
+  });
+});
