@@ -299,6 +299,7 @@ type Active = {
   voiceHandoff?: VoiceContinuation[];
   resumeSpeechInText?: VoiceContinuation[];
   adoptedVoice?: true;
+  speechBeforeDispatch?: Promise<unknown>;
   rejectedSpeech?: Promise<void>;
   steering: Promise<void>;
   reply: Request;
@@ -2479,6 +2480,7 @@ export class CodexRuntime {
             }
           },
         };
+        let pausedText: Active | undefined;
         off = rpc.onMessage(({ method, params }) => {
           const p = params as
             | {
@@ -2495,13 +2497,26 @@ export class CodexRuntime {
             thinking();
           }
           const active = lane.active;
+          // Realtime can start while room text is still preparing. Finish the
+          // spoken turn before dispatching that text on the shared thread.
+          const preparingText =
+            inOrigin &&
+            settings.scope === "community" &&
+            active &&
+            !active.finished &&
+            !active.stopped &&
+            !active.threadId &&
+            matchesHuddleOrigin(active.reply, channelId, root)
+              ? active
+              : undefined;
           if (
             method === "turn/started" &&
             p.turn &&
             settings.scope === "community" &&
             active &&
             (active.finished || !active.threadId) &&
-            !active.adoptedVoice
+            !active.adoptedVoice &&
+            !preparingText
           ) {
             const drained = this.drainRejectedSpeech(rpc, threadId, p.turn.id);
             active.rejectedSpeech = drained;
@@ -2518,7 +2533,7 @@ export class CodexRuntime {
           if (
             method === "turn/started" &&
             p.turn &&
-            (!lane.active || lane.active.finished)
+            (!active || active.finished || preparingText)
           ) {
             // execute installs the normal Request synchronously, before the next RPC tool call.
             const previous = lane.tail;
@@ -2533,7 +2548,7 @@ export class CodexRuntime {
                   text: "Continue the preceding spoken request in the existing Codex session.",
                 }
               : undefined;
-            const delegated = this.execute(
+            let delegated = this.execute(
               {
                 ...request,
                 ...(wake && { wake, event: wakeAnchor(wake) }),
@@ -2544,6 +2559,18 @@ export class CodexRuntime {
               lane,
               entry,
             );
+            const waitingText = preparingText ?? pausedText;
+            if (waitingText) {
+              delegated = delegated.finally(() => {
+                // A second spoken turn may already have taken over.
+                if (waitingText.speechBeforeDispatch !== delegated) return;
+                pausedText = undefined;
+                if (!lane.active) lane.active = waitingText;
+                delete waitingText.speechBeforeDispatch;
+              });
+              pausedText = waitingText;
+              waitingText.speechBeforeDispatch = delegated;
+            }
             lane.tail = Promise.all([previous, delegated]).then(() => {});
           }
           if (
@@ -4969,6 +4996,7 @@ export class CodexRuntime {
             ...(tools ? { tools } : {}),
             ...(sections ? { sections } : {}),
           });
+        while (active.speechBeforeDispatch) await active.speechBeforeDispatch;
         if (active.rejectedSpeech) await active.rejectedSpeech;
         // Speech that would not stop closed this app-server: start again on a new one.
         const again =
@@ -5284,6 +5312,8 @@ export class CodexRuntime {
         );
       }
     } finally {
+      while (active.speechBeforeDispatch)
+        await active.speechBeforeDispatch.catch(() => {});
       if (!continuing)
         for (const taken of active.requests)
           taken.failActivity("Codex ended without a final reply");
