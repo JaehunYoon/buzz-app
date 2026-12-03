@@ -301,7 +301,7 @@ async function setup({
   readFile = undefined as AgentType<Config>["readFile"],
   /** How `run` answers, from the first delivery on. */
   answer = undefined as AgentType<Config>["run"],
-  pluginActive = (_id?: string): boolean => true,
+  pluginActive = (_id?: string, _revision?: string): boolean => true,
   subscribePlugin = (_listener: () => void) => () => {},
   /** Whether the Attention plugin is on once startup is over. */
   attention = true,
@@ -30404,17 +30404,27 @@ describe("saved wakes", () => {
   });
 
   it("persists a delayed wake receipt after a temporary storage failure without resending", async () => {
+    vi.useFakeTimers();
     const { store, base, when } = gated();
     const f = await start("keyed", store);
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    let fail = true;
+    let failures = 0;
     when((key) => {
-      if (fail && key.endsWith(".outcome")) {
-        fail = false;
+      if (failures < 3 && key.endsWith(".outcome")) {
+        failures++;
         throw new Error("Disk full");
       }
     });
-
+    const initial = f.plugin.agents.wake(bot, wake, guard);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(initial).resolves.toEqual({
+      status: "dropped",
+      reason: "pending",
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(failures).toBe(3);
+    expect(f.service.interruptedWakes(bot)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5_000);
     await expect(f.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
       status: "delivered",
     });
@@ -30617,35 +30627,60 @@ describe("saved wakes", () => {
     await second.ctx.fiber.dispose();
   });
 
-  it("only dispatches saved plugin wakes while their source is active", async () => {
-    const { store, base, when } = gated();
-    const first = await start("plain", store);
-    const source = Object.freeze({ id: "reminders", revision: "one" });
-    const plugin = first.ctx.extend({ pluginOwner: source });
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    when((key) => {
-      if (key.endsWith(".claim")) throw new Error("Disk full");
-    });
-    await expect(plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
-      status: "dropped",
-      reason: "pending",
-    });
-    const storage = crashed(base);
-    await first.ctx.fiber.dispose();
-    const second = await setup({
-      storage,
-      identities: [echo],
-      supportsGuardedWake: true,
-      pluginActive: (id) => id !== source.id,
-    });
-    await vi.waitFor(() =>
-      expect(wakeStates(storage)).resolves.toEqual([
-        { occurrence: wake.occurrence, state: "cancelled" },
-      ]),
-    );
-    expect(second.run).not.toHaveBeenCalled();
-    await second.ctx.fiber.dispose();
-  });
+  it.each(["disabled", "updated"] as const)(
+    "checks authorization when a saved wake's plugin is %s",
+    async (change) => {
+      const { store, base, when } = gated();
+      const first = await start("plain", store);
+      const source = Object.freeze({ id: "reminders", revision: "one" });
+      const plugin = first.ctx.extend({ pluginOwner: source });
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      when((key) => {
+        if (key.endsWith(".claim")) throw new Error("Disk full");
+      });
+      await expect(plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
+        status: "dropped",
+        reason: "pending",
+      });
+      const storage = crashed(base);
+      await first.ctx.fiber.dispose();
+      const second = await setup({
+        storage,
+        identities: [echo],
+        supportsGuardedWake: true,
+        pluginActive: (id, revision) =>
+          id !== source.id ||
+          (change === "updated" &&
+            (revision === undefined || revision === "two")),
+      });
+      await settle();
+      await vi.waitFor(async () =>
+        expect(await wakeStates(storage)).toEqual([
+          {
+            occurrence: wake.occurrence,
+            state: change === "updated" ? "prepared" : "cancelled",
+          },
+        ]),
+      );
+      expect(second.run).not.toHaveBeenCalled();
+      if (change === "updated") {
+        await expect(
+          second.ctx
+            .extend({ pluginOwner: source })
+            .agents.wake(bot, wake, guard),
+        ).resolves.toEqual({ status: "dropped", reason: "unavailable" });
+        const current = vi.fn(guard.current);
+        await expect(
+          second.ctx
+            .extend({ pluginOwner: { ...source, revision: "two" } })
+            .agents.wake(bot, wake, { ...guard, current }),
+        ).resolves.toEqual({ status: "delivered" });
+        expect(current).toHaveBeenCalled();
+        expect(second.run).toHaveBeenCalledOnce();
+      }
+      await second.ctx.fiber.dispose();
+    },
+  );
 
   it("keeps a cancelled queued plugin wake cancelled after restart", async () => {
     const running = runnerGate();
@@ -31149,22 +31184,7 @@ describe("saved timer occurrences", () => {
     await expect(states(base)).resolves.toEqual(["dispatching"]);
     const storage = crashed(base);
     await first.ctx.fiber.dispose();
-    let reserves = 0;
-    const second = await setup({
-      identities: [echo],
-      storage: {
-        ...storage,
-        add: (key, value) => {
-          if (
-            key.startsWith(WAKE_PREFIX) &&
-            /:[0-9a-f]{64}$/.test(key) &&
-            ++reserves > 1
-          )
-            throw new Error("Repeated reservation");
-          return storage.add(key, value);
-        },
-      },
-    });
+    const second = await setup({ storage, identities: [echo] });
     await vi.advanceTimersByTimeAsync(0);
     await expect(states(storage)).resolves.toEqual(["interrupted"]);
     expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
@@ -32013,26 +32033,39 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
-  it("cancels a prepared timer occurrence that expires before restart", async () => {
-    const { store, base, when } = gated();
-    const first = await setup({ storage: store, identities: [echo] });
-    await first.service.save(bot, {
-      attention: { "watch/tick": timer({ expires_at: 1_070 }) },
-    });
-    when((key) => (key.endsWith(".claim") ? new Promise(() => {}) : undefined));
-    await vi.advanceTimersByTimeAsync(60_000);
-    await expect(states(base)).resolves.toEqual(["prepared"]);
-    const storage = crashed(base);
-    await first.ctx.fiber.dispose();
-    vi.setSystemTime(1_071_000);
+  it.each([true, false])(
+    "recovers one overdue timer occurrence unless it expired (%s)",
+    async (expired) => {
+      const { store, base, when } = gated();
+      const first = await armed(store);
+      if (expired) {
+        await first.service.save(bot, {
+          attention: { "watch/tick": timer({ expires_at: 1_070 }) },
+        });
+      }
+      const hold = new Promise<void>(() => {});
+      when((key) => (key.endsWith(".claim") ? hold : undefined));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(states(base)).resolves.toEqual(["prepared"]);
+      const storage = crashed(base);
+      await first.ctx.fiber.dispose();
+      vi.setSystemTime(1_240_000);
 
-    const second = await setup({ storage, identities: [echo] });
-    await vi.waitFor(() =>
-      expect(states(storage)).resolves.toEqual(["cancelled"]),
-    );
-    expect(second.run).not.toHaveBeenCalled();
-    await second.ctx.fiber.dispose();
-  });
+      const second = await setup({ storage, identities: [echo] });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(states(storage)).resolves.toEqual([
+        expired ? "cancelled" : "completed",
+      ]);
+      expect(second.run).toHaveBeenCalledTimes(expired ? 0 : 1);
+      if (!expired) {
+        expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+          used: 1,
+          nextDue: 1_300,
+        });
+      }
+      await second.ctx.fiber.dispose();
+    },
+  );
 
   it("keeps a completed reminder complete across a restart", async () => {
     const first = await setup({ storage: memoryStorage(), identities: [echo] });

@@ -3568,7 +3568,8 @@ export class AgentsService extends Service implements Agents {
       savedPluginAccess: (agent, plugin, revision, channel) => {
         const status = this.ctx.pluginStatus;
         if (status.settled?.() === false) return undefined;
-        if (!channel || !status.isActive(plugin, revision)) return false;
+        if (!channel || !status.isActive(plugin)) return false;
+        if (!status.isActive(plugin, revision)) return "revision-changed";
         const binding = this.bindingOf(agent);
         if (
           !binding ||

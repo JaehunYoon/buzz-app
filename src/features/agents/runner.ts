@@ -750,7 +750,7 @@ export type RunnerHost = {
     plugin: string,
     revision: string | undefined,
     channel: string,
-  ): boolean | undefined;
+  ): boolean | "revision-changed" | undefined;
   /** Its record as its attention handle reads it; throws once it is gone. */
   record(key: AgentKey): AgentRecord;
   /** Changes its record after the changes sent before it, from the newest
@@ -3880,7 +3880,8 @@ export class AgentRunners {
         runner.parked.add(entry.id);
         return;
       }
-      if (!access) {
+      if (access === "revision-changed" && !record.retryOf) return;
+      if (access !== true) {
         void this.host.wakes
           .cancel(agent.key, entry.id, "unavailable")
           .then(() => this.host.interrupted.changed())
@@ -3963,7 +3964,12 @@ export class AgentRunners {
     const { object } = fence;
     const queue = () => {
       if (this.inflight.has(entry.id)) return;
-      const ran = this.countTimerOccurrence(agent.key, timer, fence.state);
+      const ran = this.countTimerOccurrence(
+        agent.key,
+        timer,
+        fence.state,
+        object.value,
+      );
       this.queueOrPark(runner, {
         ...this.timerJob(runner, agent, object, ran),
         occurrence,
@@ -4015,16 +4021,27 @@ export class AgentRunners {
     key: AgentKey,
     timer: TimerOccurrence,
     state: TimerState | undefined,
+    schedule?: TimerWatch,
   ) {
     // Its use counts once, whether or not the count was saved before.
     const counted = !!state && state.used >= timer.n;
+    const due = counted ? state.nextDue : timer.nextDue;
+    const now = seconds();
+    const nextDue =
+      schedule && (state?.used ?? 0) <= timer.n && due <= now
+        ? nextOccurrence(schedule, now)
+        : due;
     const ran: TimerState = {
       armedAt: timer.armedAt,
       generation: timer.generation,
       used: counted ? state.used : timer.n,
-      nextDue: counted ? state.nextDue : timer.nextDue,
+      nextDue,
     };
-    if (!counted || state?.generation !== timer.generation)
+    if (
+      !counted ||
+      state.generation !== timer.generation ||
+      state.nextDue !== nextDue
+    )
       this.host.progress(key, {
         [timer.slug]: { seen: state, next: ran },
       });
@@ -5092,8 +5109,9 @@ export class AgentRunners {
       console.warn(`Agent ${agent.name}'s wake ${what}`, error);
       return false;
     };
-    const saveReceipt = () =>
-      wakes.accept(agent.key, id, receiptIds).then(
+    const saveReceipt = () => {
+      receiptFailed = false;
+      return wakes.accept(agent.key, id, receiptIds).then(
         (saved) => {
           if (!saved) {
             const entry = wakes.entry(agent.key, id);
@@ -5110,10 +5128,41 @@ export class AgentRunners {
           return warn("receipt was not saved")(error);
         },
       );
+    };
     const received = (ids?: Readonly<Record<string, string>>) => {
       if (receipt) return;
       receiptIds = ids;
       receipt = saveReceipt();
+    };
+    const finishReceipt = async (ok: boolean) => {
+      if (ok && !dropped) {
+        await wakes
+          .complete(agent.key, id)
+          .catch(warn("completion was not saved"));
+      } else {
+        await wakes
+          .leave(agent.key, id)
+          .catch(warn("was not marked unfinished"));
+        this.host.interrupted.changed();
+      }
+    };
+    const retryReceipt = (ok: boolean) => {
+      setTimeout(async () => {
+        if (!this.runners.has(agent.key)) {
+          this.inflight.delete(id);
+          return;
+        }
+        const accepted = await saveReceipt();
+        if (!accepted && receiptFailed) {
+          retryReceipt(ok);
+          return;
+        }
+        try {
+          if (accepted) await finishReceipt(ok);
+        } finally {
+          this.inflight.delete(id);
+        }
+      }, CATCH_UP_WAIT_MS);
     };
     return {
       dispatching: async (binding: WakeBinding, signal = lifetime) => {
@@ -5162,17 +5211,13 @@ export class AgentRunners {
             const accepted =
               (await receipt) || (receiptFailed && (await saveReceipt()));
             if (!accepted) {
-              if (receiptFailed) this.retryWakeLater(runner);
+              if (receiptFailed) {
+                requeued = true;
+                retryReceipt(ok);
+              }
               settle({ status: "dropped", reason: "pending" });
-            } else if (ok && !dropped) {
-              await wakes
-                .complete(agent.key, id)
-                .catch(warn("completion was not saved"));
             } else {
-              await wakes
-                .leave(agent.key, id)
-                .catch(warn("was not marked unfinished"));
-              this.host.interrupted.changed();
+              await finishReceipt(ok);
             }
             return;
           }
