@@ -1377,6 +1377,51 @@ it("keeps the Lessons section another community uses when Remembers you is turne
   }
 });
 
+it("refuses a queued Self-review On once Remembers you was turned off in another community while it waited, saving nothing", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const remembering = withFeature("Be brief.", memory, true);
+  const self = (where: HTMLElement) =>
+    within(where).getByRole("switch", { name: "Self-review" });
+
+  // Remembers you on, Self-review off in A and B. A's Remembers you Off
+  // pauses while saving the instructions; B turns Self-review on meanwhile,
+  // while Remembers you still reads on there.
+  const shared = twoCommunities(remembering, {}, {});
+  const Tab = bestieTab(
+    relay,
+    shared.agents,
+    navigation,
+    settingsCards,
+  ).component;
+  const a = render(<shared.Live Tab={Tab} at={ada.key} />);
+  const b = render(<shared.Live Tab={Tab} at={shared.B} />);
+  const release = shared.hold("config");
+  await user.click(
+    within(a.container).getByRole("switch", { name: "Remembers you" }),
+  );
+  await vi.waitFor(() => expect(shared.waiting()).toBe(true));
+  expect(self(b.container)).toBeEnabled();
+  await user.click(self(b.container));
+  release();
+  await vi.waitFor(() =>
+    expect(within(b.container).getByRole("alert")).toHaveTextContent(
+      "Turn on Remembers you first.",
+    ),
+  );
+  // B saved nothing: no Interest, no timer, no Lessons; it stays off.
+  expect(shared.save.mock.calls.map(([key]) => key)).not.toContain(shared.B);
+  expect(shared.attention(shared.B)).toEqual({});
+  expect(shared.instructions()).toBe(withFeature(remembering, memory, false));
+  expect(shared.instructions()).not.toContain("# Lessons");
+  expect(self(b.container)).not.toBeChecked();
+  expect(
+    within(a.container).getByRole("switch", { name: "Remembers you" }),
+  ).not.toBeChecked();
+  a.unmount();
+  b.unmount();
+});
+
 it("says a check-in paused in Attention is paused, and how to restart it", async () => {
   const user = userEvent.setup();
   const { relay } = community(ada.pubkey);

@@ -215,7 +215,8 @@ function featureAttention(
 
 /** Turns `feature` on or off as its switch does, revising the synced
  * instructions as their editor would. Off also turns off the features that
- * require it. A timer is delivered to `channel`, the owner's DM with the
+ * require it; On refuses, saving nothing, while the feature it requires is
+ * off. A timer is delivered to `channel`, the owner's DM with the
  * agent. With `timerOnly`, the instructions, which each of the agent's
  * communities shares, are left as they are. Off leaves each section, its
  * own or one of the features that require it, that `usedElsewhere` says
@@ -249,6 +250,11 @@ export async function saveFeature(
     throw new Error(
       `${feature.title} was edited in Instructions; restore it first.`,
     );
+  // As its switch says: checked again here, as a queued On may start after
+  // another community turned the feature it requires off.
+  const required = on && FEATURES.find(({ id }) => id === feature.requires);
+  if (required && !featureOn(agent, required))
+    throw new Error(`Turn on ${required.title} first.`);
   const off = offWith(feature, on);
   const attention = featureAttention(agent, feature, on, { channel, paused });
   const timer = on && feature.timer;

@@ -702,3 +702,35 @@ it("runs one Bestie save of an agent at a time across its communities, each from
     expect(current).toBe(hosted);
   });
 });
+
+it("refuses to turn on a check-in while Remembers you is off, saving nothing, and still turns one off or removes what is left", async () => {
+  const save = vi.fn<Agents["save"]>(async () => {});
+  const agents = { save, types: () => [] };
+  const forgetting = withFeature(remembering, memory, false);
+  for (const feature of [notes, dream, selfReview]) {
+    save.mockClear();
+    await expect(
+      saveFeature(agents, ada({}, forgetting), feature, true, { channel: DM }),
+    ).rejects.toThrow("Turn on Remembers you first.");
+    expect(save).not.toHaveBeenCalled();
+  }
+  // A Self-review left on, or partly saved, with Remembers you off: Off and
+  // Remove take it.
+  const left = ada(
+    held(attentionOf(selfReview)),
+    withFeature(forgetting, selfReview, true),
+  );
+  await saveFeature(agents, left, selfReview, false);
+  expect(save.mock.calls).toEqual([
+    [
+      left.key,
+      {
+        attention: {
+          "interest/bestie-self-review": null,
+          "watch/bestie-self-review": null,
+        },
+      },
+    ],
+    [left.key, { config: { instructions: forgetting } }],
+  ]);
+});
