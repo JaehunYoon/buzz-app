@@ -254,7 +254,7 @@ test("document screens keep their roles, elements and code actions in their host
         for (const screen of COPY) {
           const where = `${screen} ${label}`;
           const pre = page
-            .locator(`[data-screen="${screen}"] pre`)
+            .locator(`[data-screen="${screen}"] pre:visible`)
             .filter({ hasText: CODE });
           const copy = pre.getByRole("button", { name: "Copy code block" });
           const actions = copy.locator("..");
@@ -284,7 +284,9 @@ test("document screens keep their roles, elements and code actions in their host
             const width = (node) => node.getBoundingClientRect().width;
             return {
               host: width(section),
-              panel: width(section.querySelector('[role="tabpanel"]')),
+              panel: width(
+                section.querySelector('[aria-label="Saved Canvas view"]'),
+              ),
               article: width(code.closest("pre").parentElement),
               contained: section.scrollWidth <= section.clientWidth,
               client: code.clientWidth,
@@ -358,11 +360,11 @@ test("inline snippets keep rounded ends and tall fenced code wraps with a partia
         await page.evaluate(() => document.fonts.ready);
         for (const screen of ["canvas", "message"]) {
           const short = page
-            .locator(`[data-screen="${screen}"] pre code`)
+            .locator(`[data-screen="${screen}"] pre:visible code`)
             .filter({ hasText: CODE });
           await expect(short).toHaveAttribute("tabindex", "-1");
           const snippet = page
-            .locator(`[data-screen="${screen}"] p > code`)
+            .locator(`[data-screen="${screen}"] p > code:visible`)
             .filter({ hasText: "release_unbroken_token_" });
           await expect(snippet).toBeVisible();
           const shape = await snippet.evaluate((code) => {
@@ -398,7 +400,7 @@ test("inline snippets keep rounded ends and tall fenced code wraps with a partia
         }
         for (const screen of ["canvas-host", "message"]) {
           const block = page
-            .locator(`[data-screen="${screen}"] pre code`)
+            .locator(`[data-screen="${screen}"] pre:visible code`)
             .filter({ hasText: "59 xxx" });
           await expect(block).toHaveCSS("white-space", "pre-wrap");
           await expect(block).toHaveCSS("overflow-wrap", "anywhere");

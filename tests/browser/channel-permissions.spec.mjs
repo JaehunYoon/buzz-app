@@ -313,7 +313,7 @@ test("a joined guest can read and leave without receiving a composer or Join pro
   await expect(editor).toHaveJSProperty("readOnly", true);
   await expect(
     canvas.getByRole("button", { name: "Save Canvas", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
   await expect(
     canvas.getByText("Canvas is read-only.", { exact: true }),
   ).toBeVisible();
