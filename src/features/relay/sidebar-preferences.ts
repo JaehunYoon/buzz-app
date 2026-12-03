@@ -1,5 +1,10 @@
-import { isSidebarSortMode, type SidebarSortMode } from "./sidebar-sort.ts";
+import {
+  isSidebarSortMode,
+  SIDEBAR_PAGES_SECTION,
+  type SidebarSortMode,
+} from "./sidebar-sort.ts";
 export type { SidebarSortMode } from "./sidebar-sort.ts";
+export { SIDEBAR_PAGES_SECTION } from "./sidebar-sort.ts";
 import {
   MAX_WORKSPACES,
   MAX_WORKSPACE_ASSIGNMENTS,
@@ -27,8 +32,6 @@ export const HOME_SIDEBAR_SECTIONS = [
   "forums",
   "dms",
 ] as const;
-/** Sidebar-placed pages, such as Activity, ordered among the sections. */
-export const SIDEBAR_PAGES_SECTION = "pages";
 export const SIDEBAR_COORDINATES = [
   "channel-sections",
   "channel-stars",
@@ -389,8 +392,10 @@ export function projectWorkspaceGroups(workspaces: unknown): SidebarGroups {
 export function workspaceSectionOrder(
   groups: Pick<SidebarGroups, "sections" | "sectionOrder"> | undefined,
 ): readonly string[] {
-  const [starred, ...home] = HOME_SIDEBAR_SECTIONS;
-  const [solo, ...otherHomes] = home;
+  const [starred, solo, ...rest] = HOME_SIDEBAR_SECTIONS;
+  // Forums list under Channels; "forums" stays valid in saved preferences.
+  const otherHomes = rest.filter((key) => key !== "forums");
+  const home = [solo, ...otherHomes];
   const defaults = [
     SIDEBAR_PAGES_SECTION,
     solo,

@@ -1,3 +1,5 @@
+import { hostComposerProvenance } from "../messages/mention-draft";
+import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { agentUnavailable, canMessageAgent } from "../agents/choices";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -26,12 +28,26 @@ import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { DraftMentionRoster } from "../messages/draft-mention-roster";
 import {
+  attachmentDraft,
   clearAttachmentDraft,
+  subscribeAttachmentDraftCounts,
+  transferAttachmentDraft,
   type AttachmentDraft,
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
-import { mentionDraft, type MentionDraft } from "../messages/mention-draft";
-import { clearView, readView, writeView } from "../../shared/view-state";
+import {
+  hasDraftContent,
+  mentionDraft,
+  type MentionDraft,
+} from "../messages/mention-draft";
+import {
+  NEW_MESSAGE_DRAFT,
+  NEW_MESSAGE_DRAFT_FOR,
+  clearView,
+  newMessageDraftKeyFor,
+  readView,
+  writeView,
+} from "../../shared/view-state";
 import type { MessageIntent } from "../channel-navigation/routes";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -40,18 +56,27 @@ import {
 } from "../profiles/useVerifiedNames";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { RecipientPicker } from "./RecipientPicker";
-import type { Recipient } from "./usePeople";
+import { recipientView, type Recipient } from "./usePeople";
 import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
 
-const draftKey = "direct-message:new-draft";
 const recoveryKey = "direct-message:new";
+/** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
+ * which only earlier builds saved, keeps the page's former single key. */
+const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
+  first
+    ? newMessageDraftKeyFor([
+        first.pubkey,
+        ...rest.map((person) => person.pubkey),
+      ])
+    : NEW_MESSAGE_DRAFT;
 
 type Pending = {
   id: string;
   channelId: string;
   workspace?: string;
+  starred?: true;
   recipients: string;
   draft: MentionDraft;
   attachments: readonly (readonly string[])[];
@@ -61,17 +86,16 @@ const keyFor = (people: readonly Recipient[]) =>
     .map((person) => person.pubkey)
     .sort()
     .join(":");
-// Persist identity and a bounded label, never the directory's full metadata.
-const recipientView = ({ pubkey, name, isAgent }: Recipient): Recipient => ({
-  pubkey,
-  name: name.slice(0, 500),
-  ...(isAgent === true ? { isAgent: true } : {}),
-});
 function savedRecipients(scope: string, viewer?: string) {
   return validRecipients(
     readView<unknown>(scope, "direct-message:recipients", []),
     viewer,
   );
+}
+/** Whether `intent` is a choice newer than the last one this draft took. */
+function untaken(scope: string, intent: MessageIntent | undefined) {
+  const taken = readView<unknown>(scope, "direct-message:addressed-at", 0);
+  return !!intent && !(typeof taken === "number" && intent.at <= taken);
 }
 function validRecipients(saved: unknown, viewer?: string) {
   if (!Array.isArray(saved)) return [];
@@ -133,7 +157,9 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
     value.workspace.trim() &&
     value.workspace.length <= 256
       ? { workspace: value.workspace }
-      : {}),
+      : value.starred === true
+        ? { starred: true as const }
+        : {}),
     recipients: keyFor(people),
     draft: mentionDraft(value.draft),
     attachments: item.event.tags.filter(([name]) => name === "imeta"),
@@ -154,12 +180,15 @@ export function NewMessage({
   visit,
   intent,
   workspace,
+  starred,
 }: {
   session: RelaySession;
   scope: string;
   /** The person this visit was opened from, such as by their profile's Message. */
   intent?: MessageIntent | undefined;
   workspace?: string | undefined;
+  /** File the conversation in Favorites once it is delivered. */
+  starred?: boolean | undefined;
   /** The visit presenting this composer, a Back stop only once drafted. */
   visit?: PageNavigation | undefined;
   extensions?: ConversationExtensions | undefined;
@@ -178,15 +207,28 @@ export function NewMessage({
   // draft view is gone or it carries only attachments.
   const held = useRef(false);
   const holds = useCallback(() => held.current, []);
+  const [recipients, setRecipients] = useState(() =>
+    savedRecipients(scope, session.viewer),
+  );
+  // Whom the shown draft is for, which names where it is kept: its To, or
+  // while To is emptied to replace someone, the recipients it last had.
+  const [draftFor, setDraftFor] = useState(() =>
+    recipients.length
+      ? recipients
+      : validRecipients(
+          readView<unknown>(scope, NEW_MESSAGE_DRAFT_FOR, []),
+          session.viewer,
+        ),
+  );
+  const draftKey = draftKeyFor(draftFor);
+  const shownKey = useRef(draftKey);
+  shownKey.current = draftKey;
   const draftEdited = usePassThroughUntilDrafted(
     visit,
     session,
     scope,
     draftKey,
     { held: holds },
-  );
-  const [recipients, setRecipients] = useState(() =>
-    savedRecipients(scope, session.viewer),
   );
   // Recipients keep the facts they were chosen with; their labels follow the
   // current verification and otherwise the current profile name, falling back
@@ -222,6 +264,11 @@ export function NewMessage({
   const [ready, setReady] = useState(false);
   const [restoredDraft, setRestoredDraft] = useState<MentionDraft>();
   const [draftRevision, setDraftRevision] = useState(0);
+  // A draft opened from a person starts in the message, so To keeps its list
+  // closed rather than open it only to lose focus.
+  const [addressing] = useState(
+    () => !!intent?.to.length && untaken(scope, intent),
+  );
   const [composerFocus, setComposerFocus] = useState(0);
   const focusComposer = useCallback(() => {
     setComposerFocus((request) => request + 1);
@@ -248,14 +295,43 @@ export function NewMessage({
   const failed =
     pending && session.directMessages.delivery(pending.id) === "failed";
   const locked = !ready || !!busy || (!!pending && !failed);
-  const retire = useCallback(() => {
-    clearAttachmentDraft(session, `${scope}:${draftKey}`);
-    retiring.current = undefined;
-    draftEdited(undefined);
-    setRecipients([]);
-    setRestoredDraft(mentionDraft(""));
-    setDraftRevision((revision) => revision + 1);
-  }, [session, scope, draftEdited]);
+  const keeping = { session, scope, channel: draftChannel };
+  // Attaching saves no text, so files alone get a record of their own, or
+  // Drafts & sent would not list the draft.
+  const addressed = draftFor.length > 0;
+  useEffect(() => {
+    if (!addressed) return;
+    const keep = () => {
+      if (
+        keptFiles(
+          { session, scope, channel: draftChannel },
+          draftKey,
+        ).snapshot().length &&
+        readView<unknown>(scope, draftKey, null) === null
+      )
+        writeView(scope, draftKey, mentionDraft(""));
+    };
+    keep();
+    return subscribeAttachmentDraftCounts(session, keep);
+  }, [session, scope, draftChannel, draftKey, addressed]);
+  // Once per sent message: this page and another mount can both see it
+  // acknowledged, and a second pass would clear the draft that returned.
+  const retired = useRef<string | undefined>(undefined);
+  const retire = useCallback(
+    (id: string) => {
+      if (retired.current === id) return;
+      retired.current = id;
+      clearAttachmentDraft(session, `${scope}:${shownKey.current}`);
+      retiring.current = undefined;
+      draftEdited(undefined);
+      setRecipients([]);
+      setDraftFor([]);
+      // The page opens on a new message, never on the one sent.
+      setRestoredDraft(undefined);
+      setDraftRevision((revision) => revision + 1);
+    },
+    [session, scope, draftEdited],
+  );
   useLayoutEffect(() => {
     const confirmed = pending && session.directMessages.delivery(pending.id);
     if (pending) {
@@ -264,9 +340,10 @@ export function NewMessage({
           ? pending.id
           : undefined;
     } else if (retiring.current) {
+      const id = retiring.current;
       // A different mount may have completed acknowledgement while this page
       // restored its recovery payload. Never leave that payload as a fresh draft.
-      retire();
+      retire(id);
     }
   }, [pending, session.directMessages, retire]);
 
@@ -276,23 +353,42 @@ export function NewMessage({
       try {
         await outbox?.ready();
         if (!active) return;
+        // Earlier builds kept the page's one draft under a single key; it
+        // moves once to its recipients, unless they have a draft already.
+        const legacyFor = savedRecipients(scope, session.viewer);
+        if (legacyFor.length)
+          try {
+            moveDraft(
+              { session, scope, channel: draftChannel },
+              NEW_MESSAGE_DRAFT,
+              draftKeyFor(legacyFor),
+            );
+          } catch {
+            /* It stays, still listed in Drafts & sent for them. */
+          }
         const saved =
           recovered(outbox?.snapshot() ?? [], session.viewer) ??
           initialLegacy.current;
         if (saved) {
           const editable =
             session.directMessages.delivery(saved.id) === "failed";
-          setRecipients(
-            editable
-              ? validRecipients(
-                  readView(scope, "direct-message:recipients", saved.people),
-                  session.viewer,
-                )
-              : saved.people,
-          );
+          const people = editable
+            ? validRecipients(
+                readView(scope, "direct-message:recipients", saved.people),
+                session.viewer,
+              )
+            : saved.people;
+          const owner = people.length
+            ? people
+            : validRecipients(
+                readView(scope, NEW_MESSAGE_DRAFT_FOR, saved.people),
+                session.viewer,
+              );
+          setRecipients(people);
+          setDraftFor(owner);
           setRestoredDraft(
             editable
-              ? mentionDraft(readView(scope, draftKey, saved.draft))
+              ? mentionDraft(readView(scope, draftKeyFor(owner), saved.draft))
               : saved.draft,
           );
         }
@@ -310,7 +406,7 @@ export function NewMessage({
       active = false;
       attempt.current?.abort();
     };
-  }, [outbox, session.viewer, session.directMessages, scope]);
+  }, [outbox, session, scope, draftChannel]);
   function validateAgents() {
     const controlled = new Set(
       session.agentChoices
@@ -333,39 +429,74 @@ export function NewMessage({
         "A selected agent is no longer available. Remove it or refresh its details and try again.",
       );
   }
-  function change(people: Recipient[]) {
+  // Each draft is kept under its recipients, listed in Drafts & sent, and the
+  // page shows the one to the people in To. Choosing someone to message, or
+  // to start a new message, shows their draft, or an empty one. Editing To
+  // shows the new recipients' draft too, or when they have none, takes the
+  // shown draft to them, so a wrong recipient can be replaced. While To is
+  // emptied to do that, the draft stays where it is. A draft to nobody yet,
+  // which only earlier builds kept, goes to whoever is chosen first unless
+  // they have their own, and otherwise returns with a new message.
+  function change(people: Recipient[], chosen = false) {
     if (locked || attempt.current) return;
+    const next = people.length || chosen ? people : draftFor;
+    const to = draftKeyFor(next);
+    if (to !== draftKey) {
+      try {
+        if (!written(keeping, to) && (!chosen || !draftFor.length))
+          moveDraft(keeping, draftKey, to);
+      } catch {
+        setError("Your draft couldn’t be kept for its recipients. Try again.");
+        return;
+      }
+      draftEdited(undefined);
+      setRestoredDraft(undefined);
+      // The composer shows the draft anew; only a later request focuses it,
+      // so editing To keeps the caret there.
+      setComposerFocus(0);
+    }
+    setDraftFor(next);
     setRecipients(people);
     writeView(scope, "direct-message:recipients", people.map(recipientView));
+    writeView(scope, NEW_MESSAGE_DRAFT_FOR, next.map(recipientView));
     setError("");
     setUploadFailed(false);
   }
-  // Opened from a person, the restored draft is addressed to them as if they
-  // were chosen in To. Only a choice newer than the last one taken addresses
+  // Opened from a person, or a draft in Drafts & sent, the page shows the
+  // draft to those people, as if they were chosen in To. Only a choice newer than the last one taken addresses
   // it, so returning to a visit (Back, reload, closing Settings) keeps the
   // recipients chosen since, and choosing someone again addresses it anew. A
   // message held for delivery, even a failed one, keeps its recipients, so a
   // retry never reaches someone new. A choice made while a send is under way
   // waits for it, so the send keeps its recipients and the choice is not lost.
+  // With To already filled, the caret starts in the message.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each choice addresses the draft once, after its restore and any send under way.
   useEffect(() => {
-    if (!ready || !intent || busy) return;
-    const taken = readView<unknown>(scope, "direct-message:addressed-at", 0);
-    if (typeof taken === "number" && intent.at <= taken) return;
+    if (!ready || !intent || busy || !untaken(scope, intent)) return;
     writeView(scope, "direct-message:addressed-at", intent.at);
-    const { to } = intent;
-    if (pending || to === session.viewer) return;
-    const profile = session.profiles.snapshot().get(to);
-    void session.profiles.ensure([to]).catch(() => {});
-    change([
-      {
-        pubkey: to,
-        name: profile?.name ?? abbreviatedPublicKey(to) ?? "",
-        ...(profile?.isAgent ? { isAgent: true } : {}),
-      },
-    ]);
-  }, [ready, busy, intent?.to, intent?.at]);
-  async function send(draft: MentionDraft, files?: AttachmentDraft) {
+    const to = intent.to.filter((key) => key !== session.viewer);
+    // A new message is a choice of nobody yet; only yourself is no choice.
+    if (pending || (intent.to.length && !to.length)) return;
+    const profiles = session.profiles.snapshot();
+    void session.profiles.ensure(to).catch(() => {});
+    change(
+      to.map((key) => {
+        const profile = profiles.get(key);
+        return {
+          pubkey: key,
+          name: profile?.name ?? abbreviatedPublicKey(key) ?? "",
+          ...(profile?.isAgent ? { isAgent: true } : {}),
+        };
+      }),
+      true,
+    );
+    if (to.length) focusComposer();
+  }, [ready, busy, intent?.to.join(), intent?.at]);
+  async function send(
+    draft: MentionDraft,
+    files?: AttachmentDraft,
+    explicitRecipientIds?: readonly string[],
+  ) {
     const content = composerMarkdown(draft);
     if (
       attempt.current ||
@@ -438,24 +569,31 @@ export function NewMessage({
         );
         controller.signal.throwIfAborted();
         validateAgents();
-        const messageId = session.messages.send(
-          id,
-          content,
-          draft.recipients.map((person) => person.pubkey),
-          uploaded,
-          {
-            key: recoveryKey,
-            value: JSON.stringify({
-              people: recipients.map(recipientView),
-              draft,
-              ...(workspace ? { workspace } : {}),
-            }),
-          },
+        const messageId = sendWithOwnerMentions(
+          session,
+          explicitRecipientIds,
+          () =>
+            session.messages.send(
+              id,
+              content,
+              draft.recipients.map((person) => person.pubkey),
+              uploaded,
+              {
+                key: recoveryKey,
+                value: JSON.stringify({
+                  people: recipients.map(recipientView),
+                  draft,
+                  ...(workspace ? { workspace } : {}),
+                  ...(starred ? { starred } : {}),
+                }),
+              },
+            ),
         );
         current = {
           id: messageId,
           channelId: id,
           ...(workspace ? { workspace } : {}),
+          ...(starred ? { starred: true as const } : {}),
           recipients: key,
           draft,
           attachments,
@@ -472,6 +610,10 @@ export function NewMessage({
         void session.sidebarPreferences
           .assign(current.channelId, current.workspace)
           .catch(() => {});
+      } else if (current.starred) {
+        void session.sidebarPreferences
+          .setStar(current.channelId, true)
+          .catch(() => {});
       }
       // Clear disposable views before releasing durable recovery. A failed clear
       // retains the operation for confirmation-only retry, even across unmount.
@@ -481,13 +623,14 @@ export function NewMessage({
         `${draftKey}:files`,
         "direct-message:pending",
         "direct-message:recipients",
+        NEW_MESSAGE_DRAFT_FOR,
       );
       await outbox?.acknowledge(current.id);
       if (controller.signal.aborted) return;
       setLegacy(undefined);
       // The page can stay mounted (Settings open), so never leave the sent
       // message as an editable draft that could be published again.
-      retire();
+      retire(current.id);
       onStarted(current.channelId, current.id);
     } catch (reason) {
       if (!controller.signal.aborted && preparingFiles) setUploadFailed(true);
@@ -558,6 +701,7 @@ export function NewMessage({
         labels={named}
         disabled={locked}
         onChange={change}
+        initiallyOpen={!addressing}
         onComplete={focusComposer}
         onTyped={setTyped}
       />
@@ -608,8 +752,11 @@ export function NewMessage({
           </p>
         )}
         {uploadFailed && (
+          // A failed send also pauses the files queued behind the one that
+          // failed, and each chip names its own way out.
           <p role="status">
-            A file couldn’t upload. Retry or remove it, then send again.
+            A file couldn’t upload. Follow the guidance on each file that shows
+            an error, then send again.
           </p>
         )}
         {!session.directMessages.available && (
@@ -642,7 +789,8 @@ export function NewMessage({
       </div>
       <DraftMentionRoster.Provider value={roster}>
         <MessageComposer
-          key={`${ready ? "ready" : "hydrating"}:${draftRevision}`}
+          evidenceOwner={hostComposerProvenance}
+          key={`${ready ? "ready" : "hydrating"}:${draftKey}:${draftRevision}`}
           session={session}
           scope={scope}
           extensions={extensions}
@@ -665,12 +813,60 @@ export function NewMessage({
               !recipients.length ||
               typed ||
               !session.directMessages.available,
-            submit: (draft, files) => void send(draft, files),
+            submit: (
+              draft,
+              files,
+              _addressed,
+              _picks,
+              _draftPicks,
+              _revision,
+              explicitRecipientIds,
+            ) => void send(draft, files, explicitRecipientIds),
           }}
         />
       </DraftMentionRoster.Provider>
     </section>
   );
+}
+type Keeping = { session: RelaySession; scope: string; channel: string };
+/** A draft's files, which move with it. */
+const keptFiles = ({ session, scope, channel }: Keeping, key: string) =>
+  attachmentDraft(session, `${scope}:${key}`, channel, true, [
+    scope,
+    `${key}:files`,
+  ]);
+/** Whether the draft kept at `key` holds anything written or attached. */
+function written(keeping: Keeping, key: string) {
+  return hasDraftContent(
+    mentionDraft(readView<unknown>(keeping.scope, key, null)),
+    keptFiles(keeping, key).snapshot().length,
+  );
+}
+/** Moves the draft at `from` to `to`, which holds none, or leaves both. */
+function moveDraft(keeping: Keeping, from: string, to: string) {
+  const { scope } = keeping;
+  if (from === to) return;
+  // Nothing written leaves nothing behind either.
+  if (!written(keeping, from)) return void clearView(scope, from);
+  if (written(keeping, to)) throw new Error("Another draft is kept there.");
+  // Files alone still leave a record, so Drafts & sent lists them.
+  if (
+    !writeView(
+      scope,
+      to,
+      readView<unknown>(scope, from, null) ?? mentionDraft(""),
+    )
+  )
+    throw new Error("The draft could not be kept.");
+  try {
+    const moving = keptFiles(keeping, from);
+    if (moving.snapshot().length)
+      transferAttachmentDraft(moving, keptFiles(keeping, to));
+  } catch (reason) {
+    clearView(scope, to);
+    throw reason;
+  }
+  clearView(scope, from);
 }
 const empty: readonly never[] = [];
 const emptySnapshot = () => empty;

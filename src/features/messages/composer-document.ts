@@ -28,6 +28,7 @@ export const composerSchema = new Schema<
   | "blockquote"
   | "code_block"
   | "markdown_table"
+  | "markdown_image"
   | "bullet_list"
   | "ordered_list"
   | "list_item"
@@ -110,6 +111,23 @@ export const composerSchema = new Schema<
       leafText: (node) => node.attrs.source,
       toDOM: (node) => ["div", { contenteditable: "false" }, node.attrs.source],
     },
+    markdown_image: {
+      group: "inline",
+      inline: true,
+      atom: true,
+      attrs: {
+        source: { validate: "string" },
+        url: { validate: "string" },
+        alt: { validate: "string" },
+        title: { default: null, validate: "string|null" },
+      },
+      leafText: (node) => node.attrs.source,
+      toDOM: (node) => [
+        "span",
+        { contenteditable: "false" },
+        node.attrs.source,
+      ],
+    },
     bullet_list: {
       ...bulletList,
       attrs: {
@@ -180,7 +198,7 @@ export const composerSchema = new Schema<
   },
   marks: {
     recipient: {
-      attrs: { pubkey: {}, name: {} },
+      attrs: { pubkey: {}, name: {}, explicit: { default: null } },
       inclusive: false,
       toDOM: () => ["span", { spellcheck: "false" }, 0],
     },
@@ -533,12 +551,17 @@ function project(doc: EditorNode) {
     const identity = composerSchema.marks.recipient.isInSet(node.marks);
     if (identity) {
       const previous = recipients.at(-1);
-      if (previous?.end === start && previous.pubkey === identity.attrs.pubkey)
+      if (
+        previous?.end === start &&
+        previous.pubkey === identity.attrs.pubkey &&
+        !!previous.explicit === (identity.attrs.explicit === true)
+      )
         recipients[recipients.length - 1] = { ...previous, end: text.length };
       else
         recipients.push({
           pubkey: identity.attrs.pubkey,
           name: identity.attrs.name,
+          ...(identity.attrs.explicit === true ? { explicit: true } : {}),
           start,
           end: text.length,
         });
@@ -627,10 +650,11 @@ export function composerMarkdownContext(
       return false;
     }
     if (
-      node.isInline &&
-      (["code", "link", "literal"] as const).some((name) =>
-        composerSchema.marks[name].isInSet(node.marks),
-      )
+      node.type.name === "markdown_image" ||
+      (node.isInline &&
+        (["code", "link", "literal"] as const).some((name) =>
+          composerSchema.marks[name].isInSet(node.marks),
+        ))
     )
       mask(position, position + node.nodeSize);
   });
@@ -684,14 +708,20 @@ function read(
       return;
     if (
       mode === "chat" &&
-      (node.type === "heading" || node.type === "markdown_table")
+      (node.type === "heading" ||
+        node.type === "markdown_table" ||
+        node.type === "markdown_image")
     )
       return;
     if (node.type === "text") {
       if (typeof node.text !== "string") return;
       length += node.text.length;
     }
-    if (node.type === "token" || node.type === "markdown_table") {
+    if (
+      node.type === "token" ||
+      node.type === "markdown_table" ||
+      node.type === "markdown_image"
+    ) {
       if (
         !node.attrs ||
         typeof node.attrs !== "object" ||

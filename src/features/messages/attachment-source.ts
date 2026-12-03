@@ -1,4 +1,5 @@
-/** Only the URLs emitted by convertFileSrc(relayMediaUrl, "buzz-media"). */
+/** Only the URLs `nativeMediaUrl` emits: convertFileSrc(relayMediaUrl,
+ * "buzz-media"), optionally with a cache policy for the image. */
 export function isNativeMediaSource(source: string): boolean {
   try {
     const url = new URL(source);
@@ -10,7 +11,10 @@ export function isNativeMediaSource(source: string): boolean {
       url.port ||
       url.username ||
       url.password ||
-      url.search ||
+      [...url.searchParams].some(
+        ([key, value]) =>
+          key !== "channel" && (key !== "cache" || value !== "no-store"),
+      ) ||
       url.hash
     )
       return false;

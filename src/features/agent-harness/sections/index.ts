@@ -10,7 +10,6 @@ import audience from "./audience.md?raw";
 import autonomy from "./autonomy.md?raw";
 import callbacks from "./callbacks.md?raw";
 import commitIdentity from "./commit-identity.md?raw";
-import engineering from "./engineering.md?raw";
 import etiquette from "./etiquette.md?raw";
 import intro from "./intro.md?raw";
 import memory from "./memory.md?raw";
@@ -22,7 +21,6 @@ import repoConventions from "./repo-conventions.md?raw";
 import routing from "./routing.md?raw";
 import sessionModelChannel from "./session-model.channel.md?raw";
 import sessionModelCommunity from "./session-model.community.md?raw";
-import sessionModelInChannel from "./session-model.in-channel.md?raw";
 import sessionModelInConversation from "./session-model.in-conversation.md?raw";
 import sessionModelInThread from "./session-model.in-thread.md?raw";
 import sessionModelStandalone from "./session-model.standalone.md?raw";
@@ -43,10 +41,11 @@ export type Facts = Readonly<{
   /** Whether each thread is a session of its own, or the whole channel or
    * community is one. */
   scope: "thread" | "channel" | "community";
-  /** What the session is, for a harness that states it: one thread, one
-   * whole conversation (a DM, a personal chat, a huddle or a channel's top
-   * level), or a watch's or timer's run that joins no conversation. Without
-   * it, the Session Model describes the scope alone. */
+  /** What the session is: one thread, one whole conversation (a DM, a
+   * personal chat, a huddle or a channel's top level), or a watch's or
+   * timer's run that joins no conversation. An installed harness that does
+   * not name the conversation leaves it out, and the Session Model then
+   * describes the scope alone. */
   place?: "thread" | "conversation" | "standalone" | undefined;
   /** The agent's workspace, absolute, when the conversation works in a folder
    * of its own instead. */
@@ -116,12 +115,6 @@ export const SECTIONS: readonly Section[] = [
   },
   { id: "memory", title: "Agent Memory", owner: true, text: memory },
   {
-    id: "engineering",
-    title: "Engineering Discipline",
-    owner: true,
-    text: engineering,
-  },
-  {
     id: "repo-conventions",
     title: "Working in the Repo",
     text: repoConventions,
@@ -154,12 +147,10 @@ export const SECTIONS: readonly Section[] = [
         ? sessionModelCommunity
         : place === "standalone"
           ? sessionModelStandalone
-          : !place
-            ? scope === "thread"
+          : scope === "channel"
+            ? sessionModelChannel
+            : !place
               ? sessionModelThread
-              : sessionModelChannel
-            : scope === "channel"
-              ? sessionModelInChannel
               : place === "thread"
                 ? sessionModelInThread
                 : sessionModelInConversation,
@@ -171,3 +162,11 @@ export const SECTIONS: readonly Section[] = [
  * text. */
 export const locked = (section: Section) =>
   typeof section.text === "string" && !section.owner && !section.plugin;
+
+/** The section a plugin can replace under `id`, also by an ID the section
+ * had before. */
+export const pluginSection = (id: string) =>
+  SECTIONS.find(
+    (section) =>
+      section.plugin && (section.id === id || section.aliases?.includes(id)),
+  );

@@ -1,9 +1,15 @@
 import { FadingLabel } from "./FadingLabel";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
+import {
+  captureSidebarDeparture,
+  recoverSidebarFocus,
+} from "../../features/channel-navigation/sidebar-focus-recovery";
 import { useSoloRowActivation } from "../../features/channel-navigation/useSoloRowActivation";
+import { useSpringLoaded } from "../../features/messages/spring-loaded-drag";
 import type { Navigation } from "../../features/navigation/controller";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { BellSlashIcon, XIcon } from "../../shared/design-system/icons/index";
 import { useIsPresent } from "motion/react";
 import {
@@ -20,6 +26,7 @@ import styles from "./ChannelSidebarRow.module.css";
 export function ChannelSidebarRow({
   channel,
   icon,
+  tile,
   nameAccessory,
   title,
   badge,
@@ -29,10 +36,13 @@ export function ChannelSidebarRow({
   dmVisualSpacing = false,
   wrapSelect,
   selected,
+  held = false,
   presenceDescription,
   sharedDescription,
   sharedAction,
   menuAction,
+  rowActionKind,
+  actionMenuOpen = false,
   onSelect,
   navigation,
   onRename,
@@ -42,6 +52,8 @@ export function ChannelSidebarRow({
 }: {
   channel: ChannelSummary;
   icon: ReactNode;
+  /** Draw the row as this identity tile, named by tooltip, in a card of icons. */
+  tile?: ReactNode;
   nameAccessory?: ReactNode;
   /** Rendered in place of the channel name, which stays its text. */
   title?: ReactNode;
@@ -54,10 +66,14 @@ export function ChannelSidebarRow({
   dmVisualSpacing?: boolean;
   wrapSelect?: ((trigger: ReactElement) => ReactNode) | undefined;
   selected?: string | undefined;
+  /** Just moved here: its card keeps it in view past the edge. */
+  held?: boolean | undefined;
   presenceDescription?: string | undefined;
   sharedDescription?: string | undefined;
   sharedAction?: ReactNode;
   menuAction?: ReactNode;
+  rowActionKind?: "channel" | "solo" | undefined;
+  actionMenuOpen?: boolean;
   onSelect: (id: string) => void;
   navigation?: Navigation | undefined;
   onRename?: ((id: string) => boolean) | undefined;
@@ -72,7 +88,6 @@ export function ChannelSidebarRow({
     if (!button || !present) return;
     const document = button.ownerDocument;
     const section = button.closest("[data-sidebar-section]");
-    const sidebar = section?.closest("nav");
     return () => {
       if (document.activeElement !== button) return;
       const rows = [
@@ -86,7 +101,7 @@ export function ChannelSidebarRow({
       ].map((row) => row.dataset.channelId ?? "");
       // A plugin wrapper can remount this row and its neighbors. Resolve them
       // after the commit, excluding retained exits and focus moved elsewhere.
-      queueMicrotask(() => {
+      recoverSidebarFocus(captureSidebarDeparture(button), (sidebar) => {
         if (
           (document.activeElement !== document.body &&
             document.activeElement !== button) ||
@@ -96,7 +111,7 @@ export function ChannelSidebarRow({
           return;
         const liveRows = activeChannelRows(sidebar);
         const sectionRows = activeChannelRows(section);
-        const candidates = [
+        return [
           liveRows.find(
             (row) =>
               row.dataset.channelId === channel.id &&
@@ -108,12 +123,6 @@ export function ChannelSidebarRow({
           ),
           section?.querySelector<HTMLElement>("details > summary"),
         ];
-        for (const candidate of candidates) {
-          if (!candidate?.isConnected || candidate.closest("[hidden], [inert]"))
-            continue;
-          candidate.focus();
-          if (document.activeElement === candidate) break;
-        }
       });
     };
   }, [channel.id, channel.channelType, present]);
@@ -125,6 +134,7 @@ export function ChannelSidebarRow({
     activate,
     onRename ? () => onRename(channel.id) : undefined,
   );
+  const springLoaded = useSpringLoaded(activate, selected === channel.id);
   const selectButton = (
     <NavigationItem
       ref={selectRef}
@@ -135,11 +145,14 @@ export function ChannelSidebarRow({
       }
       data-working={working || undefined}
       aria-current={selected === channel.id ? "page" : undefined}
+      data-card-held={held || undefined}
       aria-describedby={presenceDescription ? presenceId : sharedDescription}
       onPointerEnter={() => onPrepare(channel.id)}
       onFocus={() => onPrepare(channel.id)}
       {...(onRename ? soloActivation : { onClick: activate })}
+      {...springLoaded}
       selected={selected === channel.id}
+      variant={tile ? "avatar" : "row"}
       label={
         <span
           className={styles.nameContent}
@@ -157,28 +170,66 @@ export function ChannelSidebarRow({
         </span>
       }
       icon={
-        <span
-          className={styles.iconSpace}
-          data-dm-visual={dmVisualSpacing || undefined}
-        >
-          {icon}
-        </span>
-      }
-      trailing={
-        badge && (
-          <span className={styles.badges} data-working={working || undefined}>
-            {badge}
+        tile ? (
+          <span className={styles.tile} aria-hidden="true">
+            {tile}
+          </span>
+        ) : (
+          <span
+            className={styles.iconSpace}
+            data-channel-row-icon=""
+            data-dm-visual={dmVisualSpacing || undefined}
+          >
+            {icon}
           </span>
         )
       }
+      trailing={
+        badge &&
+        (tile ? (
+          // Inside the button, like a row's badges, so unread scans that
+          // resolve a marker to its row find it in either display.
+          <span className={styles.tileBadge}>{badge}</span>
+        ) : (
+          <span className={styles.badges} data-working={working || undefined}>
+            {badge}
+          </span>
+        ))
+      }
     />
   );
+  if (tile) {
+    const name = typeof title === "string" ? title : channel.name;
+    return (
+      <div
+        className={styles.tileRow}
+        data-channel-sidebar-row=""
+        data-ordinary={ordinary || undefined}
+        data-selected={selected === channel.id || undefined}
+      >
+        {/* The activity popover owns the button, so the name hint sits around it. */}
+        <Tooltip content={name} hint="dock">
+          <span className={styles.tileTarget}>
+            {wrapSelect ? wrapSelect(selectButton) : selectButton}
+          </span>
+        </Tooltip>
+        {presenceDescription && (
+          <span className="sr-only" id={presenceId}>
+            {presenceDescription}
+          </span>
+        )}
+      </div>
+    );
+  }
   return (
     <div
       className={styles.row}
       data-channel-sidebar-row=""
       data-ordinary={ordinary || undefined}
       data-selected={selected === channel.id || undefined}
+      data-working={working || undefined}
+      data-row-action={rowActionKind}
+      data-action-menu-open={actionMenuOpen || undefined}
     >
       <div className={styles.select}>
         {wrapSelect ? wrapSelect(selectButton) : selectButton}

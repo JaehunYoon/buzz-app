@@ -14,12 +14,23 @@ import type { PageNavigation } from "../navigation/service";
 import { PanelFrame } from "../panels/PanelFrame";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import { useChannelList, useRelayConnection } from "../../features/relay/react";
+import {
+  useChannelRoster,
+  useRelayConnection,
+} from "../../features/relay/react";
 import { messageAuthor } from "../../features/relay/fold";
 import type { Navigation } from "../../features/navigation/controller";
+import { newMessageTarget } from "../channel-navigation/new-message-route";
 import { useIdentityNames } from "../../features/identity-names/react";
+import { dmNamedParticipants } from "../../features/identity-names/participant-order";
 import { channelIcon } from "../channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
+import { useClockFormat } from "../../shared/clock-preference";
+import {
+  formatDayGroupLabel,
+  formatFullTimestamp,
+  formatTime,
+} from "../../shared/datetime";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import {
   ArrowsClockwiseIcon,
@@ -53,16 +64,7 @@ import {
   type Shape,
 } from "./context";
 import { clearDraft, useDrafts } from "./drafts";
-import {
-  SENT_LIMIT,
-  clockTime,
-  dayLabel,
-  fullTime,
-  matches,
-  preview,
-  sentEntries,
-  type Entry,
-} from "./model";
+import { SENT_LIMIT, matches, preview, sentEntries, type Entry } from "./model";
 import { listed, scopeOf } from "./scope";
 import { useActivity, useDeletions, useSent } from "./views";
 import styles from "./DraftsSent.module.css";
@@ -98,6 +100,16 @@ const conversationOf = ({ entry, shape }: { entry: Entry; shape: Shape }) =>
     : shape === "room"
       ? entry.channelId
       : entry.id;
+/** An entry's preview line: its Markdown is parsed once, not on every render. */
+const lines = new WeakMap<Entry, string>();
+function lineOf(entry: Entry) {
+  let line = lines.get(entry);
+  if (line === undefined) {
+    line = preview(entry.text, "Attachment");
+    lines.set(entry, line);
+  }
+  return line;
+}
 const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -195,6 +207,7 @@ function ScopedPage({
     trigger: HTMLButtonElement;
     autoFocus: boolean;
   };
+  useClockFormat();
   const [selected, setSelected] = useState<Visit>();
   const visit = useRef<Visit | undefined>(undefined);
   const focusAfterClose = useRef<HTMLElement | null>(null);
@@ -215,7 +228,8 @@ function ScopedPage({
     }
   }, [selected]);
   const drafts = useDrafts(session);
-  const { channels, status: channelListStatus } = useChannelList(
+  // The roster, not the live list: a message in any channel replaces the list.
+  const { channels, status: channelListStatus } = useChannelRoster(
     session.channels,
   );
   const profiles = useSyncExternalStore(
@@ -239,8 +253,10 @@ function ScopedPage({
     () => new Map(channels.map((channel) => [channel.id, channel])),
     [channels],
   );
-  const selectedExcluded =
-    selected && !listed(byId.get(selected.entry.channelId));
+  // A new message's draft has no channel yet, so only its recipients list it.
+  const shown = (entry: Entry) =>
+    !!entry.recipients || listed(byId.get(entry.channelId));
+  const selectedExcluded = selected && !shown(selected.entry);
   useLayoutEffect(() => {
     if (!selectedExcluded) return;
     visit.current = undefined;
@@ -258,7 +274,23 @@ function ScopedPage({
           candidates,
         );
 
-  function place(channelId: string): Place {
+  function dmTitle(members: readonly string[]) {
+    const names = dmNamedParticipants(members, profiles).map((key) =>
+      nameOf(key, members),
+    );
+    return (
+      names.slice(0, 3).join(", ") +
+      (names.length > 3 ? ` +${names.length - 3}` : "")
+    );
+  }
+  function place(channelId: string, recipients?: readonly string[]): Place {
+    if (recipients)
+      return {
+        title: dmTitle(recipients),
+        kind: "dm",
+        members: recipients,
+        available: true,
+      };
     const channel = byId.get(channelId);
     if (!channel)
       return {
@@ -279,11 +311,8 @@ function ScopedPage({
           members,
           available,
         };
-      const names = members.map((key) => nameOf(key, members));
       return {
-        title:
-          names.slice(0, 3).join(", ") +
-          (names.length > 3 ? ` +${names.length - 3}` : ""),
+        title: dmTitle(members),
         kind: "dm",
         members,
         available,
@@ -313,9 +342,7 @@ function ScopedPage({
       text: "Empty draft",
       placeholder: true,
     });
-  const shownDrafts = entries.filter((entry) =>
-    listed(byId.get(entry.channelId)),
-  );
+  const shownDrafts = entries.filter(shown);
   const sentList = useMemo(
     () =>
       sentEntries(sent.events, viewer).filter(
@@ -420,7 +447,7 @@ function ScopedPage({
   }
 
   const draftRows: Row[] = shownDrafts.map((entry) => {
-    const where = place(entry.channelId);
+    const where = place(entry.channelId, entry.recipients);
     const shape = shapeOf(entry, isRoom(entry.channelId));
     // A draft has no send time: others' messages never count as "after" it.
     const { createdAt: _, ...unsent } = entry;
@@ -430,7 +457,7 @@ function ScopedPage({
       shape,
       placeholder: "placeholder" in entry ? entry.placeholder : undefined,
       activity:
-        shape === "post"
+        shape === "post" || entry.recipients
           ? undefined
           : activityOf(unsent, shape, index, viewer, where.members),
     };
@@ -467,7 +494,7 @@ function ScopedPage({
   }, [session, missing]);
 
   const text = (row: Row) =>
-    row.placeholder ? row.entry.text : preview(row.entry.text, "Attachment");
+    row.placeholder ? row.entry.text : lineOf(row.entry);
   const visibleDrafts = draftRows.filter((row) =>
     matches(text(row), row.place.title, search),
   );
@@ -481,18 +508,27 @@ function ScopedPage({
   async function open(entry: Entry, draft: boolean) {
     setNotice(undefined);
     try {
-      const result = await navigator.open({
-        version: 1,
-        kind: "conversation",
-        scope: { viewer, communityOrigin: origin },
-        channelId: entry.channelId,
-        ...(entry.threadRootId ? { threadRootId: entry.threadRootId } : {}),
-        ...(draft
-          ? entry.threadRootId
-            ? { messageId: entry.threadRootId }
-            : {}
-          : { messageId: entry.id }),
-      });
+      const result = await navigator.open(
+        entry.recipients
+          ? newMessageTarget(
+              { viewer, communityOrigin: origin },
+              entry.recipients,
+            )
+          : {
+              version: 1,
+              kind: "conversation",
+              scope: { viewer, communityOrigin: origin },
+              channelId: entry.channelId,
+              ...(entry.threadRootId
+                ? { threadRootId: entry.threadRootId }
+                : {}),
+              ...(draft
+                ? entry.threadRootId
+                  ? { messageId: entry.subthreadId ?? entry.threadRootId }
+                  : {}
+                : { messageId: entry.id }),
+            },
+      );
       if (result.status === "failed")
         setNotice(
           "This conversation could not be opened. It may have been removed, or your access may have changed.",
@@ -517,7 +553,9 @@ function ScopedPage({
     visit.current = undefined;
     setSelected(undefined);
     if (sent)
-      setAnnouncement(`Sent to ${place(current.entry.channelId).title}.`);
+      setAnnouncement(
+        `Sent to ${place(current.entry.channelId, current.entry.recipients).title}.`,
+      );
   }
 
   /** Clears one draft and keeps keyboard focus in the list: the next row's clear
@@ -553,7 +591,7 @@ function ScopedPage({
     const time = entry.createdAt
       ? draft
         ? relativeTimestamp(entry.createdAt, now / 1000)
-        : clockTime(entry.createdAt)
+        : formatTime(entry.createdAt)
       : "";
     const where = `${place.title}${entry.threadRootId ? ", thread" : ""}`;
     const label = [
@@ -576,6 +614,12 @@ function ScopedPage({
         }
         onClick={(event) => {
           if (visit.current?.entry.id === entry.id) return;
+          // A new message's draft has no conversation to preview it in, so
+          // it continues on its New message page.
+          if (entry.recipients) {
+            void open(entry, true);
+            return;
+          }
           const next = {
             entry,
             draft,
@@ -629,7 +673,7 @@ function ScopedPage({
               {time && entry.createdAt !== undefined && (
                 <time
                   dateTime={new Date(entry.createdAt * 1000).toISOString()}
-                  title={fullTime(entry.createdAt)}
+                  title={formatFullTimestamp(entry.createdAt)}
                 >
                   {time}
                 </time>
@@ -665,7 +709,7 @@ function ScopedPage({
 
   const groups: { label: string; rows: Row[] }[] = [];
   for (const item of visibleSent) {
-    const label = dayLabel(item.entry.createdAt ?? 0, now);
+    const label = formatDayGroupLabel(item.entry.createdAt ?? 0, now / 1000);
     const last = groups[groups.length - 1];
     if (last?.label === label) last.rows.push(item);
     else groups.push({ label, rows: [item] });
@@ -683,7 +727,7 @@ function ScopedPage({
         key={selected.entry.id}
         entry={selected.entry}
         mode={selected.draft ? "draft" : "sent"}
-        title={place(selected.entry.channelId).title}
+        title={place(selected.entry.channelId, selected.entry.recipients).title}
         channel={byId.get(selected.entry.channelId)}
         session={session}
         host={host}

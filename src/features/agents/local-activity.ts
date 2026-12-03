@@ -1,5 +1,7 @@
+import { toolTitle } from "../../buzz-mcp/tool-titles";
 import type { AgentSessionAssociation } from "./session-admission";
 import type { MentionRefusal } from "./owner-attestation";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const REPLY_CORRELATION_MS = 120_000;
 
@@ -16,8 +18,16 @@ export type WorkOutcome = Readonly<{
   error?: string;
   stopped?: true;
 }>;
-/** A harness step: its own tool name and, when known, what it acts on. */
-export type WorkStep = Readonly<{ tool: string; target?: string }>;
+/** Where a step's tool comes from, when its harness can tell: the Buzz
+ * server. Any other tool has none. */
+export type StepOrigin = "buzz";
+/** A harness step: its own tool name and, when known, what it acts on and
+ * where the tool comes from. */
+export type WorkStep = Readonly<{
+  tool: string;
+  target?: string;
+  origin?: StepOrigin;
+}>;
 export type LocalVisibleMessage = Readonly<{
   id: string;
   author: string;
@@ -57,7 +67,7 @@ export type LocalWork = Readonly<{
   threadRootId: string;
   /** Canonical evidence source: a thread root, or null for a flat conversation. */
   sourceRootId?: string | null;
-  /** The request is in this thread; absent means channel-level work. */
+  /** The work is in this thread; absent means channel-level work. */
   thread?: true;
   /** The request is in a relay-verified Solo chat, not a DM or channel. */
   soloChat?: true;
@@ -65,6 +75,13 @@ export type LocalWork = Readonly<{
   conversationName?: string;
   state: LocalWorkState;
   startedAt: number;
+  /** First observation of the latest identified harness action, in Unix milliseconds.
+   * Local evidence only: neither run liveness nor a typing/transport heartbeat. */
+  lastAction?: Readonly<{
+    turnId: string;
+    sequence: number;
+    occurredAt: number;
+  }>;
   /** Null until acceptance; absent on hosts without lifecycle evidence support. */
   evidence?: LocalConversationEvidence | null;
   /** This run's messages still awaiting publication acknowledgement. */
@@ -74,6 +91,8 @@ export type LocalWork = Readonly<{
   /** Recent publication IDs retained with this work entry for transcript navigation,
    * independently of notification echo expiry. Capped at 512 per entry. */
   publishedMessageIds?: readonly string[];
+  /** This attempt published a confirmed reply for people, not agent-only coordination. */
+  hasUserVisibleReply?: true;
   error?: string;
   /** Latest live step, as the harness named it; display only. */
   step?: WorkStep;
@@ -142,8 +161,8 @@ export function createLocalAgentActivity() {
         visible.delete(id);
         omissions.delete(id);
       }
-    work = Object.freeze([...entries.values()]);
-    declined = Object.freeze([...declines.values()]);
+    work = freezeArray([...entries.values()]);
+    declined = freezeArray([...declines.values()]);
     for (const listener of workListeners) listener();
   };
   const subscribe = (listeners: Set<() => void>, listener: () => void) => {
@@ -212,9 +231,11 @@ export function createLocalAgentActivity() {
         LocalWork,
         | "state"
         | "startedAt"
+        | "lastAction"
         | "publishing"
         | "replyMessages"
         | "publishedMessageIds"
+        | "hasUserVisibleReply"
         | "error"
         | "dismissed"
         | "stoppable"
@@ -259,6 +280,7 @@ export function createLocalAgentActivity() {
       }
       const id = Symbol();
       const lifecycleId = crypto.randomUUID();
+      const actions = new Set<string>();
       const sourceRootId =
         input.sourceRootId === undefined
           ? (localWorkRoot(input) ?? null)
@@ -284,7 +306,7 @@ export function createLocalAgentActivity() {
             omitted.characters += first.text.length;
           }
         }
-        visible.set(id, Object.freeze(messages));
+        visible.set(id, freezeArray(messages));
         omissions.set(id, omitted);
       };
       const capture = (
@@ -331,7 +353,7 @@ export function createLocalAgentActivity() {
                 phase,
                 observedAt: Date.now(),
               }),
-              messages: Object.freeze(all),
+              messages: freezeArray(all),
               omitted: Object.freeze({
                 messages: omittedMessages,
                 characters: omittedCharacters,
@@ -419,7 +441,8 @@ export function createLocalAgentActivity() {
           current.state === state &&
           current.error === error &&
           current.step?.tool === next?.tool &&
-          current.step?.target === next?.target
+          current.step?.target === next?.target &&
+          current.step?.origin === next?.origin
         )
           return;
         const { step: _step, stoppable, ...rest } = current;
@@ -462,6 +485,27 @@ export function createLocalAgentActivity() {
           publish();
         },
         started: () => update("working"),
+        action: (eventId: string, observedAt = Date.now()) => {
+          const current = entries.get(id);
+          if (current?.state !== "working" || !eventId || actions.has(eventId))
+            return;
+          actions.add(eventId);
+          entries.set(
+            id,
+            Object.freeze({
+              ...current,
+              lastAction: Object.freeze({
+                turnId: lifecycleId,
+                sequence: (current.lastAction?.sequence ?? 0) + 1,
+                occurredAt: Math.max(
+                  observedAt,
+                  current.lastAction?.occurredAt ?? 0,
+                ),
+              }),
+            }),
+          );
+          publish();
+        },
         acknowledged: (input?: Readonly<{ steering?: true }>) => {
           const current = entries.get(id);
           if (!current || settled(current.state) || accepted) return;
@@ -527,7 +571,7 @@ export function createLocalAgentActivity() {
             if (messages)
               visible.set(
                 id,
-                Object.freeze(
+                freezeArray(
                   messages.map((message) =>
                     message.id === messageId
                       ? Object.freeze({
@@ -554,13 +598,19 @@ export function createLocalAgentActivity() {
             publish();
           };
         },
-        reply: (messageId: string) => {
+        reply: (messageId: string, userVisible = false) => {
           const current = entries.get(id);
-          if (
-            !current ||
-            current.replyMessages?.some((item) => item.id === messageId)
-          )
+          if (!current) return;
+          if (current.replyMessages?.some((item) => item.id === messageId)) {
+            if (userVisible && !current.hasUserVisibleReply) {
+              entries.set(
+                id,
+                Object.freeze({ ...current, hasUserVisibleReply: true }),
+              );
+              publish();
+            }
             return;
+          }
           const now = Date.now();
           const replyMessages = [
             ...(current.replyMessages ?? []).filter(
@@ -568,14 +618,19 @@ export function createLocalAgentActivity() {
             ),
             Object.freeze({ id: messageId, acknowledgedAt: now }),
           ];
-          const publishedMessageIds = Object.freeze(
+          const publishedMessageIds = freezeArray(
             [
               ...new Set([...(current.publishedMessageIds ?? []), messageId]),
             ].slice(-512),
           );
           entries.set(
             id,
-            Object.freeze({ ...current, replyMessages, publishedMessageIds }),
+            Object.freeze({
+              ...current,
+              replyMessages,
+              publishedMessageIds,
+              ...(userVisible ? { hasUserVisibleReply: true as const } : {}),
+            }),
           );
           clearTimeout(replyTimers.get(id));
           const oldest = replyMessages[0];
@@ -596,13 +651,14 @@ export function createLocalAgentActivity() {
         // newer message, without presenting the earlier work as successful.
         supersede: () => update("superseded"),
         /** Latest live step reported by the plugin; display only. */
-        step: (tool: string, target?: string) => {
+        step: (tool: string, target?: string, origin?: StepOrigin) => {
           const name = tool.trim().slice(0, 80);
           const on = target?.trim().replace(/\s+/g, " ").slice(0, 160);
           if (name)
             update("working", undefined, {
               tool: name,
               ...(on ? { target: on } : {}),
+              ...(origin === "buzz" ? { origin } : {}),
             });
         },
         finish: (result: WorkOutcome) => {
@@ -613,6 +669,29 @@ export function createLocalAgentActivity() {
               ? undefined
               : result.error || "Could not finish this request",
           );
+        },
+        /** Moves the work to where its turn was placed: the thread on `root`,
+         * or the channel's top level. Work in a flat conversation stays. */
+        placed: (root?: string) => {
+          const current = entries.get(id);
+          if (
+            !current ||
+            current.sourceRootId === null ||
+            settled(current.state) ||
+            (root
+              ? current.thread && current.threadRootId === root
+              : !current.thread)
+          )
+            return;
+          const { thread: _thread, ...rest } = current;
+          entries.set(
+            id,
+            Object.freeze({
+              ...rest,
+              ...(root ? { thread: true as const, threadRootId: root } : {}),
+            }),
+          );
+          publish();
         },
         /** Notes how this turn ran, such as without its gateway. */
         notice: (text: string) => {
@@ -784,5 +863,10 @@ export function stepText(step: WorkStep) {
   if (phrase && step.target) return phrase(step.target);
   const known = untargeted[step.tool] ?? verbs[step.tool];
   if (known) return known;
-  return step.target ? `${step.tool} · ${step.target}` : step.tool;
+  // A Buzz tool's bare name is the same string as another server's `search`
+  // or a harness's own file `edit`, so only a step its harness identified as
+  // Buzz is titled. Any other shows the name as reported.
+  const name =
+    (step.origin === "buzz" ? toolTitle(step.tool) : undefined) ?? step.tool;
+  return step.target ? `${name} · ${step.target}` : name;
 }

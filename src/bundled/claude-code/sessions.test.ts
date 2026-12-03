@@ -62,6 +62,7 @@ function sessions(
   const fake = fakeSpawn(options.known, options.env);
   const store = options.store ?? memoryStore();
   let model = "opus";
+  let sections = "default";
   let ids = 0;
   const spawn = (id: string, spawnOptions?: object) => {
     if (options.full) return Promise.reject(PROCESS_LIMIT);
@@ -97,6 +98,7 @@ function sessions(
       };
     },
     fingerprint: () => model,
+    sections: () => sections,
     newId: () => `new-${++ids}`,
     ...(options.started ? { started: options.started } : {}),
     ...(options.resumed ? { resumed: options.resumed } : {}),
@@ -111,6 +113,9 @@ function sessions(
     live: () => claudes().filter((process) => !process.killed),
     setModel: (next: string) => {
       model = next;
+    },
+    setSections: (next: string) => {
+      sections = next;
     },
   };
 }
@@ -747,6 +752,45 @@ it("applies new settings over background work once no reply is running", async (
   );
 });
 
+it("keeps background work through a section change until a new turn needs the new prompt", async () => {
+  const { pool, claudes, setSections } = sessions({ hold: true });
+  const first = pool.deliver("c/root", "start a build", 1);
+  await flush();
+  const [process] = claudes();
+  backgroundTasks(process, {});
+  // A plugin changes the conversation's sections while the reply runs.
+  setSections("plugin");
+  process?.finish();
+  await first;
+  pool.reconfigure();
+  await flush();
+  expect(process?.killed).toBe(false);
+  // Once the work ends, the process waits for the next turn.
+  backgroundTasks(process);
+  await flush();
+  expect(process?.killed).toBe(false);
+  const again = pool.deliver("c/root", "again", 2);
+  await flush();
+  expect(process?.killed).toBe(true);
+  expect(claudes().at(-1)?.options.args).toEqual(
+    expect.arrayContaining(["--resume", "new-1"]),
+  );
+  claudes().at(-1)?.finish();
+  await again;
+});
+
+it("gives an idle session new sections as its reply ends", async () => {
+  const { pool, claudes, setSections } = sessions({ hold: true });
+  const first = pool.deliver("c/root", "hello", 1);
+  await flush();
+  const [process] = claudes();
+  setSections("plugin");
+  process?.finish();
+  await first;
+  await flush();
+  expect(process?.killed).toBe(true);
+});
+
 it("starts over when a saved session no longer loads", async () => {
   const store = memoryStore();
   store.set("c/root", { id: "lost", seen: 4, at: 1 });
@@ -838,6 +882,36 @@ it("runs a turn with the model and effort it was delivered with, starting over i
   expect(fresh?.prompts).toEqual(["hello again", "next"]);
   expect(fresh?.models).toEqual(["haiku", "opus"]);
   expect(fresh?.efforts).toEqual(["low", "high"]);
+});
+
+it("asks a model route for a new turn's pick, and not for a steer", async () => {
+  const { pool, claudes } = sessions({ hold: true });
+  const route = vi.fn(async () => ({ model: "haiku", effort: "low" }));
+  const first = pool.deliver("c/root", "first", 1, { route });
+  await flush();
+  const process = claudes()[0];
+  if (!process) throw new Error("no process");
+  const steer = vi.fn(async () => ({ model: "sonnet" }));
+  const second = pool.deliver("c/root", "plain", 2, {
+    steer: "steer",
+    route: steer,
+  });
+  await flush();
+  expect(process.prompts).toEqual(["first", "steer"]);
+  expect(process.models).toEqual(["haiku", "haiku"]);
+  expect(route).toHaveBeenCalledTimes(1);
+  expect(steer).not.toHaveBeenCalled();
+  process.finish();
+  await expect(first).resolves.toEqual({ ok: true });
+  await expect(second).resolves.toEqual({ ok: true });
+});
+
+it("sends nothing when a model route's choice was stopped", async () => {
+  const { pool, claudes } = sessions();
+  await expect(
+    pool.deliver("c/root", "hello", 1, { route: async () => undefined }),
+  ).resolves.toEqual({ ok: true, undelivered: true });
+  expect(claudes().flatMap((process) => process.prompts)).toEqual([]);
 });
 
 it("runs any number of conversations at once", async () => {

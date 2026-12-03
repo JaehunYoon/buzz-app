@@ -1,11 +1,6 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ChannelMessage } from "../relay/contracts";
+import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
 import type { RelaySession } from "../relay/session";
 import { requestWork, isSettledWork } from "../agents/request-work";
 import { continuesMessageGroup } from "./message-grouping";
@@ -49,53 +44,6 @@ export type ActivityRowPresentation = {
   showAuthor?: boolean;
   container: "history" | "bubble" | "standalone";
 };
-const noSubscribe = () => () => {};
-
-const sameItems = <T>(a: readonly T[], b: readonly T[]) =>
-  a.length === b.length && a.every((item, index) => item === b[index]);
-/** Whether two snapshots agree on everything a request projection in these
- * channels reads: their records, turns and local work, status and trimming. */
-function sameChannelActivity(
-  a: Snapshot | undefined,
-  b: Snapshot | undefined,
-  channels: ReadonlySet<string>,
-) {
-  if (a === b) return true;
-  if (!a || !b || a.status !== b.status || a.trimmed !== b.trimmed)
-    return false;
-  const records = (snapshot: Snapshot) =>
-    snapshot.records.filter((record) =>
-      record.channelIds.some((id) => channels.has(id)),
-    );
-  const local = (snapshot: Snapshot) =>
-    (snapshot.local ?? []).filter((work) => channels.has(work.channelId));
-  const turns = (snapshot: Snapshot) =>
-    JSON.stringify(
-      snapshot.turns.filter(
-        (turn) => !!turn.channelId && channels.has(turn.channelId),
-      ),
-    );
-  return (
-    sameItems(records(a), records(b)) &&
-    sameItems(local(a), local(b)) &&
-    turns(a) === turns(b)
-  );
-}
-/** The activity snapshot, changing only when these channels' evidence does:
- * work elsewhere in the session does not re-render this conversation. */
-export function useChannelActivitySnapshot(
-  activity: Activity | undefined,
-  channels: ReadonlySet<string>,
-) {
-  const held = useRef<Snapshot | undefined>(undefined);
-  const read = () => {
-    const live = activity?.snapshot();
-    if (!sameChannelActivity(held.current, live, channels)) held.current = live;
-    return held.current;
-  };
-  return useSyncExternalStore(activity?.subscribe ?? noSubscribe, read, read);
-}
-
 /** Requests whose local run published each row: exact causal evidence that
  * the root-flattened reply link of a thread reply cannot carry. */
 function publishedRequests(
@@ -210,12 +158,28 @@ export function activityPresentation(
    * a signed claim may name a request loaded at another level. */
   loaded: readonly ChannelMessage[] = rows,
 ) {
-  const following = new Map(
-    rows.map((row, index) => [row.id, rows[index + 1]]),
-  );
-  const preceding = new Map(
-    rows.map((row, index) => [row.id, rows[index - 1]]),
-  );
+  if (
+    !rows.some(
+      (row) =>
+        row.audience === "agents" ||
+        row.agentEnvelope ||
+        agents?.has(row.authorId),
+    )
+  )
+    return {
+      groups: [] as ActivityPresentation[],
+      byRow: new Map<string, ActivityRowPresentation>(),
+      representedAgents: new Map<string, string[]>(),
+      repliedAgents: new Map<string, string[]>(),
+      replyRequests: new Map<string, string>(),
+      bubbleAnchors: new Set<string>(),
+    };
+  let positions: Map<string, number> | undefined;
+  const neighbor = (id: string, offset: -1 | 1) => {
+    positions ??= new Map(rows.map((row, index) => [row.id, index]));
+    const index = positions.get(id);
+    return index === undefined ? undefined : rows[index + offset];
+  };
   // Each agent row's exact request: its publishing run, else a signed claim
   // naming a loaded human request in the same conversation.
   const causes = publishedRequests(rows, snapshot);
@@ -306,7 +270,7 @@ export function activityPresentation(
   const byRow = new Map<string, ActivityRowPresentation>();
   for (const run of activityRuns(rows, requests)) {
     const end = run.at(-1);
-    const failure = end && following.get(end.id);
+    const failure = end && neighbor(end.id, 1);
     const history =
       failure?.notice === "execution-failure" &&
       !failure.edited &&
@@ -339,7 +303,7 @@ export function activityPresentation(
       latest,
       participants,
       requestId: requests.get(first.id) ?? first.threadRootId,
-      followingMessage: following.get(latest.id),
+      followingMessage: neighbor(latest.id, 1),
     };
     const { retired, working, outcomes } = activityStatus(
       group,
@@ -348,7 +312,7 @@ export function activityPresentation(
       requests,
       causes,
     );
-    const anchor = preceding.get(first.id);
+    const anchor = neighbor(first.id, -1);
     const standalone =
       !anchor ||
       !!anchor.membership ||
@@ -412,17 +376,43 @@ export function activityPresentation(
     bubbleAnchors,
   };
 }
+/** Live typing belongs to the indicators. History groups only use request evidence. */
+export function useActivityHistorySnapshot(
+  activity: Activity | undefined,
+  channelId: string | undefined,
+) {
+  const subscribe = useChannelActivitySubscription(activity, channelId);
+  const read = useMemo(() => {
+    let previous: Snapshot | undefined;
+    return () => {
+      const next =
+        channelId === undefined ? undefined : activity?.snapshot(channelId);
+      if (
+        next !== previous &&
+        (!next ||
+          !previous ||
+          previous.records !== next.records ||
+          previous.turns !== next.turns ||
+          (previous.local !== next.local &&
+            (previous.local?.length || next.local?.length)) ||
+          previous.status !== next.status ||
+          previous.trimmed !== next.trimmed ||
+          !!previous.turnsTrimmed !== !!next.turnsTrimmed)
+      )
+        previous = next;
+      return previous;
+    };
+  }, [activity, channelId]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 export function useActivityPresentation(
   rows: readonly ChannelMessage[],
   activity: Activity | undefined,
   agents: ReadonlySet<string> | undefined,
   rootId?: string,
 ) {
-  const channels = useMemo(
-    () => new Set(rows.map((row) => row.channelId)),
-    [rows],
-  );
-  const snapshot = useChannelActivitySnapshot(activity, channels);
+  const snapshot = useActivityHistorySnapshot(activity, rows[0]?.channelId);
   return useMemo(
     () => activityPresentation(rows, snapshot, agents, rootId),
     [rows, snapshot, agents, rootId],
@@ -476,7 +466,9 @@ export function useStableRowActivity(rows?: readonly { id: string }[]) {
         agents.set(id, next);
         return next;
       },
-      keep(ids: ReadonlySet<string>) {
+      keep(rows: readonly { id: string }[]) {
+        if (!activities.size && !agents.size) return;
+        const ids = new Set(rows.map((row) => row.id));
         for (const values of [activities, agents])
           for (const id of values.keys())
             if (!ids.has(id.replace(/^replied:/, ""))) values.delete(id);
@@ -484,7 +476,7 @@ export function useStableRowActivity(rows?: readonly { id: string }[]) {
     };
   });
   useEffect(() => {
-    if (rows) stable.keep(new Set(rows.map((row) => row.id)));
+    if (rows) stable.keep(rows);
   }, [rows, stable]);
   return stable;
 }

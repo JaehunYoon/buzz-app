@@ -143,11 +143,17 @@ fn native_command_permissions_isolate_webviews() {
         "relay_archive",
         "relay_agent_memories_read",
         "relay_agent_library",
+        "install_ffmpeg",
         "relay_upload_begin",
         "relay_upload_chunk",
         "relay_upload",
         "relay_upload_cancel",
         "media_download",
+        "media_cache_clear",
+        "media_cache_forget",
+        "media_cache_usage",
+        "media_download_status",
+        "media_download_open",
         "file_download",
         "media_copy_image",
         "media_lift_subject",
@@ -183,6 +189,7 @@ fn native_command_permissions_isolate_webviews() {
         "plugin_host_forward_admission",
         "plugin_host_forward_open",
         "plugin_host_forward_associate",
+        "plugin_host_forward_register_child",
         "plugin_host_forward_seal",
         "plugin_host_forward_close",
         "plugin_host_read_file",
@@ -221,6 +228,7 @@ fn native_command_permissions_isolate_webviews() {
         "app_agent_state_load",
         "app_agent_state_set",
         "decide",
+        "speech_connect",
         "title_bar_double_click",
         "notification_show",
         #[cfg(target_os = "macos")]
@@ -240,6 +248,8 @@ fn native_command_permissions_isolate_webviews() {
         "terminal_close",
         "terminal_close_owner",
         "update_restart",
+        "update_channels",
+        "update_channel_check",
         "browser_attach",
         "browser_set_bounds",
         "browser_set_media_suspended",
@@ -303,6 +313,8 @@ fn native_command_permissions_isolate_webviews() {
     for (webview, origin, source) in [
         (&guest, local_origin, "guest webview"),
         (&main, "https://example.org", "remote content"),
+        // Its watch channel, not an event, reports a saved-download change.
+        (&huddle, local_origin, "huddle window"),
     ] {
         assert!(
             invoke_with_body(
@@ -348,8 +360,14 @@ fn native_command_permissions_isolate_webviews() {
         );
         assert_eq!(
             invoke(huddle.as_ref(), command, local_origin).is_ok(),
-            matches!(command, "media_download" | "clipboard_write_text"),
-            "huddle must only acquire bounded download and text copy: {command}"
+            matches!(
+                command,
+                "media_download"
+                    | "media_download_status"
+                    | "media_download_open"
+                    | "clipboard_write_text"
+            ),
+            "huddle must only acquire bounded downloads and text copy: {command}"
         );
         assert!(invoke(huddle.as_ref(), command, "https://example.org").is_err());
         for origin in [local_origin, "https://example.org", "http://localhost:1430"] {

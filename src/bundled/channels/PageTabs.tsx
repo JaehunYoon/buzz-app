@@ -45,10 +45,14 @@ import {
   type ConversationTab,
 } from "./useChannelTabState";
 import { useConversationTabs } from "./useConversationTabs";
+import { openFromTab } from "../../features/panels/opening-pane";
 import { ConversationTab as ConversationReader } from "./ConversationTab";
 import { panelOpening } from "../../features/panels/service";
 import { coveringDock, useCoveredByDock } from "./useCoveredByDock";
+import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "./Channels.module.css";
+import { BOARD_MAIN_MIN_REM } from "./panel-split";
+import { WorkspaceRow } from "./WorkspaceRow";
 
 export type { PageTabOptions, PageTabsProps, PageTabTarget };
 
@@ -88,7 +92,8 @@ export function PageTabs({
   }) {
   const tabState = useChannelTabState(session, undefined, `page:${id}`);
   const list = useChannelList(session.channels);
-  const { channels, profiles } = useChannelLabels(
+  // Every joined row, as in Channels: sidebar visibility is not access.
+  const { joined: channels, profiles } = useChannelLabels(
     // As in Channels, a Huddle room's tabs show the unavailable placeholder.
     list.channels.filter(
       (channel) => !channel.huddle && !channel.metadataPending,
@@ -118,7 +123,7 @@ export function PageTabs({
     leadingIds: [],
     continuingVisit: continuing.current,
     isLive: () => true,
-    openLink(url) {
+    openLink(url, pane) {
       const viewer = session.viewer;
       const target =
         viewer &&
@@ -128,7 +133,7 @@ export function PageTabs({
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
         });
       if (!target) return false;
-      void host.navigation.open(target);
+      openFromTab(host.navigation, target, pane);
       return true;
     },
     fallbackFocus,
@@ -236,7 +241,14 @@ export function PageTabs({
       { channelId, threadId, messageId, unreadSince },
       { keep, markRead } = {},
     ) => {
-      if (!mounted.current || !secondary.canOpenConversation(channelId))
+      // A thread tab shows a channel the viewer can only read; a
+      // conversation tab needs one they can post in.
+      if (
+        !mounted.current ||
+        !(threadId
+          ? secondary.canOpenThread(channelId)
+          : secondary.canOpenConversation(channelId))
+      )
         return false;
       setCloses(committedCloses.current);
       const known = new Set(tabState.tabs.map((tab) => tab.id));
@@ -365,7 +377,14 @@ export function PageTabs({
       fallbackFocus.current
     )?.focus({ preventScroll: true });
   });
-  const split = usePanelSplit(scope, `page:${id}`);
+  const split = usePanelSplit(
+    scope,
+    `page:${id}`,
+    undefined,
+    undefined,
+    undefined,
+    BOARD_MAIN_MIN_REM,
+  );
   const hasTabs = secondary.items.length > 0;
   const showingPanel = tabState.paneOpen && hasTabs;
   const covered = useCoveredByDock(split.ref, fallbackFocus, showingPanel);
@@ -398,7 +417,10 @@ export function PageTabs({
     ...(primaryTarget.threadId
       ? {
           kind: "thread" as const,
-          messageId: primaryTarget.messageId ?? primaryTarget.threadId,
+          messageId:
+            primaryTarget.messageId ??
+            primaryTarget.subthreadId ??
+            primaryTarget.threadId,
           rootId: primaryTarget.threadId,
         }
       : {
@@ -469,64 +491,80 @@ export function PageTabs({
             inert={covered}
             aria-hidden={covered || undefined}
           >
-            <PanelWorkspace
-              main
-              tabMenu={tabMenu}
-              drag={secondary.drag.main}
-              label={`${label} tabs`}
-              focusOnMount={false}
-              adoptSelection={closes}
-              value={secondary.selectedMain}
-              select={(tab) =>
-                tabState.selectMain(tab === "conversation" ? undefined : tab)
-              }
-              actions={
-                hasTabs &&
-                !showingPanel && (
-                  <span className={panelStyles.paneToggle}>
-                    {paneToggle(
-                      () => tabState.setPaneOpen(true),
-                      secondary.splitTrigger,
-                    )}
-                  </span>
-                )
-              }
-              items={[
-                {
-                  id: "conversation",
-                  label,
-                  icon,
-                  toolbar: !!workspace?.actions?.length && (
-                    <MenuRoot>
-                      <MenuTrigger
-                        render={
-                          <IconButton
-                            hint="familiar"
-                            size="sm"
-                            aria-label="Conversation actions"
-                            title="Conversation actions"
-                            icon={
-                              <DotsThreeIcon size="1rem" aria-hidden="true" />
-                            }
-                          />
-                        }
-                      />
-                      <MenuPopup align="end">
-                        {workspace.actions.map((action) => (
-                          <MenuItem
-                            key={action.label}
-                            onClick={() => action.run()}
-                          >
-                            {action.label}
-                          </MenuItem>
-                        ))}
-                      </MenuPopup>
-                    </MenuRoot>
-                  ),
-                  actions: workspace?.actions,
-                  content: workspace ? (
-                    <div className={styles.conversation}>
-                      <div className={styles.workspaceReader}>
+            {/* Each region is its own card on the window's tint. */}
+            <Panel as="div" flat joined>
+              <PanelWorkspace
+                main
+                tabMenu={tabMenu}
+                drag={secondary.drag.main}
+                label={`${label} tabs`}
+                focusOnMount={false}
+                adoptSelection={closes}
+                value={secondary.selectedMain}
+                select={(tab) =>
+                  tabState.selectMain(tab === "conversation" ? undefined : tab)
+                }
+                actions={
+                  hasTabs &&
+                  !showingPanel && (
+                    <span className={panelStyles.paneToggle}>
+                      {paneToggle(
+                        () => tabState.setPaneOpen(true),
+                        secondary.splitTrigger,
+                      )}
+                    </span>
+                  )
+                }
+                items={[
+                  {
+                    id: "conversation",
+                    label,
+                    icon,
+                    toolbar: (workspace?.headerActions ||
+                      !!workspace?.actions?.length) && (
+                      <>
+                        {workspace?.headerActions}
+                        {!!workspace?.actions?.length && (
+                          <MenuRoot>
+                            <MenuTrigger
+                              render={
+                                <IconButton
+                                  hint="familiar"
+                                  size="sm"
+                                  aria-label="Conversation actions"
+                                  title="Conversation actions"
+                                  icon={
+                                    <DotsThreeIcon
+                                      size="1rem"
+                                      aria-hidden="true"
+                                    />
+                                  }
+                                />
+                              }
+                            />
+                            <MenuPopup align="end">
+                              {workspace.actions.map((action) => (
+                                <MenuItem
+                                  key={action.label}
+                                  onClick={() => action.run()}
+                                >
+                                  {action.label}
+                                </MenuItem>
+                              ))}
+                            </MenuPopup>
+                          </MenuRoot>
+                        )}
+                      </>
+                    ),
+                    actions: workspace?.actions,
+                    content: workspace ? (
+                      <WorkspaceRow
+                        aside={workspace.aside}
+                        width={workspace.asideWidth}
+                        open={workspace.asideOpen}
+                        onOpenChange={workspace.onAsideOpenChange}
+                        onFloatingChange={workspace.onAsideFloatingChange}
+                      >
                         {primaryTab &&
                         primaryChannel &&
                         secondary.canOpenConversation(primaryChannel.id) ? (
@@ -534,6 +572,8 @@ export function PageTabs({
                             key={JSON.stringify(primaryTarget)}
                             tab={primaryTab}
                             intro={workspace.intro}
+                            trailing={workspace.trailing}
+                            subthreadId={primaryTarget?.subthreadId}
                             latestRequest={latestRequest}
                             active={
                               secondary.selectedMain === "conversation" &&
@@ -550,9 +590,7 @@ export function PageTabs({
                                 origin,
                               )
                             }
-                            canOpenLink={(target) =>
-                              !!host.panels.resolve(target)
-                            }
+                            canOpenLink={secondary.canOpenLink}
                             openThread={(messageId, rootId, intent) =>
                               secondary.openConversationThread(
                                 primaryChannel.id,
@@ -568,15 +606,15 @@ export function PageTabs({
                             This conversation is no longer available.
                           </p>
                         )}
-                      </div>
-                    </div>
-                  ) : (
-                    children(open, close, isOpen)
-                  ),
-                },
-                ...secondary.mainItems,
-              ]}
-            />
+                      </WorkspaceRow>
+                    ) : (
+                      children(open, close, isOpen)
+                    ),
+                  },
+                  ...secondary.mainItems,
+                ]}
+              />
+            </Panel>
           </div>
           {secondary.drag.feedback}
           {secondary.hosts}
@@ -593,16 +631,18 @@ export function PageTabs({
           >
             {hasTabs && (
               <div className={styles.retainedPanel}>
-                <PanelWorkspace
-                  drag={secondary.drag.side}
-                  actions={paneToggle(secondary.closePane)}
-                  tabMenu={tabMenu}
-                  value={secondary.selectedTab}
-                  select={secondary.selectPanelTab}
-                  items={secondary.items}
-                  focusOnMount={continuing.current}
-                  adoptSelection={closes}
-                />
+                <Panel as="div" flat joined>
+                  <PanelWorkspace
+                    drag={secondary.drag.side}
+                    actions={paneToggle(secondary.closePane)}
+                    tabMenu={tabMenu}
+                    value={secondary.selectedTab}
+                    select={secondary.selectPanelTab}
+                    items={secondary.items}
+                    focusOnMount={continuing.current}
+                    adoptSelection={closes}
+                  />
+                </Panel>
               </div>
             )}
           </PanelDock>

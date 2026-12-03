@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import {
   ChatCircleIcon,
   ChatsCircleIcon,
@@ -21,20 +21,23 @@ const icons = { chat: ChatCircleIcon, channel: HashIcon, dm: ChatsCircleIcon };
 
 export function WorkspaceNewMenu({
   scope,
-  workspace,
+  id,
   name,
   channelAvailable,
   dmAvailable,
+  menuAnchor,
   choose,
 }: {
   scope: string;
-  workspace: string;
+  /** What the remembered action is saved under: a workspace, or Favorites. */
+  id: string;
   name: string;
   channelAvailable: boolean;
   dmAvailable: boolean;
+  menuAnchor?: RefObject<HTMLButtonElement | null> | undefined;
   choose: (action: WorkspaceNewAction, trigger: HTMLButtonElement) => void;
 }) {
-  const key = `workspace-new-action:${workspace}`;
+  const key = `workspace-new-action:${id}`;
   const [action, setAction] = useState<WorkspaceNewAction>(() => {
     const saved = readView<unknown>(scope, key, "chat");
     return saved === "channel" || saved === "dm" ? saved : "chat";
@@ -43,6 +46,22 @@ export function WorkspaceNewMenu({
   const enabled = (choice: WorkspaceNewAction) =>
     choice === "chat" ||
     (choice === "channel" ? channelAvailable : dmAvailable);
+  const items = actions.map((choice) => (
+    <MenuItem
+      key={choice}
+      disabled={!enabled(choice)}
+      onClick={() => {
+        const trigger = (menuAnchor ?? primary).current;
+        if (!trigger) return;
+        setAction(choice);
+        writeView(scope, key, choice);
+        choose(choice, trigger);
+      }}
+    >
+      {labels[choice]}
+    </MenuItem>
+  ));
+  if (menuAnchor) return <>{items}</>;
   // An unavailable remembered action falls back to New chat, always enabled.
   const shown = enabled(action) ? action : "chat";
   const Icon = icons[shown];
@@ -61,21 +80,7 @@ export function WorkspaceNewMenu({
       size="sm"
       icon
       menuLabel={`New options in ${name}`}
-      menu={actions.map((choice) => (
-        <MenuItem
-          key={choice}
-          disabled={!enabled(choice)}
-          onClick={() => {
-            const trigger = primary.current;
-            if (!trigger) return;
-            setAction(choice);
-            writeView(scope, key, choice);
-            choose(choice, trigger);
-          }}
-        >
-          {labels[choice]}
-        </MenuItem>
-      ))}
+      menu={items}
     />
   );
 }

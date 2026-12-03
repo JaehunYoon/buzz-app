@@ -15,7 +15,11 @@ export const PROMPT_SECTIONS_KEY = "buzz.agents.prompt-sections.v1";
 
 /** A saved choice. `basedOn` is the hash of the section's default text when
  * the owner made it, so Settings can say when that default has changed. */
-export type SavedChoice = OwnerChoice & Readonly<{ basedOn: string }>;
+export type SavedChoice = (
+  | Readonly<{ mode: "off"; text?: string }>
+  | Extract<OwnerChoice, { mode: "custom" }>
+) &
+  Readonly<{ basedOn: string }>;
 type Saved = Readonly<Record<string, SavedChoice>>;
 export type OwnerSections = Readonly<{
   /** Each choice in force, by its section's current id. */
@@ -42,7 +46,10 @@ function savedChoice(value: unknown): SavedChoice | undefined {
   if (!value || typeof value !== "object") return undefined;
   const { mode, text, basedOn } = value as Record<string, unknown>;
   if (typeof basedOn !== "string") return undefined;
-  if (mode === "off") return { mode, basedOn };
+  if (mode === "off")
+    return typeof text === "string" && !textProblem(text)
+      ? { mode, basedOn, text }
+      : { mode, basedOn };
   return mode === "custom" && typeof text === "string" && !textProblem(text)
     ? { mode, text, basedOn }
     : undefined;
@@ -85,19 +92,33 @@ export function ownerSections(
  * saved one back if the write fails. */
 const saving = new WeakMap<
   Pick<AgentStore, "get">,
-  { saved: string | null; count: number }
+  { saved: string | null; count: number; write?: Promise<void> }
 >();
+const committed = (store: Pick<AgentStore, "get">) => {
+  const pending = saving.get(store);
+  return pending ? pending.saved : store.get(PROMPT_SECTIONS_KEY);
+};
+
+/** The owner's saved choices, without one whose save is still being
+ * written, and the last such save to wait for. */
+export function committedOwnerSections(store: Pick<AgentStore, "get">) {
+  return {
+    sections: ownerSections(store, SECTIONS, committed(store)),
+    writing: saving.get(store)?.write,
+  };
+}
 
 /** The owner's choices as the prompt builder takes them. A turn reads the
  * saved ones: a choice whose save then fails must not have reached it, for
  * an older thread restarts on a first choice. */
 export function ownerChoices(store: Pick<AgentStore, "get">) {
-  const pending = saving.get(store);
-  const text = pending ? pending.saved : store.get(PROMPT_SECTIONS_KEY);
   return Object.fromEntries(
-    Object.entries(ownerSections(store, SECTIONS, text).choices).map(
-      ([id, { basedOn: _, ...choice }]): [string, OwnerChoice] => [id, choice],
-    ),
+    Object.entries(
+      ownerSections(store, SECTIONS, committed(store)).choices,
+    ).map(([id, { basedOn: _, ...choice }]): [string, OwnerChoice] => [
+      id,
+      choice.mode === "off" ? { mode: "off" } : choice,
+    ]),
   );
 }
 
@@ -108,7 +129,14 @@ export function ownerChoices(store: Pick<AgentStore, "get">) {
 export async function saveOwnerSections(
   store: AgentStore,
   choices: Readonly<
-    Record<string, OwnerChoice & Readonly<{ basedOn?: string }>>
+    Record<
+      string,
+      (
+        | Readonly<{ mode: "off"; text?: string }>
+        | Extract<OwnerChoice, { mode: "custom" }>
+      ) &
+        Readonly<{ basedOn?: string }>
+    >
   >,
   sections: readonly Section[] = SECTIONS,
 ) {
@@ -122,7 +150,7 @@ export async function saveOwnerSections(
         `The base instructions have no section "${id}" to change`,
       );
     const basedOn = choice.basedOn ?? defaultHash(section);
-    if (choice.mode === "off") global[id] = { mode: "off", basedOn };
+    if (choice.mode === "off") global[id] = { ...choice, basedOn };
     else {
       const problem = textProblem(choice.text);
       if (problem) throw new Error(`${section.title}: ${problem}`);
@@ -139,7 +167,9 @@ export async function saveOwnerSections(
   pending.count += 1;
   saving.set(store, pending);
   try {
-    await store.set(PROMPT_SECTIONS_KEY, value);
+    const write = store.set(PROMPT_SECTIONS_KEY, value);
+    pending.write = write;
+    await write;
     // Writes are saved in order, so this is now the saved value.
     pending.saved = value;
   } finally {

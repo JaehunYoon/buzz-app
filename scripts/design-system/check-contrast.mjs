@@ -160,6 +160,7 @@ const PAIRS = [
     role,
     "--surface-inset-subtle",
   ]),
+  ["--text-metadata", "--surface-preview-paper"],
   ["--text-control-selected", "--surface-control-selected"],
   ...[
     "affordance-call-join",
@@ -199,6 +200,7 @@ const PAIRS = [
   // Small status/count badges on a selected row keep their own readable pair.
   ["--text-row-selected-detail", "--surface-row-selected-detail"],
   ["--text-dock-count", "--surface-dock-count"],
+  ["--text-corner-count", "--surface-corner-count"],
   ["--text-subtle", "--affordance-popover-selected"],
   ...["control", "control-hover", "control-pressed", "selected"].map(
     (state) => ["--text-standard", `--affordance-floating-${state}`],
@@ -247,7 +249,7 @@ const PAIRS = [
 /**
  * Tint surfaces and the coloured text that sits on them, as steps.
  *
- * DESIGN.md: "tint carries a meaning and takes coloured text". The accent tint
+ * A tint carries a meaning and takes coloured text. The accent tint
  * and its hover are both real surfaces — a chip at rest and a chip under the
  * cursor — and the hover is the harder one, which is where the gap was.
  */
@@ -554,6 +556,7 @@ const accentFamilies = [
 ];
 const ACCENT_PAIRS = [
   ["--text-dock-count", "--surface-dock-count"],
+  ["--text-corner-count", "--surface-corner-count"],
   ["--text-on-selection", "--surface-text-selection"],
   ["--text-on-selection-own", "--surface-text-selection-own"],
   ["--text-sidebar-selected", "--surface-sidebar-selected"],
