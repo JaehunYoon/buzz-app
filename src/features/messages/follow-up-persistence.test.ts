@@ -6145,3 +6145,97 @@ describe("release review of saved delivery decisions", () => {
     expect(other.publish).not.toHaveBeenCalled();
   });
 });
+
+it.each([false, true])(
+  "offers a safe visible retry when the saved hold cannot be read (saved hold: %s)",
+  async (savedHold) => {
+    followUpRelease.durableIntents = false;
+    const h = fixture(scope, [], true);
+    await h.owner.ready;
+    const id = h.enqueue({
+      ...message,
+      text: "Retry after a hold read failure",
+    });
+    await admitted();
+    const storage = followUpStorage(scope);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    render(
+      createElement(QueuedFollowUps, {
+        session: h.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    if (savedHold) storage.hold(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up-held:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failures = 0;
+    const fault = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name) {
+        if (name === key && failures === 0) {
+          failures++;
+          throw new Error("temporary held read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      act(() => h.finish());
+      await releasesSettled(scope);
+      expect(failures).toBe(1);
+      expect(h.publish).not.toHaveBeenCalled();
+      // The alert names the storage failure, not an earlier message.
+      const alert = (await screen.findByRole("alert")).textContent;
+      expect(alert).toContain(
+        "could not read this queued message's saved state",
+      );
+      expect(alert).not.toMatch(/earlier/);
+    } finally {
+      fault.mockRestore();
+    }
+    act(() => window.dispatchEvent(new StorageEvent("storage")));
+    await releasesSettled(scope);
+    expect(h.publish).not.toHaveBeenCalled();
+    const retry = screen.getByRole("button", { name: "Send now" });
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(retry);
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  },
+);
+
+it("keeps the earlier-message alert for a readable saved hold", async () => {
+  followUpRelease.durableIntents = false;
+  const h = fixture(scope, [], true);
+  await h.owner.ready;
+  const id = h.enqueue({ ...message, text: "Held behind an earlier send" });
+  await admitted();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    createElement(QueuedFollowUps, {
+      session: h.session,
+      channelId: "chat",
+      disabled: false,
+      focusComposer() {},
+    }),
+  );
+  followUpStorage(scope).hold(id);
+  act(() => h.finish());
+  await releasesSettled(scope);
+  expect(h.publish).not.toHaveBeenCalled();
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "An earlier queued message may not have finished sending",
+  );
+});

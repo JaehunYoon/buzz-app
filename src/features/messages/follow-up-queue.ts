@@ -98,6 +98,9 @@ export function followUpQueue(session: RelaySession) {
 // After a restart, a former window's exit proves nothing about delivery.
 const UNRESOLVED_HANDOFF =
   "An earlier queued message may not have finished sending. Check the conversation, then Send when ready.";
+// A failed read of a saved hold blocks the send, but says nothing about earlier messages.
+const UNREADABLE_HOLD =
+  "Buzz could not read this queued message's saved state, so it did not send it. Send when ready.";
 
 type HandoffMark = { id: string; message: string | undefined };
 
@@ -331,7 +334,8 @@ function createQueue(session: RelaySession) {
           entry.predecessorRemoved = true;
         }
         // A saved hold outlives this window: only the row's own Send clears it.
-        if (held(entry.id)) showHold(entry);
+        const hold = holdRead(entry.id);
+        if (hold) showHold(entry, hold);
         if (!entry.error)
           entry.sending =
             !entry.dismissedDelivery &&
@@ -947,8 +951,12 @@ function createQueue(session: RelaySession) {
         return;
       }
       if (storage && entry.message && !storage.has(entry.id)) return;
-      if (!requested.has(entry.id) && entry.message && held(entry.id)) {
-        showHold(entry);
+      const hold =
+        !requested.has(entry.id) && entry.message
+          ? holdRead(entry.id)
+          : undefined;
+      if (hold) {
+        showHold(entry, hold);
         entries = [...entries];
         return;
       }
@@ -1362,16 +1370,21 @@ function createQueue(session: RelaySession) {
   }
   /** Whether a row is held behind an unresolved hand-off until its own Send. */
   function held(id: string) {
+    return !!holdRead(id);
+  }
+  /** A saved hold, or an unreadable one, which holds the row just the same. */
+  function holdRead(id: string): "held" | "unreadable" | undefined {
     try {
-      return !!storage?.held(id);
+      return storage?.held(id) ? "held" : undefined;
     } catch {
-      return true;
+      return "unreadable";
     }
   }
-  function showHold(entry: Entry) {
+  function showHold(entry: Entry, hold: "held" | "unreadable" = "held") {
     entry.restored = true;
     entry.resumeCancelled = true;
-    entry.error ??= UNRESOLVED_HANDOFF;
+    entry.error ??=
+      hold === "unreadable" ? UNREADABLE_HOLD : UNRESOLVED_HANDOFF;
   }
   /**
    * Save a hold on every other row in the chat before anything can replace
@@ -2279,13 +2292,15 @@ function createQueue(session: RelaySession) {
           !entry.predecessorRemoved &&
           !entry.error
         ) {
-          if ((unresolved && entry.recovered) || held(entry.id)) {
+          const hold =
+            unresolved && entry.recovered ? "held" : holdRead(entry.id);
+          if (hold) {
             try {
               if (followUpRelease.durableIntents) storage?.hold(entry.id);
             } catch {
               // The in-memory hold below still applies in this window.
             }
-            showHold(entry);
+            showHold(entry, hold);
           } else {
             entry.restored = false;
             if (check) entry.beforePublish ??= () => check(entry);
