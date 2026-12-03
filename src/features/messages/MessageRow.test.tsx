@@ -2355,7 +2355,7 @@ it.each(
   },
 );
 
-it("forwards replied agents and the stopped request to response accessories", () => {
+it("forwards replied agents and the replied request to response accessories", () => {
   const subscribe = () => () => {};
   const channels = { channels: [], status: "ready" };
   const noTyping: never[] = [];
@@ -2407,6 +2407,61 @@ it("forwards replied agents and the stopped request to response accessories", ()
   });
   try {
     expect(seen).toHaveBeenLastCalledWith(repliedAgents, request);
+  } finally {
+    view.unmount();
+  }
+});
+
+it("hosts a failure notice's response accessories once, collapsed or expanded", () => {
+  const subscribe = () => () => {};
+  const channels = { channels: [], status: "ready" };
+  const noTyping: never[] = [];
+  const catalog = { entries: [] };
+  const profiles = new Map();
+  const library = { identities: [] };
+  const session = {
+    channels: { list: () => channels, subscribeList: subscribe },
+    messages: {},
+    emoji: { snapshot: () => catalog, subscribe },
+    profiles: { snapshot: () => profiles, subscribe },
+    agentChoices: { snapshot: () => library, subscribe },
+    typing: { snapshot: () => noTyping, subscribe },
+  } as unknown as RelaySession;
+  const noEntries: never[] = [];
+  const empty = { snapshot: () => noEntries, subscribe };
+  const entries = [
+    {
+      id: "activity",
+      key: "test:activity",
+      pluginId: "test",
+      revision: "1",
+      title: "Agent activity",
+      placement: "response" as const,
+      component: () => <span data-testid="retry-work" />,
+    },
+  ];
+  const view = renderMessage({
+    row: { ...row, notice: "execution-failure" as const },
+    profile: { name: "Spongebob", isAgent: true as const },
+    session,
+    scope: "test",
+    repliedRequest: { ...row, id: "request" },
+    extensions: {
+      inline: empty,
+      links: empty,
+      messages: empty,
+      tools: empty,
+      accessories: { snapshot: () => entries, subscribe },
+    },
+  });
+  try {
+    expect(screen.getAllByTestId("retry-work")).toHaveLength(1);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Show activity history: Spongebob: Couldn’t finish",
+      }),
+    );
+    expect(screen.getAllByTestId("retry-work")).toHaveLength(1);
   } finally {
     view.unmount();
   }

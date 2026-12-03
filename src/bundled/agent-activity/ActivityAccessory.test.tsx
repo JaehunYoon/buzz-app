@@ -1130,6 +1130,57 @@ it("moves live work and its stopped note below the agent's latest public reply",
     f.dispose();
   }
 });
+it("shows a retry's live work beneath the agent's failure notice, never its outcome", async () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const failure = {
+    ...f.props.message,
+    id: next,
+    authorId: A,
+    createdAt: 2,
+    content: "Provider unavailable",
+    notice: "execution-failure" as const,
+  };
+  const view = render(
+    <>
+      <div data-testid="request">
+        <ActivityAccessory {...f.props} repliedAgents={[A]} />
+      </div>
+      <div data-testid="failure">
+        <ActivityAccessory
+          {...f.props}
+          message={failure}
+          repliedRequest={f.props.message}
+        />
+      </div>
+    </>,
+  );
+  try {
+    act(() => {
+      local
+        .begin({
+          scope: "test",
+          channelId: "c",
+          threadRootId: root,
+          messageId: root,
+          agent: A,
+        })
+        .interruptible(async () => {});
+    });
+    expect(screen.getByTestId("request")).toBeEmptyDOMElement();
+    expect(
+      within(screen.getByTestId("failure")).getByRole("button", {
+        name: /(?:View agent activity|Show activity history|Collapse activity history): Blossom/,
+      }),
+    ).toBeInTheDocument();
+    await act(() => f.props.session.agentActivity.interrupt(A, "c", root));
+    expect(screen.getByTestId("request")).toBeEmptyDOMElement();
+    expect(screen.getByTestId("failure")).toBeEmptyDOMElement();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
 it.each(["failed", "terminated", "unknown"])(
   "places a confirmed remote %s outcome beneath its reply, including after uncertainty",
   (outcome) => {

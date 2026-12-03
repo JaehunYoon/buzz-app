@@ -1957,7 +1957,7 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
       layout="continuation"
       stackPrevious
       stackNext
-      renderMessage={(message, trigger) =>
+      renderMessage={(message, trigger, { response }) =>
         failure ? (
           <div data-message-id={row.id} data-message-notice="execution-failure">
             <ActivityDisclosure
@@ -1987,6 +1987,9 @@ function AgentsMessageRow(props: MessageRowProps & { failure?: boolean }) {
             >
               {message}
             </ActivityDisclosure>
+            {/* A retry's live work stays visible while the notice is collapsed;
+             * expanded, it renders with the message instead. */}
+            {!open && response}
           </div>
         ) : (
           <div
