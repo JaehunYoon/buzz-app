@@ -159,12 +159,10 @@ mod platform {
         if let Some(engine) = holder.engine {
             stop_capture(&engine);
         }
-        // Leave nothing muted for voice notes, then hand the mute back.
+        // Hand the mute back without unmuting, so leaving a muted call plays no
+        // unmute sound. The next call starts unmuted.
         // SAFETY: nil is the documented way to remove the handler.
-        unsafe {
-            let _ = app.setInputMuted_error(false);
-            let _ = app.setInputMuteStateChangeHandler_error(None);
-        }
+        let _ = unsafe { app.setInputMuteStateChangeHandler_error(None) };
     }
 
     fn mute_notification() -> Option<&'static NSString> {
