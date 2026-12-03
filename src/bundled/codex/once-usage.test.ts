@@ -43,7 +43,7 @@ const update = (
     { threadId, turnId: "turn", tokenUsage: { total, last } },
   ] as const;
 
-it("counts each model response once from Codex's running totals, under the model that answered it", async () => {
+it("counts each model response once from Codex's running totals, under the model that answered it until a reroute", async () => {
   const rpc = connection();
   let now = 1_000;
   const recorder = onceUsage(rpc, "root", "gpt-a", () => now);
@@ -77,7 +77,7 @@ it("counts each model response once from Codex's running totals, under the model
       },
       {
         at: 3_000,
-        model: "gpt-b",
+        model: UNKNOWN_MODEL,
         tokens: { input: 700, output: 30, cacheRead: 800, cacheWrite: 0 },
       },
     ],
@@ -179,12 +179,13 @@ it("saves a turn as soon as it ends when its own start arrives after the reply, 
   expect(rpc.listening).toBe(0);
 });
 
-it("counts a rerouted response under the model that served it, and what follows in that turn at no known model", async () => {
+it("counts what follows a reroute in that turn at no known model, its tokens kept, as Codex ties no update to the rerouted response", async () => {
   const rpc = connection();
   const recorder = onceUsage(rpc, "root", "gpt-5.2", () => 7);
   recorder.turn("turn-1");
-  // Codex says once a turn that a response came from another model, as
-  // that response starts; it does not say which model served the next.
+  // Codex says once a turn, as a response from another model starts, that
+  // it was rerouted. That response reported no usage, so the next update is
+  // the following response's, which the requested model may have served.
   rpc.send("model/rerouted", {
     threadId: "root",
     turnId: "turn-1",
@@ -192,16 +193,17 @@ it("counts a rerouted response under the model that served it, and what follows 
     toModel: "gpt-6.1-sol",
   });
   rpc.send(...update("root", usage(1000, 0, 20), usage(1000, 0, 20)));
-  rpc.send(...update("root", usage(1000, 0, 20), usage(1000, 0, 20)));
-  rpc.send(...update("root", usage(2200, 1000, 30), usage(1200, 1000, 10)));
   rpc.send("turn/completed", {
     threadId: "root",
     turn: { id: "turn-1", status: "completed" },
   });
   const found = await recorder.finish();
-  expect(found.observations.map(({ model }) => model)).toEqual([
-    "gpt-6.1-sol",
-    UNKNOWN_MODEL,
+  expect(found.observations).toEqual([
+    {
+      at: 7,
+      model: UNKNOWN_MODEL,
+      tokens: { input: 1000, output: 20, cacheRead: 0, cacheWrite: 0 },
+    },
   ]);
 });
 
@@ -241,7 +243,7 @@ it("knows a spawned agent's model again at its next turn after a reroute", async
   });
   const found = await recorder.finish();
   expect(found.observations.map(({ model }) => model)).toEqual([
-    "gpt-b",
+    UNKNOWN_MODEL,
     UNKNOWN_MODEL,
     "gpt-luna",
   ]);

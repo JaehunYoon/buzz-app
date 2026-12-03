@@ -6856,9 +6856,28 @@ it("deletes the threads an earlier build kept once past keeping, without holding
   // recorded usage with them; the kept thread's id waits to be deleted.
   expect(days(f.storage)).toEqual([]);
   expect(cleanup(f.storage)).toEqual(["kept"]);
+  await f.complete(0, "");
+  // Past midnight, the delete still running: another day's usage is newly
+  // past keeping, and the next one-off turn expires it all the same.
+  await standaloneSessions(
+    f.store,
+    "codex",
+    pubkey,
+    () => 2 * 86_400_000,
+  ).record("newly", 2 * 86_400_000, {
+    lastAt: 2 * 86_400_000,
+    gaps: [],
+    observations: [],
+  });
+  expect(days(f.storage)).toHaveLength(1);
+  timerTurns(f)();
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  await vi.waitFor(() => expect(days(f.storage)).toEqual([]));
+  // Codex is still given one delete at a time.
+  expect(deletes(f.sent)).toEqual([{ threadId: "kept" }]);
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   deleting.resolve();
-  await f.complete(0, "");
+  await f.complete(1, "");
   await vi.waitFor(() =>
     expect(error).toHaveBeenCalledWith(
       "A past one-off session was kept",

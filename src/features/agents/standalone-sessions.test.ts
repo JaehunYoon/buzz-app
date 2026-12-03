@@ -592,3 +592,61 @@ it("keeps an id to clean up in a later value of the cleanup record through Stabl
   expect(retried).toEqual([target]);
   expect(cleanupIds(items)).toBeUndefined();
 }, 30_000);
+
+it("adds a one-off turn's session to its day's own value, however big, where a build that predates the parts reads it", async () => {
+  const items = new Map<string, string>();
+  const at = Date.UTC(2026, 0, 15);
+  const key = `${STANDALONE_PREFIX}pi:${AGENT}:${Math.floor(at / DAY)}`;
+  // A busy day, past one part.
+  const sessions = Array.from({ length: 20_000 }, (_, index) => [
+    `run-${index}-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b`,
+    at + index,
+    "watch/deploys",
+  ]);
+  items.set(key, JSON.stringify({ version: 1, sessions }));
+  await standaloneSessions(capped(items), "pi", AGENT, () => at + 30_000).add(
+    "latest",
+    "watch/deploys",
+  );
+  expect([...items.keys()]).toEqual([key]);
+  expect(JSON.parse(items.get(key) ?? "null").sessions.at(-1)).toEqual([
+    "latest",
+    at + 30_000,
+    "watch/deploys",
+  ]);
+});
+
+it("cleans up a kept session only once its day is past keeping, and never asks again once it is deleted", async () => {
+  const items = new Map<string, string>();
+  const start = Date.UTC(2026, 0, 1);
+  const day = (now: number) =>
+    standaloneSessions(capped(items), "codex", AGENT, () => now);
+  await day(start + DAY / 4).add("done");
+  await day(start + DAY / 4).add("refused");
+  const asked: string[] = [];
+  const drop = async (id: string) => {
+    asked.push(id);
+    if (id === "refused") throw new Error("busy");
+  };
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  // 32½ days on, both are past keeping, but not yet their day.
+  const half = day(start + (STANDALONE_DAYS + 0.5) * DAY);
+  await half.expire();
+  await half.cleanup(drop);
+  expect(asked).toEqual([]);
+  // Once the day is past keeping, each is asked once; the refused one stays.
+  const next = day(start + (STANDALONE_DAYS + 1) * DAY);
+  await next.expire();
+  await next.cleanup(drop);
+  expect(asked).toEqual(["done", "refused"]);
+  // Another pass, and one after a restart, ask again for the refused one
+  // only.
+  await next.expire();
+  expect(cleanupIds(items)).toEqual(["refused"]);
+  const reopened = day(start + (STANDALONE_DAYS + 1) * DAY);
+  await reopened.expire();
+  await reopened.cleanup(drop);
+  expect(asked).toEqual(["done", "refused", "refused"]);
+  expect(cleanupIds(items)).toEqual(["refused"]);
+  error.mockRestore();
+});

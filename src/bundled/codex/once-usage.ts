@@ -15,10 +15,10 @@
 //
 // A response is the thread's model's unless Codex says otherwise: it sends
 // `model/rerouted` as the first response of a turn that another model served
-// starts, before that response's update, and not again that turn. So the next
-// response counted is `toModel`'s, and those after it in the turn are of no
-// known model (`UNKNOWN_MODEL`), their cost unknown, until the thread's next
-// turn starts.
+// starts, and not again that turn. An update names no response, and one that
+// reports no usage sends none, so each response counted after a reroute that
+// turn is of no known model (`UNKNOWN_MODEL`): its tokens count, its cost is
+// unknown, until the thread's next turn starts.
 import type {
   TokenCounts,
   UsageObservation,
@@ -115,8 +115,6 @@ export function onceUsage(
     model: string;
     total?: Breakdown;
     running: boolean;
-    /** The model of the next response, after a reroute. */
-    next?: string | undefined;
     /** Whether responses this turn are of no known model. */
     unknown?: boolean;
   };
@@ -148,14 +146,8 @@ export function onceUsage(
       join(id, model).running = true;
     const thread = threads.get(id);
     if (!thread) return;
-    if (method === "turn/started") {
-      thread.next = undefined;
-      thread.unknown = false;
-    }
-    if (method === "model/rerouted") {
-      thread.next = str(p.toModel);
-      thread.unknown = !thread.next;
-    }
+    if (method === "turn/started") thread.unknown = false;
+    if (method === "model/rerouted") thread.unknown = true;
     const item = object(p.item);
     if (item?.type === "collabAgentToolCall") {
       const spawned = str(item.model);
@@ -184,12 +176,7 @@ export function onceUsage(
       before && total ? (less(total, before) ?? last) : (last ?? total);
     if (!used || FIELDS.every((field) => !used[field])) return;
     lastAt = now();
-    const served =
-      thread.next ?? (thread.unknown ? UNKNOWN_MODEL : thread.model);
-    if (thread.next) {
-      thread.next = undefined;
-      thread.unknown = true;
-    }
+    const served = thread.unknown ? UNKNOWN_MODEL : thread.model;
     observations.push({
       at: lastAt,
       model: served || "codex",

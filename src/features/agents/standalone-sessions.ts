@@ -17,15 +17,16 @@
 // Each day's starts are values of their own, so a turn rewrites only one of
 // its day's, and whole days past keeping are removed: the agent's at each of
 // its one-off turns, and every agent's of the type at `expire`, which runs as
-// Buzz opens too. Agent storage takes 4 MiB a value, so a day's starts fill
-// values of up to `PART_BYTES` each, the day's key and then `day:1`,
-// `day:2`…: a busy day's recorded usage needs several. A build that predates
-// them reads only the day's key, which never holds less than before, and
-// removes them with the agent's other days.
+// Buzz opens too. `add` saves to the day's own key, as builds that predate
+// `record` do and read: about 70,000 starts fit its 4 MiB, far more than one
+// timer's 1,440 at its shortest interval. Recorded usage is bigger, so
+// `record` fills values of up to `PART_BYTES` each, the day's key and then
+// `day:1`, `day:2`…, which those builds never read and remove with the
+// agent's other days.
 //
 // An earlier Codex build kept each one-off turn's thread instead, recorded
-// with no usage, for Usage to read; Buzz deletes those threads once past
-// keeping. Before any day goes, their ids are copied to a cleanup record of
+// with no usage, for Usage to read; Buzz deletes those threads once their
+// day is past keeping and removed, so none is noted again once deleted. Before any day goes, their ids are copied to a cleanup record of
 // the type (`CLEANUP_PREFIX`), which `cleanup` empties as each delete
 // succeeds. It sits apart from the days, so removing an agent here, or on a
 // build that predates it, never loses an id still to delete, and is split as
@@ -234,7 +235,7 @@ export function standaloneSessions(
         };
       }),
     /** Records a one-off turn's new session, and the turn's key when given,
-     * then removes the agent's days past keeping. A failed save is logged,
+     * in its day's own value, then removes the agent's days past keeping. A failed save is logged,
      * never thrown, so the agent keeps working. */
     async add(id: string, wake?: string) {
       try {
@@ -242,13 +243,11 @@ export function standaloneSessions(
         // drop each other's sessions.
         if (kept().some(([found]) => found === id)) return;
         const at = now();
-        const day = Math.floor(at / DAY);
-        await append(
-          storage,
-          (part) => dayKey(type, agent, day, part),
-          partsOf(day).map(({ part }) => part),
-          [short(wake) ? [id, at, wake] : [id, at]],
-        );
+        // Always the day's own value, which every build reads.
+        const key = dayKey(type, agent, Math.floor(at / DAY));
+        const sessions = read(storage.get(key));
+        sessions.push(short(wake) ? [id, at, wake] : [id, at]);
+        await storage.set(key, encode(sessions));
         await prune();
       } catch (error) {
         console.error("A one-off turn's session was not recorded", error);
@@ -302,7 +301,8 @@ export function standaloneSessions(
       }
     },
     /** Deletes, with `drop`, one at a time, what each session an earlier
-     * build kept left behind once past keeping, of every agent of the type,
+     * build kept left behind once its day is past keeping and removed, of
+     * every agent of the type,
      * and stops cleaning up after it once `drop` resolves. One `drop`
      * rejects for stays for a later try. A failure is logged, never thrown,
      * so the agent keeps working. */
@@ -314,8 +314,14 @@ export function standaloneSessions(
         // ones were tried: a delete repeated after a restart in between
         // finds nothing left and succeeds.
         const due = new Map<string, string[]>();
+        // Due once its day is past keeping and gone, so no later note adds
+        // back an id already deleted.
+        const left = new Set(days(true).map(({ day }) => day));
         for (const { key, id, at } of readCleanup(storage, type))
-          if (at < after) {
+          if (
+            (Math.floor(at / DAY) + 1) * DAY <= after &&
+            !left.has(Math.floor(at / DAY))
+          ) {
             const ids = due.get(key) ?? [];
             ids.push(id);
             due.set(key, ids);

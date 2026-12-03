@@ -3336,12 +3336,14 @@ export class CodexRuntime {
    * `rpc`, the threads an earlier build kept for them, of every Codex agent
    * here, since they share Buzz's Codex home; a pass already running covers
    * them. Usage on or off, and never awaited: a delete can take many
-   * seconds in a large home. */
+   * seconds in a large home. What is past keeping here expires at every
+   * one-off turn, a pass running or not. */
   private expireOnces(rpc: AppServer) {
-    if (this.expiring || this.disposed) return;
+    if (this.disposed) return;
     const record = standaloneSessions(this.storage, "codex", "");
-    this.expiring = record
-      .expire()
+    const expired = record.expire();
+    if (this.expiring) return;
+    this.expiring = expired
       .then(() => record.cleanup((threadId) => forget(rpc, threadId)))
       .finally(() => {
         this.expiring = undefined;
