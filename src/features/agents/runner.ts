@@ -1375,14 +1375,15 @@ export class AgentRunners {
       revisions: start.revisions,
       ...(start.synced && { synced: start.synced }),
       ...(team && { team }),
-      async transcript(speaker, text) {
+      async transcript(speaker, text, onPublished) {
         if (seat.transcriptDisabled || seat.signal.aborted || !text.trim())
           return;
         if (destination && speaker === "owner") return;
         if (streaming) {
           finishing++;
           try {
-            await streaming.finish(text);
+            const id = await streaming.finish(text);
+            if (id) onPublished?.(id);
           } finally {
             if (--finishing === 0 && seat.signal.aborted) {
               clearTimeout(deadline);
@@ -1392,7 +1393,7 @@ export class AgentRunners {
           return;
         }
         const name = speaker === "owner" ? ownerName : agent.name;
-        await handle.publish(
+        const published = await handle.publish(
           {
             kind: 9,
             content: destination
@@ -1406,6 +1407,7 @@ export class AgentRunners {
           },
           () => seat.signal.throwIfAborted(),
         );
+        onPublished?.(published.id);
       },
     });
   }

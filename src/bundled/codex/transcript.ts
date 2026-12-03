@@ -4,6 +4,8 @@ import { isMessageTool } from "../../buzz-mcp/session-tools";
 import {
   postedAs,
   promptSections,
+  promptEventIds,
+  sentEventIds,
   type ToolItem,
   type Transcript,
   type TranscriptItem,
@@ -420,6 +422,43 @@ const turns = async (
   limit: number,
   signal: AbortSignal,
 ) => (await page(rpc, threadId, limit, signal))?.data ?? [];
+
+/** Recent Buzz input and successful message sends from this exact Codex thread. */
+export function recentSessionMessageIds(
+  spawn: Spawn,
+  threadId: string,
+  signal: AbortSignal,
+) {
+  return withServer(spawn, signal, async (rpc) => {
+    const history = await turns(rpc, threadId, 6, signal);
+    const ids = new Set<string>();
+    for (const turn of history.reverse())
+      for (const value of turn.items) {
+        if (value.type === "userMessage" && Array.isArray(value.content)) {
+          for (const part of value.content)
+            for (const id of promptEventIds(promptSections(str(part.text))))
+              ids.add(id);
+        } else if (
+          value.type === "dynamicToolCall" &&
+          value.namespace === "buzz" &&
+          value.success === true &&
+          isMessageTool(value.tool) &&
+          Array.isArray(value.contentItems)
+        ) {
+          for (const part of value.contentItems)
+            for (const id of sentEventIds(str(part.text))) ids.add(id);
+        } else if (
+          value.type === "mcpToolCall" &&
+          value.server === "buzz" &&
+          !value.error &&
+          isMessageTool(value.tool)
+        ) {
+          for (const id of sentEventIds(display(value.result))) ids.add(id);
+        }
+      }
+    return [...ids].slice(-20);
+  });
+}
 
 /** Runs `use` with a short-lived app-server, closed when it ends or `signal`
  * aborts. */

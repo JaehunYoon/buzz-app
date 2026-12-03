@@ -172,6 +172,7 @@ function fixture(
   let thread = 0;
   const sent: Wire[] = [];
   const modelIds: [string, string] = ["test-model", "deep-model"];
+  const voiceSessionItems: unknown[] = [];
   const voiceCatalog = { v3: ["cove", "maple"] as string[] | undefined };
   /** Methods the server answers with a JSON-RPC error instead of a result. */
   const failing = new Set<string>();
@@ -345,6 +346,28 @@ function fixture(
         end: async () => catalogExit.resolve(0),
         kill: async () => catalogExit.resolve(null),
         exited: catalogExit.promise,
+      };
+    }
+    if (appServer && !value?.cwd && options) {
+      const readExit = deferred<number | null>();
+      return {
+        write: async (data: string) => {
+          const request: Wire = JSON.parse(data);
+          if (request.id == null) return;
+          const result =
+            request.method === "thread/turns/list"
+              ? { data: [{ id: "recent" }], nextCursor: null }
+              : request.method === "thread/items/list"
+                ? {
+                    data: voiceSessionItems.map((item) => ({ item })),
+                    nextCursor: null,
+                  }
+                : {};
+          value?.onStdout?.(`${JSON.stringify({ id: request.id, result })}\n`);
+        },
+        end: async () => readExit.resolve(0),
+        kill: async () => readExit.resolve(null),
+        exited: readExit.promise,
       };
     }
     if (_id === "home") {
@@ -768,6 +791,7 @@ function fixture(
     sent,
     modelIds,
     voiceCatalog,
+    voiceSessionItems,
     failing,
     failures,
     delayedInterruptCompletions,
@@ -8300,7 +8324,11 @@ describe("voice seats", () => {
     ] as const)
       f.emit({ method, params: { threadId: "thread-1", role: "user", text } });
     await vi.waitFor(() => expect(f.seat.transcript).toHaveBeenCalledTimes(1));
-    expect(f.seat.transcript).toHaveBeenCalledWith("owner", "hello @someone");
+    expect(f.seat.transcript).toHaveBeenCalledWith(
+      "owner",
+      "hello @someone",
+      expect.any(Function),
+    );
     await f.connection.close();
     f.emit({
       method: "thread/realtime/transcript/done",
@@ -12329,6 +12357,106 @@ it.each(["the Huddle room", "the originating DM", "an unrelated DM"])(
   },
 );
 
+it("briefs voice with Buzz I/O from the backing session and the originating conversation", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("The other DM request.");
+  const { config } = scoped(d);
+  if (d.trigger.type !== "mention") throw new Error("Expected a mention");
+  d.trigger.event.tags = [["h", "other-dm"]];
+  const postedId = "fb".repeat(32);
+  const bothId = "fc".repeat(32);
+  const deletedId = "fe".repeat(32);
+  f.events.push(
+    {
+      id: postedId,
+      pubkey,
+      kind: 40002,
+      created_at: 12,
+      content: JSON.stringify({ content: "The other DM answer." }),
+      tags: [["h", "other-dm"]],
+    },
+    {
+      id: bothId,
+      pubkey: owner,
+      kind: 9,
+      created_at: 13,
+      content: "A room message without a mention.",
+      tags: [["h", "channel"]],
+    },
+    {
+      id: "fd".repeat(32),
+      pubkey: owner,
+      kind: 9,
+      created_at: 14,
+      content: "An unrelated message in the DM.",
+      tags: [["h", "other-dm"]],
+    },
+    {
+      id: deletedId,
+      pubkey: owner,
+      kind: 9,
+      created_at: 14,
+      content: "A deleted message.",
+      tags: [["h", "other-dm"]],
+    },
+    {
+      id: "ff".repeat(32),
+      pubkey: owner,
+      kind: 5,
+      created_at: 15,
+      content: "",
+      tags: [
+        ["h", "other-dm"],
+        ["e", deletedId],
+      ],
+    },
+  );
+  f.read.mockImplementation((filters) => f.query(filters ?? []));
+  try {
+    await f.runtime.run({ ...d, config, channelId: "other-dm" });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const input = (f.starts()[0]?.params as { input: unknown[] } | undefined)
+      ?.input;
+    f.voiceSessionItems.push(
+      { type: "userMessage", content: input },
+      { type: "agentMessage", text: "Private draft answer." },
+      {
+        type: "dynamicToolCall",
+        namespace: "buzz",
+        tool: "send",
+        success: true,
+        contentItems: [
+          {
+            type: "inputText",
+            text: `sent ${postedId}\nsent ${bothId}\nsent ${deletedId}`,
+          },
+        ],
+      },
+    );
+    await f.complete(0);
+    const connected = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+    });
+    try {
+      const briefing = vi.mocked(openVoice).mock.calls.at(-1)?.[8];
+      expect(briefing).toContain("The other DM request.");
+      expect(briefing).toContain("The other DM answer.");
+      expect(
+        briefing?.match(/A room message without a mention\./g),
+      ).toHaveLength(1);
+      expect(briefing).not.toContain("A deleted message.");
+      expect(briefing).not.toContain("An unrelated message in the DM.");
+      expect(briefing).not.toContain("Private draft answer.");
+    } finally {
+      await connected.close();
+    }
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("replaces community source policies on voice startup and adopted speech", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   const f = fixture();
@@ -15333,7 +15461,11 @@ it("does not auto-post final text when speech joins an Attention turn in a Huddl
     await f.complete(0, "");
     await connected.close();
     expect(f.publish).not.toHaveBeenCalled();
-    expect(transcript.mock.calls).toEqual([["agent", "The spoken answer."]]);
+    expect(transcript).toHaveBeenCalledExactlyOnceWith(
+      "agent",
+      "The spoken answer.",
+      expect.any(Function),
+    );
   } finally {
     signal.abort();
     f.runtime.dispose();
