@@ -19,7 +19,6 @@ type Seat = {
   voice: RegisteredAgentType["voice"];
   stop(): Promise<void>;
   input(samples: number[], source?: string): void;
-  mixesPeers: boolean;
 };
 
 /** A local call or verified owner participation on another device supplies the call.
@@ -57,7 +56,6 @@ export function createHuddleVoices(
     const id = crypto.randomUUID();
     const callSession = session;
     const remoteCall = huddles.voiceAgent?.() === agent.pubkey;
-    const mixesPeers = agent.type === "buzz.codex/codex";
     let ownerPresent = false;
     let singleOwnerDevice = false;
     let ownerLeft = false;
@@ -280,7 +278,7 @@ export function createHuddleVoices(
             localPlayout?.play(samples);
             const current = huddles.snapshot();
             if (
-              mixesPeers &&
+              agent.type === "buzz.codex/codex" &&
               !remoteCall &&
               current.id === call &&
               current.phase === "connected" &&
@@ -291,7 +289,7 @@ export function createHuddleVoices(
               for (const seat of seats.values())
                 if (
                   seat.agent.pubkey !== agent.pubkey &&
-                  seat.mixesPeers &&
+                  seat.agent.type === agent.type &&
                   seat.call === call &&
                   current.participants.includes(seat.agent.pubkey)
                 )
@@ -318,7 +316,6 @@ export function createHuddleVoices(
       voice,
       stop,
       input,
-      mixesPeers,
     };
   }
   function sync() {
