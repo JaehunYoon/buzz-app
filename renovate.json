@@ -131,6 +131,30 @@
       "allowedVersions": "4.0.2"
     },
     {
+      "description": "prosemirror-view 1.42.6 breaks the composer's mention chip, emoji conversion and undo tests, so it needs its own PR.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["prosemirror-view"],
+      "allowedVersions": "<1.42.6"
+    },
+    {
+      "description": "prosemirror-history 1.5.2 puts text typed after pasted identity links in the wrong place in the composer.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["prosemirror-history"],
+      "allowedVersions": "<1.5.2"
+    },
+    {
+      "description": "@pierre/diffs 1.7 imports registerLanguages from the highlighter engine the build stubs out, and changes long-line highlighting.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@pierre/diffs"],
+      "allowedVersions": "<1.7"
+    },
+    {
+      "description": "jsdom 30.1.1 breaks focus restoration in the unit tests, so it needs its own PR.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["jsdom"],
+      "allowedVersions": "<30.1.1"
+    },
+    {
       "description": "Biome minor releases change formatting and lint results across the tree, so each gets its own PR.",
       "matchManagers": ["npm"],
       "matchPackageNames": ["@biomejs/biome"],
