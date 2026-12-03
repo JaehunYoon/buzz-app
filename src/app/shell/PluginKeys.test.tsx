@@ -645,6 +645,22 @@ it("a composer that takes the handoff keeps focus", async () => {
   expect(env.composer()).toHaveFocus();
 });
 
+it("the shell moving focus from a closing drawer to the main content keeps the Bestie handoff", async () => {
+  const env = setup({
+    conversation: { session: {} as RelaySession, channelId: "dm" },
+  });
+  env.draft.focus();
+  ctrlD();
+  ctrlD();
+  act(() => env.main()?.focus());
+  await env.opens[0]?.settle({ status: "opened" });
+  const request = bestieFocusRequests.snapshot();
+  expect(request?.cancelled()).toBe(false);
+  act(() => env.composer().focus());
+  act(() => bestieFocusRequests.clear(request));
+  expect(env.composer()).toHaveFocus();
+});
+
 it("a Bestie handoff that ends without the composer focuses the main content", async () => {
   const env = setup({
     conversation: { session: {} as RelaySession, channelId: "dm" },

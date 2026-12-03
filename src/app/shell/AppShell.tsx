@@ -242,12 +242,13 @@ function AppShellContent({
   const navigationToggle = useRef<HTMLButtonElement>(null);
   const visibleSidebar =
     hasNavigation && (narrow ? navigationOpen : sidebarOpen);
-  const shown = useRef({ sidebarOpen, navigationOpen });
-  shown.current = { sidebarOpen, navigationOpen };
+  const shown = useRef({ sidebarOpen, navigationOpen, narrow });
+  shown.current = { sidebarOpen, navigationOpen, narrow };
   const revealSidebar = useCallback(() => {
     const before = shown.current;
     setSidebarOpen(true);
-    setNavigationOpen(true);
+    // Only a narrow window shows the sidebar as a drawer.
+    if (before.narrow) setNavigationOpen(true);
     return () => {
       setSidebarOpen(before.sidebarOpen);
       setNavigationOpen(before.navigationOpen);
@@ -283,7 +284,15 @@ function AppShellContent({
     : `${sidebarOpen ? "Hide" : "Show"} sidebar`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only a navigation attempt closes the drawer.
   useEffect(() => {
-    if (navigationOpen && navigationToggle.current?.getClientRects().length) {
+    // Focus left in the closing drawer moves to the page; focus the page
+    // already took stays.
+    if (
+      navigationOpen &&
+      navigationToggle.current?.getClientRects().length &&
+      document
+        .getElementById("shell-navigation")
+        ?.contains(document.activeElement)
+    ) {
       document.getElementById("main-content")?.focus({ preventScroll: true });
     }
     setNavigationOpen(false);

@@ -300,8 +300,11 @@ export function usePluginKeys({
       // Without one, or when the handoff doesn't focus the composer, the main
       // content takes focus as for any other page.
       if (key === BESTIE_PAGE && conversation) {
+        // The shell moves focus from a closing drawer to the main content
+        // first; that is the open, not the person moving on.
         const composer = (target: Element) =>
-          target.matches("textarea") && !!mainContent()?.contains(target);
+          target === mainContent() ||
+          (target.matches("textarea") && !!mainContent()?.contains(target));
         const press = armCancellation(composer);
         const expires = performance.now() + PRESS_LIFETIME_MS;
         const result = onSelect(BESTIE_PAGE, {
