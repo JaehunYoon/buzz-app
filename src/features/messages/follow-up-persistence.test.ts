@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { QueuedFollowUps } from "./QueuedFollowUps";
+import handoffCaptures from "./follow-up-handoff-captures.fixtures.json";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finalizeEvent, getPublicKey } from "nostr-tools";
@@ -6238,4 +6239,85 @@ it("keeps the earlier-message alert for a readable saved hold", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain(
     "An earlier queued message may not have finished sending",
   );
+});
+
+describe("keeping an earlier build's order when forwarding its recovered queue", () => {
+  beforeEach(() => {
+    followUpRelease.durableIntents = false;
+    followUpRelease.agentDmQueue = false;
+  });
+  // Saved by e380bb3c65: the first message's turn is unfinished and carried in
+  // the hand-off's `after`; its relay delivery is pending in one, accepted in the other.
+  for (const captured of ["pending", "accepted"] as const)
+    it.each(["healthy", "reread fails"])(
+      `keeps the fourth row queued after the third finishes, earlier relay ${captured}, %s`,
+      async (mode) => {
+        const dump = handoffCaptures[captured];
+        for (const [key, value] of Object.entries(dump.view))
+          localStorage.setItem(key, value);
+        const store = followUpStorage(scope);
+        const h = fixture(scope, structuredClone(dump.outbox) as never, true);
+        await h.owner.ready;
+        h.finish();
+        h.queue.resumeAfter(agent, { [dump.recovered]: "chat" });
+        h.work(dump.recovered, "working");
+        await releasesSettled(scope);
+        h.work(dump.recovered, "done");
+        await vi.waitFor(() =>
+          expect(store.handoff("chat")?.complete).toBe(true),
+        );
+        expect(store.handoff("chat")?.after?.map((p) => p.message)).toContain(
+          dump.firstEvent,
+        );
+        const fourth = h.enqueue({ ...message, text: "fourth" });
+        await admitted();
+        await releasesSettled(scope);
+        expect(h.publish).not.toHaveBeenCalled();
+        const key = `buzz-view.v1:${JSON.stringify([scope, "follow-up-handoff:chat"])}`;
+        const oldMarker = localStorage.getItem(key);
+        const read = Storage.prototype.getItem;
+        let armed = false;
+        let failed = false;
+        const fault = vi
+          .spyOn(Storage.prototype, "getItem")
+          .mockImplementation(function (this: Storage, name) {
+            const value = read.call(this, name);
+            if (
+              mode === "reread fails" &&
+              armed &&
+              !failed &&
+              name === key &&
+              value === oldMarker
+            ) {
+              failed = true;
+              throw new Error("temporary handoff read error");
+            }
+            return value;
+          });
+        try {
+          h.queue.sendNow(dump.id, () => {
+            armed = true;
+          });
+          await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+          await releasesSettled(scope);
+        } finally {
+          fault.mockRestore();
+        }
+        expect(armed).toBe(true);
+        // The fault arms only for a reread of the old marker after the send
+        // starts; a queue that reuses the marker read under the lock never makes it.
+        expect(
+          store.handoff("chat")?.after?.map((p) => p.message) ?? [],
+        ).toContain(dump.firstEvent);
+        const sent = h.send.mock.results[0]?.value as string;
+        h.work(sent, "working");
+        h.work(sent, "done");
+        await releasesSettled(scope);
+        const publications = (
+          h.publish.mock.calls as unknown as [{ content: string }][]
+        ).map(([event]) => event.content);
+        expect(publications).toEqual(["third"]);
+        expect(store.has(fourth)).toBe(true);
+      },
+    );
 });
