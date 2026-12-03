@@ -149,7 +149,8 @@ export const timerOccurrence = (slug: string, generation: string, n: number) =>
   `timer:${slug.replace(/^watch\//, "")}@${generation}#${n}`;
 
 /** Whether a timer occurrence may still run: its timer is on, of the same
- * schedule generation, under attention that is on. A state saved before
+ * schedule generation, under attention that is on. With attention off, as
+ * while plugins start, it waits (`off`) rather than being voided. A state saved before
  * generations, at the same `armed_at`, is the same one. */
 export function fenceTimer(
   occurrence: TimerOccurrence,
@@ -164,11 +165,11 @@ export function fenceTimer(
       object: AttentionObject & { value: TimerWatch };
       state: TimerState | undefined;
     }>
-  | Readonly<{ current: false; reason: "suppressed" | "rearmed" }> {
+  | Readonly<{ current: false; reason: "off" | "suppressed" | "rearmed" }> {
+  if (!agent.attentionEnabled) return { current: false, reason: "off" };
   const object = agent.attention[occurrence.slug];
   const timer = object?.value;
   if (
-    !agent.attentionEnabled ||
     timer?.type !== "timer" ||
     !timer.enabled ||
     interestPaused(agent.attention, timer.interest_id)

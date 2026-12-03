@@ -30428,9 +30428,9 @@ describe("saved timer occurrences", () => {
         await first.ctx.fiber.dispose();
         vi.advanceTimersByTime(20_000);
         f = await setup({ storage, identities });
-        await vi.advanceTimersByTimeAsync(5_000);
       } else await vi.advanceTimersByTimeAsync(20_000);
-      expect(f.run).toHaveBeenCalledOnce();
+      // Whichever pass finds it, before the next occurrence is due.
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
       expect(f.run.mock.calls[0]?.[0].trigger).toMatchObject({
         type: "attention",
         channel,
@@ -30446,31 +30446,49 @@ describe("saved timer occurrences", () => {
     },
   );
 
-  it("recovers an occurrence saved before its count, once, counting it once", async () => {
-    const { store, base, when } = gated();
-    const first = await armed(store);
-    // A crash after the occurrence is saved, before its count or its mark.
-    when((key) =>
-      key.startsWith("buzz.agent.v1:") || key.endsWith(".claim")
-        ? new Promise(() => {})
-        : undefined,
-    );
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(first.run).not.toHaveBeenCalled();
-    await expect(states(base)).resolves.toEqual(["prepared"]);
-    const storage = crashed(base);
-    await first.ctx.fiber.dispose();
-    const second = await setup({ storage, identities: [echo] });
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(second.run).toHaveBeenCalledOnce();
-    expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
-      used: 1,
-    });
-    // The next occurrence is the schedule's, not the recovered one again.
-    await vi.advanceTimersByTimeAsync(40_000);
-    expect(second.run).toHaveBeenCalledOnce();
-    await second.ctx.fiber.dispose();
-  });
+  it.each([
+    ["at start", true],
+    ["only later", false],
+  ] as const)(
+    "recovers an occurrence saved before its count, once, counting it once, with Attention shown %s",
+    async (_when, shown) => {
+      const { store, base, when } = gated();
+      const first = await armed(store);
+      // A crash after the occurrence is saved, before its count or its mark.
+      when((key) =>
+        key.startsWith("buzz.agent.v1:") || key.endsWith(".claim")
+          ? new Promise(() => {})
+          : undefined,
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(first.run).not.toHaveBeenCalled();
+      await expect(states(base)).resolves.toEqual(["prepared"]);
+      const storage = crashed(base);
+      await first.ctx.fiber.dispose();
+      const second = await setup({
+        storage,
+        identities: [echo],
+        attention: shown,
+      });
+      if (!shown) {
+        // It waits for Attention, rather than being voided while it is off.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(second.run).not.toHaveBeenCalled();
+        await expect(states(storage)).resolves.toEqual(["prepared"]);
+        await showAttention(second.ctx, "two");
+        // Timers start at the next tick once Attention is shown.
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+      expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+        used: 1,
+      });
+      // The next occurrence is the schedule's, not the recovered one again.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(second.run).toHaveBeenCalledOnce();
+      await second.ctx.fiber.dispose();
+    },
+  );
 
   it("keeps a completed reminder complete across a restart", async () => {
     const first = await setup({ storage: memoryStorage(), identities: [echo] });
