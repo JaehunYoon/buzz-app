@@ -390,7 +390,6 @@ export async function bestieFixture(
       remember: vi.fn(),
       memoryJournal: vi.fn(async () => []),
       membershipHistory: vi.fn(async () => ({ relays: [], complete: true })),
-      completeHistory: vi.fn(async () => []),
       tombstoneMemory: vi.fn(),
       gitAuth: vi.fn(),
       claim: async () => true,

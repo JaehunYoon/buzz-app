@@ -104,6 +104,11 @@ impl AgentState {
         self.read(&format!("{CLAIM_PREFIX}{namespace}"))
     }
 
+    /// Whether any plugin claimed a memory namespace on this device.
+    pub(crate) fn has_claims(&self) -> Result<bool, String> {
+        Ok(self.load()?.keys().any(|key| key.starts_with(CLAIM_PREFIX)))
+    }
+
     /// Reads one key. Only a missing file is absent; other failures stop the read.
     pub(crate) fn read(&self, key: &str) -> Result<Option<String>, String> {
         if key.is_empty() {
@@ -141,6 +146,10 @@ impl AgentState {
     ) -> Result<Option<String>, String> {
         if key.is_empty() {
             return Err("Invalid agent state key".into());
+        }
+        // A claim outlives its plugin, and Delete keeps keys while one stands.
+        if key.starts_with(CLAIM_PREFIX) && !absent {
+            return Err("A plugin's memory claim can't be changed or removed".into());
         }
         let _claims = if key.starts_with(CLAIM_PREFIX) {
             Some(buzz_agent_controller::lock_memory_claims(
@@ -351,6 +360,28 @@ pub(crate) async fn app_agent_state_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_memory_claim_is_only_ever_added() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AgentState::new(Ok(root.path().join("state")));
+        let claim = format!("{CLAIM_PREFIX}mem/tables");
+        assert_eq!(state.add(&claim, "tables").unwrap(), None);
+        assert_eq!(
+            state.add(&claim, "other").unwrap().as_deref(),
+            Some("tables")
+        );
+        assert!(state.set(&claim, Some("other")).is_err());
+        assert!(state.set(&claim, None).is_err());
+        assert_eq!(
+            state.claim_owner("mem/tables").unwrap().as_deref(),
+            Some("tables")
+        );
+        assert!(state.has_claims().unwrap());
+        assert!(!AgentState::new(Ok(root.path().join("none")))
+            .has_claims()
+            .unwrap());
+    }
 
     #[test]
     fn agents_root_preserves_startup_storage_errors() {

@@ -333,6 +333,9 @@ impl AppAgentHost {
         // Its grant goes with its last community. Checked before the removal,
         // so a request in flight is refused rather than outliving the key.
         if self.holds_removal(page, &pubkey, &relay) {
+            let agents = self.agents.clone()?;
+            let (key, community) = (pubkey.clone(), relay.clone());
+            blocking(move || agents.check_last_key(&key, &community, claimed(&agents)?)).await?;
             self.tokens.forget_row(&pubkey, &relay)?;
             if let Some(owner) = self.last_community(&pubkey, &relay).await? {
                 self.tokens.forget(&owner, &pubkey).await?;
@@ -361,8 +364,12 @@ impl AppAgentHost {
                 .get(&pubkey)
                 .filter(|removal| removal.is(&pubkey, &relay))
                 .ok_or("Its removal from that community isn't held by this app")?;
+            // Held shared, so no plugin claims memory between the check and
+            // the key going.
+            let _claims = lock_memory_claims(agents.root()?, false)?;
+            let claimed = claimed(&agents)?;
             keys.remove(&pubkey);
-            agents.remove(removal, host.credentials.as_ref())?;
+            agents.remove(removal, host.credentials.as_ref(), claimed)?;
             drop(removals);
             if !agents
                 .list()?
@@ -1743,6 +1750,12 @@ pub(crate) async fn app_agent_remember(
     .await
 }
 
+/// Whether a plugin claimed memory on this device, from the agent state saved
+/// beside `agents`.
+fn claimed(agents: &AppAgents) -> Result<bool, String> {
+    AgentState::new(Ok(agents.root()?.join("state"))).has_claims()
+}
+
 fn held_removal(host: &AppAgentHost, pubkey: &str, relay: &str) -> Result<Arc<Removal>, String> {
     host.removals()
         .held
@@ -1941,19 +1954,6 @@ pub(crate) async fn app_agent_membership_history(
         Ok(MembershipHistory { relays, complete })
     })
     .await
-}
-
-/// Records `communities` as ones the agent could have been in and completes
-/// its history, once the page has read each of them: an agent made before the
-/// history was kept, or imported, has no other proof it is whole.
-#[tauri::command]
-pub(crate) async fn app_agent_complete_history(
-    state: tauri::State<'_, AppAgentHost>,
-    pubkey: String,
-    communities: Vec<String>,
-) -> Result<Vec<String>, String> {
-    let agents = state.agents.clone()?;
-    blocking(move || agents.complete_history(&pubkey, &communities)).await
 }
 
 /// Adds the agent's NIP-FI assertion, beside its NIP-98 `Authorization`, for
@@ -2624,6 +2624,50 @@ mod tests {
             .unwrap();
         assert!(!saved());
         assert!(agents.list().unwrap().iter().all(|agent| agent.deleted));
+    }
+
+    #[tokio::test]
+    async fn a_plugin_claim_keeps_the_last_key_of_an_agent_whose_history_is_not_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identities.json");
+        let key = Secret::generate().unwrap();
+        // Saved by a build that kept no history of its communities.
+        let home = agent_at("wss://home.example".into(), &key);
+        std::fs::write(&path, serde_json::to_vec(&[&home]).unwrap()).unwrap();
+        let mut host = AppAgentHost::new(
+            Ok(path),
+            Err("unused".into()),
+            true,
+            AgentTokens::unconfigured(),
+        );
+        host.credentials = Arc::new(Gated::default());
+        let agents = host.agents().unwrap();
+        let state = AgentState::new(Ok(dir.path().join("state")));
+        state
+            .add(
+                "buzz.agents.registered-memory.v1:mem/ngoodger_private-tables",
+                "ngoodger.private-tables",
+            )
+            .unwrap();
+        let envs = crate::agent_env::tests::envs().0;
+        hold_removal(&host, &home);
+        let error = host
+            .delete(home.pubkey.clone(), home.relay.clone(), &envs)
+            .await
+            .unwrap_err();
+        assert!(error.contains("Its key is kept"), "{error}");
+        assert!(agents.list().unwrap().iter().all(|agent| !agent.deleted));
+        // The page can't take the claim back to let it go.
+        assert!(state
+            .set(
+                "buzz.agents.registered-memory.v1:mem/ngoodger_private-tables",
+                None
+            )
+            .is_err());
+        assert!(host
+            .delete(home.pubkey.clone(), home.relay.clone(), &envs)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

@@ -56,7 +56,7 @@ struct Faults {
 }
 /// Takes it out of the community at `relay`, as a copy of the app does.
 fn remove(agents: &AppAgents, pubkey: &str, relay: &str, credentials: &Memory) -> Result<()> {
-    agents.remove(&agents.hold_removal(pubkey, relay)?, credentials)
+    agents.remove(&agents.hold_removal(pubkey, relay)?, credentials, false)
 }
 fn set(fault: &std::sync::atomic::AtomicBool, on: bool) {
     fault.store(on, std::sync::atomic::Ordering::SeqCst);
@@ -142,13 +142,13 @@ fn creates_saves_and_removes_an_identity_with_its_key() {
     assert!(agent.read_key(&credentials).is_ok());
     agents.begin_delete(&agent.pubkey).unwrap();
     let removal = agents.hold_removal(&agent.pubkey, RELAY).unwrap();
-    agents.remove(&removal, &credentials).unwrap();
+    agents.remove(&removal, &credentials, false).unwrap();
     assert_eq!(rows(&agents), [(agent.pubkey.clone(), true)]);
     assert!(agents.get(&agent.pubkey, RELAY).is_err());
     assert!(agents.rename(&agent.pubkey, "Bea").is_err());
     assert!(agent.read_key(&credentials).is_err());
     // Removing again is success.
-    agents.remove(&removal, &credentials).unwrap();
+    agents.remove(&removal, &credentials, false).unwrap();
     agents.forget(&agent.pubkey, RELAY).unwrap();
     assert!(agents.list().unwrap().is_empty());
 }
@@ -337,11 +337,11 @@ fn a_failed_key_deletion_keeps_the_identity_for_a_retry() {
     let agent = agents.list().unwrap().remove(0);
     let removal = agents.hold_removal(&agent.pubkey, RELAY).unwrap();
     set(&credentials.1.delete, true);
-    assert!(agents.remove(&removal, &credentials).is_err());
+    assert!(agents.remove(&removal, &credentials, false).is_err());
     assert_eq!(agents.list().unwrap(), std::slice::from_ref(&agent));
     assert!(agent.read_key(&credentials).is_ok());
     set(&credentials.1.delete, false);
-    agents.remove(&removal, &credentials).unwrap();
+    agents.remove(&removal, &credentials, false).unwrap();
     assert_eq!(rows(&agents), [(agent.pubkey, true)]);
     assert!(credentials.0.lock().unwrap().is_empty());
 }
@@ -990,7 +990,7 @@ fn joins_communities_and_leaves_them_one_at_a_time() {
     let removal = agents.hold_removal(&agent.pubkey, OTHER).unwrap();
     let late = AppAgents::open(path.clone());
     assert!(late.hold_removal(&agent.pubkey, OTHER).is_err());
-    agents.remove(&removal, &credentials).unwrap();
+    agents.remove(&removal, &credentials, false).unwrap();
     agents.forget(&agent.pubkey, OTHER).unwrap();
     drop(removal);
     assert_eq!(saved().as_array().unwrap().len(), 1);
@@ -2020,8 +2020,7 @@ fn a_community_it_left_stays_in_its_history_until_the_last_key_goes() {
 }
 
 #[test]
-fn history_is_whole_only_for_a_generated_key_or_once_completed() {
-    const OTHER: &str = "wss://other.example";
+fn history_is_whole_only_for_a_generated_key() {
     let dir = tempfile::tempdir().unwrap();
     let credentials = Memory::default();
     let (agents, agent) = created(dir.path(), &credentials);
@@ -2052,22 +2051,62 @@ fn history_is_whole_only_for_a_generated_key_or_once_completed() {
     agents.rename(&agent.pubkey, "Ada 2").unwrap();
     assert_eq!(history(&agent.pubkey), (vec![RELAY.to_owned()], false));
     assert_eq!(history(&imported.pubkey), (vec![RELAY.to_owned()], false));
+}
 
-    // Whole once every community it could have been in was read and recorded.
-    assert_eq!(
-        agents
-            .complete_history(&agent.pubkey, &["https://other.example".into()])
-            .unwrap(),
-        [RELAY, OTHER]
-    );
-    assert_eq!(
-        history(&agent.pubkey),
-        (vec![RELAY.to_owned(), OTHER.to_owned()], true)
-    );
-    assert!(!history(&imported.pubkey).1);
-    assert!(agents
-        .complete_history(&agent.pubkey, &["http://nope.example".into()])
-        .is_err());
+#[test]
+fn a_completeness_marker_from_an_earlier_build_is_not_trusted() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    assert!(agents.communities(&agent.pubkey).unwrap().1);
+    let journal = dir.path().join("agents/memory-journal");
+    for entry in std::fs::read_dir(&journal).unwrap().flatten() {
+        let name = entry.file_name().into_string().unwrap();
+        if let Some(stem) = name.strip_suffix(".complete.v2.json") {
+            std::fs::rename(entry.path(), journal.join(format!("{stem}.complete.json"))).unwrap();
+        }
+    }
+    assert!(!agents.communities(&agent.pubkey).unwrap().1);
+}
+
+#[test]
+fn a_claimed_device_keeps_the_last_key_unless_its_history_is_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, generated) = created(dir.path(), &credentials);
+    let prepared = AppAgents::adopt(
+        "https://relay.example/",
+        &owner(),
+        "p/t",
+        Secret::generate().unwrap(),
+        "Bea",
+        None,
+        None,
+    )
+    .unwrap();
+    let auth: Vec<String> =
+        serde_json::from_str(&crate::secret::test_attestation(prepared.pubkey())).unwrap();
+    let (imported, _) = agents.commit(prepared, &auth, &credentials).unwrap();
+    let held = |agent: &AppAgent| {
+        credentials
+            .read(&agent.credential_id(), &agent.pubkey)
+            .unwrap()
+            .is_some()
+    };
+
+    agents.begin_delete(&imported.pubkey).unwrap();
+    let removal = agents.hold_removal(&imported.pubkey, RELAY).unwrap();
+    let error = agents.remove(&removal, &credentials, true).unwrap_err();
+    assert!(error.contains("Its key is kept"), "{error}");
+    assert!(held(&imported));
+    assert!(rows(&agents).contains(&(imported.pubkey.clone(), false)));
+    agents.remove(&removal, &credentials, false).unwrap();
+    assert!(!held(&imported));
+
+    agents.begin_delete(&generated.pubkey).unwrap();
+    let removal = agents.hold_removal(&generated.pubkey, RELAY).unwrap();
+    agents.remove(&removal, &credentials, true).unwrap();
+    assert!(!held(&generated));
 }
 
 #[test]

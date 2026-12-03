@@ -153,7 +153,6 @@ function provideAgents(
     remember: vi.fn(),
     memoryJournal: vi.fn(async () => []),
     membershipHistory: vi.fn(async () => ({ relays: [], complete: true })),
-    completeHistory: vi.fn(async () => []),
     tombstoneMemory: vi.fn(),
     claim: async () => true,
     release: vi.fn(),

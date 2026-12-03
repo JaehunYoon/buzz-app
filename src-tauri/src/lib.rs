@@ -945,7 +945,6 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_memory_journal,
         app_agents::app_agent_bind_writers,
         app_agents::app_agent_membership_history,
-        app_agents::app_agent_complete_history,
         app_agents::app_agent_tombstone_memory,
         app_agents::app_agent_claim,
         app_agents::app_agent_release,

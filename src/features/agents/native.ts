@@ -247,8 +247,7 @@ export type AgentsNative = {
   ): Promise<RelayEvent>;
   /** Every community it was in on this device while it had its key, those
    * it left or whose rows were dropped included, and whether that is
-   * certainly all of them: only for a key made here, or once
-   * `completeHistory` ran. An imported agent's, or one made before the
+   * certainly all of them: only for a key made here. An imported agent's, or one made before the
    * history was kept, is not, however often it was saved since. */
   membershipHistory(pubkey: string): Promise<
     Readonly<{
@@ -256,12 +255,6 @@ export type AgentsNative = {
       complete: boolean;
     }>
   >;
-  /** Records `origins`, communities it was read in, as the rest of those it
-   * could have been in, which completes its history. Returns the history. */
-  completeHistory(
-    pubkey: string,
-    origins: readonly string[],
-  ): Promise<readonly string[]>;
   /** The memory writes it has made, or may have, in one community, or in
    * every one without it: each recorded before it was sent, with what the
    * community answered. */
@@ -438,8 +431,6 @@ export function nativeAgents(): AgentsNative | undefined {
     },
     membershipHistory: (pubkey) =>
       invoke("app_agent_membership_history", { pubkey }),
-    completeHistory: (pubkey, origins) =>
-      invoke("app_agent_complete_history", { pubkey, communities: origins }),
     memoryJournal: async (pubkey, relay) =>
       (
         await invoke<

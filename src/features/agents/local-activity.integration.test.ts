@@ -95,7 +95,6 @@ it("carries a verified mention through host handover into all three scopes witho
     remember: vi.fn(),
     memoryJournal: vi.fn(async () => []),
     membershipHistory: vi.fn(async () => ({ relays: [], complete: true })),
-    completeHistory: vi.fn(async () => []),
     tombstoneMemory: vi.fn(),
     publishProfile: vi.fn(async () => {}),
     claim: vi.fn(async () => true),

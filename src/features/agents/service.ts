@@ -160,7 +160,6 @@ import {
 import { pluginSection } from "../agent-harness/sections";
 import type { SectionChoices } from "../agent-harness/sections/choices";
 import { replacedBy } from "../agent-harness/sections/compose";
-import type { MemoryListing } from "./memory";
 import { writeMemoryAs } from "./memory-writer";
 import { ownerChoices } from "./prompt-sections";
 // Agents: agents that are plugins from the start. A plugin registers an agent
@@ -7765,12 +7764,7 @@ export class AgentsService extends Service implements Agents {
         console.warn(`Agents list was not refreshed`, error),
       );
     // Before anything changes, as it can't sign for a community it left.
-    await this.refuseLeftPluginMemory(
-      native,
-      identity,
-      this.liveRows(pubkey),
-      true,
-    );
+    await this.refuseLeftPluginMemory(native, identity, this.liveRows(pubkey));
     // Saved first, so neither a relaunch nor another copy runs it again.
     await native.beginDelete(pubkey);
     await refresh();
@@ -7991,16 +7985,13 @@ export class AgentsService extends Service implements Agents {
    * left ones included, and each is read, whatever the journal holds, so a
    * row it never wrote still stops it. Where that history may be missing
    * communities, as for an imported agent or one made before it was kept,
-   * every community the owner is in is read first, so none it could have
-   * been in goes unseen, and Delete then records them as its history; a
-   * community that can't be read stops it. `record` is false for Forget,
-   * which only reads. `staying` are the memberships that go with this
-   * Delete. */
+   * nothing here can show which others it was in, so it always stops: the
+   * owner's communities today need not include one it left. `staying` are
+   * the memberships that go with this Delete. */
   private async refuseLeftPluginMemory(
     native: AgentsNative,
     member: Member,
     staying: readonly Member[],
-    record: boolean,
   ) {
     const claims = await registeredClaims(this.storage);
     if (!claims.length) return;
@@ -8014,34 +8005,12 @@ export class AgentsService extends Service implements Agents {
         ]),
       );
     const history = await native.membershipHistory(member.pubkey);
-    let former = history.relays;
-    if (!history.complete) {
-      const origins = this.communities
-        .snapshot()
-        .memberships.map((community) => community.id);
-      for (const origin of origins) {
-        const host = hostOf({ relay: origin });
-        const binding = this.bindingOf({ relay: origin, owner: member.owner });
-        let listing: MemoryListing | undefined;
-        try {
-          listing = binding && (await read(binding));
-        } catch (error) {
-          console.warn(`Agent ${member.name} data in ${host} unread`, error);
-        }
-        if (!listing || listing.partial)
-          throw new Error(
-            `Couldn't tell which communities ${member.name}'s plugin data is in, as ${host} couldn't be read. Connect to ${host}, then Delete it again.`,
-          );
-      }
-      former = record
-        ? await native.completeHistory(member.pubkey, origins)
-        : [
-            ...former,
-            ...origins.map((origin) => origin.replace(/^https?:/, "wss:")),
-          ];
-    }
+    if (!history.complete)
+      throw new Error(
+        `${member.name} may have plugin data in a community this device never recorded it in, as it was imported or made before Buzz kept that record, so its key is kept.`,
+      );
     const journal = await native.memoryJournal(member.pubkey);
-    for (const relay of new Set(former)) {
+    for (const relay of new Set(history.relays)) {
       if (here.has(relay)) continue;
       const host = hostOf({ relay });
       const binding = this.bindingOf({ relay, owner: member.owner });
@@ -8109,7 +8078,7 @@ export class AgentsService extends Service implements Agents {
       // deletes nothing, so it keeps the key unless none is left.
       await this.refuseWithPluginMemory(native, member);
       if (this.liveRows(member.pubkey).every((row) => row.key === key))
-        await this.refuseLeftPluginMemory(native, member, [member], false);
+        await this.refuseLeftPluginMemory(native, member, [member]);
       await native.remove(member);
       this.setArchiveUnchecked(key, false);
       this.unlist(originOf(member.relay) ?? "", member.pubkey);

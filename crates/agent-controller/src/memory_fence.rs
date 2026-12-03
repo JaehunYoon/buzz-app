@@ -101,6 +101,10 @@ pub fn lock_memory_claims(root: &Path, exclusive: bool) -> Result<File> {
     Ok(file)
 }
 
+/// Marks an agent's history of communities whole. Versioned, as an earlier
+/// build let its page write `.complete.json` with no proof.
+const COMPLETE: &str = ".complete.v2.json";
+
 /// Each agent's journal of memory writes, one file per agent under
 /// `memory-journal/`, replaced whole under a lock so a crash leaves a
 /// complete copy.
@@ -173,9 +177,9 @@ impl MemoryJournal {
     /// Notes that the agent was in each community of `relays`, for as long as
     /// its key lasts: a community it leaves, or whose row is dropped, stays on
     /// the list, as what it wrote there can only be deleted with its key.
-    /// `complete` says the list is the whole of them from now on: true for an
-    /// agent first saved by a build that keeps it, or once an inventory
-    /// recorded every community it could have been in.
+    /// `complete` says the list is the whole of them from now on: true only
+    /// for a key generated here, on its first save, as nothing else shows
+    /// which communities a key was in elsewhere or before this was kept.
     pub fn note_communities(&self, pubkey: &str, relays: &[String], complete: bool) -> Result<()> {
         if !relays.is_empty() {
             self.edit(
@@ -195,7 +199,7 @@ impl MemoryJournal {
         if complete {
             self.edit(
                 pubkey,
-                ".complete.json",
+                COMPLETE,
                 |saved: &mut Vec<bool>| {
                     *saved = vec![true];
                     Ok(())
@@ -217,7 +221,7 @@ impl MemoryJournal {
         )?;
         let complete = self.edit(
             pubkey,
-            ".complete.json",
+            COMPLETE,
             |saved: &mut Vec<bool>| Ok(saved.first() == Some(&true)),
             |_| true,
         )?;
@@ -259,7 +263,7 @@ impl MemoryJournal {
     /// Drops the agent's journal once its key is gone.
     pub fn forget(&self, pubkey: &str) {
         if let Ok(stem) = file_stem(pubkey) {
-            for name in [".json", ".communities.json", ".complete.json"] {
+            for name in [".json", ".communities.json", COMPLETE, ".complete.json"] {
                 let _ = std::fs::remove_file(self.dir.join(format!("{stem}{name}")));
             }
         }

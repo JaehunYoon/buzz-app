@@ -1033,7 +1033,7 @@ impl AppAgents {
         }
         // A key made here has no earlier community, so its history starts
         // whole. An imported one may have, and upgrading doesn't change that:
-        // only `complete_history` completes those. A failure here leaves it
+        // nothing here can complete those. A failure here leaves it
         // incomplete, which Delete treats as unknown.
         if !prepared.adopted {
             let _ = self
@@ -1356,7 +1356,7 @@ impl AppAgents {
     /// from each row saved since, those left or dropped included, and whether
     /// that is certainly all of them. Rows still on disk from before this was
     /// kept are added as they are, which makes it no more complete: only a
-    /// generated key's first save, or `complete_history`, does.
+    /// generated key's first save does.
     pub fn communities(&self, pubkey: &str) -> Result<(Vec<String>, bool)> {
         let rows: Vec<AppAgent> = self
             .list()?
@@ -1365,20 +1365,6 @@ impl AppAgents {
             .collect();
         self.note_communities(&rows, true)?;
         self.memory_journal()?.communities(pubkey)
-    }
-    /// Records `communities`, each one the agent could have been in, as every
-    /// community it was in besides those it is listed in, and so completes its
-    /// history. For a caller that has read each one: see the Agents service.
-    /// Returns the history.
-    pub fn complete_history(&self, pubkey: &str, communities: &[String]) -> Result<Vec<String>> {
-        let relays = communities
-            .iter()
-            .map(|relay| canonical_relay(relay))
-            .collect::<Result<Vec<_>>>()?;
-        self.communities(pubkey)?;
-        let journal = self.memory_journal()?;
-        journal.note_communities(pubkey, &relays, true)?;
-        Ok(journal.communities(pubkey)?.0)
     }
     /// The agent's journaled memory writes, in the community at `relay` only
     /// when given.
@@ -1392,15 +1378,26 @@ impl AppAgents {
     }
     /// The journal of this device's agents' memory writes.
     pub fn memory_journal(&self) -> Result<crate::memory_fence::MemoryJournal> {
-        let root = self.path.parent().ok_or("Invalid agent identity storage")?;
-        Ok(crate::memory_fence::MemoryJournal::new(root))
+        Ok(crate::memory_fence::MemoryJournal::new(self.root()?))
+    }
+    /// The folder `identities.json` is in, which holds the rest of agent storage.
+    pub fn root(&self) -> Result<&Path> {
+        Ok(self.path.parent().ok_or("Invalid agent identity storage")?)
     }
     /// Deletes its key in the community `removal` holds, then marks that row
     /// deleted, so a failed deletion can be retried. Its rows in other
     /// communities keep their own copies of the key. With the last of them goes
     /// any Join a crash cut short, first, so nothing is left with a key and no
-    /// agent shown. Absence is success.
-    pub fn remove(&self, removal: &Removal, credentials: &dyn Credentials) -> Result<()> {
+    /// agent shown. Absence is success. With `claimed`, as when a plugin
+    /// claimed memory on this device, the last key stays unless the agent's
+    /// history of communities is whole, as only that key can delete what a
+    /// plugin wrote in one it left.
+    pub fn remove(
+        &self,
+        removal: &Removal,
+        credentials: &dyn Credentials,
+        claimed: bool,
+    ) -> Result<()> {
         let (pubkey, relay) = (removal.pubkey.as_str(), removal.relay.as_str());
         let _keys = self.keys_lock()?;
         let rows = self.list()?;
@@ -1412,6 +1409,7 @@ impl AppAgents {
         };
         // Under the keys lock, a joining row is no Join under way.
         let last = last_membership(&rows, pubkey, relay);
+        self.keep_last_key(last && claimed, pubkey)?;
         let unfinished: Vec<&AppAgent> = rows
             .iter()
             .filter(|other| {
@@ -1443,6 +1441,23 @@ impl AppAgents {
             if let Ok(journal) = self.memory_journal() {
                 journal.forget(pubkey);
             }
+        }
+        Ok(())
+    }
+    /// Refuses, as `remove` would, to remove its last key from a device where a
+    /// plugin claimed memory while its history of communities is not whole;
+    /// for checking before anything else of its removal is done.
+    pub fn check_last_key(&self, pubkey: &str, relay: &str, claimed: bool) -> Result<()> {
+        let relay = canonical_relay(relay)?;
+        let last = last_membership(&self.list()?, pubkey, &relay);
+        self.keep_last_key(last && claimed, pubkey)
+    }
+    fn keep_last_key(&self, applies: bool, pubkey: &str) -> Result<()> {
+        if applies && !self.memory_journal()?.communities(pubkey)?.1 {
+            return Err(
+                "Its key is kept: it may have plugin data in a community this device never recorded"
+                    .into(),
+            );
         }
         Ok(())
     }
