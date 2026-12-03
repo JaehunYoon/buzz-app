@@ -330,7 +330,9 @@ it("has Nightly review silent, strict about promotion and bounded in what it cha
   );
   expect(steps).not.toContain('outside a "Dream" section');
   // A night with no new note still retires stale hypotheses.
-  expect(steps).toContain("Stop and write nothing only if there is no note");
+  expect(steps).toContain(
+    "Stop, writing nothing but forget_cursor, only if there was no forget request to do, no note line",
+  );
   // Lines are dated by day, so a line from later on last_dream's day counts.
   expect(steps).toContain("mem/notes/<date> dated on or after last_dream");
   expect(steps).toContain("no line in mem/user dated on or after it");
@@ -461,7 +463,7 @@ it("pins each shipped version's text, so a change ships only as a new version", 
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
     "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
-    "dream.nightly interest v3 04974d819c97f58e896ecedc476925102ca681283119534223bded832cc64ddc",
+    "dream.nightly interest v3 3d0b65e9a63a46588ad6c069fb34af49907f8aeb8efc3ce45d9e2b378a551087",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",
   ]);
 });
@@ -516,6 +518,24 @@ it("has Nightly review 3 keep its markers, check its evidence and bound each rew
   );
   expect(steps).toContain(
     'Mark each lesson you add to mem/memory "[new, unreviewed]". In each review, confirm, sharpen or remove each lesson so marked',
+  );
+  // A forget request asked in chat reaches the nightly run through the
+  // owner's own DM messages, with Hourly notes off too, and is done before
+  // the no-work stop. A cursor of event ids, never the forgotten text, keeps
+  // a done request from being replayed over a fact saved again since.
+  for (const rule of [
+    "call read with this channel, the owner's pubkey as author, and since the time on the forget_cursor line of mem/heartbeat",
+    "or 7 days ago if there is none, and follow each continue line until the relay returns no older messages",
+    "Leave out the cursor's own event and any message before it, and any line not from the owner's pubkey.",
+    "unless a later message of the owner's asks you to keep or save it again",
+    "from every slug that holds it, each mem/backup/ copy too",
+    "Only after a request is done, set forget_cursor to its created_at and event id; never write what was forgotten there.",
+    "If a removal fails, leave forget_cursor where it is",
+    "Stop, writing nothing but forget_cursor, only if there was no forget request to do, no note line",
+  ])
+    expect(steps).toContain(rule);
+  expect(steps.indexOf("Before anything else, do each request")).toBeLessThan(
+    steps.indexOf("Stop, writing nothing"),
   );
   // A quiet night still reviews the lessons it marked.
   expect(steps).toContain(
