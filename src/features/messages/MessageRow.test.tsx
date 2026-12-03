@@ -663,6 +663,42 @@ it("renders the signed whole-thread total rather than only direct replies", () =
   expect(html).toContain('aria-label="View thread: 3 replies"');
   expect(html).toContain("3 replies</span>");
 });
+it("shows the relay summary's latest reply time on the thread link's hover", async () => {
+  const author = keypair(),
+    relay = keypair();
+  const root = message(author, "channel", "Root", 1);
+  const lastReplyAt = Math.floor(Date.now() / 1000) - 60;
+  const [folded] = foldMessages("channel", relay.pubkey, [
+    root,
+    summary(relay, "channel", root.id, {
+      reply_count: 2,
+      last_reply_at: lastReplyAt,
+      participants: [author.pubkey],
+    }),
+  ]);
+  if (!folded) throw new Error("Missing root");
+  try {
+    renderDom(
+      <MessageRow
+        row={folded}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        onOpenThread={() => {}}
+      />,
+    );
+    await userEvent.hover(
+      screen.getByRole("button", { name: "View thread: 2 replies" }),
+    );
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      `Last reply: ${formatItemTimestamp(lastReplyAt, { withTime: true })}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
 it("draws a thread-title root as one line that opens its thread, and in full in the thread", async () => {
   const open = vi.fn();
   const title = {

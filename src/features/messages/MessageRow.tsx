@@ -57,6 +57,7 @@ import { UserStatusDisplay } from "../user-status/StatusDisplay";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import { useLocalDay } from "../../shared/use-local-day";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import {
   memo,
   useMemo,
@@ -69,6 +70,7 @@ import {
   useSyncExternalStore,
   useContext,
   type ReactNode,
+  type AriaAttributes,
   type ReactElement,
   type RefObject,
   type SyntheticEvent,
@@ -1232,6 +1234,16 @@ function MessageRowContent({
   const summaryParticipants = summaryWithoutAuthor
     ? row.participants.filter((id) => id !== row.authorId)
     : row.participants;
+  const withLastReply = (summary: ReactElement<AriaAttributes>) =>
+    row.replyCount > 0 && row.lastReplyAt ? (
+      <Tooltip
+        content={`Last reply: ${formatItemTimestamp(row.lastReplyAt, { withTime: true })}`}
+      >
+        {summary}
+      </Tooltip>
+    ) : (
+      summary
+    );
   const renderMessageSummary = (activity?: MessageSummaryActivity) => {
     const remainingThreadAgents = threadAgents.filter(
       (agent) => !activity?.participants.includes(agent.pubkey),
@@ -1245,7 +1257,8 @@ function MessageRowContent({
           !row.threadRootId &&
           (threadAgents.length > 0 || threadDraft)) ||
         activity) &&
-        onOpenThread && (
+        onOpenThread &&
+        withLastReply(
           <Button
             ref={(node: HTMLButtonElement | null) => {
               const forwarded = activity?.ref;
@@ -1338,7 +1351,7 @@ function MessageRowContent({
                 </>
               }
             />
-          </Button>
+          </Button>,
         )) ||
       null
     );
