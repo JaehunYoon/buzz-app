@@ -1239,31 +1239,29 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 .sheetHost:empty {
   display: none;
 }
-/* Holds the sheet over the list; the sheet rises and sinks in
-   SidebarSectionSheet's scripted motion. */
+/* Holds the open card over the list. Its block padding is the sliver of
+   list it leaves showing past each end, so you can tell there is more. */
 .sheetLayer {
   position: absolute;
   inset: 0;
   z-index: 4;
+  padding-block: var(--space-6);
 }
-/* A drawer over the whole list, full width. Its foot meets the
-   conversation's, with the card's rounded corners, and it rises from there
-   like PR #3551's rail sheet. Its top shadow lifts it. */
+.sheetDismiss {
+  position: absolute;
+  inset: 0;
+}
+/* The card itself, open: its own surface, corners and padding (the sidebar
+   card rule in components.css paints them), lifted over the cards around it.
+   SidebarSectionSheet places it and moves it. */
 .sectionSheet {
   position: absolute;
-  inset: 0 0 var(--sidebar-scroll-overhang-end, 0px);
-  display: grid;
-  min-width: 0;
-  min-height: 0;
-}
-/* The card's own surface, corners and padding (the sidebar card rule in
-   components.css paints them), from `.channelSection[data-sidebar-card]`;
-   only the elevation, above its top edge, is the sheet's. */
-.sectionSheetCard {
+  inset-inline: 0;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   padding: var(--space-1) var(--space-2);
-  box-shadow: var(--shadow-sheet);
+  box-shadow: var(--shadow-sheet), var(--shadow-card);
 }
 .sheetHeadingButtons {
   display: flex;

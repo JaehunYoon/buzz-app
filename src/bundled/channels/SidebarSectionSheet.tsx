@@ -28,6 +28,8 @@ type Opened = { card: string; opener: HTMLElement | null };
 type SidebarSheet = {
   /** The card whose conversations the sheet shows, if one is open. */
   card: string | undefined;
+  /** The card that opened the sheet, which it grows from and shrinks onto. */
+  origin: HTMLElement | null;
   show(card: string, opener: HTMLElement | null): void;
   /** `focus`: send focus back to "See all"; opening a conversation doesn't. */
   close(focus?: boolean): void;
@@ -83,6 +85,8 @@ export function SidebarSheetScope({
   const value = useMemo<SidebarSheet>(
     () => ({
       card,
+      origin:
+        opened?.opener?.closest<HTMLElement>("[data-sidebar-card]") ?? null,
       host,
       setHost,
       show: (card, opener) => setOpened({ card, opener }),
@@ -110,8 +114,9 @@ const conversation =
 
 /**
  * Every conversation of one card, in the card's own rows, over the sidebar:
- * the card itself, expanded, under the same heading with a close button.
- * It rises from the sidebar's foot and sinks back on close. The close button
+ * the card itself, grown up and down from where it sits until it shows them
+ * all or nearly fills the list, leaving a sliver of the cards around it. It
+ * shrinks back onto the card on close. The close button
  * takes focus. Escape, the close button or the heading closes it and sends
  * focus back to "See all"; opening a conversation closes it too.
  */
@@ -141,6 +146,7 @@ export function SidebarSectionSheet({
           heading={heading}
           buttons={buttons}
           close={sheet.close}
+          origin={sheet.origin}
         >
           {children}
         </OpenSheet>
@@ -155,15 +161,20 @@ function OpenSheet({
   heading,
   buttons,
   close,
+  origin,
   children,
 }: {
   title: string;
   heading: ReactNode;
   buttons: HeadingButtons;
   close(focus?: boolean): void;
+  origin: HTMLElement | null;
   children: ReactNode;
 }) {
+  const layer = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  // The card it grew from, kept for the shrink after the sheet closes.
+  const [card] = useState(origin);
   const dismiss = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -173,15 +184,23 @@ function OpenSheet({
   useLayoutEffect(() => {
     dismiss.current?.focus({ preventScroll: true });
   }, []);
-  useSheetMotion(panel, present, remove);
+  useSheetMotion(layer, panel, card, present, remove);
   return (
-    <div className={styles.sheetLayer} inert={!present}>
+    <div ref={layer} className={styles.sheetLayer} inert={!present}>
+      {/* The slivers of the list around the card close it, as clicking
+          outside a popover does; Escape does from the keyboard. */}
+      <div
+        className={styles.sheetDismiss}
+        aria-hidden="true"
+        onClick={() => close()}
+      />
       <div
         ref={panel}
         className={styles.sectionSheet}
         role="dialog"
         aria-label={title}
         data-sidebar-sheet=""
+        data-sidebar-card=""
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.defaultPrevented) return;
           event.preventDefault();
@@ -193,48 +212,45 @@ function OpenSheet({
           if (target.closest(conversation)) close(false);
         }}
       >
-        {/* The card's own surface and heading, expanded. */}
-        <div className={styles.sectionSheetCard} data-sidebar-card="">
-          <NavigationSectionHeading
-            disclosure
-            actions={
-              <>
-                {/* The card's buttons show on hover, as on the card; the close
+        <NavigationSectionHeading
+          disclosure
+          actions={
+            <>
+              {/* The card's buttons show on hover, as on the card; the close
                   button always shows. */}
-                <span
-                  className={styles.sheetHeadingButtons}
-                  data-navigation-reveal=""
-                >
-                  {buttons({ open: menuOpen, setOpen: setMenuOpen, trigger })}
-                </span>
-                <IconButton
-                  ref={dismiss}
-                  size="compact"
-                  aria-label={`Close ${title}`}
-                  icon={<XIcon size={15} aria-hidden="true" />}
-                  onClick={() => close()}
-                />
-              </>
-            }
+              <span
+                className={styles.sheetHeadingButtons}
+                data-navigation-reveal=""
+              >
+                {buttons({ open: menuOpen, setOpen: setMenuOpen, trigger })}
+              </span>
+              <IconButton
+                ref={dismiss}
+                size="compact"
+                aria-label={`Close ${title}`}
+                icon={<XIcon size={15} aria-hidden="true" />}
+                onClick={() => close()}
+              />
+            </>
+          }
+        >
+          <button
+            type="button"
+            aria-label={title}
+            aria-expanded="true"
+            aria-controls={rows}
+            onClick={() => close()}
           >
-            <button
-              type="button"
-              aria-label={title}
-              aria-expanded="true"
-              aria-controls={rows}
-              onClick={() => close()}
-            >
-              {heading}
-            </button>
-          </NavigationSectionHeading>
-          <div
-            ref={edges}
-            id={rows}
-            className={styles.sectionSheetRows}
-            data-scroll-fade="scrolled"
-          >
-            {children}
-          </div>
+            {heading}
+          </button>
+        </NavigationSectionHeading>
+        <div
+          ref={edges}
+          id={rows}
+          className={styles.sectionSheetRows}
+          data-scroll-fade="scrolled"
+        >
+          {children}
         </div>
       </div>
     </div>
@@ -255,34 +271,81 @@ const immediate = () =>
   window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
   document.documentElement.hasAttribute("data-keyboard-navigation");
 
+type Box = { top: number; height: number };
+const px = (box: Box) => ({
+  top: `${box.top}px`,
+  height: `${box.height}px`,
+});
+
 /**
- * Rises from the sidebar's foot, and sinks back before presence removes the
- * sheet. Each move starts from what is
- * painted, so a close during the rise, or a reopen during the sink, turns
- * around in place. Scripted rather than CSS transitions, so the sink plays
- * whatever the style timing, and the rise starts on the first painted frame.
+ * Where the open card sits in the layer: grown from the card's own place
+ * until it shows every row, or reaches the layer's padding, which keeps a
+ * sliver of the list visible past each end. It grows down first and up once
+ * it meets the bottom. A card already near an edge keeps its own gap there.
+ */
+function openBox(layer: HTMLElement, sheet: HTMLElement, card: Box): Box {
+  const style = getComputedStyle(layer);
+  const height = layer.clientHeight;
+  const peek = Number.parseFloat(style.paddingBlockStart) || 0;
+  const start = Math.min(peek, Math.max(0, card.top));
+  const end =
+    height - Math.min(peek, Math.max(0, height - card.top - card.height));
+  // Its full height, measured unconstrained.
+  sheet.style.height = "auto";
+  const natural = sheet.scrollHeight;
+  sheet.style.height = "";
+  const tall = Math.min(natural, end - start);
+  const top = Math.max(start, Math.min(card.top, end - tall));
+  return { top, height: tall };
+}
+
+/** The card's place in the layer, clamped to what of it shows. */
+function cardBox(layer: HTMLElement, card: HTMLElement | null): Box {
+  const frame = layer.getBoundingClientRect();
+  if (!card?.isConnected) return { top: frame.height, height: 0 };
+  const rect = card.getBoundingClientRect();
+  const top = Math.max(0, rect.top - frame.top);
+  const bottom = Math.min(frame.height, rect.bottom - frame.top);
+  return { top, height: Math.max(0, bottom - top) };
+}
+
+/**
+ * Grows from the card's place to its open size, and shrinks back onto the
+ * card before presence removes the sheet. Each move starts from what is
+ * painted, so a close during the growth, or a reopen during the shrink,
+ * turns around in place. Scripted rather than CSS transitions, so the shrink
+ * plays whatever the style timing. A resize while open re-places it at once.
  */
 function useSheetMotion(
+  layer: RefObject<HTMLElement | null>,
   panel: RefObject<HTMLElement | null>,
+  card: HTMLElement | null,
   present: boolean,
   remove: (() => void) | null | undefined,
 ) {
   const running = useRef<Animation[]>([]);
   const mounted = useRef(false);
   useLayoutEffect(() => {
+    const frame = layer.current;
     const sheet = panel.current;
     const entering = !mounted.current;
     mounted.current = true;
-    if (!sheet) {
+    if (!frame || !sheet) {
       if (!present) remove?.();
       return;
     }
+    const origin = cardBox(frame, card);
     // Where the sheet is painted now, before the previous move is cancelled.
-    const from = entering
-      ? "translateY(100%)"
-      : getComputedStyle(sheet).transform;
+    const from: Box = entering
+      ? origin
+      : {
+          top: sheet.offsetTop,
+          height: sheet.getBoundingClientRect().height,
+        };
     for (const animation of running.current) animation.cancel();
     running.current = [];
+    const to = present ? openBox(frame, sheet, origin) : origin;
+    Object.assign(sheet.style, px(to));
     if (immediate() || typeof sheet.animate !== "function") {
       if (!present) remove?.();
       return;
@@ -305,16 +368,37 @@ function useSheetMotion(
           ),
           fill: "forwards",
         };
-    const to = present ? "none" : "translateY(100%)";
-    running.current = [
-      sheet.animate([{ transform: from }, { transform: to }], options),
-    ];
+    running.current = [sheet.animate([px(from), px(to)], options)];
     if (present) return;
     const finishing = running.current;
     void Promise.all(finishing.map((animation) => animation.finished)).then(
       () => remove?.(),
-      // A reopen cancelled the sink; the sheet stays.
+      // A reopen cancelled the shrink; the sheet stays.
       () => {},
     );
-  }, [panel, present, remove]);
+  }, [layer, panel, card, present, remove]);
+  // A resized sidebar re-places the open card without motion.
+  useLayoutEffect(() => {
+    const frame = layer.current;
+    const sheet = panel.current;
+    if (!frame || !sheet || !present || typeof ResizeObserver === "undefined")
+      return;
+    let first = true;
+    const observer = new ResizeObserver(() => {
+      if (first) {
+        first = false;
+        return;
+      }
+      if (
+        running.current.some((animation) => animation.playState === "running")
+      )
+        return;
+      Object.assign(
+        sheet.style,
+        px(openBox(frame, sheet, cardBox(frame, card))),
+      );
+    });
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [layer, panel, card, present]);
 }

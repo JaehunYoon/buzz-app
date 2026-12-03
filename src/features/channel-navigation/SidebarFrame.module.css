@@ -81,6 +81,8 @@
    row's end measures from one inset inside its fill: counts, dots and typing
    end on it, and trailing icon buttons centre where a 1rem glyph would end on
    it, as leading icons centre in their slot. */
+/* The list's frame carries them too, for overlays such as an open card. */
+.channelListFrame,
 .channelList,
 .sidebarFilter {
   --channel-row-fill-start: var(--space-1);
@@ -282,7 +284,7 @@
 /* In a card, row fills reach the card's padding, so a fill sits as far from
    the card's sides as the last row's does from its bottom. Labels keep their
    place, since row padding is measured from the fill. */
-.cards .sidebar :is(.channelList, .sidebarFilter) {
+.cards .sidebar :is(.channelListFrame, .channelList, .sidebarFilter) {
   --channel-row-fill-start: 0px;
   --channel-row-fill-end: 0px;
 }
