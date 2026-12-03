@@ -85,10 +85,11 @@ impl Scrubber {
         work: &mut Work,
     ) -> Result<Vec<u8>, Refused> {
         let mut output = Vec::with_capacity(input.len().min(limit));
+        let mut pending = Vec::new();
         let mut copied = 0;
         let mut at = 0;
         while at < input.len() {
-            match self.match_at(input, at, false, work)? {
+            match self.match_at(input, at, false, work, &mut pending)? {
                 Some(end) => {
                     push(&mut output, &input[copied..at], limit)?;
                     push(&mut output, MARKER, limit)?;
@@ -105,21 +106,27 @@ impl Scrubber {
     /// Whether `input` holds an echo, comparing ASCII case-insensitively, as
     /// for a header name that has already been lowercased.
     pub(crate) fn appears_folded(&self, input: &[u8], work: &mut Work) -> Result<bool, Refused> {
+        let mut pending = Vec::new();
         for at in 0..input.len() {
-            if self.match_at(input, at, true, work)?.is_some() {
+            if self
+                .match_at(input, at, true, work, &mut pending)?
+                .is_some()
+            {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// The end of the longest echo starting at `at`.
+    /// The end of the longest echo starting at `at`. `pending` is scratch
+    /// for [`Self::escaped_end`], reused across one response's positions.
     fn match_at(
         &self,
         input: &[u8],
         at: usize,
         fold: bool,
         work: &mut Work,
+        pending: &mut Vec<(usize, usize)>,
     ) -> Result<Option<usize>, Refused> {
         work.spend(1)?;
         let starts = if fold {
@@ -135,7 +142,16 @@ impl Scrubber {
         if !starts[byte as usize] {
             return Ok(None);
         }
-        let mut longest = self.escaped_end(input, at, fold, work)?;
+        // Only the value's first byte or an escape can begin its spelling.
+        let raw = self
+            .secret
+            .first()
+            .is_some_and(|&first| eq(input[at], first, fold));
+        let mut longest = if raw || byte == b'%' {
+            self.escaped_end(input, at, fold, work, pending)?
+        } else {
+            None
+        };
         for spelling in &self.encoded {
             let end = at + spelling.len();
             let Some(text) = input.get(at..end) else {
@@ -158,18 +174,20 @@ impl Scrubber {
 
     /// The end of the longest spelling of the value starting at `at`, each
     /// byte literal or `%XY`. Only a `%` in the value can be either at once;
-    /// each such choice is explored, its alternative kept on a stack no deeper
-    /// than the value's count of `%`.
+    /// each such choice is explored, its alternative kept on `pending`, no
+    /// deeper than the value's count of `%`, so most values never use it.
     fn escaped_end(
         &self,
         input: &[u8],
         at: usize,
         fold: bool,
         work: &mut Work,
+        pending: &mut Vec<(usize, usize)>,
     ) -> Result<Option<usize>, Refused> {
+        pending.clear();
         let mut longest = None;
-        let mut pending = vec![(0usize, at)];
-        while let Some((mut index, mut cursor)) = pending.pop() {
+        let mut first = Some((0usize, at));
+        while let Some((mut index, mut cursor)) = first.take().or_else(|| pending.pop()) {
             loop {
                 let Some(&want) = self.secret.get(index) else {
                     if longest.is_none_or(|longest| cursor > longest) {

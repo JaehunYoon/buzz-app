@@ -286,9 +286,12 @@ async fn run(
     checked
 }
 
-/// A refusal before the handoff, which says so.
+/// A refusal before the handoff, which says so. One that already can't say
+/// what happened, like a once envelope spent by an earlier delivery, keeps
+/// saying that.
 fn unsent(error: String) -> String {
-    if error.to_ascii_lowercase().ends_with("nothing was sent") {
+    let lower = error.to_ascii_lowercase();
+    if lower.ends_with("nothing was sent") || lower.ends_with("outcome unknown") {
         error
     } else {
         format!("{error}; nothing was sent")

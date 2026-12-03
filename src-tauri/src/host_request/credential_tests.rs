@@ -268,22 +268,20 @@ async fn sends_the_credential_natively_and_returns_its_echoes_replaced() {
         input(format!("{}/submit", server.origin), "POST", "raw"),
         Some(once(&calls, &f, &first)),
     );
-    assert!(again
-        .await
-        .unwrap()
-        .unwrap_err()
-        .contains("already consumed"));
+    assert_eq!(
+        again.await.unwrap().unwrap_err(),
+        "Host call already consumed; outcome unknown"
+    );
     let other = start(
         &f,
         "main",
         input(format!("{}/v1/submit", server.origin), "POST", "api"),
         Some(once(&calls, &f, &first)),
     );
-    assert!(other
-        .await
-        .unwrap()
-        .unwrap_err()
-        .contains("payload conflict"));
+    assert_eq!(
+        other.await.unwrap().unwrap_err(),
+        "Host call payload conflict; outcome unknown"
+    );
     assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
     f.idle().await;
 }

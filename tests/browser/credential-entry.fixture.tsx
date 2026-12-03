@@ -143,6 +143,16 @@ function PluginPanel({ name, first }: { name: Name; first: Running }) {
         >
           Check status
         </Button>
+        <Button
+          size="sm"
+          onClick={() =>
+            void running.host.secrets
+              ?.clear(slot)
+              .catch((error: Error) => setStatus(error.message))
+          }
+        >
+          Clear
+        </Button>
       </div>
       {status && <p>Status: {status}</p>}
       <ol aria-label={`Plugin ${name} results`}>

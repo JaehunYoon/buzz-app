@@ -1101,6 +1101,19 @@ main(
     await setStatus(page, "saved");
     await notify(page);
     await expect(replace).toBeVisible();
+
+    // The plugin's own Clear, with no form open: the notice its native
+    // worker sends once the Clear really ends moves Settings to Not set.
+    await page.evaluate(() => {
+      window.__instant.plugin_host_secret_clear = null;
+    });
+    await setStatus(page, "missing");
+    await control(page, "one", "Clear");
+    await expect
+      .poll(() => opened(page, "plugin_host_secret_clear"))
+      .toEqual([target("api")]);
+    await notify(page);
+    await expect(set).toBeVisible();
     await expect(results(page)).toHaveText([
       "api: saved",
       "api: saved",

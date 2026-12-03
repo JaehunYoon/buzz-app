@@ -413,10 +413,12 @@ async fn an_unrelated_credential_in_use_leaves_status_but_makes_changes_busy() {
         .save(&f.viewer, &f.namespace, "example.other", &f.slot, b"other")
         .unwrap();
     // What another plugin's running request holds until it ends.
-    let lease = f
-        .vault
-        .read_retained(&f.viewer, &f.namespace, "example.other", &f.slot)
-        .unwrap();
+    let retain = || {
+        f.vault
+            .read_retained(&f.viewer, &f.namespace, "example.other", &f.slot)
+            .unwrap()
+    };
+    let lease = retain();
     assert_eq!(f.status().await, Ok(SlotState::Saved));
     let clear = || {
         f.secrets.clear(
@@ -427,12 +429,18 @@ async fn an_unrelated_credential_in_use_leaves_status_but_makes_changes_busy() {
             "api".into(),
         )
     };
-    assert_eq!(clear().await, Err(secret_vault::Error::Busy.to_string()));
+    let busy = Err(secret_vault::Error::Busy.to_string());
+    assert_eq!(clear().await, busy);
     let (session, context) = f.form().await;
-    assert!(f.submit(&session, &context.token, "new").await.is_err());
-    assert!(f.manager.change("disable", PLUGIN).is_err());
+    assert_eq!(f.submit(&session, &context.token, "new").await, busy);
     assert_eq!(f.saved().as_deref(), Some(&b"value"[..]));
-    // Once that request ends, the same changes go through.
+    // Once that request ends, the same form saves when tried again.
+    drop(lease);
+    f.submit(&session, &context.token, "new").await.unwrap();
+    assert_eq!(f.saved().as_deref(), Some(&b"new"[..]));
+    // Management is busy the same way, and goes through once it ends.
+    let lease = retain();
+    assert!(f.manager.change("disable", PLUGIN).is_err());
     drop(lease);
     clear().await.unwrap();
     assert_eq!(f.saved(), None);
