@@ -11,14 +11,12 @@ import {
   rememberCommunitySource,
   sessionSource,
 } from "../../features/agent-harness/session-scope";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "nostr-tools/utils";
 import { openVoice } from "./voice";
 import {
   type KeyedSend,
   keyedRecord,
-  keyedRecords,
   keyedStoreKey,
+  savedKey,
   sendKeyed,
   wakeKey,
 } from "./keyed-wake";
@@ -81,7 +79,6 @@ import type {
   AgentVoiceConnection,
   Agents,
   Delivery,
-  InterruptedWake,
   Models,
   StandaloneTurn,
   TurnResult,
@@ -254,6 +251,8 @@ type Request = {
   acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
   accepted?: () => void;
   dropWake?: Delivery["dropWake"];
+  dispatching?: Delivery["dispatching"];
+  received?: Delivery["received"];
   superseded?: () => void;
   /** Takes a title for a new Solo chat; see `Delivery.named`. */
   named?: (title: string) => void;
@@ -3007,6 +3006,8 @@ export class CodexRuntime {
       failActivity,
       ...(delivery.accepted ? { accepted: delivery.accepted } : {}),
       ...(delivery.dropWake ? { dropWake: delivery.dropWake } : {}),
+      ...(delivery.dispatching ? { dispatching: delivery.dispatching } : {}),
+      ...(delivery.received ? { received: delivery.received } : {}),
       ...(delivery.step ? { step: delivery.step } : {}),
       ...(delivery.action ? { action: delivery.action } : {}),
       ...(delivery.acknowledged ? { acknowledged: delivery.acknowledged } : {}),
@@ -3162,9 +3163,9 @@ export class CodexRuntime {
                 request.answered();
                 return;
               }
-              const wakeId = wakeKey(request.wake);
               const { threadId } = active;
-              if (wakeId && !threadId) {
+              const wakeId = wakeKey(request.wake, active.rpc, "turn/steer");
+              if (savedKey(request.wake) && !threadId) {
                 queue();
                 return;
               }
@@ -3183,20 +3184,37 @@ export class CodexRuntime {
               const steerInput = input(
                 `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${turnInput(request.agent.key, request.event, request.conversation, true, noteOf(request), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
               );
-              const steered =
-                wakeId && threadId
-                  ? this.sendKeyedWake(request, active.rpc, key, wakeId, {
+              const steered = (async () => {
+                if (
+                  threadId &&
+                  !(await this.dispatching(request, steerInput, threadId))
+                )
+                  throw new WakeUndelivered();
+                if (wakeId && threadId) {
+                  const sent = await this.sendKeyedWake(
+                    request,
+                    active.rpc,
+                    key,
+                    wakeId,
+                    {
                       method: "turn/steer",
                       routing: { threadId, expectedTurnId: active.turnId },
                       payload: { input: steerInput, settings: {} },
-                    }).then((sent) => {
-                      if (!sent) throw new WakeUndelivered();
-                    })
-                  : active.rpc.request("turn/steer", {
-                      threadId: active.threadId,
-                      expectedTurnId: active.turnId,
-                      input: steerInput,
-                    });
+                    },
+                  );
+                  if (!sent) throw new WakeUndelivered();
+                  return;
+                }
+                await active.rpc.request("turn/steer", {
+                  threadId: active.threadId,
+                  expectedTurnId: active.turnId,
+                  input: steerInput,
+                });
+                request.received?.({
+                  ...(threadId ? { threadId } : {}),
+                  ...(active.turnId ? { turnId: active.turnId } : {}),
+                });
+              })();
               request.steering = steered.then(
                 () => void delete request.steering,
                 () => void delete request.steering,
@@ -3231,7 +3249,12 @@ export class CodexRuntime {
                 request.failActivity("Codex was stopped");
                 return;
               }
-              if (error instanceof WakeUndelivered) {
+              // A saved wake whose steer Codex did not refuse may have gone
+              // in: it is never sent again as a turn of its own.
+              if (
+                error instanceof WakeUndelivered ||
+                (request.dispatching && !(error instanceof Refused))
+              ) {
                 request.failActivity("The wake was not delivered");
                 request.answered();
                 return;
@@ -4549,33 +4572,28 @@ export class CodexRuntime {
     key: string,
     send: KeyedSend,
   ) {
-    const { wake } = request;
     const { outcome, response } = await sendKeyed<T>({
       rpc,
       key,
-      send: {
-        ...send,
-        ...(wake
-          ? {
-              wake: {
-                channel: wake.channel,
-                ...(wake.root ? { root: wake.root } : {}),
-                ...(wake.topLevel ? { topLevel: wake.topLevel } : {}),
-                text: wake.text,
-                ...(wake.occurrence ? { occurrence: wake.occurrence } : {}),
-                ...("plugin" in wake ? { plugin: wake.plugin } : {}),
-              },
-            }
-          : {}),
-        ...(wake?.retryOf ? { retryOf: `buzz-wake:${wake.retryOf}` } : {}),
-      },
+      send,
       store: this.storage,
       storeKey: keyedStoreKey(request.agent.key, key),
     });
+    const receipt = (
+      response as { receipt?: Record<string, unknown> } | undefined
+    )?.receipt;
+    const ids = Object.fromEntries(
+      ["threadId", "turnId", "itemId"].flatMap((name) =>
+        typeof receipt?.[name] === "string" ? [[name, receipt[name]]] : [],
+      ),
+    );
     if (outcome.status === "delivered") {
       request.accepted?.();
+      request.received?.(ids);
       return response;
     }
+    // Admitted to its thread's queue: the input went in.
+    if (outcome.reason === "pending") request.received?.(ids);
     if (outcome.reason === "conflict")
       this.dropKeyed(
         request,
@@ -4593,60 +4611,20 @@ export class CodexRuntime {
     } else request.dropWake?.(outcome.reason);
     return undefined;
   }
-  /** The keyed wakes a crash interrupted, for the owner to retry. */
-  async interruptedWakes(agent: AgentKey): Promise<InterruptedWake[]> {
-    const records = await keyedRecords(this.storage, agent);
-    const retried = new Map(
-      records.flatMap(([key, record]) =>
-        record.retryOf
-          ? [[record.retryOf, key.replace(/^buzz-wake:/, "")] as const]
-          : [],
-      ),
+  /** Marks a saved wake as handing over, binding what goes to which thread,
+   * immediately before its transport. True for any other request. */
+  private async dispatching(
+    request: Request,
+    payload: unknown,
+    threadId: string,
+  ) {
+    return (
+      !request.dispatching ||
+      request.dispatching({
+        payload: JSON.stringify(payload),
+        session: threadId,
+      })
     );
-    return records.flatMap(([key, record]) => {
-      const retriedAs = retried.get(key);
-      return record.interrupted && record.wake
-        ? [
-            {
-              id: key.replace(/^buzz-wake:/, ""),
-              channel: record.wake.channel,
-              ...(record.wake.root ? { root: record.wake.root } : {}),
-              ...(record.wake.occurrence
-                ? { occurrence: record.wake.occurrence }
-                : {}),
-              ...(record.wake.plugin ? { plugin: record.wake.plugin } : {}),
-              ...(retriedAs ? { retriedAs } : {}),
-            },
-          ]
-        : [];
-    });
-  }
-  /** The owner's retry of an interrupted wake: the same wake under a new key
-   * that is derived from the old one, so asking twice is one retry. It keeps
-   * the saved route, and its record names the wake it retries. */
-  async retryInterrupted(agent: AgentKey, id: string) {
-    const record = await keyedRecord(
-      this.storage,
-      keyedStoreKey(agent, `buzz-wake:${id}`),
-    );
-    const { wake } = record ?? {};
-    if (!record?.interrupted || !wake?.plugin) return undefined;
-    const retry = bytesToHex(
-      sha256(new TextEncoder().encode(`buzz-wake-retry:${id}`)),
-    );
-    return {
-      type: "plugin" as const,
-      plugin: wake.plugin,
-      channel: wake.channel,
-      ...(wake.root ? { root: wake.root } : {}),
-      ...(wake.topLevel ? { topLevel: wake.topLevel } : {}),
-      text: wake.text,
-      id: retry,
-      at: Date.now(),
-      keyed: true as const,
-      occurrence: `${wake.occurrence ?? id}:retry`,
-      retryOf: id,
-    };
   }
   /** Drops a keyed wake: a conflict is permanent and shown to the owner, any
    * other failure leaves its outcome unknown and the wake retryable. */
@@ -4735,7 +4713,7 @@ export class CodexRuntime {
     signal.throwIfAborted();
     const saved = entry.saved[key];
     const existing = resumable(saved, agent.protection);
-    const wakeId = wakeKey(request.wake);
+    const wakeId = savedKey(request.wake);
     const routeOf = async (key: string) =>
       (await keyedRecord(this.storage, keyedStoreKey(agent.key, key)))?.routing
         .threadId;
@@ -5159,8 +5137,8 @@ export class CodexRuntime {
           ready();
           return;
         }
-        const wakeId = wakeKey(request.wake);
-        if ((this.target || wakeId) && !resuming)
+        const wakeId = wakeKey(request.wake, rpc, "turn/start");
+        if ((this.target || savedKey(request.wake)) && !resuming)
           await this.save(request, entry, key, {
             pending: true,
             threadId,
@@ -5241,20 +5219,32 @@ export class CodexRuntime {
           // Application context is a developer message that updates on each turn.
           additionalContext,
         };
-        // A lost start reply can leave an accepted turn running without its ID.
-        turnMayBeRunning = true;
         const {
           threadId: _thread,
           input: startInput,
           ...startSettings
         } = turnParams;
+        if (!(await this.dispatching(request, startInput, threadId))) {
+          request.answered();
+          active.finished = true;
+          ready();
+          return;
+        }
+        // A lost start reply can leave an accepted turn running without its ID.
+        turnMayBeRunning = true;
         const starting = wakeId
           ? this.sendKeyedWake<StartReply>(request, rpc, key, wakeId, {
               method: "turn/start",
               routing: { threadId: active.threadId },
               payload: { input: startInput, settings: startSettings },
             })
-          : rpc.request<StartReply>("turn/start", turnParams);
+          : rpc.request<StartReply>("turn/start", turnParams).then((reply) => {
+              request.received?.({
+                threadId,
+                ...(reply.turn?.id ? { turnId: reply.turn.id } : {}),
+              });
+              return reply;
+            });
         const turn = await starting.catch(async (error: unknown) => {
           if (error instanceof Refused) {
             if (!active.turnId) turnMayBeRunning = false;

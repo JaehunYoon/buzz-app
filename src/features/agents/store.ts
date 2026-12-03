@@ -17,6 +17,7 @@ import {
 } from "./attention";
 import { AGENT_KEY, type AgentKey } from "./membership";
 import { loadedRoute, savedRoute } from "./synced-route";
+import { bytesToHex } from "nostr-tools/utils";
 
 /** Agent state as every program that runs this machine's agents shares it.
  * Reads are synchronous, from this program's copy. Each write changes the
@@ -588,13 +589,7 @@ export function setAttention(
     throw new Error(`An agent can have at most ${OBJECT_LIMIT} ${kind}`);
   const kept =
     value.type === "timer"
-      ? {
-          ...timers,
-          [slug]:
-            state && prior?.type === "timer"
-              ? rearmed(value, state, now, schedule, prior)
-              : timerState(value, undefined, now),
-        }
+      ? { ...timers, [slug]: scheduled(value, state, prior, now, schedule) }
       : timers;
   return {
     ...record,
@@ -616,7 +611,8 @@ const sameState = (a: TimerState | undefined, b: TimerState | undefined) =>
     !!b &&
     a.armedAt === b.armedAt &&
     a.nextDue === b.nextDue &&
-    a.used === b.used);
+    a.used === b.used &&
+    a.generation === b.generation);
 
 /** `record` with a timer pass's progress, or undefined when that changes
  * nothing. A timer whose state is still what the pass saw takes the pass's
@@ -753,6 +749,26 @@ export function writeUnfinished(
  * calendar schedule changed, which moves the next run to the new schedule's
  * first time after `now`, or after a future `armed_at`, and keeps the
  * occurrences already used. */
+/** The timer's run state after a write: a new schedule, or one whose due
+ * time moved, is a new generation; any other edit keeps it. */
+function scheduled(
+  timer: TimerWatch,
+  state: TimerState | undefined,
+  prior: AttentionValue | undefined,
+  now: number,
+  schedule?: "rearm" | "restart",
+): TimerState {
+  const next =
+    state && prior?.type === "timer"
+      ? rearmed(timer, state, now, schedule, prior)
+      : timerState(timer, undefined, now);
+  return next === state && state.generation
+    ? state
+    : { ...next, generation: newGeneration() };
+}
+export const newGeneration = () =>
+  bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+
 function rearmed(
   timer: TimerWatch,
   state: TimerState,

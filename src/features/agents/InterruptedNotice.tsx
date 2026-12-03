@@ -7,7 +7,7 @@ import type { RelayEvent } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import styles from "./InterruptedNotice.module.css";
 import { useAgentsSnapshot } from "./react";
-import type { Agent, Agents } from "./service";
+import type { Agent, Agents, InterruptedWake } from "./service";
 
 /** Asks the owner whether agents that were working when the app last closed
  * or reloaded carry on; nothing resumes until they choose. */
@@ -91,8 +91,10 @@ function InterruptedDetails({
   const groups = interrupted.map((agent) => ({
     agent,
     turns: agents.interruptedTurns(agent),
+    wakes: agents.interruptedWakes(agent.key),
   }));
   const count = groups.reduce((sum, { turns }) => sum + turns.length, 0);
+  const wakes = groups.reduce((sum, { wakes }) => sum + wakes.length, 0);
   return (
     <Accordion
       variant="activity"
@@ -101,7 +103,12 @@ function InterruptedDetails({
       items={[
         {
           value: "details",
-          title: `${count} ${count === 1 ? "mention" : "mentions"}`,
+          title: [
+            count && `${count} ${count === 1 ? "mention" : "mentions"}`,
+            wakes && `${wakes} ${wakes === 1 ? "wake" : "wakes"}`,
+          ]
+            .filter(Boolean)
+            .join(", "),
           content: (
             <section
               aria-label="Interrupted conversations"
@@ -109,7 +116,7 @@ function InterruptedDetails({
               tabIndex={0}
               className={`grid max-h-48 gap-3 overflow-y-auto ${styles.conversations}`}
             >
-              {groups.map(({ agent, turns }) => (
+              {groups.map(({ agent, turns, wakes }) => (
                 <div key={agent.key} className="grid gap-2">
                   {interrupted.length > 1 && (
                     <h4 className="m-0 text-label-sm text-subtle">
@@ -117,7 +124,10 @@ function InterruptedDetails({
                     </h4>
                   )}
                   <ul className="m-0 grid list-none gap-2 p-0">
-                    {conversations(turns, read[agent.key]).map((row) => (
+                    {[
+                      ...conversations(turns, read[agent.key]),
+                      ...wakes.map(wakeRow),
+                    ].map((row) => (
                       <li key={row.key} className="min-w-0">
                         <div className="truncate text-label-sm">
                           {row.channel}
@@ -137,6 +147,15 @@ function InterruptedDetails({
     />
   );
 }
+
+/** A wake a crash left handing over: Resume sends it again as a new one. */
+const wakeRow = (wake: InterruptedWake) => ({
+  key: wake.id,
+  channel: wake.plugin
+    ? `Wake from ${wake.plugin}`
+    : `Timer ${wake.timer?.replace(/^watch\//, "") ?? ""}`,
+  place: "It may not have reached the agent",
+});
 
 /** One row per conversation once its mentions are read; until then, or when
  * a mention was not found, one per mention. */

@@ -8,17 +8,6 @@ export type KeyedRpc = {
 /** What a keyed wake sends: the method, where it goes, and the input with its
  * settings. */
 export type KeyedSend = Readonly<{
-  /** The wake it delivers, kept so an interrupted one can be retried. */
-  wake?: Readonly<{
-    channel: string;
-    root?: string;
-    topLevel?: true;
-    text: string;
-    occurrence?: string;
-    plugin?: string;
-  }>;
-  /** The key of the interrupted wake this one retries, whose route it keeps. */
-  retryOf?: string;
   method: KeyedMethod;
   routing: Readonly<{ threadId: string } & Record<string, unknown>>;
   payload: Readonly<{
@@ -74,8 +63,16 @@ export const keyedAdmission = (initialized: unknown, method: KeyedMethod) => {
   );
 };
 
-export const wakeKey = (wake: { id: string; keyed?: true } | undefined) =>
+/** The key of a saved wake, whose earlier keyed sends pin its thread. */
+export const savedKey = (wake: { id: string; keyed?: true } | undefined) =>
   wake?.keyed ? `buzz-wake:${wake.id}` : undefined;
+/** The key a saved wake is sent with, when the recipient offers keyed
+ * admission for `method`; otherwise it is sent unkeyed. */
+export const wakeKey = (
+  wake: { id: string; keyed?: true } | undefined,
+  rpc: Pick<KeyedRpc, "supportsKeyed">,
+  method: KeyedMethod,
+) => (rpc.supportsKeyed(method) ? savedKey(wake) : undefined);
 
 export const keyedStoreKey = (agent: string, key: string) =>
   `buzz.codex.keyed-wake.v1:${agent}:${key}`;
@@ -93,18 +90,6 @@ const conflict = (detail: string): KeyedOutcome => ({
   reason: "conflict",
   detail,
 });
-
-/** The saved records of `agent`'s keyed wakes, by key. */
-export async function keyedRecords(
-  store: KeyedStore & { scan(prefix: string): Promise<Record<string, string>> },
-  agent: string,
-) {
-  const prefix = keyedStoreKey(agent, "");
-  return Object.entries(await store.scan(prefix)).map(
-    ([name, text]) =>
-      [name.slice(prefix.length), JSON.parse(text) as KeyedRecord] as const,
-  );
-}
 
 /** Sends one keyed `turn/start` or `turn/steer` and settles it from Codex's
  * receipt alone.

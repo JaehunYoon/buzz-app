@@ -196,9 +196,17 @@ import { migrateAgentStorage } from "./migrate-storage";
 import { migrateWatchFilters } from "./migrate-filter";
 import { migrateWatchKeywords } from "./migrate-keywords";
 import { agentStorage, executionStorage, type AgentStore } from "./state";
+import {
+  fenceTimer,
+  revisionOf,
+  stateOf,
+  timerRoute,
+  wakeId,
+  WakeLedger,
+  type WakeBinding,
+} from "./wake-ledger";
 import { Service, symbols, type Context } from "@deepseek-ai/cordis";
 import { npubEncode } from "nostr-tools/nip19";
-import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "nostr-tools/utils";
 import type { ComponentType, ReactNode } from "react";
 import type { DefinedIcon } from "../../shared/design-system/icons";
@@ -722,14 +730,16 @@ export type AgentWake = Readonly<{
   topLevel?: true;
   text: string;
   /** Names one stable occurrence the plugin wakes for (1 to 200 of
-   * `A-Z a-z 0-9 . _ : -`). A guarded wake with one reaches the agent once
-   * per occurrence, however often it is sent again, including across a
-   * restart. It is only ever sent keyed: to an agent whose type cannot do
-   * that, it drops as `unsupported` and stays the plugin's to retry. A drop as
-   * `conflict` is permanent: the occurrence was never delivered and cannot
-   * be, so stop retrying it and tell the owner. A drop as `interrupted` is
-   * also terminal: a crash left it unknown whether the model got the input,
-   * and only the owner can choose to retry it, as a new occurrence. */
+   * `A-Z a-z 0-9 . _ : -`). A guarded wake with one is saved before anything
+   * is sent and reaches the agent once per occurrence, however often it is
+   * sent again, including across a restart, whatever its harness. It resolves
+   * `delivered` once the harness's receipt is saved; `pending` when nothing
+   * could be saved or it is still on its way, so send it again later. A drop
+   * as `conflict` is permanent: the occurrence was sent with other text or to
+   * another conversation, so stop retrying it and tell the owner. A drop as
+   * `interrupted` is also terminal: a crash left it unknown whether the model
+   * got the input, and only the owner can choose to retry it, as a new
+   * occurrence. */
   occurrence?: string;
 }>;
 /** The conversation a self-handoff came from: no channel for a watch's or
@@ -994,7 +1004,9 @@ export type ConversationWake = Readonly<
     text: string;
     id: string;
     at: number;
-    /** The wake names an occurrence, which its `id` derives from. */
+    /** The host saved the wake as an occurrence before handing it over:
+     * `id` is the occurrence's, and a harness that can key its input by it
+     * may. */
     keyed?: true;
     occurrence?: string;
     /** The owner retried an interrupted wake: this is its new occurrence, and
@@ -1006,16 +1018,17 @@ export type ConversationWake = Readonly<
     | { type: "attention" }
   )
 >;
-/** A keyed wake whose dispatch a crash left uncertain, as the owner is shown it. */
+/** A saved wake whose handoff a crash left uncertain, as the owner is shown
+ * it: never sent again unless the owner retries it. */
 export type InterruptedWake = Readonly<{
-  /** The wake's id, to `retry` it by. */
+  /** The occurrence's id, to retry it by. */
   id: string;
-  occurrence?: string;
+  occurrence: string;
+  /** The plugin that sent it, or the timer it is an occurrence of. */
   plugin?: string;
-  channel: string;
+  timer?: string;
+  channel?: string;
   root?: string;
-  /** The id of the wake the owner retried it as, once they have. */
-  retriedAs?: string;
 }>;
 export type Trigger =
   /** Directly addressed: a chat message that mentions the agent. `resumed`
@@ -1176,14 +1189,13 @@ export type Delivery<Config = unknown> = Readonly<{
    * current/signal check, with no asynchronous work before submission. This
    * is separate from UI acknowledgement and does not imply model consumption. */
   accepted?(): void;
-  /** A keyed wake (`ConversationWake.keyed`) was not delivered: nothing is
-   * `accepted` for it until a receipt proves the input reached a turn, and the
-   * plugin keeps the occurrence to retry. `unsupported`: the recipient was sent
-   * nothing; `pending`: it was admitted but is not yet running; `unavailable`:
-   * the outcome is unknown; `conflict`: its key can never settle (it belongs
-   * to another thread or other input), so it is never sent again;
-   * `interrupted`: a crash left it unknown whether the model got it, so it is
-   * never sent again by itself and only the owner's retry sends it anew. */
+  /** A saved wake (`ConversationWake.keyed`) was not delivered.
+   * `unsupported`: the recipient was sent nothing; `pending`: it was admitted
+   * but is not yet running; `unavailable`: the outcome is unknown;
+   * `conflict`: its key can never settle (it belongs to another thread or
+   * other input), so it is never sent again; `interrupted`: it is unknown
+   * whether the model got it, so it is never sent again by itself and only
+   * the owner's retry sends it anew. */
   dropWake?(
     reason:
       | "unsupported"
@@ -1195,6 +1207,14 @@ export type Delivery<Config = unknown> = Readonly<{
   /** A newer acknowledged request owns this turn's activity; hide this message's
    * bubble without claiming success or changing the execution outcome. */
   superseded?(): void;
+  /** For a saved wake, given to a type with `wakeReceipts`: awaited
+   * immediately before the final transport of its input, with what is sent
+   * and the session it goes to. Send nothing when it resolves false: a
+   * cancel or another dispatch won. Safe to call again for the same input. */
+  dispatching?(binding: WakeBinding): Promise<boolean>;
+  /** For a saved wake: the harness's receipt, after its transport, that the
+   * input went in, with any ids it names. Never call it before transport. */
+  received?(receipt?: Readonly<Record<string, string>>): void;
   /** Offers the owner Stop on this request's activity: `stop` stops the turn
    * the request is in, and resolves once the harness has asked it to. The
    * turn still settles what it handed to `workingUntil`. */
@@ -1338,21 +1358,11 @@ export type AgentType<Config = unknown> = {
   readonly supportsGuardedWake?: true;
   /** Adds the current Attention review when building a conversation turn. */
   conversationAddsAttention?: true;
-  /** Delivers a keyed wake once per occurrence: it sends the input only with
-   * proof of that, resolves it through `Delivery.accepted` only on a receipt
-   * that shows it running, and otherwise calls `Delivery.dropWake`. */
-  readonly supportsKeyedWake?: true;
-  /** Keyed wakes whose input may or may not have reached the model before a
-   * crash. Each is settled as interrupted and never sent again by itself;
-   * only the owner's `retry` sends it as a new occurrence to its saved route,
-   * which this resolves to the wake to deliver. */
-  readonly interruptedWakes?: Readonly<{
-    list(agent: AgentKey): Promise<readonly InterruptedWake[]>;
-    retry(
-      agent: AgentKey,
-      id: string,
-    ): Promise<Extract<Trigger, { type: "plugin" }> | undefined>;
-  }>;
+  /** Calls `Delivery.dispatching` before every transport of a saved wake's
+   * input and `Delivery.received` on its post-transport receipt. Without
+   * it, the host marks a saved wake dispatching before `run`, and only the
+   * turn ending well proves it went in. */
+  readonly wakeReceipts?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -2261,13 +2271,17 @@ export type Agents = {
    * reports a new step, as its harness names them. */
   subscribeSteps(agent: AgentKey, listener: () => void): () => void;
   /** Gives each `interrupted` agent again the turns it was working on, each
-   * once its community connects. */
+   * once its community connects, and retries its interrupted wakes. */
   resumeInterrupted(): void;
-  /** Forgets the turns `interrupted` agents were working on. */
+  /** Forgets the turns `interrupted` agents were working on and their
+   * interrupted wakes. */
   dismissInterrupted(): void;
   /** Each mention an `interrupted` agent was working on, with its channel
    * when this device knows it. */
   interruptedTurns(agent: Agent): readonly InterruptedTurn[];
+  /** The saved wakes a crash left an `interrupted` agent handing over, which
+   * Resume retries, each as one new occurrence, and Don't resume forgets. */
+  interruptedWakes(key: AgentKey): readonly InterruptedWake[];
   /** Reads an `interrupted` agent's mentions from the relay, as Resume reads
    * them. Resume reads them again, so what it finds can differ. */
   readInterrupted(agent: Agent, signal: AbortSignal): Promise<RelayEvent[]>;
@@ -3094,6 +3108,8 @@ export class AgentsService extends Service implements Agents {
   private reloaded = new Map<AgentKey, RelaySession>();
   /** The local memberships gateway routing was last told about. */
   private gatewayKeys = new Set<AgentKey>();
+  /** Saved wakes, recorded before each is handed to a harness. */
+  private readonly wakes: WakeLedger;
   private readonly coreMemory: CoreMemoryCache;
   /** Counts list requests, so only the latest one is applied. */
   private listed = 0;
@@ -3329,6 +3345,7 @@ export class AgentsService extends Service implements Agents {
       },
     );
     this.configStore = new AgentConfigStore(storage);
+    this.wakes = new WakeLedger(storage);
     this.teamsChanged();
     // A synced copy that changes reaches running agents as a local save does.
     this.configStore.subscribe(() => {
@@ -3523,6 +3540,7 @@ export class AgentsService extends Service implements Agents {
           savedProgress = checkpoints;
         },
       },
+      wakes: this.wakes,
       interrupted: {
         read: () => readInterrupted(this.storage),
         write: (key, turns) => writeInterrupted(this.storage, key, turns),
@@ -5632,37 +5650,21 @@ export class AgentsService extends Service implements Agents {
       ...(topLevel ? { topLevel } : {}),
       text,
       id: keyed
-        ? bytesToHex(
-            sha256(
-              new TextEncoder().encode(
-                JSON.stringify([source.plugin, agent, occurrence]),
-              ),
-            ),
-          )
+        ? wakeId(agent as AgentKey, occurrence, source.plugin)
         : bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
       at: Date.now(),
       ...(keyed ? { keyed: true as const, occurrence } : {}),
     };
   }
-  /** Interrupted keyed wakes of `key`'s agent, for the owner to retry. */
-  async interruptedWakes(key: AgentKey): Promise<readonly InterruptedWake[]> {
-    const agent = this.ready(key);
-    const hooks =
-      agent &&
-      this.types().find((kind) => kind.key === agent.type)?.interruptedWakes;
-    return hooks ? hooks.list(key) : [];
-  }
-  /** The owner's explicit retry of an interrupted wake: a new occurrence, sent
-   * to the same saved route and linked to the original. */
+  /** Saved wakes of `key`'s agent a crash interrupted, for the owner to
+   * retry or forget. */
+  interruptedWakes = (key: AgentKey): readonly InterruptedWake[] =>
+    runnersOf(this).runs(key) ? runnersOf(this).interruptedWakes(key) : [];
+  /** The owner's explicit retry of an interrupted wake: one new occurrence,
+   * sent to the same conversation and linked to the original. */
   async retryInterruptedWake(key: AgentKey, id: string) {
-    const agent = this.ready(key);
-    const hooks =
-      agent &&
-      this.types().find((kind) => kind.key === agent.type)?.interruptedWakes;
-    if (!hooks) throw new Error("This agent has no interrupted wakes");
-    const wake = await hooks.retry(key, id);
-    if (!wake) throw new Error("That wake is not interrupted, or was retried");
-    this.runners.wakeIn(key, wake);
+    await runnersOf(this).retryWake(key, id);
+    this.update();
   }
   snapshot = () => this.state;
   subscribeSteps = (agent: AgentKey, listener: () => void) => {
@@ -9761,15 +9763,42 @@ export class AgentsService extends Service implements Agents {
   ) {
     if (given === base) return;
     const next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
-    if (next) await writeRecord(this.storage, next);
-    else {
+    if (next) {
+      await this.settleTimerWakes(key, next);
+      await writeRecord(this.storage, next);
+    } else {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
+      await this.wakes.remove(key);
     }
     const { [key]: _, ...others } = this.records;
     this.records = next ? { ...others, [key]: next } : others;
+  }
+  /** Before a change is saved, settles the timer occurrences still waiting
+   * to be handed over: one whose timer it disables, removes, pauses or
+   * rearms is cancelled first, and one it only edits moves to the edit. A
+   * dispatch that already won keeps its occurrence, and is not repeated.
+   * Rejects, so the change is not saved, when a cancel can't be. */
+  private async settleTimerWakes(key: AgentKey, next: AgentRecord) {
+    for (const entry of this.wakes.list(key)) {
+      const record = entry.record;
+      if (!record || !("timer" in record) || stateOf(entry) !== "prepared")
+        continue;
+      const fence = fenceTimer(record.timer, {
+        ...next,
+        attentionEnabled: this.attentionShown(),
+      });
+      if (!fence.current) await this.wakes.cancel(key, entry.id, fence.reason);
+      else if (revisionOf(fence.object.value) !== record.timer.revision)
+        await this.wakes.revise(
+          key,
+          entry.id,
+          revisionOf(fence.object.value),
+          timerRoute(fence.object.value),
+        );
+    }
   }
   /** The agent's timers' run state as its timers go by: saved, with the
    * progress still being saved. */

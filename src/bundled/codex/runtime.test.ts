@@ -4918,6 +4918,8 @@ describe("keyed plugin wakes", () => {
   const keyed = (f: ReturnType<typeof fixture>, id = WAKE_ID) => {
     const accepted = vi.fn();
     const dropWake = vi.fn();
+    const received = vi.fn();
+    const dispatching = vi.fn(async () => true);
     const base = pluginWake(f, root);
     if (base.trigger.type !== "plugin") throw new Error("Expected a wake");
     const delivery: Delivery = {
@@ -4925,8 +4927,10 @@ describe("keyed plugin wakes", () => {
       trigger: { ...base.trigger, id, keyed: true, occurrence: "check:pr-1" },
       accepted,
       dropWake,
+      received,
+      dispatching,
     };
-    return { delivery, accepted, dropWake };
+    return { delivery, accepted, dropWake, received, dispatching };
   };
   const wakes = (f: ReturnType<typeof fixture>) =>
     f.sent
@@ -4971,41 +4975,62 @@ describe("keyed plugin wakes", () => {
   });
 
   it.each([
-    ["no capability", null, "turn/start"],
+    ["no capability", null],
     [
       "an unknown version",
       { version: 2, methods: ["turn/start", "turn/steer"] },
-      "turn/start",
     ],
-    ["a missing start", { version: 1, methods: ["turn/steer"] }, "turn/start"],
+    ["a missing start", { version: 1, methods: ["turn/steer"] }],
   ])(
-    "sends nothing to a Codex with %s",
-    async (_name, capabilities, _method) => {
+    "sends a saved wake unkeyed to a Codex with %s, marked before and settled by its start reply",
+    async (_name, capabilities) => {
       peer = keyedPeer(capabilities);
       const f = fixture();
       const wake = keyed(f);
       await f.runtime.run(wake.delivery);
-      await vi.waitFor(() =>
-        expect(wake.dropWake).toHaveBeenCalledWith("unsupported"),
+      await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
+      expect(wakes(f)).toEqual([
+        expect.not.objectContaining({ idempotencyKey: expect.anything() }),
+      ]);
+      expect(wake.dispatching).toHaveBeenCalledOnce();
+      expect(wake.dispatching.mock.invocationCallOrder[0]).toBeLessThan(
+        wake.received.mock.invocationCallOrder[0] ?? 0,
       );
-      expect(wakes(f)).toEqual([]);
-      expect(peer.inputs).toEqual([]);
-      expect(wake.accepted).not.toHaveBeenCalled();
+      expect(wake.received.mock.calls[0]?.[0]).toMatchObject({
+        turnId: "turn-1",
+      });
+      f.interrupt();
     },
   );
 
-  it("sends nothing into a running turn when only start is keyed", async () => {
+  it("sends nothing when the handoff can't be marked", async () => {
+    peer = keyedPeer(null);
+    const f = fixture();
+    const wake = keyed(f);
+    wake.dispatching.mockResolvedValue(false);
+    await f.runtime.run(wake.delivery);
+    await vi.waitFor(() => expect(wake.dispatching).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wakes(f)).toEqual([]);
+    expect(wake.received).not.toHaveBeenCalled();
+  });
+
+  it("steers a saved wake unkeyed into a running turn when only start is keyed", async () => {
     peer = keyedPeer({ version: 1, methods: ["turn/start"] });
     const f = fixture();
     await f.runtime.run(f.delivery("@Codex start work"));
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
     const wake = keyed(f);
     await f.runtime.run(wake.delivery);
-    await vi.waitFor(() =>
-      expect(wake.dropWake).toHaveBeenCalledWith("unsupported"),
-    );
-    expect(f.sent.some((wire) => wire.method === "turn/steer")).toBe(false);
-    expect(peer.inputs).toEqual([]);
+    await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
+    const steers = f.sent.filter((wire) => wire.method === "turn/steer");
+    expect(steers).toEqual([
+      expect.objectContaining({
+        params: expect.not.objectContaining({
+          idempotencyKey: expect.anything(),
+        }),
+      }),
+    ]);
     await f.complete(0, "");
   });
 
@@ -5192,7 +5217,7 @@ describe("keyed plugin wakes", () => {
     expect(peer.unkeyed).toEqual(["turn/start"]);
   });
 
-  it("settles an interrupted receipt as terminal, shows it to the owner, and retries it only as a new occurrence", async () => {
+  it("settles an interrupted receipt as terminal, shows it to the owner, and sends a retry under its new key to the same thread", async () => {
     peer = keyedPeer();
     peer.disposition = "interrupted";
     const f = fixture();
@@ -5213,42 +5238,24 @@ describe("keyed plugin wakes", () => {
       expect(again.dropWake).toHaveBeenCalledWith("interrupted"),
     );
     expect(wakes(f)).toEqual(sent);
-    expect(await f.runtime.interruptedWakes(pubkey)).toEqual([
-      {
-        id: WAKE_ID,
-        channel: "channel",
-        root,
-        occurrence: "check:pr-1",
-        plugin: "github",
-      },
-    ]);
 
     peer.disposition = "started";
-    const retry = await f.runtime.retryInterrupted(pubkey, WAKE_ID);
-    expect(retry).toMatchObject({
-      keyed: true,
-      retryOf: WAKE_ID,
-      occurrence: "check:pr-1:retry",
-      text: "CI failed: lint",
-    });
-    expect(retry?.id).not.toBe(WAKE_ID);
+    const retryId = "e".repeat(64);
     const accepted = vi.fn();
     await f.runtime.run({
       ...first.delivery,
-      trigger: retry as never,
+      trigger: {
+        ...first.delivery.trigger,
+        id: retryId,
+        retryOf: WAKE_ID,
+      } as never,
       accepted,
     });
     await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
     const [original, retried] = wakes(f);
-    expect(retried?.idempotencyKey).toBe(`buzz-wake:${retry?.id}`);
+    expect(retried?.idempotencyKey).toBe(`buzz-wake:${retryId}`);
     expect(retried?.threadId).toBe(original?.threadId);
     expect(peer.inputs).toHaveLength(2);
-    expect(await f.runtime.interruptedWakes(pubkey)).toMatchObject([
-      { id: WAKE_ID, retriedAs: retry?.id },
-    ]);
-    expect(await f.runtime.retryInterrupted(pubkey, "f".repeat(64))).toBe(
-      undefined,
-    );
   });
 
   it("sends two occurrences under two keys", async () => {
