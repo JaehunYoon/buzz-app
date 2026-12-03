@@ -31169,6 +31169,63 @@ describe("saved wakes", () => {
     },
   );
 
+  it("retries a refused wake under the plugin revision that resubmitted it without recovery opt-in", async () => {
+    vi.useFakeTimers();
+    const source = { id: "reminders", revision: "one" };
+    const current = { ...source, revision: "two" };
+    const options = { current: () => true };
+    const first = await start("keyed", memoryStorage(), (d) => {
+      d.dropWake?.("pending");
+    });
+    await first.ctx
+      .extend({ pluginOwner: source })
+      .agents.wake(bot, wake, options);
+    const storage = crashed(first.storage);
+    await first.ctx.fiber.dispose();
+    const pluginActive = (id?: string, revision?: string) =>
+      id !== source.id ||
+      revision === undefined ||
+      revision === current.revision;
+    const second = await setup({
+      storage,
+      identities: [echo],
+      supportsGuardedWake: true,
+      pluginActive,
+      wakeReceipts: true,
+      answer: async (d) => {
+        if (await d.dispatching?.({ payload: "input" }))
+          d.dropWake?.("refused");
+      },
+    });
+    expect(second.run).not.toHaveBeenCalled();
+    await expect(
+      second.ctx
+        .extend({ pluginOwner: current })
+        .agents.wake(bot, wake, options),
+    ).resolves.toEqual({ status: "dropped", reason: "interrupted" });
+    const saved = crashed(storage);
+    await second.ctx.fiber.dispose();
+    const third = await setup({
+      storage: saved,
+      identities: [echo],
+      supportsGuardedWake: true,
+      pluginActive,
+      wakeReceipts: true,
+      answer: tiers.keyed.deliver,
+    });
+    await vi.waitFor(() =>
+      expect(third.service.interruptedWakes(bot)).toHaveLength(1),
+    );
+    expect(third.run).not.toHaveBeenCalled();
+    const [interrupted] = third.service.interruptedWakes(bot);
+    if (!interrupted) throw new Error("Expected a known failed wake");
+    await third.service.retryInterruptedWake(bot, interrupted.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(third.run).toHaveBeenCalledOnce();
+    expect(third.service.interruptedWakes(bot)).toEqual([]);
+    await third.ctx.fiber.dispose();
+  });
+
   it("keeps a cancelled queued plugin wake cancelled after restart", async () => {
     vi.useFakeTimers();
     const { store, when } = gated();

@@ -95,6 +95,7 @@ type Claim = Readonly<
       nonce: string;
       at: number;
       timerSnapshot?: TimerSnapshot;
+      pluginRevision?: string;
     } & WakeBinding)
   | { state: "cancelled"; reason: string; at: number }
 >;
@@ -575,6 +576,7 @@ export class WakeLedger {
     binding: WakeBinding,
     revision?: string,
     content?: TimerWakeContent,
+    pluginRevision?: string,
   ) {
     return this.locked(id, async () => {
       let entry = this.entry(agent, id);
@@ -612,6 +614,7 @@ export class WakeLedger {
         nonce,
         at: Date.now(),
         ...binding,
+        ...(pluginRevision ? { pluginRevision } : {}),
         ...(timerSnapshot ? { timerSnapshot } : {}),
       }).catch(async (error) => {
         const kept = parse<Claim>(
