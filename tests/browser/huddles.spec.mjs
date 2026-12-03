@@ -951,6 +951,22 @@ test("Huddle invitations are limited to members of the originating chat", async 
   const dialog = page.getByRole("dialog", { name: "Huddle members" });
   const search = dialog.getByRole("searchbox");
   await search.fill("Alex");
+  await expect(
+    dialog.getByRole("region", { name: "Not yet added to this Huddle" }),
+  ).toBeVisible();
+  const access = dialog.getByRole("combobox", { name: "Huddle chat access" });
+  await expect(access).toHaveText("Invited members");
+  await access.click();
+  await expect(
+    page.getByRole("option", {
+      name: "Community can read and post",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("option", { name: "Community can read", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
   const member = dialog.getByRole("button", { name: "Add Alex Member" });
   await expect(member).toBeVisible();
   await expect(

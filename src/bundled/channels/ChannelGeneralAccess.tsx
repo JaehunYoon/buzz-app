@@ -37,6 +37,27 @@ import {
   generalAccessValue,
 } from "../../features/channels/general-access";
 
+const huddleChatOptions = {
+  private: {
+    ...generalAccessOptions.private,
+    label: "Invited members",
+    description:
+      "People you add can access the chat. Existing members keep their access.",
+  },
+  "view-only": {
+    ...generalAccessOptions["view-only"],
+    label: "Community can read",
+    description:
+      "Anyone in the community can read the full chat history. Existing members keep their access.",
+  },
+  public: {
+    ...generalAccessOptions.public,
+    label: "Community can read and post",
+    description:
+      "Anyone in the community can read the full chat history and post.",
+  },
+};
+
 /** Resource wording and participation policy; relay authorization remains authoritative. */
 export type GeneralAccessPolicy = {
   subject: string;
@@ -65,8 +86,10 @@ export function ChannelGeneralAccess({
   mayHaveGuestMembers = true,
   policy,
 }: ChannelGeneralAccessProps) {
+  const huddleChat = channel?.huddle === true;
   const place =
-    policy?.subject ?? (channel?.channelType === "solo" ? "chat" : "channel");
+    policy?.subject ??
+    (huddleChat || channel?.channelType === "solo" ? "chat" : "channel");
   const Icon =
     channel?.visibility === "public"
       ? channel.joinRole === "guest"
@@ -77,9 +100,12 @@ export function ChannelGeneralAccess({
   // calling the membership/write-gated channel-details capability.
   if (channel?.readOnly)
     return (
-      <section aria-label="General access" className={styles.generalAccess}>
+      <section
+        aria-label={huddleChat ? "Huddle chat access" : "General access"}
+        className={styles.generalAccess}
+      >
         <h3 className={`${styles.groupHeading} pb-2 text-caption text-subtle`}>
-          General
+          {huddleChat ? "Huddle chat access" : "General"}
         </h3>
         <div className={styles.accessRow}>
           <span className={styles.accessIcon} aria-hidden="true">
@@ -117,6 +143,7 @@ export function ChannelGeneralAccess({
       mayHaveGuestMembers={mayHaveGuestMembers}
       summary={channel && capability.summaryAccess?.(channel)}
       autoJoin={channel?.autoJoin ?? false}
+      huddleChat={huddleChat}
       policy={policy}
     />
   );
@@ -129,6 +156,7 @@ function ChannelGeneralAccessEditor({
   mayHaveGuestMembers,
   summary,
   autoJoin,
+  huddleChat,
   policy,
 }: {
   capability: ChannelDetailsCapability;
@@ -138,6 +166,7 @@ function ChannelGeneralAccessEditor({
   /** Absent without a summary the capability accepts; a details read supplies access. */
   summary: ChannelAccess | undefined;
   autoJoin: boolean;
+  huddleChat: boolean;
   policy: GeneralAccessPolicy | undefined;
 }) {
   const attempt = useSyncExternalStore(capability.subscribe, () =>
@@ -211,6 +240,8 @@ function ChannelGeneralAccessEditor({
     choice?.visibility !== "public" ||
     choice.joinRole === "guest";
   const access = shown ? generalAccessValue(shown) : "";
+  const options = huddleChat ? huddleChatOptions : generalAccessOptions;
+  const accessLabel = huddleChat ? "Huddle chat access" : "General access";
   const Icon =
     access === "public"
       ? GlobeIcon
@@ -287,12 +318,12 @@ function ChannelGeneralAccessEditor({
     <>
       <section
         ref={section}
-        aria-label="General access"
+        aria-label={accessLabel}
         tabIndex={-1}
         className={styles.generalAccess}
       >
         <h3 className={`${styles.groupHeading} pb-2 text-caption text-subtle`}>
-          General
+          {huddleChat ? accessLabel : "General"}
         </h3>
         <div className={styles.accessControl}>
           <div className={styles.accessIdentity}>
@@ -315,22 +346,26 @@ function ChannelGeneralAccessEditor({
             </span>
             <div className={styles.accessSummary}>
               <p className="text-body-sm">
-                {access === "private"
-                  ? "Only people you add"
-                  : access
-                    ? "Anyone in the community"
-                    : "General access"}
+                {huddleChat
+                  ? "Chat and transcripts posted here"
+                  : access === "private"
+                    ? "Only people you add"
+                    : access
+                      ? "Anyone in the community"
+                      : "General access"}
               </p>
               <p className="text-caption text-subtle">
-                {access === "public"
-                  ? "New people can participate."
-                  : access === "view-only"
-                    ? "New people can only view."
-                    : access === "private"
-                      ? "Existing members keep their access."
-                      : loading
-                        ? "Checking current access…"
-                        : "Current access could not be confirmed."}
+                {huddleChat && access
+                  ? options[access].description
+                  : access === "public"
+                    ? "New people can participate."
+                    : access === "view-only"
+                      ? "New people can only view."
+                      : access === "private"
+                        ? "Existing members keep their access."
+                        : loading
+                          ? "Checking current access…"
+                          : "Current access could not be confirmed."}
               </p>
             </div>
           </div>
@@ -339,7 +374,7 @@ function ChannelGeneralAccessEditor({
               variant="compact"
               align="end"
               size="sm"
-              label="General access"
+              label={accessLabel}
               value={access}
               valueLabel={
                 restrictPublic && access === "public" ? "Public" : undefined
@@ -351,11 +386,11 @@ function ChannelGeneralAccessEditor({
                   label: "",
                   options: [
                     {
-                      ...generalAccessOptions.public,
+                      ...options.public,
                       leading: <GlobeIcon size={20} />,
                     },
                     {
-                      ...generalAccessOptions["view-only"],
+                      ...options["view-only"],
                       leading: <EyeIcon size={20} />,
                     },
                   ].filter(
@@ -367,7 +402,7 @@ function ChannelGeneralAccessEditor({
                   separator: true,
                   options: [
                     {
-                      ...generalAccessOptions.private,
+                      ...options.private,
                       leading: <LockIcon size={20} />,
                     },
                   ],
@@ -379,17 +414,23 @@ function ChannelGeneralAccessEditor({
         </div>
         {choice && base && (
           <AlertDialog
-            title="Change general access?"
+            title={
+              huddleChat
+                ? "Change Huddle chat access?"
+                : "Change general access?"
+            }
             description={[
-              solo && choice.visibility === "public"
-                ? SOLO_ACCESS_DISCLOSURE
-                : choice.visibility !== base.visibility
-                  ? policy
-                    ? policy.visibilityDescription(choice.visibility)
-                    : solo
-                      ? "Only chat members will have access."
-                      : privacyConsequence(choice.visibility)
-                  : "",
+              huddleChat
+                ? options[generalAccessValue(choice)].description
+                : solo && choice.visibility === "public"
+                  ? SOLO_ACCESS_DISCLOSURE
+                  : choice.visibility !== base.visibility
+                    ? policy
+                      ? policy.visibilityDescription(choice.visibility)
+                      : solo
+                        ? "Only chat members will have access."
+                        : privacyConsequence(choice.visibility)
+                    : "",
               (solo || policy) && choice.visibility === "private"
                 ? soloRetainedAccessWarning(
                     base,
@@ -410,7 +451,7 @@ function ChannelGeneralAccessEditor({
               choice.visibility === "private" && autoJoin
                 ? "It’s a starter channel, so new members will be added to it again if it’s made public. To stop that, turn off Starter channel for new members in Settings first."
                 : "",
-              !solo && choice.visibility === "public"
+              !huddleChat && !solo && choice.visibility === "public"
                 ? `New people will ${choice.joinRole === "guest" ? "only be able to view" : "be able to participate"}. People already in the ${place} keep their access.`
                 : "",
             ]

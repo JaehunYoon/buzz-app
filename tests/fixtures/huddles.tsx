@@ -206,6 +206,20 @@ const session = {
       ...store.session.outbox,
       supports: (kind: number) => kind === 9000,
     },
+    channelDetails: {
+      ...store.session.channelDetails,
+      available: true,
+      summaryAccess: () => undefined,
+      load: async () => ({
+        channelId: roomId,
+        version: "v1",
+        name: "Huddle",
+        description: "",
+        visibility: "private" as const,
+        joinRole: "member" as const,
+        canEdit: true,
+      }),
+    },
     searchProfiles: async (query: string) =>
       [...profiles]
         .filter(([, profile]) =>

@@ -5191,10 +5191,27 @@ fn huddle_end_requires_one_parent_and_a_distinct_room() {
         .push(vec!["client-id".into(), uuid::Uuid::new_v4().to_string()]);
     event.tags.push(vec!["ms".into(), "999".into()]);
     assert!(validate_event("https://relay.test", &event).is_ok());
+    for content in [
+        serde_json::json!({"ephemeral_channel_id": room, "transcripts_in_origin": true}),
+        serde_json::json!({
+            "ephemeral_channel_id": room,
+            "transcripts_in_origin": true,
+            "card_id": "a".repeat(64)
+        }),
+    ] {
+        event.content = content.to_string();
+        assert!(validate_event("https://relay.test", &event).is_ok());
+    }
     event.tags.push(vec!["h".into(), room.into()]);
     assert!(validate_event("https://relay.test", &event).is_err());
     event.tags.pop();
     for content in [
+        serde_json::json!({"ephemeral_channel_id": room, "unexpected": true}).to_string(),
+        serde_json::json!({"ephemeral_channel_id": room, "transcripts_in_origin": "true"}).to_string(),
+        serde_json::json!({
+            "ephemeral_channel_id": room, "transcripts_in_origin": true, "card_id": "bad"
+        }).to_string(),
+        serde_json::json!({"ephemeral_channel_id": room, "card_id": "a".repeat(64)}).to_string(),
         "{}".to_string(),
         "bad".into(),
         serde_json::json!({"ephemeral_channel_id":parent}).to_string(),
