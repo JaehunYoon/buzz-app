@@ -710,10 +710,14 @@ export class AcpSession {
           if (dispatching) {
             const claimed = await dispatching(prompt);
             if (this.stopped) {
+              if (claimed) refused?.();
               this.cancelEnded();
               continue;
             }
-            if (this.closed) break;
+            if (this.closed) {
+              if (claimed) refused?.();
+              break;
+            }
             if (!claimed || current?.() === false) {
               if (claimed) refused?.();
               if (waiter) this.discard(waiter);

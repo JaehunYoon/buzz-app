@@ -56,6 +56,7 @@ export type TimerOccurrence = Readonly<{
   cancellationId?: string;
 }>;
 type TimerWakeContent = Readonly<{ timer: TimerWatch; interest?: Interest }>;
+type TimerSnapshot = Readonly<{ route: WakeRoute; timer: TimerOccurrence }>;
 export function timerWakeContent(
   timer: TimerWatch,
   attention: Readonly<Record<string, AttentionObject>>,
@@ -93,7 +94,7 @@ type Claim = Readonly<
       state: "dispatching";
       nonce: string;
       at: number;
-      timerSnapshot?: Readonly<{ route: WakeRoute; timer: TimerOccurrence }>;
+      timerSnapshot?: TimerSnapshot;
     } & WakeBinding)
   | { state: "cancelled"; reason: string; at: number }
 >;
@@ -136,6 +137,7 @@ export type WakeEntry = Readonly<{
   /** Undefined for archived or unreadable occurrences. */
   record?: WakeRecord;
   tombstone?: WakeTombstone;
+  revision?: TimerSnapshot;
   authorization?: Readonly<{ revision: string }>;
   claim?: Claim;
   outcome?: Outcome;
@@ -144,14 +146,22 @@ export type WakeEntry = Readonly<{
   left?: Readonly<{ at: number; dismissed?: true }>;
 }>;
 
-function withClaimedTimer(entry: WakeEntry): WakeEntry {
+function withTimerSnapshot(entry: WakeEntry): WakeEntry {
   const { record, claim } = entry;
-  const snapshot = claim?.state === "dispatching" && claim.timerSnapshot;
+  const snapshot =
+    claim?.state === "dispatching" ? claim.timerSnapshot : entry.revision;
   if (!snapshot || !record || !("timer" in record)) return entry;
   return { ...entry, record: { ...record, ...snapshot } };
 }
 
-const PARTS = ["claim", "outcome", "done", "left", "authorization"] as const;
+const PARTS = [
+  "claim",
+  "outcome",
+  "done",
+  "left",
+  "authorization",
+  "revision",
+] as const;
 type Part = (typeof PARTS)[number];
 
 /** The occurrence's id: for a plugin's, also the trigger id its wake keeps. */
@@ -346,7 +356,7 @@ export class WakeLedger {
   private put(agent: AgentKey, entry: WakeEntry) {
     const known = this.entries.get(agent) ?? new Map<string, WakeEntry>();
     this.entries.set(agent, known);
-    const saved = withClaimedTimer(entry);
+    const saved = withTimerSnapshot(entry);
     known.set(entry.id, saved);
     return saved;
   }
@@ -409,7 +419,7 @@ export class WakeLedger {
         ...(value ? { [part as Part]: value } : {}),
       });
     }
-    for (const [id, entry] of known) known.set(id, withClaimedTimer(entry));
+    for (const [id, entry] of known) known.set(id, withTimerSnapshot(entry));
     return known;
   }
   /** Saves the occurrence unless one is saved: an identical request finds
@@ -626,20 +636,20 @@ export class WakeLedger {
    * a claim fixed what it sends. */
   revise(agent: AgentKey, id: string, content: TimerWakeContent) {
     return this.locked(id, async () => {
-      const entry = this.entry(agent, id);
+      const entry = await this.readOccurrence(agent, id);
       const record = entry?.record;
-      if (!record || entry.claim || !("timer" in record)) return false;
-      const revision = revisionOf(content.timer);
-      const claim = parse<Claim>(
-        await this.storage.read(keyOf(agent, id, "claim")),
-      );
-      if (claim) {
-        this.put(agent, { ...entry, claim });
+      if (entry?.record || entry?.tombstone) this.put(agent, entry);
+      else this.entries.get(agent)?.delete(id);
+      if (
+        !entry ||
+        stateOf(entry) !== "prepared" ||
+        !record ||
+        !("timer" in record)
+      )
         return false;
-      }
+      const revision = revisionOf(content.timer);
       if (record.timer.revision === revision) return true;
-      const next: WakeRecord = {
-        ...record,
+      const next: TimerSnapshot = {
         route: record.retryOf ? record.route : timerRoute(content.timer),
         timer: {
           ...record.timer,
@@ -647,9 +657,20 @@ export class WakeLedger {
           ...(!record.retryOf ? { content } : {}),
         },
       };
-      await this.storage.set(keyOf(agent, id), JSON.stringify(next));
-      this.put(agent, { ...entry, record: next });
-      return true;
+      // A delayed edit must never recreate the head after compaction.
+      const key = keyOf(agent, id, "revision");
+      await this.storage.set(key, JSON.stringify(next));
+      const saved = await this.readOccurrence(agent, id);
+      if (saved?.record || saved?.tombstone) this.put(agent, saved);
+      else this.entries.get(agent)?.delete(id);
+      if (!saved?.record || saved.tombstone) {
+        await this.storage.set(key, null);
+        return false;
+      }
+      return (
+        stateOf(saved) === "prepared" &&
+        saved.revision?.timer.revision === revision
+      );
     });
   }
   /** The harness's receipt: the input went in. The first outcome stays. */
@@ -784,14 +805,16 @@ export class WakeLedger {
       outcome,
       done,
       left,
+      revision,
     } of entries) {
       if (!current()) return;
       if (
         tombstone
-          ? tombstone.forget || claim || outcome || done || left
-          : record &&
-            (record.at < now - KEEP_MS ||
-              (done && this.compactsCompleted(record)))
+          ? tombstone.forget || claim || outcome || done || left || revision
+          : record
+            ? record.at < now - KEEP_MS ||
+              (done && this.compactsCompleted(record))
+            : revision
       )
         await this.locked(id, async () => {
           if (current()) await this.pruneEntry(agent, id, retried.has(id));
@@ -804,7 +827,16 @@ export class WakeLedger {
     const { record } = entry;
     let { tombstone } = entry;
     if (!tombstone) {
-      if (!record) return;
+      if (!record) {
+        if (
+          entry.revision &&
+          (await this.storage.read(keyOf(agent, id))) === null
+        ) {
+          await this.storage.set(keyOf(agent, id, "revision"), null);
+          this.entries.get(agent)?.delete(id);
+        }
+        return;
+      }
       const terminal = stateOf(entry);
       if (
         terminal === "prepared" ||
@@ -881,7 +913,7 @@ export async function settleRestored(
 ) {
   const restored = new Set(
     keys.flatMap((key) => {
-      if (!key.startsWith(WAKE_PREFIX)) return [];
+      if (!key.startsWith(WAKE_PREFIX) || key.endsWith(".revision")) return [];
       const rest = key.slice(WAKE_PREFIX.length);
       const at = rest.lastIndexOf(":");
       const [id] = rest.slice(at + 1).split(".");

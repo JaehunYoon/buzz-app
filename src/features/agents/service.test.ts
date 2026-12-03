@@ -31791,6 +31791,57 @@ describe("saved timer occurrences", () => {
   });
 
   it.each([false, true])(
+    "does not replay a compacted timer after a delayed revision (write result lost: %s)",
+    async (lostWriteResult) => {
+      const files = sharedFiles();
+      const writer = files.open();
+      const handoff = runnerGate();
+      const sent: string[] = [];
+      const first = await armed(writer, receipted(handoff.promise, sent));
+      await vi.advanceTimersByTimeAsync(60_000);
+      const editing = gated(files.open());
+      const editor = new WakeLedger({
+        ...editing.store,
+        async set(key, value) {
+          await editing.store.set(key, value);
+          if (value !== null && lostWriteResult)
+            throw new Error("Write result lost");
+        },
+      });
+      const [entry] = await editor.load(bot);
+      if (!entry) throw new Error("Expected a prepared timer");
+      const writing = runnerGate();
+      const finishEdit = runnerGate();
+      editing.when(() => {
+        writing.resolve();
+        return finishEdit.promise;
+      });
+      const edited = editor.revise(bot, entry.id, {
+        timer: timer({ prompt: "Revised reminder" }),
+      });
+      await writing.promise;
+      handoff.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(["check in"]);
+      expect(await writer.scan(WAKE_PREFIX)).toEqual({});
+      await first.ctx.fiber.dispose();
+
+      finishEdit.resolve();
+      if (lostWriteResult)
+        await expect(edited).rejects.toThrow("Write result lost");
+      else await edited;
+      const reader = files.open();
+      const second = await setup({ storage: reader, identities: [echo] });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(second.run).not.toHaveBeenCalled();
+      expect(await reader.scan(WAKE_PREFIX)).toEqual({});
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(second.run).toHaveBeenCalledOnce();
+      await second.ctx.fiber.dispose();
+    },
+  );
+
+  it.each([false, true])(
     "does not repeat a late reservation after another holder counts it (older writer: %s)",
     async (olderWriter) => {
       const files = sharedFiles();
@@ -32314,7 +32365,7 @@ describe("saved timer occurrences", () => {
 
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     const rejectRevision = (key: string) => {
-      if (key.startsWith(WAKE_PREFIX) && /:[0-9a-f]{64}$/.test(key))
+      if (key.startsWith(WAKE_PREFIX) && key.endsWith(".revision"))
         throw new Error("Disk full");
     };
     initial.when(rejectRevision);
@@ -32423,7 +32474,7 @@ describe("saved timer occurrences", () => {
         const writing = runnerGate();
         const finishEdit = runnerGate();
         editing.when((key) => {
-          if (key !== `${WAKE_PREFIX}${bot}:${entry.id}`) return;
+          if (!key.startsWith(WAKE_PREFIX)) return;
           writing.resolve();
           return finishEdit.promise;
         });
@@ -33067,7 +33118,7 @@ describe("saved timer occurrences", () => {
       if (
         !revisionFailed &&
         key.startsWith(WAKE_PREFIX) &&
-        /:[0-9a-f]{64}$/.test(key)
+        key.endsWith(".revision")
       ) {
         revisionFailed = true;
         throw new Error("Wake revision write failed");
@@ -33111,7 +33162,7 @@ describe("saved timer occurrences", () => {
 
     vi.spyOn(console, "warn").mockImplementation(() => {});
     when((key) => {
-      if (key.startsWith(WAKE_PREFIX) && /:[0-9a-f]{64}$/.test(key))
+      if (key.startsWith(WAKE_PREFIX) && key.endsWith(".revision"))
         throw new Error("Revision write failed");
     });
     await f.service.save(bot, {

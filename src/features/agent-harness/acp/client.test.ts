@@ -878,6 +878,22 @@ describe("a session without hooks", () => {
     });
   });
 
+  it("reports a saved wake as undelivered when Stop wins during its claim", async () => {
+    const harness = fakeHarness();
+    const acp = await start(harness);
+    const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+    const refused = vi.fn();
+    await session.send("saved wake", {
+      async dispatching() {
+        session.interrupt();
+        return true;
+      },
+      refused,
+    });
+    expect(harness.sent("session/prompt")).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  });
+
   it("drops an earlier prompt's error code when a later one is refused", async () => {
     const harness = fakeHarness({ rejectPrompts: 1, stopReason: "refusal" });
     const acp = await start(harness);

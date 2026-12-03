@@ -896,6 +896,28 @@ it("starts a saved wake over once in a new session when Claude finds no conversa
   expect(dispatching).toHaveBeenCalledOnce();
 });
 
+it("reports a saved wake as undelivered when Stop wins during its claim", async () => {
+  const { pool, claudes } = sessions({});
+  let current = true;
+  const refused = vi.fn();
+  try {
+    await expect(
+      pool.deliver("room", "saved wake", 9, {
+        current: () => current,
+        async dispatching() {
+          current = false;
+          return true;
+        },
+        refused,
+      }),
+    ).resolves.toMatchObject({ undelivered: true });
+    expect(claudes().flatMap(({ prompts }) => prompts)).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  } finally {
+    await pool.shutdown();
+  }
+});
+
 it("never starts a saved wake over in a new session when Claude may have taken it", async () => {
   const store = memoryStore();
   store.set("c/root", { id: "lost", seen: 4, at: 1 });

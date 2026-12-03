@@ -477,10 +477,14 @@ export class AgentSessions {
       const { busy } = live.process;
       const input = busy ? steer : note ? `${note}\n\n${text}` : text;
       if (dispatching) {
-        if (!(await dispatching(input)) || current?.() === false)
-          return { ok: true, undelivered: true };
+        if (!(await dispatching(input))) return { ok: true, undelivered: true };
+        if (current?.() === false || this.disposed) {
+          refused?.();
+          return this.disposed
+            ? { ok: false, error: "Claude was stopped", undelivered: true }
+            : { ok: true, undelivered: true };
+        }
         if (
-          this.disposed ||
           this.live.get(key) !== live ||
           !live.process.running ||
           live.process.busy !== busy
