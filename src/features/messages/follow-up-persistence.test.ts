@@ -5818,6 +5818,249 @@ describe("with both release switches off", () => {
     expect(storage.has(id)).toBe(false);
   });
 
+  it("does not publish the original of a plugin-owned edit if the mark read fails", async () => {
+    const other = fixture(scope, [], true);
+    const id = other.enqueue();
+    await admitted();
+    const editor = fixture(scope, [], true);
+    await Promise.all([editor.owner.ready, other.owner.ready]);
+    const refreshing = deferredVoid();
+    const membership = deferredVoid();
+    const refresh = other.refresh.getMockImplementation();
+    if (!refresh) throw new Error("Expected a membership refresh fixture.");
+    other.refresh.mockImplementationOnce(async () => {
+      refreshing.resolve();
+      await membership.promise;
+      return refresh();
+    });
+    other.finish();
+    await refreshing.promise;
+    const edit = editor.queue.edit(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const remove = Storage.prototype.removeItem;
+    const cleanupFailure = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key) throw new Error("queue cleanup unavailable");
+        return remove.call(this, name);
+      });
+    try {
+      await expect(
+        edit.save("Edited version", (text) => {
+          editor.session.messages.send("chat", text, [agent], []);
+          return true;
+        }),
+      ).rejects.toThrow();
+    } finally {
+      cleanupFailure.mockRestore();
+      edit.cancel();
+    }
+    await vi.waitFor(() => expect(editor.publish).toHaveBeenCalledOnce());
+
+    const reached = deferredVoid();
+    const resume = deferredVoid();
+    const outbox = { ...other.owner.outbox };
+    vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+      reached.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    Object.assign(other.session, { outbox });
+    membership.resolve();
+    await reached.promise;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary queue mark read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      resume.resolve();
+      await releasesSettled(scope);
+      expect(failed).toBe(true);
+      expect(other.publish).not.toHaveBeenCalled();
+      expect(followUpStorage(scope).isSending(id)).toBe(true);
+    } finally {
+      outage.mockRestore();
+    }
+  });
+
+  it("does not publish when a pending Remove cannot be read at handoff", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    await h.owner.ready;
+    const reached = deferredVoid();
+    const resume = deferredVoid();
+    const outbox = { ...h.owner.outbox };
+    vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+      reached.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    Object.assign(h.session, { outbox });
+    h.finish();
+    await reached.promise;
+
+    const storage = followUpStorage(scope);
+    storage.requestRemoval(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up-removed:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary Remove request read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      resume.resolve();
+      await releasesSettled(scope);
+      expect(failed).toBe(true);
+      expect(h.publish).not.toHaveBeenCalled();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(storage.removalRequested(id)).toBe(true);
+    } finally {
+      outage.mockRestore();
+    }
+
+    window.dispatchEvent(new StorageEvent("storage"));
+    await vi.waitFor(() => expect(storage.has(id)).toBe(false));
+    expect(h.publish).not.toHaveBeenCalled();
+  });
+
+  it("does not Send now a row when a pending Remove cannot be read at handoff", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    await h.owner.ready;
+    const reached = deferredVoid();
+    const resume = deferredVoid();
+    const outbox = { ...h.owner.outbox };
+    vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+      reached.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    Object.assign(h.session, { outbox });
+    h.queue.sendNow(id);
+    await reached.promise;
+
+    const storage = followUpStorage(scope);
+    storage.requestRemoval(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up-removed:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary Remove request read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      resume.resolve();
+      await releasesSettled(scope);
+      expect(failed).toBe(true);
+      expect(h.publish).not.toHaveBeenCalled();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(storage.removalRequested(id)).toBe(true);
+    } finally {
+      outage.mockRestore();
+    }
+  });
+
+  it("does not hand an edit to a plugin when a pending Remove cannot be read", async () => {
+    const h = fixture(scope, [], true);
+    const id = h.enqueue();
+    await admitted();
+    await h.owner.ready;
+    const edit = h.queue.edit(id);
+    const storage = followUpStorage(scope);
+    storage.requestRemoval(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up-removed:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary Remove request read error");
+        }
+        return read.call(this, name);
+      });
+    const decide = vi.fn((text: string) => {
+      h.session.messages.send("chat", text, [agent], []);
+      return true;
+    });
+    try {
+      await expect(edit.save("Edited version", decide)).rejects.toThrow();
+      expect(failed).toBe(true);
+    } finally {
+      outage.mockRestore();
+      edit.cancel();
+    }
+    expect(decide).not.toHaveBeenCalled();
+    await releasesSettled(scope);
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(storage.removalRequested(id)).toBe(true);
+  });
+
+  it("does not release a row automatically when its saved hold cannot be read", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    await h.owner.ready;
+    const reached = deferredVoid();
+    const resume = deferredVoid();
+    const outbox = { ...h.owner.outbox };
+    vi.spyOn(outbox, "recovery").mockImplementation(async () => {
+      reached.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    Object.assign(h.session, { outbox });
+    h.finish();
+    await reached.promise;
+
+    // A newer build saved a hold on this row behind an unresolved hand-off.
+    const storage = followUpStorage(scope);
+    storage.hold(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up-held:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary hold read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      resume.resolve();
+      await releasesSettled(scope);
+      expect(failed).toBe(true);
+      expect(h.publish).not.toHaveBeenCalled();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(storage.has(id)).toBe(true);
+    } finally {
+      outage.mockRestore();
+    }
+  });
+
   it("keeps a newer build's carried handoff when the current handoff is abandoned", async () => {
     const latest = "e".repeat(64);
     const earlier = "f".repeat(64);

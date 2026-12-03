@@ -225,14 +225,20 @@ export function followUpStorage(scope: string) {
         throw new Error("Could not remove the queued message. Try again.");
     },
     removalRequested(id: string) {
-      return readView<unknown>(scope, `follow-up-removed:${id}`, null) === true;
+      const revision = viewRevision(scope, `follow-up-removed:${id}`);
+      if (revision === undefined)
+        throw new Error("Queued message storage is unavailable. Try again.");
+      return revision === "true";
     },
     clearRemoval(id: string) {
       clearView(scope, `follow-up-removed:${id}`);
     },
     /** A row behind an unresolved hand-off waits for its own Send, across restarts. */
     held(id: string) {
-      return readView<unknown>(scope, `follow-up-held:${id}`, null) === true;
+      const revision = viewRevision(scope, `follow-up-held:${id}`);
+      if (revision === undefined)
+        throw new Error("Queued message storage is unavailable. Try again.");
+      return revision === "true";
     },
     hold(id: string) {
       if (!writeView(scope, `follow-up-held:${id}`, true))

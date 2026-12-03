@@ -861,7 +861,13 @@ function createQueue(session: RelaySession) {
         // A mark this window's edit left is cleared first; if storage still
         // fails, the row stays queued with the error and can try again.
         clearOwnMark(entry.id);
-        if (storage.isSending(entry.id))
+        const rowState = storage.state(entry.id);
+        if (rowState === "absent") return;
+        if (rowState === "unreadable")
+          throw new Error(
+            "The saved queued message could not be read. Try again.",
+          );
+        if (rowState === "sending")
           throw new Error(
             "This message may already be sending in another window. Reload to recover its delivery. If it was interrupted before sending, check the conversation before removing this row and sending again.",
           );
