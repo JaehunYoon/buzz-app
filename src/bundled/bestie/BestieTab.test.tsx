@@ -20,7 +20,7 @@ import {
   startHostedRead,
 } from "./former";
 import { validateObject } from "../../features/agents/attention";
-import { memory, notes, selfReview, withFeature } from "./features";
+import { dream, memory, notes, selfReview, withFeature } from "./features";
 
 afterEach(() => {
   cleanup();
@@ -738,9 +738,7 @@ it("shows Self-review under Check-ins, after Nightly review, and turns it on as 
   const after = (node: Node) =>
     !!(node.compareDocumentPosition(self) & Node.DOCUMENT_POSITION_FOLLOWING);
   expect(after(screen.getByText("Check-ins"))).toBe(true);
-  expect(after(screen.getByRole("switch", { name: "Nightly review" }))).toBe(
-    true,
-  );
+  expect(after(screen.getByRole("switch", { name: dream.title }))).toBe(true);
   expect(self).not.toBeChecked();
   await user.click(self);
   expect(save).toHaveBeenCalledTimes(2);

@@ -6,14 +6,7 @@ import {
 } from "../../features/agents/attention";
 import type { Agent, AgentChange, Agents } from "../../features/agents/service";
 import { type AgentRecord, setAttention } from "../../features/agents/store";
-import {
-  DREAM_V2,
-  dream,
-  memory,
-  notes,
-  selfReview,
-  withFeature,
-} from "./features";
+import { dream, memory, notes, selfReview, withFeature } from "./features";
 import {
   cannotEdit,
   featureOn,
@@ -229,7 +222,7 @@ it("turns Nightly review on and off without Hourly notes, and memory off takes b
   expect(save.mock.calls[1]?.[1].config).toEqual({ instructions: "Be brief." });
 });
 
-it("turns Self-review on as its section, an Interest and a timer at 04:00, and brings a stock Nightly review to the text that leaves mem/lessons alone", async () => {
+it("turns Self-review on as its section, an Interest and a timer at 04:00, and never writes Nightly review's Interest", async () => {
   vi.useFakeTimers({ now: new Date(2026, 10, 12, 14, 30) });
   const save = vi.fn<Agents["save"]>(async () => {});
   const agents = { save, types: () => [] };
@@ -240,55 +233,53 @@ it("turns Self-review on as its section, an Interest and a timer at 04:00, and b
         "watch/bestie-dream": { type: "timer", channel: DM, enabled: true },
       }),
     );
-  await saveFeature(
-    agents,
-    nightly({ instructions: DREAM_V2, paused: true }),
-    selfReview,
-    true,
-    { channel: DM },
-  );
-  const [[, timers], [, section]] = save.mock.calls as [
-    [string, AgentChange],
-    [string, AgentChange],
-  ];
-  expect(timers.attention?.["interest/bestie-self-review"]).toEqual({
-    type: "interest",
-    instructions: selfReview.timer?.interest,
-  });
-  const timer = timers.attention?.["watch/bestie-self-review"] as TimerWatch;
-  expect(timer).toMatchObject({
-    interest_id: "bestie-self-review",
-    prompt: "Self-review wake",
-    interval_secs: 86_400,
-    channel: DM,
-    enabled: true,
-  });
-  expect(new Date(timer.armed_at * 1000).getHours()).toBe(4);
-  // Nightly review, saved as v2 shipped it, gets the current text and keeps
-  // the rest, its pause too.
-  expect(timers.attention?.["interest/bestie-dream"]).toEqual({
-    type: "interest",
-    instructions: dream.timer?.interest,
-    paused: true,
-  });
-  expect(Object.keys(timers.attention ?? {})).toHaveLength(3);
-  for (const [slug, value] of Object.entries(timers.attention ?? {}))
-    expect(validateObject(slug, value)).toBeUndefined();
-  // Every turn carries its section, after memory's.
-  expect(section.config).toEqual({
-    instructions: withFeature(remembering, selfReview, true),
-  });
-
-  // A Nightly review the owner edited, or one already current, stays as it is.
-  for (const instructions of ["My own nightly steps.", dream.timer?.interest]) {
+  const stock = dream.timer?.interest ?? "";
+  // Nightly review's Interest as an owner may have it saved: this build's
+  // stock steps, a later marked version, steps the owner edited, or none.
+  const saved = {
+    "old stock": { instructions: stock, paused: true },
+    "a later marked version": {
+      instructions:
+        "<!-- buzz:bestie/dream.nightly v3 -->\nDreaming. Later steps.\n<!-- /buzz:bestie/dream.nightly -->",
+    },
+    customized: {
+      instructions: `${stock}\n8. Never touch mem/projects.`,
+    },
+    "the owner's own": { instructions: "My own nightly steps." },
+  };
+  for (const [name, interest] of Object.entries(saved)) {
     save.mockClear();
-    await saveFeature(agents, nightly({ instructions }), selfReview, true, {
+    await saveFeature(agents, nightly(interest), selfReview, true, {
       channel: DM,
     });
-    expect(Object.keys(save.mock.calls[0]?.[1].attention ?? {})).toEqual([
+    const [[, timers], [, section]] = save.mock.calls as [
+      [string, AgentChange],
+      [string, AgentChange],
+    ];
+    // Only its own Interest and timer: Nightly review's stays as saved.
+    expect(Object.keys(timers.attention ?? {}), name).toEqual([
       "interest/bestie-self-review",
       "watch/bestie-self-review",
     ]);
+    expect(timers.attention?.["interest/bestie-self-review"]).toEqual({
+      type: "interest",
+      instructions: selfReview.timer?.interest,
+    });
+    const timer = timers.attention?.["watch/bestie-self-review"] as TimerWatch;
+    expect(timer).toMatchObject({
+      interest_id: "bestie-self-review",
+      prompt: "Self-review wake",
+      interval_secs: 86_400,
+      channel: DM,
+      enabled: true,
+    });
+    expect(new Date(timer.armed_at * 1000).getHours()).toBe(4);
+    for (const [slug, value] of Object.entries(timers.attention ?? {}))
+      expect(validateObject(slug, value)).toBeUndefined();
+    // Every turn carries its section, after memory's.
+    expect(section.config).toEqual({
+      instructions: withFeature(remembering, selfReview, true),
+    });
   }
 
   // Off removes its section, Interest and timer, and leaves Nightly review;

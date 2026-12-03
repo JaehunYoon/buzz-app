@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { validateObject } from "../../features/agents/attention";
 import {
-  DREAM_V2,
   dream,
   FEATURES,
   featureState,
@@ -288,7 +287,7 @@ it("has Nightly review silent, strict about promotion and bounded in what it cha
     `Start it with a line ${start} and end it with a line ${end}, so later lines are not part of it.`,
   );
   expect(steps).toContain(
-    `no note line dated on or after last_dream outside a reflection (from a ${start} line to the next ${end} line, or from a "<!-- self-review" line to the next "<!-- /self-review -->" line; anything after that end line is new)`,
+    `no note line dated on or after last_dream outside a reflection (from a ${start} line to the next ${end} line; anything after that end line is new)`,
   );
   expect(steps).not.toContain('outside a "Dream" section');
   // A night with no new note still retires stale hypotheses.
@@ -446,21 +445,20 @@ it("has a proposal raised only in the owner's DM, once, and applied only with th
   expect(text).toContain("Only Self-review's wake writes mem/lessons.");
 });
 
-it("has Nightly review leave mem/lessons to Self-review while Self-review is on", () => {
+it("keeps the other check-ins off mem/lessons with Self-review's section, not with Nightly review's steps", () => {
+  const text = selfReview.text ?? "";
+  // The section every turn carries, a Nightly review wake's too, while
+  // Self-review is on.
+  expect(text.startsWith("# Lessons\n")).toBe(true);
+  for (const line of [
+    "Only Self-review's wake writes mem/lessons.",
+    'Other check-ins don\'t count a Self-review section of the notes (from "<!-- self-review" to "<!-- /self-review -->") as notes about the owner.',
+    "when you rewrite mem/memory, add none to it and leave out any mem/lessons holds.",
+  ])
+    expect(text, line).toContain(line);
+  // Nightly review's steps, in whatever version, name neither: turning
+  // Self-review on never changes them.
   const steps = dream.timer?.interest ?? "";
-  expect(dream.version).toBe(3);
-  expect(steps).toContain(
-    "You are the only one who merges, renames, deletes and rebuilds memory, except mem/lessons, which Self-review owns: never write it.",
-  );
-  // The hand-off follows the switch, not the slug, which Off leaves behind.
-  expect(steps).toContain(
-    'While your instructions have the Self-review "# Lessons" section, lessons about how you work belong in mem/lessons',
-  );
-  expect(selfReview.text?.startsWith("# Lessons\n")).toBe(true);
-  expect(steps).not.toMatch(/when mem\/lessons exists/);
-  // Version 2 as it shipped, the text an Interest may still be saved with.
-  expect(DREAM_V2).toContain(
-    "You are the only one who merges, renames, deletes and rebuilds memory. Never change core",
-  );
-  expect(DREAM_V2).not.toContain("mem/lessons");
+  expect(steps).not.toContain("mem/lessons");
+  expect(steps).not.toContain("self-review");
 });

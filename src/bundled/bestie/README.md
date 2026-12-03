@@ -166,9 +166,7 @@ are there.
   observations on three days and none against, retires one on a contradiction,
   keeps `mem/user` to 4 KB, organizes the cards, rebuilds the index and its
   "Now" section in `mem/memory`, and adds a short reflection to the day's
-  notes. It never sends a message. It does not need Hourly notes. It never
-  writes `mem/lessons`, and while Self-review is on it leaves lessons about how
-  Bestie works to it. Self-review sections in the notes are not notes about you.
+  notes. It never sends a message. It does not need Hourly notes.
 - **Self-review** (`bestie-self-review`, once a day, about 04:00, after the
   review) looks back at Bestie's own recent work in the channels it is in for
   mistakes it repeats. A lesson needs two distinct incidents; it adds or
@@ -179,8 +177,10 @@ are there.
   read the lessons before work like theirs. It never changes core or the
   instructions: a lesson broken twice becomes a proposal, which Bestie may
   raise once in your DM, and applies only if you approve its exact text. It
-  never sends a message. Turning it on also brings a Nightly review saved as
-  its version 2 text to the current one; one you edited stays yours.
+  never sends a message. It never changes Nightly review's steps, edited or
+  not: its section tells every turn, the review's too, to leave `mem/lessons`
+  and its sections of the notes alone, and to keep lessons about how Bestie
+  works out of `mem/memory`.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin
 doesn't call `controlAttention()`, so turning Watching off still turns
