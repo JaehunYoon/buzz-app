@@ -20086,6 +20086,49 @@ it("removes a spent timer this device created after its last task, before the li
   }
 });
 
+it("removes a spent timer whose last task ran across the move to the community", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  const value = (v: unknown) => ({ value: v, modifiedAt: 1 });
+  const f = await relayAttentionSetup({
+    enabled: true,
+    device: {
+      "interest/default": {
+        slug: "interest/default",
+        ...value({ type: "interest", instructions: "Hi." }),
+      },
+      "watch/once": {
+        slug: "watch/once",
+        ...value({
+          type: "timer",
+          interest_id: "default",
+          prompt: "tick",
+          enabled: true,
+          interval_secs: 60,
+          armed_at: 1_000_000,
+          max_occurrences: 1,
+          expires_at: null,
+        }),
+      },
+    },
+  });
+  // The task starts while its attention is here; the owner moves it.
+  f.run.mockImplementationOnce(async () => {
+    await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
+      migrated: true,
+    });
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
+  const d = await attentionD(f.home, "watch/once");
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/once"]).toBeUndefined(),
+  );
+  expect(f.service.find(bot)?.attentionStorage).toBe("relay");
+  expect(f.heads.get(d)?.tags).toEqual(
+    expect.arrayContaining([["op", "delete"]]),
+  );
+});
+
 it("keeps a relay agent's timer that its owner saved again during its last task", async () => {
   vi.useFakeTimers({ now: 1_000_000_000 });
   const f = await relayAttentionSetup({ enabled: true });
@@ -20969,6 +21012,20 @@ it("takes a writing agent out of its channel while the set moves, and keeps a gu
     { pubkey: bot, role: "remove" },
     { pubkey: bot, role: "member" },
   ]);
+  // It comes back with the role it had.
+  const a = await relayAttentionSetup({ device });
+  a.role(bot, "admin");
+  await a.seed("interest/default", {
+    type: "interest",
+    instructions: "There.",
+  });
+  await expect(a.service.migrateAttention(bot)).resolves.toMatchObject({
+    migrated: false,
+  });
+  expect(a.changes()).toEqual([
+    { pubkey: bot, role: "remove" },
+    { pubkey: bot, role: "admin" },
+  ]);
   // A guest can't write, so it stays in, and stays a guest.
   const g = await relayAttentionSetup({ device });
   g.role(bot, "guest");
@@ -21171,7 +21228,7 @@ it("switches only once Find shows the agent in the channel", async () => {
     })),
   );
   await expect(f.service.migrateAttention(bot)).rejects.toThrow(
-    "The agent is not in its attention channel yet; Buzz tries again",
+    "The agent is not in its attention channel yet; move its attention again",
   );
   expect(f.service.find(bot)?.attentionStorage).toBeUndefined();
 });
@@ -21187,6 +21244,22 @@ it("a repeated move of an agent already moved leaves its channel's roster alone"
   });
   expect(f.changes()).toEqual(changes);
   expect(f.roster()).toContain(bot);
+  // Taken out of its channel since, it moves again and is added back.
+  f.members(f.roster().filter((key) => key !== bot));
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toBe(
+      "This agent is not a member of its attention channel",
+    ),
+  );
+  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
+    migrated: true,
+  });
+  expect(f.roster()).toContain(bot);
+  // The relay's roster event for the add: its read finds the channel again.
+  f.members(f.roster());
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toBeUndefined(),
+  );
 });
 
 it("a first move creates the attention channel as its owner, without the agent", async () => {

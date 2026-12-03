@@ -6,6 +6,7 @@ import {
   type MemberResult,
 } from "../channel-members/administration";
 import type {
+  EditableMemberRole,
   MemberChange,
   MemberRole,
 } from "../channel-members/administration-protocol";
@@ -256,18 +257,20 @@ export function createConfigChannels(
         ([key, value]) => key === "archived" && value === "true",
       );
     },
-    /** Adds `pubkey` as a member of a system config channel it isn't in.
-     * Only an agent whose newest profile carries one NIP-OA `auth` tag signed
-     * by this owner is added; a local row is no proof of ownership. */
+    /** Adds `pubkey` to a system config channel it isn't in, as `role`
+     * (`member` by default). Only an agent whose newest profile carries one
+     * NIP-OA `auth` tag signed by this owner is added; a local row is no
+     * proof of ownership. */
     async addMember(
       channel: string,
       pubkey: string,
       signal?: AbortSignal,
+      as: EditableMemberRole = "member",
     ): Promise<MemberResult> {
       if (!(await owns(pubkey, signal)))
         return { status: "failed", error: "Not an agent you own" };
       return administer(channel, pubkey, (role) =>
-        role ? undefined : { expectedRole: "none", role: "member" },
+        role ? undefined : { expectedRole: "none", role: as },
       );
     },
     /** Removes `pubkey` when a fresh roster read shows it can write there:

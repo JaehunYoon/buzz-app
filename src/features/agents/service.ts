@@ -3152,6 +3152,12 @@ export class AgentsService extends Service implements Agents {
   /** By agent: the set its move wrote and read back, which its relay
    * attention runs until its own first sync. */
   private readonly attentionVerified = new Map<AgentKey, AttentionSet>();
+  /** The head each record had when the last move to the community read the
+   * set back: the revision of a run that started while it was still here. */
+  private readonly attentionMoved = new Map<
+    AgentKey,
+    Readonly<Record<string, string>>
+  >();
   /** What this device's relay writes of each agent's attention replaced,
    * by slug, until a set shows each or a minute after it was written: a
    * removed record's removal looks the same in a set as a set made before it
@@ -9586,10 +9592,15 @@ export class AgentsService extends Service implements Agents {
           // from. Another head is a new registration, even with the same
           // value: it keeps none of the old one's run state.
           const head = revision && set.heads[revision.slug]?.id;
-          if (revision && head !== revision.head) {
+          // A run that started while its attention was on this device has
+          // no head: the one the move wrote for it is its revision.
+          const started =
+            revision &&
+            (revision.head ?? this.attentionMoved.get(key)?.[revision.slug]);
+          if (revision && head !== started) {
             const object = base.attention[revision.slug];
             next =
-              object && head && revision.head
+              object && head && started
                 ? setAttention(base, revision.slug, object.value)
                 : base;
           }
@@ -9890,7 +9901,13 @@ export class AgentsService extends Service implements Agents {
       const saved = stored ?? (identity && this.recordOf(identity));
       if (!saved) throw new Error("No such agent on this device");
       // Already moved, for example by an earlier call this one queued behind.
-      if (saved.attentionStorage === "relay") {
+      // An agent that lost its channel since (taken out, or the channel
+      // deleted) moves again from the copy here, which the move checks
+      // against the community's set, and is added back.
+      if (
+        saved.attentionStorage === "relay" &&
+        !this.relayAttention.get(key)?.relay.lost()
+      ) {
         result = {
           migrated: true,
           different: [],
@@ -9957,14 +9974,15 @@ export class AgentsService extends Service implements Agents {
         throw new Error(
           `The agent could not leave its attention channel for the move: ${left.error ?? "its result is unknown"}`,
         );
-      // A move that stops puts back an agent it took out, so a runtime that
-      // reads the channel keeps reading it.
+      // A move that stops puts back an agent it took out, as an admin if it
+      // was one, so a runtime that reads the channel keeps reading it.
       const rejoin = async () => {
         if (!left.removed) return;
         const back = await channels.addMember(
           channel,
           identity.pubkey,
           controller.signal,
+          left.removed === "admin" ? "admin" : "member",
         );
         if (back.status !== "confirmed")
           console.warn(
@@ -10015,11 +10033,19 @@ export class AgentsService extends Service implements Agents {
       );
       if (joined?.id !== channel || !joined.members?.includes(identity.pubkey))
         throw new Error(
-          "The agent is not in its attention channel yet; Buzz tries again",
+          "The agent is not in its attention channel yet; move its attention again",
         );
       // Its runtime keeps running the set it read back until its own first
-      // sync, so nothing is held or dropped across the switch.
-      this.attentionVerified.set(key, outcome.set);
+      // sync, so nothing is held or dropped across the switch. A repair
+      // switches nothing: the running read finds the channel again itself.
+      if (saved.attentionStorage !== "relay")
+        this.attentionVerified.set(key, outcome.set);
+      this.attentionMoved.set(
+        key,
+        Object.fromEntries(
+          Object.entries(outcome.set.heads).map(([slug, h]) => [slug, h.id]),
+        ),
+      );
       return { ...mirrored(saved, outcome.set), attentionStorage: "relay" };
     });
     return result as AttentionMigration;
@@ -10045,6 +10071,7 @@ export class AgentsService extends Service implements Agents {
       // In its turn: a move queued ahead of this one may have just set them.
       this.attentionRefusals.delete(key);
       this.attentionVerified.delete(key);
+      this.attentionMoved.delete(key);
       if (!saved) throw new Error("No such agent on this device");
       if (saved.attentionStorage !== "relay") return saved;
       // `attention` mirrors the community's set while this session's read of
