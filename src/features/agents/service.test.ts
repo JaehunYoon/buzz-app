@@ -30435,6 +30435,39 @@ describe("saved wakes", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("saves a receipt after storage recovers while the delivered turn is running", async () => {
+    vi.useFakeTimers();
+    const { store, base, when } = gated();
+    const turn = runnerGate();
+    const f = await start("keyed", store, async (d) => {
+      if (!(await d.dispatching?.({ payload: "input" }))) return;
+      d.received?.({ turnId: "t" });
+      await turn.promise;
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    when((key) => {
+      if (key.endsWith(".outcome")) throw new Error("Disk full");
+    });
+    const delivered = f.plugin.agents.wake(bot, wake, guard);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(wakeStates(base)).resolves.toEqual([
+      { occurrence: wake.occurrence, state: "dispatching" },
+    ]);
+    when(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(delivered).resolves.toEqual({ status: "delivered" });
+    await expect(wakeStates(base)).resolves.toEqual([
+      { occurrence: wake.occurrence, state: "accepted" },
+    ]);
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(wakeStates(base)).resolves.toEqual([
+      { occurrence: wake.occurrence, state: "completed" },
+    ]);
+    expect(f.run).toHaveBeenCalledOnce();
+    await f.ctx.fiber.dispose();
+  });
+
   it("reconciles a wake claim whose save acknowledgement was lost", async () => {
     const base = memoryStorage();
     let lost = false;
@@ -30681,6 +30714,52 @@ describe("saved wakes", () => {
       await second.ctx.fiber.dispose();
     },
   );
+
+  it("recovers a prepared wake after the active plugin revision reauthorizes it", async () => {
+    const first = await start("keyed", memoryStorage(), async (d) => {
+      d.dropWake?.("pending");
+    });
+    const source = { id: "reminders", revision: "one" };
+    const current = { ...source, revision: "two" };
+    await first.ctx
+      .extend({ pluginOwner: source })
+      .agents.wake(bot, wake, guard);
+    const storage = crashed(first.storage);
+    await first.ctx.fiber.dispose();
+    const pluginActive = (id?: string, revision?: string) =>
+      id !== source.id ||
+      revision === undefined ||
+      revision === current.revision;
+    const second = await setup({
+      storage,
+      identities: [echo],
+      supportsGuardedWake: true,
+      pluginActive,
+      wakeReceipts: true,
+      answer: async (d) => {
+        d.dropWake?.("pending");
+      },
+    });
+    expect(second.run).not.toHaveBeenCalled();
+    await expect(
+      second.ctx.extend({ pluginOwner: current }).agents.wake(bot, wake, guard),
+    ).resolves.toEqual({ status: "dropped", reason: "pending" });
+    const saved = crashed(storage);
+    await second.ctx.fiber.dispose();
+    const third = await setup({
+      storage: saved,
+      identities: [echo],
+      supportsGuardedWake: true,
+      pluginActive,
+    });
+    await vi.waitFor(() =>
+      expect(wakeStates(saved)).resolves.toEqual([
+        { occurrence: wake.occurrence, state: "completed" },
+      ]),
+    );
+    expect(third.run).toHaveBeenCalledOnce();
+    await third.ctx.fiber.dispose();
+  });
 
   it("keeps a cancelled queued plugin wake cancelled after restart", async () => {
     const running = runnerGate();
@@ -31142,6 +31221,44 @@ describe("saved timer occurrences", () => {
     }) as AgentType<Config>["run"];
 
   beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
+
+  it.each(["expiry", "delayed receipt"] as const)(
+    "removes a completed final timer after %s",
+    async (scenario) => {
+      const { store, base, when } = gated();
+      const turn = runnerGate();
+      const f = await armed(store, async (d) => {
+        if (!(await d.dispatching?.({ payload: "check in" }))) return;
+        d.received?.();
+        await turn.promise;
+      });
+      await f.service.save(bot, {
+        attention: {
+          "watch/tick": timer({ max_occurrences: 1, expires_at: 1_062 }),
+        },
+      });
+      if (scenario === "delayed receipt") {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        when((key) => {
+          if (key.endsWith(".outcome")) throw new Error("Disk full");
+        });
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      if (scenario === "expiry") await vi.advanceTimersByTimeAsync(2_000);
+      turn.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      if (scenario === "delayed receipt") {
+        expect(f.service.find(bot)?.attention["watch/tick"]).toBeDefined();
+        when(undefined);
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      await expect(states(base)).resolves.toEqual(["completed"]);
+      expect(f.service.find(bot)?.attention["watch/tick"]).toBeUndefined();
+      expect(f.service.find(bot)?.timers["watch/tick"]).toBeUndefined();
+      expect(f.run).toHaveBeenCalledOnce();
+      await f.ctx.fiber.dispose();
+    },
+  );
 
   it("counts and runs nothing while its occurrence can't be saved, then runs it once", async () => {
     const { store, when } = gated();

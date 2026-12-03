@@ -1446,7 +1446,14 @@ export class AgentRunners {
         await wakes.cancelPrepared(record, reason);
         return dropped(reason);
       }
-      prepared = await wakes.prepare(record);
+      prepared = await wakes.prepare(
+        record,
+        () =>
+          !lifetime.aborted &&
+          !options.signal?.aborted &&
+          options.current() === true &&
+          available(),
+      );
     } catch (error) {
       console.warn("A wake was not saved, so it was not sent", error);
       return dropped("pending");
@@ -3601,24 +3608,22 @@ export class AgentRunners {
   }
   /** Whether `job`, already started, should still run: the rule `current()`
    * applies to a queued job, asked again for work a type queued itself. */
-  private stillCurrent(runner: Runner, job: Job) {
+  private stillCurrent(runner: Runner, job: Job, allowExpired = false) {
     if (job.guardedWake && !job.guardedWake.current()) return false;
     const agent = this.host.agent(runner.key);
     if (!agent) return false;
     const { trigger } = job;
     if (addressed(trigger)) {
       if (trigger.type === "plugin" && job.occurrence && !job.guardedWake) {
-        const record = this.host.wakes.entry(
-          runner.key,
-          job.occurrence.id,
-        )?.record;
+        const entry = this.host.wakes.entry(runner.key, job.occurrence.id);
+        const record = entry?.record;
         return (
           !!record &&
           "plugin" in record &&
           this.host.savedPluginAccess(
             agent,
             record.plugin,
-            record.pluginRevision,
+            entry.authorization?.revision ?? record.pluginRevision,
             trigger.channel,
           ) === true
         );
@@ -3642,10 +3647,11 @@ export class AgentRunners {
         job.matched?.epoch === runner.epoch &&
         !!record &&
         "timer" in record &&
-        fenceTimer(record.timer, {
-          ...agent,
-          timers: this.host.timers(agent.key),
-        }).current
+        fenceTimer(
+          record.timer,
+          { ...agent, timers: this.host.timers(agent.key) },
+          allowExpired,
+        ).current
       );
     }
     // A timer occurrence belongs to the object and epoch it fell due under:
@@ -3892,7 +3898,7 @@ export class AgentRunners {
       const access = this.host.savedPluginAccess(
         agent,
         record.plugin,
-        record.pluginRevision,
+        entry.authorization?.revision ?? record.pluginRevision,
         channel,
       );
       if (access === undefined) {
@@ -4969,31 +4975,8 @@ export class AgentRunners {
           sourceCompleted(this.host.record(agent.key).sourceRuns, object)
         )
           await this.completeSource(agent.key, object, job.matched?.revision);
-        if (trigger.type === "timer" && object.value.type === "timer") {
-          const timer = object.value;
-          if (job.occurrence) {
-            const entry = this.host.wakes.entry(agent.key, job.occurrence.id);
-            if (!entry || stateOf(entry) !== "completed") return;
-          }
-          await this.host.change(
-            agent.key,
-            (record) =>
-              record.attention[object.slug] === object &&
-              timerSpent(
-                timer,
-                timerState(
-                  timer,
-                  record.timers?.[object.slug],
-                  Math.floor(Date.now() / 1000),
-                ),
-                Math.floor(Date.now() / 1000),
-              )
-                ? setAttention(record, object.slug, null)
-                : record,
-            false,
-            { slug: object.slug, head: job.matched?.revision },
-          );
-        }
+        if (!handoff && trigger.type === "timer")
+          await this.removeSpentTimer(agent.key, object);
       })
       .catch((error) =>
         console.warn("Completed subscription was not removed", error),
@@ -5083,6 +5066,22 @@ export class AgentRunners {
     });
   }
 
+  private async removeSpentTimer(agent: AgentKey, object: AttentionObject) {
+    const timer = object.value;
+    if (timer.type !== "timer") return;
+    await this.host.change(agent, (record) => {
+      const now = Math.floor(Date.now() / 1000);
+      return record.attention[object.slug] === object &&
+        timerSpent(
+          timer,
+          timerState(timer, record.timers?.[object.slug], now),
+          now,
+        )
+        ? setAttention(record, object.slug, null)
+        : record;
+    });
+  }
+
   /** A saved wake's handoff for one run: its claim, its receipt, and how it
    * settles once the run ends. Undefined for any other job. */
   private handoff(
@@ -5127,7 +5126,8 @@ export class AgentRunners {
     let ending = false;
     let claimFailed = false;
     let receipt: Promise<boolean> | undefined;
-    let receiptFailed = false;
+    let receiptRetry: ReturnType<typeof setTimeout> | undefined;
+    let finishWhenSaved: boolean | undefined;
     let receiptIds: Readonly<Record<string, string>> | undefined;
     let dropped: WakeDropReason | undefined;
     const settle = (outcome: WakeOutcome) => occurrence.settled?.(outcome);
@@ -5136,7 +5136,6 @@ export class AgentRunners {
       return false;
     };
     const saveReceipt = () => {
-      receiptFailed = false;
       return wakes.accept(agent.key, id, receiptIds).then(
         (saved) => {
           if (!saved) {
@@ -5150,7 +5149,7 @@ export class AgentRunners {
           return true;
         },
         (error) => {
-          receiptFailed = true;
+          receiptRetry = setTimeout(retryReceipt, CATCH_UP_WAIT_MS);
           return warn("receipt was not saved")(error);
         },
       );
@@ -5165,6 +5164,19 @@ export class AgentRunners {
         await wakes
           .complete(agent.key, id)
           .catch(warn("completion was not saved"));
+        const saved = wakes.entry(agent.key, id);
+        const object = job.matched?.object;
+        if (
+          trigger.type === "timer" &&
+          object &&
+          saved &&
+          stateOf(saved) === "completed" &&
+          !lifetime.aborted &&
+          this.stillCurrent(runner, job, true)
+        )
+          await this.removeSpentTimer(agent.key, object).catch(
+            warn("completed timer was not removed"),
+          );
       } else {
         await wakes
           .leave(agent.key, id)
@@ -5172,23 +5184,20 @@ export class AgentRunners {
         this.host.interrupted.changed();
       }
     };
-    const retryReceipt = (ok: boolean) => {
-      setTimeout(async () => {
-        if (!this.runners.has(agent.key)) {
-          this.inflight.delete(id);
-          return;
-        }
-        const accepted = await saveReceipt();
-        if (!accepted && receiptFailed) {
-          retryReceipt(ok);
-          return;
-        }
-        try {
-          if (accepted) await finishReceipt(ok);
-        } finally {
-          this.inflight.delete(id);
-        }
-      }, CATCH_UP_WAIT_MS);
+    const retryReceipt = async () => {
+      receiptRetry = undefined;
+      if (!this.runners.has(agent.key)) {
+        this.inflight.delete(id);
+        return;
+      }
+      receipt = saveReceipt();
+      const accepted = await receipt;
+      if (receiptRetry !== undefined || finishWhenSaved === undefined) return;
+      try {
+        if (accepted) await finishReceipt(finishWhenSaved);
+      } finally {
+        this.inflight.delete(id);
+      }
     };
     return {
       dispatching: async (binding: WakeBinding, signal = lifetime) => {
@@ -5236,16 +5245,21 @@ export class AgentRunners {
           const claimed = await claim;
           if (claimed && ok && !receipts && !dropped) received();
           if (receipt) {
-            const accepted =
-              (await receipt) || (receiptFailed && (await saveReceipt()));
-            if (!accepted) {
-              if (receiptFailed) {
+            let accepted = await receipt;
+            if (!accepted && receiptRetry !== undefined) {
+              clearTimeout(receiptRetry);
+              receiptRetry = undefined;
+              receipt = saveReceipt();
+              accepted = await receipt;
+            }
+            if (accepted) {
+              await finishReceipt(ok);
+            } else {
+              if (receiptRetry !== undefined) {
                 requeued = true;
-                retryReceipt(ok);
+                finishWhenSaved = ok;
               }
               settle({ status: "dropped", reason: "pending" });
-            } else {
-              await finishReceipt(ok);
             }
             return;
           }
@@ -5271,7 +5285,9 @@ export class AgentRunners {
           if (
             (claimFailed &&
               (job.trigger.type !== "plugin" || !job.guardedWake)) ||
-            (!dropped && record?.retryOf)
+            (!dropped && record?.retryOf) ||
+            (dropped === "pending" &&
+              (job.trigger.type === "timer" || record?.retryOf))
           ) {
             this.retryWakeLater(runner, id);
             return settle({ status: "dropped", reason: "pending" });

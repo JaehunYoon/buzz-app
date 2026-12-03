@@ -4980,6 +4980,122 @@ describe("keyed plugin wakes", () => {
     f.interrupt();
   });
 
+  it("forwards a validated receipt when the keyed receipt write fails", async () => {
+    peer = keyedPeer();
+    const base = memoryStorage();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      {
+        ...base,
+        async set(key, value) {
+          if (
+            key.startsWith("buzz.codex.keyed-wake.") &&
+            value?.includes('"receipt"')
+          )
+            throw new Error("Receipt store unavailable");
+          await base.set(key, value);
+        },
+      },
+    );
+    try {
+      const wake = keyed(f);
+      await f.runtime.run(wake.delivery);
+      await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
+      expect(wake.dropWake).not.toHaveBeenCalled();
+      expect(peer.inputs).toHaveLength(1);
+      await f.complete();
+    } finally {
+      warn.mockRestore();
+      f.runtime.dispose();
+    }
+  });
+
+  it.each(["start", "steer"] as const)(
+    "keeps the host claim unsaved when keyed %s storage fails",
+    async (method) => {
+      peer = keyedPeer();
+      const base = memoryStorage();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const f = fixture(
+        [],
+        undefined,
+        false,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        {
+          ...base,
+          async add(key, value) {
+            if (key.startsWith("buzz.codex.keyed-wake."))
+              throw new Error("Request store unavailable");
+            return base.add(key, value);
+          },
+        },
+      );
+      try {
+        if (method === "steer") {
+          await f.runtime.run(f.delivery("first"));
+          await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+        }
+        const wake = keyed(f);
+        await f.runtime.run(wake.delivery);
+        await vi.waitFor(() =>
+          expect(wake.dropWake).toHaveBeenCalledWith("pending"),
+        );
+        expect(wake.dispatching).not.toHaveBeenCalled();
+        expect(wake.received).not.toHaveBeenCalled();
+        expect(peer.inputs).toEqual([]);
+        if (method === "steer") await f.complete();
+      } finally {
+        warn.mockRestore();
+        f.runtime.dispose();
+      }
+    },
+  );
+
+  it("saves a replacement thread before claiming its keyed wake", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    try {
+      await f.runtime.run(f.delivery("first"));
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      await f.complete();
+      await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+      f.failures.set(
+        "thread/resume",
+        "no rollout found for thread id thread-1",
+      );
+      const wake = keyed(f);
+      let saved: unknown;
+      wake.dispatching.mockImplementation(async () => {
+        saved = JSON.parse(
+          f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
+        );
+        return true;
+      });
+      await f.runtime.run(wake.delivery);
+      await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
+      expect(saved).toMatchObject({
+        [JSON.stringify(["channel", root])]: {
+          pending: true,
+          threadId: "thread-2",
+        },
+      });
+      expect(peer.inputs).toHaveLength(1);
+      await f.complete();
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("sends the key on a steer into a running turn", async () => {
     peer = keyedPeer();
     const f = fixture();

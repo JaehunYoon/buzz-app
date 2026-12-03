@@ -130,6 +130,7 @@ export type WakeEntry = Readonly<{
   /** Undefined for archived or unreadable occurrences. */
   record?: WakeRecord;
   tombstone?: WakeTombstone;
+  authorization?: Readonly<{ revision: string }>;
   claim?: Claim;
   outcome?: Outcome;
   done?: true;
@@ -137,7 +138,7 @@ export type WakeEntry = Readonly<{
   left?: Readonly<{ at: number; dismissed?: true }>;
 }>;
 
-const PARTS = ["claim", "outcome", "done", "left"] as const;
+const PARTS = ["claim", "outcome", "done", "left", "authorization"] as const;
 type Part = (typeof PARTS)[number];
 
 /** The occurrence's id: for a plugin's, also the trigger id its wake keeps. */
@@ -206,6 +207,7 @@ export function fenceTimer(
     attentionEnabled?: boolean;
     timers?: Readonly<Record<string, TimerState>>;
   }>,
+  allowExpired = false,
 ):
   | Readonly<{
       current: true;
@@ -220,7 +222,7 @@ export function fenceTimer(
     timer?.type !== "timer" ||
     !timer.enabled ||
     (timer.max_occurrences !== null && occurrence.n > timer.max_occurrences) ||
-    timerExpired(timer, Math.floor(Date.now() / 1000)) ||
+    (!allowExpired && timerExpired(timer, Math.floor(Date.now() / 1000))) ||
     interestPaused(agent.attention, timer.interest_id)
   )
     return { current: false, reason: "suppressed" };
@@ -387,7 +389,10 @@ export class WakeLedger {
   }
   /** Saves the occurrence unless one is saved: an identical request finds
    * the saved one, a changed one is a conflict. Rejects when it isn't saved. */
-  async prepare(record: WakeRecord): Promise<Prepared> {
+  async prepare(
+    record: WakeRecord,
+    stillAuthorized?: () => boolean,
+  ): Promise<Prepared> {
     const id = recordId(record);
     return this.locked(id, async () => {
       const own = this.own.get(record.agent) ?? new Set<string>();
@@ -431,9 +436,28 @@ export class WakeLedger {
         };
       if (tombstone)
         return { id, entry: this.put(record.agent, { id, tombstone }) };
-      const entry = await this.readOccurrence(record.agent, id);
+      let entry = await this.readOccurrence(record.agent, id);
       if (!entry?.record && !entry?.tombstone)
         throw new Error("The saved wake can't be read");
+      if (
+        stateOf(entry) === "prepared" &&
+        entry.record &&
+        "plugin" in entry.record &&
+        "plugin" in record &&
+        record.recover &&
+        !record.retryOf &&
+        record.pluginRevision &&
+        record.pluginRevision !==
+          (entry.authorization?.revision ?? entry.record.pluginRevision) &&
+        stillAuthorized?.()
+      ) {
+        const authorization = { revision: record.pluginRevision };
+        await this.storage.set(
+          keyOf(record.agent, id, "authorization"),
+          JSON.stringify(authorization),
+        );
+        entry = { ...entry, authorization };
+      }
       return { id, entry: this.put(record.agent, entry) };
     });
   }

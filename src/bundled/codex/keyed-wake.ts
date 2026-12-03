@@ -93,6 +93,42 @@ const conflict = (detail: string): KeyedOutcome => ({
   detail,
 });
 
+async function prepareKeyed(
+  rpc: KeyedRpc,
+  send: KeyedSend,
+  store: KeyedStore,
+  storeKey: string,
+): Promise<{ record: KeyedRecord } | { outcome: KeyedOutcome }> {
+  let kept = await keyedRecord(store, storeKey);
+  if (kept?.conflict) return { outcome: conflict(kept.conflict) };
+  if (kept?.interrupted)
+    return { outcome: { status: "dropped", reason: "interrupted" } };
+  if (kept && kept.routing.threadId !== send.routing.threadId)
+    return {
+      outcome: conflict(
+        `The wake was keyed to thread ${kept.routing.threadId}, not ${send.routing.threadId}`,
+      ),
+    };
+  if (kept?.refusedSteer) {
+    if (send.method !== "turn/start")
+      return { outcome: { status: "dropped", reason: "unavailable" } };
+    if (!rpc.supportsKeyed("turn/start"))
+      return { outcome: { status: "dropped", reason: "unsupported" } };
+    await store.set(storeKey, JSON.stringify(send));
+    kept = send;
+  }
+  if (!rpc.supportsKeyed((kept ?? send).method))
+    return { outcome: { status: "dropped", reason: "unsupported" } };
+  if (!kept) {
+    kept = parse(await store.add(storeKey, JSON.stringify(send)));
+    if (!kept || kept.routing.threadId !== send.routing.threadId)
+      return {
+        outcome: conflict("Another delivery keyed this wake to another thread"),
+      };
+  }
+  return { record: kept };
+}
+
 /** Sends one keyed `turn/start` or `turn/steer` and settles it from Codex's
  * receipt alone.
  *
@@ -114,42 +150,27 @@ export async function sendKeyed<T>(options: {
   store: KeyedStore;
   storeKey: string;
   current?: () => boolean;
+  beforeSend?: () => Promise<boolean>;
   isRefused?: (error: unknown) => boolean;
 }): Promise<{ outcome: KeyedOutcome; response?: T }> {
   const { rpc, key, store, storeKey } = options;
-  let kept = await keyedRecord(store, storeKey);
-  if (kept?.conflict) return { outcome: conflict(kept.conflict) };
-  if (kept?.interrupted)
-    return { outcome: { status: "dropped", reason: "interrupted" } };
-  if (kept && kept.routing.threadId !== options.send.routing.threadId)
-    return {
-      outcome: conflict(
-        `The wake was keyed to thread ${kept.routing.threadId}, not ${options.send.routing.threadId}`,
-      ),
-    };
-  if (kept?.refusedSteer) {
-    if (options.send.method !== "turn/start")
-      return { outcome: { status: "dropped", reason: "unavailable" } };
-    if (!rpc.supportsKeyed("turn/start"))
-      return { outcome: { status: "dropped", reason: "unsupported" } };
-    await store.set(storeKey, JSON.stringify(options.send));
-    kept = options.send;
-  }
-  if (!rpc.supportsKeyed((kept ?? options.send).method))
-    return { outcome: { status: "dropped", reason: "unsupported" } };
-  if (!kept) {
-    kept = parse(await store.add(storeKey, JSON.stringify(options.send)));
-    if (!kept || kept.routing.threadId !== options.send.routing.threadId)
-      return {
-        outcome: conflict("Another delivery keyed this wake to another thread"),
-      };
-  }
-  const record = kept;
+  const prepared = await prepareKeyed(rpc, options.send, store, storeKey).catch(
+    (error: unknown) => {
+      console.warn("A Codex keyed request was not saved", error);
+      return { outcome: { status: "dropped", reason: "pending" } } as const;
+    },
+  );
+  if ("outcome" in prepared) return prepared;
+  const { record } = prepared;
   const refuse = async (detail: string) => {
     await store.set(storeKey, JSON.stringify({ ...record, conflict: detail }));
     return { outcome: conflict(detail) };
   };
-  if (options.current?.() === false)
+  if (
+    options.current?.() === false ||
+    (options.beforeSend && !(await options.beforeSend())) ||
+    options.current?.() === false
+  )
     return { outcome: { status: "dropped", reason: "unavailable" } };
   let response: T;
   try {
@@ -194,14 +215,18 @@ export async function sendKeyed<T>(options: {
   const interrupted =
     receipt.disposition === "interrupted" || receipt.dispatchUncertain === true;
   if (!record.receipt || interrupted)
-    await store.set(
-      storeKey,
-      JSON.stringify({
-        ...record,
-        receipt: { turnId: receipt.turnId, itemId: receipt.itemId },
-        ...(interrupted ? { interrupted: true } : {}),
-      }),
-    );
+    await store
+      .set(
+        storeKey,
+        JSON.stringify({
+          ...record,
+          receipt: { turnId: receipt.turnId, itemId: receipt.itemId },
+          ...(interrupted ? { interrupted: true } : {}),
+        }),
+      )
+      .catch((error: unknown) => {
+        console.warn("A Codex keyed receipt was not saved", error);
+      });
   if (interrupted)
     return {
       outcome: { status: "dropped", reason: "interrupted" },
