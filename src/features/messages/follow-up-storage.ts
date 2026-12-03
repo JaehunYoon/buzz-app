@@ -89,6 +89,15 @@ export const followUpRecovery = (id: string) => ({
 /** Separate view records avoid overwriting another conversation/window's queue. */
 export function followUpStorage(scope: string) {
   const key = (id: string) => prefix + id;
+  /** A saved true/false decision. A failed or garbled read is not "no decision". */
+  function readDecision(name: string): boolean {
+    const revision = viewRevision(scope, name);
+    if (revision === null) return false;
+    const flag = revision?.trim();
+    if (flag === "true") return true;
+    if (flag === "false") return false;
+    throw new Error("Queued message storage is unavailable. Try again.");
+  }
   let owner: Promise<string> | undefined;
   return {
     owner() {
@@ -225,20 +234,14 @@ export function followUpStorage(scope: string) {
         throw new Error("Could not remove the queued message. Try again.");
     },
     removalRequested(id: string) {
-      const revision = viewRevision(scope, `follow-up-removed:${id}`);
-      if (revision === undefined)
-        throw new Error("Queued message storage is unavailable. Try again.");
-      return revision === "true";
+      return readDecision(`follow-up-removed:${id}`);
     },
     clearRemoval(id: string) {
       clearView(scope, `follow-up-removed:${id}`);
     },
     /** A row behind an unresolved hand-off waits for its own Send, across restarts. */
     held(id: string) {
-      const revision = viewRevision(scope, `follow-up-held:${id}`);
-      if (revision === undefined)
-        throw new Error("Queued message storage is unavailable. Try again.");
-      return revision === "true";
+      return readDecision(`follow-up-held:${id}`);
     },
     hold(id: string) {
       if (!writeView(scope, `follow-up-held:${id}`, true))
