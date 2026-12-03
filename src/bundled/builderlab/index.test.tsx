@@ -2021,7 +2021,9 @@ it("explains a refused sign-in link in Settings until a later link succeeds", as
     if (url.endsWith("/nostr-identities/current"))
       return ++attempts === 1 ? refused.promise : reply(unlinked);
     // The retry is the communities card's Connect, which now links.
-    if (url.endsWith("/nostr-identities/challenge")) return reply({});
+    // A challenge for another site is never signed.
+    if (url.endsWith("/nostr-identities/challenge"))
+      return reply({ challenge_id: "c", origin: "https://builderlab.example" });
     if (url.endsWith("/nostr-identities/verify"))
       return reply({ identity: { pubkey_hex: viewer } });
     if (url.endsWith("/known-communities/list"))
