@@ -1655,3 +1655,49 @@ it("advertises URL sources and admits a URL request for review", async () => {
   settleRequest(requests, "cancelled");
   await expect(outcome).resolves.toBe("cancelled");
 });
+
+it("matches a live Git offer through the plugin service without acquiring or installing it", async () => {
+  const f = await setupUpdates();
+  try {
+    const updates = (await f.as("example.market")).updates;
+    if (!updates) throw new Error("Expected update capability");
+    const source = { id: "example.notes", ...base, path: "." };
+    expect(updates.matchesGitSource?.(f.token, source)).toBe(true);
+    expect(
+      updates.matchesGitSource?.(f.token, {
+        ...source,
+        repository: "https://EXAMPLE.com:443/team/plugins.git",
+      }),
+    ).toBe(true);
+    for (const change of [
+      { id: "example.other" },
+      { repository: "https://example.com/fork/plugins.git" },
+      { reference: "release" },
+      { path: "other" },
+      { path: undefined },
+      { repository: "https://user:password@example.com/team/plugins.git" },
+      { repository: "https://example.com/team/plugins.git?token=example" },
+      { repository: "file:///tmp/plugins" },
+      { path: "../plugin" },
+    ])
+      expect(
+        updates.matchesGitSource?.(f.token, { ...source, ...change } as never),
+      ).toBe(false);
+    expect(updates.matchesGitSource?.(f.token, null as never)).toBe(false);
+    expect(f.checkGit).toHaveBeenCalledTimes(1);
+    expect(f.requests.snapshot()).toBeUndefined();
+    expect(f.updates.getActiveReview()).toBeUndefined();
+    const queue = updates.queueUpdates([f.token]);
+    expect(queue?.status).toBe("queued");
+    const review = f.updates.startNextReview(f.requests.tryHoldReview);
+    expect(review?.token).toBe(f.token);
+    expect(updates.getQueue(queue?.id ?? "")?.status).toBe("reviewing");
+    expect(f.checkGit).toHaveBeenCalledTimes(1);
+    f.unregister();
+    expect(updates.matchesGitSource?.(f.token, source)).toBe(false);
+  } finally {
+    f.unregister();
+    f.updates.dispose();
+    await Promise.all(f.fibers.map((fiber) => fiber.dispose()));
+  }
+});

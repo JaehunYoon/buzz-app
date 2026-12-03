@@ -2873,3 +2873,151 @@ it.each([false, true])(
     }
   },
 );
+
+it("withdraws source matches on check replacement, expiry, opt-out and provider replacement", async () => {
+  const f = fixture();
+  const updates = createPluginUpdates(f.manager, f.authorize);
+  const bridge = createPluginUpdateCapabilityBridge();
+  const unregister = bridge.register(updates);
+  const capability = bridge.forCaller("example.market");
+  const source = { id: f.plugin.manifest.id, ...gitUpdateSource(f.plugin) };
+  try {
+    await updates.check();
+    const token = capability.getSnapshot().candidates[0]?.token;
+    if (!token) throw new Error("Expected an update");
+    expect(capability.matchesGitSource?.(token, source)).toBe(true);
+    let finish!: (value: ImportPreview) => void;
+    f.checkGit.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const checks = sharedPluginUpdateChecks(f.manager.imports);
+    const checking = checks.check(f.plugin);
+    expect(capability.matchesGitSource?.(token, source)).toBe(false);
+    finish({
+      ...f.preview,
+      candidates: [{ ...f.candidate, revision: "release-c" }],
+    });
+    await checking;
+    const replacementToken = capability.getSnapshot().candidates[0]?.token;
+    if (!replacementToken) throw new Error("Expected replacement offer");
+    expect(replacementToken).not.toBe(token);
+    expect(capability.matchesGitSource?.(token, source)).toBe(false);
+    expect(capability.matchesGitSource?.(replacementToken, source)).toBe(true);
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 3_600_001);
+    expect(capability.matchesGitSource?.(replacementToken, source)).toBe(false);
+    vi.useRealTimers();
+    f.plugin.updateChecks = false;
+    f.set(f.get());
+    expect(capability.matchesGitSource?.(replacementToken, source)).toBe(false);
+    unregister();
+    const replacement = createPluginUpdates(f.manager, f.authorize);
+    const stopReplacement = bridge.register(replacement);
+    expect(capability.matchesGitSource?.(replacementToken, source)).toBe(false);
+    stopReplacement();
+    replacement.dispose();
+  } finally {
+    unregister();
+    updates.dispose();
+  }
+});
+
+it.each(["same", "repository", "reference", "path", "url"] as const)(
+  "matches saved and effective Git locations under a %s managed source",
+  async (change) => {
+    const f = fixture();
+    const configuration = f.get();
+    if (configuration.status !== "ready") throw new Error("Expected catalog");
+    const listed = { id: f.plugin.manifest.id, ...gitUpdateSource(f.plugin) };
+    const effective = {
+      ...listed,
+      ...(change === "repository" && {
+        repository: "https://example.com/managed.git",
+      }),
+      ...(change === "reference" && { reference: "release" }),
+      ...(change === "path" && { path: "dist" }),
+      commit: "a".repeat(40),
+      state: "outdated" as const,
+    };
+    f.preview.candidates = [{ ...f.candidate, path: effective.path }];
+    f.set({
+      ...configuration,
+      managed: {
+        status: "ready",
+        source: "Example",
+        path: "policy",
+        problems: [],
+        plugins: [
+          change === "url"
+            ? {
+                id: listed.id,
+                url: "https://example.com/plugin.json",
+                sha256: "b".repeat(64),
+                state: "outdated",
+              }
+            : effective,
+        ],
+      },
+    });
+    const updates = createPluginUpdates(f.manager, f.authorize);
+    try {
+      await updates.check();
+      const token = updates.capability.getSnapshot().candidates[0]?.token;
+      if (change === "url") {
+        expect(token).toBeUndefined();
+        expect(f.checkGit).not.toHaveBeenCalled();
+        return;
+      }
+      if (!token) throw new Error("Expected managed offer");
+      expect(updates.capability.matchesGitSource?.(token, listed)).toBe(
+        change === "same",
+      );
+      expect(updates.capability.matchesGitSource?.(token, effective)).toBe(
+        change === "same",
+      );
+    } finally {
+      updates.dispose();
+    }
+  },
+);
+
+it("matches normalized SSH locations but not another transport or an ambiguous installation", async () => {
+  const f = fixture();
+  f.plugin.updateSource = {
+    ...gitUpdateSource(f.plugin),
+    repository: "ssh://git@example.com/plugins.git",
+  };
+  const updates = createPluginUpdates(f.manager, f.authorize);
+  try {
+    await updates.check();
+    const token = updates.capability.getSnapshot().candidates[0]?.token;
+    if (!token) throw new Error("Expected update offer");
+    const source = { id: f.plugin.manifest.id, ...gitUpdateSource(f.plugin) };
+    expect(
+      updates.capability.matchesGitSource?.(token, {
+        ...source,
+        repository: "git@example.com:plugins.git",
+      }),
+    ).toBe(true);
+    expect(
+      updates.capability.matchesGitSource?.(token, {
+        ...source,
+        repository: "https://example.com/plugins.git",
+      }),
+    ).toBe(false);
+    const configuration = f.get();
+    if (configuration.status !== "ready") throw new Error("Expected catalog");
+    f.set({
+      ...configuration,
+      catalog: {
+        ...configuration.catalog,
+        plugins: [f.plugin, { ...f.plugin }],
+      },
+    });
+    expect(updates.capability.matchesGitSource?.(token, source)).toBe(false);
+  } finally {
+    updates.dispose();
+  }
+});

@@ -4075,3 +4075,140 @@ installOnlyTest.describe("install-only recommendations", () => {
     },
   );
 });
+
+for (const existing of [false, true]) {
+  test(`a ${existing ? "pre-existing" : "new"} Git install matches the listed location before offering native update review`, async ({
+    page,
+    app,
+  }) => {
+    await page.clock.install();
+    const listed = {
+      id: "example.listed",
+      repository: "https://example.com/plugins.git",
+      reference: "main",
+      path: "dist",
+    };
+    const sample = {
+      path: listed.path,
+      revision: "release-a",
+      manifest: {
+        id: listed.id,
+        name: "Listed plugin",
+        apiVersion: 1,
+        updates: { defaultEnabled: true },
+      },
+      code: `export function apply(ctx) {
+        const updates = ctx.reflect.get("pluginInstaller").updates;
+        window.listedOffer = source => {
+          const candidate = updates.getSnapshot().candidates.find(candidate => candidate.id === ${JSON.stringify(listed.id)});
+          return candidate ? { ...candidate, matched: updates.matchesGitSource(candidate.token, source) } : null;
+        };
+        window.reviewListedOffer = source => {
+          const offer = window.listedOffer(source);
+          return offer?.matched ? updates.queueUpdates([offer.token]) : null;
+        };
+      }`,
+    };
+    if (existing)
+      await page.addInitScript(
+        ({ sample, listed }) => {
+          window.installedPlugins = [
+            {
+              ...sample,
+              source: "external",
+              enabled: true,
+              previous: null,
+              reloadable: false,
+              error: null,
+              updateSource: {
+                repository: listed.repository,
+                reference: listed.reference,
+                path: listed.path,
+              },
+            },
+          ];
+        },
+        { sample, listed },
+      );
+    await nativeImports(page, [sample], {
+      source: listed.repository,
+      warnings: [],
+    });
+    await openPlugins(page, app.origin);
+    if (!existing) {
+      await button(page, "Add").click();
+      await page.getByLabel("Git or GitHub repository").fill(listed.repository);
+      await page.getByLabel("Branch or tag").fill(listed.reference);
+      await button(page, "Find plugins").click();
+      await button(page, "Install plugin").click();
+      await expectOnlySettings(page);
+    }
+    await expect
+      .poll(() => page.evaluate(() => typeof window.listedOffer))
+      .toBe("function");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            window.importCalls.filter(
+              ({ command, args }) =>
+                command === "plugin_import_git" && args?.checkOnly,
+            ).length,
+        ),
+      )
+      .toBe(1);
+    expect(
+      await page.evaluate((listed) => window.listedOffer(listed), listed),
+    ).toBeNull();
+    await closeSettings(page);
+    // Publish release B at the same location without changing the caller's listing.
+    await page.evaluate(() => {
+      window.importCategory = "productivity";
+    });
+    await refreshBackground(page);
+    await expect
+      .poll(() =>
+        page.evaluate((listed) => window.listedOffer(listed)?.matched, listed),
+      )
+      .toBe(true);
+    const offer = await page.evaluate(
+      (listed) => window.listedOffer(listed),
+      listed,
+    );
+    expect(offer.installedRevision).toBe("release-a");
+    expect(offer.candidateRevision).toBe("dist-productivity");
+    const callsBefore = await importCalls(page);
+    for (const change of [
+      { id: "example.other" },
+      { repository: "https://example.com/fork.git" },
+      { reference: "other" },
+      { path: "other" },
+    ])
+      expect(
+        await page.evaluate((source) => window.reviewListedOffer(source), {
+          ...listed,
+          ...change,
+        }),
+      ).toBeNull();
+    expect(await importCalls(page)).toEqual(callsBefore);
+    await dismissUpdateNotice(page, sample.manifest.name);
+    const queue = await page.evaluate(
+      (listed) => window.reviewListedOffer(listed),
+      listed,
+    );
+    expect(queue.items[0].token).toBe(offer.token);
+    const review = page.getByRole("dialog", {
+      name: "Update Listed plugin",
+      exact: true,
+    });
+    await expect(review).toBeVisible();
+    await expect(review).toContainText(listed.repository);
+    expect(
+      (await importCalls(page)).filter(
+        ({ command }) => command === "plugin_import_install",
+      ),
+    ).toHaveLength(existing ? 0 : 1);
+    await button(review, "Close").click();
+    await expect(review).toBeHidden();
+  });
+}

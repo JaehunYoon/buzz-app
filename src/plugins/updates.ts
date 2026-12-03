@@ -1,4 +1,5 @@
 import { gitScope } from "./git-scope";
+import { gitSourceLocation } from "./git-source";
 import { samePluginRelease } from "./same-release";
 import { managedBy } from "./managed";
 import type { PluginManager } from "./manager";
@@ -139,6 +140,21 @@ export type PluginUpdateCapability = Readonly<{
   ownerId: PluginUpdateOwnerId | undefined;
   getSnapshot(): PluginUpdateSnapshot;
   subscribe(listener: () => void): () => void;
+  /**
+   * Read-only match of one live offer against both the saved installation and
+   * effective checked Git location. Missing on older hosts. False also covers
+   * stale, invalid, opted-out or unavailable offers; it never means up to date.
+   * A match permits offering native review, not installing or approving changes.
+   */
+  matchesGitSource?(
+    token: PluginUpdateToken,
+    source: Readonly<{
+      id: string;
+      repository: string;
+      reference: string;
+      path: string;
+    }>,
+  ): boolean;
   /** Explicitly refreshes the one host-retained checker. */
   refresh(): Promise<PluginUpdateSnapshot>;
   /**
@@ -1142,6 +1158,43 @@ export function createPluginUpdates(
   const capability: PluginUpdateCapability = {
     ownerId,
     getSnapshot: readSnapshot,
+    matchesGitSource(token, source) {
+      if (!source || typeof source !== "object" || Array.isArray(source))
+        return false;
+      if (typeof token !== "string" || !isCurrentToken(token)) return false;
+      const update = resolveCandidate(token);
+      if (
+        !update ||
+        update.id !== source.id ||
+        update.candidate?.manifest.id !== source.id
+      )
+        return false;
+      const { configuration } = plugins.snapshot();
+      if (configuration.status !== "ready") return false;
+      const matches = configuration.catalog.plugins.filter(
+        (plugin) => plugin.manifest.id === source.id,
+      );
+      const plugin = matches.length === 1 ? matches[0] : undefined;
+      if (plugin?.source !== "external" || plugin.error !== null) return false;
+      const result = pluginUpdateCheck(
+        observedChecks?.snapshot() ?? {},
+        plugin,
+        update.source,
+      );
+      if (
+        !result ||
+        result.checking ||
+        result.error ||
+        !samePluginRelease(result.release, update.candidate)
+      )
+        return false;
+      const listed = gitSourceLocation(source);
+      return (
+        listed !== undefined &&
+        listed === gitSourceLocation(plugin.updateSource) &&
+        listed === gitSourceLocation(update.source)
+      );
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -1297,6 +1350,8 @@ export function createPluginUpdateCapabilityBridge() {
         return resolve()?.ownerId;
       },
       getSnapshot: () => resolve()?.getSnapshot() ?? unavailable,
+      matchesGitSource: (token, source) =>
+        resolve()?.matchesGitSource?.(token, source) ?? false,
       subscribe(listener) {
         listeners.add(listener);
         return () => listeners.delete(listener);

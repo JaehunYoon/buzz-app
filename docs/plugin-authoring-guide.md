@@ -174,6 +174,24 @@ For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the 
 
 A contributed page can opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged.
 
+### Matching a Git update offer
+
+Newer hosts provide the optional `pluginInstaller.updates.matchesGitSource(token, source)`.
+Pass a candidate token from `updates.getSnapshot()` and `{ id, repository, reference, path }`;
+all source fields are required strings, with `path: "."` for the repository root.
+It reads retained host state without fetching Git or opening a review. It returns `true`
+only while that offer is current and both the installed plugin's saved Git location and
+Buzz's effective checked location match. A managed override to another location does
+not match the original location. Git URLs use the installer's existing normalization;
+SSH and HTTPS locations are not assumed interchangeable.
+
+Subscribe to `updates` before reading, and re-read after invalidation. On a match,
+offer the user `updates.queueUpdates([token])` to open the existing native review.
+Admission still revalidates the token, and the user still reviews source, publisher and
+access changes before installing. A match does not grant consent. A missing method or
+`false` result, including stale, opted-out, failed or unavailable checks, never proves
+the installation is up to date. No installed repository metadata is returned.
+
 ### Installed plugin artifact hash
 
 The optional `pluginInstaller` service has an optional `getInstallationArtifactHash(id)` capability on newer hosts. It returns only the native SHA-256 recorded for that plugin's catalogued revision. The lookup and subscription read catalog state; neither rehashes the current package file, so an `available` result is not a fresh integrity check. The `PluginInstallationArtifactHash` result type is exported from `@buzz/author`:
