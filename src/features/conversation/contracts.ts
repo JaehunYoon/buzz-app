@@ -369,7 +369,10 @@ export type ConversationExtensions = Readonly<{
  * reason, a promise or a throw, passes to the next gate, and the host
  * publishes the message now when no gate decides. A message with a pasted
  * forward is never offered to gates: it publishes at once, and can't be
- * refused. */
+ * refused. A question for an agent that can't reply where it was written,
+ * asked in the viewer's Solo chat with it instead, is offered as that chat's
+ * message: its `channelId` is the Solo chat, which the host makes if a gate
+ * keeps the message, and it has no thread. */
 export type SendGate = Readonly<{
   id: string;
   hold(

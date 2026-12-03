@@ -6,6 +6,7 @@ import { ChatNotStarted } from "../relay/channel-writes";
 import { signedMessageTokenTags } from "./message-tokens";
 import type { ComposerToken } from "./composer-token";
 import {
+  type AskGate,
   askInSolo,
   soloAskMessage,
   soloAskName,
@@ -38,7 +39,11 @@ function fakeSession({
       _ttl?: number,
       named?: boolean,
       _setup?: unknown,
-      options?: { labels?: readonly string[]; about?: string },
+      options?: {
+        labels?: readonly string[];
+        about?: string;
+        admins?: readonly string[];
+      },
     ) => {
       // Confirmed by the relay: private, as every Solo chat starts.
       channels.push({
@@ -69,6 +74,8 @@ function fakeSession({
   );
   // The chips a send is signing, as the real publisher reads them.
   const send = vi.fn((..._args: unknown[]) => signedMessageTokenTags());
+  // Commands this device has queued that the relay hasn't taken yet.
+  const queued: { event: { kind: number; tags: string[][] } }[] = [];
   const session = {
     viewer,
     scope,
@@ -79,8 +86,9 @@ function fakeSession({
       starting: (id: string) => starts.get(id),
     },
     messages: { send },
+    outbox: { snapshot: () => queued },
   } as unknown as Parameters<typeof askInSolo>[0];
-  return { session, channels, start, send };
+  return { session, channels, start, send, queued };
 }
 const ask = (extra: Partial<SoloAsk> = {}): SoloAsk => ({
   agent: { pubkey: agent, name: "Bestie" },
@@ -312,4 +320,99 @@ it("sends the model and effort chosen for the agent, as an ordinary send does", 
   // Without a choice the agent runs with its defaults.
   askInSolo(f.session, ask());
   expect(f.send.mock.lastCall).toHaveLength(3);
+});
+
+it("starts a new chat while a command that changes who can read the old one is still queued", () => {
+  const f = fakeSession();
+  const first = askInSolo(f.session, ask());
+  // Someone is being added to the chat, or it is being opened up: the roster
+  // doesn't show it yet, but the question would go out behind it.
+  for (const kind of [9000, 9001, 9002]) {
+    f.queued.splice(0, f.queued.length, {
+      event: {
+        kind,
+        tags: [
+          ["h", first.channelId],
+          ["p", twin],
+        ],
+      },
+    });
+    const next = askInSolo(f.session, ask());
+    expect(next.reused).toBe(false);
+    expect(next.channelId).not.toBe(first.channelId);
+    // Each replacement is listed; drop it to try the next kind on the first.
+    f.channels.pop();
+  }
+  // What is queued for another chat, or isn't about who reads, changes nothing.
+  f.queued.splice(
+    0,
+    f.queued.length,
+    {
+      event: {
+        kind: 9000,
+        tags: [
+          ["h", bar],
+          ["p", twin],
+        ],
+      },
+    },
+    { event: { kind: 9, tags: [["h", first.channelId]] } },
+  );
+  expect(askInSolo(f.session, ask())).toMatchObject({
+    channelId: first.channelId,
+    reused: true,
+  });
+});
+
+it("makes an agent the viewer owns an Admin of the chat, as any Solo chat they start does", () => {
+  const f = fakeSession();
+  askInSolo(
+    f.session,
+    ask({ agent: { pubkey: agent, name: "Bestie", own: true } }),
+  );
+  expect(f.start.mock.lastCall?.[6]).toMatchObject({ admins: [agent] });
+  // Someone else's agent gets no Admin from the viewer.
+  askInSolo(
+    f.session,
+    ask({ channelId: bar, agent: { pubkey: twin, name: "Other" } }),
+  );
+  expect(f.start.mock.lastCall?.[6]).not.toHaveProperty("admins");
+});
+
+it("shows a gate the question addressed to the chat it is asked in, and sends nothing for one that keeps it", () => {
+  const f = fakeSession();
+  const hold = vi.fn<AskGate>(() => true);
+  const kept = askInSolo(f.session, ask({ threadRootId: root }), hold);
+  expect(kept.held).toBe(true);
+  expect(hold).toHaveBeenCalledOnce();
+  expect(hold.mock.calls[0]?.[0]).toMatchObject({
+    channelId: kept.channelId,
+    text: `Is launch still Thursday?\n\n(Asked from a thread you can’t reply in: buzz://message?channel=${foo}&id=${root}&thread=${root})`,
+    recipients: [agent],
+    references: [],
+    attachments: [],
+    picks: {},
+  });
+  expect(hold.mock.calls[0]?.[0]).not.toHaveProperty("threadRootId");
+  // The chat is made for what the gate publishes later; nothing is sent.
+  expect(f.start).toHaveBeenCalledOnce();
+  expect(f.start.mock.lastCall?.[0]).toBe(kept.channelId);
+  expect(f.send).not.toHaveBeenCalled();
+  // The next ask continues that chat.
+  expect(askInSolo(f.session, ask()).channelId).toBe(kept.channelId);
+});
+
+it("creates and sends nothing when a gate refuses the question, and forgets a chat it saved only on this device", () => {
+  const f = fakeSession();
+  expect(() =>
+    askInSolo(f.session, ask({ channelId: "Legacy Room" }), () => ({
+      refuse: "No secrets.",
+    })),
+  ).toThrow("No secrets.");
+  expect(f.start).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(askInSolo(f.session, ask({ channelId: "Legacy Room" })).reused).toBe(
+    false,
+  );
+  expect(f.start).toHaveBeenCalledOnce();
 });

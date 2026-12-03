@@ -9,11 +9,18 @@ import { messageCopyLink } from "./message-copy";
 import type { ComposerToken } from "./composer-token";
 import type { RunPick } from "../relay/messages";
 import { signMessageTokens } from "./message-tokens";
+import type { OutgoingMessage } from "./outgoing-message";
 
 /** A question for an agent that can't reply where it was written (Viewing
  * only, or not in the channel), asked in your Solo chat with it instead. */
 export type SoloAsk = {
-  agent: { pubkey: string; name: string };
+  agent: {
+    pubkey: string;
+    name: string;
+    /** The viewer owns it (its signed profile says so), so the new chat makes
+     * it an Admin, as any Solo chat the viewer starts with it does. */
+    own?: boolean | undefined;
+  };
   question: string;
   channelId: string;
   channelName: string;
@@ -84,11 +91,32 @@ function privateWith(chat: ChannelSummary, viewer: string, agent: string) {
   );
 }
 
+/** Commands that change who can read a chat: members added or removed, or its
+ * metadata (visibility) edited. */
+const AUDIENCE_KINDS: readonly number[] = [9000, 9001, 9002];
+
+/** A command this device has queued that may change who can read `chat` has
+ * not landed yet, so the roster read from the relay no longer says who will
+ * read what is sent next, and the question would go out behind it. */
+function audienceChanging(
+  outbox: Pick<Outbox, "snapshot"> | undefined,
+  chat: string,
+) {
+  return !!outbox
+    ?.snapshot()
+    .some(
+      (item) =>
+        AUDIENCE_KINDS.includes(item.event.kind) &&
+        item.event.tags.some(([name, value]) => name === "h" && value === chat),
+    );
+}
+
 /** Your Solo chat with `agent` for asks from `channelId`: one you started,
  * still open and private to the two of you, that records this source
  * channel. */
 export function soloAskChat(
-  session: Pick<RelaySession, "channels" | "viewer" | "scope">,
+  session: Pick<RelaySession, "channels" | "viewer" | "scope"> &
+    Partial<Pick<RelaySession, "outbox">>,
   agent: string,
   channelId: string,
 ): ChannelSummary | undefined {
@@ -105,6 +133,7 @@ export function soloAskChat(
         eligibleSolo(chat, viewer) &&
         ownSolo(chat, viewer) &&
         privateWith(chat, viewer, agent) &&
+        !audienceChanging(session.outbox, chat.id) &&
         (label ? !!chat.labels?.includes(label) : chat.id === saved),
     )
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
@@ -188,6 +217,12 @@ export function questionOutcome(
   });
 }
 
+/** What a send gate answers for a message: it keeps it, refuses it, or lets it
+ * through (see `SendGate`). */
+export type AskGate = (
+  message: OutgoingMessage,
+) => boolean | Readonly<{ refuse: string }>;
+
 /**
  * Asks `ask.agent` in your Solo chat with it for this channel: the one an
  * earlier ask from here started, or a new one when that chat is gone,
@@ -199,6 +234,12 @@ export function questionOutcome(
  * `delivery()` settles with the question's own outcome once the chat is ready
  * (rejecting as `ready` does). Throws, without creating or sending, when
  * nothing can be asked.
+ *
+ * `gate` sees the question as it would go out: addressed to the Solo chat it
+ * is asked in (the chat's id is known before it exists), never to the source
+ * channel, where nothing here may publish it. A refusal throws, creating
+ * nothing. When it keeps the question (`held`), the chat is still made, so a
+ * message the gate publishes later has somewhere to land, but nothing is sent.
  */
 export function askInSolo(
   session: Pick<
@@ -206,9 +247,11 @@ export function askInSolo(
     "channels" | "channelWrites" | "messages" | "outbox" | "viewer" | "scope"
   >,
   ask: SoloAsk,
+  gate?: AskGate,
 ): {
   channelId: string;
   reused: boolean;
+  held: boolean;
   ready: Promise<void>;
   delivery: () => Promise<QuestionOutcome>;
 } {
@@ -228,20 +271,30 @@ export function askInSolo(
       `Your Solo chat with ${ask.agent.name} is still starting. Ask again once it’s ready. Your draft is kept.`,
     );
   const channelId = existing?.id ?? crypto.randomUUID();
+  const picks = ask.pick ? { [ask.agent.pubkey]: ask.pick } : {};
+  const label = askLabel(ask.channelId);
+  const key = askKey(ask.agent.pubkey, ask.channelId);
+  // A source channel id a label can't hold is saved before the chat starts.
+  if (!existing && !label && !writeView(session.scope, key, channelId))
+    throw new Error(
+      "This chat couldn’t be saved on this device. Your draft is kept.",
+    );
+  const answer = gate?.({
+    channelId,
+    text,
+    recipients: [ask.agent.pubkey],
+    references: [],
+    attachments: [],
+    picks,
+    ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
+  });
+  if (answer && answer !== true) {
+    if (!existing && !label) writeView(session.scope, key, null);
+    throw new Error(answer.refuse);
+  }
+  const held = answer === true;
   let ready = Promise.resolve();
   if (!existing) {
-    const label = askLabel(ask.channelId);
-    if (
-      !label &&
-      !writeView(
-        session.scope,
-        askKey(ask.agent.pubkey, ask.channelId),
-        channelId,
-      )
-    )
-      throw new Error(
-        "This chat couldn’t be saved on this device. Your draft is kept.",
-      );
     // The chat lists at once and the question goes out behind its create.
     ({ ready } = session.channelWrites.start(
       channelId,
@@ -251,9 +304,24 @@ export function askInSolo(
       // Named on purpose, so a first-message title never replaces it.
       true,
       undefined,
-      { ...(label ? { labels: [label] } : {}), about: soloAskAbout(ask) },
+      {
+        ...(label ? { labels: [label] } : {}),
+        about: soloAskAbout(ask),
+        // Any Solo chat the viewer starts makes an agent they own an Admin,
+        // and holds its first message until that is done.
+        ...(ask.agent.own ? { admins: [ask.agent.pubkey] } : {}),
+      },
     ));
   }
+  if (held)
+    return {
+      channelId,
+      reused: !!existing,
+      held,
+      ready,
+      delivery: () =>
+        ready.then(() => ({ status: "delivered" }) as QuestionOutcome),
+    };
   const question = signMessageTokens(ask.tokens ?? [], () =>
     ask.pick
       ? session.messages.send(
@@ -263,13 +331,14 @@ export function askInSolo(
           [],
           undefined,
           [],
-          { [ask.agent.pubkey]: ask.pick },
+          picks,
         )
       : session.messages.send(channelId, text, [ask.agent.pubkey]),
   );
   return {
     channelId,
     reused: !!existing,
+    held,
     ready,
     delivery: () => ready.then(() => questionOutcome(session.outbox, question)),
   };

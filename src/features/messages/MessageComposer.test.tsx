@@ -2112,6 +2112,7 @@ async function mountUploadComposer(
     options.publish ??
       (async (_event: RelayEvent, _signal?: AbortSignal) => {}),
   );
+  const adminPublish = vi.fn(async (_event: RelayEvent) => {});
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
@@ -2269,6 +2270,15 @@ async function mountUploadComposer(
         sign,
         publish,
       },
+      // A Solo chat makes an agent its owner owns an Admin once it exists.
+      ...(options.soloChats
+        ? {
+            memberAdministration: {
+              sign: async (template: EventTemplate) => signed(viewer, template),
+              publish: adminPublish,
+            },
+          }
+        : {}),
     },
     { outboxStorage: { load: () => [], save() {} } },
   );
@@ -2359,6 +2369,7 @@ async function mountUploadComposer(
     uploadCalls,
     sign,
     publish,
+    adminPublish,
     otherMembership,
     retargetChannel: (id: string) => {
       destination = id;
@@ -3760,24 +3771,51 @@ describe("a Solo ask and the composer's send gates", () => {
         ),
     );
 
-  it("leaves a message a gate holds to that gate: no chat, no question", async () => {
-    const hold = vi.fn<SendGate["hold"]>(() => true);
+  it("hands a gate the question addressed to its Solo chat, and a message it keeps lands there, not in the channel", async () => {
+    const kept: OutgoingMessage[] = [];
+    let from: RelaySession | undefined;
+    const hold = vi.fn<SendGate["hold"]>((message, session) => {
+      kept.push(message);
+      from = session;
+      return true;
+    });
     const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
     await w.ask("are we still on for Thursday?");
     await waitFor(() => expect(hold).toHaveBeenCalledOnce());
     // The plugin owns the message now, so the draft is cleared as sent.
     await waitFor(() => expect(w.h.input()).toHaveValue(""));
-    expect(hold.mock.calls[0]?.[0]).toMatchObject({
-      channelId: "channel",
-      text: expect.stringContaining("are we still on for Thursday?"),
+    const [message] = kept;
+    // Not the source channel, where a plugin that publishes it would post it
+    // for everyone there: the chat the user chose to ask in.
+    expect(message?.channelId).not.toBe("channel");
+    expect(message).toMatchObject({
+      text: expect.stringMatching(
+        /^are we still on for Thursday\?[\s\S]*buzz:\/\/channel\/channel/,
+      ),
       recipients: [w.honey.pubkey],
       references: [],
       attachments: [],
     });
-    await act(async () => {});
-    expect(created(w)).toBe(0);
+    expect(message).not.toHaveProperty("threadRootId");
+    expect(message).not.toHaveProperty("parentId");
+    // The gate keeps the question, so nothing is sent, but its chat is made
+    // for the message to land in.
+    await waitFor(() => expect(created(w)).toBe(1));
     expect(questions(w)).toEqual([]);
     expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    const create = w.h.sign.mock.calls.find(([e]) => e.kind === 9007)?.[0];
+    expect(create?.tags).toContainEqual(["h", message?.channelId]);
+    // Published later, as a plugin does with what it kept.
+    await publishOutgoing(from as RelaySession, message as OutgoingMessage);
+    const published = () =>
+      w.h.sign.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === 9);
+    await waitFor(() => expect(published()).toHaveLength(1));
+    const posted = published();
+    expect(posted[0]?.tags).toContainEqual(["h", message?.channelId]);
+    expect(posted[0]?.tags).not.toContainEqual(["h", "channel"]);
+    expect(posted[0]?.content).toContain("are we still on for Thursday?");
   });
 
   it("keeps the draft, with the reason, when a gate refuses it: no chat, no question", async () => {
@@ -3811,7 +3849,7 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(questions(w)).toHaveLength(1);
   });
 
-  it("hands a gate the thread, reply, video time and chips of the message, as an ordinary send does", async () => {
+  it("hands a gate the question as sent: with its video time and thread link, but no thread of its own", async () => {
     const url = `https://relay.example.test/media/${"c".repeat(64)}.mp4`;
     const hold = vi.fn<SendGate["hold"]>(() => true);
     const w = await mountViewingOnlyHoney({
@@ -3823,15 +3861,19 @@ describe("a Solo ask and the composer's send gates", () => {
     });
     await w.ask("what happens here?");
     await waitFor(() => expect(hold).toHaveBeenCalledOnce());
-    expect(hold.mock.calls[0]?.[0]).toMatchObject({
-      channelId: "channel",
-      threadRootId: root,
-      parentId: parent,
-      mediaTarget: url,
-      text: expect.stringMatching(/^⏱ 1:23 — what happens here\?/),
-      recipients: [w.honey.pubkey],
-    });
-    expect(created(w)).toBe(0);
+    const message = hold.mock.calls[0]?.[0];
+    // The Solo chat has no thread to reply in, so nothing of the source
+    // thread is left for a plugin to publish into.
+    expect(message?.channelId).not.toBe("channel");
+    expect(message).not.toHaveProperty("threadRootId");
+    expect(message).not.toHaveProperty("parentId");
+    expect(message).not.toHaveProperty("mediaTarget");
+    expect(message?.text).toMatch(/^⏱ 1:23 — what happens here\?/);
+    // The question still names the message it was aimed at.
+    expect(message?.text).toContain(
+      `buzz://message?channel=channel&id=${parent}&thread=${root}`,
+    );
+    expect(message?.recipients).toEqual([w.honey.pubkey]);
   });
 });
 
@@ -3880,6 +3922,32 @@ describe("a Solo question the relay refused to start a chat for", () => {
       },
     };
   };
+
+  it("keeps the question from local agents until the relay has made the chat", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    // What an agent running on this device would be woken by.
+    const heard = vi.fn<(batch: { events: readonly RelayEvent[] }) => void>();
+    w.h.owner.session.subscribeLive(heard, { replay: true });
+    const hearsQuestion = () =>
+      heard.mock.calls.some(([batch]) =>
+        batch.events.some(
+          (event) =>
+            event.kind === 9 &&
+            event.content.includes("are we still on for Thursday?"),
+        ),
+      );
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // Its chat is still pending: a refusal would withdraw the question, and
+    // an agent that already acted on it could not be taken back.
+    await act(async () => {});
+    expect(w.question()).toBeDefined();
+    expect(hearsQuestion()).toBe(false);
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    expect(hearsQuestion()).toBe(false);
+  });
 
   it("flushes typing in a composer mounted since, so the question never goes over it", async () => {
     const relay = refusing();

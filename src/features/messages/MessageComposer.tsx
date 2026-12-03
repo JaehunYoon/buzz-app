@@ -4005,48 +4005,33 @@ function Composer({
                 reportConflict();
                 return;
               }
-              // The ordinary send's gates see the message as it would have gone
-              // to this channel or thread, before any chat exists: one that
-              // keeps it owns it from here, and a refusal sends nothing and
-              // leaves the draft as it is.
-              const gate = heldBySendGate(
-                extensions?.sendGates,
-                {
-                  channelId,
-                  ...(threadRootId
-                    ? { threadRootId: sourceRootId ?? threadRootId }
-                    : {}),
-                  ...(threadRootId && replyParentId
-                    ? { parentId: replyParentId }
-                    : {}),
-                  text: content,
-                  recipients,
-                  references,
-                  attachments: [],
-                  picks: picksFor(recipients),
-                  ...(threadRootId && mediaTargetUrl
-                    ? { mediaTarget: mediaTargetUrl }
-                    : {}),
-                  ...(tokens.length ? { tokens } : {}),
-                },
+              // The ordinary send's gates see the question as it goes out:
+              // addressed to the Solo chat it is asked in, not to this
+              // channel or thread, where nothing may publish it. One that
+              // keeps it owns it from here (its chat is made for it to land
+              // in), and a refusal sends nothing and leaves the draft as it is.
+              const asked = askInSolo(
                 relaySession,
+                {
+                  agent: {
+                    pubkey: agent.pubkey,
+                    name: agent.name,
+                    own: agent.own,
+                  },
+                  question: content,
+                  channelId,
+                  channelName: here.name,
+                  ...(threadRootId ? { threadRootId } : {}),
+                  ...(replyParentId ? { replyParentId } : {}),
+                  ...(tokens.length ? { tokens } : {}),
+                  // The model and effort chosen for this agent go with it.
+                  ...(capturedRunPicks[agent.pubkey]
+                    ? { pick: capturedRunPicks[agent.pubkey] }
+                    : {}),
+                },
+                (message) =>
+                  heldBySendGate(extensions?.sendGates, message, relaySession),
               );
-              if (gate && gate !== true) throw new Error(gate.refuse);
-              const asked = gate
-                ? undefined
-                : askInSolo(relaySession, {
-                    agent: { pubkey: agent.pubkey, name: agent.name },
-                    question: content,
-                    channelId,
-                    channelName: here.name,
-                    ...(threadRootId ? { threadRootId } : {}),
-                    ...(replyParentId ? { replyParentId } : {}),
-                    ...(tokens.length ? { tokens } : {}),
-                    // The model and effort chosen for this agent go with it.
-                    ...(capturedRunPicks[agent.pubkey]
-                      ? { pick: capturedRunPicks[agent.pubkey] }
-                      : {}),
-                  });
               // The question moved to the Solo chat, or to the gate that kept
               // it; clear it like a send.
               const handed = {
@@ -4065,9 +4050,6 @@ function Composer({
               finishDraft(handed);
               // As for a send, the video time ends with the comment.
               clearMediaTime?.();
-              // A gate that kept it publishes it later, to this thread, where
-              // the reply it answers is retired as it lands.
-              if (!asked) return;
               // The question names the reply it was aimed at, so, as for a
               // send, the draft no longer aims at it.
               const aimedAt =
@@ -4092,6 +4074,8 @@ function Composer({
                 : undefined;
               void asked.delivery().then(
                 (outcome) => {
+                  // A gate that kept it owns what becomes of it.
+                  if (asked.held) return;
                   if (outcome.status === "delivered")
                     notify(
                       `Asked ${agent.name} in your Solo chat from #${here.name}.`,
