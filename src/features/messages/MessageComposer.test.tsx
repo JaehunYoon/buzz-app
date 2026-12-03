@@ -138,6 +138,7 @@ import { profileTarget } from "../profiles/target";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { setRememberAgentsPreference } from "./mention-preferences";
 import * as composerForward from "./ComposerForward";
+import * as chatLinkSharing from "./useChatLinkSharing";
 import * as modelStorage from "./solo-model-picks-storage";
 import { forgetSoloModelPicks } from "./solo-model-picks";
 import { setSendWithModEnterPreference } from "./send-key-preference";
@@ -20445,3 +20446,105 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+it("confirms a forward's relay-hosted emoji only after sharing approval, so a deletion meanwhile is refused", async () => {
+  const row = {
+    id: "c".repeat(64),
+    channelId: "channel",
+    authorId: first.pubkey,
+    content: "Cheers :party:",
+    emoji: [{ shortcode: "party", url: "https://relay.example/media/p.gif" }],
+  } as unknown as ChannelMessage;
+  const loadForward = composerForward.useComposerForward;
+  const forwardHook = vi
+    .spyOn(composerForward, "useComposerForward")
+    .mockImplementation((...args) => ({
+      ...loadForward(...args),
+      row: row as ReturnType<typeof loadForward>["row"],
+      name: "Author",
+      problem: undefined,
+      blocked: false,
+    }));
+  onTestFinished(() => forwardHook.mockRestore());
+  const approval = deferred<boolean>();
+  const prepare = vi.fn(() => approval.promise);
+  const sharing = vi
+    .spyOn(chatLinkSharing, "useChatLinkSharing")
+    .mockReturnValue({ prepare, dialog: null } as unknown as ReturnType<
+      typeof chatLinkSharing.useChatLinkSharing
+    >);
+  onTestFinished(() => sharing.mockRestore());
+  const link = "[Session: PR 45 fixes](buzz://channel/session-id)";
+  writeView("scope", "draft:channel", {
+    text: `See ${link}`,
+    recipients: [],
+    forward: {
+      version: 1,
+      origin: "https://another.example",
+      channelId: "channel",
+      id: "c".repeat(64),
+    },
+  });
+  onTestFinished(() => {
+    writeView("scope", "draft:channel", null);
+  });
+  const h = mount();
+  // The relay's catalog: the set exists until it is deleted below.
+  let published = true;
+  let seen = true;
+  let catalog: object = { status: "ready", entries: [], verifiedAt: 0 };
+  const listeners = new Set<() => void>();
+  const verify = vi.fn(async (_fresh?: boolean) => {
+    seen = published;
+    catalog = { status: "ready", entries: [], verifiedAt: Date.now() };
+    for (const listener of [...listeners]) listener();
+  });
+  const forward = vi.fn((): string => {
+    if (!seen)
+      throw new Error(
+        "This message contains a custom emoji that was removed, so it can’t be forwarded. Copy its link instead.",
+      );
+    return "forward-id";
+  });
+  const solo = {
+    id: "session-id",
+    name: "PR 45 fixes",
+    channelType: "solo" as const,
+  };
+  // Stable, as the store contract requires.
+  const listed = {
+    status: "ready" as const,
+    channels: [{ id: "channel", members: [first.pubkey] }, solo],
+  };
+  Object.assign(h.session, {
+    emoji: {
+      ...h.session.emoji,
+      snapshot: () => catalog,
+      subscribe(listener: () => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      verify,
+    },
+    channels: {
+      ...h.session.channels,
+      get: () => undefined,
+      list: () => listed,
+    },
+  });
+  Object.assign(h.session.messages, {
+    forward,
+    forwardChecksEmoji: () => true,
+  });
+  // Pick up the listed chats.
+  h.remount();
+  h.submit();
+  await waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+  // While sharing approval is open, Send has not checked yet.
+  expect(verify).not.toHaveBeenCalledWith(true);
+  published = false;
+  await act(async () => approval.resolve(true));
+  await waitFor(() => expect(forward).toHaveBeenCalled());
+  expect(verify).toHaveBeenCalledWith(true);
+  expect(forward.mock.results[0]?.type).toBe("throw");
+});

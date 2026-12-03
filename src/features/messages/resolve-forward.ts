@@ -19,13 +19,12 @@ export function prepareForwardSource(
 }
 
 /** Resolve in the owning authorized session, including for detached composers.
- * `emojiTimeoutMs` bounds the custom emoji check for a caller whose signal
- * never aborts; without it the check waits for its result. */
+ * `send` resolves for a Send: see confirmForwardEmoji. */
 export async function resolveForward(
   session: RelaySession,
   value: ForwardReference,
   signal: AbortSignal,
-  emojiTimeoutMs?: number,
+  send = false,
 ) {
   const reference = forwardReference(value);
   if (
@@ -87,13 +86,7 @@ export async function resolveForward(
     );
     // A detached composer keeps this one answer, so settle the custom emoji
     // check first rather than returning a transient "checking".
-    await confirmForwardEmoji(
-      session,
-      prepared.row,
-      name,
-      signal,
-      emojiTimeoutMs,
-    );
+    await confirmForwardEmoji(session, prepared.row, name, signal, send);
     return {
       row: prepared.row,
       name,
@@ -112,19 +105,28 @@ export async function resolveForward(
 }
 export type ResolvedForward = Awaited<ReturnType<typeof resolveForward>>;
 
+/** How long a Send waits for its own catalog read before refusing with a
+ * retryable message. */
+export const SEND_EMOJI_CHECK_MS = 15_000;
 /** Before a forward is admitted or previewed: when it carries relay-hosted
  * custom emoji (the same test the send guard applies), confirm the catalog
- * with a fresh read. Externally hosted emoji never wait on it. */
+ * with a fresh read. Externally hosted emoji never wait on it. A `send` check
+ * uses a read started for it, never one already in flight from a preview,
+ * and is bounded so a Send never hangs. */
 export function confirmForwardEmoji(
   session: RelaySession,
   row: ChannelMessage,
   authorName: string,
   signal: AbortSignal,
-  timeoutMs?: number,
+  send = false,
 ): Promise<void> {
   signal.throwIfAborted();
   return session.messages.forwardChecksEmoji(row, authorName)
-    ? settleEmojiCheck(session, signal, timeoutMs)
+    ? settleEmojiCheck(
+        session,
+        signal,
+        send ? { timeoutMs: SEND_EMOJI_CHECK_MS, fresh: true } : {},
+      )
     : Promise.resolve();
 }
 /** Verify the community emoji catalog, then wait until this check confirms
@@ -132,11 +134,12 @@ export function confirmForwardEmoji(
  * No deadline by default: a detached composer keeps this one answer, so it
  * waits for the late result rather than caching a timeout; unmount or a new
  * paste aborts. A `timeoutMs` deadline resolves with the check unsettled, so
- * forwardProblem reports "checking". Resolves either way. */
+ * forwardProblem reports "checking". `fresh` starts a read for this check
+ * rather than joining one in flight. Resolves either way unless aborted. */
 export async function settleEmojiCheck(
   session: RelaySession,
   signal: AbortSignal,
-  timeoutMs?: number,
+  { timeoutMs, fresh = false }: { timeoutMs?: number; fresh?: boolean } = {},
 ) {
   const emoji = session.emoji;
   // verify() withdraws earlier confirmations, so any confirmation seen after
@@ -152,7 +155,7 @@ export async function settleEmojiCheck(
     );
   };
   signal.throwIfAborted();
-  void emoji.verify();
+  void emoji.verify(fresh);
   if (settled()) return;
   await new Promise<void>((resolve) => {
     const done = () => {

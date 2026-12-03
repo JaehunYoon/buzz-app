@@ -312,13 +312,14 @@ export function createEmojiDirectory(
     /** Before a forward relies on forwardEmoji: withdraw every earlier
      * confirmation and confirm the catalog with a new complete foreground
      * read, so a set deleted since another forward checked cannot pass.
-     * Another forward's read still in flight is shared; any other read is
-     * superseded. Call it from effects or events, never render. A failure
-     * stays in the snapshot; a transient one retries under the catalog's
-     * backoff. */
-    verify(): Promise<void> {
+     * Another forward's read still in flight is shared unless `fresh`: a
+     * Send needs a read started after it, since one already out may predate
+     * a deletion. Any other read is superseded. Call it from effects or
+     * events, never render. A failure stays in the snapshot; a transient one
+     * retries under the catalog's backoff. */
+    verify(fresh = false): Promise<void> {
       if (closed || limited) return Promise.resolve();
-      if (pending && pendingVerify) return pending;
+      if (pending && pendingVerify && !fresh) return pending;
       if (snapshot.verifiedAt !== undefined) publish({ verifiedAt: undefined });
       return load("foreground", true);
     },

@@ -82,11 +82,9 @@ it("queued follow-up: gives up after its bound and lets forwardProblem report", 
   vi.useFakeTimers();
   try {
     const { session } = catalog();
-    const settled = settleEmojiCheck(
-      session,
-      new AbortController().signal,
-      1000,
-    );
+    const settled = settleEmojiCheck(session, new AbortController().signal, {
+      timeoutMs: 1000,
+    });
     vi.advanceTimersByTime(1000);
     await expect(settled).resolves.toBeUndefined();
   } finally {
@@ -165,4 +163,16 @@ it("a forward with only externally hosted emoji never waits on the catalog", asy
   emoji.change(ready());
   await waiting;
   expect(done).toBe(true);
+});
+it("a Send's check starts its own read, even while a preview read is out", async () => {
+  const { emoji, session } = catalog();
+  Object.assign(session, { messages: { forwardChecksEmoji: () => true } });
+  void confirmForwardEmoji(
+    session,
+    {} as ChannelMessage,
+    "Author",
+    new AbortController().signal,
+    true,
+  );
+  expect(emoji.verify).toHaveBeenCalledWith(true);
 });

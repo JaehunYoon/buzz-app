@@ -1309,3 +1309,25 @@ it("verify supersedes a passive read already in flight", async () => {
   await verified;
   expect(directory.forwardEmoji()).toEqual({ state: "ready", urls: [] });
 });
+it("a Send's fresh verify never joins a preview read that began before a deletion", async () => {
+  const resolvers: ((events: RelayEvent[]) => void)[] = [];
+  const reader = {
+    read: vi.fn(
+      () => new Promise<RelayEvent[]>((resolve) => resolvers.push(resolve)),
+    ),
+  };
+  const directory = createEmojiDirectory(reader);
+  owners.push(directory);
+  // The preview's read goes out while the set still exists.
+  const preview = directory.queries.verify();
+  // The member deletes the set; then Send checks.
+  const send = directory.queries.verify(true);
+  expect(reader.read).toHaveBeenCalledTimes(2);
+  // The older read still returns the deleted set: it cannot confirm Send.
+  resolvers[0]?.([set(member, 1, [["emoji", "party", "https://a.test/m"]])]);
+  await preview;
+  expect(directory.forwardEmoji()).toEqual({ state: "checking" });
+  resolvers[1]?.([]);
+  await send;
+  expect(directory.forwardEmoji()).toEqual({ state: "ready", urls: [] });
+});

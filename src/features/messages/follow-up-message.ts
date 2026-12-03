@@ -30,7 +30,7 @@ export function followUpMessage(
           session,
           message.forward,
           new AbortController().signal,
-          15_000,
+          true,
         );
       const channel = await session.channelWrites.refreshMembership(
         message.channelId,

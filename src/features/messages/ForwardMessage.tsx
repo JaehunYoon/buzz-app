@@ -513,7 +513,7 @@ function ForwardMessageDialog({
             forwardRow,
             authorName,
             controller.signal,
-            15_000,
+            true,
           );
           controller.signal.throwIfAborted();
           validateRecipient();
