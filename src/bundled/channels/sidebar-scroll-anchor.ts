@@ -182,7 +182,9 @@ function capturePointerRows(
               offset: layoutTop(row, row.getBoundingClientRect()) - top,
               fallback: false,
               hovered: row === hit,
-              ...(row === hit ? { painted: rect.top - top } : {}),
+              ...(row === hit && !row.closest("[data-moving]")
+                ? { painted: rect.top - top }
+                : {}),
             },
           ]
         : [],
@@ -269,7 +271,10 @@ export function sidebarScrollAnchor(
     offset: number;
     fallback: boolean;
     hovered?: boolean;
-    /** Where the hovered row is painted, which differs from its slot in a slide. */
+    /**
+     * Where the hovered row was painted when it was sampled at rest. A row
+     * first sampled in the middle of a slide has none, and holds its slot.
+     */
     painted?: number;
   }[] = [];
   let slideFrame = 0;
@@ -384,6 +389,11 @@ export function sidebarScrollAnchor(
   }
 
   function capture() {
+    // A pointer that moves inside its row during a slide keeps that row's hold.
+    const tracked =
+      viewport.scrollTop === scrollTop
+        ? anchors.find(({ painted }) => painted !== undefined)
+        : undefined;
     scrollTop = viewport.scrollTop;
     anchors = [];
     pointerBand = undefined;
@@ -398,6 +408,14 @@ export function sidebarScrollAnchor(
         : undefined;
     if (hovered) {
       anchors = hovered.anchors;
+      const held = anchors.find((anchor) => anchor.hovered);
+      if (
+        held &&
+        held.painted === undefined &&
+        tracked?.painted !== undefined &&
+        held.row === tracked.row
+      )
+        held.painted = tracked.painted;
       pointerBand = hovered.band;
       return;
     }
@@ -482,8 +500,10 @@ export function sidebarScrollAnchor(
                   shift: rowTop - top - offset,
                   // A sliding row is painted away from its slot.
                   paintedShift:
-                    painted === undefined ? 0 : rect.top - top - painted,
-                  sliding: rect.top !== rowTop,
+                    painted === undefined
+                      ? rowTop - top - offset
+                      : rect.top - top - painted,
+                  sliding: painted !== undefined && rect.top !== rowTop,
                   offset,
                   rowTop,
                   height: rect.height,

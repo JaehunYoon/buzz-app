@@ -468,6 +468,7 @@ test("a resting pointer stays on its Team row while the row slides to a new slot
   expect(await under()).toBe("6");
 
   // The row changes places with the row above it. Hold both slides halfway.
+  // WebKit keeps whole scroll offsets, so the row can sit one pixel off.
   await sidebar.evaluate((viewport) => {
     const observer = new MutationObserver(() => {
       const moving = [...viewport.querySelectorAll("[data-moving]")];
@@ -492,7 +493,7 @@ test("a resting pointer stays on its Team row while the row slides to a new slot
   await expect(moving).toHaveCount(2);
   await settle(page);
   expect(await under()).toBe("6");
-  expect(Math.abs((await top()) - box.y)).toBeLessThan(1);
+  expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
 
   await sidebar.evaluate((viewport) => {
     for (const row of viewport.querySelectorAll("[data-moving]")) {
@@ -503,7 +504,7 @@ test("a resting pointer stays on its Team row while the row slides to a new slot
   await settle(page);
   await expect(sidebar.locator("[data-row]").nth(5)).toHaveText("Row 6");
   expect(await under()).toBe("6");
-  expect(Math.abs((await top()) - box.y)).toBeLessThan(1);
+  expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
 });
 
 test("a user scroll before contributed rows arrive cancels their reveal", async ({
