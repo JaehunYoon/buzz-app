@@ -32,6 +32,12 @@ test("See all slides to a card's subnav and back", async ({ page, app }) => {
   const box = await seeAll.boundingBox();
   expect(box.y).toBeGreaterThanOrEqual(lastRow.y + lastRow.height - 1);
 
+  // The page shares the list's frame, so its card sits where the list's
+  // first card sits at rest.
+  const firstCard = await list(page)
+    .locator("[data-sidebar-card]")
+    .first()
+    .boundingBox();
   await list(page).evaluate((element) => {
     element.scrollTop = 40;
   });
@@ -43,6 +49,12 @@ test("See all slides to a card's subnav and back", async ({ page, app }) => {
   await expect(back).toBeFocused();
   await expect(subnav.locator("[data-card-row]")).toHaveCount(total);
   await expect(list(page)).toHaveJSProperty("inert", true);
+  await expect
+    .poll(async () => {
+      const box = await subnav.boundingBox();
+      return [box.x, box.y, box.width].map(Math.round);
+    })
+    .toEqual([firstCard.x, firstCard.y, firstCard.width].map(Math.round));
 
   // Escape goes back, focus returns, and the list kept its place.
   await page.keyboard.press("Escape");

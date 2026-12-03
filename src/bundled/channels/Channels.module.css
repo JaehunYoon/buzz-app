@@ -1239,17 +1239,13 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 .sheetHost:empty {
   display: none;
 }
-/* A card's subnav: the card itself, filling the list it slides in over.
-   SidebarSectionSheet slides it, and the list aside. Its own surface, corners
-   and padding come from the sidebar card rule in components.css. */
-.sectionSheet {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
+/* A card's page: the card itself, filling the list's second page
+   (SidebarListPage), with the card's own surface and padding. */
+.cardPage {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-width: 0;
-  padding: var(--space-1) var(--space-2);
 }
 /* The subnav's name is its back button, led by a back chevron. */
 .subnavBack {
@@ -1263,7 +1259,7 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 .unreadEdge:has(~ .sheetHost:not(:empty)) {
   visibility: hidden;
 }
-.sectionSheetRows {
+.cardPageRows {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
