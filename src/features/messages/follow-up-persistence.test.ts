@@ -5226,3 +5226,115 @@ it("sends the original when an edit is cancelled after its row write failed", as
   await releasesSettled(scope);
   expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Remember this"]);
 });
+
+it("makes the original sendable when storage recovers after cancelling a refused edit", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const storage = followUpStorage(scope);
+  const edit = h.queue.edit(id);
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  let consulted = false;
+  const write = Storage.prototype.setItem;
+  const outage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key && consulted)
+        throw new Error("queue storage unavailable");
+      return write.call(this, name, value);
+    });
+  try {
+    await expect(
+      edit.save("An edit", () => {
+        consulted = true;
+        return { refuse: "Refused." };
+      }),
+    ).rejects.toThrow();
+    edit.cancel();
+    await storage.lock(id, async () => {});
+  } finally {
+    outage.mockRestore();
+  }
+  h.finish();
+  await releasesSettled(scope);
+  if (!h.send.mock.calls.length) h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+});
+
+it("recovers the queued original when storage recovers after cancelling", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  let failWrite = false;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && failWrite) {
+        throw new Error("Transient storage failure");
+      }
+      return setItem.call(this, key, value);
+    });
+  const refuse = () => {
+    failWrite = true;
+    return { refuse: "Not in this chat." };
+  };
+  try {
+    let error: unknown;
+    await edit.save("Edited version", refuse).catch((reason) => {
+      error = reason;
+    });
+    expect(error).toBeInstanceOf(Error);
+    edit.cancel();
+    await followUpStorage(scope).lock(id, async () => {});
+  } finally {
+    fault.mockRestore();
+  }
+  h.finish();
+  h.queue.sendNow(id);
+  await releasesSettled(scope);
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Remember this"]);
+});
+
+it("edits the original again after a cancel left its mark while storage was failing", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  let failWrite = false;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && failWrite)
+        throw new Error("Transient storage failure");
+      return setItem.call(this, key, value);
+    });
+  try {
+    await expect(
+      edit.save("Edited version", () => {
+        failWrite = true;
+        return { refuse: "Not in this chat." };
+      }),
+    ).rejects.toThrow();
+    edit.cancel();
+    await followUpStorage(scope).lock(id, async () => {});
+  } finally {
+    fault.mockRestore();
+  }
+  // Still marked in storage, so other windows won't send it meanwhile.
+  expect(followUpStorage(scope).load()[0]?.sending).toBe(true);
+  await h.queue.edit(id).save("Second try", () => false);
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    id,
+    text: "Second try",
+  });
+  expect(followUpStorage(scope).load()[0]?.sending).toBeUndefined();
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Second try"]);
+});

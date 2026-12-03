@@ -112,6 +112,24 @@ function createQueue(session: RelaySession) {
   // Rows a send gate took from an edit. The gate delivers them; until their
   // saved copy is gone, this window never sends or shows them again.
   const gateOwned = new Set<string>();
+  /**
+   * Rows this window marked as handed off for an edit that no gate took, so
+   * the mark is not a send. Kept past the edit, until a write under the row
+   * lock clears it: a cancel or failed save while storage is failing leaves
+   * the original queued here, and other windows still won't send it.
+   */
+  const ownMarks = new Set<string>();
+  /** Clears this window's leftover edit mark; call under the row's lock. */
+  function clearOwnMark(id: string) {
+    if (!storage || !ownMarks.has(id) || gateOwned.has(id)) return;
+    if (storage.isSending(id)) storage.sending(id, false);
+    ownMarks.delete(id);
+  }
+  /** The saved row is marked handed off by something other than this
+   * window's own edit. */
+  function savedSending(id: string) {
+    return !!storage && !ownMarks.has(id) && storage.isSending(id);
+  }
   // Persist completion of our handoffs so other windows can recognize it.
   const handoffs = new Map<string, FollowUpHandoff>();
   const settlingHandoffs = new Set<string>();
@@ -311,7 +329,8 @@ function createQueue(session: RelaySession) {
           entry.sending =
             !entry.dismissedDelivery &&
             (!!entry.deliveryId ||
-              saved.find((row) => row.id === entry.id)?.sending === true);
+              (saved.find((row) => row.id === entry.id)?.sending === true &&
+                !ownMarks.has(entry.id)));
       }
       // A Remove another window saved and never finished, because it closed
       // first, still ends its row. This window finishes it.
@@ -684,7 +703,7 @@ function createQueue(session: RelaySession) {
     if (entry.deliveryId || entry.dismissedDelivery || entry.sending)
       return true;
     try {
-      return !!storage && !!entry.message && storage.isSending(entry.id);
+      return !!entry.message && savedSending(entry.id);
     } catch {
       return true;
     }
@@ -832,6 +851,9 @@ function createQueue(session: RelaySession) {
           entries = entries.filter((item) => item !== entry);
           return;
         }
+        // A mark this window's edit left is cleared first; if storage still
+        // fails, the row stays queued with the error and can try again.
+        clearOwnMark(entry.id);
         if (storage.isSending(entry.id))
           throw new Error(
             "This message may already be sending in another window. Reload to recover its delivery. If it was interrupted before sending, check the conversation before removing this row and sending again.",
@@ -1256,6 +1278,7 @@ function createQueue(session: RelaySession) {
             row.channelId === channelId &&
             row.sending === true &&
             !publishing.has(row.id) &&
+            !ownMarks.has(row.id) &&
             handedOff(channelId, row.id),
         );
     } catch {
@@ -1527,7 +1550,7 @@ function createQueue(session: RelaySession) {
           // be claimed by a window that passed its last check before the
           // request; the lock below settles which way it left.
           const seen = storage.state(id);
-          const handedOff = seen === "sending";
+          const handedOff = seen === "sending" && !ownMarks.has(id);
           const gone = seen === "absent";
           await storage.lock(id, async () => {
             // Under the lock the evidence is settled. A release that honored
@@ -1564,7 +1587,7 @@ function createQueue(session: RelaySession) {
         pump();
         return;
       }
-      if (entry?.message && storage?.isSending(id)) {
+      if (entry?.message && savedSending(id)) {
         if (!session.outbox) return;
         const receipt = await session.outbox.recovery(followUpRecovery(id).key);
         if (receipt) {
@@ -1987,26 +2010,18 @@ function createQueue(session: RelaySession) {
       const originalText = entry.text;
       edits.add(id);
       let closed = false;
-      // Set while this edit's handed-off mark may still be on the saved row
-      // though no gate took the edit: the mark is this edit's own, so a retry
-      // or cancel puts the row back as it was.
-      let marked = false;
       const cancel = () => {
         if (closed) return;
         closed = true;
-        if (!marked) {
+        if (!ownMarks.has(id)) {
           edits.delete(id);
           pump();
           return;
         }
+        // Put the original back now if storage allows; otherwise its next
+        // release, Send now, edit or Remove here clears the mark.
         void storage
-          .lock(id, async () => {
-            const row = storage.load().find((item) => item.id === id);
-            if (row?.sending && !gateOwned.has(id)) {
-              storage.sending(id, false);
-              marked = false;
-            }
-          })
+          .lock(id, async () => clearOwnMark(id))
           .catch(() => {})
           .finally(() => {
             edits.delete(id);
@@ -2038,7 +2053,7 @@ function createQueue(session: RelaySession) {
             const found = storage.load().find((row) => row.id === id);
             // A mark this edit left after a failed write is not a send.
             let saved = found;
-            if (found?.sending && marked && !entry.deliveryId) {
+            if (found?.sending && ownMarks.has(id) && !entry.deliveryId) {
               const { sending: _mark, ...original } = found;
               saved = original;
             }
@@ -2069,19 +2084,19 @@ function createQueue(session: RelaySession) {
               // send, on their own or by Send now. Without that mark nothing
               // is handed off, and the edit stays open.
               storage.sending(id, true);
-              marked = true;
+              ownMarks.add(id);
               let verdict: ReturnType<typeof decide>;
               try {
                 verdict = decide(text);
               } catch (error) {
                 storage.save(saved);
-                marked = false;
+                ownMarks.delete(id);
                 throw error;
               }
               if (verdict === true) {
                 // The gate owns it now, whatever happens to the saved row.
                 gateOwned.add(id);
-                marked = false;
+                ownMarks.delete(id);
                 requested.delete(id);
                 approvals.delete(id);
                 entries = entries.filter((item) => item !== entry);
@@ -2091,19 +2106,19 @@ function createQueue(session: RelaySession) {
               // Not taken: the row is queued again, changed only if allowed.
               if (verdict) {
                 storage.save(saved);
-                marked = false;
+                ownMarks.delete(id);
                 throw new Error(verdict.refuse);
               }
             }
             try {
               storage.save({ ...saved, text });
-              marked = false;
+              ownMarks.delete(id);
             } catch (error) {
               // The edit didn't fit: put the original back so it can still be
               // sent. If that fails too, a retry or cancel still can.
-              if (marked) {
+              if (ownMarks.has(id)) {
                 storage.save(saved);
-                marked = false;
+                ownMarks.delete(id);
               }
               throw error;
             }
