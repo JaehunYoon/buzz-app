@@ -30490,6 +30490,81 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("parks an occurrence its Interest had no room for, and runs it once there is", async () => {
+    const { store, when } = gated();
+    const f = await armed(store);
+    const saving = runnerGate();
+    when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await vi.advanceTimersByTimeAsync(60_000);
+    // While the occurrence is being saved, watch work fills its Interest.
+    f.emit({
+      events: Array.from({ length: 8 }, (_, i) => deploy(`full${i}`)),
+    });
+    when(undefined);
+    saving.resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const timers = () =>
+      f.run.mock.calls.filter(([{ trigger }]) => trigger.type === "timer");
+    await vi.waitFor(() => expect(timers()).toHaveLength(1));
+    expect(f.run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
+      ...Array(8).fill("watch"),
+      "timer",
+    ]);
+    await expect(states(store)).resolves.not.toContain("prepared");
+    expect(f.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+      used: 1,
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(timers()).toHaveLength(1);
+    await f.ctx.fiber.dispose();
+  });
+
+  it("recovers an occurrence behind watch work that fills its Interest, once", async () => {
+    const { store, base, when } = gated();
+    const first = await armed(store);
+    when((key) =>
+      key.startsWith("buzz.agent.v1:") || key.endsWith(".claim")
+        ? new Promise(() => {})
+        : undefined,
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(states(base)).resolves.toEqual(["prepared"]);
+    const storage = crashed(base);
+    await first.ctx.fiber.dispose();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const restarted = gated(storage);
+    const holding = runnerGate();
+    restarted.when((key) =>
+      key.endsWith(".claim") ? holding.promise : undefined,
+    );
+    const second = await setup({
+      storage: restarted.store,
+      identities: [echo],
+    });
+    // Watch work fills its Interest while this copy takes the agent back.
+    second.emit({
+      events: Array.from({ length: 8 }, (_, i) => deploy(`busy${i}`)),
+    });
+    restarted.when(undefined);
+    holding.resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const timers = () =>
+      second.run.mock.calls.filter(([{ trigger }]) => trigger.type === "timer");
+    await vi.waitFor(() => expect(timers()).toHaveLength(1));
+    expect(second.run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
+      ...Array(8).fill("watch"),
+      "timer",
+    ]);
+    await expect(states(storage)).resolves.not.toContain("prepared");
+    expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+      used: 1,
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(timers()).toHaveLength(1);
+    await second.ctx.fiber.dispose();
+  });
+
   it("keeps a completed reminder complete across a restart", async () => {
     const first = await setup({ storage: memoryStorage(), identities: [echo] });
     await first.service.save(bot, {
@@ -30551,6 +30626,67 @@ describe("saved timer occurrences", () => {
       await f.ctx.fiber.dispose();
     },
   );
+
+  it.each([
+    ["a disable", { enabled: false }, ["check in"]],
+    ["an edit", { prompt: "check again" }, ["check in"]],
+  ] as const)(
+    "leaves a waiting occurrence as it was when %s of its timer can't be saved",
+    async (_name, change, expected) => {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const sent: string[] = [];
+      const { store, base, when } = gated();
+      const f = await armed(store, receipted(gate, sent));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.run).toHaveBeenCalledOnce();
+      when((key) => {
+        if (key.startsWith("buzz.agent.v1:")) throw new Error("Disk full");
+      });
+      await expect(
+        f.service.save(bot, { attention: { "watch/tick": timer(change) } }),
+      ).rejects.toThrow("Disk full");
+      when(undefined);
+      await expect(states(base)).resolves.toEqual(["prepared"]);
+      expect(f.service.find(bot)?.attention["watch/tick"]?.value).toEqual(
+        timer(),
+      );
+      release();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent).toEqual(expected);
+      await expect(states(base)).resolves.toEqual(["completed"]);
+      await f.ctx.fiber.dispose();
+    },
+  );
+
+  it("does not send a disabled timer's occurrence whose cancel can't be saved", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const sent: string[] = [];
+    const { store, base, when } = gated();
+    const f = await armed(store, receipted(gate, sent));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.run).toHaveBeenCalledOnce();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let failed = 0;
+    when((key) => {
+      if (key.startsWith(WAKE_PREFIX) && !failed++)
+        throw new Error("Disk full");
+    });
+    await f.service.save(bot, {
+      attention: { "watch/tick": timer({ enabled: false }) },
+    });
+    expect(failed).toBe(1);
+    await expect(states(base)).resolves.toEqual(["prepared"]);
+    release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(sent).toEqual([]);
+    expect(f.run).toHaveBeenCalledOnce();
+    await expect(states(base)).resolves.not.toContain("completed");
+    await f.ctx.fiber.dispose();
+  });
 
   it("sends an occurrence edited before its handoff as edited, once, counting it once", async () => {
     let release = () => {};

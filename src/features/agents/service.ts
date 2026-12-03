@@ -9771,8 +9771,10 @@ export class AgentsService extends Service implements Agents {
     if (given === base) return;
     const next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
     if (next) {
-      await this.settleTimerWakes(key, next);
       await writeRecord(this.storage, next);
+      await this.settleTimerWakes(key, next).catch((error) =>
+        console.warn("A saved timer's waiting wake was not settled", error),
+      );
     } else {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
@@ -9783,11 +9785,11 @@ export class AgentsService extends Service implements Agents {
     const { [key]: _, ...others } = this.records;
     this.records = next ? { ...others, [key]: next } : others;
   }
-  /** Before a change is saved, settles the timer occurrences still waiting
-   * to be handed over: one whose timer it disables, removes, pauses or
-   * rearms is cancelled first, and one it only edits moves to the edit. A
-   * dispatch that already won keeps its occurrence, and is not repeated.
-   * Rejects, so the change is not saved, when a cancel can't be. */
+  /** Once a change is saved, settles the timer occurrences still waiting to
+   * be handed over: one whose timer it disables, removes, pauses or rearms
+   * is cancelled, and one it only edits moves to the edit. A dispatch that
+   * already won keeps its occurrence, and is not repeated. One left
+   * unsettled is still fenced by its timer when it would run or recover. */
   private async settleTimerWakes(key: AgentKey, next: AgentRecord) {
     for (const entry of this.wakes.list(key)) {
       const record = entry.record;

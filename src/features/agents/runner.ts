@@ -501,7 +501,8 @@ type Runner = {
   readonly delivered: Set<string>;
   /** Its saved wakes were read and settled since this copy first held it. */
   wakesRead?: true;
-  /** Saved timer occurrences waiting for attention to be on. */
+  /** Saved wakes not yet queued, as while attention is off or the lanes
+   * are full, sent again as the agent drains. */
   readonly parked: Set<string>;
   /** Replayed events waiting, oldest first, until the agent has room for the
    * jobs each makes. */
@@ -1475,6 +1476,11 @@ export class AgentRunners {
     const queued = this.enqueue(runner, job);
     if (!queued && id) this.inflight.delete(id);
     return queued;
+  }
+  /** Queues a saved wake, or parks it until the agent has room. */
+  private queueOrPark(runner: Runner, job: Job) {
+    if (!this.queueSaved(runner, job) && job.occurrence)
+      runner.parked.add(job.occurrence.id);
   }
   wakeSource(
     key: AgentKey,
@@ -3658,7 +3664,7 @@ export class AgentRunners {
     }
     this.host.progress(agent.key, progress);
     if (!("conflict" in prepared) && stateOf(prepared.entry) === "prepared")
-      this.queueSaved(runner, {
+      this.queueOrPark(runner, {
         ...due.job,
         occurrence: { id: prepared.id, anchor: due.record.anchor },
       });
@@ -3690,7 +3696,7 @@ export class AgentRunners {
     const occurrence = { id: entry.id, anchor: record.anchor };
     if ("plugin" in record) {
       const { channel = "", root, topLevel } = record.route;
-      this.queueSaved(runner, {
+      this.queueOrPark(runner, {
         trigger: {
           type: "plugin",
           plugin: record.plugin,
@@ -3738,7 +3744,7 @@ export class AgentRunners {
         [timer.slug]: { seen: state, next: ran },
       });
     const queue = () =>
-      this.queueSaved(runner, {
+      this.queueOrPark(runner, {
         ...this.timerJob(runner, agent, object, ran),
         occurrence,
       });
@@ -3994,7 +4000,7 @@ export class AgentRunners {
         // Custody is asked again after the wait.
         continue;
       }
-      if (runner.parked.size && agent.attentionEnabled) {
+      if (runner.parked.size) {
         const parked = [...runner.parked];
         runner.parked.clear();
         for (const id of parked) {
@@ -4729,6 +4735,9 @@ export class AgentRunners {
     };
     return {
       dispatching: async (binding: WakeBinding) => {
+        // A timer disabled meanwhile whose cancel was not saved is not sent.
+        if (revision !== undefined && !this.stillCurrent(runner, job))
+          return false;
         claimed = await wakes
           .claim(agent.key, id, nonce, binding, revision)
           .catch(warn("was not marked as handing over, so it was not sent"));
