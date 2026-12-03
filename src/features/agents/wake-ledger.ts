@@ -710,6 +710,15 @@ export class WakeLedger {
         .map((entry) => entry.record?.retryOf ?? entry.tombstone?.retryOf),
     );
   }
+  async compactCompleted(agent: AgentKey, id: string, current: () => boolean) {
+    if (!this.storage.compactCompletedWakes) return;
+    await this.locked(id, async () => {
+      const entry = this.entry(agent, id);
+      if (current() && entry && stateOf(entry) === "completed")
+        await this.pruneEntry(agent, id, false);
+    });
+  }
+
   /** Removes old payloads while preserving plugin outcomes and retry links. */
   async prune(agent: AgentKey, now = Date.now(), current = () => true) {
     const entries = this.list(agent);
@@ -738,7 +747,9 @@ export class WakeLedger {
       if (
         tombstone
           ? tombstone.forget || claim || outcome || done || left
-          : record && record.at < now - KEEP_MS
+          : record &&
+            (record.at < now - KEEP_MS ||
+              (this.storage.compactCompletedWakes && done))
       )
         await this.locked(id, async () => {
           if (current()) await this.pruneEntry(agent, id, retried.has(id));

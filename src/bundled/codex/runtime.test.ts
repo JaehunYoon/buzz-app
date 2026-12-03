@@ -5182,6 +5182,55 @@ describe("keyed plugin wakes", () => {
     },
   );
 
+  it("recovers a prepared keyed plugin wake after its empty local thread is lost", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    const wake = keyed(f);
+    const { trigger } = wake.delivery;
+    if (trigger.type !== "plugin") throw new Error("Expected a plugin wake");
+    const threadId = "empty-thread";
+    await f.storage.set(
+      `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+      JSON.stringify({
+        [JSON.stringify(["channel", root])]: {
+          threadId,
+          workspace: "/tmp/codex-test",
+          pending: true,
+          protection: null,
+        },
+      }),
+    );
+    await f.storage.set(
+      `buzz.codex.keyed-wake.v1:${pubkey}:buzz-wake:${WAKE_ID}`,
+      JSON.stringify({
+        method: "turn/start",
+        routing: { threadId },
+        payload: { input: [], settings: {} },
+      }),
+    );
+    f.failures.set(
+      "thread/resume",
+      `no rollout found for thread id ${threadId}`,
+    );
+    try {
+      await f.runtime.run({
+        ...wake.delivery,
+        trigger: { ...trigger, recoveredPrepared: true },
+      });
+      await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
+      expect(wake.dispatching).toHaveBeenCalledOnce();
+      expect(
+        f.sent.find(({ method }) => method === "thread/resume")?.params,
+      ).toMatchObject({ threadId });
+      expect(peer.inputs).toHaveLength(1);
+      expect(wakes(f)[0]?.threadId).toBe("thread-1");
+      expect(wakes(f)[0]?.input).not.toEqual([]);
+      await f.complete();
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("saves a replacement thread before claiming its keyed wake", async () => {
     peer = keyedPeer();
     const f = fixture();
@@ -9093,9 +9142,42 @@ it.each(["v7", "v12", "v13"])(
   },
 );
 
+it.each(["conversation", "community"] as const)(
+  "reports explicit standalone Codex refusal in %s scope",
+  async (scope) => {
+    const f = fixture();
+    const dropWake = vi.fn();
+    const received = vi.fn();
+    f.failures.set("turn/start", "model busy");
+    const initial = f.delivery("output");
+    try {
+      await expect(
+        f.runtime.runOnce({
+          delivery: {
+            ...initial,
+            config: { ...config(initial.config), scope },
+            dropWake,
+            received,
+          },
+          key: "timer/reminder",
+          signal: new AbortController().signal,
+          prompt: async () => "check in",
+        }),
+      ).resolves.toMatchObject({ ok: false, error: "model busy" });
+      expect(dropWake).toHaveBeenCalledOnce();
+      expect(dropWake).toHaveBeenCalledWith("refused");
+      expect(received).not.toHaveBeenCalled();
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
+
 it("drops standalone output invalidated while core memory loads", async () => {
   const f = fixture();
   let current = true;
+  const dropWake = vi.fn();
+  const received = vi.fn();
   f.core.mockImplementationOnce(async () => {
     current = false;
     return null;
@@ -9103,7 +9185,12 @@ it("drops standalone output invalidated while core memory loads", async () => {
   let finished = false;
   const running = f.runtime
     .runOnce({
-      delivery: { ...f.delivery("output"), current: () => current },
+      delivery: {
+        ...f.delivery("output"),
+        current: () => current,
+        dropWake,
+        received,
+      },
       key: "source/check",
       signal: new AbortController().signal,
       prompt: async () => "cancelled output",
@@ -9115,6 +9202,8 @@ it("drops standalone output invalidated while core memory loads", async () => {
   if (f.starts().length) await f.complete(0, "");
   await running;
   expect(f.starts()).toEqual([]);
+  expect(dropWake).toHaveBeenCalledWith("refused");
+  expect(received).not.toHaveBeenCalled();
   f.runtime.dispose();
 });
 

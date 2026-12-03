@@ -1009,6 +1009,8 @@ export type ConversationWake = Readonly<
      * may. */
     keyed?: true;
     occurrence?: string;
+    /** The host recovered this wake before any transport claim. */
+    recoveredPrepared?: true;
     /** The owner retried an interrupted wake: this is its new occurrence, and
      * this the id of the one it retries, whose saved route it keeps. */
     retryOf?: string;
@@ -1368,6 +1370,8 @@ export type AgentType<Config = unknown> = {
    * it, the host marks a saved wake dispatching before `run`, and only the
    * turn ending well proves it went in. */
   readonly wakeReceipts?: true;
+  /** Reports post-transport receipts for saved standalone timers too. */
+  readonly standaloneWakeReceipts?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */

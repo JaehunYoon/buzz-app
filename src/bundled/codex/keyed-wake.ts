@@ -33,6 +33,13 @@ export type KeyedRecord = KeyedSend &
     refused?: true;
   }>;
 
+export const replaceablePreparedKey = (record: KeyedRecord) =>
+  record.method === "turn/start" &&
+  !record.receipt &&
+  !record.interrupted &&
+  !record.refused &&
+  !record.conflict;
+
 export type KeyedStore = {
   read(key: string): Promise<string | null>;
   /** Resolves with the value kept: `value`, or what was saved first. */
@@ -100,6 +107,7 @@ async function prepareKeyed(
   send: KeyedSend,
   store: KeyedStore,
   storeKey: string,
+  replace?: () => Promise<boolean>,
 ): Promise<{ record: KeyedRecord } | { outcome: KeyedOutcome }> {
   let kept = await keyedRecord(store, storeKey);
   if (kept?.conflict) return { outcome: conflict(kept.conflict) };
@@ -107,12 +115,21 @@ async function prepareKeyed(
     return { outcome: { status: "dropped", reason: "refused" } };
   if (kept?.interrupted)
     return { outcome: { status: "dropped", reason: "interrupted" } };
-  if (kept && kept.routing.threadId !== send.routing.threadId)
-    return {
-      outcome: conflict(
-        `The wake was keyed to thread ${kept.routing.threadId}, not ${send.routing.threadId}`,
-      ),
-    };
+  if (kept && kept.routing.threadId !== send.routing.threadId) {
+    if (!replace || !replaceablePreparedKey(kept))
+      return {
+        outcome: conflict(
+          `The wake was keyed to thread ${kept.routing.threadId}, not ${send.routing.threadId}`,
+        ),
+      };
+    if (!rpc.supportsKeyed(send.method))
+      return { outcome: { status: "dropped", reason: "unsupported" } };
+    // The host claim must win before replacing what an older sender prepared.
+    if (!(await replace()))
+      return { outcome: { status: "dropped", reason: "unavailable" } };
+    await store.set(storeKey, JSON.stringify(send));
+    kept = send;
+  }
   if (kept?.refusedSteer) {
     if (send.method !== "turn/start")
       return { outcome: { status: "dropped", reason: "unavailable" } };
@@ -155,15 +172,34 @@ export async function sendKeyed<T>(options: {
   storeKey: string;
   current?: () => boolean;
   beforeSend?: () => Promise<boolean>;
+  replacePreparedThread?: boolean;
   isRefused?: (error: unknown) => boolean;
 }): Promise<{ outcome: KeyedOutcome; response?: T }> {
   const { rpc, key, store, storeKey } = options;
-  const prepared = await prepareKeyed(rpc, options.send, store, storeKey).catch(
-    (error: unknown) => {
-      console.warn("A Codex keyed request was not saved", error);
-      return { outcome: { status: "dropped", reason: "pending" } } as const;
-    },
-  );
+  let replacedClaim = false;
+  const replace =
+    options.replacePreparedThread && options.beforeSend
+      ? async () => {
+          if (options.current?.() === false) return false;
+          replacedClaim = (await options.beforeSend?.()) === true;
+          return replacedClaim;
+        }
+      : undefined;
+  const prepared = await prepareKeyed(
+    rpc,
+    options.send,
+    store,
+    storeKey,
+    replace,
+  ).catch((error: unknown) => {
+    console.warn("A Codex keyed request was not saved", error);
+    return {
+      outcome: {
+        status: "dropped",
+        reason: replacedClaim ? "refused" : "pending",
+      },
+    } as const;
+  });
   if ("outcome" in prepared) return prepared;
   const { record } = prepared;
   const refuse = async (detail: string) => {
@@ -172,10 +208,15 @@ export async function sendKeyed<T>(options: {
   };
   if (
     options.current?.() === false ||
-    (options.beforeSend && !(await options.beforeSend())) ||
+    (!replacedClaim && options.beforeSend && !(await options.beforeSend())) ||
     options.current?.() === false
   )
-    return { outcome: { status: "dropped", reason: "unavailable" } };
+    return {
+      outcome: {
+        status: "dropped",
+        reason: replacedClaim ? "refused" : "unavailable",
+      },
+    };
   let response: T;
   try {
     response = await rpc.request<T>(record.method, {

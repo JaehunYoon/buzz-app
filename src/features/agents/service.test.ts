@@ -293,6 +293,7 @@ async function setup({
   invocationRouting = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   wakeReceipts = undefined as AgentType<Config>["wakeReceipts"],
+  standaloneWakeReceipts = undefined as AgentType<Config>["standaloneWakeReceipts"],
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
   protection = undefined as true | undefined,
@@ -404,6 +405,7 @@ async function setup({
     ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
     ...(wakeReceipts ? { wakeReceipts } : {}),
+    ...(standaloneWakeReceipts ? { standaloneWakeReceipts } : {}),
     id: typeId,
     title: "Echo",
     timeoutMs,
@@ -30759,7 +30761,11 @@ describe("saved wakes", () => {
     },
   );
 
-  it.each(["startup error", "return before claiming"] as const)(
+  it.each([
+    "startup error",
+    "return before claiming",
+    "unavailable before claiming",
+  ] as const)(
     "recovers a prepared plugin wake after a temporary %s",
     async (failure) => {
       vi.useFakeTimers();
@@ -30774,6 +30780,8 @@ describe("saved wakes", () => {
         if (fail) {
           if (failure === "startup error")
             throw new Error("Harness is starting");
+          if (failure === "unavailable before claiming")
+            d.dropWake?.("unavailable");
           return;
         }
         if (await d.dispatching?.({ payload: "input" })) d.received?.();
@@ -31422,6 +31430,61 @@ describe("saved timer occurrences", () => {
     }) as AgentType<Config>["run"];
 
   beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
+
+  it.each(["refused", "unknown"] as const)(
+    "settles a saved standalone timer from its submission evidence (%s)",
+    async (mode) => {
+      let attempts = 0;
+      const f = await setup({
+        identities: [echo],
+        wakeReceipts: true,
+        standaloneWakeReceipts: true,
+        runOnce: async ({ delivery, prompt }) => {
+          const input = await prompt();
+          if (!input) throw new Error("Expected a claimed prompt");
+          if (++attempts === 1) {
+            if (mode === "refused") delivery.dropWake?.("refused");
+            return { ok: true };
+          }
+          delivery.received?.();
+          return { ok: true };
+        },
+      });
+      await f.service.save(bot, {
+        attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const [entry] = f.service.interruptedWakes(bot);
+      expect(entry?.uncertain).toBe(mode === "unknown" ? true : undefined);
+      await expect(states(f.storage)).resolves.toEqual(["interrupted"]);
+      if (mode === "refused" && entry) {
+        await f.service.retryInterruptedWake(bot, entry.id);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toBe(2);
+        expect(f.service.interruptedWakes(bot)).toEqual([]);
+        expect((await states(f.storage)).sort()).toEqual([
+          "completed",
+          "interrupted",
+        ]);
+      }
+      await f.ctx.fiber.dispose();
+    },
+  );
+
+  it("compacts completed saved timer payloads promptly on a quota-limited store", async () => {
+    const store = { ...memoryStorage(), compactCompletedWakes: true as const };
+    const f = await armed(store);
+    await f.service.save(bot, {
+      attention: {
+        "watch/tick": timer({ prompt: "large reminder ".repeat(500) }),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(f.run).toHaveBeenCalledTimes(5);
+    expect(await store.scan(WAKE_PREFIX)).toEqual({});
+    expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(5);
+    await f.ctx.fiber.dispose();
+  });
 
   it("coalesces timer intervals missed while saving a reservation", async () => {
     const { store, when } = gated();

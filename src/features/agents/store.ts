@@ -25,6 +25,8 @@ import { bytesToHex } from "nostr-tools/utils";
  * It rejects when the write was not saved, and the copy then holds the saved
  * value again. A caller that must know a value is saved awaits the write. */
 export type AgentStore = Readonly<{
+  /** Compact completed wake payloads promptly on quota-limited stores. */
+  compactCompletedWakes?: true;
   keys(): readonly string[];
   get(key: string): string | null;
   /** Reads saved state, waiting for this program's pending writes by default. */
@@ -66,6 +68,7 @@ export function localStore(
   storage: Storage = globalThis.localStorage,
 ): AgentStore {
   return Object.freeze({
+    compactCompletedWakes: true as const,
     keys: () =>
       Array.from({ length: storage.length }, (_, index) =>
         storage.key(index),

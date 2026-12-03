@@ -3981,6 +3981,7 @@ export class AgentRunners {
           at: record.anchor.at,
           keyed: true,
           occurrence: record.occurrence,
+          recoveredPrepared: true,
           ...(record.retryOf
             ? {
                 retryOf: record.retryOf,
@@ -4985,7 +4986,7 @@ export class AgentRunners {
         );
       }
       if (!runOnce) return invoke(delivery, "");
-      receipts = false;
+      receipts = !!type.standaloneWakeReceipts;
       // A watch or timer is a standalone turn; this lane is held until it ends.
       delivery.workingUntil(
         wake(
@@ -5264,42 +5265,56 @@ export class AgentRunners {
           () => wakes.complete(agent.key, id),
           "completion was not saved",
           async () => {
-            const saved = wakes.entry(agent.key, id);
-            if (
-              trigger.type !== "timer" ||
-              !saved?.record ||
-              !("timer" in saved.record) ||
-              stateOf(saved) !== "completed" ||
-              lifetime.aborted ||
-              !this.stillCurrent(runner, job, true)
-            )
-              return;
-            const timer = saved.record.timer;
-            let object = job.matched?.object;
-            if (trigger.frozen) {
-              const current = this.host.agent(agent.key);
-              if (!current) return;
-              const fence = fenceTimer(
-                timer,
-                {
-                  ...current,
-                  timers: this.host.timers(agent.key),
-                },
-                true,
-              );
+            try {
+              const saved = wakes.entry(agent.key, id);
               if (
-                !fence.current ||
-                revisionOf(fence.object.value) !== timer.revision ||
-                timerWakeContent(fence.object.value, current.attention).interest
-                  ?.instructions !== timer.content?.interest?.instructions
+                trigger.type !== "timer" ||
+                !saved?.record ||
+                !("timer" in saved.record) ||
+                stateOf(saved) !== "completed" ||
+                lifetime.aborted ||
+                !this.stillCurrent(runner, job, true)
               )
                 return;
-              object = fence.object;
+              const timer = saved.record.timer;
+              let object = job.matched?.object;
+              if (trigger.frozen) {
+                const current = this.host.agent(agent.key);
+                if (!current) return;
+                const fence = fenceTimer(
+                  timer,
+                  {
+                    ...current,
+                    timers: this.host.timers(agent.key),
+                  },
+                  true,
+                );
+                if (
+                  !fence.current ||
+                  revisionOf(fence.object.value) !== timer.revision ||
+                  timerWakeContent(fence.object.value, current.attention)
+                    .interest?.instructions !==
+                    timer.content?.interest?.instructions
+                )
+                  return;
+                object = fence.object;
+              }
+              if (object)
+                await this.removeSpentTimer(agent.key, object, timer).catch(
+                  warn("completed timer was not removed"),
+                );
+            } finally {
+              void wakes
+                .compactCompleted(
+                  agent.key,
+                  id,
+                  () =>
+                    !lifetime.aborted &&
+                    this.runners.get(agent.key) === runner &&
+                    this.runs(agent.key),
+                )
+                .catch(warn("completed wake was not compacted"));
             }
-            if (object)
-              await this.removeSpentTimer(agent.key, object, timer).catch(
-                warn("completed timer was not removed"),
-              );
           },
         );
       } else {
@@ -5426,7 +5441,10 @@ export class AgentRunners {
             (!dropped &&
               (record?.retryOf ||
                 (job.trigger.type === "plugin" && !job.guardedWake))) ||
-            (dropped === "pending" && (!job.guardedWake || record?.retryOf))
+            (dropped === "pending" && (!job.guardedWake || record?.retryOf)) ||
+            (dropped === "unavailable" &&
+              job.trigger.type === "plugin" &&
+              !job.guardedWake)
           ) {
             this.retryWakeLater(runner, id);
             return settle({ status: "dropped", reason: "pending" });
