@@ -1,6 +1,6 @@
 import type { AgentChoicesSnapshot } from "./choices";
 import { fileStore } from "./state";
-import { localStore, type AgentStore } from "./store";
+import { localStore, type AgentStore, savedKeys } from "./store";
 
 /** Storage held in memory. It is also agent storage over the same items,
  * which saves as it is set, so a test can seed and read it either way. */
@@ -42,8 +42,10 @@ export function sharedFiles(initial: Record<string, string> = {}) {
         return null;
       },
       async (key) => disk.get(key) ?? null,
-      async (prefix) =>
-        Object.fromEntries([...disk].filter(([key]) => key.startsWith(prefix))),
+      async (prefix, omit) => {
+        const includes = savedKeys(prefix, omit);
+        return Object.fromEntries([...disk].filter(([key]) => includes(key)));
+      },
     );
   return { disk, open };
 }

@@ -438,10 +438,18 @@ export class WakeLedger {
   private discoveryBatch() {
     if (this.discovery && Date.now() < this.discovery.until)
       return this.discovery;
-    const before = new Map(
-      [...this.entries].map(([agent, entries]) => [agent, new Map(entries)]),
-    );
-    const saved = this.storage.scan(WAKE_PREFIX).then((rows) => {
+    const before = new Map<AgentKey, Map<string, WakeEntry>>();
+    const settled: string[] = [];
+    for (const [agent, entries] of this.entries) {
+      const pending = new Map<string, WakeEntry>();
+      for (const [id, entry] of entries) {
+        if (entry.tombstone || stateOf(entry) === "completed")
+          settled.push(keyOf(agent, id));
+        else pending.set(id, entry);
+      }
+      before.set(agent, pending);
+    }
+    const saved = this.storage.scan(WAKE_PREFIX, settled).then((rows) => {
       const agents = new Map<AgentKey, [string, string | null][]>();
       for (const [key, value] of Object.entries(rows)) {
         const agent = key.slice(WAKE_PREFIX.length, key.lastIndexOf(":"));

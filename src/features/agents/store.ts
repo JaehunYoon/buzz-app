@@ -36,8 +36,11 @@ export type AgentStore = Readonly<{
     key: string,
     options?: Readonly<{ waitForPending: false }>,
   ): Promise<string | null>;
-  /** Reads saved entries under a prefix without changing this program's copy. */
-  scan(prefix: string): Promise<Record<string, string>>;
+  /** Reads saved entries under a prefix, omitting known keys and their parts. */
+  scan(
+    prefix: string,
+    omit?: readonly string[],
+  ): Promise<Record<string, string>>;
   /** Saves `value` under `key`; null removes the key. */
   set(key: string, value: string | null): Promise<void>;
   /** Saves `value` only if no program saved a value under `key`. Resolves
@@ -47,6 +50,19 @@ export type AgentStore = Readonly<{
    * unseen, as localStorage does from another window. */
   revision?(): number;
 }>;
+
+export function savedKeys(prefix: string, omit?: readonly string[]) {
+  if (!omit?.length) return (key: string) => key.startsWith(prefix);
+  const excluded = new Set(omit);
+  return (key: string) => {
+    const part = key.lastIndexOf(".");
+    return (
+      key.startsWith(prefix) &&
+      !excluded.has(key) &&
+      (part === -1 || !excluded.has(key.slice(0, part)))
+    );
+  };
+}
 
 /** A reader that keeps `compute`'s result for each key while `store` is
  * unchanged. A store without a revision is read on every call. `compute`
@@ -77,15 +93,17 @@ export function localStore(
       ).filter((key): key is string => key !== null),
     get: (key: string) => storage.getItem(key),
     read: async (key: string) => storage.getItem(key),
-    scan: async (prefix: string) =>
-      Object.fromEntries(
+    scan: async (prefix: string, omit?: readonly string[]) => {
+      const includes = savedKeys(prefix, omit);
+      return Object.fromEntries(
         Array.from({ length: storage.length }, (_, index) => storage.key(index))
-          .filter((key): key is string => Boolean(key?.startsWith(prefix)))
+          .filter((key): key is string => key !== null && includes(key))
           .flatMap((key) => {
             const value = storage.getItem(key);
             return value === null ? [] : [[key, value]];
           }),
-      ),
+      );
+    },
     set: async (key: string, value: string | null) => {
       if (value === null) storage.removeItem(key);
       else storage.setItem(key, value);

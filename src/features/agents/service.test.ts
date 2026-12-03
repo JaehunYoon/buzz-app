@@ -30759,17 +30759,41 @@ describe("saved wakes", () => {
     },
   );
 
-  it("shares one durable discovery scan across running agents", async () => {
+  it("shares a durable discovery scan and skips already completed wakes", async () => {
     vi.useFakeTimers();
     const files = sharedFiles();
     const reader = files.open();
     const scan = vi.fn(reader.scan);
     const ledger = new WakeLedger({ ...reader, scan });
+    const record = {
+      v: 1 as const,
+      agent: bot,
+      plugin: "example",
+      occurrence: wake.occurrence,
+      text: wake.text,
+      route: { channel, root: wake.root },
+      anchor: { id: "e".repeat(64), at: Date.now() },
+      at: Date.now(),
+    };
+    const saved = await ledger.prepare(record);
+    if ("conflict" in saved) throw new Error(saved.conflict);
+    await ledger.claim(bot, saved.id, "nonce", { payload: "old" });
+    await ledger.accept(bot, saved.id);
+    await ledger.complete(bot, saved.id);
     await Promise.all([ledger.discover(bot), ledger.discover("b".repeat(64))]);
-    expect(scan).toHaveBeenCalledOnce();
+    expect(scan).toHaveBeenCalledExactlyOnceWith(WAKE_PREFIX, [
+      `${WAKE_PREFIX}${bot}:${saved.id}`,
+    ]);
+    const writer = new WakeLedger(files.open());
+    const next = await writer.prepare({ ...record, occurrence: "new" });
+    if ("conflict" in next) throw new Error(next.conflict);
     await vi.advanceTimersByTimeAsync(30_000);
-    await ledger.discover(bot);
+    await expect(ledger.discover(bot)).resolves.toMatchObject([
+      { id: next.id, record: { occurrence: "new" } },
+    ]);
     expect(scan).toHaveBeenCalledTimes(2);
+    const kept = ledger.entry(bot, saved.id);
+    expect(kept && stateOf(kept)).toBe("completed");
   });
 
   it("updates a saved wake notice when custody changes", async () => {

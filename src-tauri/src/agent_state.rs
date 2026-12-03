@@ -10,7 +10,7 @@
 //! A file's name is its key, encoded. A key whose encoded name is too long for
 //! the file system gets a fixed-length name instead, `~` and the SHA-256 of the
 //! key, and its file holds `{"key": …, "value": …}` so `load` can recover it.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -56,6 +56,21 @@ impl AgentState {
 
     /// Every key and its value. Unreadable or foreign files are skipped.
     pub(crate) fn load(&self) -> Result<HashMap<String, String>, String> {
+        self.scan("", &HashSet::new())
+    }
+
+    fn scan(
+        &self,
+        prefix: &str,
+        omit: &HashSet<String>,
+    ) -> Result<HashMap<String, String>, String> {
+        let wanted = |key: &str| {
+            key.starts_with(prefix)
+                && !omit.contains(key)
+                && !key
+                    .rsplit_once('.')
+                    .is_some_and(|(base, _)| omit.contains(base))
+        };
         let dir = self.dir()?;
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -67,8 +82,10 @@ impl AgentState {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let key = decode(name);
-            if key.is_none() && !name.starts_with(HASHED) {
-                continue;
+            match &key {
+                Some(key) if !wanted(key) => continue,
+                None if !name.starts_with(HASHED) => continue,
+                _ => {}
             }
             let Ok(text) = fs::read_to_string(entry.path()) else {
                 continue;
@@ -77,7 +94,11 @@ impl AgentState {
                 Some(key) => (key, text),
                 None => match serde_json::from_str::<Hashed>(&text) {
                     // Skip a file whose key does not give its name.
-                    Ok(saved) if !saved.key.is_empty() && hashed_name(&saved.key) == name => {
+                    Ok(saved)
+                        if !saved.key.is_empty()
+                            && wanted(&saved.key)
+                            && hashed_name(&saved.key) == name =>
+                    {
                         (saved.key.into_owned(), saved.value.into_owned())
                     }
                     _ => continue,
@@ -303,6 +324,8 @@ pub(crate) fn decode(name: &str) -> Option<String> {
 pub(crate) async fn app_agent_state_load(
     state: tauri::State<'_, AgentState>,
     key: Option<String>,
+    prefix: Option<String>,
+    omit: Option<HashSet<String>>,
 ) -> Result<HashMap<String, String>, String> {
     match key {
         Some(key) => Ok(state
@@ -310,7 +333,10 @@ pub(crate) async fn app_agent_state_load(
             .map(|value| (key, value))
             .into_iter()
             .collect()),
-        None => state.load(),
+        None => match prefix {
+            Some(prefix) => state.scan(&prefix, &omit.unwrap_or_default()),
+            None => state.load(),
+        },
     }
 }
 
@@ -406,6 +432,31 @@ mod tests {
         assert_eq!(decode(".hidden"), None);
         assert_eq!(decode("bad%Z"), None);
         assert_eq!(decode("has space"), None);
+    }
+
+    #[test]
+    fn scans_only_the_prefix_and_skips_settled_keys_and_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AgentState::new(Ok(dir.path().to_path_buf()));
+        let long = format!("wake:{}", "scope".repeat(60));
+        for key in [
+            "other:prepared",
+            "wake:settled",
+            "wake:settled.done",
+            long.as_str(),
+        ] {
+            state.set(key, Some("data")).unwrap();
+        }
+        state.set("wake:prepared", Some("next")).unwrap();
+        let omit = HashSet::from(["wake:settled".to_owned()]);
+        assert_eq!(
+            state.scan("wake:", &omit).unwrap(),
+            HashMap::from([
+                (long, "data".to_owned()),
+                ("wake:prepared".to_owned(), "next".to_owned())
+            ]),
+        );
+        assert_eq!(state.load().unwrap().len(), 5);
     }
 
     #[test]

@@ -22,6 +22,7 @@ import { TEAM_MOVES_KEY } from "./team-migration";
 import { settleRestored, WAKE_PREFIX } from "./wake-ledger";
 import {
   localStore,
+  savedKeys,
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
   RECORD_PREFIX,
@@ -102,6 +103,7 @@ export function executionStorage(fallback: AgentStore): AgentStore {
 
 type Native = Readonly<{
   load(key?: string): Promise<Record<string, string>>;
+  scan?: AgentStore["scan"];
   set(key: string, value: string | null): Promise<void>;
   /** Saves `value` only if no file holds `key`, in one step; resolves with
    * what the file held when one did, else null. */
@@ -110,6 +112,7 @@ type Native = Readonly<{
 
 const native: Native = {
   load: (key) => invoke("app_agent_state_load", { key }),
+  scan: (prefix, omit) => invoke("app_agent_state_load", { prefix, omit }),
   set: async (key, value) => {
     await invoke("app_agent_state_set", { key, value });
   },
@@ -144,12 +147,13 @@ export async function loadAgentStorage(
       files.set,
       files.add,
       async (key) => (await files.load(key))[key] ?? null,
-      async (prefix) =>
-        Object.fromEntries(
-          Object.entries(await files.load()).filter(([key]) =>
-            key.startsWith(prefix),
-          ),
-        ),
+      files.scan ??
+        (async (prefix, omit) => {
+          const includes = savedKeys(prefix, omit);
+          return Object.fromEntries(
+            Object.entries(await files.load()).filter(([key]) => includes(key)),
+          );
+        }),
     );
     const moved: string[] = [];
     for (let index = 0; index < local.length; index++) {
@@ -276,17 +280,14 @@ export function fileStore(
       if (options?.waitForPending !== false) await pending.get(key);
       return read ? read(key) : (durable.get(key) ?? null);
     },
-    scan: async (prefix: string) => {
+    scan: async (prefix: string, omit?: readonly string[]) => {
+      const includes = savedKeys(prefix, omit);
       await Promise.all(
-        [...pending]
-          .filter(([key]) => key.startsWith(prefix))
-          .map(([, saved]) => saved),
+        [...pending].filter(([key]) => includes(key)).map(([, saved]) => saved),
       );
       return scan
-        ? scan(prefix)
-        : Object.fromEntries(
-            [...durable].filter(([key]) => key.startsWith(prefix)),
-          );
+        ? scan(prefix, omit)
+        : Object.fromEntries([...durable].filter(([key]) => includes(key)));
     },
     set: async (key: string, value: string | null) => {
       if (value === null) items.delete(key);
