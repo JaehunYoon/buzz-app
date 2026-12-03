@@ -10482,9 +10482,9 @@ it.each([
   {
     name: "lists a channel holding the whole text before a weaker chat holding it",
     channel: "scout-builders",
-    chat: "xscoutxbuild",
+    chat: "build-scout-log",
     groups: ["Channels", "Chats", "Agents"],
-    chats: ["xscoutxbuild", "Plan the week"],
+    chats: ["build-scout-log", "Plan the week"],
     first: /^scout-builders/,
   },
   {
