@@ -466,9 +466,12 @@ it("names a pasted issue link by its repository and number, then the title read 
   );
   // The title arrives with the state, from the one read the icon makes.
   expect(anchor).toHaveAccessibleName("buzz-app#12 · Crash on start");
-  expect(anchor).toHaveAttribute(
-    "aria-description",
-    "Issue, closed as not planned",
+  // Its description reaches the link a render after the state.
+  await waitFor(() =>
+    expect(anchor).toHaveAttribute(
+      "aria-description",
+      "Issue, closed as not planned",
+    ),
   );
   expect(fetch).toHaveBeenCalledOnce();
   expect(fetch).toHaveBeenCalledWith(
