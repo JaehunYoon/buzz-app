@@ -1324,7 +1324,13 @@ function createQueue(session: RelaySession) {
       }
       if (!entries.some((entry) => entry.channelId === channelId))
         unpauseEmpty(channelId);
-      if (isPaused(channelId) || blockers(channelId)) continue;
+      if (isPaused(channelId) || blockers(channelId)) {
+        // A send that has to wait, even one still being admitted, waits
+        // like a queued message, so a hold keeps it like one.
+        for (const entry of entries)
+          if (entry.channelId === channelId) passing.delete(entry.id);
+        continue;
+      }
       const first = entries.find((entry) => entry.channelId === channelId);
       if (holds.has(channelId) && !(first && passing.has(first.id))) continue;
       if (first && !first.error && !first.restored && first.ready?.() !== false)

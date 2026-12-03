@@ -4523,3 +4523,69 @@ it("names both files when attachment-only Remove outcomes settle together", asyn
       .closest("[role=status]")?.textContent,
   ).toContain("agenda.txt");
 });
+
+it("keeps an attachment queued under a workspace hold when a turn starts during admission", async () => {
+  const h = fixture();
+  h.finish();
+  const release = h.queue.hold("chat");
+  const gate = deferredVoid();
+  const storage = followUpStorage(scope);
+  const busy = storage.lockChat("chat", () => gate.promise);
+  const id = h.enqueue({
+    ...message,
+    attachments: [
+      {
+        name: "notes.txt",
+        url: `https://relay.example/media/${"b".repeat(64)}.txt`,
+        type: "text/plain",
+        size: 32,
+        sha256: "b".repeat(64),
+      },
+    ],
+  });
+  expect(h.admission()).toBeInstanceOf(Promise);
+  h.work("new-turn", "working");
+  gate.resolve();
+  await busy;
+  await admitted();
+  expect(storage.has(id)).toBe(true);
+  expect(h.send).not.toHaveBeenCalled();
+
+  h.work("new-turn", "done");
+  await releasesSettled(scope);
+  expect(h.send).not.toHaveBeenCalled();
+  expect(storage.has(id)).toBe(true);
+
+  release();
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+});
+
+it("sends an attachment from a confirmed view of an idle held chat once admission finishes", async () => {
+  const h = fixture();
+  h.finish();
+  const release = h.queue.hold("chat");
+  const gate = deferredVoid();
+  const storage = followUpStorage(scope);
+  const busy = storage.lockChat("chat", () => gate.promise);
+  h.enqueue({
+    ...message,
+    attachments: [
+      {
+        name: "notes.txt",
+        url: `https://relay.example/media/${"b".repeat(64)}.txt`,
+        type: "text/plain",
+        size: 32,
+        sha256: "b".repeat(64),
+      },
+    ],
+  });
+  expect(h.admission()).toBeInstanceOf(Promise);
+  gate.resolve();
+  await busy;
+  await admitted();
+  // Nothing was queued before it and no turn started: the hold doesn't keep it.
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  release();
+  await releasesSettled(scope);
+  expect(h.publish).toHaveBeenCalledOnce();
+});
