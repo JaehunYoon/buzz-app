@@ -510,16 +510,19 @@ export class AcpSession {
       }
       const { steering } = this.acp.hooks;
       if (runId && steering) {
-        if (
-          activity.dispatching &&
-          (!(await activity.dispatching(said)) ||
+        if (activity.dispatching) {
+          const claimed = await activity.dispatching(said);
+          if (
+            !claimed ||
             !live() ||
             this.closed ||
             this.runId !== runId ||
-            activity.current?.() === false)
-        ) {
-          this.discard(waiter);
-          return;
+            activity.current?.() === false
+          ) {
+            if (claimed) activity.refused?.();
+            this.discard(waiter);
+            return;
+          }
         }
         try {
           activity.accepted?.();

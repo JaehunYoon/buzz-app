@@ -711,7 +711,7 @@ export class WakeLedger {
     );
   }
   /** Removes old payloads while preserving plugin outcomes and retry links. */
-  async prune(agent: AgentKey, now = Date.now()) {
+  async prune(agent: AgentKey, now = Date.now(), current = () => true) {
     const entries = this.list(agent);
     const retried = new Set(
       entries.flatMap((entry) => {
@@ -725,15 +725,25 @@ export class WakeLedger {
           : [];
       }),
     );
-    for (const { id, record, tombstone, claim, outcome, done, left } of entries)
+    for (const {
+      id,
+      record,
+      tombstone,
+      claim,
+      outcome,
+      done,
+      left,
+    } of entries) {
+      if (!current()) return;
       if (
         tombstone
           ? tombstone.forget || claim || outcome || done || left
           : record && record.at < now - KEEP_MS
       )
-        await this.locked(id, () =>
-          this.pruneEntry(agent, id, retried.has(id)),
-        );
+        await this.locked(id, async () => {
+          if (current()) await this.pruneEntry(agent, id, retried.has(id));
+        });
+    }
   }
   private async pruneEntry(agent: AgentKey, id: string, retried: boolean) {
     const entry = this.entry(agent, id);

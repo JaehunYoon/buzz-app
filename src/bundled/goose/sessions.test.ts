@@ -467,6 +467,27 @@ describe("AgentSessions", () => {
     expect(fake.geese.flatMap((goose) => goose.turns)).toEqual([]);
   });
 
+  it("reports a saved steer as unsent when the active turn ends during its claim", async () => {
+    const { fake, sessions } = setup({}, true);
+    const first = sessions.deliver("a", "one", 1);
+    await flush(30);
+    const [goose] = fake.geese;
+    if (!goose) throw new Error("Expected a goose");
+    const refused = vi.fn();
+    const wake = sessions.deliver("a", "wake", 2, {
+      dispatching: async () => {
+        goose.turns[0]?.finish();
+        await flush(30);
+        return true;
+      },
+      refused,
+    });
+    await expect(wake).resolves.toMatchObject({ undelivered: true });
+    expect(refused).toHaveBeenCalledOnce();
+    expect(goose.turns[0]?.steered).toEqual([]);
+    await first;
+  });
+
   it("never sends a saved wake again after a steer goose may have taken", async () => {
     const { fake, sessions } = setup({}, true);
     const first = sessions.deliver("a", "one", 1);

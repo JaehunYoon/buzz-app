@@ -514,6 +514,7 @@ type Runner = {
   /** Its saved wakes were read and settled since this copy first held it. */
   wakesRead?: true;
   nextWakePrune?: number;
+  pruningWakes?: boolean;
   /** Saved wakes not yet queued, as while attention is off or the lanes
    * are full, sent again as the agent drains. */
   readonly parked: Set<string>;
@@ -1443,8 +1444,13 @@ export class AgentRunners {
     let prepared: Awaited<ReturnType<WakeLedger["prepare"]>>;
     try {
       if (reason) {
-        await wakes.cancelPrepared(record, reason);
-        return dropped(reason);
+        const cancelled = await this.cancelSavedWake(
+          runner,
+          recordId(record),
+          reason,
+          () => wakes.cancelPrepared(record, reason),
+        );
+        return dropped(cancelled === undefined ? "pending" : reason);
       }
       prepared = await wakes.prepare(
         record,
@@ -3603,21 +3609,30 @@ export class AgentRunners {
         void this.cancelSavedWake(runner, occurrence.id, "voided");
     }
   }
-  private async cancelSavedWake(runner: Runner, id: string, reason: string) {
-    runner.parked.delete(id);
-    if (runner.cancelling.has(id)) return false;
+  private async cancelSavedWake(
+    runner: Runner,
+    id: string,
+    reason: string,
+    cancel = () => this.host.wakes.cancel(runner.key, id, reason),
+  ) {
+    if (runner.cancelling.has(id)) return undefined;
+    const parked = runner.parked.delete(id);
     runner.cancelling.add(id);
-    const save = async (): Promise<boolean> => {
+    const save = async (): Promise<boolean | undefined> => {
       try {
-        const cancelled = await this.host.wakes.cancel(runner.key, id, reason);
+        const cancelled = await cancel();
         runner.cancelling.delete(id);
+        if (!cancelled && parked && this.runners.get(runner.key) === runner) {
+          runner.parked.add(id);
+          this.wake(runner.key);
+        }
         return cancelled;
       } catch (error) {
         console.warn("A wake cancellation was not saved", error);
         setTimeout(() => {
           if (this.runners.get(runner.key) === runner) void save();
         }, CATCH_UP_WAIT_MS);
-        return false;
+        return undefined;
       }
     };
     return save();
@@ -4342,17 +4357,32 @@ export class AgentRunners {
         // Custody is asked again after the wait.
         continue;
       }
-      if (runner.wakesRead && Date.now() >= (runner.nextWakePrune ?? 0)) {
+      if (
+        runner.wakesRead &&
+        !runner.pruningWakes &&
+        Date.now() >= (runner.nextWakePrune ?? 0)
+      ) {
         runner.nextWakePrune = Date.now() + WAKE_PRUNE_INTERVAL_MS;
-        await this.host.wakes
-          .prune(runner.key)
+        runner.pruningWakes = true;
+        const custody = runner.controller.signal;
+        void this.host.wakes
+          .prune(
+            runner.key,
+            Date.now(),
+            () =>
+              !custody.aborted &&
+              this.runners.get(runner.key) === runner &&
+              this.runs(runner.key),
+          )
           .catch((error) =>
             console.warn(
               `Agent ${agent.name}'s archived wakes were not pruned`,
               error,
             ),
-          );
-        continue;
+          )
+          .finally(() => {
+            delete runner.pruningWakes;
+          });
       }
       if (runner.parked.size) {
         const parked = [...runner.parked];
@@ -5215,21 +5245,41 @@ export class AgentRunners {
           "completion was not saved",
           async () => {
             const saved = wakes.entry(agent.key, id);
-            const object = job.matched?.object;
             if (
-              trigger.type === "timer" &&
-              object &&
-              saved?.record &&
-              "timer" in saved.record &&
-              stateOf(saved) === "completed" &&
-              !lifetime.aborted &&
-              this.stillCurrent(runner, job, true)
+              trigger.type !== "timer" ||
+              !saved?.record ||
+              !("timer" in saved.record) ||
+              stateOf(saved) !== "completed" ||
+              lifetime.aborted ||
+              !this.stillCurrent(runner, job, true)
             )
-              await this.removeSpentTimer(
-                agent.key,
-                object,
-                saved.record.timer,
-              ).catch(warn("completed timer was not removed"));
+              return;
+            const timer = saved.record.timer;
+            let object = job.matched?.object;
+            if (trigger.frozen) {
+              const current = this.host.agent(agent.key);
+              if (!current) return;
+              const fence = fenceTimer(
+                timer,
+                {
+                  ...current,
+                  timers: this.host.timers(agent.key),
+                },
+                true,
+              );
+              if (
+                !fence.current ||
+                revisionOf(fence.object.value) !== timer.revision ||
+                timerWakeContent(fence.object.value, current.attention).interest
+                  ?.instructions !== timer.content?.interest?.instructions
+              )
+                return;
+              object = fence.object;
+            }
+            if (object)
+              await this.removeSpentTimer(agent.key, object, timer).catch(
+                warn("completed timer was not removed"),
+              );
           },
         );
       } else {
@@ -5353,7 +5403,9 @@ export class AgentRunners {
           if (
             (claimFailed &&
               (job.trigger.type !== "plugin" || !job.guardedWake)) ||
-            (!dropped && record?.retryOf) ||
+            (!dropped &&
+              (record?.retryOf ||
+                (!ok && job.trigger.type === "plugin" && !job.guardedWake))) ||
             (dropped === "pending" && (!job.guardedWake || record?.retryOf))
           ) {
             this.retryWakeLater(runner, id);

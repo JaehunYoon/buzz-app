@@ -3234,11 +3234,14 @@ export class CodexRuntime {
                   return;
                 }
                 if (
-                  (threadId &&
-                    !(await this.dispatching(request, steerInput, threadId))) ||
-                  !current()
+                  threadId &&
+                  !(await this.dispatching(request, steerInput, threadId))
                 )
                   throw new WakeUndelivered();
+                if (!current()) {
+                  request.dropWake?.("refused");
+                  throw new WakeUndelivered();
+                }
                 request.accepted?.();
                 await active.rpc
                   .request("turn/steer", {

@@ -157,6 +157,7 @@ export type ActivityReceipt = Readonly<{
    * Such an input is never sent again after a steer that may have reached
    * the harness. */
   dispatching?: (input: string) => Promise<boolean>;
+  refused?: () => void;
   /** Steps show on the latest acknowledged message of each scope. */
   activityScope?: string;
   step?: (tool: string, target?: string, origin?: "buzz") => void;

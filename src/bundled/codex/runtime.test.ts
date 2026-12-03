@@ -5021,6 +5021,25 @@ describe("keyed plugin wakes", () => {
     },
   );
 
+  it("reports an unkeyed steer as unsent when the active turn ends during its claim", async () => {
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const wake = keyed(f);
+    await f.runtime.run({
+      ...wake.delivery,
+      dispatching: async () => {
+        await f.complete(0);
+        return true;
+      },
+    });
+    await vi.waitFor(() =>
+      expect(wake.dropWake).toHaveBeenCalledWith("refused"),
+    );
+    expect(f.sent.filter(({ method }) => method === "turn/steer")).toEqual([]);
+    f.runtime.dispose();
+  });
+
   it("can retry a refused first input without the empty Codex thread", async () => {
     peer = keyedPeer();
     peer.refuse = "model busy";
