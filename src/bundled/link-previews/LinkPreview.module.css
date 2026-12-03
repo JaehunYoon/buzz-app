@@ -123,3 +123,20 @@ html[data-keyboard-navigation] .card:focus-visible {
   height: 100%;
   object-fit: cover;
 }
+/* Holds the card and its remove control, which can't sit inside the link. */
+.frame {
+  position: relative;
+  display: block;
+  width: 28rem;
+  max-width: 100%;
+}
+.dismiss {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .frame:not(:hover, :focus-within) .dismiss {
+    opacity: 0;
+  }
+}

@@ -1,6 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { LinkPreviewProps } from "../../features/conversation/contracts";
+import { XIcon } from "../../shared/design-system/icons";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
 import type { Loader, Page } from "./loader";
 import { domainOf, splitHost } from "./safety";
 import styles from "./LinkPreview.module.css";
@@ -39,8 +41,14 @@ function Media({ loader, image }: { loader: Loader; image: string }) {
 export function LinkPreview({
   url,
   open,
+  dismiss,
   loader,
-}: LinkPreviewProps & { loader: Loader }) {
+}: LinkPreviewProps & {
+  loader: Loader;
+  /** Offered by hosts that let this viewer remove the preview; absent otherwise. */
+  dismiss?: (() => Promise<void>) | undefined;
+}) {
+  const [dismissing, setDismissing] = useState(false);
   const [page, setPage] = useState<Page | null | undefined>(() =>
     loader.peek(url),
   );
@@ -60,52 +68,72 @@ export function LinkPreview({
       ? page.siteName
       : undefined;
   return (
-    <a
-      className={styles.card}
-      href={url}
-      target="_blank"
-      rel="noopener noreferrer"
-      aria-busy={page === undefined || undefined}
-      onClick={(event) => {
-        // Tauri's external-link opener skips Command-clicks.
-        if (event.metaKey && event.button === 0 && isTauri()) {
-          event.preventDefault();
-          void invoke("plugin:opener|open_url", { url }).catch(() => {});
-          return;
-        }
-        if (
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.shiftKey &&
-          !event.altKey &&
-          open()
-        )
-          event.preventDefault();
-      }}
-    >
-      <span className={styles.body}>
-        <span className={styles.site}>
-          {siteName && (
-            <span className={styles.siteName}>
-              <bdi>{siteName}</bdi>
-              <span>{"\u00a0·\u00a0"}</span>
+    <span className={styles.frame}>
+      <a
+        className={styles.card}
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-busy={page === undefined || undefined}
+        onClick={(event) => {
+          // Tauri's external-link opener skips Command-clicks.
+          if (event.metaKey && event.button === 0 && isTauri()) {
+            event.preventDefault();
+            void invoke("plugin:opener|open_url", { url }).catch(() => {});
+            return;
+          }
+          if (
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.shiftKey &&
+            !event.altKey &&
+            open()
+          )
+            event.preventDefault();
+        }}
+      >
+        <span className={styles.body}>
+          <span className={styles.site}>
+            {siteName && (
+              <span className={styles.siteName}>
+                <bdi>{siteName}</bdi>
+                <span>{"\u00a0·\u00a0"}</span>
+              </span>
+            )}
+            <Domain domain={domain} />
+          </span>
+          {page ? (
+            <span className={styles.title}>{page.title}</span>
+          ) : (
+            <span className={`${styles.title} ${styles.fallback}`}>
+              {bareUrl(url)}
             </span>
           )}
-          <Domain domain={domain} />
+          {page?.description && (
+            <span className={styles.description}>{page.description}</span>
+          )}
         </span>
-        {page ? (
-          <span className={styles.title}>{page.title}</span>
-        ) : (
-          <span className={`${styles.title} ${styles.fallback}`}>
-            {bareUrl(url)}
-          </span>
-        )}
-        {page?.description && (
-          <span className={styles.description}>{page.description}</span>
-        )}
-      </span>
-      {page?.image && <Media loader={loader} image={page.image} />}
-    </a>
+        {page?.image && <Media loader={loader} image={page.image} />}
+      </a>
+      {dismiss && (
+        <span className={styles.dismiss}>
+          <IconButton
+            size="xs"
+            shape="round"
+            variant="media"
+            type="button"
+            disabled={dismissing}
+            aria-label={`Remove preview of ${domain}`}
+            title="Remove preview"
+            icon={<XIcon size={16} />}
+            onClick={() => {
+              setDismissing(true);
+              void dismiss().catch(() => setDismissing(false));
+            }}
+          />
+        </span>
+      )}
+    </span>
   );
 }
 

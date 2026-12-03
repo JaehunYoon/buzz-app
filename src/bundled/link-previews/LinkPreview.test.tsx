@@ -207,3 +207,31 @@ it("drops the root dot from the domain it shows", async () => {
     "docs.example-company.com",
   );
 });
+
+it("offers removal only when the host passes dismiss", async () => {
+  const page = { url: "https://example.com/a", title: "A page" };
+  const { rerender } = render(
+    <LinkPreview
+      url="https://example.com/a"
+      messageId="m"
+      open={() => true}
+      loader={loader(page)}
+    />,
+  );
+  await screen.findByRole("link", { name: /A page/ });
+  expect(screen.queryByRole("button")).toBeNull();
+  const dismiss = vi.fn(() => Promise.resolve());
+  rerender(
+    <LinkPreview
+      url="https://example.com/a"
+      messageId="m"
+      open={() => true}
+      dismiss={dismiss}
+      loader={loader(page)}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Remove preview of example.com" }),
+  );
+  expect(dismiss).toHaveBeenCalledOnce();
+});
