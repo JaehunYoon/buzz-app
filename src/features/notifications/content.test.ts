@@ -31,7 +31,10 @@ it.each([
   ["\uE000 ||Rosebud||", "\uE000 [Spoiler]"],
   ["||&#xE000; Rosebud||", "[Spoiler]"],
   ["||&#57344; Rosebud||", "[Spoiler]"],
-  ["||&lt;&#xE000;&gt; Rosebud||", "[Spoiler]"],
+  [
+    "&lt;&#xE000;0000&gt; <\uE0000001> ||Rosebud||",
+    "<\uE0000000> <\uE0000001> [Spoiler]",
+  ],
   ["||Rosebud*||*", "[Spoiler]*"],
   ["*||*Rosebud||", "*[Spoiler]"],
   [`before ||${"secret ".repeat(700)}||`, "before [Spoiler]"],

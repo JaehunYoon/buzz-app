@@ -123,7 +123,8 @@ export async function wakePrompt(
   return [
     text,
     standalone ? pluginInstructions(agent.instructions?.()) : undefined,
-    ATTENTION_REVIEW,
+    // A conversation wake's turn note already carries the attention.
+    standalone ? ATTENTION_REVIEW : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");

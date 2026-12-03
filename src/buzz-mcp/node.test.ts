@@ -83,6 +83,14 @@ it("reads back its memory and rejects a tampered entry", async () => {
     entries: [{ slug: "mem/notes", body: "keep this" }],
     partial: false,
   });
+  // Only a check around a write asks for a read from the writer.
+  const consistency = () => {
+    const [, init] = vi.mocked(fetch).mock.lastCall ?? [];
+    return JSON.parse(String(init?.body))[0].consistency;
+  };
+  expect(consistency()).toBeUndefined();
+  await buzz.memories("mem/notes", true);
+  expect(consistency()).toBe("strong");
 
   // The newest head would win if its signature went unchecked.
   const entry = stored[0] as { created_at: number };
@@ -220,6 +228,22 @@ it("reports a media folder it cannot write as a tool error", async () => {
   await chmod(dir, 0o700);
   expect(await readdir(dir)).toEqual([]);
   await rm(dir, { recursive: true });
+});
+
+it("stops a query when its caller aborts", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  fetch.mockImplementationOnce(
+    (_url, init) =>
+      new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason),
+        ),
+      ),
+  );
+  const stop = new AbortController();
+  const read = client().query([{ kinds: [30382] }], { signal: stop.signal });
+  stop.abort();
+  await expect(read).rejects.toThrow();
 });
 
 it("searches profile names, signed, and reports a community without the search", async () => {

@@ -4720,6 +4720,121 @@ it("gives a fresh wake the thread's earlier messages of its same second, and non
     ),
   ).toEqual(["ORIGINAL_REQUEST", "EARLIER_REPLY"]);
 });
+it("gives a Codex thread's next turn only the messages it was not given", async () => {
+  const f = fixture();
+  const first = f.delivery("FIRST_REQUEST");
+  if (!("event" in first.trigger)) throw new Error("Expected a mention");
+  const asked = first.trigger.event as EventData;
+  const earlier = {
+    ...asked,
+    id: "d".repeat(64),
+    content: "EARLIER",
+    created_at: asked.created_at - 1,
+    tags: asked.tags.filter(([key]) => key !== "ms"),
+  };
+  f.read.mockResolvedValueOnce([earlier, asked]);
+  await f.runtime.run(first);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete();
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  const next = f.delivery("NEXT_REQUEST");
+  if (!("event" in next.trigger)) throw new Error("Expected a mention");
+  // The earlier message and the first turn's own request were given already.
+  f.read.mockResolvedValueOnce([
+    earlier,
+    asked,
+    next.trigger.event as EventData,
+  ]);
+  await f.runtime.run(next);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  const text = JSON.stringify(f.starts()[1]?.params);
+  expect(text).toContain("NEXT_REQUEST");
+  expect(text).not.toContain("EARLIER");
+  expect(text).not.toContain("FIRST_REQUEST");
+});
+it("gives a later turn none of the messages a steer gave the thread", async () => {
+  const f = fixture();
+  const first = f.delivery("FIRST_REQUEST");
+  if (!("event" in first.trigger)) throw new Error("Expected a mention");
+  const asked = first.trigger.event as EventData;
+  f.read.mockResolvedValueOnce([asked]);
+  await f.runtime.run(first);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  const steer = f.delivery("STEERED_REQUEST");
+  if (!("event" in steer.trigger)) throw new Error("Expected a mention");
+  const steered = steer.trigger.event as EventData;
+  f.read.mockResolvedValueOnce([asked, steered]);
+  await f.runtime.run(steer);
+  await vi.waitFor(() =>
+    expect(f.sent.filter((wire) => wire.method === "turn/steer")).toHaveLength(
+      1,
+    ),
+  );
+  await f.complete();
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  const next = f.delivery("NEXT_REQUEST");
+  if (!("event" in next.trigger)) throw new Error("Expected a mention");
+  f.read.mockResolvedValueOnce([
+    asked,
+    steered,
+    next.trigger.event as EventData,
+  ]);
+  await f.runtime.run(next);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  const text = JSON.stringify(f.starts()[1]?.params);
+  expect(text).toContain("NEXT_REQUEST");
+  expect(text).not.toContain("STEERED_REQUEST");
+  expect(text).not.toContain("FIRST_REQUEST");
+});
+it("gives a retry after a refused start the context the refused turn missed", async () => {
+  const f = fixture();
+  const first = f.delivery("FIRST_REQUEST");
+  if (!("event" in first.trigger)) throw new Error("Expected a mention");
+  const asked = first.trigger.event as EventData;
+  f.read.mockResolvedValueOnce([asked]);
+  await f.runtime.run(first);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete();
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
+  );
+  const refused = f.delivery("REFUSED_REQUEST");
+  if (!("event" in refused.trigger)) throw new Error("Expected a mention");
+  const missed = refused.trigger.event as EventData;
+  const between = {
+    ...missed,
+    id: "d".repeat(64),
+    content: "BETWEEN",
+    created_at: missed.created_at - 1,
+    tags: missed.tags.filter(([key]) => key !== "ms"),
+  };
+  f.failing.add("turn/start");
+  f.read.mockResolvedValueOnce([asked, between, missed]);
+  await f.runtime.run(refused);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Needs attention"),
+  );
+  f.failing.delete("turn/start");
+  const next = f.delivery("NEXT_REQUEST");
+  if (!("event" in next.trigger)) throw new Error("Expected a mention");
+  f.read.mockResolvedValueOnce([
+    asked,
+    between,
+    missed,
+    next.trigger.event as EventData,
+  ]);
+  await f.runtime.run(next);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+  const text = JSON.stringify(f.starts()[2]?.params);
+  expect(text).toContain("NEXT_REQUEST");
+  expect(text).toContain("BETWEEN");
+  expect(text).not.toContain("FIRST_REQUEST");
+});
 it("names each message's author beside their pubkey", async () => {
   const f = fixture();
   f.snapshot.session.profiles.snapshot.mockReturnValue(
@@ -5125,7 +5240,7 @@ it.each(["/queue", "/stop", "/steer", "/reset"])(
     const steer = f.sent.find((wire) => wire.method === "turn/steer")
       ?.params as { input: { text: string }[] };
     expect(steer.input[0]?.text).toContain(
-      `Request: ${JSON.stringify(content)}`,
+      `"content":${JSON.stringify(content)}`,
     );
     expect(f.publish).not.toHaveBeenCalled();
     f.complete();
@@ -5550,13 +5665,18 @@ it("uses the launched workspace for shared file tools and the owner view for enc
   });
   expect(f.media).toHaveBeenCalledWith("shot.png");
   expect(f.remember).toHaveBeenCalledWith("mem/test", "remembered", 0);
-  // mem_set's read and a fresh post-write read, each of one entry by its slug;
-  // the turn's `core` came from the host.
+  // mem_set's check and read-back from the writer, then mem_get's fresh read,
+  // each of one entry by its slug; the turn's `core` came from the host.
   expect(
-    f.memoryRead.mock.calls.map((call: unknown[]) => [call[0], call[2]]),
+    f.memoryRead.mock.calls.map((call: unknown[]) => [
+      call[0],
+      call[2],
+      call[3],
+    ]),
   ).toEqual([
-    [pubkey, "mem/test"],
-    [pubkey, "mem/test"],
+    [pubkey, "mem/test", true],
+    [pubkey, "mem/test", true],
+    [pubkey, "mem/test", undefined],
   ]);
   expect(
     (

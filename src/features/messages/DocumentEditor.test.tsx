@@ -540,6 +540,121 @@ function replaceMarkdown(h: ReturnType<typeof mount>, value: string) {
   return richInput();
 }
 
+it("previews typed and pasted images while retaining their Markdown source", async () => {
+  const markdown = "![Chart](https://images.example/chart.png)";
+  const images = {};
+  const h = mount({ images }, { initialValue: "" });
+  act(() => h.ref.current?.focusEnd());
+  await userEvent.setup().keyboard(markdown.replace("[", "[["));
+  expect(screen.getByRole("img", { name: "Chart" })).toBeVisible();
+  expect(h.change).toHaveBeenLastCalledWith(markdown);
+
+  const copied = copySelection(richInput());
+  expect(copied.text).toBe(markdown);
+  for (const html of ["", copied.html]) {
+    h.rerender({ source: true, images });
+    fireEvent.change(screen.getByRole("textbox", { name: "Markdown" }), {
+      target: { value: "Before:" },
+    });
+    h.rerender({ source: false, images });
+    act(() => h.ref.current?.focusEnd());
+    pasteDocument(richInput(), copied.text, html);
+    expect(screen.getByRole("img", { name: "Chart" })).toBeVisible();
+    expect(h.change).toHaveBeenLastCalledWith(`Before:${markdown}`);
+  }
+
+  h.rerender({ source: true, images });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    `Before:${markdown}`,
+  );
+});
+
+it("keeps non-HTTPS image syntax editable in formatted mode", () => {
+  const markdown = "![Chart](http://images.example/chart.png)";
+  const h = mount({ images: {} }, { initialValue: markdown });
+  expect(richInput()).toHaveTextContent(markdown);
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  h.rerender({ source: true });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    markdown,
+  );
+});
+
+it("edits image references as Markdown when their definition changes", async () => {
+  const image = "![Chart][plot]";
+  const definition = "[plot]: https://images.example/first.png";
+  const images = {};
+  const h = mount({ images }, { initialValue: `${image}\n\n${definition}` });
+  const input = richInput();
+  expect(input).toHaveTextContent(image);
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+
+  act(() => {
+    input.focus();
+    const start = input.value.indexOf("first.png");
+    input.setSelectionRange(start, start + "first.png".length);
+  });
+  pasteDocument(input, "second.png");
+  expect(h.change).toHaveBeenLastCalledWith(
+    `${image}\n\n[plot]: https://images.example/second.png`,
+  );
+  expect(input).toHaveTextContent(image);
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  h.rerender({ source: true, images });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    `${image}\n\n[plot]: https://images.example/second.png`,
+  );
+});
+
+it("keeps a failed image with empty alt text visible and editable", () => {
+  const markdown = "![](https://images.example/chart.png)";
+  const images = {};
+  const h = mount({ images }, { initialValue: markdown });
+  const image = richInput().querySelector("img[src]");
+  if (!image) throw new Error("Expected an image preview");
+  fireEvent.error(image);
+  expect(richInput()).toHaveTextContent("Image unavailable");
+  expect(copySelection(richInput()).text).toBe(markdown);
+  expect(h.change).not.toHaveBeenCalled();
+});
+
+it("limits previews across prose, tables, and pasted images while preserving Markdown", () => {
+  const images = {};
+  const inline = Array.from(
+    { length: 49 },
+    (_, i) => `![Chart ${i}](https://example.com/${i}.png)`,
+  ).join("\n\n");
+  const table =
+    "| ![First cell](https://example.com/first.png) | ![Second cell](https://example.com/second.png) |\n| --- | --- |";
+  const h = mount({ images }, { initialValue: `${table}\n\n${inline}` });
+  expect(screen.getAllByRole("img")).toHaveLength(50);
+  expect(screen.getByText("Second cell")).toBeVisible();
+
+  const appended = "![Appended](https://example.com/appended.png)";
+  const overflow = "![Overflow](https://example.com/overflow.png)";
+  act(() => h.ref.current?.focusEnd());
+  pasteDocument(richInput(), `${appended} ${overflow}`);
+  expect(screen.getAllByRole("img")).toHaveLength(50);
+  expect(screen.getByRole("img", { name: "Appended" })).toBeVisible();
+  expect(richInput()).toHaveTextContent(overflow);
+  h.rerender({ source: true, images });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    `${table}\n\n${inline}${appended} ${overflow}`,
+  );
+});
+
+it("leaves an image selection intact when opening the link tool", async () => {
+  const h = mount(
+    { images: {} },
+    { initialValue: "![Chart](https://images.example/chart.png)" },
+  );
+  selectText(richInput());
+  await userEvent.click(screen.getByRole("button", { name: "Link" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "Chart" })).toBeVisible();
+  expect(h.change).not.toHaveBeenCalled();
+});
+
 const clipboardTree = (value: unknown): unknown =>
   Array.isArray(value)
     ? value.map(clipboardTree)

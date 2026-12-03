@@ -8,10 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import {
-  messageSearchable,
-  searchDebounce,
-} from "../../shared/search-debounce";
+import { prefixSearchable, searchDebounce } from "../../shared/search-debounce";
 import { objectBody } from "../../features/relay/body";
 import { threadReference } from "../../features/relay/thread-reference";
 import { imetaAttachmentUrls } from "../../features/relay/fold";
@@ -293,7 +290,7 @@ export function useSearchMessages(
   // search needs something to find, not only exclusions.
   const textSearchable = syntax.fullText
     ? syntax.positive
-    : messageSearchable(parsed.text);
+    : prefixSearchable(parsed.text);
   const canSearch =
     !authorPrompt &&
     // A filter alone reads history; typed text is always a relay search.
@@ -680,7 +677,7 @@ export function useSearchMessages(
     loading: canSearch && !unresolvedChannel && !current,
     /** The last typed word is too short to search messages. */
     tooShort:
-      !!parsed.text && !syntax.fullText && !messageSearchable(parsed.text),
+      !!parsed.text && !syntax.fullText && !prefixSearchable(parsed.text),
     /** The text only excludes words, so there is nothing to search for. */
     onlyExclusions: !!parsed.text && syntax.fullText && !syntax.positive,
     error: current?.error,

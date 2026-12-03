@@ -13,7 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Components, ExtraProps } from "react-markdown";
-import { guardDocument } from "../../features/markdown/guard";
+import { fitsDocumentRenderBudget } from "../../features/markdown/document-profile";
 import {
   MarkdownDocument,
   sharedComponents,
@@ -24,10 +24,7 @@ import remarkBreaks from "remark-breaks";
 import type { PhrasingContent, Root, RootContent } from "mdast";
 import { MediaAttachment } from "../../features/messages/MediaAttachment";
 import { AudioAttachment } from "../../features/messages/AudioAttachment";
-import {
-  MAX_MARKDOWN_LENGTH,
-  MAX_MARKDOWN_DEPTH,
-} from "../../features/relay/message-content";
+import { MAX_MARKDOWN_DEPTH } from "../../features/relay/message-content";
 import {
   attachmentFor,
   attachmentMetadata,
@@ -378,7 +375,7 @@ export const GitHubBody = memo(function GitHubBody({
   refresh?: (() => Promise<unknown>) | undefined;
 }) {
   const bounded = useMemo(
-    () => guardDocument(body, PROFILE, { chars: MAX_MARKDOWN_LENGTH }),
+    () => fitsDocumentRenderBudget(body, PROFILE),
     [body],
   );
   const urlTransform = useMemo(

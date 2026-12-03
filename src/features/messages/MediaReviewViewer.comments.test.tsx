@@ -25,6 +25,7 @@ import { createRelaySession } from "../relay/session";
 import { keypair, message, metadata, roster, signed } from "../relay/testing";
 import { MediaReviewViewer } from "./MediaReviewViewer";
 import { ThreadPanel } from "./ThreadPanel";
+import { HeldReplies, ReplyHold } from "./reply-hold";
 import { LinkThreadTabContext } from "../conversation/LinkLabelContext";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -52,6 +53,8 @@ type ReviewFixtureOptions = {
   attachmentInReply?: boolean;
   openThreadTab?: () => boolean;
   media?: (url: string) => string | undefined;
+  /** Opens inside a page workspace that holds replies. */
+  held?: boolean;
 };
 
 function mime(kind: MediaKind) {
@@ -69,6 +72,7 @@ async function setupReview({
   attachmentInReply = false,
   openThreadTab,
   media = (url) => url,
+  held = false,
 }: ReviewFixtureOptions) {
   // The DOM emulator has no playback engine; keep native playback calls observable.
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
@@ -205,9 +209,24 @@ async function setupReview({
       />
     );
   }
+  const harness = held ? (
+    <ReplyHold
+      id="review-task"
+      target="one"
+      held
+      session={owner.session}
+      channelId="one"
+    >
+      <HeldReplies>
+        <Harness />
+      </HeldReplies>
+    </ReplyHold>
+  ) : (
+    <Harness />
+  );
   render(
     <LinkThreadTabContext value={openThreadTab}>
-      <Harness />
+      {harness}
     </LinkThreadTabContext>,
   );
   if (openComments && !fromThread)
@@ -850,6 +869,26 @@ it("shares legacy fractional timecodes between timeline markers and sidebar and 
   expect(
     await screen.findByRole("button", { name: /^Seek to 0:42,/ }),
   ).toBeInTheDocument();
+});
+
+it("a held video review sends no quick reaction and keeps its comment in its own draft", async () => {
+  const { user, sign } = await setupReview({ kind: "video", held: true });
+  expect(
+    await screen.findByRole("button", { name: "React 👍 at current frame" }),
+  ).toBeDisabled();
+  await user.type(
+    await screen.findByRole("textbox", { name: "Reply to thread" }),
+    "Comment words",
+  );
+  const saved = () =>
+    Object.keys(localStorage).filter((key) => key.startsWith("buzz-view.v1:"));
+  await waitFor(() =>
+    expect(saved().some((key) => key.includes('"draft:one:thread:'))).toBe(
+      true,
+    ),
+  );
+  expect(saved().some((key) => key.includes("reply-hold:"))).toBe(false);
+  expect(sign).not.toHaveBeenCalled();
 });
 
 it.each(["image", "video"] as const)(

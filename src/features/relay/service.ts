@@ -220,12 +220,13 @@ export function provideRelay(
             ),
           // The same URLs the connection will use, so restored avatars show
           // their saved images at once instead of after it connects.
-          media: (url, size) =>
+          media: (url, size, channel) =>
             mediaUrl(
               url,
               nativeIdentityEnabled() ? nativeMediaUrl : undefined,
               resume.scope,
               size,
+              channel,
             ),
           ...(verifyStored ? { verifyStored } : {}),
         },

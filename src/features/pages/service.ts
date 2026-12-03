@@ -63,9 +63,8 @@ export type Page = Readonly<{
    * listed in search and reachable by deep link or from another page.
    */
   primary?: boolean;
-  /** Preferred navigation location for a primary page: a row in the Messages
-   * sidebar (the default) or an app in the dock. `topbar` and `toolbar` are
-   * pre-dock aliases for `dock`, still accepted.
+  /** Retired. Every primary page is reachable from the Messages sidebar's
+   * Plugins card; any value here is still accepted and changes nothing.
    */
   placement?: "sidebar" | "dock" | "topbar" | "toolbar";
   /**
