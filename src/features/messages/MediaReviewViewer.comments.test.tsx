@@ -1,3 +1,6 @@
+import { forwardClipboard } from "./forward-clipboard";
+import { splitPartition } from "../relay/partition";
+import { forwardBody, forwardTag } from "../relay/forwarded-message";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { composerDOMFixture } from "./composer-testing";
@@ -17,11 +20,19 @@ import { useState } from "react";
 import type { EventTemplate } from "nostr-tools";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import type { LiveCallbacks } from "../relay/live";
-import type { RelayEvent } from "../relay/events";
+import type { ReadFilter, RelayEvent } from "../relay/events";
 import { createRelaySession } from "../relay/session";
-import { keypair, message, metadata, roster, signed } from "../relay/testing";
+import {
+  keypair,
+  message,
+  metadata,
+  roster,
+  signed,
+  threadWindowQuery,
+} from "../relay/testing";
 import { MediaReviewViewer } from "./MediaReviewViewer";
 import { ThreadPanel } from "./ThreadPanel";
+import { HeldReplies, ReplyHold } from "./reply-hold";
 import { LinkThreadTabContext } from "../conversation/LinkLabelContext";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -37,6 +48,7 @@ afterEach(() => {
 type MediaKind = "image" | "video";
 type ReviewFixtureOptions = {
   kind: MediaKind;
+  forwardSource?: boolean;
   typingAgent?: ReturnType<typeof keypair>;
   openComments?: boolean;
   replies?: (
@@ -48,6 +60,8 @@ type ReviewFixtureOptions = {
   attachmentInReply?: boolean;
   openThreadTab?: () => boolean;
   media?: (url: string) => string | undefined;
+  /** Opens inside a page workspace that holds replies. */
+  held?: boolean;
 };
 
 function mime(kind: MediaKind) {
@@ -56,6 +70,7 @@ function mime(kind: MediaKind) {
 
 async function setupReview({
   kind,
+  forwardSource = false,
   typingAgent,
   openComments = true,
   replies: buildReplies = () => [],
@@ -64,20 +79,19 @@ async function setupReview({
   attachmentInReply = false,
   openThreadTab,
   media = (url) => url,
+  held = false,
 }: ReviewFixtureOptions) {
   // The DOM emulator has no playback engine; keep native playback calls observable.
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-  if (fromThread) {
-    // jsdom has no layout observer; the real thread still owns its read lifecycle.
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-  }
+  // jsdom has no layout observer; threads and forwarded cards use one.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
   const viewer = keypair();
   const relay = keypair();
   const attachment = {
@@ -104,7 +118,9 @@ async function setupReview({
     signed(viewer, template),
   );
   const publish = vi.fn(async () => {});
+  const source = message(viewer, "private-source", "Private forward source", 1);
   const events = [
+    ...(forwardSource ? [source] : []),
     root,
     ...replies,
     ...(typingAgent
@@ -122,9 +138,16 @@ async function setupReview({
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      scope: "https://relay.example",
       media,
       writer: { sign, publish },
       async query(filters) {
+        const window = threadWindowQuery(
+          { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+          filters,
+          events,
+        );
+        if (window) return window;
         return filters.flatMap((filter) => {
           if (filter.kinds?.includes(0))
             return events.filter((event) => event.kind === 0);
@@ -132,15 +155,21 @@ async function setupReview({
             return [
               roster(relay, "one", [viewer.pubkey]),
               metadata(relay, "one", "One"),
+              ...(forwardSource
+                ? [
+                    roster(relay, "private-source", [viewer.pubkey]),
+                    metadata(
+                      relay,
+                      "private-source",
+                      "Private source",
+                      1_700_000_000,
+                      [["private"]],
+                    ),
+                  ]
+                : []),
             ];
           if (filter.ids)
             return events.filter((event) => filter.ids?.includes(event.id));
-          if (filter.depth_limit)
-            return replies.filter(
-              (event) =>
-                filter.thread_cursor === undefined ||
-                event.created_at > filter.thread_cursor,
-            );
           return [];
         });
       },
@@ -188,14 +217,29 @@ async function setupReview({
       />
     );
   }
+  const harness = held ? (
+    <ReplyHold
+      id="review-task"
+      target="one"
+      held
+      session={owner.session}
+      channelId="one"
+    >
+      <HeldReplies>
+        <Harness />
+      </HeldReplies>
+    </ReplyHold>
+  ) : (
+    <Harness />
+  );
   render(
     <LinkThreadTabContext value={openThreadTab}>
-      <Harness />
+      {harness}
     </LinkThreadTabContext>,
   );
   if (openComments && !fromThread)
     fireEvent.click(screen.getByRole("button", { name: "Show comments" }));
-  return { owner, root, sign, user, attachmentOwner, openReview };
+  return { owner, root, sign, user, attachmentOwner, openReview, source };
 }
 
 function deferredRead() {
@@ -236,10 +280,20 @@ it.each([
     );
     let gate: ReturnType<typeof deferredRead> | undefined;
     let events = [root];
-    const query = vi.fn(async () => (gate ? gate.promise : events));
+    const query = vi.fn(async (filters: readonly ReadFilter[]) => {
+      const held = gate ? await gate.promise : events;
+      return (
+        threadWindowQuery(
+          { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+          filters,
+          held,
+        ) ?? held
+      );
+    });
     const owner = createRelaySession({
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      scope: "https://relay.example",
       media: (url) => url,
       query,
       subscribe(callbacks) {
@@ -439,7 +493,7 @@ it("keeps timed reactions on the exact video while moving through a gallery", as
   });
   fireEvent.durationChange(firstVideo);
   expect(
-    within(dialog).getByRole("button", { name: /^Seek to 0:11,/ }),
+    await within(dialog).findByRole("button", { name: /^Seek to 0:11,/ }),
   ).toBeVisible();
   expect(
     within(dialog).queryByRole("button", { name: /^Seek to 0:21,/ }),
@@ -684,7 +738,9 @@ it("keeps root-parented legacy timecodes visible across a reply-video gallery", 
     value: 60,
   });
   fireEvent.durationChange(firstVideo);
-  expect(within(dialog).getByRole("button", { name: "0:42" })).toBeVisible();
+  expect(
+    await within(dialog).findByRole("button", { name: "0:42" }),
+  ).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "Next media" }));
   const secondVideo = dialog.querySelector("video");
@@ -694,7 +750,9 @@ it("keeps root-parented legacy timecodes visible across a reply-video gallery", 
     value: 60,
   });
   fireEvent.durationChange(secondVideo);
-  expect(within(dialog).getByRole("button", { name: "0:42" })).toBeVisible();
+  expect(
+    await within(dialog).findByRole("button", { name: "0:42" }),
+  ).toBeVisible();
 });
 
 it.each([false, true])(
@@ -835,6 +893,26 @@ it("shares legacy fractional timecodes between timeline markers and sidebar and 
   ).toBeInTheDocument();
 });
 
+it("a held video review sends no quick reaction and keeps its comment in its own draft", async () => {
+  const { user, sign } = await setupReview({ kind: "video", held: true });
+  expect(
+    await screen.findByRole("button", { name: "React 👍 at current frame" }),
+  ).toBeDisabled();
+  await user.type(
+    await screen.findByRole("textbox", { name: "Reply to thread" }),
+    "Comment words",
+  );
+  const saved = () =>
+    Object.keys(localStorage).filter((key) => key.startsWith("buzz-view.v1:"));
+  await waitFor(() =>
+    expect(saved().some((key) => key.includes('"draft:one:thread:'))).toBe(
+      true,
+    ),
+  );
+  expect(saved().some((key) => key.includes("reply-hold:"))).toBe(false);
+  expect(sign).not.toHaveBeenCalled();
+});
+
 it.each(["image", "video"] as const)(
   "starts an empty %s review with a dark stage and comments closed",
   async (kind) => {
@@ -934,3 +1012,91 @@ it.each(["image", "video"] as const)(
     ).toBeVisible();
   },
 );
+
+it("uses only the stripped sender note in a timed forward marker", async () => {
+  const note = "⏱ 0:21 — Review this cut";
+  await setupReview({
+    kind: "video",
+    replies: (viewer, root) => {
+      const snapshot = {
+        id: "a".repeat(64),
+        channelId: "source",
+        authorId: "b".repeat(64),
+        authorName: "Original Author",
+        createdAt: 1,
+        content: "Copied content",
+      };
+      return [
+        message(viewer, "one", forwardBody(snapshot, note), 2, [
+          ["e", root.id, "", "reply"],
+          forwardTag(snapshot),
+        ]),
+      ];
+    },
+  });
+  await screen.findByText("Review this cut");
+  const video = document.querySelector("video");
+  assert.exists(video);
+  Object.defineProperty(video, "duration", { configurable: true, value: 60 });
+  fireEvent.durationChange(video);
+  const marker = await screen.findByRole("button", { name: /^Seek to 0:21,/ });
+  fireEvent.focus(marker);
+  const tooltip = await screen.findByRole("tooltip");
+  expect(tooltip.textContent).toMatch(/^0:21 · .*: Review this cut$/);
+  expect(tooltip.textContent).not.toMatch(
+    /Forwarded message|Original Author|Copied content|⏱/,
+  );
+});
+
+it("keeps the comment composer forward announcer inside the media-review modal", async () => {
+  const { owner, source } = await setupReview({
+    kind: "image",
+    forwardSource: true,
+  });
+  const input = await screen.findByRole("textbox", { name: "Reply to thread" });
+  const dialog = input.closest('[role="dialog"][aria-modal="true"]');
+  expect(dialog).not.toBeNull();
+  const announcement = document.getElementById(
+    `${input.id}-forward-announcement`,
+  );
+  expect(announcement).not.toBeNull();
+  expect(announcement?.parentElement).toBe(dialog);
+  expect(announcement).toHaveAttribute("aria-live", "polite");
+  const partition = splitPartition(owner.session.scope);
+  assert.exists(partition);
+  const payload = forwardClipboard(
+    {
+      version: 1,
+      origin: partition.communityOrigin,
+      channelId: "private-source",
+      id: source.id,
+    },
+    "Private forward source",
+  );
+  fireEvent.paste(input, {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+  await waitFor(() =>
+    expect(announcement).toHaveTextContent(
+      /Everyone in #One will be able to read/,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Hide comments" }));
+  expect(announcement).toBeEmptyDOMElement();
+  expect(document.getElementById(`${input.id}-forward-announcement`)).toBe(
+    announcement,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Show comments" }));
+  await waitFor(() =>
+    expect(announcement).toHaveTextContent(
+      /Everyone in #One will be able to read/,
+    ),
+  );
+  expect(document.getElementById(`${input.id}-forward-announcement`)).toBe(
+    announcement,
+  );
+});

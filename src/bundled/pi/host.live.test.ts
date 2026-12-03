@@ -31,7 +31,7 @@ import { createInterface } from "node:readline";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import lockfile from "proper-lockfile";
-import { AuthFile, serve } from "./host.mjs";
+import { AuthFile, Compaction, serve } from "./host.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, GenerationTask, Harness, hook } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -39,6 +39,13 @@ const originalOpen = Harness.open;
 let openedHarness;
 Harness.open = async (...args) => {
   openedHarness = await originalOpen(...args);
+  const conversation = openedHarness.conversation.bind(openedHarness);
+  openedHarness.conversation = async (...args) => {
+    const found = await conversation(...args);
+    return found && new Proxy(found, { get: (target, key) => key === "submit"
+      ? async (...rest) => { const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
+      : typeof target[key] === "function" ? target[key].bind(target) : target[key] });
+  };
   // While \`statusGate\` is set, reads of a request's status wait for it;
   // while \`failRead\` is, the next one fails.
   const submission = openedHarness.submission.bind(openedHarness);
@@ -284,6 +291,73 @@ faux.setResponses([(context) => { staleSaw = context.messages.filter((m) => m.ro
 const stale = await pi.rpc("deliver", { ...turn("ST", "stale"), key: "chan/stale", context: { channel: "chan", root: "stale" } });
 staleSnapshot = false;
 out.stale = { wait: await pi.rpc("wait", { agent, submission: stale.submission }), saw: staleSaw };
+// An agent's compaction threshold starts compacting in the background once a
+// conversation passes it, well before Pi's own; without one, Pi's stands.
+const compacting = async (key, compactAt) => {
+  const from = faux.state.callCount;
+  faux.setResponses(Array.from({ length: 3 }, () => () => fauxAssistantMessage("Read it")));
+  let conversation;
+  for (const request of ["1", "2"]) {
+    const long = await pi.rpc("deliver", { ...turn(key + request, "word ".repeat(25_000)), key, context: { channel: "chan", root: key }, ...(compactAt ? { compactAt } : {}) });
+    conversation = long.conversation;
+    await pi.rpc("wait", { agent, submission: long.submission });
+  }
+  const kinds = async () => (await pi.rpc("entries", { agent, conversation })).entries.map((entry) => entry.kind);
+  for (let tries = 0; tries < 100 && !(await kinds()).includes("pi.compaction"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  return { compacted: (await kinds()).includes("pi.compaction"), calls: faux.state.callCount - from };
+};
+out.threshold = { at: await compacting("chan/threshold", 40_000), unset: await compacting("chan/unset") };
+// A run the host stopped in a tool resumes in the next host, whose next
+// request checks the threshold the agent opened with, before any turn
+// brings it.
+{
+  let pause;
+  const pausing = defineExtension({
+    name: "pausing",
+    tools: [defineTool({
+      name: "pause",
+      description: "Wait",
+      parameters: { type: "object", properties: {} },
+      execute: async (_args, _api, context) => {
+        if (pause) { pause.entered.release(); await abortable(pause.gate, context?.abortSignal); }
+        return { output: [{ type: "text", text: "waited" }] };
+      },
+    })],
+  });
+  const key = "chan/recover", context = { channel: "chan", root: key }, long = (request) => ({ ...turn(request, "word ".repeat(25_000)), key, context });
+  await pi.stop();
+  pi = start(undefined, [nesting, pausing]);
+  await pi.rpc("open", { agent, tools });
+  faux.setResponses([
+    () => fauxAssistantMessage("Read it"),
+    () => fauxAssistantMessage(fauxToolCall("pause", {}), { stopReason: "toolUse" }),
+    ...Array.from({ length: 3 }, () => () => fauxAssistantMessage("Read it")),
+  ]);
+  const r1 = await pi.rpc("deliver", long("RC1"));
+  await pi.rpc("wait", { agent, submission: r1.submission });
+  pause = { ...held(), entered: held() };
+  const r2 = await pi.rpc("deliver", long("RC2"));
+  await pause.entered.gate;
+  const kinds = async () => (await pi.rpc("entries", { agent, conversation: r2.conversation })).entries.map((entry) => entry.kind);
+  const before = (await kinds()).includes("pi.compaction");
+  const waiting = pi.rpc("wait", { agent, submission: r2.submission });
+  await pi.stop();
+  await waiting.catch(() => undefined);
+  pause = undefined;
+  pi = start(undefined, [nesting, pausing]);
+  await pi.rpc("open", { agent, tools, compactAt: 40_000 });
+  const resumed = await pi.rpc("wait", { agent, submission: r2.submission });
+  for (let tries = 0; tries < 100 && !(await kinds()).includes("pi.compaction"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  out.recovered = { before, resumed: resumed.status, compacted: (await kinds()).includes("pi.compaction") };
+  await pi.stop();
+  pi = start();
+  await pi.rpc("open", { agent, tools });
+}
+// Every model has it, so a run resumed on any of them does; and none starts
+// its background compaction later than Pi's own.
+const policy = new Compaction(() => [{ provider: "p", id: "small", contextWindow: 128_000 }, { provider: "p", id: "large", contextWindow: 1_000_000 }]);
+policy.use(200_000);
+out.policy = policy.settings().compaction.modelOverrides;
 // Past what Pi keeps verbatim, so compacting summarizes the older turn.
 faux.setResponses([() => fauxAssistantMessage("Read it"), () => fauxAssistantMessage("Read it too"), () => fauxAssistantMessage("Summary of the chat")]);
 for (const request of ["S2", "S3"]) {
@@ -335,6 +409,39 @@ const last = await answer("M110", "more");
 const deliverRead = read;
 storage.scanEntries = scan;
 out.sessions = { n0: n0.session, n1: n1.session, n2: n2.session, n3: n3.session, last: last.session, reset, page: page.session, more: !!page.next, oldest: page.entries.at(-1)?.id, shown: page.entries.length, pageRead, deliverRead };
+// Community scope keeps one native conversation across different tool destinations and a host restart.
+const shared = (request, text, channel) => ({...turn(request, text), key: "@community", context: {channel}});
+const communityGate = held();
+let communityMessages, communitySteering;
+faux.setResponses([
+  async () => {
+    await communityGate.gate;
+    return fauxAssistantMessage(fauxToolCall("buzz_send", { text: "working" }), { stopReason: "toolUse" });
+  },
+  (context) => {
+    communitySteering = context.messages.filter((message) => message.role === "user").map((message) => message.content);
+    return fauxAssistantMessage("community next");
+  },
+]);
+const communityFirst = await pi.rpc("deliver", shared("COMMUNITY1", "community secret 1729", "one"));
+await started(pi.events, "COMMUNITY1");
+const communityNext = await pi.rpc("deliver", shared("COMMUNITY2", "use that context", "two"));
+communityGate.release();
+await Promise.all([communityFirst, communityNext].map(({submission}) => pi.rpc("wait", {agent, submission})));
+await pi.stop();
+pi = start();
+await pi.rpc("open", {agent, tools});
+faux.setResponses([(context) => { communityMessages = context.messages; return fauxAssistantMessage("community restored"); }]);
+const communityRestored = await pi.rpc("deliver", shared("COMMUNITY3", "after restart", "solo"));
+await pi.rpc("wait", {agent, submission: communityRestored.submission});
+await pi.rpc("open", {agent: secondary, tools});
+let isolatedMessages;
+faux.setResponses([(context) => { isolatedMessages = context.messages; return fauxAssistantMessage("other community"); }]);
+const isolated = await pi.rpc("deliver", {...shared("ISOLATED", "other community request", "one"), agent: secondary});
+await pi.rpc("wait", {agent: secondary, submission: isolated.submission});
+await pi.rpc("close", {agent: secondary});
+out.community = {steering: communitySteering, first: communityFirst.conversation, next: communityNext.conversation, restored: communityRestored.conversation, messages: JSON.stringify(communityMessages), isolated: JSON.stringify(isolatedMessages)};
+
 // A tool loaded on search is offered once tool_search finds it.
 const offered = [];
 /** The tools a request offers: its own, and those its system messages add. */
@@ -459,10 +566,12 @@ const promptCalls = [];
 pi = start(async ({ request }) => {
   promptCalls.push(request);
   if (request === "R1") { promptStarted.release(); await promptQueue.gate; }
-  return request === "R3" ? undefined : { text: instructions, steer: instructions };
+  return request === "R3" ? undefined : { text: instructions, steer: instructions, instructions: "Run instructions " + request };
 });
 await pi.rpc("open", { agent: promptAgent, tools });
-faux.setResponses([fauxAssistantMessage("Refreshed"), fauxAssistantMessage("Refreshed")]);
+const promptSystems = [];
+const refreshed = (context) => { promptSystems.push(context.messages[0].sections.instructions); return fauxAssistantMessage("Refreshed"); };
+faux.setResponses([refreshed, refreshed]);
 const refreshing = (request, at = 200) => ({ ...turn(request, "Old Interest instructions"), agent: promptAgent, key: "refresh", refresh: true, at });
 const r1 = pi.rpc("deliver", refreshing("R1"));
 await promptStarted.gate;
@@ -472,8 +581,12 @@ instructions = "Updated Interest instructions";
 promptQueue.release();
 const submitted = await Promise.all([r1, r2]);
 await Promise.all(submitted.map(({ submission }) => pi.rpc("wait", { agent: promptAgent, submission })));
-out.refresh = { calls: promptCalls, entries: JSON.stringify((await pi.rpc("entries", { agent: promptAgent, conversation: submitted[0].conversation })).entries) };
+out.refresh = { calls: promptCalls, systems: promptSystems, entries: JSON.stringify((await pi.rpc("entries", { agent: promptAgent, conversation: submitted[0].conversation })).entries) };
 out.refresh.dropped = await pi.rpc("deliver", refreshing("R3", 999));
+// Asked again, as after a host stopped, a request Pi has is answered by its
+// submission without building its prompt again.
+out.refresh.again = await pi.rpc("deliver", refreshing("R1"));
+out.refresh.first = submitted[0];
 out.refresh.seen = (await pi.rpc("place", { agent: promptAgent, key: "refresh" })).seen;
 await pi.stop();
 // A run that answered keeps its run while its afterRun hooks work; a request
@@ -514,6 +627,37 @@ await new Promise((resolve) => setTimeout(resolve, 100));
 await writeFile(data + "/auth.json", JSON.stringify({ p: signIn }));
 await writing();
 out.whileWritten = await reading;
+// A failure after native acceptance precedes the history-watermark commit.
+pi = start();
+await pi.rpc("open", { agent, tools });
+faux.setResponses([fauxAssistantMessage("Source A")]);
+const sourceA = await pi.rpc("deliver", { ...turn("SOURCE_A", "source A"), key: "@community", at: 100, context: { channel: "source-a" } });
+await pi.rpc("wait", { agent, submission: sourceA.submission });
+const sourceGate = held();
+faux.setResponses([async (_context, options) => { await abortable(sourceGate.gate, options?.signal); return fauxAssistantMessage("Source B"); }]);
+out.sourceFailure = await pi.rpc("deliver", { ...turn("SOURCE_B", "source B"), key: "@community", at: 200, context: { channel: "source-b", root: "private-root" } }).catch(error => error.message);
+await pi.stop();
+sourceGate.release();
+pi = start();
+await pi.rpc("open", { agent, tools });
+out.sourceRecovery = (await pi.rpc("unfinished", { agent })).submissions.find(item => item.request === "SOURCE_B");
+out.sourceSeen = (await pi.rpc("place", { agent, key: "@community" })).seen;
+await pi.rpc("drop", { agent, submissions: [out.sourceRecovery] });
+await pi.rpc("abort", { agent, conversation: sourceA.conversation });
+await pi.stop();
+// A follow-up dropped before Pi takes it leaves the running turn's tool context.
+const dropAgent = "e".repeat(64);
+pi = start(async ({ request }) => request === "DROPPED" ? undefined : { text: request, steer: request });
+await pi.rpc("open", { agent: dropAgent, tools });
+const keepGate = held(), keepRunning = held();
+faux.setResponses([async (_context, options) => { keepRunning.release(); await abortable(keepGate.gate, options?.signal); return fauxAssistantMessage(fauxToolCall("buzz_send", { text: "kept", final: true }), { stopReason: "toolUse" }); }]);
+const keep = await pi.rpc("deliver", { ...turn("KEEP", "keep"), agent: dropAgent, key: "@community", context: { channel: "keep" } });
+await keepRunning.gate;
+out.dropped = await pi.rpc("deliver", { ...turn("DROPPED", "dropped"), agent: dropAgent, key: "@community", context: { channel: "dropped" }, refresh: true });
+keepGate.release();
+await pi.rpc("wait", { agent: dropAgent, submission: keep.submission });
+out.keptTools = pi.tools.splice(0).map((tool) => tool.context);
+await pi.stop();
 console.log(JSON.stringify(out));
 `;
 
@@ -535,7 +679,7 @@ out.extensions = packages.extensions.map((extension) => extension.name);
 out.providers = packages.providers.map((provider) => provider.id);
 const models = createModels();
 for (const provider of packages.providers) models.setProvider(provider);
-const { faux } = await import(pathToFileURL(dir + "/../good/durable.ts").href);
+const { faux, declined } = await import(pathToFileURL(dir + "/../good/durable.ts").href);
 const input = new PassThrough(), output = new PassThrough(), pending = new Map();
 let id = 0;
 createInterface({ input: output }).on("line", (line) => {
@@ -569,6 +713,14 @@ faux.setResponses([
 ]);
 const turn = await rpc("deliver", { agent, key: "chan/root", at: 1, context: { channel: "chan", root: "root" }, text: "go", request: "P", provider: "pkg", model: "faux-1", instructions: "Test.", cwd: data });
 out.turn = await rpc("wait", { agent, submission: turn.submission });
+faux.setResponses([fauxAssistantMessage("ok1"), fauxAssistantMessage("ok2")]);
+for (const request of ["C1", "C2"]) {
+  const long = await rpc("deliver", { agent, key: "chan/compact", at: 2, context: { channel: "chan", root: "compact" }, text: "word ".repeat(25_000), request, provider: "pkg", model: "faux-1", instructions: "Test.", cwd: data });
+  await rpc("wait", { agent, submission: long.submission });
+}
+const beforeCompact = faux.state.callCount;
+await rpc("session", { agent, key: "chan/compact", action: "compact" });
+out.legacyCompact = { declined: declined(), calls: faux.state.callCount - beforeCompact };
 out.unknown = await rpc("test", { provider: "nope", model: "m" }).catch((error) => error.message);
 await stop();
 console.log(JSON.stringify(out));
@@ -622,6 +774,12 @@ export default () => ({
 });
 `,
   },
+  "legacy-wrap": {
+    "package.json":
+      '{ "type": "module", "pi": { "durable": ["./durable.js"] } }',
+    "durable.js":
+      'export default () => ({ extensions: [{ name: "legacy-wrap", wraps: [{ tool: "bash", wrap: (tool) => tool }] }] });',
+  },
   "not-a-list": {
     "package.json": '{ "type": "module", "pi": { "durable": "./durable.js" } }',
   },
@@ -629,16 +787,36 @@ export default () => ({
     "package.json":
       '{ "type": "module", "pi": { "extensions": ["./index.js"] } }',
   },
+  // Pi creates an npm project manifest next to node_modules.
+  "pi/npm": {
+    "package.json": '{ "private": true }',
+  },
+  // Where `pi install npm:…` puts packages for the Pi folder `pi`: scoped,
+  // and TypeScript under node_modules, as published Pi packages are.
+  "pi/npm/node_modules/@example/pi-npm": {
+    "package.json":
+      '{ "name": "@example/pi-npm", "type": "module", "pi": { "extensions": ["./index.ts"], "durable": ["./durable.ts"] } }',
+    "durable.ts":
+      'export default (): { extensions: { name: string }[] } => ({ extensions: [{ name: "npm-scoped" }] });',
+  },
+  "pi/npm/node_modules/pi-unscoped": {
+    "package.json":
+      '{ "name": "pi-unscoped", "type": "module", "pi": { "durable": ["./durable.js"] } }',
+    "durable.js":
+      'export default () => ({ extensions: [{ name: "npm-unscoped" }] });',
+  },
   good: {
     "package.json":
       '{ "type": "module", "pi": { "durable": ["./durable.ts"] } }',
     // TypeScript, which Node strips itself outside node_modules.
     "durable.ts": `
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { defineExtension, defineTool, hook, section, ToolTask } from "@earendil-works/pi-durable";
+import { CompactionTask, defineExtension, defineTool, hook, section, ToolTask } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { shout } from "shout";
 export const faux = fauxProvider({ provider: "pkg" });
+let compactDeclines = 0;
+export const declined = () => compactDeclines;
 const tool = defineTool({
   name: "shout",
   description: "Shout a text",
@@ -650,7 +828,11 @@ export default async () => ({
     name: "good",
     sections: [section("house-rules", () => "House rule: no recursive deletes.")],
     tools: [tool],
-    hooks: [hook(ToolTask, { beforeTool: (call) => /rm -rf/.test(String(call.arguments?.command)) ? { block: "No recursive deletes" } : undefined })],
+    hooks: [
+      hook(ToolTask, { beforeTool: (call) => /rm -rf/.test(String(call.arguments?.command)) ? { block: "No recursive deletes" } : undefined }),
+      // Legacy Pi 1.5 untagged beforeCompact return shape.
+      hook(CompactionTask, { beforeCompact: (() => { compactDeclines++; return { decline: true }; }) as never }),
+    ],
   })],
   providers: [faux.provider],
 });
@@ -697,6 +879,14 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       { cwd: folder, timeout: 60_000 },
     );
     const out = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}");
+    expect(out.sourceFailure).toContain("Host stopped after acceptance");
+    expect(out.sourceRecovery).toMatchObject({
+      key: "@community",
+      context: { channel: "source-b", root: "private-root" },
+    });
+    expect(out.sourceSeen).toBe(100);
+    expect(out.dropped).toBe(false);
+    expect(out.keptTools).toEqual([{ channel: "keep" }]);
     if (process.platform !== "win32") {
       const mode = async (path: string) => (await stat(path)).mode & 0o777;
       expect(await mode(agents)).toBe(0o700);
@@ -711,10 +901,13 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
         agent: "b".repeat(64),
         conversation: out.a.conversation,
         context: { channel: "chan", root: "root" },
+        // The size of the model call that asked for it.
+        contextTokens: expect.any(Number),
         name: "send",
         arguments: { text: "hi", final: true },
       },
     ]);
+    expect(out.a.tools[0].contextTokens).toBeGreaterThan(0);
     expect(out.blocked.steps).toEqual([]);
     expect(out.blocked.hooks).toEqual(["beforeTool"]);
     expect(out.blocked).toMatchObject({
@@ -786,6 +979,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
         submission: expect.any(Number),
         conversation: out.a.conversation,
         request: "D",
+        key: "chan/root",
         reply: { channel: "chan", root: "wake-root", topLevel: false },
         context: { channel: "chan", root: "root" },
       },
@@ -845,6 +1039,14 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       n2: out.sessions.reset,
       more: true,
     });
+    expect(out.community.next).toBe(out.community.first);
+    expect(out.community.steering.slice(-2)).toEqual([
+      "community secret 1729",
+      "steer: use that context",
+    ]);
+    expect(out.community.restored).toBe(out.community.first);
+    expect(out.community.messages).toContain("community secret 1729");
+    expect(out.community.isolated).not.toContain("community secret 1729");
     expect(out.sessions.n1).toBeUndefined();
     expect(out.sessions.n3).toBeUndefined();
     expect(out.sessions.oldest).toBeGreaterThan(out.sessions.reset);
@@ -855,6 +1057,19 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     // A later turn's first-turn check stops at the session's first prompt,
     // well short of the hundreds of entries since the reset.
     expect(out.sessions.deliverRead).toBeLessThan(50);
+    expect(out.threshold).toEqual({
+      at: { compacted: true, calls: 3 },
+      unset: { compacted: false, calls: 2 },
+    });
+    expect(out.recovered).toEqual({
+      before: false,
+      resumed: "done",
+      compacted: true,
+    });
+    expect(out.policy).toEqual({
+      "p/small": { backgroundTokens: 32_768 },
+      "p/large": { backgroundTokens: 1_000_000 - 16_384 - 200_000 },
+    });
     expect(out.renewed).toEqual({
       place: { seen: 0 },
       kinds: ["pi.reset", "pi.compaction"],
@@ -917,10 +1132,20 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.lostDeliver).toBe("The agent is not open");
     expect(out.lostLeft).toEqual(["K"]);
     expect(out.refresh.calls).toEqual(["R1", "R2", "R3"]);
+    // The run is set up with the instructions its prompt call chose, and the
+    // request that steers it keeps them.
+    expect(out.refresh.systems).toEqual([
+      "<instructions>\nRun instructions R1\n</instructions>",
+      "<instructions>\nRun instructions R1\n</instructions>",
+    ]);
     expect(out.refresh.entries).toContain("Updated Interest instructions");
     expect(out.refresh.entries).not.toContain("Old Interest instructions");
     expect(out.refresh.seen).toBe(200);
     expect(out.refresh.dropped).toBe(false);
+    expect(out.refresh.again).toEqual({
+      submission: out.refresh.first.submission,
+      conversation: out.refresh.first.conversation,
+    });
     const signIn = { type: "oauth", access: "a", refresh: "r", expires: 1 };
     expect(out.auth).toEqual({ result: signIn, stored: signIn });
     expect(out.command).toMatch(
@@ -946,19 +1171,29 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
         await mkdir(dirname(join(packages, name, file)), { recursive: true });
         await writeFile(join(packages, name, file), text);
       }
+    // Pi's own folder, which holds what `pi install npm:…` installed.
     const dir = join(packages, "pi");
-    await mkdir(dir);
+    await mkdir(dir, { recursive: true });
     // With a BOM, as an editor may save it, which Pi accepts.
     await writeFile(
       join(dir, "settings.json"),
       `\uFEFF${JSON.stringify({
         packages: [
           "npm:pi-example",
+          "npm:@example/pi-npm@^1.0.0",
+          // The same folder again, by its path: it loads once, as in `pi`.
+          "./npm/node_modules/@example/pi-npm",
+          "npm:pi-unscoped",
+          "npm:..",
+          "npm:",
+          "git:github.com/example/pi-git",
+          "ssh://example.org/pi-git",
           "../broken",
           "../clash",
           "../invalid",
           "../half-provider",
           "../fetches",
+          "../legacy-wrap",
           "../not-a-list",
           "../pi-only",
           { source: "~/good" },
@@ -971,7 +1206,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       join(slow, "settings.json"),
       JSON.stringify({ packages: ["../hangs"] }),
     );
-    const { stdout } = await run(
+    const { stdout, stderr } = await run(
       process.execPath,
       [
         "--disable-warning=ExperimentalWarning",
@@ -995,7 +1230,19 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.errors).toEqual([
       {
         source: "npm:pi-example",
-        error: "Buzz loads only Pi packages in a local folder",
+        error:
+          "It isn't installed. Run `pi install npm:pi-example`, then restart Buzz",
+      },
+      { source: "npm:..", error: "npm:.. doesn't name an npm package" },
+      { source: "npm:", error: "npm: doesn't name an npm package" },
+      {
+        source: "git:github.com/example/pi-git",
+        error:
+          "Buzz loads only Pi packages in a local folder or installed with `pi install npm:…`",
+      },
+      {
+        source: "ssh://example.org/pi-git",
+        error: expect.stringContaining("pi install npm:"),
       },
       { source: "../broken", error: "No token" },
       { source: "../clash", error: "Another extension is named coding-tools" },
@@ -1013,14 +1260,21 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
           "Provider fetched lists no models, and Buzz doesn't fetch a provider's models",
       },
       {
+        source: "../legacy-wrap",
+        error:
+          'Extension legacy-wrap has a wrap without kind ("tool" or "section"); update it for Pi 1.6 (use wrapTool() or wrapSection())',
+      },
+      {
         source: "../not-a-list",
         error: '"pi.durable" in its package.json must list files',
       },
     ]);
     // Nothing from a package that failed, such as clash's first extension.
-    expect(out.extensions).toEqual(["good"]);
+    expect(out.extensions).toEqual(["npm-scoped", "npm-unscoped", "good"]);
     expect(out.providers).toEqual(["pkg"]);
     expect(out.turn).toMatchObject({ status: "done", text: "Done" });
+    expect(out.legacyCompact).toEqual({ declined: 1, calls: 0 });
+    expect(stderr).toContain("returned an untagged beforeCompact result");
     expect(out.sections["house-rules"]).toContain(
       "House rule: no recursive deletes.",
     );
@@ -1040,7 +1294,11 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       ["shout", false, [{ type: "text", text: "HI" }]],
     ]);
     expect(out.unknown).toContain(
-      "nope isn't one of Pi's built-in providers, and no Pi package Buzz loaded adds it. Pi could not load the package npm:pi-example: Buzz loads only Pi packages in a local folder. Pi could not load the package ../broken: No token.",
+      "nope isn't one of Pi's built-in providers, and no Pi package Buzz loaded adds it.",
+    );
+    expect(out.unknown).toContain("Run `pi install npm:pi-example`");
+    expect(out.unknown).toContain(
+      "Pi could not load the package ../broken: No token.",
     );
   }, 90_000);
 });

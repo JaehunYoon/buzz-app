@@ -56,7 +56,12 @@ function fixture(initialization: "success" | "error" | "held" = "success") {
     },
     history: async () => [{ role: "user", content: "authorized task" }],
   };
-  const launch = { cwd: "/work", systemPrompt: "instructions", protection };
+  const launch = {
+    cwd: "/work",
+    systemPrompt: "instructions",
+    protection,
+    platform: async () => "Darwin arm64",
+  };
   return {
     ...fake,
     spawn,
@@ -274,19 +279,10 @@ it.each([
   ["Darwin x86_64", "claude-protected-x64"],
   ["Linux x86_64", undefined],
 ])("picks the pinned release declared for %s", async (platform, id) => {
-  const spawn: Spawn = async (process, options) => {
-    expect(process).toBe("platform");
-    options?.onStdout?.(`${platform}\n`);
-    return {
-      write: async () => {},
-      end: async () => {},
-      kill: async () => {},
-      exited: Promise.resolve(0),
-    };
-  };
-  if (id) await expect(protectedRuntime(spawn)).resolves.toBe(id);
+  const named = async () => platform;
+  if (id) await expect(protectedRuntime(named)).resolves.toBe(id);
   else
-    await expect(protectedRuntime(spawn)).rejects.toThrow(
+    await expect(protectedRuntime(named)).rejects.toThrow(
       "Protected Claude needs a Mac",
     );
 });
@@ -426,6 +422,22 @@ it.each([
     }
   },
 );
+
+it("never compacts a protected session, whatever its threshold", async () => {
+  const f = fixture();
+  const process = await ClaudeProcess.start(f.spawn, {
+    ...f.launch,
+    compactAt: 200000,
+  });
+  try {
+    expect(f.processes[0]?.options.env).toMatchObject({ DISABLE_COMPACT: "1" });
+    expect(f.processes[0]?.options.env).not.toHaveProperty(
+      "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    );
+  } finally {
+    await process.kill();
+  }
+});
 
 it("reviews exact tool input with full native metadata and preceding evidence", async () => {
   const f = fixture();

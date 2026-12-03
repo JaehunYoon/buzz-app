@@ -1,4 +1,5 @@
 import { writeJSON } from "../../features/agent-protection/json-stream";
+import { ContextMeters } from "../../features/agent-harness/context-meter";
 import type { Model } from "./config";
 import type {
   HostProcess,
@@ -32,8 +33,17 @@ export type ToolReply = {
   )[];
 };
 
+/** Answers a Buzz tool call; `contextTokens` is its thread's context size
+ * when it called, undefined when unknown. */
+export type ToolHandler = (
+  call: ToolCall,
+  contextTokens?: number,
+) => Promise<ToolReply>;
+
 /** Codex's answer refusing a request, which it therefore did not carry out. */
 export class Refused extends Error {}
+/** No reply arrived before the RPC deadline. */
+export class RequestTimeout extends Error {}
 /** A line over the connection's frame, which closes it. */
 export class Oversized extends Error {
   constructor() {
@@ -57,13 +67,14 @@ export class AppServer {
   private buffer = "";
   private stderr = "";
   private listeners = new Set<(message: Wire) => void>();
+  private readonly unconfirmedReleases = new Set<string>();
   private closing?: Promise<void> | undefined;
   private gone = false;
   private opened?: [Spawn, string | undefined, boolean];
+  /** Each thread's context size, from `thread/tokenUsage/updated`. */
+  private readonly contexts = new ContextMeters();
 
-  constructor(
-    private readonly toolCall?: (call: ToolCall) => Promise<ToolReply>,
-  ) {}
+  constructor(private readonly toolCall?: ToolHandler) {}
 
   /** The credential for only this agent's commands, never app-server's own
    * environment. */
@@ -132,11 +143,34 @@ export class AppServer {
     this.closing = undefined;
     this.gone = false;
     this.buffer = this.stderr = "";
+    this.unconfirmedReleases.clear();
+    this.contexts.clear();
     return this.open(spawn, cwd, protectedRuntime);
   }
   /** Whether the process has exited. */
   get exited() {
     return this.gone;
+  }
+  /** A timed-out release may have reached Codex. Wait for a confirmed
+   * unsubscribe before resuming that thread with new instructions. */
+  async releaseThread(threadId: string) {
+    this.unconfirmedReleases.add(threadId);
+    await this.request("thread/unsubscribe", { threadId });
+    this.unconfirmedReleases.delete(threadId);
+    this.contexts.forget(threadId);
+  }
+  async confirmThreadReleased(threadId: string) {
+    if (this.unconfirmedReleases.has(threadId))
+      await this.releaseThread(threadId);
+  }
+  /** A separate read distinguishes a silent server from a stuck unsubscribe. */
+  async closeIfUnresponsive() {
+    try {
+      await this.request("account/read");
+    } catch (error) {
+      if (error instanceof RequestTimeout)
+        await this.close("app-server responsiveness check");
+    }
   }
   onMessage(listener: (message: Wire) => void) {
     this.listeners.add(listener);
@@ -181,7 +215,24 @@ export class AppServer {
                 "Buzz Codex runs with approvalPolicy=never; interactive requests are unsupported",
             },
           }).catch((error) => this.fail(error));
-        } else this.emit(message);
+        } else {
+          const { threadId, tokenUsage } = (message.params ?? {}) as {
+            threadId?: unknown;
+            tokenUsage?: { last?: { totalTokens?: unknown } };
+          };
+          // `last` is the thread's latest model call.
+          if (
+            message.method === "thread/tokenUsage/updated" &&
+            typeof threadId === "string"
+          )
+            this.contexts.report(threadId, tokenUsage?.last?.totalTokens);
+          if (
+            message.method === "thread/closed" &&
+            typeof threadId === "string"
+          )
+            this.contexts.forget(threadId);
+          this.emit(message);
+        }
       }
       if (this.buffer.length > 4 * 1024 * 1024) throw new Oversized();
     } catch (error) {
@@ -189,13 +240,11 @@ export class AppServer {
       void this.close();
     }
   }
-  private async replyTool(
-    message: Wire,
-    handler: (call: ToolCall) => Promise<ToolReply>,
-  ) {
+  private async replyTool(message: Wire, handler: ToolHandler) {
     let reply: ToolReply;
     try {
-      reply = await handler(message.params as ToolCall);
+      const call = message.params as ToolCall;
+      reply = await handler(call, this.contexts.tokens(call?.threadId));
     } catch (error) {
       reply = {
         success: false,
@@ -244,7 +293,7 @@ export class AppServer {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Codex ${method} timed out`));
+        reject(new RequestTimeout(`Codex ${method} timed out`));
       }, 30_000);
       this.pending.set(id, {
         resolve: (value) => resolve(value as T),
@@ -258,8 +307,20 @@ export class AppServer {
       });
     });
   }
-  close(): Promise<void> {
-    this.fail(new Error("Codex connection closed"));
+  close(
+    cleanup?:
+      | "turn interrupt"
+      | "thread unsubscribe"
+      | "background terminal cleanup"
+      | "app-server responsiveness check",
+  ): Promise<void> {
+    this.fail(
+      new Error(
+        cleanup
+          ? `Buzz closed the Codex connection after ${cleanup} failed`
+          : "Codex connection closed",
+      ),
+    );
     if (!this.process) return Promise.resolve();
     if (this.closing) return this.closing;
     const process = this.process;
@@ -302,4 +363,16 @@ export async function listModels(rpc: AppServer) {
     cursor = page.nextCursor;
   } while (cursor);
   return models;
+}
+
+/** The installed Codex's voice catalog; older releases omit v3. */
+export async function voiceCatalog(rpc: AppServer) {
+  const result = await rpc.request<{
+    voices?: { v3?: string[]; defaultV1?: string };
+  }>("thread/realtime/listVoices");
+  return result.voices;
+}
+
+export async function listVoices(rpc: AppServer) {
+  return (await voiceCatalog(rpc))?.v3;
 }

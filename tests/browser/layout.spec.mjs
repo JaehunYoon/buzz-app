@@ -11,6 +11,7 @@ import {
   settingsDialog,
   settingsSections,
   settleDialogMotion,
+  settlePanelMotion,
   settleShellToggle,
 } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
@@ -24,6 +25,7 @@ import {
   upper,
   expectAnchor,
   keyScroll,
+  readAhead,
 } from "./timeline.mjs";
 
 // These layout/navigation journeys exercise opt-in page surfaces.
@@ -39,7 +41,9 @@ const readingTest = test.extend({
   // Keep the old restored row visible when wheel input selects another row.
   historyCounts: { alpha: 24, beta: 1 },
 });
-async function expectNonPaging(page, app) {
+/** `ahead`: the reads released to read ahead on opening, which are not paging,
+ * nor is the aux closure read for a page's rows. */
+async function expectNonPaging(page, app, ahead = []) {
   expect(
     await page
       .getByRole("region", { name: "Channel message history" })
@@ -47,20 +51,25 @@ async function expectNonPaging(page, app) {
     "resize reading position stays outside older-page prefetch",
   ).toBeGreaterThan(0);
   expect(
-    app.report.queries.filter(({ filter }) => filter.until !== undefined),
+    app.report.queries.filter(
+      ({ filter }) =>
+        filter.until !== undefined &&
+        !(filter.include_aux && !filter.include_summaries) &&
+        !ahead.some((read) => read.filter === filter),
+    ),
   ).toHaveLength(0);
 }
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const companionLauncher = (page, name) =>
   button(page, name).and(page.locator("button[aria-expanded]"));
-// Global destinations live in the dock independently of the Messages sidebar.
+// Every page is a row in the Messages sidebar's Plugins card.
 const destinationTitles = ["Create an agent", "Workflows"];
 const dockDestinations = (page, options = {}) =>
   page
-    .getByRole("navigation", { name: "Apps dock", ...options })
-    .getByRole("tab", {
-      name: /^(Create an agent|Bestie|Workflows)$/,
+    .getByRole("navigation", { name: "Pages", ...options })
+    .getByRole("button", {
+      name: /^(Create an agent|Bestie|Workflows)(?: \d+ unread)?$/,
       ...options,
     });
 const companionReadingTest = readingTest.extend({ companionFixture: true });
@@ -70,17 +79,26 @@ const box = async (locator) => {
   return bounds;
 };
 const near = (a, b) => expect(Math.abs(a - b)).toBeLessThan(2);
-// Read the shared spacing decision independently of measured panel geometry.
-const panelGap = (page) =>
+// Read the shared spacing decisions independently of measured panel geometry.
+const spacing = (page, name) =>
   page
     .locator(".shell-content")
     .evaluate(
-      (element) =>
-        Number.parseFloat(
-          getComputedStyle(element).getPropertyValue("--space-panel-gap"),
-        ) *
+      (element, name) =>
+        Number.parseFloat(getComputedStyle(element).getPropertyValue(name)) *
         Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+      name,
     );
+// The window's edge inset.
+const panelGap = (page) => spacing(page, "--space-panel-gap");
+// Between floating cards: the sidebar and the conversation, side-by-side
+// regions and stacked panels.
+const regionGap = (page) => spacing(page, "--space-1");
+// A side panel's card. Its workspace sits inside the card's 1px transparent
+// edge, so measure the card to compare it with its neighbours' cards.
+const cardOf = (locator) =>
+  locator.locator("xpath=ancestor::*[@data-joined][1]");
+const workspaceCard = (page) => cardOf(page.locator("[data-panel-workspace]"));
 const panel = (page) =>
   page.getByRole("complementary", { name: "GitHub", exact: true });
 
@@ -149,37 +167,35 @@ async function shellFits(page, width, bestieLabel = "Create an agent") {
   if (collapsed) await disclosure.click();
   // Settings is a modal with its own navigation; the shell is measured with
   // Settings closed.
-  const destinations = dockDestinations(page);
-  await expect(destinations).toHaveText([bestieLabel, "Workflows"]);
-  const dock = await box(page.getByRole("navigation", { name: "Apps dock" }));
-  for (const destination of [destinations.first(), destinations.last()]) {
-    await destination.scrollIntoViewIfNeeded();
-    await expect(destination).toBeInViewport();
-    const bounds = await box(destination);
-    expect(bounds.x).toBeGreaterThanOrEqual(dock.x);
-    expect(bounds.x + bounds.width).toBeLessThanOrEqual(dock.x + dock.width);
-  }
-  // Sidebar pages, such as the bundled Drafts & sent, stay in the Messages
-  // sidebar instead of the dock. Its draft count may follow the label.
   const sidebar = page.getByRole("complementary", {
     name: "Sidebar",
     exact: true,
   });
+  const destinations = dockDestinations(page);
+  await expect(destinations).toHaveText([bestieLabel, "Workflows"]);
+  const sidebarBounds = await box(sidebar);
+  // Pages, including the bundled Drafts & sent, are rows of the sidebar's
+  // Plugins card. A row's draft count may follow its label.
   const drafts = sidebar
     .getByRole("navigation", { name: "Pages" })
     .getByRole("button", { name: /^Drafts & sent/ });
   await expect(drafts).toHaveText(/^Drafts & sent(?:\d+)?$/);
-  await drafts.scrollIntoViewIfNeeded();
-  const sidebarBounds = await box(sidebar);
-  const draftsBounds = await box(drafts);
-  expect(draftsBounds.x).toBeGreaterThanOrEqual(sidebarBounds.x);
-  expect(draftsBounds.x + draftsBounds.width).toBeLessThanOrEqual(
-    sidebarBounds.x + sidebarBounds.width,
-  );
+  for (const destination of [
+    destinations.first(),
+    destinations.last(),
+    drafts,
+  ]) {
+    await destination.scrollIntoViewIfNeeded();
+    await expect(destination).toBeInViewport();
+    const bounds = await box(destination);
+    expect(bounds.x).toBeGreaterThanOrEqual(sidebarBounds.x);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(
+      sidebarBounds.x + sidebarBounds.width,
+    );
+  }
+  // The retired icon rail is gone: no destination is a dock tab.
   await expect(
-    page
-      .getByRole("navigation", { name: "Apps dock" })
-      .getByRole("tab", { name: /Drafts & sent/ }),
+    page.getByRole("navigation", { name: "Apps dock", includeHidden: true }),
   ).toHaveCount(0);
   const actions = await box(page.locator(".shell-actions"));
   const communities = await box(
@@ -187,16 +203,18 @@ async function shellFits(page, width, bestieLabel = "Create an agent") {
   );
   expect(actions.x + actions.width).toBeLessThanOrEqual(width);
   const profile = await box(button(page, "Your profile"));
-  // Account controls remain reachable below the independently scrolling apps.
+  // Account controls sit together in the header, inside the window.
   for (const control of [communities, profile]) {
-    expect(control.x).toBeGreaterThanOrEqual(dock.x);
-    expect(control.x + control.width).toBeLessThanOrEqual(dock.x + dock.width);
-    expect(control.y).toBeGreaterThanOrEqual(dock.y);
+    expect(control.x).toBeGreaterThanOrEqual(actions.x);
+    expect(control.x + control.width).toBeLessThanOrEqual(
+      actions.x + actions.width,
+    );
+    expect(control.y).toBeGreaterThanOrEqual(actions.y);
     expect(control.y + control.height).toBeLessThanOrEqual(
-      dock.y + dock.height,
+      actions.y + actions.height,
     );
   }
-  expect(communities.y + communities.height).toBeLessThanOrEqual(profile.y);
+  expect(communities.x + communities.width).toBeLessThanOrEqual(profile.x);
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBe(width);
@@ -261,30 +279,27 @@ test("joined sidebar and workspace surface, real link panel and compact communit
     exact: true,
     includeHidden: true,
   });
-  // The sidebar and main are flush regions inside one outer panel.
-  const mainPanel = page.locator("#main-content > [data-joined]");
+  // The sidebar sits on the window's tint a panel gap from the conversation's
+  // own card, with no hairline between them.
+  // The page's card is the first surface inside the main region.
+  const mainPanel = page.locator("#main-content [data-buzz-surface]").first();
   const gap = await panelGap(page);
-  near((await box(mainPanel)).x, sidebar.x + sidebar.width);
+  const cardGap = await regionGap(page);
+  near((await box(mainPanel)).x, sidebar.x + sidebar.width + cardGap);
   const seam = page.locator("#shell-navigation");
   await expect
     .poll(() =>
-      seam.evaluate((element) => {
-        const style = getComputedStyle(element, "::after");
-        return (
-          style.content !== "none" &&
-          Number.parseFloat(style.width) > 0 &&
-          style.backgroundColor !== "rgba(0, 0, 0, 0)"
-        );
-      }),
+      seam.evaluate((element) => getComputedStyle(element, "::after").content),
     )
-    .toBe(true);
+    .toBe("none");
   const sidebarHandle = page.getByRole("separator", {
     name: "Resize sidebar",
   });
   const gripTarget = await box(sidebarHandle);
   near(gripTarget.width, 8);
-  // The hit target starts at the seam so it cannot block sidebar controls.
-  near(gripTarget.x, sidebar.x + sidebar.width);
+  // The hit target starts after the gap, at the conversation card's edge, so it
+  // cannot block sidebar controls.
+  near(gripTarget.x, sidebar.x + sidebar.width + cardGap);
   await sidebarHandle.hover();
   await expect
     .poll(() =>
@@ -301,24 +316,34 @@ test("joined sidebar and workspace surface, real link panel and compact communit
     )
     .toBe("0px");
   await page.mouse.move(0, 0);
-  await expect(conversation).toHaveCSS("border-radius", "0px");
-  await expect(conversation).toHaveCSS("border-top-width", "0px");
-  await expect(conversation).toHaveCSS("box-shadow", "none");
+  // The conversation floats as its own card with the container radius, inside
+  // a flat wrapper that adds no edge of its own.
+  const containerRadius = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.borderRadius = "var(--radius-container)";
+    document.body.append(probe);
+    const value = getComputedStyle(probe).borderTopLeftRadius;
+    probe.remove();
+    return value;
+  });
+  expect(Number.parseFloat(containerRadius)).toBeGreaterThan(0);
+  await expect(conversation).toHaveCSS("border-radius", containerRadius);
+  await expect(mainPanel).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+  await expect(mainPanel).toHaveCSS("box-shadow", "none");
   const before = await box(conversation);
   const rail = await box(
     page.getByRole("navigation", { name: "Communities", exact: true }),
   );
-  const appDock = await box(
-    page.getByRole("navigation", { name: "Apps dock" }),
-  );
-  near(sidebar.x, appDock.x + appDock.width + 1);
+  near(sidebar.x, gap);
   const profile = await box(button(page, "Your profile"));
-  near(rail.x + rail.width / 2, profile.x + profile.width / 2);
-  near(before.x, sidebar.x + sidebar.width);
+  near(rail.y + rail.height / 2, profile.y + profile.height / 2);
+  near(before.x, (await box(mainPanel)).x + 1);
+  // The workspace sheet insets its content one panel gap below the header.
   near(
     before.y,
     (await box(page.locator(".shell-header"))).y +
       (await box(page.locator(".shell-header"))).height +
+      gap +
       1,
   );
   const background = await page
@@ -348,10 +373,16 @@ test("joined sidebar and workspace surface, real link panel and compact communit
   await page.screenshot({ path: testInfo.outputPath("joined-no-panel.png") });
   await link(page, app, "https://github.com/block/buzz/pull/1");
   const main = await box(conversation);
-  const dock = await box(page.locator("[data-panel-workspace]"));
+  const dock = await box(workspaceCard(page));
   near(dock.y, main.y);
   near(dock.height, main.height);
-  near(dock.x - main.x - main.width, 1);
+  // The dock shares the sheet: flush beside the conversation, divided only by
+  // its hairline.
+  near(dock.x, main.x + main.width);
+  await expect(page.locator("[data-panel-dock]")).toHaveCSS(
+    "border-inline-start-width",
+    "1px",
+  );
   near(dock.x + dock.width, page.viewportSize().width - gap - 1);
   await expect(composer).toHaveJSProperty("value", "Layout draft");
   await expect(composer).toBeInViewport();
@@ -450,7 +481,7 @@ test("joined sidebar and workspace surface, real link panel and compact communit
       '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
     ),
   ).toBeInViewport();
-  const narrow = await box(page.locator("[data-panel-workspace]"));
+  const narrow = await box(workspaceCard(page));
   const narrowConversation = await box(conversation);
   near(narrow.x, narrowConversation.x);
   near(narrow.width, narrowConversation.width);
@@ -464,20 +495,13 @@ test("joined sidebar and workspace surface, real link panel and compact communit
   // Search selection and the header share page state, so Workflows is current.
   // The host focuses main when the independent page opens.
   await expect(page.getByRole("main")).toBeFocused();
+  // The page is a row of the Messages sidebar, which stays its owner; at this
+  // width the sidebar is a hidden drawer.
   const hiddenDestinations = dockDestinations(page, { includeHidden: true });
   await expect(hiddenDestinations).toHaveText(destinationTitles);
   await expect(
     hiddenDestinations.and(page.locator("[aria-current]")),
-  ).toHaveCount(0);
-  await expect(
-    page
-      .getByRole("navigation", { name: "Apps dock", includeHidden: true })
-      .getByRole("tab", {
-        name: "Workflows",
-        exact: true,
-        includeHidden: true,
-      }),
-  ).toHaveAttribute("aria-selected", "true");
+  ).toHaveText(["Workflows"]);
   await openSettings(page);
   await expect(
     page.getByRole("textbox", { name: "Display name", exact: true }),
@@ -533,7 +557,10 @@ test("narrow link panels begin after the rendered sidebar", async ({
     }),
   );
   const dock = await box(page.locator("[data-panel-workspace]"));
-  near(conversation.x, sidebar.x + sidebar.width);
+  // The conversation's card begins a card gap after the sidebar, inside its
+  // wrapper's 1px transparent edge.
+  const gap = await regionGap(page);
+  near(conversation.x, sidebar.x + sidebar.width + gap + 1);
   near(dock.x, conversation.x);
   expect(dock.x).toBeGreaterThanOrEqual(sidebar.x + sidebar.width);
   // Separate stacking contexts: assert actual hit testing, not unrelated z-index numbers.
@@ -657,6 +684,7 @@ readingTest(
   async ({ page, app }) => {
     await open(page, app);
     await settle(page);
+    const ahead = await readAhead(page, app);
     await link(page, app, "https://github.com/block/buzz/pull/4");
     const history = page.getByRole("region", {
       name: "Channel message history",
@@ -709,7 +737,7 @@ readingTest(
     await history.hover();
     await wheel(page, -200);
     const saved = await anchor(page);
-    await expectNonPaging(page, app);
+    await expectNonPaging(page, app, ahead);
     await opener(page, target).evaluate((el) =>
       el.focus({ preventScroll: true }),
     );
@@ -764,7 +792,7 @@ readingTest(
     await page.setViewportSize({ width: 1200, height: 700 });
     await settle(page);
     await expectAnchor(page, saved);
-    await expectNonPaging(page, app);
+    await expectNonPaging(page, app, ahead);
   },
 );
 
@@ -910,12 +938,12 @@ companionTest(
     });
     near((await box(companion)).height, (await box(conversation)).height);
     await link(page, app, "https://github.com/block/buzz/pull/5");
-    const top = await box(page.locator("[data-panel-workspace]")),
+    const top = await box(workspaceCard(page)),
       bottom = await box(companion),
       main = await box(conversation);
     near(top.height, bottom.height);
     near(top.y, main.y);
-    near(bottom.y - top.y - top.height, 1);
+    near(bottom.y - top.y - top.height, await regionGap(page));
     near(bottom.y + bottom.height, main.y + main.height);
     near(top.x, bottom.x);
     await page.screenshot({
@@ -932,7 +960,7 @@ companionTest(
     await expect(companion).toHaveCount(0);
     await expect(panel(page)).toHaveCount(1);
     near(
-      (await box(page.locator("[data-panel-workspace]"))).height,
+      (await box(workspaceCard(page))).height,
       (await box(conversation)).height,
     );
     await page.evaluate(() => {
@@ -947,7 +975,7 @@ companionTest(
     await expect(composer).toHaveJSProperty("value", "Companion draft");
     await button(page, "Close Companion fixture panel").click();
     near(
-      (await box(page.locator("[data-panel-workspace]"))).height,
+      (await box(workspaceCard(page))).height,
       (await box(conversation)).height,
     );
     await launch.click();
@@ -1051,26 +1079,26 @@ companionTest(
   },
 );
 
-const todosOverlapTest = companionTest.extend({
+const sidePanelOverlapTest = companionTest.extend({
   threadUnread: true,
   readState: true,
   historyCounts: { alpha: 3, beta: 1 },
 });
-todosOverlapTest(
-  "Todos stacks beside threads and linked panels in either opening order",
+sidePanelOverlapTest(
+  "a side panel stacks beside threads and linked panels in either opening order",
   async ({ page, app }) => {
     await page.setViewportSize({ width: 1440, height: 950 });
     await open(page, app);
     await openSettings(page);
     await selectSettingsSection(page, "Manage plugins");
-    await pluginAction(page, "Todos").click();
+    await pluginAction(page, "Side panel fixture").click();
     await closeSettings(page);
     await openPage(page, "Messages");
-    const todos = page.getByRole("region", {
-      name: "Todos panel",
+    const sidePanel = page.getByRole("region", {
+      name: "Side fixture panel",
       exact: true,
     });
-    const toggle = button(page, "Toggle channel todos");
+    const toggle = button(page, "Toggle side panel fixture");
     const thread = page.getByRole("complementary", {
       name: "Thread",
       exact: true,
@@ -1086,13 +1114,13 @@ todosOverlapTest(
     });
     const stacked = async (primary) => {
       await expect(primary).toBeVisible();
-      await expect(todos).toBeVisible();
-      near((await box(todos.locator("header.panel-header"))).height, 40);
-      const top = await box(primary);
-      const bottom = await box(todos);
+      await expect(sidePanel).toBeVisible();
+      await settlePanelMotion(page);
+      const top = await box(cardOf(primary));
+      const bottom = await box(sidePanel);
       near(top.x, bottom.x);
       near(top.width, bottom.width);
-      near(bottom.y - top.y - top.height, 1);
+      near(bottom.y - top.y - top.height, await regionGap(page));
       const conversation = await box(
         page.getByRole("article", {
           name: "Conversation",
@@ -1105,6 +1133,10 @@ todosOverlapTest(
       const root = app.histories
         .get("primary/alpha")
         .find((event) => event.content === "Thread root 0");
+      // Opening or closing a panel slides the timeline sideways. Playwright
+      // checks the hit target only on mousedown; a mouseup after the slide
+      // lands beside the button and the click retargets to the message row.
+      await settlePanelMotion(page);
       await page
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
         .getByRole("button", { name: /^View thread:/ })
@@ -1125,7 +1157,11 @@ todosOverlapTest(
       near(threadHeader.y, channelHeader.y);
     };
 
+    // settlePanelMotion sees only animations already running, so wait for
+    // each trigger's end state first: a dock not yet mounted or unmounted
+    // would let the settle resolve before the slide begins.
     await toggle.click();
+    await expect(sidePanel).toBeVisible();
     await openThread();
     await stacked(thread);
     await page
@@ -1133,7 +1169,8 @@ todosOverlapTest(
         '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "]',
       )
       .click();
-    await button(page, "Hide todos").click();
+    await button(page, "Hide side panel fixture").click();
+    await expect(sidePanel).toBeHidden();
     await openThread();
     await toggle.click();
     await stacked(thread);
@@ -1150,13 +1187,13 @@ todosOverlapTest(
         '.buzz-tabs-item:not(:has([data-tab-value^="thread:"])) > button[aria-label^="Close "]',
       )
       .click();
-    await button(page, "Hide todos").click();
+    await button(page, "Hide side panel fixture").click();
     await link(page, app, "https://github.com/block/buzz/pull/7");
     await toggle.click();
     await stacked(linked);
     await openChannelDetails(page);
     await expect(settings).toBeVisible();
-    await expect(todos).toHaveCount(0); // Settings intentionally retires the drawer.
+    await expect(sidePanel).toHaveCount(0); // Settings intentionally retires the drawer.
     await button(page, "Close Channel settings tab").click();
     await expect(linked).toBeVisible();
     await companionLauncher(page, "Companion fixture").click();
@@ -1164,9 +1201,9 @@ todosOverlapTest(
     await expect(linked).toBeVisible();
     near(
       (await box(companion)).y -
-        (await box(linked)).y -
-        (await box(linked)).height,
-      1,
+        (await box(cardOf(linked))).y -
+        (await box(cardOf(linked))).height,
+      await regionGap(page),
     );
     await button(page, "Close Companion fixture panel").click();
   },
@@ -1177,14 +1214,17 @@ companionReadingTest(
   async ({ page, app }) => {
     await open(page, app);
     await settle(page);
+    await readAhead(page, app);
     const saved = await upper(page);
-    await expectNonPaging(page, app);
+    // The reader's own wheel can read ahead at its pace; the panel must not.
+    const read = [...app.report.queries];
     await companionLauncher(page, "Companion fixture").click();
     await settle(page);
     await expectAnchor(page, saved);
     await button(page, "Close Companion fixture panel").click();
     await settle(page);
     await expectAnchor(page, saved);
+    await expectNonPaging(page, app, read);
     await link(page, app, "https://github.com/block/buzz/pull/6");
     await companionLauncher(page, "Companion fixture").click();
     for (const [width, height] of [
@@ -1199,7 +1239,7 @@ companionReadingTest(
       // The resize observer applies panel allocation after viewport resize resolves.
       // Capture the baseline only once both cards have their matching layout.
       await expect(async () => {
-        top = await box(page.locator("[data-panel-workspace]"));
+        top = await box(workspaceCard(page));
         bottom = await box(
           page.getByRole("complementary", {
             name: "Companion fixture",
@@ -1207,7 +1247,7 @@ companionReadingTest(
           }),
         );
         near(top.height, bottom.height);
-        near(bottom.y - top.y - top.height, 1);
+        near(bottom.y - top.y - top.height, await regionGap(page));
       }).toPass({ timeout: 10_000 });
       await expect(
         page.locator(
@@ -1223,7 +1263,7 @@ companionReadingTest(
         exact: true,
       });
       await expect(settings).toBeVisible();
-      const covered = await box(page.locator("[data-panel-workspace]"));
+      const covered = await box(workspaceCard(page));
       const retainedCompanion = await box(
         page.getByRole("complementary", {
           name: "Companion fixture",
@@ -1248,6 +1288,7 @@ companionReadingTest(
   async ({ page, app }) => {
     await open(page, app);
     await settle(page);
+    await readAhead(page, app);
     const original = await upper(page);
     await companionLauncher(page, "Companion fixture").click();
     await settle(page);
@@ -1291,10 +1332,12 @@ companionReadingTest(
     await expect(
       history.locator(`[data-message-id="${original.id}"]`),
     ).toBeInViewport();
+    // The wheel can read ahead at its pace; restoring the panel must not.
+    const read = [...app.report.queries];
     await button(page, "Close Companion fixture panel").click();
     await settle(page);
     await expectAnchor(page, reading);
-    await expectNonPaging(page, app);
+    await expectNonPaging(page, app, read);
   },
 );
 

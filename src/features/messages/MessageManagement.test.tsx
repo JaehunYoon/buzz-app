@@ -33,10 +33,13 @@ import { createRelaySession } from "../relay/session";
 import { followUpRecovery } from "./follow-up-storage";
 import { readJournal, type ReadJournal } from "../relay/read-state-storage";
 import {
+  OLD_EVENT_NOT_FOUND,
   PublishRejected,
   type OutboxStorage,
   type OutgoingEvent,
 } from "../relay/outbox";
+import { EXPIRED_PIN_RECOVERY, UNSUPPORTED_PIN_RECOVERY } from "../relay/pins";
+import { acceptPublish } from "../relay/transport";
 import {
   keypair,
   message,
@@ -83,7 +86,16 @@ async function fixture(
   {
     outboxStorage = { load: () => [], save() {} },
     viewer = keypair(),
-  }: { outboxStorage?: OutboxStorage; viewer?: Key } = {},
+    pins,
+    channelTags = [],
+  }: {
+    outboxStorage?: OutboxStorage;
+    /** Extra `t` tags on the room's metadata, as for a DM or Solo chat. */
+    channelTags?: string[][];
+    viewer?: Key;
+    /** With a relay that supports pins, the ids its list names. */
+    pins?: (original: RelayEvent) => string[];
+  } = {},
 ) {
   let role = viewerRole,
     rosterTime = 1700000000;
@@ -179,6 +191,8 @@ async function fixture(
         : {}),
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      // The explicit NIP-11 `self` that pin lists are verified by.
+      archiveAuthority: relay.pubkey,
       media: () => undefined,
       ...(withAttachments
         ? {
@@ -197,7 +211,7 @@ async function fixture(
         if (shareRead && filter.ids?.includes(original.id)) return shareRead;
         if (filter.kinds?.includes(39000) || filter.kinds?.includes(39002))
           return [
-            metadata(relay, "room", "Room"),
+            metadata(relay, "room", "Room", undefined, channelTags),
             signed(relay, {
               ...roster(relay, "room", [viewer.pubkey, peer.pubkey]),
               created_at: rosterTime,
@@ -206,6 +220,15 @@ async function fixture(
                 ["p", viewer.pubkey, "", role],
                 ["p", peer.pubkey, "", "member"],
               ],
+            }),
+          ];
+        if (pins && filter.kinds?.includes(30623))
+          return [
+            signed(relay, {
+              kind: 30623,
+              content: "",
+              created_at: 1700000000,
+              tags: [["d", "room"], ...pins(original).map((id) => ["e", id])],
             }),
           ];
         if (filter.kinds?.includes(0))
@@ -229,7 +252,7 @@ async function fixture(
         return [];
       },
       writer: {
-        kinds: [9, 40003, 5],
+        kinds: [9, 40003, 5, ...(pins ? [40010, 40011] : [])],
         async sign(template) {
           return signed(viewer, template);
         },
@@ -539,7 +562,7 @@ it.each(["member", "guest"] as const)(
       undefined,
       role,
     );
-    await screen.findByRole("menuitem", { name: /Mark (unread|read)/ });
+    await screen.findByRole("menuitem", { name: /Mark as (unread|read)/ });
     expect(
       screen.queryByRole("menuitem", { name: "Delete message" }),
     ).toBeNull();
@@ -548,7 +571,7 @@ it.each(["member", "guest"] as const)(
 
 it("does not expose edit or delete for another person's message", async () => {
   await fixture(false);
-  await screen.findByRole("menuitem", { name: /Mark (unread|read)/ });
+  await screen.findByRole("menuitem", { name: /Mark as (unread|read)/ });
   expect(screen.queryByRole("menuitem", { name: "Edit message" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Delete message" })).toBeNull();
 });
@@ -683,56 +706,16 @@ it("rejects an empty edit of a message with original attachments without deletin
   expect(h.publications).toHaveLength(0);
 });
 
-it("reverses an own message force from its menu without changing notification eligibility", async () => {
+it("offers no read state on your own message", async () => {
   const h = await fixture();
-  const target = {
-    kind: "message" as const,
-    channelId: "room",
-    messageId: h.original.id,
-  };
-  const channelTarget = { kind: "channel" as const, channelId: "room" };
-  expect(h.owner.session.unread.snapshot(target).manual).toBe("none");
-  expect(h.owner.session.unread.attention("room", h.original.id)).toMatchObject(
-    {
-      status: "ineligible",
-      unread: false,
-      forced: false,
-    },
-  );
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Mark unread" }));
-  await waitFor(() =>
-    expect(
-      h.owner.session.unread.attention("room", h.original.id),
-    ).toMatchObject({
-      status: "ineligible",
-      unread: false,
-      forced: true,
-    }),
-  );
-  expect(h.owner.session.unread.snapshot(target)).toMatchObject({
-    observedCount: 0,
-    manual: "local-only",
-  });
-  expect(h.owner.session.unread.snapshot(channelTarget).manual).toBe(
-    "local-only",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Mark read" }));
-  await waitFor(() =>
-    expect(h.owner.session.unread.attention("room", h.original.id).forced).toBe(
-      false,
-    ),
-  );
-  expect(h.owner.session.unread.snapshot(target)).toMatchObject({
-    observedCount: 0,
-    manual: "none",
-  });
-  expect(h.owner.session.unread.snapshot(channelTarget).manual).toBe("none");
-  fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
   expect(
-    await screen.findByRole("menuitem", { name: "Mark unread" }),
+    await screen.findByRole("menuitem", { name: "Edit message" }),
   ).toBeVisible();
-  expect(h.publications).toHaveLength(0);
+  expect(screen.queryByRole("menuitem", { name: "Mark as unread" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Mark as read" })).toBeNull();
+  expect(h.owner.session.unread.attention("room", h.original.id).unread).toBe(
+    false,
+  );
 });
 
 it.each(["member", "guest"] as const)(
@@ -757,7 +740,9 @@ it.each(["member", "guest"] as const)(
     expect(h.owner.session.unread.attention("room", h.original.id).unread).toBe(
       true,
     );
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Mark read" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
     await waitFor(() =>
       expect(
         h.owner.session.unread.attention("room", h.original.id).unread,
@@ -766,7 +751,7 @@ it.each(["member", "guest"] as const)(
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Mark unread" }),
+      await screen.findByRole("menuitem", { name: "Mark as unread" }),
     );
     await waitFor(() =>
       expect(
@@ -814,6 +799,201 @@ const savedFollows = () =>
   Object.keys(localStorage)
     .filter((key) => key.startsWith("buzz.thread-follows.v1:"))
     .map((key) => localStorage.getItem(key));
+
+it.each([
+  ["a DM", [["t", "dm"]], "Pin to DM"],
+  [
+    "a Solo chat",
+    [
+      ["t", "stream"],
+      ["t", "buzz.solo"],
+    ],
+    undefined,
+  ],
+] satisfies [string, string[][], string | undefined][])(
+  "names the pin for %s",
+  async (_, channelTags, label) => {
+    const h = await fixture(
+      false,
+      false,
+      false,
+      false,
+      false,
+      undefined,
+      false,
+      undefined,
+      "member",
+      { pins: () => [], channelTags },
+    );
+    // The menu decides once the room is listed with its type.
+    await waitFor(() =>
+      expect(
+        h.owner.session.channels
+          .list()
+          .channels.find((channel) => channel.id === "room")?.channelType,
+      ).toBe(channelTags[0]?.[1] === "dm" ? "dm" : "solo"),
+    );
+    if (label) await screen.findByRole("menuitem", { name: label });
+    const items = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent ?? "");
+    expect(items.filter((text) => text.startsWith("Pin to"))).toEqual(
+      label ? [label] : [],
+    );
+  },
+);
+
+it("pins from the message menu, and offers unpin for a pinned message", async () => {
+  const h = await fixture(
+    false,
+    false,
+    false,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+    "member",
+    {
+      pins: () => [],
+    },
+  );
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Pin to channel" }),
+  );
+  await waitFor(() => expect(h.publications).toHaveLength(1));
+  const { event } = h.publication(0);
+  expect(event.kind).toBe(40010);
+  expect(event.content).toBe("");
+  expect(event.tags.filter(([name]) => name !== "client-id")).toEqual([
+    ["h", "room"],
+    ["e", h.original.id],
+  ]);
+  cleanup();
+  for (const owner of owners.splice(0)) owner.dispose();
+  await fixture(
+    false,
+    false,
+    false,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+    "member",
+    {
+      pins: (original) => [original.id],
+    },
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "Unpin from channel" }),
+  ).toBeInTheDocument();
+});
+
+it.each([
+  [
+    "the relay",
+    // As the transport reports the relay's refusal.
+    () =>
+      acceptPublish(
+        Response.json(
+          { error: "invalid: event timestamp too far from server time" },
+          { status: 400 },
+        ),
+        "pin",
+      ),
+  ],
+  [
+    "this device",
+    () => Promise.reject(new PublishRejected(OLD_EVENT_NOT_FOUND)),
+  ],
+])(
+  "resends an unanswered pin as itself, then stops when %s refuses it as too old and reads the list again",
+  async (_, refusal) => {
+    let listReads = 0;
+    const h = await fixture(
+      false,
+      false,
+      false,
+      false,
+      false,
+      undefined,
+      false,
+      undefined,
+      "member",
+      {
+        pins: () => {
+          listReads++;
+          return [];
+        },
+      },
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Pin to channel" }),
+    );
+    await waitFor(() => expect(h.publications).toHaveLength(1));
+    // No answer: the outcome is unknown, and Retry sends the same event.
+    await act(async () =>
+      h.publication(0).result.reject(new Error("Connection lost")),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry message update" }),
+    );
+    await waitFor(() => expect(h.publications).toHaveLength(2));
+    expect(h.publication(1).event.id).toBe(h.publication(0).event.id);
+    const reads = listReads;
+    await act(async () =>
+      h
+        .publication(1)
+        .result.reject(await refusal().catch((error: unknown) => error)),
+    );
+    expect(await screen.findByText(EXPIRED_PIN_RECOVERY)).toBeInTheDocument();
+    // Still unknown: the refusal does not say whether the pin was applied.
+    expect(h.owner.session.outbox?.snapshot()[0]?.delivery).toBe("unknown");
+    await waitFor(() => expect(listReads).toBe(reads + 1));
+    expect(
+      screen.queryByRole("button", { name: "Retry message update" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Retry sends/)).toBeNull();
+    expect(h.publications).toHaveLength(2);
+  },
+);
+
+it("says a community without pins refused one, and offers no retry", async () => {
+  const h = await fixture(
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    "member",
+    { pins: () => [] },
+  );
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Pin to channel" }),
+  );
+  await waitFor(() => expect(h.publications).toHaveLength(1));
+  const refusal = await acceptPublish(
+    Response.json({ error: "restricted: unknown event kind" }, { status: 400 }),
+    "pin",
+  ).catch((error: unknown) => error);
+  await act(async () => h.publication(0).result.reject(refusal));
+  expect(await screen.findByText(UNSUPPORTED_PIN_RECOVERY)).toBeInTheDocument();
+  expect(h.owner.session.outbox?.snapshot()[0]?.delivery).toBe("failed");
+  expect(
+    screen.queryByRole("button", { name: "Retry message update" }),
+  ).toBeNull();
+  expect(h.publications).toHaveLength(1);
+});
+
+it("offers no pin action when the host cannot send pin commands", async () => {
+  await fixture(false);
+  await screen.findByRole("menuitem", { name: "Follow thread" });
+  expect(screen.queryByRole("menuitem", { name: /pin/i })).toBeNull();
+});
 
 it("follows a thread without replying and keeps the saved choice", async () => {
   localStorage.clear();
@@ -870,14 +1050,14 @@ it("keeps showing Follow thread when the choice cannot be saved", async () => {
       await screen.findByRole("menuitem", { name: "Follow thread" }),
     );
     expect(setItem).toHaveBeenCalled();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not save thread follow. Try again.",
+    );
   } finally {
     setItem.mockRestore();
   }
   expect(h.owner.session.unread.following("room", h.original.id)).toBe(false);
   expect(savedFollows()).toEqual([]);
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "Could not save thread follow. Try again.",
-  );
   fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
   fireEvent.click(
     await screen.findByRole("menuitem", { name: "Follow thread" }),
@@ -1140,7 +1320,7 @@ it("deletes a failed send from this device without publishing, so no restart res
   });
   expect(screen.queryByRole("menuitem", { name: "Edit message" })).toBeNull();
   expect(
-    screen.queryByRole("menuitem", { name: /Mark (unread|read)|Follow/ }),
+    screen.queryByRole("menuitem", { name: /Mark as (unread|read)|Follow/ }),
   ).toBeNull();
   fireEvent.click(remove);
   const confirmation = await screen.findByRole("alertdialog", {
@@ -1627,16 +1807,18 @@ it("offers no read action on an agents-audience message", async () => {
   );
   fireEvent.click(screen.getByRole("button", { name: "Read actions" }));
   expect(
-    await screen.findAllByRole("menuitem", { name: /^Mark (un)?read$/ }),
+    await screen.findAllByRole("menuitem", { name: /^Mark as (un)?read$/ }),
   ).toHaveLength(1);
 });
 
-it("offers no keyboard unread action on an agents-audience message", async () => {
+it("offers no keyboard unread action on an agents-audience or own message, but does on your workflow's", async () => {
   const h = await fixture(false, true);
   cleanup();
   const row = h.owner.session.channels.window("room").rows[0];
   assert.exists(row);
   await h.owner.session.unread.markMessageRead("room", row.id);
+  const viewer = h.owner.session.viewer;
+  assert.exists(viewer);
   const seen: boolean[] = [];
   const Probe = () => {
     const actions = useMessageKeyActions(h.owner.session);
@@ -1644,6 +1826,12 @@ it("offers no keyboard unread action on an agents-audience message", async () =>
     seen.push(
       actions.canMarkUnread(row),
       actions.canMarkUnread({ ...row, audience: "agents" }),
+      actions.canMarkUnread({ ...row, authorId: viewer }),
+      actions.canMarkUnread({
+        ...row,
+        authorId: viewer,
+        workflowOwnerId: viewer,
+      }),
     );
     return null;
   };
@@ -1652,12 +1840,14 @@ it("offers no keyboard unread action on an agents-audience message", async () =>
       <Probe />
     </MessageManagement>,
   );
-  expect(seen.slice(-2)).toEqual([true, false]);
+  expect(seen.slice(-4)).toEqual([true, false, false, true]);
 });
 
 async function heldUnreadAction(action: "read" | "unread") {
-  const h = await fixture(action === "unread", true);
+  const h = await fixture(false, true);
   cleanup();
+  if (action === "unread")
+    await h.owner.session.unread.markMessageRead("room", h.original.id);
   const result = deferred<void>();
   const mutation = vi.fn(async () => {
     await result.promise;
@@ -1673,7 +1863,7 @@ async function heldUnreadAction(action: "read" | "unread") {
       ...h.owner.session.unread,
       ...(action === "read"
         ? { markMessageRead: mutation }
-        : { markMessageUnread: mutation }),
+        : { markUnreadLocal: mutation }),
     },
   };
   const row = session.channels.window("room").rows[0];
@@ -1691,9 +1881,16 @@ async function heldUnreadAction(action: "read" | "unread") {
   const mounted = render(surface());
   fireEvent.click(screen.getByRole("button", { name: "Read actions" }));
   fireEvent.click(
-    await screen.findByRole("menuitem", { name: `Mark ${action}` }),
+    await screen.findByRole("menuitem", { name: `Mark as ${action}` }),
   );
-  expect(mutation).toHaveBeenCalledExactlyOnceWith("room", row.id);
+  if (action === "read")
+    expect(mutation).toHaveBeenCalledExactlyOnceWith("room", row.id);
+  else
+    expect(mutation).toHaveBeenCalledExactlyOnceWith({
+      kind: "message",
+      channelId: "room",
+      messageId: row.id,
+    });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   return { result, mutation, mounted, surface, session };
 }
@@ -1756,7 +1953,7 @@ it("keeps a new visit's failure when an older visit finishes later", async () =>
     h.mutation.mockRejectedValueOnce(new Error("Current visit failed"));
     fireEvent.click(screen.getByRole("button", { name: "Read actions" }));
     fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Mark unread" }),
+      await screen.findByRole("menuitem", { name: "Mark as unread" }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Current visit failed",

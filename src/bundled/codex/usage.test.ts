@@ -122,6 +122,20 @@ it("observes each model response once, its input less the cached part, with its 
   ).toEqual(["A subagent’s rollout is gone", "1 rollout line unreadable"]);
 });
 
+it("titles a thread by its event's content when the turn has no Request line", () => {
+  const exact = message(
+    1,
+    "user",
+    `<context>\n{"channel_id":"chan","session_scope":"thread","session_thread":"${root}"}\n</context>\n<buzz-event>\n{"id":"e","pubkey":"a","kind":9,"content":"fix the \\u003ctests\\u003e\\nand lint"}\n</buzz-event>`,
+  );
+  const file = [
+    line(0, "session_meta", { id: "t" }),
+    instructions(),
+    exact,
+  ].join("\n");
+  expect(rolloutUsage("t", file, [], sol)?.title).toBe("fix the <tests>");
+});
+
 it("keeps only threads Buzz started for this agent", () => {
   const work = record(1000, 1, 0, 1);
   // A teammate's thread names the agent only in its team section.
@@ -417,3 +431,24 @@ function processes(list: (params: Record<string, unknown>) => unknown) {
     };
   };
 }
+
+it("keeps a rootless community wake as the usage origin before later channel work", () => {
+  const wake = message(
+    1,
+    "user",
+    `<context>\n${JSON.stringify({ agent, session_scope: "community" })}\n</context>\ncheck`,
+  );
+  const initial = [instructions(), wake, record(1000, 100, 0, 10)];
+  const first = rolloutUsage("shared", initial.join("\n"), [], sol);
+  expect(first?.observations).toHaveLength(1);
+  expect(first?.channelId).toBeUndefined();
+  const later = rolloutUsage(
+    "shared",
+    [...initial, prompt, record(2000, 100, 0, 10)].join("\n"),
+    [],
+    sol,
+  );
+  expect(later?.observations).toHaveLength(2);
+  expect(later?.channelId).toBeUndefined();
+  expect(later?.root).toBeUndefined();
+});

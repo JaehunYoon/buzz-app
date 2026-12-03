@@ -1,10 +1,23 @@
+import type { PublishOptions } from "../../buzz-mcp/client";
 import { followUpQueue } from "../messages/follow-up-queue";
+import type {
+  AgentModelSettings,
+  AgentModelSettingsContext,
+  AgentModelSettingsReadout,
+} from "./model-settings";
 import {
   createSessionAdmissions,
   type AgentSessionRouter,
   type AgentSessionAssociation,
   type AgentSessionSource,
+  type RoutedInvocation,
 } from "./session-admission";
+import {
+  createMentionPlacements,
+  PLACEMENT_NOTE_LIMIT,
+  type MentionPlacement,
+  type MentionPlacer,
+} from "./mention-placement";
 import type {} from "../navigation/service";
 import {
   createAgentExecutions,
@@ -15,6 +28,7 @@ import {
 } from "./execution";
 import type { JsonValue } from "../navigation/targets";
 import { removeSessionPrompts } from "./session-prompts";
+import { removeStandaloneSessions } from "./standalone-sessions";
 import { appClient, readFile } from "../../buzz-mcp/app-client";
 import { respond } from "../../buzz-mcp/rpc";
 import { respondExternal } from "../../buzz-mcp/external";
@@ -30,13 +44,18 @@ import type {
 } from "../host/service";
 import { spawnAgentCommand } from "./command";
 import { bundledAttention } from "./attention-command";
-import { interestPaused, sourceCompleted, sourceSignature } from "./attention";
+import {
+  CHAT_KINDS,
+  interestPaused,
+  sourceCompleted,
+  sourceSignature,
+} from "./attention";
 import {
   AgentProtectionService,
   type AgentProtection,
   type ProtectionBinding,
 } from "../agent-protection/service";
-import { createLocalAgentActivity } from "./local-activity";
+import { createLocalAgentActivity, type StepOrigin } from "./local-activity";
 import { bindKeepAwake } from "./keep-awake";
 import {
   AgentConfigStore,
@@ -66,7 +85,41 @@ import type { TeamResult, TeamSent } from "./team-ops";
 import type { Expected, SnapshotRead } from "./agent-config-artifacts";
 import type { revertTemplate, SettingsCheck } from "./agent-config-history";
 import type { RevertOutcome } from "./AgentConfigHistory";
-import type { RecommendedCandidate } from "./recommended";
+import { PanelSubview } from "../panels/PanelSubview";
+import { AgentSaveButton } from "./AgentSaveButton";
+import { useOpenTranscript } from "./OpenedConversation";
+import { TranscriptPanel } from "./TranscriptPanel";
+import { isBundledOwner } from "../../plugins/provenance";
+import {
+  awaitRecommendation,
+  candidatesFor,
+  offRecommended,
+  onAutomatic,
+  onRecommended,
+  pickRecommendedSurely,
+  recommendationFinal,
+  recommendationReady,
+  recommendedCandidates,
+  type RecommendedCandidate,
+  type RecommendedPick,
+  SOURCE_MS,
+  withRecommended,
+} from "./recommended";
+import {
+  checkNote,
+  noteId,
+  noteOf,
+  notesOf,
+  type PluginNote,
+  withNote,
+} from "./plugin-notes";
+import {
+  type AgentSettingsProposal,
+  type AgentSettingsProposalSupport,
+  compactionProposalProblem,
+  settingsProposalMatches,
+  settingsProposalProblem,
+} from "./settings-proposal";
 import { nativeRelayInfo } from "../relay/native";
 import { AgentRunners, type Connection, TIMEOUT_LIMIT_MS } from "./runner";
 import { CoreMemoryCache } from "./core-memory-cache";
@@ -77,10 +130,17 @@ import {
   type AgentHookContext,
   type AgentHookDispatchOptions,
 } from "./hooks";
-import { ownerReads } from "./reads";
+import {
+  ownerReads,
+  readyOwnerReads,
+  workflowMarked,
+  type AgentReads,
+} from "./reads";
+import { AgentInbox } from "./inbox";
 import { createToolOperation, type AgentToolProvider } from "./tool-operation";
 import {
   assignConversationFolder as assignFolder,
+  ALREADY_STARTED,
   conversationFolder as storedFolder,
   conversationKey,
 } from "./conversation-folders";
@@ -89,6 +149,18 @@ import {
   forgetConversationInstructions,
   setConversationInstructions as storeInstructions,
 } from "./conversation-instructions";
+import {
+  checkedSections,
+  conversationSections as storedSections,
+  forgetConversationSections,
+  setConversationSections as storeSections,
+  sectionsClaims,
+  usableSections,
+} from "./conversation-sections";
+import { pluginSection } from "../agent-harness/sections";
+import type { SectionChoices } from "../agent-harness/sections/choices";
+import { replacedBy } from "../agent-harness/sections/compose";
+import { ownerChoices } from "./prompt-sections";
 // Agents: agents that are plugins from the start. A plugin registers an agent
 // type (its summary line, peek view, settings tabs and `run`); each agent made
 // from it has its own native-held key, an `agent-attention/v1` configuration the
@@ -139,6 +211,7 @@ import {
 import { avatarSource } from "../../shared/avatar-source";
 import { publicKeyLabels } from "../../shared/identity/public-key";
 import {
+  eventDto,
   hasEventProof,
   newer,
   type EventData,
@@ -146,10 +219,33 @@ import {
 } from "../relay/events";
 import { relayPartition } from "../relay/partition";
 import { threadReference } from "../relay/thread-reference";
+import { compareMessages, eventMs } from "../relay/message-order";
+import {
+  type ModelRouteContext,
+  type ModelRouter,
+  noteConversationTurn,
+  previousRoutedTurn,
+  type RouteAttachment,
+  type RoutedPick,
+  type RouteMessage,
+  routeOf,
+  routesFor,
+  routeTurn,
+  noteRoutedTurn,
+  setModelRouters,
+  type TurnPick,
+  turnRoute,
+  withRoutes,
+} from "./model-routes";
+import { fromOwner as ownerSent, workflowOf } from "./owner-attestation";
 import { channelTabs } from "../../bundled/channels/useChannelTabState";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
-import type { ChannelSummary } from "../relay/contracts";
+import { replyInvocationIntents } from "../relay/messages";
+import {
+  INVOCATION_INTENT_VERSION,
+  type ChannelSummary,
+} from "../relay/contracts";
 import {
   parseSlug,
   type AttentionObject,
@@ -212,6 +308,8 @@ import {
 } from "./store";
 import { isHuddleRoom } from "../huddle/lifecycle";
 import { soloChat } from "./solo-chat";
+import { localSkills } from "./local-skills";
+import { COMMUNITY_SESSION } from "../agent-harness/session-scope";
 import {
   readCheckpoints,
   splitLegacyCheckpoints,
@@ -221,7 +319,13 @@ import {
 import { readInterrupted, writeInterrupted } from "./interrupted";
 import { AttentionSources, type AttentionProducer } from "./attention-sources";
 import { type AddedTool, BUZZ_SESSION } from "../../buzz-mcp/session-tools";
-import { soloChannelMetadata } from "../relay/discovery";
+import { openMetadata } from "../relay/discovery";
+import { prepareSoloMove } from "../channel-navigation/solo-navigation";
+import {
+  loadChannelSetup,
+  loadChatSetup,
+  shareableInstructions,
+} from "../solo/workspace";
 import { channelIdentity } from "../relay/channel-labels";
 import { regionLabels } from "../solo/region-labels";
 import { nameSoloChat } from "./solo-chat-name";
@@ -234,6 +338,14 @@ import {
 } from "../solo/default-agent";
 import type { AgentPlugins } from "../../plugins/requests";
 import type { DeviceSettings } from "../../shared/device-settings";
+import type { TurnContext } from "./gateway/contract";
+import {
+  type BlockedReason,
+  type EligibleRoute,
+  gatewayRoutes,
+  HARNESS,
+  TURN_READINESS_WAIT_MS,
+} from "./gateway/route";
 
 /** Where an agent runs: `here`, with its key on this device; `hosted`, by its
  * type's provider; or `elsewhere`, on another of the owner's devices. Only an
@@ -258,6 +370,10 @@ export type Agent<Config = unknown> = Readonly<{
   /** A hosted agent its provider made whose setup has not finished; `finish`
    * continues it. */
   unfinished?: true;
+  /** Why its last Delete stopped after it was archived (or its community
+   * archives nothing) and its provider couldn't remove it; `removeFromBuzz`
+   * then takes it out of Buzz without its provider. */
+  strandedError?: string;
   /** Imported, but whether it is still archived in its community could not
    * be checked; `unarchive` tries again. */
   archiveUnchecked?: true;
@@ -315,6 +431,10 @@ export type AgentSettingsHost = Readonly<{
   typeControl?: (dirty: boolean, action?: ReactNode) => ReactNode;
   /** Host-owned type change committed with the target type's settings draft. */
   pendingSave?: (config?: unknown) => Promise<void>;
+  /** Validate the final model and thinking pair in an owner review. */
+  proposedModelOrEffort?: boolean;
+  /** This owner review was seeded with an agent-proposed Huddle voice. */
+  proposedVoice?: boolean;
 }>;
 /** What each of a type's settings tabs receives. A type writes only its own
  * config; the app owns the name and attention. */
@@ -427,6 +547,13 @@ const INSTRUCTIONS_TEXT_LIMIT = 4 * 1024;
 const CONVERSATION_INSTRUCTIONS_LIMIT = 8 * 1024;
 /** Instructions for one turn, with the plugin that gave them. */
 export type TurnInstructions = Readonly<{ plugin: string; text: string }>;
+/** A plugin's text for one section of the base prompt in a conversation it
+ * manages, and whether a prompt built now uses it. */
+export type ConversationSection = Readonly<{
+  text: string;
+  applied: boolean;
+  reason?: "owner" | "protected" | "target" | "community";
+}>;
 /** One of an agent's conversation sessions on this device. Without `root` it
  * is the channel's one session: a channel-scoped agent's, a DM's or a Solo
  * chat's; with it, the thread's. `at` is when it last took in a message
@@ -436,12 +563,22 @@ export type TurnInstructions = Readonly<{ plugin: string; text: string }>;
 export type AgentSession = Readonly<{
   channelId: string;
   root?: string;
+  community?: true;
   at?: number;
   status?: string;
 }>;
 /** Read-only: reading never starts, stops or changes a session. */
 export type AgentSessions = Readonly<{
   list(agent: AgentKey): readonly AgentSession[];
+  /** For a harness whose `list` can be behind its sessions, because it reads
+   * them in the background or one is starting: resolves once `list` names
+   * the conversation's session, if it has one or one is starting, and
+   * rejects when they cannot be read. */
+  ready?(agent: AgentKey, conversation: string): Promise<void>;
+  /** For a harness whose `list` forgets old sessions: whether the harness
+   * itself holds history for the conversation, in the agent's workspace.
+   * Rejects when it cannot be read. */
+  history?(agent: Agent, conversation: string): Promise<boolean>;
   subscribe(listener: () => void): () => void;
 }>;
 /** Token counts as the harness reported them. An absent count is unknown, not
@@ -489,6 +626,10 @@ export type SessionUsage = Readonly<{
   channelId?: string;
   root?: string;
   title?: string;
+  /** The key of the standalone turn that started it (`timer/ID`, `watch/ID`,
+   * `catch-up/ID` or `source/ID`), as `runOnce` was given it. Left out when
+   * it did not start from one, or the harness does not say. */
+  wake?: string;
   startedAt: number;
   lastAt: number;
   observations: readonly UsageObservation[];
@@ -511,20 +652,51 @@ export type HandoffSource = Readonly<
 >;
 /** A wake the agent sends itself, `from` another of its conversations. */
 export type AgentHandoff = AgentWake & Readonly<{ from: HandoffSource }>;
-/** Run-only placement of a just-created Solo; never a general move capability. */
-export type SoloPlacement = Readonly<{
+/** Filing a conversation in one of the owner's workspaces. */
+export type WorkspacePlacement = Readonly<{
   status: "filed" | "not-filed" | "unconfirmed";
   error?: string;
 }>;
-export type SoloWorkspaces = Readonly<{
+/** Who will be in a conversation the agent is about to create. */
+export type WorkspaceAudience = Readonly<{
+  members: readonly string[];
+  open: boolean;
+}>;
+/** A new conversation's kind: a Solo chat with the members it names, or a
+ * team channel. */
+export type WorkspaceChat = Readonly<
+  { solo: true; members: readonly string[] } | { solo: false }
+>;
+/** A workspace's defaults for a new conversation in it. */
+export type WorkspaceDefaults = Readonly<{
+  canvas: string;
+  agents: readonly string[];
+  /** Default agents not available here, left out of the create. */
+  skipped: readonly string[];
+}>;
+/** Run-only access to the owner's sidebar workspaces, for conversations the
+ * owner can see. */
+export type Workspaces = Readonly<{
   list(
     signal: AbortSignal,
   ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+  /** As New chat for a Solo chat with `members`, or New channel. */
+  defaults(
+    workspace: string,
+    chat: WorkspaceChat,
+    signal: AbortSignal,
+  ): Promise<WorkspaceDefaults>;
   prepare(
     workspace: string,
-    members: readonly string[],
+    audience: WorkspaceAudience,
     signal: AbortSignal,
-  ): Promise<(created: RelayEvent) => Promise<SoloPlacement>>;
+  ): Promise<(created: RelayEvent) => Promise<WorkspacePlacement>>;
+  /** Files `id` in `workspace`, or unfiles it without one. */
+  move(
+    id: string,
+    workspace: string | undefined,
+    signal: AbortSignal,
+  ): Promise<WorkspacePlacement>;
 }>;
 /** The agent as `run` holds it. A run's handle works for as long as the
  * agent exists; one from `Agents.handle` fails each call while `handle`
@@ -538,6 +710,11 @@ export type AgentHandle = Readonly<{
   relay: string;
   name: string;
   owner: string;
+  /** Waits while its community reloads in place, until ready again; at once
+   * otherwise. Resolves when the reload fails too, so the call fails as on
+   * any reconnect. With `gateway`, for a gateway turn, it then waits for
+   * the gateway access check a reload started. Says whether it waited. */
+  settle?(signal: AbortSignal, gateway?: boolean): Promise<boolean>;
   /** Installed local types and owner-reviewed creation requests. */
   agentTypes?(): readonly Readonly<{ key: string; title: string }>[];
   createAgent?(
@@ -561,8 +738,18 @@ export type AgentHandle = Readonly<{
   /** On a run's handle only: wakes this agent in another of its
    * conversations, as `Agents.wake` would, telling it the wake is its own. */
   handoff?(handoff: AgentHandoff): void;
+  /** On a run's handle only: whether this agent's threads in `channel` have
+   * sessions of their own, apart from its channel-level conversation there,
+   * so a handoff from that conversation into a thread reaches another;
+   * undefined while the channel is not known here yet. */
+  threadsApart?(channel: string): boolean | undefined;
+  isTaskThread?(channel: string, root: string): boolean;
   /** Rechecks an operation lifetime after channel startup, before signing. */
-  publish(event: AgentEventTemplate, check?: () => void): Promise<RelayEvent>;
+  publish(
+    event: AgentEventTemplate,
+    check?: () => void,
+    options?: PublishOptions,
+  ): Promise<RelayEvent>;
   /** Reads the community as the agent, seeing only what it may see. */
   query(filters: readonly object[]): Promise<RelayEvent[]>;
   effectiveEdit(id: string, channel: string): Promise<RelayEvent>;
@@ -599,17 +786,27 @@ export type AgentHandle = Readonly<{
   /** The owner's thread tabs on this device in the agent's community;
    * undefined while it is not connected. */
   tabs(): ReturnType<typeof channelTabs> | undefined;
-  /** On a run's handle only: personal workspaces for new Solo chats. */
-  soloWorkspaces?: Readonly<{
+  /** On a run's handle only: the owner's sidebar workspaces. */
+  workspaces?: Readonly<{
     list(
       signal?: AbortSignal,
     ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+    defaults(
+      workspace: string,
+      chat: WorkspaceChat,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceDefaults>;
     prepare(
       workspace: string,
-      members: readonly string[],
+      audience: WorkspaceAudience,
       channelId: string,
       signal?: AbortSignal,
-    ): Promise<(id: string) => Promise<SoloPlacement>>;
+    ): Promise<(id: string) => Promise<WorkspacePlacement>>;
+    move(
+      id: string,
+      workspace: string | undefined,
+      signal?: AbortSignal,
+    ): Promise<WorkspacePlacement>;
   }>;
   /** On a run's handle only: Buzz settings on this device. */
   settings?: DeviceSettings;
@@ -628,6 +825,11 @@ export type AgentHandle = Readonly<{
     channelId: string,
     root?: string,
   ): TurnInstructions | undefined;
+  /** The choices for the sections of the agent's base prompt, read when a
+   * prompt is built: the owner's and, for the conversation the session is
+   * keyed by, those of the plugin that manages it. A harness passes them to
+   * the builder and reads no storage itself. */
+  promptSections?(channelId?: string, root?: string): SectionChoices;
   /** Puts back notes taken for a turn that never began, ahead of any left
    * since, targeting the same conversation that took them. */
   restoreNotes?(
@@ -664,6 +866,11 @@ export type AgentAttention = Readonly<{
   ): Promise<Shown>;
 }>;
 export type { ClassifierOutcome } from "./classifier";
+export type {
+  MentionPlacement,
+  MentionPlacer,
+  MentionPlacerAnswer,
+} from "./mention-placement";
 export type CaughtUp = Readonly<{
   event: RelayEvent;
   classifier?: ClassifierOutcome;
@@ -737,8 +944,8 @@ export type Trigger =
       /** This is its last allowed occurrence. */
       spent: boolean;
     }>;
-/** A turn with no conversation and nothing saved, such as for a watch or a
- * timer. */
+/** An unaddressed wake with no default posting destination. A harness can
+ * retain it in the agent's community session. */
 export type StandaloneTurn<Config = unknown> = Readonly<{
   /** The watch's or timer's delivery. */
   delivery: Delivery<Config>;
@@ -756,10 +963,34 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
 }>;
 /** How a standalone turn ended. */
 export type TurnResult = Readonly<{ ok: boolean; error?: string }>;
+/** Where a turn lives: its channel, at the top level or in the thread of
+ * the message `root`. */
+export type TurnPlace = Readonly<
+  { channel: string } & ({ topLevel: true } | { root: string })
+>;
+
 export type Delivery<Config = unknown> = Readonly<{
   trigger: Trigger;
   session?: AgentSessionAssociation;
   sessionContext?: string;
+  /** Where this turn lives, decided once by the host for mentions, placed
+   * mentions and wakes alike: its channel, at the top level or in a
+   * message's thread. A harness takes its session, its prompt's context and
+   * the default `send` target from it (`turnOf`), and needs no rules of its
+   * own. Absent when the host could not tell, or the turn has no
+   * conversation; `turnOf` then works it out the same way. */
+  place?: TurnPlace;
+  /** What a plugin's placement hook answered for this mention, which
+   * `place` already follows. For hosts and tests that send no `place`. */
+  placement?: MentionPlacement;
+  /** Resolve an opt-in task subthread after authority and chat-scope checks. */
+  routeConversation?(
+    placement: Readonly<{
+      source: AgentSessionSource;
+      conversation: AgentSessionSource;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<RoutedInvocation | undefined>;
   /** The native adapter calls this after authority and conversation checks. */
   prepareSession?(
     placement: Readonly<{
@@ -786,6 +1017,14 @@ export type Delivery<Config = unknown> = Readonly<{
   /** The effort level the owner asked for in the triggering message: one of
    * that model's `efforts`. Absent means the agent's own default. */
   effort?: string;
+  /** Set when the agent runs on a model route, which chooses the model and
+   * effort of a turn this delivery starts; `model` and `effort` are then
+   * absent. Call it where the delivery starts a turn, including one put off
+   * while the session compacts, never where it steers a running turn, which
+   * keeps its own picks. It answers once, the same on every call; undefined
+   * means the owner stopped the request while it chose, so nothing runs.
+   * Without a call the turn runs on the agent's own default. */
+  route?: () => Promise<TurnPick | undefined>;
   /** A section for each team the agent is on, with the team's name, roster and
    * instructions, to follow the agent's own instructions. Absent without one. */
   team?: string;
@@ -798,12 +1037,21 @@ export type Delivery<Config = unknown> = Readonly<{
    * stopped: true }` says the owner's Stop ended its turn. */
   workingUntil(done: PromiseLike<unknown>): void;
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */
-  step?(tool: string, target?: string): void;
+  /** `origin` is "buzz" only for a call the harness knows is a Buzz tool. */
+  step?(tool: string, target?: string, origin?: StepOrigin): void;
+  /** An identified real harness action on this request, not a replay or heartbeat.
+   * Keep the same opaque ID on replay; do not include arguments or results.
+   * A buffered action may retain its host-observed time, never a provider time. */
+  action?(eventId: string, observedAt?: number): void;
   /** The plugin declined this request; no work or successful outcome is implied.
    * A `refusal` shows its owner, on this device, why the agent didn't act. */
   ignored?(refusal?: MentionRefusal): void;
   /** The harness acknowledged this exact request. Not proof of model consumption. */
   acknowledged?(input?: Readonly<{ steering?: true }>): void;
+  /** Final guarded handoff to the prompt/steer transport. Call after the last
+   * current/signal check, with no asynchronous work before submission. This
+   * is separate from UI acknowledgement and does not imply model consumption. */
+  accepted?(): void;
   /** A newer acknowledged request owns this turn's activity; hide this message's
    * bubble without claiming success or changing the execution outcome. */
   superseded?(): void;
@@ -816,6 +1064,28 @@ export type Delivery<Config = unknown> = Readonly<{
   named?(title: string): void;
   /** Rebuilds an addressed subscription prompt after harness readiness or a queue wait. */
   wakeText?(): Promise<string | undefined>;
+  /** This membership routes inference through the agent gateway: its
+   * eligible route, this turn's context and the upstream base this build
+   * configures for the type's harness, all frozen at dispatch. Absent when it
+   * doesn't: an external community, gateway routing off in this build, a
+   * type that names no harness, one this build gives no upstream or one the
+   * gateway doesn't enable, or a blocked route (see `gatewayFallback`). */
+  gateway?: Readonly<{
+    route: EligibleRoute;
+    turn: TurnContext;
+    upstream: Readonly<{ base: string }>;
+  }>;
+  /** A blocked route sent this turn to the type's own configuration, decided
+   * before dispatch; never with `gateway`. For a `forwarding` type, after
+   * waiting up to `TURN_READINESS_WAIT_MS` for an access check in flight,
+   * every blocked reason falls back this way except a 401 or 403 (`auth`)
+   * and a route still pending after the wait, which fail the turn before
+   * dispatch instead. For an `attribution` type, nothing waits and every
+   * blocked reason, those two included, leaves the turn unattributed this
+   * way. The host owns the decision and `notice`; a type shows `notice` in
+   * this turn's visible activity where the host can't (any turn but a
+   * mention, whose request it already notes). */
+  gatewayFallback?: Readonly<{ reason: BlockedReason; notice: string }>;
   /** Whether the trigger should still run, asked again now. False once the
    * agent is removed or its type replaced; for a watch or timer, also once
    * attention was turned off or its object disabled or removed; and for a
@@ -832,6 +1102,9 @@ export type SessionControlAction = SessionAction | "interrupt";
 export type SessionPlace = Readonly<{
   channelId: string;
   root?: string;
+  community?: true;
+  /** Host-resolved invocation task, independent of the agent's default scope. */
+  isolated?: true;
 }>;
 export type SessionState = "idle" | "active" | "compacting" | "unavailable";
 export type AgentMigrationSetting = Readonly<{
@@ -920,11 +1193,25 @@ export type AgentVoiceConnection = Readonly<{
 }>;
 
 export type AgentType<Config = unknown> = {
+  /** Checks Delivery.current() and signal after waits, immediately before each
+   * prompt/steer handoff, then calls Delivery.accepted() at that handoff. */
+  readonly supportsGuardedWake?: true;
+  /** Adds the current Attention review when building a conversation turn. */
+  conversationAddsAttention?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
+  /** Resolves Delivery.routeConversation before selecting the provider session. */
+  invocationRouting?: true;
   /** Huddles supplies a running agent owned by the current viewer.
    * Full-duplex voice on the existing room conversation; abort closes the pipe. */
   voice?(seat: AgentVoiceSeat<Config>): Promise<AgentVoiceConnection>;
+  /** Whether `voice` can start on this device now; without it, always. A
+   * Huddle invites only an agent whose voice is ready. */
+  voiceReady?(): boolean;
+  /** Whether saved local conversations may restart when base instructions are customized. */
+  mayRestartForBaseInstructions?(
+    agent: Pick<Agent, "key" | "owner" | "relay">,
+  ): boolean;
   /** Native callback events this harness exposes to plugins. */
   hooks?: Readonly<{ events: readonly string[] }>;
   id: string;
@@ -957,6 +1244,15 @@ export type AgentType<Config = unknown> = {
   /** What of `config` another type may adopt when the agent changes type.
    * Without it, all of its settings stay behind. */
   carry?(config: Config): Carry;
+  /** Safe model selections for agent_read. No discovery, I/O or
+   * active-session claims. Without it these settings are unavailable. */
+  readModelSettings?(
+    config: Config,
+    context?: AgentModelSettingsContext,
+  ): AgentModelSettings;
+  /** The Settings tab reviews these drafts and writes only via its Save.
+   * Model, effort, scope and workspace use the standard config keys. */
+  settingsProposal?: AgentSettingsProposalSupport;
   /** Describes harness settings for a type-change preview. Rendered labels
    * never determine migration behavior. */
   describeMigration?(config: Config): readonly AgentMigrationSetting[];
@@ -973,10 +1269,13 @@ export type AgentType<Config = unknown> = {
    * row alongside its own controls and keeps discovery/recovery with them.
    * Takes precedence over CreateModel in the creation dialog. Report readiness
    * of the displayed choices through onReadyChange, independently of edits;
-   * the dialog waits for true before allowing creation. */
+   * the dialog waits for true before allowing creation. With `rowsOnly`, the
+   * host already supplies the group (under AI setup's Custom): return the
+   * same rows without one. */
   CreateConfiguration?: ComponentType<
     AgentCreateProps<Config> & {
       harnessControl: ReactNode;
+      rowsOnly?: boolean;
       onReadyChange?: (ready: boolean) => void;
     }
   >;
@@ -1026,7 +1325,7 @@ export type AgentType<Config = unknown> = {
    * `thread` it starts a thread of its own, with no session to act on. A DM or
    * Solo chat is one session either way. */
   sessionControls?: {
-    scope(agent: Agent<Config>): "thread" | "channel";
+    scope(agent: Agent<Config>): "thread" | "channel" | "community";
     state(agent: Agent<Config>, place: SessionPlace): SessionState;
     run(
       agent: Agent<Config>,
@@ -1059,6 +1358,13 @@ export type AgentType<Config = unknown> = {
    * follows Recommended (`recommended.ts`): an agent whose config is on it
    * runs on the current candidate for its type. */
   recommends?(candidate: RecommendedCandidate): Promise<boolean>;
+  /** Whether a new agent of this type may be created now. `check` answers
+   * why not, or undefined when it may; a rejection is an unknown answer, which
+   * holds creation too. `subscribe` says when to ask again. */
+  admitsCreation?: Readonly<{
+    check(): Promise<string | undefined>;
+    subscribe(listener: () => void): () => void;
+  }>;
   /** Runtime routes its supported security boundaries through AgentHandle.protection. */
   protection?: true;
   /** Uses the agent's saved execution target for native process and file I/O. */
@@ -1068,6 +1374,19 @@ export type AgentType<Config = unknown> = {
    * missing. `sessions` lists each conversation that has a session, which
    * then gets no folder. Without it, its agents' conversations get none. */
   conversationFolders?: true;
+  /** Builds each conversation session's base prompt with
+   * `AgentHandle.promptSections` for that conversation, so
+   * `Agents.setConversationSections` applies to its agents. Without it, the
+   * call rejects. */
+  conversationSections?: true;
+  /** Advertises that a conversation's next turn gets the notes `Agents.note`
+   * left for it. Without it, support is unadvertised: a harness that builds
+   * its turns with `turnPrompt` still shows them, and another one never does. */
+  notes?: true;
+  /** Up to 8 folders, each absolute, `~/…` or starting with `$CODEX_HOME`,
+   * whose `<name>/SKILL.md` skills the composer's `/` offers for its local
+   * agents. */
+  skillFolders?: readonly string[];
   /** Why protected runs must stop when this runtime cannot enforce the contract. */
   protectionUnavailable?: string;
   /** Fully retires native sessions for this membership key before policy changes. */
@@ -1093,6 +1412,20 @@ export type AgentType<Config = unknown> = {
    * again marked `resumed` if the owner chooses to resume it, to carry on in
    * the conversation's saved session, or in a new one shown the conversation. */
   resumes?: boolean;
+  /** The type can route inference through the agent gateway with
+   * `Delivery.gateway`, under this stable harness name (e.g. "pi"). It does
+   * only when this build configures an upstream for the harness and the
+   * membership's gateway enables it; otherwise, and for types without it,
+   * turns keep their existing behavior. `mode` is `forwarding` by default:
+   * the turn's inference depends on the route, so a gateway refusal or an
+   * access check still pending after a short wait fails the turn before
+   * dispatch. An `attribution` type only adds the gateway's headers where
+   * its own checks allow, so its turns never wait on or fail for the route;
+   * they run unattributed instead (see `gatewayFallback`). */
+  gateway?: Readonly<{
+    harness: string;
+    mode?: "forwarding" | "attribution";
+  }>;
   /** Makes the type hosted: its provider runs each agent, so it has no `run`,
    * `models` or `timeoutMs`, and its agents have no attention. */
   remote?: RemoteAgentType;
@@ -1227,6 +1560,7 @@ export type AgentUpdate = Readonly<{
   type?: string;
   instructions?: string;
   picture?: string;
+  settings?: AgentSettingsProposal;
 }>;
 /** `agent` is a pubkey or the exact name of one of the owner's agents here. */
 export type AgentUpdateInput = Omit<AgentUpdate, "picture"> &
@@ -1249,7 +1583,12 @@ export type AgentUpdateRequest = AgentUpdate &
  * its synced instructions when the owner can read them here, and otherwise
  * has `unavailable` instead, saying why. */
 export type AgentReadout = Readonly<
-  { pubkey: string; name: string; type: string } & (
+  {
+    pubkey: string;
+    name: string;
+    type: string;
+    modelSettings: AgentModelSettingsReadout;
+  } & (
     | { instructions: string | null; synced: boolean; revision?: string }
     | { unavailable: string }
   )
@@ -1291,6 +1630,20 @@ export type InterruptedTurn = Readonly<{
   channelId: string;
   channel?: ChannelSummary | undefined;
 }>;
+/** A failing event-watch history stream on this device. */
+export type WatchReadFailure = Readonly<{
+  agentKey: AgentKey;
+  watchSlug: string;
+  /** The channel the watch reads, or null for its all-channels stream. */
+  channelId: string | null;
+  /** Host-authored text. Raw relay errors are private to host diagnostics. */
+  summary: string;
+  consecutiveFailures: number;
+  /** Unix milliseconds of the most recent failure. */
+  failedAt: number;
+  /** Earliest retry in Unix milliseconds. A tick, connection or pass can delay it. */
+  retryAt: number;
+}>;
 export type AgentsSnapshot = Readonly<{
   status: "unavailable" | "loading" | "ready" | "error";
   /** Whether a watch's classifier can run on this device now. */
@@ -1304,6 +1657,9 @@ export type AgentsSnapshot = Readonly<{
   /** Running agents that were working when the app last closed or reloaded,
    * until the owner resumes or forgets those turns. */
   interrupted: readonly Agent[];
+  /** Local event-watch history failures for the viewer's running agents.
+   * Absent on older hosts. Runtime only, cleared on app restart. */
+  watchReadFailures?: readonly WatchReadFailure[];
   /** The owner's teams on this device, which every community shares, and
    * each synced team with a confirmed copy. */
   teams: readonly Team[];
@@ -1385,8 +1741,97 @@ export type NewAgent = Readonly<{
    * Hosted setup retains it until the provider has applied it. */
   config?: unknown;
 }>;
+/** A plugin's recommended agent setup for this launch,
+ * `{recommendedBy?, description?, candidates}`; see `Agents.recommend`. */
+export type RecommendedSource = (signal: AbortSignal) => unknown;
+/** A plugin's list of the harnesses this launch's agent gateway routes
+ * enable; see `Agents.gatewayHarnesses`. */
+export type GatewayHarnessSource = (signal: AbortSignal) => unknown;
+export type { PluginNote } from "./plugin-notes";
+/** An agent's own model settings, as `switchToAutomatic` found them. */
+export type ModelSettings = Readonly<{
+  model?: string;
+  provider?: string;
+  effort?: string;
+}>;
+/** The calling plugin's note to save in the same revision: `null` removes
+ * it, and leaving it out keeps it. */
+export type NoteChange = Readonly<{ note?: PluginNote | null }>;
+const MODEL_FIELDS = ["model", "provider", "effort"] as const;
+/** Earlier thread messages a model router may read. */
+const ROUTE_HISTORY = 20;
+/** The most prompt text a model router is given. */
+const ROUTE_PROMPT_CHARS = 48_000;
+/** Where a routed turn runs, as its router reads it. */
+type RoutePlace = Readonly<{
+  /** The conversation as its harness keys the session. */
+  key?: string;
+  conversation?: ModelRouteContext["conversation"];
+  thread: boolean;
+  /** Its history is the channel's: a top-level message in a DM, a Solo chat
+   * or a channel session. */
+  channelHistory: boolean;
+}>;
+/** The files a message attaches, from its `imeta` tags. */
+function attachmentsOf(event: RelayEvent): RouteAttachment[] {
+  return event.tags.flatMap((tag) => {
+    if (tag[0] !== "imeta") return [];
+    const fields = new Map(
+      tag.slice(1).flatMap((entry) => {
+        const space = entry.indexOf(" ");
+        return space > 0
+          ? [[entry.slice(0, space), entry.slice(space + 1).trim()] as const]
+          : [];
+      }),
+    );
+    const name = fields.get("filename") || fields.get("alt");
+    const type = fields.get("m");
+    const size = Number(fields.get("size"));
+    return [
+      {
+        ...(name && { name }),
+        ...(type && { type }),
+        ...(Number.isSafeInteger(size) && size >= 0 && { size }),
+      },
+    ];
+  });
+}
+/** What started a turn, as a model router reads it. */
+function routeTrigger(trigger: Trigger): ModelRouteContext["trigger"] {
+  if (trigger.type === "plugin")
+    return "from" in trigger ? "handoff" : "plugin";
+  return trigger.type;
+}
+/** What a turn asks, as a model router reads it. */
+function promptOf(trigger: Trigger) {
+  const text =
+    trigger.type === "mention" || trigger.type === "watch"
+      ? trigger.event.content
+      : trigger.type === "catch-up"
+        ? trigger.events.map(({ event }) => event.content).join("\n\n")
+        : trigger.type === "timer"
+          ? trigger.timer.prompt
+          : trigger.text;
+  return text.slice(-ROUTE_PROMPT_CHARS);
+}
 export type Agents = {
+  readonly invocationSubthreads?: true;
+  readonly invocationIntentVersion?: 1;
+  readonly invocationTurnContext?: true;
   registerSessionRouter(router: AgentSessionRouter): void;
+  /** Decides where the owner's top-level mentions of local agents are
+   * answered: the top level, or the thread of a message such as an earlier
+   * one the mention follows up on, plus an optional private note for that
+   * turn. Asked when the mention is delivered, for at most a second; no
+   * answer keeps a thread on the message. A `root` must be a message the
+   * agent can read in the mention's channel; a reply stands for its
+   * thread's root. A mention inside a thread stays there, a Solo chat's are
+   * at its top level and aren't asked about, and with two plugins
+   * registered neither decides. Every harness answers a placed mention as
+   * it would a wake with that `topLevel` or `root` (`deliveryPlace`). A
+   * reload that stops the turn resumes it in the same place, with the same
+   * notes. Feature-detect. */
+  registerMentionPlacement?(placer: MentionPlacer): void;
   registerExecution(provider: AgentExecutionProvider): void;
   /** Select the adapter while the agent is idle. This is write-once. */
   bindExecution(
@@ -1395,6 +1840,9 @@ export type Agents = {
   ): Promise<void>;
   executionBinding(agent: AgentKey): AgentExecutionBinding | undefined;
   inspectExecution(agent: AgentKey): Promise<AgentExecutionBinding | undefined>;
+  /** Whether a new agent made here now starts protected: its owner's
+   * protection defaults, which native creation applies. */
+  startsProtected(): Promise<boolean>;
   /** Only the agent's native harness can open its bound target. */
   execution(
     agent: AgentKey,
@@ -1453,15 +1901,154 @@ export type Agents = {
    * app runs, or of those `when` accepts, while the plugin is on. Each turn
    * shows them in a `<plugin-instructions>` section that names the plugin. */
   addInstructions(instructions: AgentInstructions): void;
+  /** Bundled plugins only: gives this launch's recommended agent setup in
+   * place of the build's `BUZZ_RECOMMENDED_AGENT` (docs/configuration.md).
+   * Call it while the plugin starts: `source` is asked once, at once, and its
+   * answer, `{recommendedBy?, description?, candidates}` checked like the
+   * setting, is used if it comes within `SOURCE_MS` of the app's start. No
+   * answer, a failure, an invalid or late setup keeps the build's. `signal` aborts when the wait ends. Only the first
+   * plugin to call it in a launch is asked; later calls are ignored. */
+  recommend(source: RecommendedSource): void;
+  /** Bundled plugins only: decides which harnesses this launch's agent
+   * gateway routes enable, in place of the gateway access check's
+   * `harnesses` (docs/configuration.md#agent-gateway). Call it while the
+   * plugin starts: `source` is asked once, at once, and its answer, a list
+   * of at most 32 harness names, applies to every membership. Access checks
+   * wait for the call until bundled plugins have started, at most
+   * `SOURCE_MS` from the app's start, then for its answer, at most
+   * `SOURCE_MS` from the call; no answer in time, a failure or anything but
+   * such a list enables none, and then nothing is sent to the gateway.
+   * `signal` aborts when the wait ends. Only the first plugin to call it in
+   * a launch is asked; later calls are ignored. With no plugin calling it
+   * once bundled plugins have started, the access check's list stands. */
+  gatewayHarnesses(source: GatewayHarnessSource): void;
+  /** Bundled plugins only: adds model routes, such as "Auto Balanced", to
+   * harnesses' Model menus, and chooses the model and effort of each turn an
+   * agent on one starts while idle in its conversation (model-routes.ts).
+   * Its `select` is given the turn's prompt, so only the build's own plugins
+   * may route. It lasts while the plugin is on. */
+  registerModelRouter(router: ModelRouter): void;
+  // Bundled plugins only, like `recommend`: the building blocks for a plugin
+  // that moves agents onto Automatic.
+  /** Whether plugin start-up is over (each plugin started, or failed), the
+   * agent list is loaded and the recommended setup is final for the launch.
+   * `subscribe` hears when it changes. */
+  isReady(): boolean;
+  /** Resolves the first time `isReady()` is true; rejects if `signal` aborts
+   * first. Don't await it in `apply`: start-up isn't over until it returns. */
+  whenReady(signal?: AbortSignal): Promise<void>;
+  /** Whether the agent could run on Automatic on this device: not hosted nor
+   * on another execution target, of
+   * a type registered here and not remote, whose harness the recommended
+   * setup has a candidate for. An agent of a type this device doesn't know
+   * isn't. Ignores its preset, notes, computer and sync state. */
+  switchable(agent: Agent): boolean;
+  /** The person's switchable agents: in the selected community and running
+   * here, one per pubkey. */
+  switchableAgents(): readonly Agent[];
+  /** Puts the agent on Automatic, through `save` from its `configBase`, so a
+   * save from a stale copy is refused, and gives the model settings it had.
+   * `note` is saved in the same revision. Rejects unless it is switchable,
+   * set up on this computer, its synced settings have arrived and it isn't
+   * on Automatic already. */
+  switchToAutomatic(
+    agent: Agent,
+    options?: NoteChange,
+  ): Promise<Readonly<{ previous: ModelSettings }>>;
+  /** Bundled plugins only: stops a local agent's processes in every
+   * community it is in, with each type's `retire`, so its next turn starts
+   * them again. Refused while it answers or is in a call, and for protected,
+   * hosted and execution-target agents. */
+  restartAgent(pubkey: string): Promise<void>;
+  /** Counts a Huddle seat from before its call opens, so Restart agent
+   * refuses it (bundled only). Throws while the agent restarts; returns the
+   * seat's end. */
+  reserveVoice(key: AgentKey): () => void;
+  /** Undoes a switch: off Automatic, with `previous` back, saved the same
+   * way. */
+  restoreSettings(
+    agent: Agent,
+    previous: ModelSettings,
+    options?: NoteChange,
+  ): Promise<void>;
+  /** The calling plugin's note on the agent, from its synced settings: only
+   * known once they have arrived (`configBase.settings` is a string). Other
+   * saves keep notes as they are. */
+  readNote(agent: Agent): PluginNote | undefined;
+  /** Saves the calling plugin's note, or removes it with `null`, the same
+   * way: JSON `data` of at most 1 KB and an optional `tag`, which each
+   * settings revision carries as ["note", pluginId, tag]. */
+  setNote(agent: Agent, note: PluginNote | null): Promise<void>;
   /** The Buzz side of a turn for an agent type a plugin brings: where a
    * delivery goes, the bundled harnesses' prompts, the agent's Buzz tools as
    * an MCP handler, and its replies. */
   readonly harness: HarnessKit;
+  /** Host presentation for an agent type's tabs, available through injection. */
+  readonly ui?: Readonly<{
+    /** Renders one conversation's transcript with Refresh, live step-driven
+     * updates while working, View-activity focus, Markdown, file diffs and
+     * prompt sections. Feature-detect on older hosts. */
+    Transcript: typeof TranscriptPanel;
+    /** Renders the settings Save button in the agent panel's sticky footer
+     * and participates in its unsaved-changes guard. Feature-detect on older
+     * hosts. */
+    SaveButton?: typeof AgentSaveButton;
+    /** Opens a detail view in a local tab when hosted in a tabbed panel
+     * workspace, or an inline subview with back navigation otherwise.
+     * Feature-detect on older hosts. */
+    Subview?: typeof PanelSubview;
+    /** Coordinates opening and closing a conversation transcript inside
+     * `Subview`, including tabbed-host activation and `initialTranscript`
+     * close semantics. Feature-detect on older hosts. */
+    useOpenTranscript?: typeof useOpenTranscript;
+  }>;
   /** Wakes an agent this copy of the app runs in one of its conversations,
    * as a mention there would, but with no message: the agent is told `text`
    * comes from this plugin, not its owner, and is data. Throws when this copy does not run the agent or its queue is full;
    * like a mention, a queued wake is dropped if the agent stops running here. */
   wake(agent: AgentKey, wake: AgentWake): void;
+  /** Check `=== true` before passing guard options to `wake`. Older hosts can
+   * ignore extra arguments; never send a wake to probe for support. */
+  readonly supportsGuardedWake?: true;
+  /** Checks the caller's guard at admission and before
+   * prompt/steer submission. Delivered means transport handoff, not completion;
+   * cancellation cannot retract accepted input. Host authority still applies.
+   * Invalid arguments throw synchronously; guard errors drop the wake. */
+  wake(
+    agent: AgentKey,
+    wake: AgentWake,
+    options: Readonly<{ signal?: AbortSignal; current: () => boolean }>,
+  ): Promise<
+    Readonly<
+      | { status: "delivered" }
+      | {
+          status: "dropped";
+          reason:
+            | "aborted"
+            | "stale"
+            | "guard-error"
+            | "unavailable"
+            | "refused";
+        }
+    >
+  >;
+  /** Delivers one of the owner's own signed messages to a local agent as if
+   * the owner had tagged it in that message: nothing is edited or
+   * published, and from then on it is an ordinary mention, placed like any
+   * other. The agent sees the owner's request, not a plugin's data; `note`
+   * is private text a plugin adds to that turn, such as why it delivered it.
+   * Only for an agent this copy runs, from a plugin while it is enabled. It
+   * does nothing for an agent the message tags, one it was already
+   * delivered to, or one a watch turn was already queued for (`watched`),
+   * which then answers it; one
+   * refused as `busy` can be tried again. The event needs the owner's valid
+   * signature, not a relay record: a plugin can publish as the owner
+   * anyway. Feature-detect. */
+  deliverMention?(
+    agent: AgentKey,
+    event: RelayEvent,
+    options?: Readonly<{ note?: string }>,
+  ): Promise<import("./runner").MentionDelivery>;
   snapshot(): AgentsSnapshot;
   subscribe(listener: () => void): () => void;
   /** Calls `listener` when a turn this copy of the app runs for the agent
@@ -1480,6 +2067,10 @@ export type Agents = {
   readInterrupted(agent: Agent, signal: AbortSignal): Promise<RelayEvent[]>;
   /** The agent of this pubkey in the selected community, if it is an agent. */
   find(pubkey: string): Agent | undefined;
+  /** Safe current model selections for a local membership, as agent_read
+   * reports them. Reads existing state; never starts discovery or a harness.
+   * Feature-detect on older hosts. Does not report active session overrides. */
+  readModelSettings?(agent: AgentKey): Promise<AgentModelSettingsReadout>;
   /** The agent as `run` holds it, outside any run: for one of the calling
    * plugin's types while this copy of the app runs it, its type is not
    * changing and its community is live, else undefined. A type whose agents
@@ -1498,6 +2089,8 @@ export type Agents = {
   /** The owner's connection to a running agent's community, which need not be
    * the selected one: read the agent's conversations through this. */
   relay(agent: AgentKey): RelayData | undefined;
+  /** Conversation reads may use the agent’s identity for channels its owner cannot read. */
+  conversationReads?(agent: AgentKey): AgentReads | undefined;
   /** The agent's `core` memory, as this device keeps it current: its text,
    * `null` when it has none, or undefined when it could not be read. A start
    * reads it here, which needs no relay request once this device has read it
@@ -1526,7 +2119,7 @@ export type Agents = {
   dismissUpdate(id: string): void;
   /** Saves the owner-reviewed edit form, the agent's settings with the
    * request's changes, to the request's agent. */
-  approveUpdate(id: string, input: NewAgent): Promise<void>;
+  approveUpdate(id: string, input: NewAgent, opened?: Agent): Promise<void>;
   /** Local, unsaved team change requests; closing a review discards one. */
   teamUpdateRequests(): readonly TeamUpdateRequest[];
   dismissTeamUpdate(id: string): void;
@@ -1596,6 +2189,11 @@ export type Agents = {
   /** Deletes the agent from a community Delete cannot reach without leaving
    * it there: it may stay in that community's channels. */
   forget(agent: AgentKey): Promise<void>;
+  /** Takes a hosted agent out of Buzz without its provider, as Delete does
+   * after its provider removes it: unshared, its record deleted and its setup
+   * dropped. Refused unless a Delete here archived it and its provider
+   * couldn't remove it, so its provider may still hold it. */
+  removeFromBuzz(agent: AgentKey): Promise<void>;
   /** The owner's agents on this device that the selected community can add:
    * each in one of its other communities, by its home there. */
   joinable(): readonly Agent[];
@@ -1657,6 +2255,36 @@ export type Agents = {
     agent: AgentKey,
     place: SessionPlace,
   ): Promise<string | undefined>;
+  /** Replaces sections of the base prompt for the owner's local agent in
+   * one conversation, which the calling plugin then manages: `sections` is
+   * section ID → text, and the agent's next turn there starts from them.
+   * It replaces the plugin's whole set; none clears it. Each ID must be one
+   * the plugin's manifest declares in `host.agentPromptSections`. Each text
+   * has from 1 to 4096 bytes (UTF-8, after trimming), and the set at most
+   * 12 KiB: a plugin cannot turn a section off. `place` follows the rules
+   * of `setConversationInstructions`. Rejects while another plugin that is
+   * on manages the conversation, for an agent type that does not support
+   * it, and for an agent with one session for its whole community. The owner's own choice for a section wins over the
+   * plugin's text, and a protected agent uses none: `conversationSections`
+   * tells. Kept on this device, and dropped when the agent is deleted.
+   * Plugins only. */
+  setConversationSections(
+    agent: AgentKey,
+    place: SessionPlace,
+    sections: Readonly<Record<string, string>>,
+  ): Promise<void>;
+  /** What the calling plugin's `setConversationSections` gave the
+   * conversation, with whether a prompt built now uses each text. It does
+   * not while the owner's choice for the section applies (`"owner"`), for a
+   * protected agent (`"protected"`), for Working location on an execution
+   * target (`"target"`), for an agent with one session for its whole
+   * community (`"community"`), while the plugin is not active, once its manifest
+   * no longer declares the section, or once the agent has a type that does
+   * not support it. Undefined when the plugin gave none. */
+  conversationSections(
+    agent: AgentKey,
+    place: SessionPlace,
+  ): Promise<Readonly<Record<string, ConversationSection>> | undefined>;
   /** Has a hosted agent's provider stop its turn in one conversation. False
    * when nothing there was running. */
   interrupt(
@@ -1712,6 +2340,8 @@ export type ConfigHistory = Readonly<{
   }>[];
   /** What a settings revision must fit to be reverted to. */
   settings?: SettingsCheck;
+  /** Why settings cannot be revised by this client, independent of snapshot validity. */
+  settingsProblem?: string | undefined;
   /** Saves a revert or restore of `side`, as History builds it. */
   revise(
     side: Side,
@@ -1738,6 +2368,9 @@ const CLEANUP_TIMEOUT_MS = 60_000;
 const TIMER_TICK_MS = 5_000;
 /** How often a failed connection to an unselected community is tried again. */
 const RETRY_MS = 30_000;
+/** How long a tool call waits for a reloading community; past the 8-second
+ * connection deadline, so a failed reload reports its own error. */
+const RELOAD_WAIT_MS = 10_000;
 /** How often agents are said to be online; the relay keeps it 180 seconds. */
 const PRESENCE_MS = 60_000;
 /** The most agents one presence event names. */
@@ -1887,6 +2520,7 @@ export function teamPrompt(
 }
 export { fromOwner, mentionAuthority } from "./owner-attestation";
 import type { MentionRefusal } from "./owner-attestation";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** What Agents needs of the communities: the viewer, the selected one, and
  * a connection to any joined one without selecting it. */
@@ -1899,6 +2533,8 @@ type Binding = {
   origin: string;
   viewer: string;
   session: RelaySession;
+  /** The community UUID the session's transport read from NIP-11, if any. */
+  communityId?: string | undefined;
   /** Aborts when this binding is replaced, so no work outlives its session. */
   controller: AbortController;
   stopLive: () => void;
@@ -1916,10 +2552,20 @@ type Bound = {
   binding?: Binding | undefined;
   /** When its failed connection was last tried again. */
   retried?: number;
+  /** Whether its relay is reloading in place. */
+  reloading?: true;
+  /** Who its last session listened as, and since when. */
+  listened?: { viewer: string; scope: string; start: number };
 };
 /** A saved identity, which is the agent's membership in one community, with
  * that membership's key. */
 type Member = AgentIdentity & Readonly<{ key: AgentKey }>;
+/** A change of type, as planned from the agent's settings now. */
+type RetypePlan = Readonly<{
+  record: AgentRecord;
+  adopted: unknown;
+  preview: RetypePreview;
+}>;
 /** The origin a relay URL or community ID names, if it is a valid one. */
 const originOf = (value: string) => {
   try {
@@ -1971,7 +2617,7 @@ function listingsOf(events: readonly EventData[], viewer: string) {
       }),
     );
   }
-  return Object.freeze(listings);
+  return freezeArray(listings);
 }
 /** A picture as a record carries it: an HTTPS image URL, never inline data. */
 const recordPicture = (value: unknown) => {
@@ -1985,14 +2631,25 @@ const proposedPicture = (value: string | undefined) => {
   if (!picture) throw new Error("Propose an HTTPS image URL as the picture");
   return picture;
 };
+/** Whether an agent's turns can run on a model route: hosted, or on another
+ * execution target, it runs on that one's models. */
+const routable = (agent: Pick<Agent, "place" | "executionBinding">) =>
+  agent.place !== "hosted" && !agent.executionBinding;
 /** The `wss://` URL of a community, as agents and their providers know it. */
 const wssOf = (origin: string) =>
   relayOrigin(origin).replace(/^https:/, "wss:");
 
 export class AgentsService extends Service implements Agents {
   private readonly sessionAdmissions;
+  readonly invocationSubthreads = true as const;
+  readonly invocationTurnContext = true as const;
+  readonly invocationIntentVersion = INVOCATION_INTENT_VERSION;
   registerSessionRouter(router: AgentSessionRouter) {
     this.sessionAdmissions.register(this.ctx, router);
+  }
+  private readonly mentionPlacements;
+  registerMentionPlacement(placer: MentionPlacer) {
+    this.mentionPlacements.register(this.ctx, placer);
   }
   private readonly executions;
   private async checkExecution(key: AgentKey, type: string) {
@@ -2037,6 +2694,9 @@ export class AgentsService extends Service implements Agents {
   executionBinding(key: AgentKey) {
     if (!this.liveMember(key)) throw new Error("No such agent on this device");
     return this.executions.read(key);
+  }
+  async startsProtected() {
+    return (await this.protection.snapshot()).defaults !== null;
   }
   async inspectExecution(key: AgentKey) {
     if (!this.liveMember(key)) throw new Error("No such agent on this device");
@@ -2083,6 +2743,12 @@ export class AgentsService extends Service implements Agents {
   }
   private readonly contributions;
   private readonly tabContributions;
+  private readonly modelRouters;
+  /** Each registered type's own `models`, before routes are added, by key. */
+  private readonly ownModels = new Map<
+    string,
+    (agent: Agent) => Promise<Models>
+  >();
   private readonly attentionControls;
   private readonly addedTools;
   private readonly operationNames = new Set<string>();
@@ -2096,6 +2762,17 @@ export class AgentsService extends Service implements Agents {
   private updates: readonly AgentUpdateRequest[] = [];
   private teamUpdates: readonly TeamUpdateRequest[] = [];
   private readonly approving = new Set<string>();
+  private readonly updateProgress = new Map<
+    string,
+    {
+      base: ConfigBase;
+      localConfig: unknown;
+      type: string;
+      name: string;
+      picture: Agent["picture"];
+      saved: Set<string>;
+    }
+  >();
   /** Every saved membership, deleted ones included: native's list is the
    * agent list, and `records` only adds settings to it. */
   private identities: readonly Member[] = [];
@@ -2130,6 +2807,11 @@ export class AgentsService extends Service implements Agents {
   private state: AgentsSnapshot;
   /** By origin, so each agent listens in its own community, selected or not. */
   private bound = new Map<string, Bound>();
+  /** Agents whose community a reload made ready, with that session, until
+   * their first wait sees its gateway access check answer or time out. */
+  private reloaded = new Map<AgentKey, RelaySession>();
+  /** The local memberships gateway routing was last told about. */
+  private gatewayKeys = new Set<AgentKey>();
   private readonly runners: AgentRunners;
   private readonly coreMemory: CoreMemoryCache;
   /** Counts list requests, so only the latest one is applied. */
@@ -2154,12 +2836,26 @@ export class AgentsService extends Service implements Agents {
   private unarchiving: Set<AgentKey>;
   /** Each Delete running, by pubkey, so pressing it again joins it. */
   private deleting = new Map<string, Promise<void>>();
+  /** Why each hosted agent's provider couldn't remove it after its Delete
+   * archived it, by session scope, then pubkey. */
+  private stranded = new Map<string, Map<string, string>>();
   /** The synced settings head each agent last tried to take its type from. */
   private followedType = new Map<string, string>();
   /** Agents whose type is changing here. No community attaches them
    * meanwhile, even one whose config comes up mid-change, so none moves
    * their settings in under the old type. */
   private retyping = new Set<string>();
+  /** Agents on Automatic already checked this launch for the recommended
+   * harness, so each moves at most once per launch. */
+  private harnessChecked = new Set<string>();
+  /** The first recommended candidate ready on this computer, as a new
+   * agent's pick finds it, while it is being found: agents checked meanwhile
+   * share it, and one checked later, as one just created, finds it afresh. */
+  private harnessPick:
+    | Promise<RecommendedPick | "unsure" | undefined>
+    | undefined;
+  /** Whether this launch has said that a check didn't answer. */
+  private harnessUnsureLogged = false;
   /** Each Remove from a community running, by key, as `deleting`. */
   private leaving = new Map<AgentKey, Promise<void>>();
   private unfinished: readonly Unfinished[];
@@ -2221,6 +2917,7 @@ export class AgentsService extends Service implements Agents {
       executionStorage(storage),
     );
     this.executions = createAgentExecutions(ctx, executionStorage(storage));
+    this.mentionPlacements = createMentionPlacements(ctx);
     this.contributions = createContributions<HostedAgentType>(ctx);
     this.hookContributions = createAgentHooks(ctx);
     this.tabContributions = createContributions<AgentAddedTab>(ctx);
@@ -2228,6 +2925,39 @@ export class AgentsService extends Service implements Agents {
     this.addedTools = createContributions<AddedTool & { id: string }>(ctx);
     this.addedInstructions = createContributions<AgentInstructions>(ctx);
     this.attentionSources = createContributions<AttentionProducer>(ctx);
+    this.modelRouters = createContributions<ModelRouter>(ctx);
+    ctx.effect(() => {
+      const publish = () => setModelRouters(this.modelRouters.snapshot());
+      const stop = this.modelRouters.subscribe(publish);
+      publish();
+      return () => {
+        stop();
+        setModelRouters([]);
+      };
+    });
+    // Agents on Automatic follow this launch's setup once it is final.
+    void awaitRecommendation((signal) => this.recommendedAnswer(signal)).then(
+      () => {
+        for (const identity of this.identities)
+          if (!identity.deleted) this.followRecommendedHarness(identity);
+      },
+    );
+    // Routes wait for a plugin's harness list, or for start-up to end
+    // without one.
+    gatewayRoutes.selectHarnesses(this.selectedHarnesses());
+    // So `ready` readers hear when start-up ends and the setup is final.
+    const status = ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    if (status) {
+      let started = this.pluginsStarted();
+      ctx.effect(() =>
+        status.subscribe(() => {
+          if (this.pluginsStarted() === started) return;
+          started = !started;
+          this.notify();
+        }),
+      );
+    }
+    void recommendationReady().then(() => this.notify());
     // Each changes the copy at once and logs a failed save itself.
     void migrateAgentStorage(storage);
     void migrateWatchFilters(storage);
@@ -2235,9 +2965,9 @@ export class AgentsService extends Service implements Agents {
     this.records = readRecords(storage);
     void splitLegacyRecords(storage, this.records);
     void splitLegacyCheckpoints(storage);
-    this.unfinished = Object.freeze(readUnfinished(storage));
+    this.unfinished = freezeArray(readUnfinished(storage));
     this.unarchiving = readArchiveUnchecked(storage);
-    this.teamList = Object.freeze(readTeams(storage));
+    this.teamList = freezeArray(readTeams(storage));
     this.syncedTeams = new SyncedTeams(storage);
     this.teamMoves = new TeamMoves(storage);
     this.state = Object.freeze({
@@ -2246,6 +2976,7 @@ export class AgentsService extends Service implements Agents {
       agents: [],
       running: [],
       interrupted: [],
+      watchReadFailures: freezeArray([]),
       teams: this.teamList,
     });
     this.protection = new AgentProtectionService(
@@ -2312,6 +3043,35 @@ export class AgentsService extends Service implements Agents {
     /** The catch-up progress this program last read or saved. */
     let savedProgress: Checkpoints = {};
     this.runners = new AgentRunners({
+      placeMention: (agent, channel, event, signal) =>
+        this.mentionPlacements.place(agent.key, channel, event, signal),
+      routeConversation: (
+        agent,
+        type,
+        trigger,
+        placement,
+        signal,
+        nativePlacement,
+        pinNativePlacement,
+      ) =>
+        this.sessionAdmissions.route(
+          {
+            agent: agent.key,
+            owner: agent.owner,
+            harness: type.key,
+            communityOrigin: communityDestination(agent.relay).url,
+            ...placement,
+            invocationId:
+              trigger.type === "mention" ? trigger.event.id : trigger.id,
+            ...(trigger.type === "mention" ? { event: trigger.event } : {}),
+            resumed: trigger.type === "mention" && !!trigger.resumed,
+            signal,
+          },
+          nativePlacement,
+          pinNativePlacement,
+        ),
+      route: (agent, type, trigger, place, pick, signal) =>
+        this.modelRoute(agent, type, trigger, place, pick, signal),
       prepareSession: async (agent, type, trigger, placement, signal) => {
         if (
           !type.sessionAdmission ||
@@ -2324,6 +3084,7 @@ export class AgentsService extends Service implements Agents {
           agent: agent.key,
           owner: agent.owner,
           harness: agent.type,
+          communityOrigin: communityDestination(agent.relay).url,
           ...placement,
           invocationId:
             trigger.type === "mention" ? trigger.event.id : trigger.id,
@@ -2336,16 +3097,89 @@ export class AgentsService extends Service implements Agents {
       ownershipChanged: () => {
         this.attend(this.state.running);
         this.notify();
+        // An agent this copy has just claimed may follow its recommendation.
+        for (const identity of this.identities)
+          if (!identity.deleted) this.followRecommendedHarness(identity);
       },
+      watchReadFailuresChanged: () => queueMicrotask(() => this.notify()),
+      transitionChanged: () => this.notify(),
       ready: (key) => this.ready(key),
+      reloading: (key) => this.reloading(key),
+      settle: async (agent, signal, gateway) => {
+        const reloading = this.reloading(agent.key);
+        if (reloading)
+          await readyOwnerReads(
+            this.relay(agent.key),
+            agent,
+            AbortSignal.any([signal, AbortSignal.timeout(RELOAD_WAIT_MS)]),
+          ).catch(() => {});
+        signal.throwIfAborted();
+        // Then the gateway access check the reloaded session started.
+        const session = gateway && this.reloaded.get(agent.key);
+        if (!session || this.bindingOf(agent)?.session !== session)
+          return reloading;
+        await gatewayRoutes.routeForTurn(
+          agent.key,
+          AbortSignal.any([
+            signal,
+            AbortSignal.timeout(TURN_READINESS_WAIT_MS),
+          ]),
+        );
+        signal.throwIfAborted();
+        if (this.reloaded.get(agent.key) === session)
+          this.reloaded.delete(agent.key);
+        return true;
+      },
       agent: (key) => this.agent(key),
+      savedAttention: (key) => this.records[key]?.attention ?? EMPTY,
       member: (agent, event) => this.member(agent, event),
       reads: (agent, event) => this.reads(agent, event),
+      privateMentionsDue: (agent) => this.inbox(agent.key)?.due(),
+      readPrivateMentions: (agent, filter, signal) => {
+        const inbox = this.inbox(agent.key);
+        if (!inbox) throw new Error("The agent has no reads of its own here");
+        return inbox.mentions(filter, signal);
+      },
+      ownerHidden: (agent, event) => {
+        const channel = event.tags.find((tag) => tag[0] === "h")?.[1];
+        const channels = this.bindingOf(agent)?.session.channels;
+        return (
+          !!channel &&
+          !!this.inbox(agent.key)?.channel(channel) &&
+          !(
+            channels?.list().channels.some((item) => item.id === channel) ||
+            channels?.get?.(channel)
+          )
+        );
+      },
+      readAsAgent: (agent, filter, signal) =>
+        this.inbox(agent.key)?.readAsAgent(filter, signal),
+      resolveChannels: async (agent, ids, signal) => {
+        const channels = this.bindingOf(agent)?.session.channels;
+        const unknown = ids.filter(
+          (id) => !this.channelOf(agent, { tags: [["h", id]] }),
+        );
+        if (unknown.length)
+          await channels?.resolve?.(unknown, { signal, viewerLookup: false });
+      },
       dm: (agent, event) => this.dm(agent, event),
       unattended: (agent, event, live) => {
         const channel = event.tags.find((tag) => tag[0] === "h")?.[1];
         const session = this.bindingOf(agent)?.session;
-        return !channel || !session || session.unattended(channel, live);
+        const inbox = this.inbox(agent.key);
+        if (!live && inbox && channel && !this.channelOf(agent, event))
+          return false;
+        return (
+          !channel ||
+          !session ||
+          !!inbox?.channel(channel) ||
+          session.unattended(channel, live)
+        );
+      },
+      flat: (agent, channelId) => {
+        const { channelType } =
+          this.channelOf(agent, { tags: [["h", channelId]] }) ?? {};
+        return channelType === "dm" || channelType === "solo";
       },
       starting: (agent, channelId) =>
         this.bindingOf(agent)?.session.channelWrites.starting(channelId),
@@ -2390,11 +3224,7 @@ export class AgentsService extends Service implements Agents {
       },
       interrupted: {
         read: () => readInterrupted(this.storage),
-        write: (key, turns) => {
-          void writeInterrupted(this.storage, key, turns).catch((error) =>
-            console.warn("Agent turns in progress were not saved", error),
-          );
-        },
+        write: (key, turns) => writeInterrupted(this.storage, key, turns),
         changed: () => this.update(),
       },
       scope: (agent) => this.bindingOf(agent)?.scope,
@@ -2509,10 +3339,26 @@ export class AgentsService extends Service implements Agents {
             }),
             ...(picture !== undefined &&
               picture !== identity.picture && { picture }),
+            ...(proposed.settings && { settings: proposed.settings }),
           };
           if (Object.keys(change).length === 0 && !pending)
             throw new Error("Propose at least one change");
           this.updateKind(identity, change);
+          let draft = change;
+          if (change.settings && !change.type) {
+            const current = this.view(identity, this.recordOf(identity));
+            if (
+              !current.configProblem &&
+              settingsProposalMatches(current.config, change.settings)
+            ) {
+              const { settings: _, ...otherChanges } = change;
+              if (!pending && Object.keys(otherChanges).length === 0)
+                throw new Error(
+                  "The proposed settings match the saved settings.",
+                );
+              draft = otherChanges;
+            }
+          }
           if (this.pendingRequests() >= 16)
             throw new Error("Review the pending agent requests first");
           return {
@@ -2524,7 +3370,7 @@ export class AgentsService extends Service implements Agents {
             agent: identity.pubkey,
             agentName: identity.name,
             agentType: identity.type,
-            ...change,
+            ...draft,
           };
         };
         // Its picture uploads only for a valid request, which is then
@@ -2551,7 +3397,6 @@ export class AgentsService extends Service implements Agents {
             identity.owner === agent.owner &&
             originOf(identity.relay) === origin,
         );
-        const found = held.map((identity) => this.agentReadout(identity));
         // Hosted ones and ones on the owner's other devices, as listed here,
         // with their synced instructions where the owner can read them.
         const config = origin ? this.communityConfigs.get(origin) : undefined;
@@ -2567,6 +3412,12 @@ export class AgentsService extends Service implements Agents {
             pubkey: item.pubkey,
             name: item.name,
             type: item.type,
+            modelSettings: {
+              unavailable:
+                item.place === "hosted"
+                  ? "Its provider keeps its model settings"
+                  : "Its model settings are on another device",
+            },
           };
           return read
             ? { ...base, ...read, synced: true }
@@ -2579,10 +3430,18 @@ export class AgentsService extends Service implements Agents {
               };
         };
         if (target === undefined)
-          return [...found, ...(await Promise.all(listed.map(remote)))];
+          return [
+            ...(await Promise.all(
+              held.map((identity) => this.agentReadout(identity)),
+            )),
+            ...(await Promise.all(listed.map(remote))),
+          ];
         // Only the one asked for is read from the relay.
         const readers = [
-          ...found.map((entry) => ({ entry, read: () => entry })),
+          ...held.map((entry) => ({
+            entry,
+            read: () => this.agentReadout(entry),
+          })),
           ...listed.map((entry) => ({ entry, read: () => remote(entry) })),
         ];
         return pick(
@@ -2646,9 +3505,17 @@ export class AgentsService extends Service implements Agents {
         }),
       handoff: (agent, { from, ...wake }) =>
         this.wakeIn(agent.key, wake, { from }),
+      threadsApart: (agent, channelId) => this.threadsApart(agent, channelId),
+      isTaskThread: (agent, channelId, root) =>
+        this.sessionAdmissions.routed(agent.key, agent.type, {
+          channelId,
+          root,
+        }),
       instructions: (agent) => this.turnInstructions(agent),
       conversationInstructions: (agent, channelId, root) =>
         this.turnConversationInstructions(agent, channelId, root),
+      promptSections: (agent, channelId, root) =>
+        this.turnSections(agent, channelId, root),
       templates: (agent) => {
         // The agents Agents shows for this community, as the create dialog
         // offers a template's.
@@ -2667,49 +3534,151 @@ export class AgentsService extends Service implements Agents {
           agents: templateAgents(template, this.allTeams(), here),
         }));
       },
-      soloWorkspaces: (agent) => {
-        const binding = this.bindingOf(agent);
-        if (!binding) return undefined;
-        const check = (signal: AbortSignal) => {
-          signal.throwIfAborted();
-          binding.controller.signal.throwIfAborted();
-          if (this.bindingOf(agent) !== binding || !this.liveMember(agent.key))
+      workspaces: (agent) => {
+        if (!this.bindingOf(agent)) return undefined;
+        // Each operation acts in the session live when it starts, which a
+        // reload replaces; its later reads and writes stay fenced to it.
+        const operation = () => {
+          const binding = this.bindingOf(agent);
+          if (!binding)
             throw new Error(
               "The requesting agent's community is no longer connected",
             );
+          return { binding, ...fenced(binding) };
         };
-        const list = async (signal: AbortSignal) => {
-          check(signal);
-          if (!binding.session.snapshotRead || !binding.session.relayAuthor)
-            throw new Error("Solo workspace authority is unavailable");
-          const preferences = binding.session.soloPreferences;
-          await binding.session.channelKit.refresh({ after: true });
-          check(signal);
-          await preferences.refresh();
-          check(signal);
-          const state = preferences.snapshot();
-          if (state.status !== "ready" || state.cached || !preferences.writable)
-            throw new Error(state.error ?? "Solo workspaces are unavailable");
-          return (state.data?.sections ?? []).map(({ id, name }) => ({
-            id,
-            name,
-          }));
+        const errorText = (error: unknown) =>
+          error instanceof Error ? error.message : String(error);
+        const fenced = (binding: Binding) => {
+          const check = (signal: AbortSignal) => {
+            signal.throwIfAborted();
+            binding.controller.signal.throwIfAborted();
+            if (
+              this.bindingOf(agent) !== binding ||
+              !this.liveMember(agent.key)
+            )
+              throw new Error(
+                "The requesting agent's community is no longer connected",
+              );
+          };
+          const list = async (signal: AbortSignal) => {
+            check(signal);
+            if (!binding.session.snapshotRead || !binding.session.relayAuthor)
+              throw new Error("Workspace authority is unavailable");
+            const preferences = binding.session.sidebarPreferences;
+            await preferences.refresh();
+            check(signal);
+            const state = preferences.snapshot();
+            if (
+              state.status !== "ready" ||
+              state.cached ||
+              !preferences.writable
+            )
+              throw new Error(state.error ?? "Workspaces are unavailable");
+            return (state.data?.sections ?? []).map(({ id, name }) => ({
+              id,
+              name,
+            }));
+          };
+          const known = async (workspace: string, signal: AbortSignal) => {
+            if (!(await list(signal)).some(({ id }) => id === workspace))
+              throw new Error("No such workspace; use workspace_list");
+          };
+          /** Relay-owned metadata and roster of `id`, read as the owner. */
+          const conversation = async (id: string, signal: AbortSignal) => {
+            const author = binding.session.relayAuthor ?? "";
+            const events = await binding.session.snapshotRead?.(
+              [
+                {
+                  kinds: [39000, 39002],
+                  authors: [author],
+                  "#d": [id],
+                  limit: 2,
+                  consistency: "strong",
+                },
+              ],
+              { signal },
+            );
+            check(signal);
+            const find = (kind: number) =>
+              events?.find(
+                (event) =>
+                  event.kind === kind &&
+                  event.pubkey === author &&
+                  event.tags.some(
+                    ([key, value]) => key === "d" && value === id,
+                  ),
+              );
+            const metadata = find(39000);
+            const roster = find(39002);
+            const member = (key: string) =>
+              !!roster?.tags.some(
+                ([name, value]) => name === "p" && value === key,
+              );
+            return {
+              metadata,
+              member,
+              // Filed only where the owner's sidebar can list it.
+              visible:
+                !!metadata &&
+                (member(binding.viewer) || openMetadata(metadata)),
+              // A region's chats are placed by the region, as in Move to.
+              regional:
+                !!metadata &&
+                regionLabels(channelIdentity(metadata).labels).length > 0,
+            };
+          };
+          return { check, list, known, conversation };
         };
         return {
-          list,
-          prepare: async (workspace, members, signal) => {
-            if (!members.includes(binding.viewer))
+          list: async (signal: AbortSignal) => operation().list(signal),
+          defaults: async (workspace, chat, signal) => {
+            const { binding, check, known } = operation();
+            await known(workspace, signal);
+            // As New channel: without saved defaults here, there are none.
+            if (!binding.session.channelKit.available)
+              return { canvas: "", agents: [], skipped: [] };
+            const { session } = binding;
+            if (!chat.solo) {
+              const setup = await loadChannelSetup(session, workspace);
+              check(signal);
+              return setup;
+            }
+            const setup = await loadChatSetup(session, workspace);
+            check(signal);
+            // Local folders stay with the owner and their own agents, as in
+            // New chat; anyone else in the chat gets only the instructions.
+            const own = () =>
+              new Set([
+                binding.viewer,
+                agent.pubkey,
+                ...setup.agents,
+                ...session.agentChoices
+                  .snapshot()
+                  .identities.map(({ pubkey }) => pubkey),
+              ]);
+            let owned = own();
+            if (chat.members.some((key) => !owned.has(key))) {
+              await session.agentChoices.refresh();
+              check(signal);
+              owned = own();
+            }
+            return {
+              canvas: chat.members.every((key) => owned.has(key))
+                ? setup.canvas
+                : shareableInstructions(setup.canvas),
+              agents: setup.agents,
+              skipped: setup.skipped,
+            };
+          },
+          prepare: async (workspace, audience, signal) => {
+            const { binding, check, known, conversation } = operation();
+            if (!audience.open && !audience.members.includes(binding.viewer))
               throw new Error(
-                "Include your owner in members to file a Solo chat",
+                "Your owner can't see this conversation; make it open, or include your owner in members",
               );
-            if (!(await list(signal)).some(({ id }) => id === workspace))
-              throw new Error(
-                "No such Solo workspace; use solo_workspace_list",
-              );
+            await known(workspace, signal);
             const active = AbortSignal.any([signal, binding.controller.signal]);
             return async (created) => {
-              const errorText = (error: unknown) =>
-                error instanceof Error ? error.message : String(error);
               let id: string | undefined;
               try {
                 check(active);
@@ -2717,60 +3686,22 @@ export class AgentsService extends Service implements Agents {
                 if (
                   created.kind !== 9007 ||
                   created.pubkey !== agent.pubkey ||
-                  !id ||
-                  !created.tags.some(
-                    ([key, value]) => key === "t" && value === "buzz.solo",
-                  ) ||
-                  !created.tags.some(
-                    ([key, value]) => key === "p" && value === binding.viewer,
-                  )
+                  !id
                 )
-                  throw new Error("Not this agent's new Solo chat");
+                  throw new Error("Not this agent's new conversation");
                 // Read relay-owned authority, not an optimistic channel-list entry.
-                const events = await binding.session.snapshotRead?.(
-                  [
-                    {
-                      kinds: [39000, 39002],
-                      authors: [binding.session.relayAuthor ?? ""],
-                      "#d": [id],
-                      limit: 2,
-                      consistency: "strong",
-                    },
-                  ],
-                  { signal: active },
-                );
-                check(active);
-                const metadata = events?.find(
-                  (event) =>
-                    event.kind === 39000 &&
-                    event.pubkey === binding.session.relayAuthor &&
-                    event.tags.some(
-                      ([key, value]) => key === "d" && value === id,
-                    ),
-                );
-                const roster = events?.find(
-                  (event) =>
-                    event.kind === 39002 &&
-                    event.pubkey === binding.session.relayAuthor &&
-                    event.tags.some(
-                      ([key, value]) => key === "d" && value === id,
-                    ),
-                );
+                const found = await conversation(id, active);
                 if (
-                  !metadata ||
-                  !soloChannelMetadata(metadata) ||
-                  regionLabels(channelIdentity(metadata).labels).length > 0 ||
-                  !metadata.tags.some(
+                  !found.metadata ||
+                  found.regional ||
+                  !found.metadata.tags.some(
                     ([key, value]) => key === "P" && value === agent.pubkey,
                   ) ||
-                  ![agent.pubkey, binding.viewer, ...members].every((member) =>
-                    roster?.tags.some(
-                      ([key, value]) => key === "p" && value === member,
-                    ),
-                  )
+                  !found.visible ||
+                  ![agent.pubkey, ...audience.members].every(found.member)
                 )
                   throw new Error(
-                    "New Solo chat creator and members are not confirmed",
+                    "New conversation's creator and members are not confirmed",
                   );
               } catch (error) {
                 return {
@@ -2779,7 +3710,7 @@ export class AgentsService extends Service implements Agents {
                 };
               }
               try {
-                await binding.session.soloPreferences.assign(
+                await binding.session.sidebarPreferences.assign(
                   id,
                   workspace,
                   active,
@@ -2794,6 +3725,32 @@ export class AgentsService extends Service implements Agents {
                 };
               }
             };
+          },
+          move: async (id, workspace, signal) => {
+            const { binding, check, list, known, conversation } = operation();
+            if (workspace !== undefined) await known(workspace, signal);
+            else await list(signal);
+            const found = await conversation(id, signal);
+            if (!found.visible)
+              throw new Error("Your owner can't see this conversation");
+            const managed = prepareSoloMove(binding.session, id);
+            if (found.regional || managed)
+              throw new Error(managed ?? "This chat is managed by its region.");
+            const active = AbortSignal.any([signal, binding.controller.signal]);
+            try {
+              await binding.session.sidebarPreferences.assign(
+                id,
+                workspace,
+                active,
+              );
+              check(active);
+              return { status: "filed" as const };
+            } catch (error) {
+              return {
+                status: "unconfirmed" as const,
+                error: errorText(error),
+              };
+            }
           },
         };
       },
@@ -2830,6 +3787,24 @@ export class AgentsService extends Service implements Agents {
       channel: (agent, event) => this.channelOf(agent, event),
       soloChat: (agent, channel, signal) =>
         soloChat(() => this.relay(agent.key), agent.owner, channel, signal),
+      flatChannel: (agent, channel) => {
+        // Only a community that knows the channel's kind now: one
+        // reconnecting, or still listing its channels, leaves the turn's
+        // place to the harness, which waits for it.
+        const snapshot = this.relay(agent.key)?.snapshot();
+        if (
+          snapshot?.status !== "ready" ||
+          snapshot.cached ||
+          snapshot.viewer !== agent.owner
+        )
+          return undefined;
+        const { channels } = snapshot.session;
+        const kind = (
+          channels.get?.(channel) ??
+          channels.list().channels.find(({ id }) => id === channel)
+        )?.channelType;
+        return kind ? kind === "solo" : undefined;
+      },
       remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
       woke: (key, object, events) => {
         const at = Math.floor(Date.now() / 1000);
@@ -2908,6 +3883,11 @@ export class AgentsService extends Service implements Agents {
           this.update();
           this.notify();
         }),
+        // Startup's end lets agents on Automatic follow their harness.
+        this.ctx.pluginStatus.subscribe(() => {
+          for (const identity of this.identities)
+            if (!identity.deleted) this.followRecommendedHarness(identity);
+        }),
         // A new state object, so views reading `addedTabs()` render again.
         this.tabContributions.subscribe(() => {
           this.state = Object.freeze({ ...this.state });
@@ -2963,9 +3943,9 @@ export class AgentsService extends Service implements Agents {
         // Clear what is shown without reconciling, which would make new runners.
         this.state = Object.freeze({
           ...this.state,
-          agents: Object.freeze([]),
-          running: Object.freeze([]),
-          interrupted: Object.freeze([]),
+          agents: freezeArray([]),
+          running: freezeArray([]),
+          interrupted: freezeArray([]),
           syncsTeams: false,
         });
         this.notify();
@@ -2991,6 +3971,19 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         `Agent type timeoutMs must be a whole number from 1 to ${TIMEOUT_LIMIT_MS}`,
       );
+    const folders = type.skillFolders;
+    if (
+      folders !== undefined &&
+      !(
+        Array.isArray(folders) &&
+        folders.length <= 8 &&
+        Array.from(folders).every((folder) => typeof folder === "string")
+      )
+    )
+      throw new Error("Agent type skillFolders must be up to 8 folders");
+    const skillFolders = folders
+      ? freezeArray(folders.map((folder) => folder.trim()).filter(Boolean))
+      : undefined;
     const { remote } = type;
     if (
       remote &&
@@ -3007,12 +4000,28 @@ export class AgentsService extends Service implements Agents {
     const voice = (type as unknown as AgentType).voice;
     const models = type.models;
     const pluginId = this.ctx.pluginOwner?.id;
+    const own =
+      models &&
+      (async (agent: Agent<Config>) => {
+        await this.checkExecution(agent.key, agent.type);
+        return models(agent);
+      });
+    if (own && pluginId) {
+      const key = `${pluginId}/${type.id}`;
+      this.ownModels.set(key, own as (agent: Agent) => Promise<Models>);
+      this.ctx.effect(() => () => {
+        if (this.ownModels.get(key) === (own as unknown))
+          this.ownModels.delete(key);
+      });
+    }
     this.contributions.register(this.ctx, {
       ...type,
-      ...(models && {
+      ...(skillFolders && { skillFolders }),
+      ...(own && {
         models: async (agent: Agent<Config>) => {
-          await this.checkExecution(agent.key, agent.type);
-          return models(agent);
+          const listed = await own(agent);
+          // Only where a turn can run on one: see `modelRoute`.
+          return routable(agent) ? withRoutes(type.id, listed) : listed;
         },
       }),
       ...(voice
@@ -3047,6 +4056,604 @@ export class AgentsService extends Service implements Agents {
   addedTabs = () => this.tabContributions.snapshot();
   controlAttention() {
     this.attentionControls.register(this.ctx, { id: "attention" });
+  }
+  /** The plugin `recommend` asks this launch, once it has called. */
+  private recommendSource?: Readonly<{
+    plugin: string;
+    source: RecommendedSource;
+  }>;
+  /** Whether this launch's setup is final, so `recommend` is too late. */
+  private recommendClosed = false;
+  /** Tells the wait in `recommendedAnswer` a plugin called `recommend`. */
+  private recommendCalled = () => {};
+  recommend(source: RecommendedSource) {
+    const owner = this.ctx.pluginOwner;
+    // Only the build's own plugins: an installed one must not take it over,
+    // even by claiming a "bundled" revision (provenance.ts).
+    if (!owner || !isBundledOwner(owner))
+      throw new Error(
+        "A recommended agent setup must come from a bundled plugin",
+      );
+    const plugin = owner.id;
+    if (typeof source !== "function")
+      throw new Error("recommend needs a function");
+    if (this.recommendSource || this.recommendClosed) {
+      console.warn(
+        `Plugin ${plugin}'s recommended agent setup is ignored: ${this.recommendSource ? "another plugin gives this launch's" : "it came after the setup was final"}`,
+      );
+      return;
+    }
+    this.recommendSource = { plugin, source };
+    this.recommendCalled();
+  }
+  /** The plugin `gatewayHarnesses` asks this launch, once it has called. */
+  private harnessSource?: Readonly<{
+    plugin: string;
+    source: GatewayHarnessSource;
+  }>;
+  /** Whether this launch's harness list is decided, so a call is too late. */
+  private harnessClosed = false;
+  /** Tells the wait in `selectedHarnesses` a plugin called. */
+  private harnessCalled = () => {};
+  gatewayHarnesses(source: GatewayHarnessSource) {
+    const plugin = this.bundledCaller("gatewayHarnesses");
+    if (typeof source !== "function")
+      throw new Error("gatewayHarnesses needs a function");
+    if (this.harnessSource || this.harnessClosed) {
+      console.warn(
+        `Plugin ${plugin}'s gateway harnesses are ignored: ${this.harnessSource ? "another plugin gives this launch's" : "they came after start-up"}`,
+      );
+      return;
+    }
+    this.harnessSource = { plugin, source };
+    this.harnessCalled();
+  }
+  /** This launch's harness list from the plugin that calls
+   * `gatewayHarnesses`: undefined when bundled plugins started (or
+   * `SOURCE_MS` passed) with none calling, none when its answer fails or
+   * comes more than `SOURCE_MS` after the call. */
+  private async selectedHarnesses(): Promise<readonly string[] | undefined> {
+    const status = this.ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    // Only a bundled plugin can call, so installed plugins still starting
+    // never hold the access checks back.
+    const started = () =>
+      status?.bundledSettled
+        ? status.bundledSettled()
+        : (status?.settled?.() ?? true);
+    // The wait for a call is capped from start-up; its answer gets its own
+    // `SOURCE_MS` from the call, so a slow start-up never cuts it short.
+    const disposed = new AbortController();
+    this.ctx.effect(() => () => disposed.abort());
+    const calling = new AbortController();
+    const deadline = setTimeout(() => calling.abort(), SOURCE_MS);
+    const call = () => calling.abort();
+    disposed.signal.addEventListener("abort", call);
+    const given = await new Promise<typeof this.harnessSource>((resolve) => {
+      let stop = () => {};
+      const check = () => {
+        if (!this.harnessSource && !calling.signal.aborted && !started())
+          return;
+        stop();
+        calling.signal.removeEventListener("abort", check);
+        this.harnessCalled = () => {};
+        this.harnessClosed = true;
+        resolve(this.harnessSource);
+      };
+      this.harnessCalled = check;
+      calling.signal.addEventListener("abort", check);
+      stop = status?.subscribe(check) ?? stop;
+      check();
+    });
+    clearTimeout(deadline);
+    disposed.signal.removeEventListener("abort", call);
+    if (!given) return undefined;
+    const ended = new AbortController();
+    const timer = setTimeout(() => ended.abort(), SOURCE_MS);
+    const end = () => ended.abort();
+    // Disposed while waiting for the call: the answer's wait is over too.
+    if (disposed.signal.aborted) end();
+    disposed.signal.addEventListener("abort", end);
+    try {
+      const answer: unknown = await Promise.race([
+        (async () => given.source(ended.signal))(),
+        new Promise((_, reject) => {
+          const late = () => reject(new Error("it came too late"));
+          if (ended.signal.aborted) late();
+          ended.signal.addEventListener("abort", late);
+        }),
+      ]);
+      const names = Array.isArray(answer) ? Array.from(answer) : undefined;
+      if (
+        !names ||
+        names.length > 32 ||
+        !names.every((name) => typeof name === "string" && HARNESS.test(name))
+      )
+        throw new Error("it is not a list of harness names");
+      return freezeArray([...new Set<string>(names)]);
+    } catch (error) {
+      console.warn(
+        `Plugin ${given.plugin}'s gateway harnesses were not used, so none are enabled`,
+        error instanceof Error ? error.message : error,
+      );
+      return freezeArray([]);
+    } finally {
+      clearTimeout(timer);
+      disposed.signal.removeEventListener("abort", end);
+      ended.abort();
+    }
+  }
+  registerModelRouter(router: ModelRouter) {
+    this.bundledCaller("registerModelRouter");
+    if (
+      !router ||
+      typeof router.id !== "string" ||
+      typeof router.routes !== "function" ||
+      typeof router.select !== "function" ||
+      (router.subscribe !== undefined && typeof router.subscribe !== "function")
+    )
+      throw new Error("A model router needs an id, routes and select");
+    this.modelRouters.register(this.ctx, router);
+  }
+  /** How a turn's model is chosen when the agent runs on a model route:
+   * undefined when `pick` holds (no route, an explicit model pick, an agent
+   * that runs elsewhere, or a mention its owner didn't send). */
+  private async modelRoute(
+    agent: Agent,
+    type: RegisteredAgentType,
+    trigger: Trigger,
+    place: SessionPlace | undefined,
+    pick: TurnPick,
+    signal: AbortSignal,
+  ): Promise<((signal: AbortSignal) => Promise<RoutedPick>) | undefined> {
+    const models = this.ownModels.get(type.key) ?? type.models;
+    if (!routable(agent)) return undefined;
+    if (!routesFor(type.id).routes.length || !models) return undefined;
+    if (pick.model && !routeOf(pick.model)) return undefined;
+    // The router reads the prompt and the thread: only for a mention the
+    // harness will act on.
+    if (
+      trigger.type === "mention" &&
+      !(await this.ownerMention(agent, trigger.event, place?.channelId, signal))
+    )
+      return undefined;
+    let offered: Models;
+    try {
+      offered = await models(agent);
+    } catch (error) {
+      console.warn(`Agent type ${type.key} could not list its models`, error);
+      return undefined;
+    }
+    const automatic = onAutomatic(agent.config, type.id);
+    if (
+      !turnRoute({
+        harness: type.id,
+        pick,
+        current: offered.current,
+        automatic,
+      })
+    )
+      return undefined;
+    // Where it runs, for its history, its context and its turn.
+    const where = this.routePlace(agent, type, trigger, place);
+    return async (selection) => {
+      const chosen = await routeTurn({
+        harness: type.id,
+        pick,
+        current: offered.current,
+        automatic,
+        models: offered.models,
+        request: {
+          agent: { pubkey: agent.pubkey, name: agent.name },
+          prompt: promptOf(trigger),
+          history: (read) =>
+            this.routeHistory(agent, trigger, place, where, read),
+          context: () => this.routeContext(agent, type, trigger, place, where),
+        },
+        signal: selection,
+      });
+      if (!chosen.routed) return chosen;
+      const channelId = place?.channelId;
+      noteRoutedTurn(agent.pubkey, chosen.routed, {
+        ...(channelId && { channelId }),
+        // As every owner-facing view of an agent's conversations checks.
+        ownerReadable: () =>
+          !!channelId &&
+          ownerReads(this.relay(agent.key), agent.pubkey)?.ownerReadable(
+            channelId,
+          ) === true,
+      });
+      const { key } = where;
+      return key
+        ? {
+            ...chosen,
+            ended: noteConversationTurn(
+              agent.pubkey,
+              key,
+              chosen.routed.route.id,
+              chosen,
+            ),
+          }
+        : chosen;
+    };
+  }
+  /** Whether `event` directs the agent as its owner's, as every harness
+   * checks before it acts on a mention. */
+  private async ownerMention(
+    agent: Agent,
+    event: RelayEvent,
+    channelId: string | undefined,
+    signal: AbortSignal,
+  ) {
+    const relay = this.relay(agent.key);
+    try {
+      // A workflow's mention waits out a reconnect, as the harness's does.
+      const reads = workflowMarked(event, agent.owner)
+        ? await readyOwnerReads(relay, agent, signal, channelId)
+        : ownerReads(relay, agent.pubkey);
+      return await ownerSent(
+        event,
+        agent.owner,
+        workflowOf(reads, agent.pubkey),
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      console.warn(
+        "A mention's owner could not be checked for its route",
+        error,
+      );
+      return false;
+    }
+  }
+  /** Where a routed turn runs: its conversation's kind, and the key its
+   * harness keys the session by (`sessionPlace`). */
+  private routePlace(
+    agent: Agent,
+    type: RegisteredAgentType,
+    trigger: Trigger,
+    place: SessionPlace | undefined,
+  ): RoutePlace {
+    if (!place) return { thread: false, channelHistory: false };
+    const summary = this.channelOf(agent, { tags: [["h", place.channelId]] });
+    const session = this.sessionPlace(agent, type, place);
+    const current = trigger.type === "mention" ? trigger.event.id : undefined;
+    const thread = !!place.root && place.root !== current;
+    return {
+      key: session.community
+        ? COMMUNITY_SESSION
+        : conversationKey(session.channelId, session.root),
+      ...(summary && {
+        conversation:
+          summary.channelType === "dm"
+            ? "dm"
+            : summary.channelType === "solo"
+              ? "solo"
+              : "channel",
+      }),
+      thread,
+      // The session is the whole channel's, or the community's.
+      channelHistory: !thread && !session.root,
+    };
+  }
+  /** What the host holds about a routed turn beyond its prompt and thread,
+   * read only if its router asks. Nothing here asks another service. */
+  private async routeContext(
+    agent: Agent,
+    type: RegisteredAgentType,
+    trigger: Trigger,
+    place: SessionPlace | undefined,
+    where: RoutePlace,
+  ): Promise<ModelRouteContext> {
+    const config = agent.config as {
+      instructions?: unknown;
+      workspace?: unknown;
+    };
+    const text = (value: unknown) =>
+      typeof value === "string" && value.trim() ? value : undefined;
+    const instructions = text(config.instructions);
+    const workspace = text(config.workspace)?.trim();
+    const folder = place && this.conversationFolder(agent.key, place);
+    const skills = await localSkills(type.skillFolders ?? []).catch(
+      (error: unknown) => {
+        console.warn("A model route could not list the agent's skills", error);
+        return [];
+      },
+    );
+    const events =
+      trigger.type === "mention" || trigger.type === "watch"
+        ? [trigger.event]
+        : trigger.type === "catch-up"
+          ? trigger.events.map(({ event }) => event)
+          : [];
+    const previous = where.key && previousRoutedTurn(agent.pubkey, where.key);
+    return {
+      trigger: routeTrigger(trigger),
+      ...(where.conversation && { conversation: where.conversation }),
+      ...(where.thread && { thread: true as const }),
+      ...(where.channelHistory && { channelHistory: true as const }),
+      ...(instructions && { instructions }),
+      skills: skills.map(({ name, description }) => ({ name, description })),
+      ...(workspace && { workspace }),
+      ...(folder && { folder }),
+      attachments: events.flatMap(attachmentsOf),
+      ...(previous && { previous }),
+    };
+  }
+  /** The conversation before a routed turn's message, oldest first: at
+   * most ROUTE_HISTORY messages of its thread, or of its channel when that
+   * is the conversation (`RoutePlace.channelHistory`). Read once and only
+   * if its router asks. */
+  private async routeHistory(
+    agent: Agent,
+    trigger: Trigger,
+    place: SessionPlace | undefined,
+    where: RoutePlace,
+    signal: AbortSignal,
+  ): Promise<readonly RouteMessage[]> {
+    const reads = ownerReads(this.relay(agent.key), agent.pubkey);
+    const root = place?.root;
+    if (!reads || !place || (!root && !where.channelHistory)) return [];
+    // Only what came before the turn's message: a reply since, say while
+    // the turn queued, is not the conversation it was asked in.
+    const anchor =
+      trigger.type === "mention" || trigger.type === "watch"
+        ? trigger.event
+        : undefined;
+    const until = anchor && { until: anchor.created_at };
+    const events = await reads.read(
+      where.channelHistory || !root
+        ? [
+            {
+              kinds: [9, 40002],
+              "#h": [place.channelId],
+              // The current message and the ones before it.
+              ...until,
+              limit: ROUTE_HISTORY + 1,
+            },
+          ]
+        : [
+            { ids: [root], "#h": [place.channelId], limit: 1 },
+            {
+              kinds: [9, 40002],
+              "#h": [place.channelId],
+              "#e": [root],
+              ...until,
+              limit: ROUTE_HISTORY + 1,
+            },
+          ],
+      signal,
+    );
+    const order = (event: Pick<RelayEvent, "id" | "created_at" | "tags">) => ({
+      id: event.id,
+      createdAt: event.created_at,
+      createdAtMs: eventMs(event),
+    });
+    const cutoff = anchor && order(anchor);
+    return [...new Map(events.map((event) => [event.id, event])).values()]
+      .filter(
+        (event) =>
+          event.id !== anchor?.id &&
+          (!cutoff || compareMessages(order(event), cutoff) < 0),
+      )
+      .sort((a, b) => compareMessages(order(a), order(b)))
+      .slice(-ROUTE_HISTORY)
+      .map((event) => ({
+        pubkey: event.pubkey,
+        content: event.content,
+        createdAt: event.created_at,
+      }));
+  }
+  /** The calling plugin's id; throws unless it is bundled. */
+  private bundledCaller(what: string) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner))
+      throw new Error(`${what} is available only to bundled plugins`);
+    return owner.id;
+  }
+  private pluginsStarted = () =>
+    (
+      this.ctx.pluginStatus as Context["pluginStatus"] | undefined
+    )?.settled?.() ?? true;
+  private readyNow = () =>
+    this.pluginsStarted() &&
+    this.snapshot().status === "ready" &&
+    recommendationFinal();
+  isReady() {
+    this.bundledCaller("isReady");
+    return this.readyNow();
+  }
+  async whenReady(signal?: AbortSignal) {
+    this.bundledCaller("whenReady");
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      let off = () => {};
+      const abort = () => {
+        off();
+        reject(signal?.reason);
+      };
+      const check = () => {
+        if (!this.readyNow()) return;
+        off();
+        signal?.removeEventListener("abort", abort);
+        resolve();
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      off = this.subscribe(check);
+      check();
+    });
+  }
+  private canSwitch = (agent: Agent) => {
+    // Hosted, or run on another execution target, it runs on that one's
+    // own settings, not Automatic.
+    if (agent.place === "hosted" || agent.executionBinding) return false;
+    const type = this.types().find((item) => item.key === agent.type);
+    return (
+      !!type &&
+      !type.remote &&
+      typeof type.recommends === "function" &&
+      candidatesFor(type.id).length > 0
+    );
+  };
+  switchable(agent: Agent) {
+    this.bundledCaller("switchable");
+    return this.canSwitch(agent);
+  }
+  switchableAgents() {
+    this.bundledCaller("switchableAgents");
+    const mine = new Map<string, Agent>();
+    const { agents, running } = this.snapshot();
+    for (const agent of [...agents, ...running])
+      if (!mine.has(agent.pubkey) && this.canSwitch(agent))
+        mine.set(agent.pubkey, agent);
+    return [...mine.values()];
+  }
+  /** Saves a plugin's change to the agent's config from the copy it read, so
+   * a stale one is refused, with its note when it gives one. */
+  private savePlugin(
+    agent: Agent,
+    config: object,
+    plugin: string,
+    { note }: NoteChange,
+  ) {
+    if (note !== undefined) checkNote(note);
+    if (note !== undefined && !noteId(plugin))
+      throw new Error(`Plugin ${plugin}'s id can't hold a note`);
+    if (
+      agent.place !== "here" ||
+      agent.unfinished ||
+      agent.deleting ||
+      agent.configProblem ||
+      typeof agent.configBase?.settings !== "string"
+    )
+      throw new Error("This agent's settings can't be changed here now");
+    // From the copy as it is now: one changed since it was read, here or by
+    // sync, is refused before anything is saved.
+    const now = this.liveAgent(agent.key);
+    if (
+      !now ||
+      JSON.stringify(now.configBase) !== JSON.stringify(agent.configBase) ||
+      JSON.stringify(now.config) !== JSON.stringify(agent.config)
+    )
+      throw new Error("This agent changed since it was read; read it again");
+    return this.saveAs(agent.key, {
+      config: note === undefined ? config : withNote(config, plugin, note),
+      // Only the settings change, so only they are saved and checked.
+      base: { settings: agent.configBase.settings },
+    });
+  }
+  reserveVoice(key: AgentKey) {
+    this.bundledCaller("reserveVoice");
+    return this.runners.reserveVoice(key);
+  }
+  async restartAgent(pubkey: string) {
+    this.bundledCaller("restartAgent");
+    const members = this.identities.filter(
+      (agent) => agent.pubkey === pubkey && !agent.deleted,
+    );
+    const agent = members[0];
+    if (!this.native || !agent) throw new Error("No such agent on this device");
+    if (agent.protection)
+      throw new Error("A protected agent can't be restarted here");
+    const type = this.types().find((type) => type.key === agent.type);
+    if (!type || type.remote)
+      throw new Error("A hosted agent can't be restarted here");
+    if (!type.retire)
+      throw new Error("This agent's provider can't restart one agent");
+    for (const member of members)
+      if (await this.executions.inspect(member.key))
+        throw new Error(
+          "An agent on another execution target can't be restarted here",
+        );
+    await this.runners.restart(agent.key, agent.name, async () => {
+      for (const member of members) await type.retire?.(member.key);
+    });
+  }
+  async switchToAutomatic(agent: Agent, options: NoteChange = {}) {
+    const plugin = this.bundledCaller("switchToAutomatic");
+    const config = (agent.config ?? {}) as Record<string, unknown>;
+    if (!this.canSwitch(agent) || onRecommended(config))
+      throw new Error("This agent can't be switched to Automatic");
+    const previous: ModelSettings = Object.fromEntries(
+      MODEL_FIELDS.flatMap((name) =>
+        typeof config[name] === "string" && config[name]
+          ? [[name, config[name]]]
+          : [],
+      ),
+    );
+    await this.savePlugin(agent, withRecommended(config), plugin, options);
+    return { previous };
+  }
+  async restoreSettings(
+    agent: Agent,
+    previous: ModelSettings,
+    options: NoteChange = {},
+  ) {
+    const plugin = this.bundledCaller("restoreSettings");
+    // Not over a model the person picked since.
+    if (!onRecommended(agent.config))
+      throw new Error("This agent isn't on Automatic");
+    const kept = Object.fromEntries(
+      MODEL_FIELDS.flatMap((name) =>
+        typeof previous?.[name] === "string" ? [[name, previous[name]]] : [],
+      ),
+    );
+    const config = (agent.config ?? {}) as object;
+    await this.savePlugin(
+      agent,
+      { ...offRecommended(config), ...kept },
+      plugin,
+      options,
+    );
+  }
+  readNote(agent: Agent) {
+    const plugin = this.bundledCaller("readNote");
+    return noteOf(agent.config, plugin);
+  }
+  async setNote(agent: Agent, note: PluginNote | null) {
+    const plugin = this.bundledCaller("setNote");
+    // Clearing a note that isn't there changes nothing.
+    if (note === null && !noteOf(agent.config, plugin)) return;
+    await this.savePlugin(agent, (agent.config ?? {}) as object, plugin, {
+      note,
+    });
+  }
+  /** This launch's answer from the plugin that calls `recommend`, asked as
+   * soon as it calls; nothing once plugins have started with none calling. */
+  private async recommendedAnswer(signal: AbortSignal) {
+    signal.addEventListener("abort", () => {
+      this.recommendClosed = true;
+    });
+    const status = this.ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    const given = await new Promise<typeof this.recommendSource>((resolve) => {
+      let stop = () => {};
+      const check = () => {
+        if (
+          !this.recommendSource &&
+          !signal.aborted &&
+          !(status?.settled?.() ?? true)
+        )
+          return;
+        stop();
+        this.recommendCalled = () => {};
+        resolve(this.recommendSource);
+      };
+      this.recommendCalled = check;
+      signal.addEventListener("abort", check, { once: true });
+      stop = status?.subscribe(check) ?? stop;
+      check();
+    });
+    if (!given || signal.aborted) return undefined;
+    let answered = false;
+    signal.addEventListener("abort", () => {
+      if (!answered)
+        console.warn(
+          `Plugin ${given.plugin} gave no recommended agent setup in time; using this build's`,
+        );
+    });
+    try {
+      return await given.source(signal);
+    } finally {
+      answered = true;
+    }
   }
   /** Whether a plugin that shows Attention is on, so Attention may run. */
   private attentionShown = () => this.attentionControls.snapshot().length > 0;
@@ -3238,7 +4845,8 @@ export class AgentsService extends Service implements Agents {
           const client = appClient(handle, {
             signal,
             relayAuthor: source.relayAuthor?.(),
-            signingAuthority: source.workflowAuthority(),
+            signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             check: () => {
               handle.attention.enabled();
               if (reads().connection !== source.connection)
@@ -3263,7 +4871,8 @@ export class AgentsService extends Service implements Agents {
                 options.cwd === undefined ? undefined : { cwd: options.cwd },
               );
             },
-            memories: (slug) => reads().memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              reads().memoryListing(signal, slug, strong),
           });
           return (message) =>
             respond(
@@ -3307,6 +4916,7 @@ export class AgentsService extends Service implements Agents {
       const connectionSource = ownerReads(this.relay(key), pubkeyOf(key));
       if (!connectionSource)
         throw new Error("The agent's community is not connected");
+      const current = this.runners.attentionCommandCurrent(key);
       const spawn = host.spawn.bind(host);
       return spawnAgentCommand(
         {
@@ -3334,8 +4944,10 @@ export class AgentsService extends Service implements Agents {
             };
           },
           check: () => {
-            if (!handle.attention.enabled())
-              throw new Error("Attention is off");
+            if (!current())
+              throw new Error(
+                "This agent can no longer run the Attention command",
+              );
             if (
               ownerReads(this.relay(key), pubkeyOf(key))?.connection !==
               connectionSource.connection
@@ -3478,7 +5090,8 @@ export class AgentsService extends Service implements Agents {
       sources.reconcile(
         this.attentionProvider(source),
         source,
-        this.state.running.filter((agent) => this.runners.runs(agent.key)),
+        this.state.running.filter(({ key }) => this.runners.runs(key)),
+        (key) => this.runners.transitioning(key),
       );
     const unsubscribe = this.subscribe(update);
     update();
@@ -3490,20 +5103,130 @@ export class AgentsService extends Service implements Agents {
   tools = () => this.addedTools.snapshot();
   readonly harness = harnessKit({
     relay: (key) => this.relay(key),
+    reads: (key) => this.conversationReads(key),
     core: (key) => this.core(key),
     added: () => this.tools(),
     repositories: repositoriesContext,
   });
-  wake(key: AgentKey, wake: AgentWake) {
-    const plugin = this.ctx.pluginOwner?.id;
-    if (!plugin) throw new Error("Only a plugin wakes an agent");
-    this.wakeIn(key, wake, { plugin });
+  readonly ui: NonNullable<Agents["ui"]> = Object.freeze({
+    Transcript: TranscriptPanel,
+    SaveButton: AgentSaveButton,
+    Subview: PanelSubview,
+    useOpenTranscript,
+  });
+  readonly supportsGuardedWake = true as const;
+  async deliverMention(
+    key: AgentKey,
+    event: RelayEvent,
+    options: Readonly<{ note?: string }> = {},
+  ): Promise<import("./runner").MentionDelivery> {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !this.ctx.pluginStatus.isActive(owner.id, owner.revision))
+      throw new Error("Only an enabled plugin delivers a mention");
+    let signed: RelayEvent;
+    try {
+      signed = hasEventProof(event) ? event : eventDto(event);
+    } catch {
+      return { status: "dropped", reason: "not-owner" };
+    }
+    const agent = this.ready(key);
+    if (!agent) return { status: "dropped", reason: "unavailable" };
+    const channel = signed.tags.find(([name]) => name === "h")?.[1];
+    if (
+      signed.pubkey !== agent.owner ||
+      !CHAT_KINDS.includes(signed.kind) ||
+      !channel
+    )
+      return { status: "dropped", reason: "not-owner" };
+    if (this.member(agent, signed) !== true)
+      return { status: "dropped", reason: "unavailable" };
+    const note =
+      typeof options.note === "string" && options.note.trim()
+        ? options.note.trim().slice(0, PLACEMENT_NOTE_LIMIT)
+        : undefined;
+    return this.runners.deliverMention(key, signed, channel, note);
+  }
+  wake(key: AgentKey, wake: AgentWake): void;
+  wake(
+    key: AgentKey,
+    wake: AgentWake,
+    options: Parameters<Agents["wake"]>[2],
+  ): ReturnType<Agents["wake"]>;
+  wake(
+    key: AgentKey,
+    wake: AgentWake,
+    options?: Parameters<Agents["wake"]>[2],
+  ) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner) throw new Error("Only a plugin wakes an agent");
+    const trigger = this.pluginWake(wake, { plugin: owner.id });
+    if (options === undefined) return this.runners.wakeIn(key, trigger);
+    if (typeof options?.current !== "function")
+      throw new Error("A guarded wake needs a current predicate");
+    // Validate before returning a Promise, as with the wake arguments.
+    if (options.signal !== undefined) AbortSignal.any([options.signal]);
+    return this.guardedWake(key, trigger, options);
+  }
+  private async guardedWake(
+    key: AgentKey,
+    trigger: Extract<Trigger, { type: "plugin" }>,
+    options: Parameters<Agents["wake"]>[2],
+  ): ReturnType<Agents["wake"]> {
+    const ctx = this.ctx;
+    const owner = ctx.pluginOwner;
+    if (!owner) throw new Error("Only a plugin wakes an agent");
+    const { signal, current: isCurrent } = options;
+    const agent = this.ready(key);
+    const binding = agent && this.bindingOf(agent);
+    if (!agent || !binding) return { status: "dropped", reason: "unavailable" };
+    const epoch = binding.connection.epoch;
+    const lifetime = new AbortController();
+    let pending = true;
+    const release = ctx.effect(() => () => {
+      if (pending) lifetime.abort();
+    });
+    const available = () => {
+      const current = this.ready(key);
+      const address = { tags: [["h", trigger.channel]] };
+      return (
+        !lifetime.signal.aborted &&
+        ctx.pluginStatus.isActive(owner.id, owner.revision) &&
+        !binding.controller.signal.aborted &&
+        this.bindingOf(agent) === binding &&
+        binding.connection.epoch === epoch &&
+        binding.connection.since !== undefined &&
+        this.communities.snapshot().viewer === binding.viewer &&
+        current?.pubkey === agent.pubkey &&
+        current.owner === agent.owner &&
+        current.type === agent.type &&
+        this.member(current, address) === true &&
+        this.reads({ ...current, pubkey: binding.viewer }, address) === true
+      );
+    };
+    try {
+      return await this.runners.wakeGuarded(
+        key,
+        trigger,
+        { ...(signal ? { signal } : {}), current: isCurrent },
+        available,
+        AbortSignal.any([lifetime.signal, binding.controller.signal]),
+      );
+    } finally {
+      pending = false;
+      release();
+    }
   }
   private wakeIn(
     key: AgentKey,
-    { channel, root, topLevel, text }: AgentWake,
+    wake: AgentWake,
     source: Readonly<{ plugin: string } | { from: HandoffSource }>,
   ) {
+    this.runners.wakeIn(key, this.pluginWake(wake, source));
+  }
+  private pluginWake(
+    { channel, root, topLevel, text }: AgentWake,
+    source: Readonly<{ plugin: string } | { from: HandoffSource }>,
+  ): Extract<Trigger, { type: "plugin" }> {
     if (!channel || !text.trim())
       throw new Error("A wake needs a channel and text");
     // Harnesses find the thread from a well-formed id; any other would leave
@@ -3512,7 +5235,7 @@ export class AgentsService extends Service implements Agents {
       throw new Error("A wake's root must be the thread's 64-hex event id");
     if (topLevel !== undefined && (topLevel !== true || root !== undefined))
       throw new Error("A wake is in a thread or at the top level, not both");
-    this.runners.wakeIn(key, {
+    return {
       type: "plugin",
       ...source,
       channel,
@@ -3521,7 +5244,7 @@ export class AgentsService extends Service implements Agents {
       text,
       id: bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
       at: Date.now(),
-    });
+    };
   }
   snapshot = () => this.state;
   subscribeSteps = (agent: AgentKey, listener: () => void) => {
@@ -3565,13 +5288,19 @@ export class AgentsService extends Service implements Agents {
     this.runners.dismissInterrupted(this.interruptedKeys());
     this.update();
   };
+  // Shown to the owner, so only what the owner's own session knows.
   interruptedTurns = (agent: Agent) =>
     Object.entries(this.runners.interruptedTurns(agent.key)).map(
-      ([id, channelId]) => ({
-        id,
-        channelId,
-        channel: this.channelOf(agent, { tags: [["h", channelId]] }),
-      }),
+      ([id, channelId]) => {
+        const channels = this.bindingOf(agent)?.session.channels;
+        return {
+          id,
+          channelId,
+          channel:
+            channels?.list().channels.find((item) => item.id === channelId) ??
+            channels?.get?.(channelId),
+        };
+      },
     );
   readInterrupted = async (agent: Agent, signal: AbortSignal) => {
     const session = this.bindingOf(agent)?.session;
@@ -3619,7 +5348,7 @@ export class AgentsService extends Service implements Agents {
     if (!run)
       throw new Error("This agent is not running in this copy of Buzz.");
     // Workspace filing is for local turns, not an external app's run authority.
-    const { soloWorkspaces: _, ...external } = run;
+    const { workspaces: _, ...external } = run;
     const { handoff } = external;
     const handle: AgentHandle = {
       ...external,
@@ -3694,7 +5423,8 @@ export class AgentsService extends Service implements Agents {
             signal,
             check,
             relayAuthor: source.relayAuthor?.(),
-            signingAuthority: source.workflowAuthority(),
+            signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             // Where the agent's type reads them outside its turns, if it can.
             read: async (path) => {
               const current = this.agent(key);
@@ -3711,7 +5441,8 @@ export class AgentsService extends Service implements Agents {
                 );
               return bytes;
             },
-            memories: (slug) => source.memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              source.memoryListing(signal, slug, strong),
           });
           return (message) => {
             check();
@@ -3769,6 +5500,47 @@ export class AgentsService extends Service implements Agents {
     const origin = originOf(this.agent(key)?.relay ?? "");
     return origin ? this.bound.get(origin)?.relay : undefined;
   };
+  private readonly inboxes = new WeakMap<Binding, Map<AgentKey, AgentInbox>>();
+  private inbox(key: AgentKey) {
+    const agent = this.agent(key);
+    const binding = agent && this.bindingOf(agent);
+    const owner = ownerReads(this.relay(key), pubkeyOf(key));
+    const native = this.native;
+    if (!agent || !binding?.session.relayAuthor || !owner || !native)
+      return undefined;
+    let inboxes = this.inboxes.get(binding);
+    if (!inboxes) {
+      inboxes = new Map();
+      this.inboxes.set(binding, inboxes);
+    }
+    let inbox = inboxes.get(key);
+    if (!inbox) {
+      inbox = new AgentInbox(
+        owner,
+        agent.pubkey,
+        binding.session.relayAuthor,
+        async (filters) => {
+          const current = () => {
+            if (
+              !this.runners.runs(key) ||
+              this.bindingOf(agent) !== binding ||
+              !this.liveMember(key)
+            )
+              throw new Error("The agent is no longer running here");
+          };
+          current();
+          const events = await native.query(agent, filters);
+          current();
+          return events;
+        },
+        binding.controller.signal,
+      );
+      inboxes.set(key, inbox);
+    }
+    return inbox;
+  }
+  conversationReads = (key: AgentKey): AgentReads | undefined =>
+    this.inbox(key)?.reads ?? ownerReads(this.relay(key), pubkeyOf(key));
   core = (key: AgentKey, signal?: AbortSignal) =>
     this.coreMemory.core(key, signal);
   private localCache:
@@ -3825,7 +5597,7 @@ export class AgentsService extends Service implements Agents {
     }
     const value: LocalAgentsSnapshot = Object.freeze({
       status: state.status,
-      agents: Object.freeze(
+      agents: freezeArray(
         identities
           .filter((identity) => !identity.deleted)
           .map(({ key, pubkey, name, relay, owner, picture, type, deleting }) =>
@@ -3843,7 +5615,7 @@ export class AgentsService extends Service implements Agents {
       ),
       ...(hosted.length
         ? {
-            hosted: Object.freeze(
+            hosted: freezeArray(
               hosted.map(({ pubkey, name, relay, owner, picture, type }) =>
                 Object.freeze({
                   pubkey,
@@ -3946,9 +5718,10 @@ export class AgentsService extends Service implements Agents {
   dismissUpdate = (id: string) => {
     if (this.approving.has(id)) return;
     this.updates = this.updates.filter((request) => request.id !== id);
+    this.updateProgress.delete(id);
     this.notify();
   };
-  async approveUpdate(id: string, input: NewAgent) {
+  async approveUpdate(id: string, input: NewAgent, opened?: Agent) {
     const request = this.updates.find((item) => item.id === id);
     if (!request || this.approving.has(id))
       throw new Error("No such pending agent request");
@@ -3956,6 +5729,7 @@ export class AgentsService extends Service implements Agents {
     const identity = this.identities.find(
       (member) =>
         member.pubkey === request.agent &&
+        member.owner === request.owner &&
         originOf(member.relay) === request.community &&
         !member.deleted,
     );
@@ -3964,25 +5738,114 @@ export class AgentsService extends Service implements Agents {
     const binding = this.bindingOf(identity);
     if (!binding || binding.controller.signal.aborted)
       throw new Error("Connect to the agent's community first");
+    const current = this.view(identity, this.recordOf(identity));
+    let progress = this.updateProgress.get(id);
+    if (request.settings) {
+      if (
+        !opened ||
+        current.key !== opened.key ||
+        current.type !== (progress?.type ?? opened.type) ||
+        current.name !== (progress?.name ?? opened.name) ||
+        current.picture !== (progress ? progress.picture : opened.picture) ||
+        current.protectionRevision !== opened.protectionRevision ||
+        JSON.stringify(current.executionBinding) !==
+          JSON.stringify(opened.executionBinding) ||
+        (progress
+          ? JSON.stringify(this.settingsOf(identity).config) !==
+            JSON.stringify(progress.localConfig)
+          : JSON.stringify(current.config) !== JSON.stringify(opened.config)) ||
+        SIDES.some(
+          (side) =>
+            current.configBase?.[side] !==
+            (progress?.base ?? opened.configBase)?.[side],
+        )
+      )
+        throw new Error(
+          "The agent changed while this review was open. Close it and ask for a new proposal.",
+        );
+      if (!progress?.saved.has("Harness")) {
+        const proposedType = request.type ?? request.agentType;
+        const support = this.types().find(
+          (kind) => kind.key === proposedType,
+        )?.settingsProposal;
+        const problem = settingsProposalProblem(
+          request.settings,
+          current,
+          current.executionBinding,
+          support,
+          request.agentType,
+        );
+        if (problem) throw new Error(problem);
+      }
+      progress ??= {
+        base: { ...opened.configBase },
+        localConfig: this.settingsOf(identity).config,
+        type: current.type,
+        name: current.name,
+        picture: current.picture,
+        saved: new Set(),
+      };
+      this.updateProgress.set(id, progress);
+    }
     const { type, name, picture, config } = input;
-    this.updateKind(identity, { name, type });
+    this.updateKind(identity, {
+      name,
+      type,
+      ...(type === (request.type ?? request.agentType) &&
+        request.settings && { settings: request.settings }),
+    });
     const { key } = identity;
     const retyped = type !== identity.type;
     this.approving.add(id);
     try {
-      if (retyped)
+      const recordRevision = (side: Side, revision: string) => {
+        if (!progress) return;
+        progress.base[side] = revision;
+        progress.saved.add(side === "settings" ? "Settings" : "Instructions");
+      };
+      if (retyped) {
         await this.retype(
           key,
           type,
           config === undefined ? undefined : { config },
+          progress?.base,
+          recordRevision,
         );
-      await this.save(key, {
-        name,
-        ...(picture && { picture }),
-        ...(!retyped && config !== undefined && { config }),
-      });
+        if (progress) {
+          progress.type = type;
+          progress.localConfig = this.settingsOf(identity).config;
+          progress.saved.add("Harness");
+        }
+      }
+      if (progress) {
+        if (!retyped && config !== undefined) {
+          await this.save(key, { config, base: progress.base }, recordRevision);
+          progress.localConfig = this.settingsOf(identity).config;
+          progress.saved.add("Settings");
+        }
+        await this.save(key, { name });
+        if (name !== current.name) progress.saved.add("Name");
+        progress.name = name.trim();
+        if (picture) {
+          await this.save(key, { picture });
+          if (picture !== current.picture) progress.saved.add("Picture");
+          progress.picture = picture;
+        }
+      } else {
+        await this.save(key, {
+          name,
+          ...(picture && { picture }),
+          ...(!retyped && config !== undefined && { config }),
+        });
+      }
+      this.updateProgress.delete(id);
       this.updates = this.updates.filter((item) => item.id !== id);
       this.notify();
+    } catch (error) {
+      if (!progress?.saved.size) throw error;
+      throw new Error(
+        `Saved so far: ${[...progress.saved].join(", ")}. ${message(error)}. You can retry Save.`,
+      );
     } finally {
       this.approving.delete(id);
     }
@@ -4040,23 +5903,48 @@ export class AgentsService extends Service implements Agents {
   private callerTeams(agent: Agent) {
     return visibleTeams(this, this.callerOrigin(agent));
   }
-  private agentReadout(identity: AgentIdentity): AgentReadout {
+  async readModelSettings(key: AgentKey): Promise<AgentModelSettingsReadout> {
+    const identity = this.liveMember(key);
+    if (!identity || identity.deleting)
+      return { unavailable: "No such agent on this device" };
+    return (await this.agentReadout(identity)).modelSettings;
+  }
+  private async agentReadout(identity: Member): Promise<AgentReadout> {
     const kind = this.types().find((type) => type.key === identity.type);
     const saved = this.settingsOf(identity);
     const editor = this.editorConfig(identity, saved.config as object);
     const config = editor?.config ?? saved.config;
+    const confirmed = editor && "synced" in editor ? editor.synced : undefined;
     const side = this.configBinding(identity).instructions;
     const synced = !!side && isSynced(this.configStore, side);
+    const head = synced ? this.configStore.state(side.subject).head : undefined;
+    let execution: AgentModelSettingsContext["execution"] = "local";
+    if (kind?.execution) {
+      try {
+        execution = (await this.executions.inspect(identity.key))
+          ? "remote"
+          : "local";
+      } catch {
+        execution = "unavailable";
+      }
+    }
     const base = {
       pubkey: identity.pubkey,
       name: identity.name,
       type: identity.type,
+      modelSettings: editor?.problem
+        ? { unavailable: "Its synced config could not be read" }
+        : kind?.readModelSettings
+          ? kind.readModelSettings(config, {
+              execution,
+              ...(confirmed && { synced: confirmed }),
+            })
+          : { unavailable: "Its type does not expose model settings here" },
     };
     // Synced instructions that are deleted, invalid or unreadable are not
     // empty ones.
     if (synced && editor?.problem)
       return { ...base, unavailable: editor.problem };
-    const head = synced ? this.configStore.state(side.subject).head : undefined;
     return {
       ...base,
       instructions: kind?.adopt
@@ -4081,7 +5969,7 @@ export class AgentsService extends Service implements Agents {
     };
   }
   /** The type `change` leaves the agent with, refusing what it cannot apply. */
-  private updateKind(identity: AgentIdentity, change: AgentUpdate) {
+  private updateKind(identity: Member, change: AgentUpdate) {
     if (change.name !== undefined && !change.name.trim())
       throw new Error("Name the agent");
     const kind = this.types().find(
@@ -4092,6 +5980,29 @@ export class AgentsService extends Service implements Agents {
       throw new Error("A hosted provider cannot take over a local agent key");
     if (change.instructions !== undefined && !kind.adopt)
       throw new Error(`${kind.title} agents have no instructions to change`);
+    if (change.settings) {
+      const { voice, apps } = change.settings;
+      const support = kind.settingsProposal;
+      if (!support)
+        throw new Error(`${kind.title} does not accept settings proposals`);
+      if (voice !== undefined && !support.voice)
+        throw new Error(`${kind.title} does not offer a Huddle voice setting`);
+      if (apps !== undefined && !support.apps)
+        throw new Error(`${kind.title} does not offer a Codex apps setting`);
+      const compactionProblem = compactionProposalProblem(
+        change.settings,
+        kind,
+        Boolean(identity.protection),
+      );
+      if (compactionProblem) throw new Error(compactionProblem);
+      const problem = settingsProposalProblem(
+        change.settings,
+        identity,
+        this.executions.read(identity.key),
+        support,
+      );
+      if (problem) throw new Error(problem);
+    }
     return kind;
   }
   /** Whether watch classifiers can run on this device: the selected
@@ -4239,6 +6150,8 @@ export class AgentsService extends Service implements Agents {
       ...(setup.config !== undefined ? { config: setup.config } : {}),
       signal,
     });
+    // Live at its provider, it no longer offers what a failed Delete did.
+    this.strand(binding.scope, pubkey);
     const { picture } = setup;
     await this.writeListing(origin, binding, {
       pubkey,
@@ -4650,6 +6563,9 @@ export class AgentsService extends Service implements Agents {
       read: config.read,
       sides,
       ...(schema && { settings: { agentType: agent.type, schema } }),
+      settingsProblem: this.otherType(agent)
+        ? "These settings belong to another harness. Use a client with that harness to change or restore them."
+        : undefined,
       revise: async (side, template) => {
         // As a save: a revert can't put this type back over another's.
         const problem = side === "settings" && this.otherType(agent);
@@ -4675,7 +6591,34 @@ export class AgentsService extends Service implements Agents {
       },
     };
   };
-  async save(key: AgentKey, change: AgentChange) {
+  /** A plugin's notes change only through `setNote` and its kin: any other
+   * save keeps the agent's current ones. */
+  save(
+    key: AgentKey,
+    change: AgentChange,
+    onRevision?: (side: Side, revision: string) => void,
+  ) {
+    if (!change.config || typeof change.config !== "object")
+      return this.saveAs(key, change, onRevision);
+    const { pluginNotes: _, ...config } = change.config as {
+      pluginNotes?: unknown;
+    };
+    const notes = notesOf(this.liveAgent(key)?.config);
+    return this.saveAs(
+      key,
+      { ...change, config: notes ? { ...config, pluginNotes: notes } : config },
+      onRevision,
+    );
+  }
+  private liveAgent(key: AgentKey) {
+    const { agents, running } = this.snapshot();
+    return [...agents, ...running].find((item) => item.key === key);
+  }
+  private async saveAs(
+    key: AgentKey,
+    change: AgentChange,
+    onRevision?: (side: Side, revision: string) => void,
+  ) {
     const identity = this.liveMember(key);
     // A hosted agent's key is its pubkey.
     if (!identity)
@@ -4691,7 +6634,12 @@ export class AgentsService extends Service implements Agents {
     // isn't saved there changes nothing here and stays in the editor.
     const home = key === pubkey;
     if (change.config !== undefined)
-      await this.saveSynced(identity, change.config as object, change.base);
+      await this.saveSynced(
+        identity,
+        change.config as object,
+        change.base,
+        onRevision,
+      );
     if (!home && change.config !== undefined)
       await this.change(pubkey, (saved) =>
         changed(saved ?? this.settingsOf(identity), { config: change.config }),
@@ -4734,11 +6682,14 @@ export class AgentsService extends Service implements Agents {
     identity: AgentIdentity,
     config: object,
     base: ConfigBase = this.editorConfig(identity, config)?.base ?? {},
+    onRevision?: (side: Side, revision: string) => void,
+    only?: Side,
   ) {
     const live = this.communityConfigs.get(this.configHome(identity));
     const binding = this.configBinding(identity);
     const agent = this.configAgent(identity, config);
-    const applies = (side: Side) => side === "instructions" || !!agent.schema;
+    const applies = (side: Side) =>
+      (!only || side === only) && (side === "instructions" || !!agent.schema);
     this.refuseWhileMoving(identity, applies);
     const edited = SIDES.filter((side) => {
       const subject = binding[side]?.subject;
@@ -4763,7 +6714,15 @@ export class AgentsService extends Service implements Agents {
       })
     )
       throw new Error(problem);
-    const saved = await live.save(agent, config, base);
+    const saved = await live.save(
+      agent,
+      config,
+      only ? { [only]: base[only] } : base,
+    );
+    for (const side of SIDES) {
+      const result = saved[side];
+      if (result?.status === "saved") onRevision?.(side, result.head.id);
+    }
     const failures = (Object.values(saved) as Saved[]).flatMap((result) =>
       result.status === "saved" ? [] : [saveProblem(result)],
     );
@@ -4827,19 +6786,49 @@ export class AgentsService extends Service implements Agents {
       prior: this.rowOf(origin, pubkey)?.prior,
     });
   }
+  /** Whether the agent's threads in the channel have sessions of their own,
+   * apart from its channel-level conversation: only where its type says it
+   * runs one session per thread, outside a DM, Solo chat or huddle room (whose
+   * text turns harnesses run in the room's one session). Any type that
+   * offers session controls gets this; one that does not keeps the channel
+   * one conversation. A channel not known here yet is undefined, which the
+   * tools also treat as one conversation. */
+  private threadsApart(agent: Agent, channelId: string) {
+    const type = this.types().find((kind) => kind.key === agent.type);
+    if (type?.sessionControls?.scope(agent) !== "thread") return false;
+    const summary = this.channelOf(agent, { tags: [["h", channelId]] });
+    if (!summary) return undefined;
+    return (
+      summary.channelType !== "dm" &&
+      summary.channelType !== "solo" &&
+      !isHuddleRoom(summary.description)
+    );
+  }
   private sessionPlace(
     agent: Agent,
     type: RegisteredAgentType,
     source: SessionPlace,
   ): SessionPlace {
     const summary = this.channelOf(agent, { tags: [["h", source.channelId]] });
+    const scope = type.sessionControls?.scope(agent);
+    const isolated = this.sessionAdmissions.routed(
+      agent.key,
+      agent.type,
+      source,
+    );
     const whole =
       summary?.channelType === "solo" ||
       summary?.channelType === "dm" ||
-      type.sessionControls?.scope(agent) === "channel";
+      (!isolated && (scope === "channel" || scope === "community"));
     return {
       channelId: source.channelId,
-      ...(!whole && source.root ? { root: source.root } : {}),
+      ...(!isolated && scope === "community" ? { community: true } : {}),
+      ...(!whole && source.root
+        ? {
+            root: source.root,
+            ...(isolated ? { isolated: true as const } : {}),
+          }
+        : {}),
     };
   }
   sessionState(key: AgentKey, place: SessionPlace): SessionState {
@@ -4926,18 +6915,20 @@ export class AgentsService extends Service implements Agents {
     const folder = await host.resolveDirectory(path, { create: false });
     // Its session's history stays where it began, so a folder given later
     // would start it over.
-    if (
-      !storedFolder(this.storage, scope, key, conversation) &&
-      type.sessions
-        ?.list(key)
-        .some(
-          (session) =>
-            conversationKey(session.channelId, session.root) === conversation,
-        )
-    )
-      throw new Error(
-        "This conversation already started in the agent's workspace",
-      );
+    if (!storedFolder(this.storage, scope, key, conversation)) {
+      await type.sessions?.ready?.(key, conversation);
+      if (
+        type.sessions
+          ?.list(key)
+          .some(
+            (session) =>
+              !session.community &&
+              conversationKey(session.channelId, session.root) === conversation,
+          ) ||
+        (await type.sessions?.history?.(agent, conversation))
+      )
+        throw new Error(ALREADY_STARTED);
+    }
     return assignFolder(this.storage, scope, key, conversation, folder);
   }
   conversationFolder(key: AgentKey, place: SessionPlace) {
@@ -4986,22 +6977,173 @@ export class AgentsService extends Service implements Agents {
       return undefined;
     }
   }
-  /** Where the owner's local agent keeps a conversation's instructions, as
-   * its folder. A root for a conversation its harness runs whole rejects:
-   * no turn would show them. So does a huddle room, whose conversations
-   * harnesses key differently. */
-  private async instructionsPlace(key: AgentKey, place: SessionPlace) {
-    const found = this.folderPlace(key, place);
+  async setConversationSections(
+    key: AgentKey,
+    place: SessionPlace,
+    sections: Readonly<Record<string, string>>,
+  ) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner) throw new Error("Only a plugin sets conversation sections");
+    const checked = checkedSections(sections, owner.agentPromptSections ?? []);
+    const { scope, agent, conversation } = await this.instructionsPlace(
+      key,
+      place,
+      "sections",
+    );
+    const type = this.types().find((kind) => kind.key === agent.type);
+    if (!type?.conversationSections)
+      throw new Error(
+        `${type?.title ?? "This"} agents do not support conversation sections`,
+      );
+    if (this.communityWide(agent))
+      throw new Error(
+        "A community session has one prompt for every conversation, so it takes no conversation sections",
+      );
+    // A save that is still being written claims the conversation too, and a
+    // removal frees it only once it is saved.
+    const claims = sectionsClaims(this.storage, scope, key, conversation);
+    if (
+      [...claims].some(
+        (plugin) =>
+          plugin !== owner.id &&
+          // Also while it starts, updates or failed to start: it is still on.
+          this.ctx.pluginStatus.on?.(plugin),
+      )
+    )
+      throw new Error("Another plugin manages this conversation");
+    await storeSections(
+      this.storage,
+      scope,
+      key,
+      conversation,
+      owner.id,
+      checked,
+    );
+  }
+  async conversationSections(key: AgentKey, place: SessionPlace) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner) return undefined;
+    try {
+      const { scope, agent, conversation } = await this.instructionsPlace(
+        key,
+        place,
+        "sections",
+      );
+      const saved = storedSections(this.storage, scope, key, conversation);
+      if (saved?.plugin !== owner.id) return undefined;
+      const usable = this.pluginSections(agent, saved);
+      const choices = { owner: ownerChoices(this.storage) };
+      return Object.fromEntries(
+        Object.entries(saved.sections).map(
+          ([id, text]): [string, ConversationSection] => {
+            // A record can name a section by an ID it had before a rename.
+            const current = pluginSection(id)?.id ?? id;
+            const reason = agent.protection
+              ? "protected"
+              : this.communityWide(agent)
+                ? "community"
+                : replacedBy(current, choices)
+                  ? "owner"
+                  : current === "working-location" && this.executions.read(key)
+                    ? "target"
+                    : undefined;
+            return [
+              id,
+              reason
+                ? { text, applied: false, reason }
+                : { text, applied: current in usable },
+            ];
+          },
+        ),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  /** Whether the agent's type, as it is now, builds a conversation's
+   * sections into its prompt: not while one community session serves every
+   * conversation, as a record keyed by one of them would reach the others. */
+  private sectionsType(agent: Agent) {
+    return (
+      !!this.types().find((kind) => kind.key === agent.type)
+        ?.conversationSections && !this.communityWide(agent)
+    );
+  }
+  /** Whether the agent runs one session for its whole community. */
+  private communityWide(agent: Agent) {
+    return (
+      this.types()
+        .find((kind) => kind.key === agent.type)
+        ?.sessionControls?.scope(agent) === "community"
+    );
+  }
+  /** The texts of `saved` that the agent's prompt uses now: only while its
+   * plugin is active, for the sections its manifest declares now and for an
+   * agent type that supports them. An agent on an execution target gets no
+   * Working location text, as no plugin can give its conversations their
+   * own folders. */
+  private pluginSections(
+    agent: Agent,
+    saved: NonNullable<ReturnType<typeof storedSections>>,
+  ) {
+    const declared =
+      this.sectionsType(agent) &&
+      this.ctx.pluginStatus.promptSections?.(saved.plugin);
+    if (!declared) return {};
+    const usable = usableSections(saved, declared);
+    if (!this.executions.read(agent.key)) return usable;
+    const { "working-location": _, ...elsewhere } = usable;
+    return elsewhere;
+  }
+  /** The choices a prompt for the agent is built with now: the owner's and,
+   * in the conversation its harness keys as `channelId` and `root`, the
+   * texts of the plugin that manages it, as `pluginSections` keeps them. A
+   * protected agent gets none of them: its owner is the principal of its
+   * policy, and a plugin is not. Nor does a turn outside any conversation. */
+  private turnSections(
+    agent: Agent,
+    channelId?: string,
+    root?: string,
+  ): SectionChoices {
+    const owner = ownerChoices(this.storage);
+    const current = this.agent(agent.key) ?? agent;
+    // A reconnecting relay keeps its scope, as a turn that starts then keeps
+    // its conversation's folder.
+    const scope = this.relay(agent.key)?.snapshot().scope;
+    const saved =
+      channelId && scope && !current.protection && this.sectionsType(current)
+        ? storedSections(
+            this.storage,
+            scope,
+            agent.key,
+            conversationKey(channelId, root),
+          )
+        : undefined;
+    const sections = saved && this.pluginSections(current, saved);
+    return sections && Object.keys(sections).length
+      ? { owner, plugin: { id: saved.plugin, sections } }
+      : { owner };
+  }
+  /** Where the owner's local agent keeps a conversation's instructions, or
+   * the `what` a plugin gave it, as its folder. A root for a conversation its
+   * harness runs whole rejects: no turn would show them. So does a huddle
+   * room, whose conversations harnesses key differently. */
+  private async instructionsPlace(
+    key: AgentKey,
+    place: SessionPlace,
+    what = "instructions",
+  ) {
+    const found = this.folderPlace(key, place, "instructions");
     const reads = ownerReads(this.relay(key), pubkeyOf(key));
     if (isHuddleRoom((await reads?.channel(place.channelId))?.about))
-      throw new Error("Conversation instructions are unavailable in a huddle");
+      throw new Error(`Conversation ${what} are unavailable in a huddle`);
     if (
       place.root &&
       (found.conversation === place.channelId ||
         (await this.rootInWhole(key, found.agent.owner, place)))
     )
       throw new Error(
-        "This agent runs the channel as one conversation: give its instructions without a root",
+        `This agent runs the channel as one conversation: give its ${what} without a root`,
       );
     return found;
   }
@@ -5043,14 +7185,23 @@ export class AgentsService extends Service implements Agents {
   }
   /** Where the owner's local agent keeps a conversation's folder: keyed as
    * its harness keys the conversation's session. */
-  private folderPlace(key: AgentKey, place: SessionPlace) {
+  private folderPlace(
+    key: AgentKey,
+    place: SessionPlace,
+    purpose: "folder" | "instructions" = "folder",
+  ) {
     const agent = this.agent(key);
     const type = agent && this.types().find((kind) => kind.key === agent.type);
     if (!agent || !this.liveMember(key) || type?.remote)
       throw new Error("No such local agent on this device");
     const scope = ownerReads(this.relay(key), pubkeyOf(key))?.scope;
     if (!scope) throw new Error("The agent's community is not connected");
-    const channel = type?.sessionControls?.scope(agent) === "channel";
+    const session = type?.sessionControls?.scope(agent);
+    if (purpose === "folder" && session === "community")
+      throw new Error(
+        "A community session uses the agent workspace, not a conversation folder",
+      );
+    const channel = session === "channel";
     return {
       scope,
       agent,
@@ -5118,25 +7269,66 @@ export class AgentsService extends Service implements Agents {
   }
 
   /** A hosted agent shown now, its provider, and its community's live session. */
-  private hosted(pubkey: string, unfinished = false) {
+  private hosted(pubkey: string) {
+    const { agent, remote, origin, binding } = this.hostedListing(pubkey);
+    if (agent.unfinished) throw new Error("Finish the agent's setup first");
+    if (!remote) throw new Error("No such agent on this device");
+    return { agent, remote, origin, binding };
+  }
+  /** A hosted agent shown now, finished or not, and its provider when its
+   * type is installed: an unfinished setup's may not be. */
+  private hostedListing(pubkey: string) {
     const agent = this.state.agents.find(
       (entry) => entry.pubkey === pubkey && entry.place === "hosted",
     );
-    if (agent?.unfinished && !unfinished)
-      throw new Error("Finish the agent's setup first");
-    const remote =
-      agent && this.types().find((entry) => entry.key === agent.type)?.remote;
     const origin = agent && originOf(agent.relay);
     const binding = agent && this.bindingOf(agent);
-    if (!agent || !remote || !origin || !binding)
+    if (!agent || !origin || !binding)
       throw new Error("No such agent on this device");
+    const remote = this.types().find(
+      (entry) => entry.key === agent.type,
+    )?.remote;
     return { agent, remote, origin, binding };
+  }
+  private strand(scope: string, pubkey: string, error?: string) {
+    const stranded = this.stranded.get(scope) ?? new Map<string, string>();
+    if (error) stranded.set(pubkey, error);
+    else if (!stranded.delete(pubkey)) return;
+    if (stranded.size) this.stranded.set(scope, stranded);
+    else this.stranded.delete(scope);
+    this.update();
   }
 
   async retype(
     key: AgentKey,
     type: string,
     change?: Readonly<{ config: unknown }>,
+    base?: ConfigBase,
+    onRevision?: (side: Side, revision: string) => void,
+  ) {
+    return this.changeType(
+      key,
+      type,
+      ({ adopted }) => (change ? change.config : adopted),
+      { reviewed: !!change, base, onRevision },
+    );
+  }
+  /** `retype`, with the new type's config from the plan made inside the
+   * change; `configure` may throw to leave the type as it is. A reviewed
+   * change saves against the `base` its editor opened. */
+  private async changeType(
+    key: AgentKey,
+    type: string,
+    configure: (plan: RetypePlan) => unknown,
+    {
+      reviewed = false,
+      base,
+      onRevision,
+    }: Readonly<{
+      reviewed?: boolean;
+      base?: ConfigBase | undefined;
+      onRevision?: ((side: Side, revision: string) => void) | undefined;
+    }> = {},
   ) {
     const identity = this.liveMember(key);
     if (!this.native || !identity)
@@ -5152,16 +7344,26 @@ export class AgentsService extends Service implements Agents {
     const retyped = async () => {
       // Its home can move its settings in while custody is claimed.
       this.refuseWhileMoving(identity);
-      const { adopted, preview } = this.retypePlan(
-        identity,
-        kinds.get(identity.type),
-        kind,
-      );
-      const config = change ? change.config : adopted;
+      const plan = this.retypePlan(identity, kinds.get(identity.type), kind);
+      const config = configure(plan);
+      if (base && reviewed && "instructions" in base)
+        await this.saveSynced(
+          identity,
+          config as object,
+          base,
+          onRevision,
+          "instructions",
+        );
       // Its other devices take the type its synced settings name.
-      await this.publishType(identity, type, config as object);
+      await this.publishType(
+        identity,
+        type,
+        config as object,
+        base,
+        onRevision,
+      );
       await this.applyType(identity, type, config);
-      return preview.dropped;
+      return plan.preview.dropped;
     };
     return this.runners.retype(key, identity.name, () =>
       this.typeChange(identity, retyped),
@@ -5206,11 +7408,15 @@ export class AgentsService extends Service implements Agents {
     identity: AgentIdentity,
     type: string,
     config: object,
+    base?: ConfigBase,
+    onRevision?: (side: Side, revision: string) => void,
   ) {
     await this.checkExecutionType(identity.pubkey, type);
     const settings = this.configBinding(identity).settings;
     if (!settings || !isSynced(this.configStore, settings)) return;
     const head = this.configStore.state(settings.subject).head;
+    if (base && (head?.id ?? null) !== (base.settings ?? null))
+      throw new Error("The agent’s settings changed while changing harnesses.");
     if (head && settingsType(head) === type) return;
     const live = this.communityConfigs.get(this.configHome(identity));
     if (!live) throw new Error("Connect to the community to change its type");
@@ -5226,6 +7432,7 @@ export class AgentsService extends Service implements Agents {
           ? saveProblem(result)
           : "This agent's config isn't synced here yet; try again",
       );
+    onRevision?.("settings", result.head.id);
   }
   /** Makes the agent `type` here with `config`, as its type's change saves. */
   private async applyType(
@@ -5310,6 +7517,164 @@ export class AgentsService extends Service implements Agents {
     const identity = this.liveMember(pubkeyOf(key));
     if (identity && this.followedType.delete(identity.pubkey))
       this.followType(identity);
+    if (identity) this.followRecommendedHarness(identity);
+  }
+
+  /** An agent on Automatic that this copy runs moves, once per launch, to the
+   * harness of the first recommended candidate ready on this computer, up or
+   * down the list, by the same change as a harness picked in Identity, and
+   * stays on Automatic; not while a check ahead of that one didn't answer. It
+   * waits while it is answering or its settings or type are changing, and
+   * stays put when the change would drop or reset a setting of its own. */
+  private followRecommendedHarness(identity: Member) {
+    const { key, pubkey } = identity;
+    if (
+      key !== pubkey ||
+      identity.deleting ||
+      this.harnessChecked.has(pubkey) ||
+      // Only the copy that holds the agent changes it, so two never do.
+      !this.runners.runs(key) ||
+      this.runners.transitioning(key) ||
+      this.runners.answering(key) ||
+      this.retyping.has(pubkey) ||
+      // Every harness plugin is registered, and a bundled one has given
+      // this launch's setup, before the pick.
+      !(this.ctx.pluginStatus.settled?.() ?? true) ||
+      !recommendationFinal()
+    )
+      return;
+    const source = this.types().find((type) => type.key === identity.type);
+    // Nothing to follow: a build that recommends nothing.
+    if (!source?.recommends || source.remote || !recommendedCandidates().length)
+      return;
+    const saved = this.settingsOf(identity);
+    const editor = this.editorConfig(identity, saved.config as object);
+    // Wait for its synced settings, and for a type they name to be taken.
+    if (editor?.problem) return;
+    const binding = this.configBinding(identity).settings;
+    const head =
+      binding?.mode === "synced"
+        ? this.configStore.state(binding.subject).head
+        : undefined;
+    const named = head && settingsType(head);
+    if (named && named !== identity.type) return;
+    // Nor while its settings move to the community or wait for it to connect,
+    // which would fail the change after it stopped the agent's sessions.
+    try {
+      this.refuseWhileMoving(identity);
+    } catch {
+      return;
+    }
+    if (
+      binding &&
+      isSynced(this.configStore, binding) &&
+      !this.communityConfigs.get(this.configHome(identity))
+    )
+      return;
+    const members = this.identities.filter(
+      (member) => member.pubkey === pubkey && !member.deleted,
+    );
+    // Turns the app left working at its last quit resume on its harness.
+    if (
+      members.some(
+        (member) =>
+          Object.keys(this.runners.interruptedTurns(member.key)).length > 0,
+      )
+    )
+      return;
+    this.harnessChecked.add(pubkey);
+    if (
+      !onRecommended(editor?.config ?? saved.config) ||
+      // A plugin execution target runs it elsewhere, not on this computer.
+      members.some((member) => this.executions.read(member.key))
+    )
+      return;
+    if (!this.harnessPick) {
+      const pick = pickRecommendedSurely(this.types());
+      this.harnessPick = pick;
+      void pick.then(
+        (found) => {
+          if (this.harnessPick === pick) this.harnessPick = undefined;
+          if (found !== "unsure" || this.harnessUnsureLogged) return;
+          this.harnessUnsureLogged = true;
+          console.info(
+            "Agents on Automatic keep their harness this launch: a recommended harness's check didn't answer",
+          );
+        },
+        () => {
+          if (this.harnessPick === pick) this.harnessPick = undefined;
+        },
+      );
+    }
+    const from = identity.type;
+    /** Why `kind` can't take the agent over as planned, if it can't. */
+    const refusal = (
+      kind: RegisteredAgentType,
+      { record, adopted, preview }: RetypePlan,
+    ) => {
+      // Taken off Automatic, by an edit here or another device's, meanwhile.
+      if (!onRecommended(record.config)) return "it left Automatic";
+      // Nor once a plugin execution target is bound to it meanwhile.
+      if (
+        this.identities.some(
+          (member) =>
+            member.pubkey === pubkey &&
+            !member.deleted &&
+            this.executions.read(member.key),
+        )
+      )
+        return "it runs on an execution target now";
+      const agent = this.agent(key);
+      if (!agent) return "it isn't loaded here";
+      if (
+        preview.dropped.length ||
+        preview.settings.length ||
+        source.sessionControls?.scope({ ...agent, config: record.config }) !==
+          kind.sessionControls?.scope({
+            ...agent,
+            type: kind.key,
+            config: adopted,
+          })
+      )
+        return "moving would reset a setting of its own";
+      return undefined;
+    };
+    void this.harnessPick
+      .then(async (pick) => {
+        const now = this.liveMember(key);
+        // Unsure which candidate is first: next launch asks again.
+        const kind = pick === "unsure" ? undefined : pick?.type;
+        if (
+          !now ||
+          now.deleting ||
+          !kind ||
+          kind.key === now.type ||
+          now.type !== from ||
+          (now.protection && !kind.protection)
+        )
+          return;
+        // Checked before the change, which retires its sessions first, and
+        // again inside it.
+        const reason = refusal(kind, this.retypePlan(now, source, kind));
+        if (reason)
+          return console.info(
+            `An agent on Automatic kept its harness: ${reason}`,
+          );
+        await this.changeType(key, kind.key, (plan) => {
+          const late = refusal(kind, plan);
+          if (late) throw new Error(late);
+          return withRecommended(plan.adopted as object);
+        });
+        console.info(
+          `An agent on Automatic moved from ${from} to ${kind.key}, the recommended harness ready here`,
+        );
+      })
+      .catch(() => {
+        // One that started answering meanwhile is tried again when it's done.
+        if (this.runners.answering(key)) this.harnessChecked.delete(pubkey);
+        // Its errors can name the agent; this line names nothing.
+        console.warn("An agent on Automatic kept its harness this launch");
+      });
   }
 
   previewRetype(key: AgentKey, type: string): RetypePreview {
@@ -5371,13 +7736,14 @@ export class AgentsService extends Service implements Agents {
         }),
       ).values(),
     ];
-    const unfinished = `${identity.name} isn't deleted yet and may still be in some channels. It stays stopped; Delete it again to finish.`;
+    const unfinished = (detail?: string) =>
+      `Couldn't finish deleting ${identity.name}; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
     // Left its home, which keeps its config: that is archived first, so a
     // failure leaves it listed here to Delete again.
     if (!rows.some((row) => row.key === pubkey))
       await this.archiveHomeConfig(identity).catch((error: unknown) => {
         console.warn(`Agent ${identity.name} config was not archived`, error);
-        throw new Error(`${unfinished} Its home community isn't connected.`);
+        throw new Error(unfinished("Its home community isn't connected."));
       });
     // Its config channel can't be archived until its home's coordinator is
     // up, so nothing is removed before then.
@@ -5385,7 +7751,7 @@ export class AgentsService extends Service implements Agents {
       Object.keys(this.configBinding(identity)).length &&
       !this.communityConfigs.get(this.configHome(identity))
     )
-      throw new Error(`${unfinished} Its home community isn't connected.`);
+      throw new Error(unfinished("Its home community isn't connected."));
     const here = rows.filter((member) => originOf(member.relay) === shown);
     const left: Member[] = [];
     let offline = false;
@@ -5401,13 +7767,13 @@ export class AgentsService extends Service implements Agents {
     }
     if (left.length && rows.length === 1)
       throw new Error(
-        offline ? `${unfinished} Its community isn't connected.` : unfinished,
+        offline ? unfinished("Its community isn't connected.") : unfinished(),
       );
     if (left.length) {
       // Shows it gone from the communities it did leave.
       await refresh();
       throw new Error(
-        `${unfinished} It is still in ${left.map(hostOf).join(", ")}.`,
+        unfinished(`It is still in ${left.map(hostOf).join(", ")}.`),
       );
     }
     for (const origin of this.listings.keys()) this.unlist(origin, pubkey);
@@ -5503,8 +7869,10 @@ export class AgentsService extends Service implements Agents {
       this.unlist(binding.origin, pubkey);
       await native.forget(member);
       // Left, its conversations stay here, and so do their instructions.
-      if (deleting)
+      if (deleting) {
         await forgetConversationInstructions(this.storage, member.key);
+        await forgetConversationSections(this.storage, member.key);
+      }
     } finally {
       await native.releaseRemoval(member);
     }
@@ -5534,6 +7902,7 @@ export class AgentsService extends Service implements Agents {
       this.unlist(originOf(member.relay) ?? "", member.pubkey);
       await native.forget(member);
       await forgetConversationInstructions(this.storage, member.key);
+      await forgetConversationSections(this.storage, member.key);
     } finally {
       await native.releaseRemoval(member);
     }
@@ -5656,7 +8025,7 @@ export class AgentsService extends Service implements Agents {
     const departed = await this.depart(member);
     if (departed !== "done")
       throw new Error(
-        `${name} hasn't left ${hostOf(member)} yet and may still be in some of its channels. It stays stopped there; Remove it again to finish.${departed === "offline" ? " That community isn't connected." : ""}`,
+        `Couldn't finish removing ${name} from ${hostOf(member)}; it's stopped there, but may still appear in some channels.${departed === "offline" ? " That community isn't connected." : ""} Try again.`,
       );
     // Its home record keeps the agent's settings, but not what it paid
     // attention to there.
@@ -5697,57 +8066,123 @@ export class AgentsService extends Service implements Agents {
     )
       throw new Error("Delete it on the device that runs it");
     return this.exclusive(pubkey, async () => {
-      const { agent, remote, origin, binding } = this.hosted(pubkey, true);
+      const { agent, remote, origin, binding } = this.hostedListing(pubkey);
+      this.strand(binding.scope, pubkey);
       const { signal } = binding.controller;
-      // Only an owner proves ownership with a proof issued now. Its key is
-      // its provider's, so a profile that lacks one can't be republished.
-      const owner: OwnerConsent | undefined =
-        agent.owner === binding.viewer ? { issue: this.authorize } : undefined;
+      const owner = this.consent(agent, binding);
       // Archived before its provider removes it, which can't be undone, so
       // nothing offers it once it is gone. A retry finds it archived.
-      let archive: "archived" | "skipped";
+      let archive: "archived" | "skipped" | "unprofiled";
       try {
-        archive = await archiveAgent(binding.session, pubkey, signal, owner);
+        // An unfinished setup's provider may never have published its profile.
+        archive = await archiveAgent(
+          binding.session,
+          pubkey,
+          signal,
+          owner,
+          !!agent.unfinished,
+        );
       } catch (error) {
         console.warn(`Agent ${agent.name} was not archived`, error);
         throw new Error(
           error instanceof UnattestedProfile
-            ? `${agent.name} wasn't deleted: this community archives it only when its profile names you as its owner, and only its provider can publish that profile.`
-            : `${agent.name} wasn't deleted: Buzz couldn't archive it in this community. Delete it again.`,
+            ? `Couldn't delete ${agent.name} because this community can't verify that you own it. Ask a community admin to remove it.`
+            : `Couldn't delete ${agent.name} from this community. Try again.`,
         );
       }
       try {
+        // Only an unfinished setup is listed here without its provider.
+        if (!remote) throw new Error("its plugin isn't installed in this app");
         await remote.remove({ pubkey, community: agent.relay, signal });
       } catch (error) {
         console.warn(`Agent ${agent.name} was not removed`, error);
-        throw new Error(
+        const detail = message(error).replace(/\.$/, "");
+        // A disconnect aborts it; that is no failure of its provider's.
+        const strands =
+          !signal.aborted && this.bound.get(origin)?.binding === binding;
+        const next = strands
+          ? "Try deleting it again, or remove it from Buzz anyway."
+          : "Try deleting it again.";
+        const running = agent.unfinished ? "" : " It may still be running.";
+        const stranded =
           archive === "archived"
-            ? `${agent.name} is archived and hidden, but its provider couldn't remove it, so it may still be running. Delete it again.`
-            : `${agent.name} wasn't deleted: its provider couldn't remove it, so it may still be running. This community advertises no archive authority, so it wasn't archived. Delete it again.`,
-        );
+            ? `${agent.name} was hidden in this community, but couldn't be ${agent.unfinished ? "deleted remotely" : "shut down"}: ${detail}.${running} ${next}`
+            : `Couldn't delete ${agent.name}: ${detail}.${running} ${next}`;
+        if (strands) this.strand(binding.scope, pubkey, stranded);
+        throw new Error(stranded);
       }
-      // Before its record goes, so a failure leaves it listed to Delete again.
-      await unshare(binding.session, binding.viewer, pubkey, signal);
-      // An unfinished one may have published its profile before setup failed.
-      await removeRelayAgent(
-        binding.session,
-        binding.viewer,
-        pubkey,
-        signal,
-        owner,
-      );
-      this.unlist(origin, pubkey);
-      await this.writeUnfinished(
-        this.unfinished.filter((setup) => setup.pubkey !== pubkey),
-      );
-      try {
-        await handOnMainAgent(binding.session, pubkey);
-      } catch {
-        throw new Error(
-          `${agent.name} was deleted, but Buzz couldn't clear it as your Bestie. Open Bestie to choose another.`,
-        );
-      }
+      await this.dropHosted(agent, origin, binding, owner);
+      await this.handOnHosted(agent, binding);
     });
+  }
+  removeFromBuzz(key: AgentKey) {
+    const pubkey = pubkeyOf(key);
+    return this.exclusive(pubkey, async () => {
+      const { agent, origin, binding } = this.hostedListing(pubkey);
+      if (!this.stranded.get(binding.scope)?.has(pubkey))
+        throw new Error(`Delete ${agent.name} first`);
+      try {
+        await this.dropHosted(
+          agent,
+          origin,
+          binding,
+          this.consent(agent, binding),
+        );
+      } catch (error) {
+        console.warn(`Agent ${agent.name} was not removed from Buzz`, error);
+        throw new Error(
+          `${agent.name} wasn't removed from Buzz: ${message(error).replace(/\.$/, "")}. Try again.`,
+        );
+      }
+      await this.handOnHosted(agent, binding);
+    });
+  }
+  /** Only an owner proves ownership with a proof issued now. Its key is its
+   * provider's, so a profile that lacks one can't be republished. */
+  private consent(
+    agent: Pick<Agent, "owner">,
+    binding: Pick<Binding, "viewer">,
+  ): OwnerConsent | undefined {
+    return agent.owner === binding.viewer
+      ? { issue: this.authorize }
+      : undefined;
+  }
+  /** Takes a hosted agent its provider no longer holds out of its community
+   * and this device. Its record goes last, so a failure leaves it listed for
+   * Delete to be tried again. */
+  private async dropHosted(
+    agent: Agent,
+    origin: string,
+    binding: Binding,
+    owner: OwnerConsent | undefined,
+  ) {
+    const { pubkey } = agent;
+    const { signal } = binding.controller;
+    // Before its record goes, so a failure leaves it listed to Delete again.
+    await unshare(binding.session, binding.viewer, pubkey, signal);
+    // An unfinished one may have published its profile before setup failed.
+    await removeRelayAgent(
+      binding.session,
+      binding.viewer,
+      pubkey,
+      signal,
+      owner,
+      !!agent.unfinished,
+    );
+    this.unlist(origin, pubkey);
+    await this.writeUnfinished(
+      this.unfinished.filter((setup) => setup.pubkey !== pubkey),
+    );
+    this.strand(binding.scope, pubkey);
+  }
+  private async handOnHosted({ name, pubkey }: Agent, binding: Binding) {
+    try {
+      await handOnMainAgent(binding.session, pubkey);
+    } catch {
+      throw new Error(
+        `${name} was deleted, but Buzz couldn't clear it as your Bestie. Open Bestie to choose another.`,
+      );
+    }
   }
   private async exclusive<T>(pubkey: string, step: () => Promise<T>) {
     if (this.busy.has(pubkey))
@@ -5780,7 +8215,7 @@ export class AgentsService extends Service implements Agents {
         id: teamId,
         name: name.trim(),
         instructions,
-        members: Object.freeze([...new Set(members)]),
+        members: freezeArray([...new Set(members)]),
       });
       await this.changeSyncedTeam(home, team, {
         ...(opened?.revision
@@ -5799,7 +8234,7 @@ export class AgentsService extends Service implements Agents {
       id: id ?? crypto.randomUUID(),
       name: name.trim(),
       instructions,
-      members: Object.freeze([...new Set(members)]),
+      members: freezeArray([...new Set(members)]),
     });
     await this.writeTeams(
       id
@@ -5857,7 +8292,7 @@ export class AgentsService extends Service implements Agents {
       id,
       name: saved?.name ?? team.name,
       instructions: saved?.instructions ?? team.instructions,
-      members: Object.freeze([...new Set(members)]),
+      members: freezeArray([...new Set(members)]),
     });
     await this.writeTeams(
       saved
@@ -6190,7 +8625,7 @@ export class AgentsService extends Service implements Agents {
     });
   }
   private showTeams(teams: readonly Team[]) {
-    this.teamList = Object.freeze(teams);
+    this.teamList = freezeArray(teams);
     this.teamsChanged();
     return this.teamList;
   }
@@ -6221,7 +8656,7 @@ export class AgentsService extends Service implements Agents {
     });
   }
   private showUnfinished(unfinished: readonly Unfinished[]) {
-    this.unfinished = Object.freeze(unfinished);
+    this.unfinished = freezeArray(unfinished);
     this.update();
     return this.unfinished;
   }
@@ -6246,7 +8681,7 @@ export class AgentsService extends Service implements Agents {
         (row) => !edits?.has(row.pubkey),
       );
       const written = [...(edits?.values() ?? [])].filter((row) => !!row);
-      this.listings.set(origin, Object.freeze([...read, ...written]));
+      this.listings.set(origin, freezeArray([...read, ...written]));
       this.edits.delete(origin);
       // Listings read, config up and reconnect each start a run; `moving`
       // makes their overlap safe, on purpose.
@@ -6359,7 +8794,7 @@ export class AgentsService extends Service implements Agents {
     }
     const rest = listings.filter((entry) => entry.pubkey !== pubkey);
     if (row || rest.length !== listings.length)
-      this.listings.set(origin, Object.freeze(row ? [...rest, row] : rest));
+      this.listings.set(origin, freezeArray(row ? [...rest, row] : rest));
   }
   /** The selected community's agents that are not here: hosted ones, set up
    * or not, and ones on the viewer's other devices. */
@@ -6423,6 +8858,12 @@ export class AgentsService extends Service implements Agents {
       | "protectionRevision"
     >,
   ): Agent {
+    const origin = originOf(fields.relay);
+    const scope = origin && this.bound.get(origin)?.binding?.scope;
+    const strandedError =
+      fields.place === "hosted" && scope
+        ? this.stranded.get(scope)?.get(fields.pubkey)
+        : undefined;
     const prior = this.shown.get(fields.pubkey);
     if (
       prior &&
@@ -6434,11 +8875,13 @@ export class AgentsService extends Service implements Agents {
       prior.place === fields.place &&
       prior.unfinished === fields.unfinished &&
       prior.protectionRevision === fields.protectionRevision &&
-      prior.protection === fields.protection
+      prior.protection === fields.protection &&
+      prior.strandedError === strandedError
     )
       return prior;
     const agent: Agent = Object.freeze({
       ...fields,
+      ...(strandedError ? { strandedError } : {}),
       // One not run here is keyed by its pubkey alone.
       key: fields.pubkey,
       attention: EMPTY,
@@ -6546,6 +8989,7 @@ export class AgentsService extends Service implements Agents {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
       await removeSessionPrompts(this.storage, key);
+      await removeStandaloneSessions(this.storage, key);
     }
     const { [key]: _, ...others } = this.records;
     this.records = next ? { ...others, [key]: next } : others;
@@ -6840,7 +9284,11 @@ export class AgentsService extends Service implements Agents {
     );
     const resolved = this.resolve(identity, local);
     if (resolved.ok)
-      return { config: resolved.config, base: Object.freeze(base) };
+      return {
+        config: resolved.config,
+        base: Object.freeze(base),
+        ...(resolved.synced && { synced: resolved.synced }),
+      };
     // Without a usable confirmed copy, a synced side's local field is stale:
     // the editor shows the problem instead of it.
     const schema = this.configAgent(identity, local).schema ?? {};
@@ -6882,6 +9330,33 @@ export class AgentsService extends Service implements Agents {
       ? binding
       : undefined;
   }
+  /** Tells gateway routing each local membership and the community ID its
+   * live relay session's transport read. Hosted agents never route there. */
+  private syncGateway(identities: readonly Member[]) {
+    if (!gatewayRoutes.configured) return;
+    const types = new Map(this.types().map((type) => [type.key, type]));
+    const present = new Set<AgentKey>();
+    for (const identity of identities) {
+      const origin = originOf(identity.relay);
+      if (identity.deleting || !origin || types.get(identity.type)?.remote)
+        continue;
+      const binding = this.bindingOf(identity);
+      present.add(identity.key);
+      gatewayRoutes.setMembership({
+        key: identity.key,
+        origin,
+        owner: identity.owner,
+        pubkey: identity.pubkey,
+        community: binding && {
+          id: binding.communityId,
+          session: binding.session,
+        },
+      });
+    }
+    for (const key of this.gatewayKeys)
+      if (!present.has(key)) gatewayRoutes.removeMembership(key);
+    this.gatewayKeys = present;
+  }
   /** Whether the agent stays running: it is the viewer's, and its community is
    * joined and not disconnected. A reconnect does not stop it. */
   private alive({ relay, owner }: AgentIdentity) {
@@ -6896,6 +9371,24 @@ export class AgentsService extends Service implements Agents {
   /** A running agent, in any community. */
   private agent(key: AgentKey) {
     return this.state.running.find((agent) => agent.key === key);
+  }
+  /** Drops the reload markers that hold `session`, once it is replaced. */
+  private forgetReload(session: RelaySession | undefined) {
+    for (const [key, held] of this.reloaded)
+      if (held === session) this.reloaded.delete(key);
+  }
+  /** Whether the running agent's community is reloading in place: still
+   * connecting or retrying, not settled in a refusal or a final error. */
+  private reloading(key: AgentKey) {
+    const agent = this.agent(key);
+    const origin = agent && originOf(agent.relay);
+    const snapshot = origin && this.bound.get(origin)?.relay.snapshot();
+    return (
+      !!snapshot &&
+      agent.owner === this.communities.snapshot().viewer &&
+      !!snapshot.reloading &&
+      (snapshot.status !== "error" || !!snapshot.retrying)
+    );
   }
   /** The agent, while its community's session is live to run it in. */
   private ready(key: AgentKey) {
@@ -7055,6 +9548,7 @@ export class AgentsService extends Service implements Agents {
       this.unlist(originOf(relay) ?? "", pubkey);
       await this.native?.forget(member);
       await forgetConversationInstructions(this.storage, member.key);
+      await forgetConversationSections(this.storage, member.key);
       await this.refresh();
       // So the community's agent choices no longer offer it.
       await binding.session.agentChoices.refresh(true, { fresh: true });
@@ -7118,6 +9612,8 @@ export class AgentsService extends Service implements Agents {
   }
   private unbind(origin: string) {
     const entry = this.bound.get(origin);
+    this.forgetReload(entry?.binding?.session);
+    if (entry?.binding) this.stranded.delete(entry.binding.scope);
     this.bound.delete(origin);
     this.listings.delete(origin);
     this.edits.delete(origin);
@@ -7143,6 +9639,7 @@ export class AgentsService extends Service implements Agents {
             origin: snapshot.origin,
             viewer: snapshot.viewer,
             session: snapshot.session,
+            communityId: snapshot.communityId,
             controller: new AbortController(),
           }
         : undefined;
@@ -7150,6 +9647,8 @@ export class AgentsService extends Service implements Agents {
       entry.binding?.session !== live?.session ||
       entry.binding?.scope !== live?.scope;
     if (changed) {
+      this.forgetReload(entry.binding?.session);
+      if (entry.binding) this.stranded.delete(entry.binding.scope);
       entry.binding?.stopLive();
       entry.binding?.attending?.stop();
       entry.binding?.controller.abort();
@@ -7157,15 +9656,35 @@ export class AgentsService extends Service implements Agents {
       this.edits.delete(origin);
       this.communityConfigs.get(origin)?.dispose();
       this.communityConfigs.delete(origin);
-      const connection: Connection = {
-        epoch: 0,
-        start: Math.floor(Date.now() / 1000),
-      };
+      // A reload for the same viewer listens from where its last session
+      // did, so replay and catch-up keep what was posted in between.
+      const { listened } = entry;
+      const start =
+        entry.reloading &&
+        listened &&
+        listened.viewer === live?.viewer &&
+        listened.scope === live?.scope
+          ? listened.start
+          : Math.floor(Date.now() / 1000);
+      if (live)
+        entry.listened = { viewer: live.viewer, scope: live.scope, start };
+      const connection: Connection = { epoch: 0, start };
       entry.binding = live && {
         ...live,
         connection,
         stopLive: this.listen(live.session, origin, connection),
       };
+      if (live) {
+        replyInvocationIntents.set(
+          live.session,
+          this.sessionAdmissions.invocationIntent,
+        );
+        live.controller.signal.addEventListener(
+          "abort",
+          () => replyInvocationIntents.delete(live.session),
+          { once: true },
+        );
+      }
     }
     // Disconnecting stops its agents even when no binding changed.
     this.update();
@@ -7289,7 +9808,10 @@ export class AgentsService extends Service implements Agents {
           (agent) => agent.key === identity.key && agent.deleting,
         );
       const editor = this.editorConfig(identity, record.config as object);
-      if (identity.key === identity.pubkey) this.followType(identity);
+      if (identity.key === identity.pubkey) {
+        this.followType(identity);
+        this.followRecommendedHarness(identity);
+      }
       alive.push(
         prior &&
           prior.name === identity.name &&
@@ -7335,6 +9857,7 @@ export class AgentsService extends Service implements Agents {
         })),
       new Map(this.types().map((type) => [type.key, type])),
     );
+    this.syncGateway(identities);
     const left = this.runners.interrupted();
     // Only the copy that holds an agent may resume or forget its turns.
     const interrupted = running.filter(
@@ -7352,17 +9875,31 @@ export class AgentsService extends Service implements Agents {
     ) {
       this.state = Object.freeze({
         ...this.state,
-        agents: Object.freeze(agents),
-        running: Object.freeze(running),
-        interrupted: Object.freeze(interrupted),
+        agents: freezeArray(agents),
+        running: freezeArray(running),
+        interrupted: freezeArray(interrupted),
         syncsTeams,
       });
       this.notify();
       notified = true;
     }
+    // A reload's agents wait for its session's gateway check once it is ready.
+    for (const [origin, bound] of this.bound) {
+      const { reloading, status, session } = bound.relay.snapshot();
+      if (reloading) bound.reloading = true;
+      else if (bound.reloading) {
+        delete bound.reloading;
+        for (const agent of running)
+          if (originOf(agent.relay) === origin && status === "ready" && session)
+            this.reloaded.set(agent.key, session);
+      }
+    }
+    // A community reloading in place keeps its agents held meanwhile.
     this.runners.resume(
       new Set(
-        running.filter((agent) => this.bindingOf(agent)).map((a) => a.key),
+        running
+          .filter((agent) => this.bindingOf(agent) || this.reloading(agent.key))
+          .map((a) => a.key),
       ),
     );
     this.announce();
@@ -7505,6 +10042,18 @@ export class AgentsService extends Service implements Agents {
     }
   }
   private notify() {
+    const failures = this.state.running.flatMap((agent) =>
+      this.runners.watchReadFailures(agent),
+    );
+    const prior = this.state.watchReadFailures;
+    if (
+      failures.length !== prior?.length ||
+      failures.some((failure, index) => failure !== prior[index])
+    )
+      this.state = Object.freeze({
+        ...this.state,
+        watchReadFailures: freezeArray(failures),
+      });
     for (const listener of this.listeners) listener();
   }
   /** The event's channel as the agent's community knows it, if at all. */
@@ -7514,7 +10063,8 @@ export class AgentsService extends Service implements Agents {
     if (!channel || !channels) return undefined;
     return (
       channels.list().channels.find((item) => item.id === channel) ??
-      channels.get?.(channel)
+      channels.get?.(channel) ??
+      this.inbox(agent.key)?.channel(channel)
     );
   }
   /** Whether the agent is in the event's channel, by its relay-signed roster.

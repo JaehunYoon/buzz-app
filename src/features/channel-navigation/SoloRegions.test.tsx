@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { InboxItem } from "../relay/inbox";
 import "@testing-library/jest-dom/vitest";
 import {
   act,
@@ -12,14 +13,16 @@ import {
 import { afterEach, assert, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {
+  memo,
   type ReactNode,
   useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { SoloRegions } from "./SoloRegions";
-import { SoloInventory } from "./SoloInventory";
+import { SoloRegions } from "../../bundled/channels/SoloRegions";
+import { TeamRowChannelGroup } from "./RegionChannelGroup";
+import { SoloInventory } from "../../bundled/channels/SoloInventory";
 import {
   ChannelNavigationProvider,
   useChannelNavigation,
@@ -29,8 +32,10 @@ import type { ConfigurationState } from "../../plugins/types";
 import { conversationTarget, soloDraftTarget } from "./routes";
 import { MessageComposer } from "../messages/MessageComposer";
 import { composerDOMFixture } from "../messages/composer-testing";
+import { SPRING_LOAD_DELAY_MS } from "../messages/spring-loaded-drag";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { MenuItem } from "../../shared/design-system/ui/Menu";
+import { FlagIcon } from "../../shared/design-system/icons";
 import { SoloHeading } from "../../bundled/channels/SoloHeading";
 import { WorkspaceControl } from "../solo/WorkspaceControl";
 import type { OpenTarget } from "../navigation/targets";
@@ -42,7 +47,6 @@ import type {
 import type { Navigation } from "../navigation/controller";
 import { useSidebarView } from "../../bundled/channels/useSidebarView";
 import { writeView } from "../../shared/view-state";
-import destinationStyles from "./SoloDestination.module.css";
 
 composerDOMFixture();
 const disposals: (() => unknown)[] = [];
@@ -64,6 +68,7 @@ function mount(
   target: OpenTarget = { version: 1, kind: "home" },
   wrap: (children: ReactNode) => ReactNode = (children) => children,
   fallback?: ReactNode,
+  composeOrdinary?: Parameters<typeof SoloRegions>[0]["composeOrdinary"],
 ) {
   const open = vi.fn<Navigation["open"]>(async () => ({
     status: "opened" as const,
@@ -91,15 +96,18 @@ function mount(
         target={target}
         navigator={navigator}
         fallback={fallback}
+        composeOrdinary={composeOrdinary}
         sidebar={{
           list,
+          savedLocation: undefined,
           collapsed,
           contributionOrder: order,
           setContributionOrder: (next) => setOrder([...next]),
           toggle,
           retryReveal,
           revealAgain,
-          beforeReveal: () => () => {},
+          adjustScrollAnchor: () => {},
+          captureScrollAnchor: { current: undefined },
         }}
       />
     );
@@ -342,39 +350,6 @@ it.each([
     }
   },
 );
-
-it("paints the shared card tone and accepted drag target the source chooses", async () => {
-  const h = fixture();
-  await h.register({
-    component: ({ ui }) => (
-      <>
-        <Row ui={ui} channelId="owned" tone="inset" dropTarget />
-        <Row ui={ui} channelId="shared" tone="tonal" />
-      </>
-    ),
-  });
-  mount(h);
-  expect(
-    screen
-      .getByRole("button", { name: "Owned" })
-      .closest("[data-navigation-card]"),
-  ).toHaveAttribute("data-tone", "inset");
-  expect(
-    screen
-      .getByRole("button", { name: "Owned" })
-      .closest("[data-navigation-card]"),
-  ).toHaveAttribute("data-drop-target");
-  expect(
-    screen
-      .getByRole("button", { name: "Shared" })
-      .closest("[data-navigation-card]"),
-  ).not.toHaveAttribute("data-drop-target");
-  expect(
-    screen
-      .getByRole("button", { name: "Shared" })
-      .closest("[data-navigation-card]"),
-  ).toHaveAttribute("data-tone", "tonal");
-});
 
 it("keeps header actions and every owned channel reachable through body failure and retry", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -743,6 +718,80 @@ it("keeps Destination navigation, unread and local state stable across source up
   expect(custom).toHaveBeenCalledOnce();
 });
 
+it("keeps an open conversation menu, focus and active row across a source status update", async () => {
+  const h = fixture();
+  const user = userEvent.setup();
+  const Shared = memo(function Shared({ ui }: Pick<SoloRegionProps, "ui">) {
+    return (
+      <ui.Conversation channelId="shared">
+        {(c) => (
+          <c.Menu>
+            <c.Link label={c.name} />
+            <c.Actions />
+          </c.Menu>
+        )}
+      </ui.Conversation>
+    );
+  });
+  const source = await h.register({
+    component: ({ snapshot, ui }) => (
+      <>
+        <Row
+          ui={ui}
+          channelId="owned"
+          supporting={String(snapshot.model ?? "Waiting")}
+        />
+        <Shared ui={ui} />
+      </>
+    ),
+  });
+  const view = mount(h);
+  const shared = screen.getByRole("button", { name: "Shared" });
+  shared.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  const menu = await screen.findByRole("menu", { name: "Actions for Shared" });
+
+  await act(() =>
+    source.update({
+      status: "ready",
+      binding: source.binding(),
+      revision: 2,
+      model: "Working",
+    }),
+  );
+  expect(screen.getByText("Working")).toBeInTheDocument();
+  expect(menu).toBeVisible();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(menu).not.toBeInTheDocument());
+  const owned = screen.getByRole("button", { name: "Owned Working" });
+  expect(shared).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(view.open).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "conversation", channelId: "shared" }),
+  );
+  await act(() => view.navigate(conversationTarget(h.scope, "shared")));
+  expect(shared).toHaveAttribute("aria-current", "page");
+  expect(owned).not.toHaveAttribute("aria-current");
+
+  const roster = h.session.channels.list().channels;
+  await act(() =>
+    h.roster(roster.filter((channel) => channel.id !== "shared")),
+  );
+  expect(shared).not.toBeInTheDocument();
+  await waitFor(() => expect(owned).toHaveFocus());
+  await act(() =>
+    h.roster(
+      roster.map((channel) =>
+        channel.id === "shared" ? { ...channel, name: "Restored" } : channel,
+      ),
+    ),
+  );
+  expect(screen.getByRole("button", { name: "Restored" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+});
+
 it("replays only this region's live reveals and ignores old incarnation subscribers", async () => {
   const h = fixture();
   const seen = vi.fn();
@@ -791,8 +840,8 @@ it("replaces personal filing with a reveal chip and rejects a move selected just
   const snapshot = { status: "ready" as const, data };
   const assign = vi.fn(async () => {});
   Object.assign(h.session, {
-    soloPreferences: {
-      ...h.session.soloPreferences,
+    sidebarPreferences: {
+      ...h.session.sidebarPreferences,
       snapshot: () => snapshot,
       assign,
     },
@@ -1113,7 +1162,7 @@ it("returns focus to the Destination after cancelling the existing rename editor
 });
 
 it.each([true, false])(
-  "preserves restored collapse but prepares a new destination before revealing (restored=%s)",
+  "keeps the region collapsed through navigation, reconnect and In Work (restored=%s)",
   async (restored) => {
     vi.stubGlobal(
       "ResizeObserver",
@@ -1122,21 +1171,75 @@ it.each([true, false])(
         disconnect() {}
       },
     );
-    // Synthetic layout distinguishes a visible header proxy from the opened offscreen row.
+    // The heading and row have different offsets in the scrollport.
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(100);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
       function (this: HTMLElement) {
         const hidden = !!this.closest("[hidden]");
-        const row = this.matches('[aria-current="page"]') && !hidden;
+        const row = this.matches('[aria-current="page"]');
+        const offset = row
+          ? 200
+          : this.getAttribute("role") === "alert"
+            ? 450
+            : 60;
+        const top =
+          this.tagName === "NAV"
+            ? 0
+            : offset - (this.closest("nav")?.scrollTop ?? 0);
         return {
-          top: row ? 200 : 0,
-          bottom: row ? 220 : 20,
+          top,
+          bottom: top + 20,
           height: hidden ? 0 : 20,
         } as DOMRect;
       },
     );
     const h = fixture();
-    await h.register({ component: Body });
+    const viewer = h.session.viewer;
+    assert(viewer);
+    h.roster([
+      ...h.session.channels.list().channels,
+      {
+        id: "source",
+        name: "Source channel",
+        channelType: "stream",
+        members: [viewer],
+      },
+    ]);
+    await h.register({
+      component: function FilterableBody(props) {
+        const [filtered, setFiltered] = useState(false);
+        const [expanded, setExpanded] = useState(true);
+        const Group = props.ui.ChannelGroup;
+        assert(Group);
+        return (
+          <>
+            <button type="button" onClick={() => setFiltered(true)}>
+              Filter chats
+            </button>
+            <Group
+              channelId="source"
+              onSelect={() => {}}
+              expanded={expanded}
+              controls="source-tasks"
+              disclosureLabel="Toggle source tasks"
+              onToggle={() => setExpanded(!expanded)}
+            >
+              {!filtered && <Body {...props} />}
+            </Group>
+          </>
+        );
+      },
+      actions: () => [
+        {
+          id: "fail",
+          label: "Run action",
+          icon: "plus",
+          onSelect: () => {
+            throw new Error("Action unavailable");
+          },
+        },
+      ],
+    });
     const target: OpenTarget = {
       version: 1,
       kind: "conversation",
@@ -1147,51 +1250,94 @@ it.each([true, false])(
       },
     };
     await h.navigate(target);
+    const channel = h.session.channels
+      .list()
+      .channels.find(({ id }) => id === "owned");
+    assert(channel);
     writeView(h.scope, "channel-sidebar", {
       collapsed: ["solo-region:example/work"],
       location: restored ? "conversation:owned" : "conversation:chat",
     });
-    const visibleAtReveal: boolean[] = [];
-    function View() {
+    const View = () => {
       const sidebar = useSidebarView(h.scope, true, "conversation:owned");
+      const [showCopy, setShowCopy] = useState(false);
       return (
         <ToastProvider>
+          <SoloHeading
+            session={h.session}
+            scope={h.scope}
+            channel={channel}
+            onLifecycle={() => {}}
+            onMove={() => {}}
+          />
+          <button type="button" onClick={() => setShowCopy(true)}>
+            Show another link to the current chat
+          </button>
           <nav ref={sidebar.list} data-testid="region-viewport">
+            {showCopy && (
+              <button type="button" aria-current="page">
+                Chat shortcut
+              </button>
+            )}
             <SoloRegions
               session={h.session}
               scope={h.scope}
               target={target}
               navigator={h.navigator}
-              sidebar={{
-                ...sidebar,
-                revealAgain: () => {
-                  visibleAtReveal.push(
-                    !screen
-                      .getByRole("button", { name: "Owned", hidden: true })
-                      .closest("[hidden]"),
-                  );
-                  sidebar.revealAgain();
-                },
-              }}
+              sidebar={sidebar}
             />
           </nav>
         </ToastProvider>
       );
-    }
+    };
     render(<View />);
+    const viewport = screen.getByTestId("region-viewport");
     const heading = screen.getByLabelText("Work");
-    expect(screen.getByTestId("region-viewport").scrollTop).toBe(
-      restored ? 0 : 160,
-    );
-    if (restored) expect(heading.parentElement).not.toHaveAttribute("open");
-    else expect(heading.parentElement).toHaveAttribute("open");
-    if (!restored) fireEvent.click(heading);
+    expect(heading.parentElement).not.toHaveAttribute("open");
+    expect(viewport.scrollTop).toBe(0);
     await act(() => h.reconnect());
     expect(screen.getByLabelText("Work").parentElement).not.toHaveAttribute(
       "open",
     );
-    act(() => h.service.reveal("owned"));
-    expect(visibleAtReveal).toEqual([true]);
+    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    const reveal = screen.getByRole("button", { name: "In Work" });
+    reveal.focus();
+    fireEvent.click(reveal);
+    expect(screen.getByLabelText("Work")).toHaveFocus();
+    expect(viewport.scrollTop).toBe(0);
+    viewport.scrollTop = 400;
+    fireEvent.scroll(viewport);
+    fireEvent.click(reveal);
+    expect(viewport.scrollTop).toBe(20);
+    expect(screen.getByLabelText("Work").parentElement).not.toHaveAttribute(
+      "open",
+    );
+    fireEvent.click(screen.getByLabelText("Work"));
+    fireEvent.click(reveal);
+    expect(viewport.scrollTop).toBe(160);
+    expect(screen.getByRole("button", { name: "Owned" })).toHaveFocus();
+    expect(screen.getByLabelText("Work").parentElement).toHaveAttribute("open");
+    const group = screen.getByRole("button", { name: "Toggle source tasks" });
+    fireEvent.click(group);
+    reveal.focus();
+    fireEvent.click(reveal);
+    expect(group).toHaveFocus();
+    expect(group).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByLabelText("Work").parentElement).toHaveAttribute("open");
+    await userEvent.setup().keyboard("{Enter}");
+    expect(group).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByLabelText("Work").parentElement).toHaveAttribute("open");
+    fireEvent.click(screen.getByRole("button", { name: "Filter chats" }));
+    expect(screen.queryByRole("button", { name: "Owned" })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Show another link to the current chat",
+      }),
+    );
+    reveal.focus();
+    fireEvent.click(reveal);
+    expect(screen.getByLabelText("Work")).toHaveFocus();
     expect(screen.getByLabelText("Work").parentElement).toHaveAttribute("open");
   },
 );
@@ -1276,6 +1422,43 @@ it("keeps reconnect focus on a nested destination instead of its parent", async 
   screen.getByRole("button", { name: "Shared" }).focus();
   await act(() => h.reconnect());
   expect(screen.getByRole("button", { name: "Shared" })).toHaveFocus();
+});
+
+it("restores focus in the latest source order when a quiet destination leaves the roster", async () => {
+  const h = fixture();
+  const roster = h.session.channels.list().channels;
+  const owned = roster.find((channel) => channel.id === "owned");
+  assert(owned);
+  const expandedRoster = [...roster, { ...owned, id: "third", name: "Third" }];
+  h.roster(expandedRoster);
+  const StableRow = memo(Row);
+  const source = await h.register({
+    component: ({ ui, snapshot }) =>
+      (snapshot.model
+        ? ["shared", "third", "owned"]
+        : ["shared", "owned", "third"]
+      ).map((channelId) => (
+        <StableRow key={channelId} ui={ui} channelId={channelId} />
+      )),
+  });
+  mount(h);
+  const shared = screen.getByRole("button", { name: "Shared" });
+  shared.focus();
+  await act(() =>
+    source.update({
+      status: "ready",
+      binding: source.binding(),
+      revision: 2,
+      model: { reordered: true },
+    }),
+  );
+  expect(shared).toHaveFocus();
+  await act(() =>
+    h.roster(expandedRoster.filter((channel) => channel.id !== "shared")),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Third" })).toHaveFocus(),
+  );
 });
 
 it("moves focus to the region summary after the last row disappears and to Solo after its region disappears", async () => {
@@ -1391,8 +1574,8 @@ it.each([
     };
     const preferences = { status: "ready" as const, data: saved };
     Object.assign(h.session, {
-      soloPreferences: {
-        ...h.session.soloPreferences,
+      sidebarPreferences: {
+        ...h.session.sidebarPreferences,
         snapshot: () => preferences,
         subscribe: () => () => {},
       },
@@ -1830,7 +2013,6 @@ it("lets the source place resting content and the overflow menu", async () => {
   expect(screen.getByRole("button", { name: "Owned" })).not.toContainElement(
     action,
   );
-  expect(status.parentElement).toHaveClass(destinationStyles.rest ?? "rest");
 });
 
 it("withholds every chat menu for a cached conversation", async () => {
@@ -1852,9 +2034,9 @@ it("withholds every chat menu for a cached conversation", async () => {
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 });
 
-it.each(["priority", "activity"] as const)(
-  "the Unread part carries %s evidence inside the source's link",
-  async (indicator) => {
+it.each(["mention", "thread reply"] as const)(
+  "the Unread part carries a %s that needs you inside the source's link, as one status",
+  async (kind) => {
     const h = fixture();
     const unread = {
       ...h.session.unread.snapshot({ kind: "channel", channelId: "shared" }),
@@ -1862,28 +2044,25 @@ it.each(["priority", "activity"] as const)(
       observedCount: 1,
       attentionCount: 1,
     };
-    const activity = {
-      ...h.session.unread.activity("shared"),
-      items:
-        indicator === "activity"
-          ? [
-              {
-                channelId: "shared",
-                rootId: "thread",
-                latestMessageId: "reply",
-                authorId: "agent",
-                createdAt: 1,
-                preview: "Needs review",
-                unreadCount: 1,
-              },
-            ]
-          : [],
+    // Activity holds the mention, or the reply in a thread you follow.
+    const inbox = {
+      status: "ready" as const,
+      freshness: "observed" as const,
+      items: [
+        {
+          channelId: "shared",
+          unreadCount: 1,
+          manual: false,
+          mentioned: kind === "mention",
+          thread: kind === "thread reply",
+        } as InboxItem,
+      ],
     };
     Object.assign(h.session, {
       unread: {
         ...h.session.unread,
         snapshot: () => unread,
-        activity: () => activity,
+        inbox: () => inbox,
       },
     });
     await h.register({
@@ -1891,14 +2070,13 @@ it.each(["priority", "activity"] as const)(
     });
     mount(h);
     const row = screen.getByRole("button", { name: /^Shared/ });
-    expect(row).toContainElement(
-      screen.getByRole("img", { name: /^1 observed unread messages/ }),
-    );
-    const dot = row.querySelector(`[data-channel-${indicator}]`);
-    expect(dot).toBeInTheDocument();
-    if (indicator === "priority")
-      expect(dot).toHaveAttribute("aria-hidden", "true");
-    else expect(screen.getByRole("img", { name: "1 unread thread" })).toBe(dot);
+    // Needing you names the row once, in place of the observed count.
+    const status = screen.getByRole("img", { name: "1 unread" });
+    expect(row).toContainElement(status);
+    expect(within(row).getAllByRole("img", { name: /unread/ })).toHaveLength(1);
+    const cue = row.querySelector("[data-channel-needs-you]");
+    expect(cue).toBeInTheDocument();
+    expect(cue).toHaveAttribute("aria-hidden", "true");
   },
 );
 
@@ -2456,6 +2634,11 @@ it.each([false, true])(
       observedCount: 1,
       attentionCount: 0,
     };
+    const mutedInbox = {
+      status: "ready" as const,
+      freshness: "observed" as const,
+      items: [{ channelId: "owned", unreadCount: 1 } as InboxItem],
+    };
     const preferences = h.session.sidebarPreferences.snapshot();
     Object.assign(h.session, {
       sidebarPreferences: {
@@ -2465,7 +2648,12 @@ it.each([false, true])(
           data: { ...preferences.data, muted: ["owned"] },
         }),
       },
-      unread: { ...h.session.unread, snapshot: () => unread },
+      unread: {
+        ...h.session.unread,
+        snapshot: () => unread,
+        // Activity holds a mention, but the muted row never needs you.
+        inbox: () => mutedInbox,
+      },
     });
     if (!recovery)
       await h.register({
@@ -2476,17 +2664,22 @@ it.each([false, true])(
     expect(
       within(row).getByRole("img", { name: /^1 observed unread messages/ }),
     ).toBeInTheDocument();
-    expect(row.querySelector("[data-channel-priority]")).toBeNull();
+    expect(row.querySelector("[data-channel-needs-you]")).toBeNull();
   },
 );
 
-it("keeps a visible priority cue on a muted Solo recovery destination", () => {
+it("keeps unread evidence but no needs-you cue on a muted Solo recovery destination", () => {
   const h = fixture();
   const unread = {
     ...h.session.unread.snapshot({ kind: "channel", channelId: "owned" }),
     manual: "none" as const,
     observedCount: 1,
     attentionCount: 1,
+  };
+  const inbox = {
+    status: "ready" as const,
+    freshness: "observed" as const,
+    items: [{ channelId: "owned", unreadCount: 1 } as InboxItem],
   };
   const preferences = h.session.sidebarPreferences.snapshot();
   Object.assign(h.session, {
@@ -2497,11 +2690,18 @@ it("keeps a visible priority cue on a muted Solo recovery destination", () => {
         data: { ...preferences.data, muted: ["owned"] },
       }),
     },
-    unread: { ...h.session.unread, snapshot: () => unread },
+    unread: {
+      ...h.session.unread,
+      snapshot: () => unread,
+      inbox: () => inbox,
+    },
   });
   mount(h);
   const row = screen.getByRole("button", { name: /^Owned/ });
-  expect(row.querySelector("[data-channel-priority]")).toBeInTheDocument();
+  expect(row.querySelector("[data-channel-needs-you]")).toBeNull();
+  expect(
+    within(row).getByRole("img", { name: /^1 observed unread messages/ }),
+  ).toBeInTheDocument();
 });
 
 it("keeps native rename and selection with a source-owned destination", async () => {
@@ -2630,6 +2830,260 @@ it.each([
   },
 );
 
+it("shows channel actions with artwork and help below details for the row that supplied them", async () => {
+  const h = fixture();
+  const viewer = h.session.viewer;
+  assert(viewer);
+  h.session.channelWrites = { ...h.session.channelWrites, available: true };
+  const channel = {
+    id: "source",
+    name: "Source channel",
+    channelType: "stream",
+    members: [viewer],
+  } as const satisfies ChannelSummary;
+  const other = { ...channel, id: "other", name: "Other channel" };
+  h.roster([channel, other]);
+  const inspect = vi.fn();
+  await h.register({
+    component: ({ ui }) => {
+      const Group = ui.ChannelGroup;
+      assert(Group);
+      return [channel, other].map(({ id }) => (
+        <Group
+          key={id}
+          channelId={id}
+          onSelect={() => {}}
+          expanded={false}
+          controls={`${id}-tasks`}
+          disclosureLabel="Show tasks"
+          onToggle={() => {}}
+          onNewTask={() => {}}
+          headerMenuActions={
+            id === channel.id
+              ? [
+                  {
+                    id: "inspect",
+                    label: "Inspect catalog",
+                    icon: <FlagIcon data-testid="catalog-icon" />,
+                    hint: "Inspect the catalog for this channel",
+                    onSelect: () => inspect(id),
+                  },
+                ]
+              : undefined
+          }
+        />
+      ));
+    },
+  });
+  mount(h, conversationTarget(h.scope, other.id));
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", { name: "Actions for Other channel" }),
+  );
+  expect(
+    within(await screen.findByRole("menu"))
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+  ).toEqual(["New task", "View channel details"]);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  const trigger = screen.getByRole("button", {
+    name: "Actions for Source channel",
+  });
+  await user.click(trigger);
+  const menu = within(await screen.findByRole("menu"));
+  const action = menu.getByRole("menuitem", { name: "Inspect catalog" });
+  expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(
+    ["New task", "View channel details", "Inspect catalog"],
+  );
+  expect(within(action).getByTestId("catalog-icon")).toBeVisible();
+  await user.click(action);
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(channel.id);
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  trigger.focus();
+  await user.keyboard("{ArrowDown}");
+  const keyboardAction = await screen.findByRole("menuitem", {
+    name: "Inspect catalog",
+  });
+  await user.keyboard("{End}");
+  expect(keyboardAction).toHaveFocus();
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Inspect the catalog for this channel",
+  );
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(trigger).toHaveFocus();
+  expect(inspect).toHaveBeenCalledTimes(1);
+
+  await user.keyboard("{ArrowDown}");
+  await screen.findByRole("menu");
+  await user.keyboard("{End}");
+  await user.keyboard("{Enter}");
+  expect(inspect).toHaveBeenCalledTimes(2);
+  expect(inspect).toHaveBeenLastCalledWith(channel.id);
+});
+
+it("adds region entries to the existing workspace and channel heading menus", async () => {
+  const h = fixture();
+  const viewer = h.session.viewer;
+  assert(viewer);
+  h.roster([
+    { id: "source", name: "Source", channelType: "stream", members: [viewer] },
+  ]);
+  const preferences = {
+    status: "ready" as const,
+    data: {
+      sections: [{ id: "work", name: "Work", order: 0 }],
+      assignments: {},
+      starred: [],
+      muted: [],
+    },
+  };
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    snapshot: () => preferences,
+  };
+  const pin = vi.fn();
+  const unpin = vi.fn().mockRejectedValue(new Error("Action failed"));
+  await h.register({
+    composeWorkspaces: true,
+    component: ({ ui }) => {
+      const { Workspace, ChannelGroup } = ui;
+      assert(Workspace && ChannelGroup);
+      return (
+        <>
+          <Workspace
+            id="work"
+            headerMenuActions={
+              ui.headerMenuActions === true
+                ? [{ id: "pin", label: "Pin", onSelect: pin }]
+                : undefined
+            }
+          />
+          <ChannelGroup
+            channelId="source"
+            onSelect={() => {}}
+            expanded
+            controls="source-tasks"
+            disclosureLabel="Hide source tasks"
+            onToggle={() => {}}
+            headerMenuActions={
+              ui.headerMenuActions === true
+                ? [{ id: "unpin", label: "Unpin", onSelect: unpin }]
+                : undefined
+            }
+          />
+        </>
+      );
+    },
+  });
+  const target = { version: 1, kind: "home" } as const;
+  function Inventory() {
+    const sidebar = useSidebarView(h.scope, true);
+    return (
+      <SoloInventory
+        session={h.session}
+        scope={h.scope}
+        navigator={h.navigator}
+        target={target}
+        renderContents={(ordinary, _header, pendingClick, composeOrdinary) => (
+          <SoloRegions
+            session={h.session}
+            scope={h.scope}
+            navigator={h.navigator}
+            target={target}
+            sidebar={sidebar}
+            ordinary={ordinary}
+            composeOrdinary={composeOrdinary}
+            pendingClick={pendingClick}
+          />
+        )}
+      />
+    );
+  }
+  render(<Inventory />);
+  const user = userEvent.setup();
+  screen.getByRole("button", { name: "Actions for Work" }).focus();
+  await user.keyboard("{Enter}");
+  const workspaceMenu = await screen.findByRole("menu");
+  expect(
+    within(workspaceMenu).getByRole("menuitem", { name: "Workspace settings" }),
+  ).toBeEnabled();
+  await user.click(
+    within(workspaceMenu).getByRole("menuitem", { name: "Pin" }),
+  );
+  expect(pin).toHaveBeenCalledOnce();
+  await waitFor(() =>
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+  );
+  await user.click(screen.getByRole("button", { name: "Actions for Source" }));
+  const channelMenu = await screen.findByRole("menu");
+  expect(
+    within(channelMenu).getByRole("menuitem", { name: "View channel details" }),
+  ).toBeEnabled();
+  await user.click(
+    within(channelMenu).getByRole("menuitem", { name: "Unpin" }),
+  );
+  expect(unpin).toHaveBeenCalledOnce();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The action could not run.",
+  );
+});
+
+it.each([
+  {
+    name: "a removed viewer with retained peers",
+    joined: false,
+    retainedRoster: true,
+  },
+  {
+    name: "a joined viewer without a peer roster",
+    joined: true,
+    retainedRoster: false,
+  },
+])(
+  "channel groups use viewer membership for $name",
+  async ({ joined, retainedRoster }) => {
+    const h = fixture();
+    const viewer = h.session.viewer;
+    assert(viewer);
+    h.roster([
+      {
+        id: "source",
+        name: "Source channel",
+        channelType: "stream",
+        ...(retainedRoster ? { members: [viewer] } : {}),
+        viewerMembership: { pubkey: viewer, joined },
+      },
+    ]);
+    await h.register({
+      component: ({ ui }) => {
+        const Group = ui.ChannelGroup;
+        assert(Group);
+        return (
+          <Group
+            channelId="source"
+            onSelect={() => {}}
+            expanded
+            controls="source-tasks"
+            disclosureLabel="Hide source tasks"
+            onToggle={() => {}}
+          >
+            Task content
+          </Group>
+        );
+      },
+    });
+    mount(h);
+    expect(!!screen.queryByRole("button", { name: "Source channel" })).toBe(
+      joined,
+    );
+    expect(!!screen.queryByText("Task content")).toBe(joined);
+  },
+);
+
 it("channel groups separate selection from disclosure, preserve children, and recheck task access", async () => {
   const h = fixture();
   const viewer = h.session.viewer;
@@ -2665,7 +3119,8 @@ it("channel groups separate selection from disclosure, preserve children, and re
   await h.register({ component: Body });
   mount(h);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Source channel" }));
+  const title = screen.getByRole("button", { name: "Source channel" });
+  await user.click(title);
   expect(select).toHaveBeenCalledOnce();
   const disclosure = screen.getByRole("button", {
     name: "Toggle source tasks",
@@ -2676,6 +3131,18 @@ it("channel groups separate selection from disclosure, preserve children, and re
   expect(disclosure).toHaveAttribute("aria-expanded", "false");
   expect(draft).toBeInTheDocument();
   expect(draft).not.toBeVisible();
+  const dataTransfer = { types: ["Files"] };
+  vi.useFakeTimers();
+  try {
+    fireEvent.dragEnter(title, { dataTransfer });
+    act(() => vi.advanceTimersByTime(SPRING_LOAD_DELAY_MS));
+    fireEvent.dragOver(title, { dataTransfer });
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    fireEvent.dragEnd(title, { dataTransfer });
+    vi.useRealTimers();
+  }
   await user.click(disclosure);
   expect(screen.getByRole("textbox", { name: "Task draft" })).toBe(draft);
   const newTask = screen.getByRole("button", {
@@ -2701,6 +3168,65 @@ it("channel groups separate selection from disclosure, preserve children, and re
   expect(
     screen.queryByRole("button", { name: "Source channel" }),
   ).not.toBeInTheDocument();
+});
+
+it("gives a Team row to the first channel group that asks and the next one when it leaves", async () => {
+  const h = fixture();
+  const viewer = h.session.viewer;
+  assert(viewer);
+  h.roster([
+    { id: "source", name: "Source", channelType: "stream", members: [viewer] },
+  ]);
+  function Body({ ui }: SoloRegionProps) {
+    const [first, setFirst] = useState(true);
+    const Group = ui.ChannelGroup;
+    assert(Group);
+    const group = (name: string) => (
+      <Group
+        key={name}
+        channelId="source"
+        placement="team-row"
+        onSelect={() => {}}
+        expanded
+        controls={`${name}-tasks`}
+        disclosureLabel={`Hide ${name} tasks`}
+        onToggle={() => {}}
+      >
+        {name} tasks
+      </Group>
+    );
+    return (
+      <>
+        <button type="button" onClick={() => setFirst(false)}>
+          Remove first
+        </button>
+        {first && group("First")}
+        {group("Second")}
+      </>
+    );
+  }
+  await h.register({ component: Body });
+  mount(h);
+  // No Team row is mounted yet: the holder waits, the other stays in the region.
+  expect(screen.queryByText("First tasks")).not.toBeInTheDocument();
+  expect(
+    screen.getByText("Second tasks").closest("[data-solo-channel-group]"),
+  ).not.toBeNull();
+  const row = render(
+    <TeamRowChannelGroup session={h.session} channelId="source">
+      <button type="button">Team row</button>
+    </TeamRowChannelGroup>,
+  );
+  const inRow = (text: string) =>
+    row.container.contains(screen.queryByText(text));
+  expect(inRow("First tasks")).toBe(true);
+  expect(inRow("Second tasks")).toBe(false);
+  await userEvent.click(screen.getByRole("button", { name: "Remove first" }));
+  expect(screen.queryByText("First tasks")).not.toBeInTheDocument();
+  expect(inRow("Second tasks")).toBe(true);
+  expect(row.container.querySelector("[data-solo-channel-group]")).toBeNull();
+  row.unmount();
+  expect(screen.queryByText("Second tasks")).not.toBeInTheDocument();
 });
 
 it("channel groups share a 3,000-record roster and retain the complete native menu", async () => {
@@ -2792,4 +3318,788 @@ it("channel groups share a 3,000-record roster and retain the complete native me
     ...offered,
     "Channel actions unavailable on this connection",
   ]);
+});
+
+it("renders native workspace controls for an independent source without consuming ordinary chats", async () => {
+  const h = fixture();
+  const viewer = h.session.viewer;
+  assert(viewer);
+  h.roster([
+    ...h.session.channels.list().channels,
+    {
+      id: "team-work",
+      name: "Team work",
+      channelType: "stream",
+      members: [viewer],
+    },
+  ]);
+  let saved = {
+    sections: [
+      { id: "work", name: "Work", order: 0 },
+      { id: "other", name: "Other", order: 1 },
+    ],
+    assignments: { "team-work": "work" } as Record<string, string>,
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder: [
+      "pages",
+      "starred",
+      "solo",
+      "group:work",
+      "channels",
+      "group:other",
+      "dms",
+    ],
+  };
+  let snap = { status: "ready" as const, data: saved };
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    snap = { status: "ready" as const, data: saved };
+    for (const listener of listeners) listener();
+  };
+  const reorderSections = vi.fn(
+    async (_sectionId: string, sectionIds: readonly string[]) => {
+      saved = { ...saved, sectionOrder: [...sectionIds] };
+      notify();
+      return saved;
+    },
+  );
+  const removeSection = vi
+    .fn(async (id: string) => {
+      saved = {
+        ...saved,
+        sections: saved.sections.filter((section) => section.id !== id),
+        sectionOrder: saved.sectionOrder.filter((key) => key !== `group:${id}`),
+      };
+      notify();
+      return saved;
+    })
+    .mockRejectedValueOnce(new Error("Delete refused"));
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    sectionOrderWritable: true,
+    sectionRemovalWritable: true,
+    snapshot: () => snap,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    reorderSections,
+    removeSection,
+  };
+  const select = vi.fn();
+  const create = vi.fn();
+  const custom = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("Action failed"));
+  const leadingActivate = vi.fn();
+  await h.register({
+    component: ({ ui }) => {
+      const [selected, setSelected] = useState<string>();
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      expect(ui.Chats).toBeUndefined();
+      expect(ui.ChatList).toBeUndefined();
+      return (
+        <>
+          <Workspace
+            id="work"
+            selected={selected === "work"}
+            onSelect={() => {
+              select("work");
+              setSelected("work");
+            }}
+            onNewTask={() => create("work")}
+            headerLeading={{
+              icon: <span>Lead</span>,
+              label: "Open Work summary",
+              onActivate: leadingActivate,
+            }}
+            headerAccessory={<button type="button">Accessory</button>}
+            headerMenuActions={
+              ui.headerMenuActions === true
+                ? [{ id: "pin", label: "Pin", onSelect: custom }]
+                : undefined
+            }
+          >
+            <button type="button">Work item</button>
+          </Workspace>
+          <Workspace id="other" onNewTask={() => create("other")}>
+            <button type="button">Other item</button>
+          </Workspace>
+        </>
+      );
+    },
+  });
+  mount(h);
+  const user = userEvent.setup();
+  const workTitle = screen.getByRole("button", { name: "Work" });
+  await user.click(workTitle);
+  expect(select).toHaveBeenCalledExactlyOnceWith("work");
+  expect(workTitle).toHaveAttribute("aria-current", "page");
+
+  await user.click(screen.getByRole("button", { name: "Hide tasks in Work" }));
+  expect(screen.queryByRole("button", { name: "Work item" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Show tasks in Work" }));
+  expect(screen.getByRole("button", { name: "Work item" })).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: "New task in Work" }));
+  expect(create).toHaveBeenCalledExactlyOnceWith("work");
+
+  await user.click(screen.getByRole("button", { name: "Open Work summary" }));
+  expect(leadingActivate).toHaveBeenCalledTimes(1);
+
+  // Context menu stays suppressed on the independent accessory control.
+  const accessory = screen.getByRole("button", { name: "Accessory" });
+  accessory.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(screen.queryByRole("menu", { name: "Actions for Work" })).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  const workMenu = await screen.findByRole("menu", {
+    name: "Actions for Work",
+  });
+  expect(
+    within(workMenu).getByRole("menuitem", { name: "Move up" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  await user.click(within(workMenu).getByRole("menuitem", { name: "Pin" }));
+  expect(custom).toHaveBeenCalledTimes(1);
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Workspace settings",
+    }),
+  );
+  const settings = await screen.findByRole("dialog", {
+    name: "Workspace settings",
+  });
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(settings).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Work" })).toHaveFocus();
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Pin",
+    }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The action could not run.",
+  );
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Move down",
+    }),
+  );
+  expect(reorderSections).toHaveBeenCalledExactlyOnceWith("group:work", [
+    "pages",
+    "starred",
+    "solo",
+    "group:other",
+    "channels",
+    "group:work",
+    "dms",
+  ]);
+
+  // Removing a shared/mixed workspace prompts before clearing assignments.
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Remove workspace",
+    }),
+  );
+  const removeDialog = await screen.findByRole("dialog", {
+    name: "Remove Work?",
+  });
+  expect(removeDialog).toHaveTextContent(
+    "1 conversation will return to their default sections.",
+  );
+  await waitFor(() =>
+    expect(
+      within(removeDialog).getByRole("button", { name: "Cancel" }),
+    ).toHaveFocus(),
+  );
+  await user.click(
+    within(removeDialog).getByRole("button", { name: "Cancel" }),
+  );
+  await waitFor(() => expect(removeDialog).not.toBeInTheDocument());
+  expect(removeSection).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Work" })).toHaveFocus(),
+  );
+
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Remove workspace",
+    }),
+  );
+  const retryDialog = await screen.findByRole("dialog", {
+    name: "Remove Work?",
+  });
+  await user.click(
+    within(retryDialog).getByRole("button", { name: "Remove workspace" }),
+  );
+  expect(await within(retryDialog).findByRole("alert")).toHaveTextContent(
+    "Delete refused",
+  );
+
+  await user.click(
+    within(retryDialog).getByRole("button", { name: "Remove workspace" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Work" })).toBeNull(),
+  );
+  expect(removeSection).toHaveBeenCalledTimes(2);
+  // Removing Work from confirmation recovers focus to the surviving sibling workspace.
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Other" })).toHaveFocus(),
+  );
+});
+
+it("recovers focus, isolates keyed settings, and prevents duplicate context menus in independent workspaces", async () => {
+  const h = fixture();
+  let saved = {
+    sections: [
+      { id: "work", name: "Work", order: 0 },
+      { id: "other", name: "Other", order: 1 },
+    ],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+  };
+  let snap: ReturnType<typeof h.session.sidebarPreferences.snapshot> = {
+    status: "idle",
+  };
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  const ensure = vi.fn(async () => {
+    snap = { status: "ready", data: saved };
+    notify();
+  });
+  const reorderSections = vi.fn(
+    async (_sectionId: string, sectionIds: readonly string[]) => {
+      saved = {
+        ...saved,
+        sections: sectionIds
+          .map((id, order) => {
+            const match = saved.sections.find((item) => item.id === id);
+            return match ? { ...match, order } : undefined;
+          })
+          .filter((item): item is NonNullable<typeof item> => item != null),
+      };
+      snap = { status: "ready", data: saved };
+      notify();
+      return saved;
+    },
+  );
+  const removeSection = vi.fn(async (id: string) => {
+    saved = {
+      ...saved,
+      sections: saved.sections.filter((section) => section.id !== id),
+    };
+    snap = { status: "ready", data: saved };
+    notify();
+    return saved;
+  });
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    sectionOrderWritable: true,
+    sectionRemovalWritable: true,
+    snapshot: () => snap,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    ensure,
+    reorderSections,
+    removeSection,
+  };
+  let switchId!: (next: string) => void;
+  await h.register({
+    component: ({ ui }) => {
+      const [activeId, setActiveId] = useState("work");
+      switchId = setActiveId;
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      return (
+        <>
+          <Workspace
+            id={activeId}
+            headerMetadata={<time dateTime="PT2M">2m</time>}
+          >
+            <button type="button">Custom panel item</button>
+          </Workspace>
+          {activeId === "work" && (
+            <Workspace id="other">
+              <button type="button">Other panel item</button>
+            </Workspace>
+          )}
+        </>
+      );
+    },
+  });
+  mount(h);
+  const user = userEvent.setup();
+  expect(ensure).toHaveBeenCalled();
+  expect(await screen.findByRole("button", { name: "Work" })).toBeVisible();
+  expect(screen.getByText("2m")).toBeVisible();
+
+  // Shift+F10 on the header opens the context menu; Shift+F10 inside the
+  // overflow menu must not open a second context menu.
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  const overflowMenu = await screen.findByRole("menu", {
+    name: "Actions for Work",
+  });
+  const firstItem = within(overflowMenu).getAllByRole("menuitem")[0];
+  assert(firstItem);
+  firstItem.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(
+    screen.getAllByRole("menu", { name: "Actions for Work" }),
+  ).toHaveLength(1);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  // Legacy sectionOrder: undefined passes bare section IDs to reorderSections.
+  const workHeader = screen.getByRole("button", { name: "Work" });
+  workHeader.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  await user.click(
+    within(
+      await screen.findByRole("menu", { name: "Actions for Work" }),
+    ).getByRole("menuitem", { name: "Move down" }),
+  );
+  expect(reorderSections).toHaveBeenCalledExactlyOnceWith("work", [
+    "other",
+    "work",
+  ]);
+
+  // Changing props.id without remounting resets settings state via key={props.id}.
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Workspace settings",
+    }),
+  );
+  expect(
+    await screen.findByRole("dialog", { name: "Workspace settings" }),
+  ).toBeVisible();
+  act(() => switchId("other"));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Workspace settings" }),
+    ).toBeNull(),
+  );
+
+  // Removing the last workspace while a custom panel button holds focus
+  // recovers focus to the outer region summary (not document.body).
+  const customItem = screen.getByRole("button", { name: "Custom panel item" });
+  customItem.focus();
+  expect(customItem).toHaveFocus();
+  await act(async () => {
+    await removeSection("other");
+  });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Custom panel item" }),
+    ).toBeNull(),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector(
+        '[data-sidebar-section="solo-region:example/work"] summary',
+      ),
+    ).toHaveFocus(),
+  );
+  expect(document.activeElement).not.toBe(document.body);
+
+  // Reappearing after a context-menu unmount must not pop open a ghost menu,
+  // and disappearing while a keyboard-opened context menu is open recovers focus.
+  act(() => {
+    saved = {
+      ...saved,
+      sections: [{ id: "other", name: "Other", order: 0 }],
+    };
+    snap = { status: "ready", data: saved };
+    notify();
+  });
+  const otherHeader = await screen.findByRole("button", { name: "Other" });
+  otherHeader.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(
+    await screen.findByRole("menu", { name: "Actions for Other" }),
+  ).toBeVisible();
+  await act(async () => {
+    await removeSection("other");
+  });
+  await waitFor(() =>
+    expect(
+      document.querySelector(
+        '[data-sidebar-section="solo-region:example/work"] summary',
+      ),
+    ).toHaveFocus(),
+  );
+  act(() => {
+    saved = {
+      ...saved,
+      sections: [{ id: "other", name: "Other", order: 0 }],
+    };
+    snap = { status: "ready", data: saved };
+    notify();
+  });
+  expect(await screen.findByRole("button", { name: "Other" })).toBeVisible();
+  expect(screen.queryByRole("menu", { name: "Actions for Other" })).toBeNull();
+});
+
+it("keeps ui.Workspace absent for secondary composing sources without a composition provider", async () => {
+  const h = fixture();
+  const seen: Record<
+    string,
+    { workspace: boolean; chats: boolean; chatList: boolean }
+  > = {};
+  await h.register(
+    {
+      id: "first",
+      order: 0,
+      composeWorkspaces: true,
+      component: ({ ui }) => {
+        seen.first = {
+          workspace: Boolean(ui.Workspace),
+          chats: Boolean(ui.Chats),
+          chatList: Boolean(ui.ChatList),
+        };
+        return <div>Primary composing</div>;
+      },
+    },
+    "first",
+  );
+  await h.register(
+    {
+      id: "second",
+      order: 1,
+      composeWorkspaces: true,
+      component: ({ ui }) => {
+        seen.second = {
+          workspace: Boolean(ui.Workspace),
+          chats: Boolean(ui.Chats),
+          chatList: Boolean(ui.ChatList),
+        };
+        return <div>Secondary composing</div>;
+      },
+    },
+    "second",
+  );
+  mount(h, undefined, undefined, undefined, (compose) =>
+    compose({
+      ordinary: <div>Ordinary</div>,
+      chats: <div>Chats</div>,
+      chatList: <div>Chat list</div>,
+      workspaces: [],
+    }),
+  );
+  expect(screen.getByText("Primary composing")).toBeVisible();
+  expect(screen.getByText("Secondary composing")).toBeVisible();
+  expect(seen.first).toEqual({
+    workspace: true,
+    chats: true,
+    chatList: true,
+  });
+  expect(seen.second).toEqual({
+    workspace: false,
+    chats: false,
+    chatList: false,
+  });
+});
+
+it("recovers focus to a surviving sidebar heading when an independent region disappears while a dialog or menu is open", async () => {
+  const h = fixture();
+  const saved = {
+    sections: [{ id: "work", name: "Work", order: 0 }],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+  };
+  const snap = { status: "ready" as const, data: saved };
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    sectionOrderWritable: true,
+    sectionRemovalWritable: true,
+    snapshot: () => snap,
+    subscribe: () => () => {},
+  };
+  const source = await h.register({
+    id: "work",
+    order: 0,
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      return <Workspace id="work" />;
+    },
+  });
+  mount(h, undefined, (children) => (
+    <>
+      {children}
+      <div data-sidebar-section="solo">
+        <details open>
+          <summary tabIndex={0}>Solo</summary>
+        </details>
+      </div>
+    </>
+  ));
+  const user = userEvent.setup();
+  const soloSummary = document.querySelector<HTMLElement>(
+    '[data-sidebar-section="solo"] summary',
+  );
+  assert(soloSummary);
+
+  // Hiding the entire region while Workspace settings holds focus recovers to Solo.
+  await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+  await user.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "Workspace settings",
+    }),
+  );
+  expect(
+    await screen.findByRole("dialog", { name: "Workspace settings" }),
+  ).toBeVisible();
+  act(() => {
+    source.update({
+      status: "ready",
+      binding: source.binding(),
+      revision: 2,
+      hidden: true,
+    });
+  });
+  await waitFor(() => expect(soloSummary).toHaveFocus());
+
+  // Reappear, open the context menu by keyboard, and hide the region again.
+  act(() => {
+    source.update({
+      status: "ready",
+      binding: source.binding(),
+      revision: 3,
+      hidden: false,
+    });
+  });
+  const workHeader = await screen.findByRole("button", { name: "Work" });
+  workHeader.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(
+    await screen.findByRole("menu", { name: "Actions for Work" }),
+  ).toBeVisible();
+  act(() => {
+    source.update({
+      status: "ready",
+      binding: source.binding(),
+      revision: 4,
+      hidden: true,
+    });
+  });
+  await waitFor(() => expect(soloSummary).toHaveFocus());
+});
+
+it("moves independent workspaces across their visible neighbors when the region renders a subset", async () => {
+  const h = fixture();
+  let saved = {
+    sections: [
+      { id: "b", name: "Beta", order: 0 },
+      { id: "a", name: "Alpha", order: 1 },
+      { id: "c", name: "Gamma", order: 2 },
+    ],
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder: [
+      "pages",
+      "starred",
+      "solo",
+      "group:b",
+      "group:a",
+      "channels",
+      "group:c",
+      "dms",
+    ],
+  };
+  let snap = { status: "ready" as const, data: saved };
+  const listeners = new Set<() => void>();
+  const reorderSections = vi.fn(
+    async (_sectionId: string, sectionIds: readonly string[]) => {
+      saved = { ...saved, sectionOrder: [...sectionIds] };
+      snap = { status: "ready", data: saved };
+      for (const listener of listeners) listener();
+      return saved;
+    },
+  );
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    sectionOrderWritable: true,
+    snapshot: () => snap,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    reorderSections,
+  };
+  await h.register({
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      const [order, setOrder] = useState<readonly string[]>(saved.sectionOrder);
+      useEffect(
+        () =>
+          h.session.sidebarPreferences.subscribe(() => {
+            const next =
+              h.session.sidebarPreferences.snapshot().data?.sectionOrder;
+            if (next) setOrder([...next]);
+          }),
+        [],
+      );
+      const visibleOrder = order
+        .filter((key) => key === "group:a" || key === "group:c")
+        .map((key) => key.slice(6));
+      return (
+        <>
+          {visibleOrder.map((id) => (
+            <Workspace key={id} id={id} />
+          ))}
+        </>
+      );
+    },
+  });
+  mount(h);
+  const user = userEvent.setup();
+
+  // Alpha is first in the region even though Beta precedes it in shared order.
+  await user.click(screen.getByRole("button", { name: "Actions for Alpha" }));
+  const alphaMenu = await screen.findByRole("menu", {
+    name: "Actions for Alpha",
+  });
+  expect(
+    within(alphaMenu).getByRole("menuitem", { name: "Move up" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  expect(
+    within(alphaMenu).getByRole("menuitem", { name: "Move down" }),
+  ).not.toHaveAttribute("aria-disabled", "true");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+  // Moving Gamma up crosses visible neighbor Alpha (not hidden Beta).
+  await user.click(screen.getByRole("button", { name: "Actions for Gamma" }));
+  const gammaMenu = await screen.findByRole("menu", {
+    name: "Actions for Gamma",
+  });
+  expect(
+    within(gammaMenu).getByRole("menuitem", { name: "Move down" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  await user.click(
+    within(gammaMenu).getByRole("menuitem", { name: "Move up" }),
+  );
+  expect(reorderSections).toHaveBeenLastCalledWith("group:c", [
+    "pages",
+    "starred",
+    "solo",
+    "group:b",
+    "group:c",
+    "channels",
+    "group:a",
+    "dms",
+  ]);
+
+  // Now Gamma is first visually; moving it down crosses Alpha back into [Beta, Alpha, Gamma].
+  await user.click(screen.getByRole("button", { name: "Actions for Gamma" }));
+  const movedGammaMenu = await screen.findByRole("menu", {
+    name: "Actions for Gamma",
+  });
+  await user.click(
+    within(movedGammaMenu).getByRole("menuitem", { name: "Move down" }),
+  );
+  expect(reorderSections).toHaveBeenLastCalledWith("group:c", [
+    "pages",
+    "starred",
+    "solo",
+    "group:b",
+    "group:a",
+    "channels",
+    "group:c",
+    "dms",
+  ]);
+});
+
+it("derives ordered workspace groups once per preference snapshot across many independent workspace rows", async () => {
+  const { deriveIndependentWorkspaceGroups } = await import(
+    "./WorkspaceComposition"
+  );
+  const count = 120;
+  const sections = Array.from({ length: count }, (_, index) => ({
+    id: `ws-${index}`,
+    name: `Workspace ${index}`,
+    order: index,
+  }));
+  const sectionOrder = [
+    "pages",
+    "starred",
+    "solo",
+    ...[...sections].reverse().map((section) => `group:${section.id}`),
+    "channels",
+    "dms",
+  ];
+  const saved = {
+    sections,
+    assignments: {},
+    starred: [] as string[],
+    muted: [] as string[],
+    sectionOrder,
+  };
+  const first = deriveIndependentWorkspaceGroups(saved);
+  const second = deriveIndependentWorkspaceGroups(saved);
+  expect(second).toBe(first);
+  expect(first.groups.map((group) => group.id)).toEqual(
+    [...sections].reverse().map((section) => section.id),
+  );
+  expect(first.byId.get("ws-0")?.name).toBe("Workspace 0");
+  expect(first.byId.get(`ws-${count - 1}`)?.name).toBe(
+    `Workspace ${count - 1}`,
+  );
+  const updated = { ...saved, sectionOrder: [...sectionOrder].reverse() };
+  const next = deriveIndependentWorkspaceGroups(updated);
+  expect(next).not.toBe(first);
+  expect(next.groups.map((group) => group.id)).toEqual(
+    sections.map((section) => section.id),
+  );
+
+  const h = fixture();
+  const snap = { status: "ready" as const, data: saved };
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    snapshot: () => snap,
+    subscribe: () => () => {},
+  };
+  await h.register({
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      assert(Workspace);
+      return (
+        <>
+          {first.groups.map((group) => (
+            <Workspace key={group.id} id={group.id} />
+          ))}
+        </>
+      );
+    },
+  });
+  const view = mount(h);
+  expect(view.container.querySelectorAll("[data-solo-workspace]")).toHaveLength(
+    count,
+  );
+  expect(screen.getByRole("button", { name: "Workspace 0" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: `Workspace ${count - 1}` }),
+  ).toBeVisible();
 });

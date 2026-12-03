@@ -777,13 +777,21 @@ async fn sidebar_filter_signer_checks_projection_modes_and_coordinate() {
         json!("604800"),
         json!(null),
     ] {
-        let mut invalid = payload.clone();
-        invalid["activeWindowSeconds"]["channels"] = seconds;
-        assert!(host
-            .sign_sidebar("channel-filter".into(), invalid, 100)
-            .await
-            .is_err());
+        for field in ["activeWindowSeconds", "unreadsWindowSeconds"] {
+            let mut invalid = payload.clone();
+            invalid[field] = json!({ "channels": seconds.clone() });
+            assert!(host
+                .sign_sidebar("channel-filter".into(), invalid, 100)
+                .await
+                .is_err());
+        }
     }
+    let mut unreads = payload.clone();
+    unreads["unreadsWindowSeconds"] = json!({"channels": 86400});
+    assert!(host
+        .sign_sidebar("channel-filter".into(), unreads, 100)
+        .await
+        .is_ok());
     for invalid in [
         json!({"version":1,"groups":{"channels":"recent"}}),
         json!({"version":1,"groups":{},"meta":payload["meta"]}),
@@ -951,5 +959,31 @@ fn sidebar_plugin_sort_registers_are_bounded_and_namespaced() {
     ] {
         let record = json!({"version":1,"groups":{},"pluginSort":choices});
         assert!(super::validate_sidebar_payload("channel-sort", &record).is_err());
+    }
+}
+
+#[tokio::test]
+async fn managed_consent_commit_is_fenced_by_identity_close_and_never_restores() {
+    let host = IdentityHost::fixture();
+    let owner = host.viewer().await.unwrap();
+    assert_eq!(
+        host.try_commit_managed_consent(&owner, || Ok(7)).unwrap(),
+        7
+    );
+    assert!(host
+        .try_commit_managed_consent(&"b".repeat(64), || Ok(()))
+        .is_err());
+    let guard = host.0.lock().unwrap();
+    assert!(host.try_commit_managed_consent(&owner, || Ok(())).is_err());
+    drop(guard);
+    host.close();
+    assert!(host
+        .try_commit_managed_consent::<()>(&owner, || panic!("closed identity committed"))
+        .is_err());
+    for readable in [true, false] {
+        let host = IdentityHost::fixture_without_key(readable);
+        assert!(host
+            .try_commit_managed_consent::<()>(&owner, || panic!("missing identity committed"))
+            .is_err());
     }
 }

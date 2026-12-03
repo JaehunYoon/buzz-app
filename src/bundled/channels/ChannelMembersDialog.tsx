@@ -7,6 +7,7 @@ import {
 import { useProfileGeneration } from "../../features/relay/react";
 import { agentUnavailable } from "../../features/agents/choices";
 import { archiveHides } from "../../features/relay/identity-archives";
+import { NeedsHistoryChoice } from "../../features/relay/direct-messages";
 import { Button as BaseButton } from "@base-ui/react/button";
 import referenceStyles from "../../shared/InlineReference.module.css";
 import { SEARCH_MIN_CHARS } from "../../shared/search-debounce";
@@ -51,6 +52,7 @@ import {
 import {
   matchPerson,
   matchTier,
+  peopleSearch,
   normalizeName,
 } from "../../features/search/person-match";
 import { useSearchHighlight } from "../../features/search/use-search-highlight";
@@ -62,11 +64,13 @@ import {
 } from "../../features/channel-members/administration-protocol";
 import {
   canAddMembers,
+  canAddToDirectMessage,
   canShareSoloChat,
 } from "../../features/channel-members/members";
 import { ownSolo, soloShareDisclosure } from "../../features/solo/labels";
 import { soloChatLink } from "../../features/solo/share";
 import {
+  canonicalPublicKey,
   formatPublicKey,
   publicKeyLabels,
   typedPublicKey,
@@ -119,6 +123,7 @@ import { ChannelGeneralAccess } from "./ChannelGeneralAccess";
 import { avatarMedia } from "../../shared/avatar-source";
 import { channelIcon, channelText } from "../../features/channels/channel-icon";
 import { writeClipboardText } from "../../shared/clipboard";
+import { messagePersonLink } from "../../features/direct-messages/message-person";
 
 const INVITATION_GROUP_SIZE = 4;
 const MEMBER_PAGE_SIZE = 50;
@@ -224,7 +229,7 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
 }: {
   session: RelaySession;
   channelId: string;
-  place: "chat" | "channel";
+  place: "chat" | "channel" | "DM";
   pubkey: string;
   name: string;
   /** The verified name `name` is not, shown beside it. */
@@ -433,7 +438,8 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
 });
 
 type MemberNavigation = {
-  onOpenConversation?: ((channelId: string) => boolean) | undefined;
+  /** Leaves Members for a DM, or a New message draft, by link. */
+  onOpenMessage?: ((link: string) => boolean) | undefined;
   canOpenLink?: ((target: string) => boolean) | undefined;
   onOpenLink?:
     | ((target: string, returnFocus?: HTMLElement) => boolean)
@@ -446,7 +452,7 @@ export function ChannelMembersButton({
   channelId,
   canOpenLink,
   onOpenLink,
-  onOpenConversation,
+  onOpenMessage,
   presentation,
   agents,
   communities,
@@ -513,7 +519,7 @@ export function ChannelMembersButton({
           channelId={channelId}
           canOpenLink={canOpenLink}
           onOpenLink={onOpenLink}
-          onOpenConversation={onOpenConversation}
+          onOpenMessage={onOpenMessage}
           navigator={navigator}
           communities={communities}
           signal={signal}
@@ -628,7 +634,7 @@ export function ChannelMembersDialog({
   shareLink,
   canOpenLink,
   onOpenLink,
-  onOpenConversation,
+  onOpenMessage,
   agents,
   communities,
   navigator,
@@ -803,10 +809,10 @@ export function ChannelMembersDialog({
   const [query, setQuery] = useState("");
   const [selectedIdentity, setSelectedIdentity] = useState("All");
   const [selectedAccess, setSelectedAccess] = useState("All");
-  const [soloAdditions, setSoloAdditions] = useState<
+  const [directAdditions, setDirectAdditions] = useState<
     Record<string, { pending: boolean; error?: string }>
   >({});
-  const soloPending = useRef(new Set<string>());
+  const directPending = useRef(new Set<string>());
   const additions = useSyncExternalStore(
     session.memberAdditions.subscribe,
     session.memberAdditions.snapshot,
@@ -814,10 +820,13 @@ export function ChannelMembersDialog({
   ).filter((item) => item.channelId === channelId);
   const busy = new Set([
     ...additions.filter((item) => item.pending).map((item) => item.pubkey),
-    ...Object.keys(soloAdditions).filter((key) => soloAdditions[key]?.pending),
+    ...Object.keys(directAdditions).filter(
+      (key) => directAdditions[key]?.pending,
+    ),
   ]);
   // One alert per reason: a refused team add names its members together.
-  // Solo agents join directly, one at a time, so each keeps its own Retry.
+  // Solo agents and DM additions join directly, one at a time, so each keeps
+  // its own Retry.
   const refusals = new Map<string, { error: string; keys: string[] }>();
   const refuse = (group: string, error: string, key: string) => {
     const item = refusals.get(group) ?? { error, keys: [] };
@@ -828,7 +837,7 @@ export function ChannelMembersDialog({
   if (!memberActions) {
     for (const item of additions)
       if (item.error) refuse(item.error, item.error, item.pubkey);
-    for (const [key, item] of Object.entries(soloAdditions))
+    for (const [key, item] of Object.entries(directAdditions))
       if (item.error) refuse(key, item.error, key);
   }
   const [notice, setNotice] = useState("");
@@ -883,7 +892,13 @@ export function ChannelMembersDialog({
     list.channels.find((item) => item.id === channelId) ??
     session.channels.get?.(channelId);
   const solo = channel?.channelType === "solo";
-  const place = solo ? "chat" : "channel";
+  const dm = channel?.channelType === "dm";
+  const place = solo ? "chat" : dm ? "DM" : "channel";
+  // The relay's moderation DM carries its notices; no one joins it.
+  const moderationDm =
+    dm &&
+    !!session.relayAuthor &&
+    !!channel?.members?.includes(session.relayAuthor);
   const nonMemberHeading =
     nonMemberLabel?.trim() ||
     (memberActions ? "Not yet added" : `Not in this ${place}`);
@@ -905,7 +920,11 @@ export function ChannelMembersDialog({
     ownSolo(channel, session.viewer) &&
     canShareSoloChat(session, channel) &&
     session.channelWrites.available;
-  const canAddPeople = solo ? share.eligible : canAddMembers(session, channel);
+  const canAddPeople = solo
+    ? share.eligible
+    : dm
+      ? canAddToDirectMessage(session, channel)
+      : canAddMembers(session, channel);
   const generalAccess =
     channel &&
     (solo ||
@@ -927,14 +946,15 @@ export function ChannelMembersDialog({
   // Fold the query once per render, not once per member name.
   const folded = [...normalizeName(query)];
   const nameMatches = (name: string | undefined) =>
-    !!name && matchTier(name, folded) !== undefined;
-  // Npubs of this roster: every keystroke rescans each member, and a bounded
-  // shared cache would miss on every lookup once the roster outgrows it.
+    !!name && matchTier(name, folded, peopleSearch) !== undefined;
+  // Npubs of this roster: seed the roster-local map from the shared
+  // canonicalPublicKey cache on first lookup so large rosters stay cached
+  // locally even after exceeding the shared cache's bound.
   const npubs = useMemo(() => new Map<string, string>(), []);
   const npubOf = (key: string) => {
     let npub = npubs.get(key);
     if (npub === undefined) {
-      npub = npubEncode(key);
+      npub = canonicalPublicKey(key) ?? npubEncode(key);
       npubs.set(key, npub);
     }
     return npub;
@@ -962,8 +982,8 @@ export function ChannelMembersDialog({
     changeInFlight.current = undefined;
     setChangingMember(false);
     setAgentsBusy(false);
-    setSoloAdditions({});
-    soloPending.current = new Set();
+    setDirectAdditions({});
+    directPending.current = new Set();
     messagePending.current = false;
     setOpeningMessage(false);
     setMessageError("");
@@ -1127,19 +1147,31 @@ export function ChannelMembersDialog({
     );
   // A whole key or npub, with or without `nostr:`, finds its owner.
   const typedKey = typedPublicKey(text);
+  const lowerText = text.toLowerCase();
+  const npubPossible = /^[0-9a-z]+$/.test(lowerText);
+  const hasSpace = lowerText.includes(" ");
   // Filters every roster identity using its currently available label.
-  const matches = (key: string, name: string) =>
-    !text ||
-    key === typedKey ||
-    [
-      searchProfiles.get(key)?.name,
-      searchProfiles.get(key)?.username,
-      verifiedOf(key)?.displayName,
-      verifiedOf(key)?.username,
-      verifiedOf(key)?.fullName,
-      ...(searchProfiles.get(key)?.profileNames ?? []),
-    ].some(nameMatches) ||
-    `${name} ${key} ${npubOf(key)}`.toLowerCase().includes(text.toLowerCase());
+  const matches = (key: string, lowerName: string) => {
+    if (!text || key === typedKey) return true;
+    const sp = searchProfiles.get(key);
+    if (sp) {
+      if (nameMatches(sp.name) || nameMatches(sp.username)) return true;
+      if (sp.profileNames?.some(nameMatches)) return true;
+    }
+    const verified = verifiedOf(key);
+    if (
+      verified &&
+      (nameMatches(verified.displayName) ||
+        nameMatches(verified.username) ||
+        nameMatches(verified.fullName))
+    )
+      return true;
+    if (lowerName.includes(lowerText) || key.includes(lowerText)) return true;
+    if (npubPossible) return npubOf(key).includes(lowerText);
+    if (hasSpace)
+      return `${lowerName} ${key} ${npubOf(key)}`.includes(lowerText);
+    return false;
+  };
   // People to add use the shared name rule, like the relay's people page.
   const addable = (key: string, ...names: (string | undefined)[]) =>
     key === typedKey || names.some(nameMatches);
@@ -1161,21 +1193,40 @@ export function ChannelMembersDialog({
       resolveName,
     ],
   );
+  const memberLabelsLower = useMemo(() => {
+    const lowered = new Map<string, string>();
+    for (const [key, value] of memberLabels)
+      lowered.set(key, value.toLowerCase());
+    return lowered;
+  }, [memberLabels]);
   const memberLabel = (key: string) => memberLabels.get(key) ?? label(key);
-  // Sort again only when a member or label changes, not on every render (each
-  // filter keystroke), which would re-sort a large roster. The serialized
-  // pairs are the memo key, since they change whenever either does.
-  const labelList = useMemo(
-    () => JSON.stringify([...memberLabels]),
-    [memberLabels],
-  );
-  const currentMembers = useMemo(
-    () =>
-      (JSON.parse(labelList) as [string, string][])
-        .sort(([a, x], [b, y]) => x.localeCompare(y) || a.localeCompare(b))
-        .map(([key]) => key),
-    [labelList],
-  );
+  // Sort again only when a member or label actually changes, not on every
+  // render (each filter keystroke or page change).
+  const sortedMembersRef = useRef<
+    { labels: Map<string, string>; sorted: string[] } | undefined
+  >(undefined);
+  const currentMembers = useMemo(() => {
+    const prev = sortedMembersRef.current;
+    if (prev && prev.labels.size === memberLabels.size) {
+      let same = true;
+      for (const [k, v] of memberLabels) {
+        if (prev.labels.get(k) !== v) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev.sorted;
+    }
+    const collator = new Intl.Collator();
+    const sorted = [...memberLabels.entries()]
+      .sort(
+        ([a, x], [b, y]) =>
+          collator.compare(x, y) || (a < b ? -1 : a > b ? 1 : 0),
+      )
+      .map(([key]) => key);
+    sortedMembersRef.current = { labels: memberLabels, sorted };
+    return sorted;
+  }, [memberLabels]);
   const roles = administration.authority.roles;
   const accessOf = (key: string) => accessFilterLabel(roles[key]);
   // Count once per roster or role change, not on every filter keystroke,
@@ -1235,23 +1286,25 @@ export function ChannelMembersDialog({
     memberOrder.channelId !== channelId ||
     memberOrder.refresh !== refresh ||
     memberOrder.initialLoading !== initialLoading;
-  const previousMembers = new Set(
-    memberOrder.groups.flatMap((group) => group.keys),
-  );
   const orderedGroups =
     resetOrder || !largeRoster
       ? currentGroups
       : memberOrder.memberKey !== memberKey
-        ? memberOrder.groups.map((group) => {
-            const keys = [
-              ...group.keys.filter((key) => members.has(key)),
-              ...(
-                currentGroups.find((current) => current.name === group.name)
-                  ?.keys ?? []
-              ).filter((key) => !previousMembers.has(key)),
-            ];
-            return { ...group, keys, count: keys.length };
-          })
+        ? (() => {
+            const previousMembers = new Set(
+              memberOrder.groups.flatMap((group) => group.keys),
+            );
+            return memberOrder.groups.map((group) => {
+              const keys = [
+                ...group.keys.filter((key) => members.has(key)),
+                ...(
+                  currentGroups.find((current) => current.name === group.name)
+                    ?.keys ?? []
+                ).filter((key) => !previousMembers.has(key)),
+              ];
+              return { ...group, keys, count: keys.length };
+            });
+          })()
         : memberOrder.groups;
   if (resetOrder || memberOrder.memberKey !== memberKey)
     setMemberOrder({
@@ -1262,47 +1315,56 @@ export function ChannelMembersDialog({
       initialLoading,
       groups: orderedGroups,
     });
-  // Known-archived members leave People and Agents for an Archived group
-  // after them, each keeping the order above, so archives that arrive late or
-  // members who join later still list there.
   const isArchived = (key: string) =>
     archiveHides(session.archives, key, session.viewer);
   const baseGroups = largeRoster ? orderedGroups : currentGroups;
+  // Partition archived members once per roster/archive change rather than twice
+  // per filter keystroke.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: archives and viewer are the inputs of archiveHides.
+  const partitionedGroups = useMemo(() => {
+    const archived: string[] = [];
+    const active = baseGroups.map((group) => {
+      const keys: string[] = [];
+      for (const key of group.keys) {
+        if (archiveHides(session.archives, key, session.viewer))
+          archived.push(key);
+        else keys.push(key);
+      }
+      return { name: group.name, keys };
+    });
+    return [...active, { name: "Archived", keys: archived }];
+  }, [baseGroups, archives, session.viewer]);
   // Filters every member: redo it only when the roster, the query or an input
   // of the filters changes, not on each of the several renders effects cause
   // per keystroke. `matches` reads the query, `searchProfiles`, `profiles` and
-  // `searchVerified`; `memberLabel` reads `memberLabels` (every key here is a
-  // member); `isArchived` reads `archives`; `accessOf` reads `roles`.
+  // `searchVerified`; `memberLabelsLower` holds each member's lowercased label;
+  // `accessOf` reads `roles`.
   // biome-ignore lint/correctness/useExhaustiveDependencies: listed above.
   const groups = useMemo(
     () =>
-      [
-        ...baseGroups.map((group) => ({
-          name: group.name,
-          keys: group.keys.filter((key) => !isArchived(key)),
-        })),
-        {
-          name: "Archived",
-          keys: baseGroups.flatMap((group) => group.keys.filter(isArchived)),
-        },
-      ].map((group) => ({
+      partitionedGroups.map((group) => ({
         name: group.name,
         count: group.keys.length,
-        keys: group.keys.filter(
-          (key) =>
-            matches(key, memberLabel(key)) &&
-            (accessFilter === "All" || accessOf(key) === accessFilter),
-        ),
+        keys:
+          !text && accessFilter === "All"
+            ? group.keys
+            : group.keys.filter(
+                (key) =>
+                  matches(
+                    key,
+                    memberLabelsLower.get(key) ??
+                      memberLabel(key).toLowerCase(),
+                  ) &&
+                  (accessFilter === "All" || accessOf(key) === accessFilter),
+              ),
       })),
     [
-      baseGroups,
-      archives,
-      session.viewer,
+      partitionedGroups,
       query,
       searchProfiles,
       profiles,
       searchVerified,
-      memberLabels,
+      memberLabelsLower,
       accessFilter,
       roles,
     ],
@@ -1327,14 +1389,21 @@ export function ChannelMembersDialog({
     [identityFilter, accessFilter]
       .filter((name) => name !== "All")
       .join(", ") || "All";
-  const filteredGroups = groups.filter(
-    (group) =>
-      (identityFilter === "All" || group.name === identityFilter) &&
-      group.keys.length > 0,
+  const filteredGroups = useMemo(
+    () =>
+      groups.filter(
+        (group) =>
+          (identityFilter === "All" || group.name === identityFilter) &&
+          group.keys.length > 0,
+      ),
+    [groups, identityFilter],
   );
-  const listedOrder = filteredGroups.flatMap((group) => group.keys).join("\n");
+  const listedOrder = useMemo(
+    () => filteredGroups.flatMap((group) => group.keys),
+    [filteredGroups],
+  );
   useLayoutEffect(() => {
-    listedMembers.current = listedOrder ? listedOrder.split("\n") : [];
+    listedMembers.current = listedOrder;
   }, [listedOrder]);
   const [memberPages, setMemberPages] = useState({
     text,
@@ -1663,12 +1732,12 @@ export function ChannelMembersDialog({
     (agentsSnapshot?.agents ?? []).map((agent) => [agent.pubkey, agent.name]),
   );
   const teams = (
-    solo || memberActions ? [] : (agentsSnapshot?.teams ?? [])
+    solo || dm || memberActions ? [] : (agentsSnapshot?.teams ?? [])
   ).flatMap((team) => {
     const missing = team.members.filter(
       (key) => teamNames.has(key) && !members.has(key),
     );
-    return text && missing.length && matchPerson(team.name, query)
+    return text && missing.length && matchPerson(team.name, query, peopleSearch)
       ? [{ team, missing }]
       : [];
   });
@@ -1684,18 +1753,34 @@ export function ChannelMembersDialog({
     );
   };
   // Suffix search scans the whole roster; redo it only when the keys change.
-  const keyList = [...members, ...candidates.keys()].join(":");
+  const candidateKeyList = [...candidates.keys()].join(":");
   const keys = useMemo(
-    () => publicKeyLabels(keyList ? keyList.split(":") : []),
-    [keyList],
+    () =>
+      publicKeyLabels([
+        ...members,
+        ...(candidateKeyList ? candidateKeyList.split(":") : []),
+      ]),
+    [members, candidateKeyList],
   );
   // A naming plugin is optional: same-named rows still need a visible difference.
-  const shownNames = new Map<string, number>();
-  for (const name of [
-    ...currentMembers.map(memberLabel),
-    ...visibleCandidates.map((person) => label(person.pubkey, person.name)),
-  ])
-    shownNames.set(name, (shownNames.get(name) ?? 0) + 1);
+  const baseShownNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const key of currentMembers) {
+      const name = memberLabels.get(key);
+      if (name !== undefined) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return counts;
+  }, [currentMembers, memberLabels]);
+  const shownNames = visibleCandidates.length
+    ? (() => {
+        const counts = new Map(baseShownNames);
+        for (const person of visibleCandidates) {
+          const name = label(person.pubkey, person.name);
+          counts.set(name, (counts.get(name) ?? 0) + 1);
+        }
+        return counts;
+      })()
+    : baseShownNames;
   // A confirmation can replace its Add button or retire another pending row.
   // Native replacement may fall back to the body or the dialog's focus trap.
   // Restore focus only if it was not moved to another control.
@@ -1725,6 +1810,7 @@ export function ChannelMembersDialog({
     });
     return () => cancelAnimationFrame(frame);
   }, [memberKey, offering]);
+  const [dmChoice, setDmChoice] = useState<string>();
   const changeMember = useCallback(
     async (change: MemberChange, signal: AbortSignal) => {
       if (
@@ -1772,7 +1858,7 @@ export function ChannelMembersDialog({
     [memberActions, session, channelId],
   );
   const add = useCallback(
-    async (key: string, name: string) => {
+    async (key: string, name: string, includeHistory?: boolean) => {
       const signal = lifetime.current?.signal;
       if (!signal || memberPending || (memberActions && !memberActions.canAdd))
         return;
@@ -1800,46 +1886,86 @@ export function ChannelMembersDialog({
         "channel-members",
         input.current?.value.trim().toLowerCase() ?? "",
       );
-      // A Solo owner's agents join directly; people use ordinary additions.
+      const pending = directPending.current;
+      // A Solo owner's agents and DM additions join directly; people use
+      // ordinary additions.
       const direct =
-        canAddSoloAgents &&
-        session.agentChoices
-          .snapshot()
-          .selectable.some((agent) => agent.pubkey === key);
-      const pending = soloPending.current;
+        dm ||
+        (canAddSoloAgents &&
+          session.agentChoices
+            .snapshot()
+            .selectable.some((agent) => agent.pubkey === key));
       if (direct) {
         if (pending.has(key)) return;
         pending.add(key);
-        setSoloAdditions((old) => ({ ...old, [key]: { pending: true } }));
+        setDirectAdditions((old) => ({ ...old, [key]: { pending: true } }));
       }
       try {
-        if (direct)
+        const destination = dm
+          ? await session.directMessages.add(
+              channelId,
+              [key],
+              // Only the relay knows who is an agent: it adds agents, starts
+              // a new DM for a person added to a DM of one person, and asks
+              // when a person would join this one.
+              includeHistory ?? "ask",
+              signal,
+            )
+          : channelId;
+        if (!dm && direct)
           await session.channelWrites.addAgents(
             channelId,
             [key],
             () => !signal.aborted,
           );
-        else await session.memberAdditions.add(channelId, key);
+        else if (!dm) await session.memberAdditions.add(channelId, key);
         if (!signal.aborted) {
           recordChoice(session.scope, typed, personKey(key));
           if (direct) {
-            setSoloAdditions((old) => ({ ...old, [key]: { pending: false } }));
+            setDirectAdditions((old) => ({
+              ...old,
+              [key]: { pending: false },
+            }));
             setQuery("");
             setSelectedIdentity("All");
             setSelectedAccess("All");
           }
-          setNotice(`${name}${direct ? " added." : ` is in the ${place}.`}`);
+          // Without history, or into a DM these people already have: go there.
+          if (destination !== channelId) {
+            openingDestination.current = true;
+            if (
+              onOpenMessage?.(
+                `buzz://channel/${encodeURIComponent(destination)}`,
+              )
+            ) {
+              close();
+              return;
+            }
+            openingDestination.current = false;
+          }
+          setNotice(
+            `${name}${destination !== channelId ? " is in another DM." : direct ? " added." : ` is in the ${place}.`}`,
+          );
         }
       } catch (error: unknown) {
-        if (direct && !signal.aborted)
-          setSoloAdditions((old) => ({
+        if (error instanceof NeedsHistoryChoice && !signal.aborted) {
+          // Nothing was added: they choose, then this adds with their choice.
+          setDirectAdditions((old) => {
+            const { [key]: _, ...rest } = old;
+            return rest;
+          });
+          setDmChoice(key);
+        } else if (direct && !signal.aborted)
+          setDirectAdditions((old) => ({
             ...old,
             [key]: {
               pending: false,
               error:
                 error instanceof Error
                   ? error.message
-                  : "Could not add this agent. Try again.",
+                  : dm
+                    ? "Could not add them. Try again."
+                    : "Could not add this agent. Try again.",
             },
           }));
         // Ordinary additions retain session-owned recovery.
@@ -1852,6 +1978,9 @@ export function ChannelMembersDialog({
       channelId,
       canAddSoloAgents,
       place,
+      dm,
+      onOpenMessage,
+      close,
       memberActions,
       memberPending,
       changeMember,
@@ -1920,7 +2049,7 @@ export function ChannelMembersDialog({
         !signal ||
         signal.aborted ||
         messagePending.current ||
-        !onOpenConversation ||
+        !onOpenMessage ||
         !session.directMessages.available ||
         !session.viewer ||
         key === session.viewer ||
@@ -1934,11 +2063,11 @@ export function ChannelMembersDialog({
       setOpeningMessage(true);
       setMessageError("");
       try {
-        const destination = await session.directMessages.open([key], signal);
+        const destination = await messagePersonLink(session, key, signal);
         if (signal.aborted) return;
         // The destination owns focus; closing Members must not return it to this header.
         openingDestination.current = true;
-        if (onOpenConversation(destination)) close();
+        if (onOpenMessage(destination)) close();
         else {
           openingDestination.current = false;
           setMessageError(
@@ -1962,7 +2091,7 @@ export function ChannelMembersDialog({
     },
     [
       session,
-      onOpenConversation,
+      onOpenMessage,
       close,
       profiles,
       known,
@@ -2044,7 +2173,7 @@ export function ChannelMembersDialog({
           key !== session.viewer &&
           session.viewer &&
           session.directMessages.available &&
-          onOpenConversation
+          onOpenMessage
             ? openMessage
             : undefined
         }
@@ -2060,6 +2189,7 @@ export function ChannelMembersDialog({
         }
         canAddWithRole={
           !solo &&
+          !dm &&
           session.memberAdministration.available &&
           administration.status === "ready" &&
           administration.authority.canManage &&
@@ -2470,15 +2600,17 @@ export function ChannelMembersDialog({
               !readOnlyAccess &&
               !(solo && rosterBusy) && (
                 <p className="px-control-inset text-body-sm text-subtle">
-                  {channel?.channelType === "dm"
-                    ? "DM membership cannot be changed here."
-                    : channel?.archived
-                      ? `Archived ${place}s cannot add members.`
-                      : !session.outbox?.supports(9000)
-                        ? "Adding members is unavailable in this connection."
-                        : solo
-                          ? "You cannot share this chat."
-                          : "Join this channel to add people and agents."}
+                  {moderationDm
+                    ? "People can’t be added to this DM."
+                    : dm && !channel?.archived
+                      ? "Adding people to this DM is unavailable in this connection."
+                      : channel?.archived
+                        ? `Archived ${place}s cannot add members.`
+                        : !session.outbox?.supports(9000)
+                          ? "Adding members is unavailable in this connection."
+                          : solo
+                            ? "You cannot share this chat."
+                            : "Join this channel to add people and agents."}
                 </p>
               )}
             {rosterError && (
@@ -2866,6 +2998,36 @@ export function ChannelMembersDialog({
                 onClick={() => void share.confirm()}
               >
                 Share
+              </Button>
+            </>
+          }
+        />
+      )}
+      {dmChoice && (
+        <AlertDialog
+          title={`Add ${label(dmChoice)}?`}
+          description="Include history to add them to this DM with its earlier messages."
+          onClose={() => setDmChoice(undefined)}
+          finalFocus={input}
+          actions={
+            <>
+              <Button onClick={() => setDmChoice(undefined)}>Cancel</Button>
+              <Button
+                onClick={() => {
+                  setDmChoice(undefined);
+                  void add(dmChoice, label(dmChoice), false);
+                }}
+              >
+                Start a new DM
+              </Button>
+              <Button
+                variant="prominent"
+                onClick={() => {
+                  setDmChoice(undefined);
+                  void add(dmChoice, label(dmChoice), true);
+                }}
+              >
+                Include history
               </Button>
             </>
           }

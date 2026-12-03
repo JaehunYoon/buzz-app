@@ -14,7 +14,10 @@ import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { ClaudeSettings, type ClaudeConnection } from "./ClaudeSettings";
 import { ApiKeyForm } from "../../features/settings/ApiKeyForm";
 import inlineStyles from "../../shared/InlineReference.module.css";
+import { deviceEnvNames, ownEnvNames } from "../agents/agent-env";
 import { ENV, type Spawn } from "./claude";
+import type { ClaudeNative } from "./native";
+import { PROCESS_LIMIT } from "./sessions";
 import type { ClaudeSetup } from "./setup";
 
 const NO_KEY =
@@ -35,25 +38,6 @@ export type Step = (
   label: string,
 ) => Promise<void>;
 type Env = Readonly<Record<string, string | null>>;
-
-/** Runs a `claude.sh` step; its output, or throws what it printed. */
-async function output(spawn: Spawn, id: string) {
-  let stdout = "";
-  let stderr = "";
-  const process = await spawn(id, {
-    onStdout: (text) => {
-      stdout += text;
-    },
-    onStderr: (text) => {
-      stderr += text;
-    },
-  });
-  await process.end();
-  const code = await process.exited;
-  if (code !== 0)
-    throw new Error(stderr.trim() || `${id} ended (${code ?? "stopped"}).`);
-  return stdout;
-}
 
 /** How long `claude auth status` may take; it reads only local settings. */
 const STATUS_TIMEOUT_MS = 15_000;
@@ -114,6 +98,10 @@ const nativeStore = ():
  * friction can put it first. */
 export const leadsHarnesses = false;
 
+/** Why a new protected Claude agent can't be made yet. */
+export const PROTECTED_NEEDS =
+  "Protected Claude agents need your own Claude sign-in or a saved API key. Keys on the device list don't count.";
+
 /** Claude's credentials on this computer. */
 export class ClaudeAuth {
   /** Which way this build authenticates. */
@@ -134,7 +122,10 @@ export class ClaudeAuth {
 
   private readonly store;
 
-  constructor(private readonly spawn: Spawn | undefined) {
+  constructor(
+    private readonly spawn: Spawn | undefined,
+    private readonly native?: Pick<ClaudeNative, "reviewHome">,
+  ) {
     this.store = spawn ? nativeStore() : undefined;
   }
 
@@ -171,8 +162,14 @@ export class ClaudeAuth {
   /** Whether a key was saved, as last asked: protected launches use it even
    * beside the person's own setup. */
   private keySaved = false;
+  /** Whether `owned` is the latest probe's answer, not one before a probe
+   * that failed. */
+  private ownCurrent = false;
+  /** Whether `keySaved` is an answer yet, not its starting value. */
+  private keyKnown = false;
 
-  private has() {
+  /** Whether a key is saved: the only key reviews run with. */
+  has() {
     const store = this.store;
     if (!store) return Promise.resolve(false);
     if (this.saved) return this.saved;
@@ -184,6 +181,7 @@ export class ClaudeAuth {
     };
     asking.then((saved) => {
       this.keySaved = saved;
+      this.keyKnown = true;
       if (!saved) forget();
     }, forget);
     return asking;
@@ -192,6 +190,14 @@ export class ClaudeAuth {
   /** The person's own setup, asked once until it is checked again. An
    * answer Claude could not give is not kept. A change of answer is a change
    * of credentials, so listeners are told. */
+  /** The person's own setup, or none when the host is too full to ask, as
+   * for any check that cannot make room. */
+  private settled() {
+    return this.connection().catch((error: unknown) => {
+      if (error === PROCESS_LIMIT) return undefined;
+      throw error;
+    });
+  }
   private connection() {
     const spawn = this.spawn;
     if (!spawn) return Promise.resolve(undefined);
@@ -201,12 +207,21 @@ export class ClaudeAuth {
         if (this.own === asking) {
           const changed = this.owned !== undefined && this.owned !== !!own;
           this.owned = !!own;
+          this.ownCurrent = true;
           if (changed) for (const listener of this.listeners) listener();
         }
         return own;
       },
-      () => {
-        if (this.own === asking) this.own = undefined;
+      (error: unknown) => {
+        if (this.own === asking) {
+          this.own = undefined;
+          // `owned` keeps the last answer for ordinary agents, but it is no
+          // longer current, so it can't admit a protected one.
+          this.ownCurrent = false;
+        }
+        // A full host is not a missing setup: the turn makes room and asks
+        // again.
+        if (error === PROCESS_LIMIT) throw error;
         return undefined;
       },
     );
@@ -221,13 +236,48 @@ export class ClaudeAuth {
   }
 
   /** Whether Claude can run turns: an account to show, or undefined. The
-   * person's own setup comes first, so a saved key never overrides it. */
+   * person's own setup comes first, so a key never overrides it; then the
+   * saved key, or the device list's, which ordinary agents start with. */
   async check(): Promise<Connection | undefined> {
     this.saved = undefined;
     this.own = undefined;
-    const own = await this.connection();
+    const own = await this.settled();
     if (own) return own;
-    return (await this.has()) ? {} : undefined;
+    // Asked together, so the device list adds no wait to the check.
+    const [key, device] = await Promise.all([this.has(), deviceSetsKey()]);
+    return key || device ? {} : undefined;
+  }
+
+  /** Whether a protected agent can run, as last sampled: the person's own
+   * setup or a saved key. Protected launches never get the device list, so
+   * it never counts. Undefined while either answer is unknown. */
+  get protectedEligible(): boolean | undefined {
+    if (this.keyKnown && this.keySaved) return true;
+    if (!this.ownCurrent) return undefined;
+    if (this.owned) return true;
+    return this.keyKnown ? false : undefined;
+  }
+
+  /** `protectedEligible`, asked only for answers not yet sampled, so it
+   * never starts a check over. */
+  async protectedReady() {
+    const known = this.protectedEligible;
+    if (known !== undefined) return known;
+    const quiet = () => undefined;
+    let asking = this.connection();
+    await Promise.all([asking.catch(quiet), this.has()]);
+    // A newer check under way replaced that probe: its answer is the current one.
+    while (this.own && this.own !== asking) {
+      asking = this.own;
+      await asking.catch(quiet);
+    }
+    // The current answer, never an older probe's: one a newer check replaced
+    // may have answered yes after the newer one failed.
+    const current = this.protectedEligible;
+    // An answer Claude couldn't give is unknown, never a no.
+    if (current === undefined)
+      throw new Error("Claude couldn't say whether it is set up");
+    return current;
   }
 
   /** What Settings needs, asked again: whether the person has a setup of
@@ -236,7 +286,7 @@ export class ClaudeAuth {
   private readonly credentials = async () => {
     this.saved = undefined;
     this.own = undefined;
-    const [own, key] = await Promise.all([this.connection(), this.has()]);
+    const [own, key] = await Promise.all([this.settled(), this.has()]);
     return { own: !!own, key };
   };
 
@@ -250,6 +300,7 @@ export class ClaudeAuth {
     try {
       await store.save(key);
       this.keySaved = true;
+      this.keyKnown = true;
     } finally {
       // A refused save leaves the key as it was; anything else may not.
       this.saved = undefined;
@@ -266,6 +317,7 @@ export class ClaudeAuth {
     try {
       await store.clear();
       this.keySaved = false;
+      this.keyKnown = true;
     } finally {
       this.saved = undefined;
     }
@@ -294,7 +346,8 @@ export class ClaudeAuth {
         (!args.includes("--setting-sources") || !(await this.has()));
       if (ownSetupUsable && (await this.connection()))
         return spawn(id, options);
-      if (required && !(await this.has())) throw new Error(NO_KEY);
+      if (required && !(await this.has()) && !(await agentSetsKey(options)))
+        throw new Error(NO_KEY);
       return spawn(id, {
         ...options,
         secrets: [...(options?.secrets ?? []), "anthropic-api-key"],
@@ -306,10 +359,10 @@ export class ClaudeAuth {
    * cannot write, and what they authenticate with: the key, which
    * `authorize` asks native code for. */
   async review(): Promise<Readonly<{ home: string; env: Env }>> {
-    const spawn = this.spawn;
-    if (!spawn) throw new Error("Claude reviews need the desktop app");
+    const native = this.native;
+    if (!native) throw new Error("Claude reviews need the desktop app");
     if (!(await this.has())) throw new Error(NO_KEY);
-    const home = (await output(spawn, "review")).trim();
+    const home = await native.reviewHome();
     if (!home.startsWith("/"))
       throw new Error("Claude's review folder is unreadable");
     return { home, env: {} };
@@ -337,6 +390,21 @@ export class ClaudeAuth {
       : error;
   }
 }
+
+/** Whether the device's variables set an Anthropic API key. */
+const deviceSetsKey = async () =>
+  !!(await deviceEnvNames())?.includes("ANTHROPIC_API_KEY");
+
+/** Whether the device's variables or the local agent's own set an Anthropic
+ * API key, which native code gives its `claude` in place of the saved one. */
+const agentSetsKey = async (options: Parameters<Spawn>[1]) =>
+  !!options?.secrets?.includes("agent-env") &&
+  (
+    await Promise.all([
+      deviceEnvNames(),
+      ...(options.envAgent ? [ownEnvNames(options.envAgent)] : []),
+    ])
+  ).some((names) => names?.includes("ANTHROPIC_API_KEY"));
 
 /** Whether a turn's error is Buzz's own refusal to start Claude without a
  * key, rather than anything Claude said. */

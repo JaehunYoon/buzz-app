@@ -10,6 +10,7 @@ import { objectBody } from "./body";
 import { newer, hasTag, tag, type RelayEvent } from "./events";
 import type { ChannelSummary } from "./contracts";
 import { channelIdentity } from "./channel-labels";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const names = new WeakMap<RelayEvent, string | undefined>();
 /** Display name from signed channel metadata; the content body overrides the tag. */
@@ -28,6 +29,7 @@ const noMembers: readonly string[] = Object.freeze([]);
 
 /** Distinct valid member keys of a signed roster, optionally with one role. */
 function rosterKeys(roster: RelayEvent, role?: string): readonly string[] {
+  // biome-ignore lint/plugin: signed roster members stay frozen in production; frozen arrays count as stable
   return Object.freeze(
     [
       ...new Set(
@@ -115,6 +117,8 @@ export class DiscoveryState {
   private denied = new CountedSet<string>(this.changed);
   /** Denied only because a complete read omitted them; a later one can list them again. */
   private absent = new CountedSet<string>(this.changed);
+  /** Denied by the relay's answer for the channel itself (see `revoked`). */
+  private revokedIds = new Set<string>();
   /** Fresh public resolution can restore reading while membership remains denied. */
   private confirmedPreviews = new CountedSet<string>(this.changed);
   private suspended = new CountedSet<string>(this.changed);
@@ -164,6 +168,7 @@ export class DiscoveryState {
       this.overflowRevision++;
       return false;
     }
+    this.invalidateSummary(id);
     map.set(id, event);
     this.retainedBytes = bytes;
     return true;
@@ -230,13 +235,14 @@ export class DiscoveryState {
         previous &&
         hasTag(previous, "p", this.viewer) &&
         !hasTag(event, "p", this.viewer)
-      )
+      ) {
         this.denied.add(id);
-      else if (hasTag(event, "p", this.viewer)) this.denied.delete(id);
+        this.revokedIds.add(id);
+      } else if (hasTag(event, "p", this.viewer)) this.regrant(id);
       // A signed roster without the viewer ends the start it stood in for.
       if (!hasTag(event, "p", this.viewer)) this.starting.delete(id);
     } else if (previous && !this.rosters.has(id) && this.open(id))
-      this.denied.delete(id);
+      this.regrant(id);
     if (this.authorized(id) || (event.kind === 39000 && this.open(id)))
       this.suspended.delete(id);
     if (this.metadata.has(id) && this.authorized(id)) this.starting.delete(id);
@@ -270,6 +276,23 @@ export class DiscoveryState {
     this.suspended.delete(id);
     this.confirmedPreviews.delete(id);
     this.denied.add(id);
+  }
+  private regrant(id: string) {
+    this.denied.delete(id);
+    this.revokedIds.delete(id);
+  }
+  /** `deny`, on the relay's answer for this channel itself: a denied read of
+   * it, or a removal. */
+  revoke(id: string) {
+    this.deny(id);
+    if (this.denied.has(id)) this.revokedIds.add(id);
+  }
+  /** The relay ended the viewer's access to this channel itself: it denied a
+   * read of the channel, or its roster dropped the viewer. That settles the
+   * channel without a complete roster read. Not a channel a roster read only
+   * omitted, nor one denied with every other when the roster was refused. */
+  revoked(id: string): boolean {
+    return this.revokedIds.has(id) && this.denied.has(id);
   }
   /** A CLOSED preview is unreadable pending fresh evidence, not permanently denied. */
   suspend(id: string): boolean {
@@ -355,7 +378,7 @@ export class DiscoveryState {
     if (this.denied.has(id))
       return this.confirmedPreviews.has(id) && this.open(id);
     const roster = this.rosters.get(id);
-    if (roster && hasTag(roster, "p", this.viewer)) return true;
+    if (roster && this.parse(roster).member) return true;
     return (
       this.open(id) || (!roster && !this.metadata.has(id) && !this.complete)
     );
@@ -372,19 +395,18 @@ export class DiscoveryState {
       this.canAccess(id) &&
       !this.denied.has(id) &&
       !this.cached.has(id) &&
-      (roster
-        ? hasTag(roster, "p", this.viewer)
-        : !this.complete && !this.open(id))
+      (roster ? this.parse(roster).member : !this.complete && !this.open(id))
     );
   }
   canWrite(id: string): boolean {
     return this.canParticipate(id) && this.viewerRole(id) !== "guest";
   }
   // Per signed roster event, so a large roster is not parsed, sorted and
-  // scanned for the (fixed) viewer again on every `get`.
+  // scanned for the (fixed) viewer again on every `get` or access check.
   private readonly parsed = new WeakMap<
     RelayEvent,
     {
+      member: boolean;
       members: readonly string[];
       owners: readonly string[];
       viewerRole: ChannelSummary["viewerRole"];
@@ -398,6 +420,7 @@ export class DiscoveryState {
       );
       const role = entries.length === 1 ? entries[0]?.[3] : undefined;
       parsed = {
+        member: entries.length > 0,
         members: rosterKeys(roster),
         owners: rosterKeys(roster, "owner"),
         // A contradictory guest entry cannot restore writing through another role.
@@ -417,7 +440,7 @@ export class DiscoveryState {
   }
   authorized(id: string): boolean {
     const roster = this.rosters.get(id);
-    return !this.denied.has(id) && !!roster && hasTag(roster, "p", this.viewer);
+    return !this.denied.has(id) && !!roster && this.parse(roster).member;
   }
   metadataVersion(id: string): RelayEvent | undefined {
     return this.metadata.get(id);
@@ -451,10 +474,41 @@ export class DiscoveryState {
     const event = this.metadata.get(id);
     return !!event && soloChannelMetadata(event);
   }
+  // The summary last built from a channel's signed events, keyed by its
+  // roster or else its metadata, with the access it was built for. Callers
+  // read summaries on every event batch, so an unchanged channel is not
+  // parsed again and keeps its identity.
+  private readonly summaries = new WeakMap<
+    RelayEvent,
+    {
+      joined: boolean;
+      cached: boolean;
+      summary: ChannelSummary;
+    }
+  >();
+  private invalidateSummary(id: string) {
+    // The old key can survive a metadata change or a roster omission.
+    const key = this.rosters.get(id) ?? this.metadata.get(id);
+    if (key) this.summaries.delete(key);
+  }
   get(id: string): ChannelSummary | undefined {
     const starting = this.starting.get(id);
     if (starting) return starting;
-    if (!this.canAccess(id) || (!this.authorized(id) && !this.open(id))) return;
+    if (!this.canAccess(id)) return;
+    const joined = this.authorized(id);
+    if (!joined && !this.open(id)) return;
+    const key = this.rosters.get(id) ?? this.metadata.get(id);
+    if (!key) return;
+    const cached = this.cached.has(id);
+    const last = this.summaries.get(key);
+    if (last && last.joined === joined && last.cached === cached)
+      return last.summary;
+    // Shared by every caller from now on, so no caller may change it.
+    const summary = Object.freeze(this.summarize(id));
+    this.summaries.set(key, { joined, cached, summary });
+    return summary;
+  }
+  private summarize(id: string): ChannelSummary {
     const event = this.metadata.get(id);
     // The relay tags a system roster too, so a roster that arrives before its
     // metadata (the full pass reads names later) never lists as a channel.
@@ -498,6 +552,7 @@ export class DiscoveryState {
       ...(!this.authorized(id) || this.cached.has(id) || viewerRole === "guest"
         ? { readOnly: true as const }
         : {}),
+      viewerMembership: { pubkey: this.viewer, joined: this.authorized(id) },
       ...(viewerRole ? { viewerRole } : {}),
       ...(this.cached.has(id) ? { cached: true as const } : {}),
       name: this.name(id),
@@ -545,6 +600,7 @@ export class DiscoveryState {
   clearCached() {
     for (const id of this.cached) {
       this.deny(id);
+      this.invalidateSummary(id);
       // Clearing must allow a fresh identical signed roster to regrant access.
       for (const map of [this.rosters, this.metadata, this.creations]) {
         const event = map.get(id);
@@ -565,11 +621,17 @@ export class DiscoveryState {
     });
   }
   /** Every roster channel get() serves, system channels included. Membership,
-   * not listing, decides what the device may keep. */
+   * not listing, decides what the device may keep.
+   *
+   * Invariant: every entry is a channel whose roster names the viewer, or one
+   * the viewer is starting. An open channel the viewer has not joined is
+   * served by get() alone and never enters this list or channels(). Thread
+   * tabs read any confirmed (not `cached`) listed channel on that basis, a
+   * Solo chat included, without checking its members again. */
   readable(): readonly ChannelSummary[] {
     if (this.lastReadable?.changes === this.changes)
       return this.lastReadable.channels;
-    const channels = Object.freeze(
+    const channels = freezeArray(
       [
         ...new Set([
           ...[...this.rosters.keys()].filter((id) => this.authorized(id)),

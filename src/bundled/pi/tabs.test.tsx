@@ -121,6 +121,7 @@ function fakeRuntime() {
     working: () => working,
     subscribe: () => () => {},
     channelLabel: (_agent: string, channelId: string) => labels.get(channelId),
+    readablePlaces: <T,>(_agent: string, rows: readonly T[]) => [...rows],
     subscribeChannels: (_agent: string, listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -195,9 +196,21 @@ function created(pi = fakePi(), modelAppearance?: "glass-ghost") {
 
 async function choose(label: string, option: string) {
   const user = userEvent.setup();
-  await user.click(screen.getByRole("combobox", { name: label }));
-  await user.click(await screen.findByRole("option", { name: option }));
+  if (label !== "Model") {
+    await user.click(screen.getByRole("combobox", { name: label }));
+    await user.click(await screen.findByRole("option", { name: option }));
+    return;
+  }
+  // Models are grouped by family, each in its own submenu.
+  await user.click(modelPicker());
+  const family = option.startsWith("GPT") ? "OpenAI" : "Claude";
+  (await screen.findByRole("menuitem", { name: family })).focus();
+  await user.keyboard("{ArrowRight}");
+  await user.click(await screen.findByRole("menuitemradio", { name: option }));
 }
+
+const modelPicker = (within_: ReturnType<typeof within> = screen) =>
+  within_.getByRole("button", { name: /^Model: / });
 
 const modelButton = () =>
   screen.getByRole("button", { name: /^Model: (Pi default|Choose a|GPT X)/ });
@@ -728,3 +741,47 @@ it.each([
     );
   },
 );
+
+it("describes the inherited Pi model without nesting a Pi default label", async () => {
+  created();
+  const dialog = await openChoices();
+  const picker = modelPicker(within(dialog));
+  await waitFor(() => expect(picker).toHaveTextContent("Claude X · Default"));
+  await userEvent.setup().click(picker);
+  const option = await screen.findByRole("menuitemradio", { name: "Default" });
+  expect(option).toHaveAccessibleDescription("Currently Claude X");
+  expect(option).not.toHaveTextContent("Pi default");
+});
+
+it("blocks an unsupported proposal effort and lets the owner clear it", async () => {
+  const { SettingsTab } = createTabs({
+    setup: new PiSetup(fakePi()),
+    runtime: fakeRuntime(),
+  });
+  const save = vi.fn(async () => {});
+  const user = userEvent.setup();
+  render(
+    <SettingsTab
+      agent={{
+        ...AGENT,
+        config: { ...AGENT.config, model: "claude-x", effort: "max" },
+      }}
+      save={save}
+      settingsHost={{ proposedModelOrEffort: true, pendingSave: save }}
+    />,
+  );
+  await waitFor(() => expect(modelPicker()).toHaveTextContent("Claude X"));
+  const submit = screen.getByRole("button", { name: "Save" });
+  await user.click(submit);
+  expect(
+    await screen.findByText(/Choose a thinking level this Pi model supports/),
+  ).toBeVisible();
+  expect(save).not.toHaveBeenCalled();
+  await user.click(
+    screen.getByRole("button", { name: "Clear model and thinking overrides" }),
+  );
+  await user.click(submit);
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "", effort: "" }),
+  );
+});

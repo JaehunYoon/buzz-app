@@ -6,6 +6,8 @@ import {
   parseBuzzLink,
 } from "./buzz-links";
 import { deepLinkStep } from "./deep-links";
+import { newMessageTarget } from "../channel-navigation/routes";
+import { newMessageLink } from "../direct-messages/message-person";
 
 const scope = {
   viewer: "a".repeat(64),
@@ -23,6 +25,7 @@ it("resolves the desktop channel/message alias, including UUID v7 and uppercase 
     scope,
     channelId,
     messageId: "b".repeat(64),
+    messageLink: true,
   });
   expect(
     deepLinkStep(href, {
@@ -40,6 +43,7 @@ it("recognizes the reported message link and binds it to the receiving community
     channelId: "c89a3185-29c5-40db-8284-054536d98b09",
     messageId:
       "9a77911a6e94147b1ce2cdb3c4e87046c67a29f29f3dd25626134621a5f6924b",
+    messageLink: true,
   });
   expect(buzzLinkKind(`${example}&thread=${"b".repeat(64)}`)).toBe("thread");
 });
@@ -92,6 +96,7 @@ it("ignores query parameters outside the Buzz link grammar, as the original desk
       channelId: parsed.channelId,
       messageId: parsed.messageId,
       threadRootId: thread,
+      messageLink: true,
     },
   });
   // Unknown keys are dropped with their values and repeats, wherever they sit.
@@ -195,7 +200,7 @@ it("opens Git plugin links in Settings without a community or account", () => {
     section: "plugins",
     pluginImport: { repository: pluginRepository, reference: "release/stable" },
   };
-  expect(buzzLinkKind(pluginLink)).toBe("buzz");
+  expect(buzzLinkKind(pluginLink)).toBe("plugin");
   expect(buzzLinkTarget(pluginLink, scope)).toEqual(target);
   expect(deepLinkStep(pluginLink, { selected: null })).toEqual({
     open: target,
@@ -388,6 +393,18 @@ it("parses plugin page links into a plugin target bound to the receiving communi
     scope,
   });
 });
+it("sends a link to a retired plugin id to the bundled plugin that replaced it", () => {
+  expect(
+    parseBuzzLink(
+      "buzz://plugin?id=xyz.block.community-marketplace&page=marketplace&route.slug=counter",
+    ),
+  ).toEqual({
+    format: "plugin",
+    pluginId: "buzz.community-marketplace",
+    pageId: "marketplace",
+    params: { slug: "counter" },
+  });
+});
 it("treats a plugin link that only overflows once scoped as unopenable", () => {
   const params = (last: number) =>
     [...Array(7)].map((_, i) => `&route.p${i}=${"a".repeat(1024)}`).join("") +
@@ -441,6 +458,25 @@ it.each([
 ])("rejects a malformed plugin link: %s", (href) => {
   expect(parseBuzzLink(href), href).toBeNull();
   expect(buzzLinkTarget(href, scope)).toBeNull();
+});
+it("opens a New message link as a draft to that person in the receiving community", () => {
+  const person = "a".repeat(64);
+  const href = newMessageLink(person);
+  expect(buzzLinkKind(href)).toBe("buzz");
+  expect(buzzLinkTarget(href, scope)).toEqual(
+    newMessageTarget(scope, person, expect.any(Number)),
+  );
+  for (const invalid of [
+    "buzz://dm/new",
+    "buzz://dm/new?to=",
+    "buzz://dm/new?to=not-a-key",
+    `buzz://dm/new?to=${person.toUpperCase()}`,
+    `buzz://dm/new?to=${person}&to=${person}`,
+    `buzz://dm/edit?to=${person}`,
+    `buzz://dm/new/extra?to=${person}`,
+    `buzz://dm/new?to=${person}#x`,
+  ])
+    expect(parseBuzzLink(invalid), invalid).toBeNull();
 });
 it("opens an agent card's link as Create agent on the Agents page in the receiving community", () => {
   const href = "buzz://agent/new?card=tinker&utm=qr";

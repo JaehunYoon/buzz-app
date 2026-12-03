@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { HostProcessOptions } from "../../features/host/service";
 import { ClaudeAuth } from "./auth";
 import { ENV, type Spawn } from "./claude";
+import { PROCESS_LIMIT } from "./sessions";
 
 const KEY = "sk-ant-api03-saved";
 
@@ -13,10 +14,14 @@ const state = vi.hoisted(() => ({
   saves: [] as string[],
   clears: 0,
   refusals: [] as string[],
+  /** Each local agent's own variable names (`agent_env.rs`). */
+  agentEnv: new Map<string, string[]>(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
-  invoke: async (command: string, args?: { value: string }) => {
+  invoke: async (command: string, args?: { value: string; agent?: string }) => {
+    if (command === "agent_env_status")
+      return { names: state.agentEnv.get(args?.agent ?? "") ?? [] };
     if (command === "claude_api_key_status") {
       state.asked += 1;
       return state.saved;
@@ -45,11 +50,14 @@ function store(saved = true) {
     clears: 0,
     refusals: [],
   });
+  state.agentEnv.clear();
 }
 beforeEach(() => void store());
 
-/** A host whose `claude.sh review` prints a review folder, and whose
- * `claude auth status` reports `own`, the person's own setup (signed out
+/** The host's review folder. */
+const REVIEWS = { reviewHome: async () => "/Users/me/review" };
+
+/** A host whose `claude auth status` reports `own`, the person's own setup (signed out
  * unless set); every start but that check is recorded. */
 function host(own: Record<string, unknown> = { loggedIn: false }) {
   const started: { id: string; options: HostProcessOptions | undefined }[] = [];
@@ -69,8 +77,6 @@ function host(own: Record<string, unknown> = { loggedIn: false }) {
       };
     }
     started.push({ id, options });
-    if (id === "review")
-      queueMicrotask(() => options?.onStdout?.("/Users/me/review\n"));
     return {
       write: async () => undefined,
       end: async () => undefined,
@@ -124,6 +130,83 @@ it("refuses a turn's claude without a key, but lets setup run its checks", async
   });
 });
 
+it("starts a turn's claude with no saved key when its agent's own variables set one", async () => {
+  const { spawn, started } = host();
+  store(false);
+  const agent = "a".repeat(64);
+  const other = "b".repeat(64);
+  state.agentEnv.set(agent, ["ANTHROPIC_API_KEY"]);
+  state.agentEnv.set(other, ["OTHER"]);
+  const authorized = new ClaudeAuth(spawn).authorize(spawn, true);
+  const options = { env: ENV, secrets: ["agent-env" as const] };
+  await authorized("claude", { ...options, envAgent: agent });
+  expect(started.at(-1)?.options?.envAgent).toBe(agent);
+  await expect(
+    authorized("claude", { ...options, envAgent: other }),
+  ).rejects.toThrow("Claude needs an Anthropic API key.");
+  // An inherited key is still no credential: Claude's env removes it.
+  await expect(authorized("claude", options)).rejects.toThrow(
+    "Claude needs an Anthropic API key.",
+  );
+  expect(started).toHaveLength(1);
+  // One the device list sets counts for every agent, and for the spare.
+  state.agentEnv.set("", ["ANTHROPIC_API_KEY"]);
+  await authorized("claude", { ...options, envAgent: other });
+  await authorized("claude", options);
+  expect(started).toHaveLength(3);
+  // Without own setup, each asks native for a key: its own list's, the
+  // device's, then the shared one.
+  for (const { options } of started)
+    expect(options?.secrets).toEqual(["agent-env", "anthropic-api-key"]);
+  // A launch that doesn't ask for the lists never gets that key.
+  await expect(authorized("claude", { env: ENV })).rejects.toThrow(
+    "Claude needs an Anthropic API key.",
+  );
+});
+
+it("passes a full host's refusal on, rather than taking it for no setup", async () => {
+  const { spawn, started } = host();
+  store(false);
+  let full = true;
+  const capped: Spawn = (id, options) =>
+    full ? Promise.reject(PROCESS_LIMIT) : spawn(id, options);
+  const auth = new ClaudeAuth(capped);
+  const authorized = auth.authorize(capped, true);
+  await expect(authorized("claude", { env: ENV })).rejects.toBe(PROCESS_LIMIT);
+  // Asked again once there is room, it finds no setup and no key.
+  full = false;
+  await expect(authorized("claude", { env: ENV })).rejects.toThrow(
+    "Claude needs an Anthropic API key.",
+  );
+  expect(started).toEqual([]);
+});
+
+it("reads a full host as no own setup outside a turn", async () => {
+  const capped: Spawn = () => Promise.reject(PROCESS_LIMIT);
+  const auth = new ClaudeAuth(capped);
+  // The saved key still counts, as when the setup check found none.
+  await expect(auth.check()).resolves.toEqual({});
+  store(false);
+  await expect(auth.check()).resolves.toBeUndefined();
+});
+
+it("counts a device-list key for ordinary agents, after the person's own setup", async () => {
+  store(false);
+  state.agentEnv.set("", ["ANTHROPIC_API_KEY"]);
+  await expect(new ClaudeAuth(host().spawn).check()).resolves.toEqual({});
+  // The person's own sign-in still wins: Claude starts without a key.
+  const own = host({ loggedIn: true });
+  const signedIn = new ClaudeAuth(own.spawn);
+  await expect(signedIn.check()).resolves.toEqual({});
+  expect(signedIn.usesOwnSetup).toBe(true);
+  await signedIn.authorize(own.spawn, true)("claude", { env: ENV });
+  expect(own.started).toEqual([{ id: "claude", options: { env: ENV } }]);
+  // Security reviews still need the saved key.
+  await expect(new ClaudeAuth(host().spawn).review()).rejects.toThrow();
+  state.agentEnv.clear();
+  await expect(new ClaudeAuth(host().spawn).check()).resolves.toBeUndefined();
+});
+
 it("asks again until a key is saved, then once until it is saved or checked", async () => {
   const { spawn } = host();
   store(false);
@@ -169,19 +252,19 @@ it("saves the key with native code alone and tells listeners, but not of a refus
 
 it("gives a review its own folder, the key coming from native code", async () => {
   const { spawn } = host();
-  await expect(new ClaudeAuth(spawn).review()).resolves.toEqual({
+  await expect(new ClaudeAuth(spawn, REVIEWS).review()).resolves.toEqual({
     home: "/Users/me/review",
     env: {},
   });
   store(false);
-  await expect(new ClaudeAuth(spawn).review()).rejects.toThrow(
+  await expect(new ClaudeAuth(spawn, REVIEWS).review()).rejects.toThrow(
     "Claude needs an Anthropic API key.",
   );
 });
 
 it("clears the native key, invalidates cached authorization, and notifies sessions", async () => {
   const { spawn, started } = host();
-  const auth = new ClaudeAuth(spawn);
+  const auth = new ClaudeAuth(spawn, REVIEWS);
   const told = vi.fn();
   auth.subscribe(told);
   await auth.authorize(spawn, true)("claude");
@@ -300,7 +383,7 @@ it("needs no key while the person's own setup works", async () => {
 
 it("still gives security reviews the key, in their own folder", async () => {
   const { spawn, started } = host(SIGNED_IN);
-  const auth = new ClaudeAuth(spawn);
+  const auth = new ClaudeAuth(spawn, REVIEWS);
   await auth.check();
   const review = await auth.review();
   const env = { ...ENV, CLAUDE_CONFIG_DIR: review.home };
@@ -400,4 +483,100 @@ it("points a refused own setup at the Claude CLI rather than a key", async () =>
   expect(auth.explainTurn("Error: overloaded", settings)).toBe(
     "Error: overloaded",
   );
+});
+
+it("keeps the person's own setup with a device-list key: no key is asked for", async () => {
+  const { spawn, started } = host({ loggedIn: true });
+  store(false);
+  state.agentEnv.set("", ["ANTHROPIC_API_KEY"]);
+  const authorized = new ClaudeAuth(spawn).authorize(spawn, true);
+  const agent = "a".repeat(64);
+  const options = { env: ENV, secrets: ["agent-env" as const] };
+  await authorized("claude", { ...options, envAgent: agent });
+  await authorized("claude", options);
+  expect(started.map(({ options }) => options)).toEqual([
+    { ...options, envAgent: agent },
+    options,
+  ]);
+});
+
+it("keeps protected eligibility to the person's own setup or a saved key, from the check's own answers", async () => {
+  // Only the device list: ordinary agents are ready, protected ones are not.
+  store(false);
+  state.agentEnv.set("", ["ANTHROPIC_API_KEY"]);
+  const device = host();
+  const auth = new ClaudeAuth(device.spawn);
+  expect(auth.protectedEligible).toBeUndefined();
+  await expect(auth.check()).resolves.toEqual({});
+  expect(auth.protectedEligible).toBe(false);
+  // Read from what the check sampled: no second key or own-setup ask.
+  const asked = [state.asked, device.status.asked];
+  await expect(auth.protectedReady()).resolves.toBe(false);
+  expect([state.asked, device.status.asked]).toEqual(asked);
+  // A saved key counts at once, and clearing it takes it away again.
+  await auth.save(KEY);
+  expect(auth.protectedEligible).toBe(true);
+  await auth.clear();
+  expect(auth.protectedEligible).toBe(false);
+  // The person's own setup counts without a key.
+  const own = new ClaudeAuth(host({ loggedIn: true }).spawn);
+  await own.check();
+  expect(own.protectedEligible).toBe(true);
+  // Unsampled, it asks rather than assuming either way.
+  store(true);
+  await expect(new ClaudeAuth(host().spawn).protectedReady()).resolves.toBe(
+    true,
+  );
+});
+
+it("stops admitting protected agents on the person's own setup once a fresh check of it fails", async () => {
+  store(false);
+  state.agentEnv.set("", ["ANTHROPIC_API_KEY"]);
+  const own = host({ loggedIn: true });
+  const auth = new ClaudeAuth(own.spawn);
+  await auth.check();
+  expect(auth.protectedEligible).toBe(true);
+  // Claude can't say this time: ordinary agents keep the device key...
+  own.status.own = null as never;
+  await expect(auth.check()).resolves.toEqual({});
+  // ...and the last answer, but protected admission is unknown, not yes.
+  expect(auth.usesOwnSetup).toBe(true);
+  expect(auth.protectedEligible).toBeUndefined();
+  await expect(auth.protectedReady()).rejects.toThrow();
+  // A saved key still admits it.
+  await auth.save(KEY);
+  expect(auth.protectedEligible).toBe(true);
+});
+
+it("never admits a protected agent on a probe a newer, failed check replaced", async () => {
+  store(false);
+  const answers: ((status: unknown) => void)[] = [];
+  const spawn: Spawn = async (_id, options) => {
+    let stdout = "";
+    const exited = new Promise<number>((resolve) => {
+      answers.push((status) => {
+        stdout = JSON.stringify(status);
+        options?.onStdout?.(stdout);
+        resolve(0);
+      });
+    });
+    return {
+      write: async () => undefined,
+      end: async () => undefined,
+      kill: async () => undefined,
+      exited,
+    };
+  };
+  const auth = new ClaudeAuth(spawn);
+  // Admission starts probe A; a newer check replaces it with probe B.
+  const admitted = auth.protectedReady();
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  const checked = auth.check();
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  // B can't say, then A answers yes.
+  (answers[1] as (status: unknown) => void)(null);
+  await checked;
+  (answers[0] as (status: unknown) => void)({ loggedIn: true });
+  await expect(admitted).rejects.toThrow();
+  expect(auth.protectedEligible).toBeUndefined();
 });

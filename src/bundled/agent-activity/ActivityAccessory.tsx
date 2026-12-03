@@ -1,3 +1,4 @@
+import { useChannelActivitySubscription } from "../../features/agents/use-channel-agent-activity";
 import { activityTranscript } from "../../features/agents/activity-transcript";
 import { useRecordedActivityAgents } from "../../features/conversation/typing-presentation";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -69,9 +70,19 @@ import { RemoteAgentHint } from "../../features/messages/RemoteAgentHint";
 import { remoteWorkDetail } from "../../features/agents/execution-location";
 
 const noSubscribe = () => () => {};
+const noSnapshot = () => undefined;
 export type ActivityAgents = WorkStopAgents;
 type ActivityProps = ComposerAccessoryProps & { agents?: ActivityAgents };
 const noWork: RequestWork[] = [];
+/** A settled request that stays under its message: an error, a stop, or a
+ * finished or superseded turn with a notice about how it ran. */
+const settledOutcome = ({
+  state,
+  notice,
+}: Pick<RequestWork, "state" | "notice">) =>
+  state === "error" ||
+  state === "stopped" ||
+  ((state === "done" || state === "superseded") && !!notice);
 /** Activity belongs to the exact triggering message, not the composer. Once an
  * agent has publicly replied, its outcome follows that reply instead. */
 export function ActivityAccessory(props: ActivityProps) {
@@ -104,37 +115,67 @@ export function ActivityAccessory(props: ActivityProps) {
     </>
   );
 }
+type MessageActivityProps = ActivityProps & {
+  stoppedAgent?: string;
+  threadScoped?: boolean;
+};
 /** With `stoppedAgent`, only that agent's outcome for `message`. */
-function MessageActivity(
-  props: ActivityProps & { stoppedAgent?: string; threadScoped?: boolean },
-) {
-  const { session, channelId, message, canOpen, stoppedAgent } = props;
+function MessageActivity(props: MessageActivityProps) {
+  const { session, channelId, message } = props;
   const messageId = message?.id;
-  const recorded = useRecordedActivityAgents(session, channelId, messageId);
-  // Every row mounts this; only rows with work subscribe to each activity
-  // step, profile and choice change. Others read once and wait for work.
-  const hasWork = useSyncExternalStore(session.agentActivity.subscribe, () => {
+  // Every row mounts this; only rows with work mount the part that holds the
+  // activity snapshot and subscribes to each step, profile and choice change.
+  const subscribe = useChannelActivitySubscription(
+    session.agentActivity,
+    channelId,
+  );
+  const hasWork = useSyncExternalStore(subscribe, () => {
     if (!messageId) return false;
     const work = messageWork(
-      session.agentActivity.snapshot(),
+      session.agentActivity.snapshot(channelId),
       channelId,
       messageId,
     );
     return work.live.length > 0 || work.stopped.length > 0;
   });
+  const [mounted, setMounted] = useState(hasWork);
+  if (hasWork && !mounted) setMounted(true);
+  const release = useCallback(() => setMounted(false), []);
+  return mounted ? (
+    <MessageWork
+      {...props}
+      hasWork={hasWork}
+      subscribe={subscribe}
+      onIdle={release}
+    />
+  ) : null;
+}
+/** Unmounted once idle and its leave presentation ends, so no fiber of an
+ * idle row keeps a superseded activity snapshot alive. */
+function MessageWork(
+  props: MessageActivityProps & {
+    hasWork: boolean;
+    subscribe: (listener: () => void) => () => void;
+    onIdle: () => void;
+  },
+) {
+  const { session, channelId, message, canOpen, stoppedAgent } = props;
+  const { hasWork, subscribe, onIdle } = props;
+  const messageId = message?.id;
+  const recorded = useRecordedActivityAgents(session, channelId, messageId);
   const snapshot = useSyncExternalStore(
-    hasWork ? session.agentActivity.subscribe : noSubscribe,
-    session.agentActivity.snapshot,
+    hasWork ? subscribe : noSubscribe,
+    hasWork ? () => session.agentActivity.snapshot(channelId) : noSnapshot,
   );
   const work = useMemo(
     () =>
-      messageId && hasWork
+      messageId && snapshot
         ? messageWork(snapshot, channelId, messageId)
         : { live: noWork, stopped: noWork },
-    [snapshot, channelId, messageId, hasWork],
+    [snapshot, channelId, messageId],
   );
   const entries = [...work.live, ...work.stopped].filter((entry) => {
-    const outcome = entry.state === "error" || entry.state === "stopped";
+    const outcome = settledOutcome(entry);
     return stoppedAgent
       ? outcome && entry.agent === stoppedAgent
       : !outcome || !props.repliedAgents?.includes(entry.agent);
@@ -180,22 +221,31 @@ function MessageActivity(
     const threadScoped =
       props.threadScoped ??
       (props.messageLayout === "thread" || !!message?.threadRootId);
-    if (!threadScoped) {
-      const local = (snapshot.local ?? []).filter(
+    const local = (snapshot?.local ?? []).filter(
+      (work) =>
+        work.agent === entry.agent &&
+        work.channelId === channelId &&
+        work.messageId === messageId,
+    );
+    // Live local work shows where its turn is; an outcome stays on its
+    // request, in the channel too while the request has no thread to open.
+    const outcome = settledOutcome(entry);
+    if (threadScoped && local.length && !outcome)
+      return local.some(
         (work) =>
-          work.agent === entry.agent &&
-          work.channelId === channelId &&
-          work.messageId === messageId,
+          !work.thread ||
+          work.threadRootId === (message?.threadRootId ?? messageId),
       );
+    if (!threadScoped) {
       if (local.length)
-        return local.some(
-          (work) =>
-            !work.thread &&
-            !(
-              message &&
-              message.replyCount > 0 &&
-              work.threadRootId === message.id
-            ),
+        return local.some((work) =>
+          work.thread
+            ? outcome && message?.replyCount === 0
+            : !(
+                message &&
+                message.replyCount > 0 &&
+                work.threadRootId === message.id
+              ),
         );
       const turns = activityTranscript(entry.selected.records, {
         agent: entry.agent,
@@ -237,6 +287,7 @@ function MessageActivity(
         ...(entry.step ? { step: entry.step } : {}),
         ...(entry.stoppable ? { stoppable: true } : {}),
         ...(entry.retryable ? { retryable: true } : {}),
+        ...(entry.notice ? { notice: entry.notice } : {}),
         lifecycle: entry.lifecycle,
         records: entry.selected.records,
         turns: entry.turns,
@@ -289,12 +340,14 @@ function MessageActivity(
   const bubble = (
     shown.length ? shown : (leaving ?? (ended ? retained.current : []))
   ).filter((entry) => !recorded.has(entry.agent));
+  const idle = !hasWork && !bubble.length;
+  useEffect(() => {
+    if (idle) onIdle();
+  }, [idle, onIdle]);
   if (!bubble.length) return null;
   const primary = bubble[0];
   if (!primary) return null;
-  const compact = bubble.every((entry) =>
-    ["error", "stopped"].includes(entry.state),
-  );
+  const compact = bubble.every(settledOutcome);
   return (
     <section
       ref={section}
@@ -357,6 +410,7 @@ type Entry = {
   step?: WorkStep;
   stoppable?: boolean;
   retryable?: boolean;
+  notice?: string;
   lifecycle: boolean;
   records: ReturnType<typeof activityRecords>;
   turns: readonly ActivityTurn[];
@@ -506,6 +560,7 @@ function ActivityBubble({
                 : entry.state,
           ...(entry.reason ? { error: entry.reason } : {}),
           ...(entry.step ? { step: entry.step } : {}),
+          ...(entry.notice ? { notice: entry.notice } : {}),
         })
       : entry.state === "error"
         ? "failed"
@@ -556,12 +611,13 @@ function ActivityBubble({
             />
           )}
           {entries
-            .filter((entry) => entry.state === "stopped")
+            .filter((entry) => entry.state !== "error" && settledOutcome(entry))
             .map((entry) => (
               <ActivityOutcome
                 key={entry.agent}
-                state="stopped"
+                state={entry.state}
                 name={entries.length > 1 ? entry.name : undefined}
+                notice={entry.notice}
               />
             ))}
         </span>
@@ -635,7 +691,15 @@ function ActivityBubble({
           <div key={entry.agent} className={styles.previews}>
             {compact && (
               <p className="text-body-sm">
-                {activityOutcomeReason(entry.state, entry.reason)}
+                {/* A notice says how the turn ran, kept beside its outcome. */}
+                {[
+                  entry.state === "done" || entry.state === "superseded"
+                    ? undefined
+                    : activityOutcomeReason(entry.state, entry.reason),
+                  entry.notice,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </p>
             )}
             <NavigationCard>
@@ -829,10 +893,11 @@ function ActivityBubble({
  * main's existing presentation rather than disappearing without a bubble. */
 export function ActivityTypingReplacement(props: ComposerAccessoryProps) {
   // Subscribe to which agents are replaced, not every observer frame.
-  const agents = useSyncExternalStore(
-    props.session.agentActivity.subscribe,
-    () => replacedAgents(props),
+  const subscribe = useChannelActivitySubscription(
+    props.session.agentActivity,
+    props.channelId,
   );
+  const agents = useSyncExternalStore(subscribe, () => replacedAgents(props));
   return (
     <>
       {agents
@@ -845,7 +910,7 @@ export function ActivityTypingReplacement(props: ComposerAccessoryProps) {
   );
 }
 function replacedAgents(props: ComposerAccessoryProps) {
-  const activity = props.session.agentActivity.snapshot();
+  const activity = props.session.agentActivity.snapshot(props.channelId);
   const ids = [
     ...(props.threadRootId ? [props.threadRootId] : []),
     ...(activity.local ?? [])

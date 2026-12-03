@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionUsage } from "../../features/agents/service";
-import type { HostProcessOptions } from "../../features/host/service";
 import { manifestProcesses } from "./claude-testing";
 import { readUsage, sessionUsage } from "./usage";
 
@@ -224,6 +223,23 @@ it("keeps only sessions Buzz started for this agent", () => {
   ).not.toHaveProperty("root");
 });
 
+/** The first prompt of a watch's or timer's one-off turn: it opens with no
+ * context, so nothing in the file says whose it is. */
+const timerPrompt = JSON.stringify({
+  type: "user",
+  timestamp: at(0),
+  message: { role: "user", content: "Timer: daily\n\nReport ops in #ops." },
+});
+
+it("counts a one-off turn's session only when it is recorded as the agent's", () => {
+  const file = `${timerPrompt}\n${reply(1000, "m1", usage(1, 1))}`;
+  expect(sessionUsage("s", file, new Map(), agent, false)).toBeUndefined();
+  const session = sessionUsage("s", file, new Map(), agent, false, true);
+  expect(session).toMatchObject({ id: "s", gaps: [] });
+  expect(session).not.toHaveProperty("channelId");
+  expect(session?.observations).toHaveLength(1);
+});
+
 let home: string | undefined;
 afterEach(() => {
   if (home) rmSync(home, { recursive: true, force: true });
@@ -283,6 +299,27 @@ it("finds the agent's sessions with the manifest's processes", async () => {
   ).toEqual([]);
 });
 
+it("reads the one-off turns recorded for the agent", async () => {
+  home = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  const project = join(home, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  const work = reply(1000, "m1", usage(1, 2));
+  writeFileSync(join(project, "once.jsonl"), `${timerPrompt}\n${work}`);
+  // Another agent's one-off turn in the same workspace, never recorded here.
+  writeFileSync(join(project, "theirs.jsonl"), `${timerPrompt}\n${work}`);
+  const sessions = await readUsage(
+    desktop(home),
+    "~/.buzz",
+    agent,
+    [],
+    0,
+    new AbortController().signal,
+    ["once", "gone"],
+  );
+  expect(sessions.map((session) => session.id)).toEqual(["once"]);
+  expect(sessions[0]).not.toHaveProperty("channelId");
+});
+
 /** A subagent's reply padded with `char` to about `bytes` in its file. */
 const padded = (
   ms: number,
@@ -322,15 +359,12 @@ async function readLarge(text: string) {
   writeFileSync(join(project, "one/subagents/agent-big.jsonl"), text);
   const host = desktop(home);
   const sessions = await readUsage(
-    {
-      ...host,
-      readFile: async (path) => {
-        const file = await host.readFile(path);
-        if (file.length > 1 << 20)
-          throw new Error(`${path} is larger than 50 MB`);
-        return file;
-      },
-    },
+    reading(host, async (path) => {
+      const file = await host.native.readFile(path);
+      if (file.length > 1 << 20)
+        throw new Error(`${path} is larger than 50 MB`);
+      return file;
+    }),
     "~/.buzz",
     agent,
     [],
@@ -406,14 +440,11 @@ it("reports a too-large transcript gone before its pages are read", async () => 
   writeFileSync(big, reply(1500, "s1", usage(3, 4)));
   const host = desktop(home);
   const [session] = await readUsage(
-    {
-      ...host,
-      readFile: async (path) => {
-        if (!path.includes("/subagents/")) return host.readFile(path);
-        rmSync(big);
-        throw new Error(`${path} is larger than 50 MB`);
-      },
-    },
+    reading(host, async (path) => {
+      if (!path.includes("/subagents/")) return host.native.readFile(path);
+      rmSync(big);
+      throw new Error(`${path} is larger than 50 MB`);
+    }),
     "~/.buzz",
     agent,
     [],
@@ -559,18 +590,13 @@ it("shares one listing between agents read together", async () => {
     recursive: true,
   });
   const host = desktop(home);
-  const listings: string[] = [];
-  const spawn: typeof host.spawn = (id, options) => {
-    if (id === "list") listings.push(id);
-    return host.spawn(id, options);
-  };
   const signal = new AbortController().signal;
   await Promise.all(
     [agent, other, root].map((who) =>
-      readUsage({ ...host, spawn }, "~/.buzz", who, [], 0, signal),
+      readUsage(host, "~/.buzz", who, [], 0, signal),
     ),
   );
-  expect(listings).toEqual(["list"]);
+  expect(host.native.list).toHaveBeenCalledTimes(1);
 });
 
 it("starts no more reads once the read is stopped", async () => {
@@ -590,14 +616,11 @@ it("starts no more reads once the read is stopped", async () => {
   });
   const controller = new AbortController();
   const read = readUsage(
-    {
-      ...host,
-      readFile: async (path) => {
-        const file = await host.readFile(path);
-        await held;
-        return file;
-      },
-    },
+    reading(host, async (path) => {
+      const file = await host.native.readFile(path);
+      await held;
+      return file;
+    }),
     "~/.buzz",
     agent,
     [],
@@ -634,15 +657,12 @@ it("starts no more subagent reads once the read is stopped", async () => {
   });
   const controller = new AbortController();
   const read = readUsage(
-    {
-      ...host,
-      // The session's own file reads at once; its subagents' are held.
-      readFile: async (path) => {
-        const file = await host.readFile(path);
-        if (path.includes("/subagents/")) await held;
-        return file;
-      },
-    },
+    // The session's own file reads at once; its subagents' are held.
+    reading(host, async (path) => {
+      const file = await host.native.readFile(path);
+      if (path.includes("/subagents/")) await held;
+      return file;
+    }),
     "~/.buzz",
     agent,
     [],
@@ -659,23 +679,16 @@ it("starts no more subagent reads once the read is stopped", async () => {
 });
 
 it("fails rather than undercount when a search fails partway", async () => {
-  const spawn = async (id: string, options: HostProcessOptions = {}) => {
-    if (id === "workspace") options.onStdout?.("/Users/me/.buzz\n");
-    if (id === "list") options.onStdout?.("./s.jsonl\n");
-    if (id === "starts") {
-      options.onStdout?.(`./s.jsonl:Channel: dm\n./s.jsonl:Agent: ${agent}\n`);
-      options.onStderr?.("grep: ./t.jsonl: Permission denied\n");
-    }
-    return {
-      write: async () => undefined,
-      end: async () => undefined,
-      kill: async () => undefined,
-      exited: Promise.resolve(id === "starts" ? 2 : 0),
-    };
-  };
+  const native = manifestProcesses(tmpdir());
+  native.workspace.mockResolvedValue("/Users/me/.buzz");
+  native.list.mockResolvedValue(["s.jsonl", "t.jsonl"]);
+  native.starts.mockResolvedValue({
+    found: new Map([["s.jsonl", ["Channel: dm", `Agent: ${agent}`]]]),
+    failed: new Map([["t.jsonl", "Permission denied"]]),
+  });
   await expect(
     readUsage(
-      { spawn, readFile: async () => new Uint8Array() },
+      { native },
       "~/.buzz",
       agent,
       [],
@@ -688,18 +701,57 @@ it("fails rather than undercount when a search fails partway", async () => {
 /** The manifest's processes and the app's file read, `~` being `home`;
  * `reads` collects the paths read within the project. */
 function desktop(home: string, reads: string[] = []) {
-  return {
-    spawn: manifestProcesses(home),
-    readFile: async (path: string) => {
-      reads.push(path.replace(/^~\/\.claude\/projects\/[^/]+\//, ""));
-      try {
-        return readFileSync(path.replace(/^~/, home));
-      } catch (error) {
-        // The app's wording for a missing file.
-        if ((error as { code?: string }).code === "ENOENT")
-          throw new Error(`${path}: No such file`);
-        throw error;
-      }
-    },
-  };
+  const native = manifestProcesses(home);
+  native.readFile.mockImplementation(async (path: string) => {
+    reads.push(path.replace(/^~\/\.claude\/projects\/[^/]+\//, ""));
+    try {
+      return readFileSync(path.replace(/^~/, home));
+    } catch (error) {
+      // The app's wording for a missing file.
+      if ((error as { code?: string }).code === "ENOENT")
+        throw new Error(`${path}: No such file`);
+      throw error;
+    }
+  });
+  return { native };
 }
+/** `host`, reading files with `readFile`. */
+const reading = (
+  host: ReturnType<typeof desktop>,
+  readFile: (path: string) => Promise<Uint8Array>,
+) => ({ native: { ...host.native, readFile } });
+
+it("counts a community lifetime first opened by an unaddressed wake", () => {
+  const session = sessionUsage(
+    "wake",
+    [
+      context([
+        "Scope: standalone",
+        "Session scope: community",
+        `Agent: ${agent}`,
+      ]),
+      reply(1000, "m1", usage(3, 4)),
+    ].join("\n"),
+    new Map(),
+    agent,
+    false,
+  );
+  expect(session?.observations).toHaveLength(1);
+  expect(session?.channelId).toBeUndefined();
+});
+
+it("leaves out a community session's generated title, which may describe any channel it served", () => {
+  const file = [
+    context([
+      "Scope: channel",
+      "Session scope: community",
+      "Channel: general (#chan)",
+      `Agent: ${agent}`,
+    ]),
+    reply(1000, "m1", usage(2, 10)),
+    JSON.stringify({ type: "ai-title", aiTitle: "Private DM plans" }),
+  ].join("\n");
+  const session = sessionUsage("s", file, new Map(), agent, false);
+  expect(session?.channelId).toBe("chan");
+  expect(session?.title).toBeUndefined();
+});

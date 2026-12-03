@@ -3,6 +3,7 @@ import {
   parseEntityLink,
   type EntityRoute,
 } from "../repos/routes";
+import { newMessageTarget } from "../channel-navigation/new-message-route";
 import {
   parseGitPluginSource,
   parseUrlPluginSource,
@@ -19,6 +20,7 @@ type BuzzLink =
   | { format: "plugin-install"; source: PluginLinkSource }
   | { format: "settings"; section?: string; provider?: string }
   | { format: "agent-card"; card: string }
+  | { format: "new-message"; to: string }
   | { format: "removed" }
   | { format: "entity"; route: EntityRoute }
   | {
@@ -45,6 +47,11 @@ export function isBuzzLink(href: string): boolean {
   }
 }
 
+/** Installed plugin ids that a bundled plugin replaced; mirrors `RETIRED_INSTALLS` in the plugin manager. */
+const RETIRED_PLUGIN_IDS: Readonly<Record<string, string>> = {
+  "xyz.block.community-marketplace": "buzz.community-marketplace",
+};
+
 /** `buzz://plugin?id=<plugin>[&page=<page>][&route.<key>=<value>...]`. Ids and route
  * data pass the same bounds as the navigation target they become. */
 function parsePluginLink(url: URL, href: string): BuzzLink | null {
@@ -70,7 +77,7 @@ function parsePluginLink(url: URL, href: string): BuzzLink | null {
     const target = parseOpenTarget({
       version: 1,
       kind: "plugin",
-      pluginId: id ?? "",
+      pluginId: (id !== null && RETIRED_PLUGIN_IDS[id]) || (id ?? ""),
       ...(page !== null ? { pageId: page } : {}),
       ...(params.size ? { params: Object.fromEntries(params) } : {}),
     });
@@ -192,6 +199,16 @@ export function parseBuzzLink(href: string): BuzzLink | null {
         ? { format: "agent-card", card }
         : null;
     }
+    // `buzz://dm/new?to=<pubkey>`: a New message draft addressed to them.
+    if (url.hostname === "dm") {
+      const to = url.searchParams.getAll("to");
+      const pubkey = to[0] ?? "";
+      return url.pathname === "/new" &&
+        to.length === 1 &&
+        /^[0-9a-f]{64}$/.test(pubkey)
+        ? { format: "new-message", to: pubkey }
+        : null;
+    }
     if (
       url.hostname === "project" &&
       (url.pathname === "" || url.pathname === "/")
@@ -271,6 +288,7 @@ export const settingsTarget = ({
 export function buzzLinkKind(href: string) {
   const link = parseBuzzLink(href);
   if (!link) return null;
+  if (link.format === "plugin-install") return "plugin";
   if (link.format !== "legacy") return "buzz";
   return link.threadRootId ? "thread" : link.messageId ? "message" : "channel";
 }
@@ -288,6 +306,7 @@ export function buzzLinkTarget(href: string, scope: NavigationScope) {
   if (link.format === "settings") return settingsTarget(link);
   if (link.format === "entity") return entityTarget(link.route, scope);
   if (link.format === "agent-card") return agentCardTarget(link.card, scope);
+  if (link.format === "new-message") return newMessageTarget(scope, link.to);
   if (link.format === "removed")
     return {
       version: 1,
@@ -304,6 +323,7 @@ export function buzzLinkTarget(href: string, scope: NavigationScope) {
       kind: link.format === "plugin" ? "plugin" : "conversation",
       scope,
       ...destination,
+      ...(link.format === "legacy" && link.messageId && { messageLink: true }),
     });
   } catch {
     return null;

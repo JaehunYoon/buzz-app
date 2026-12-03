@@ -21,10 +21,12 @@ import {
   nativeWriteKinds,
   verifyNativeStored,
 } from "./native";
+import { API_ACTIVE_LIMIT } from "./http-admission";
 import { keypair, message, nativeSignatureChecks, signed } from "./testing";
 import { createOutbox, type OutgoingEvent, PublishRejected } from "./outbox";
 import { createMessages } from "./messages";
 import { createRelaySession } from "./session";
+import { NeedsHistoryChoice } from "./direct-messages";
 
 const progressChannels = new Map<string, (message: unknown) => void>();
 vi.mock("@tauri-apps/api/core", () => ({
@@ -246,6 +248,33 @@ it("reads back expired delivery with strong consistency without re-signing or pu
     vi.mocked(invoke).mock.calls.some(([command]) => command === "relay_sign"),
   ).toBe(false);
 });
+it.each([
+  [undefined, undefined],
+  [["nip-cl"], undefined],
+  ["buzz-solo-member-role", undefined],
+  [["nip-cl", "buzz-solo-member-role"], true],
+])(
+  "requires an explicit NIP-11 advertisement for Solo role updates: %o",
+  async (supported_extensions, expected) => {
+    discovery = { supported_extensions };
+    expect(
+      (await connectNativeTransport(community)).memberAdministration
+        ?.soloMemberRoleUpdates,
+    ).toBe(expected);
+  },
+);
+it.each([
+  [undefined, undefined],
+  [["buzz-search-sort"], undefined],
+  ["buzz-search-from", undefined],
+  [["buzz-search-from"], true],
+])(
+  "exposes searchFrom only with an explicit buzz-search-from advertisement: %o",
+  async (supported_extensions, expected) => {
+    discovery = { supported_extensions };
+    expect((await connectNativeTransport(community)).searchFrom).toBe(expected);
+  },
+);
 it.each([
   {},
   { supported_extensions: null },
@@ -639,7 +668,7 @@ it("cancellation fences a late native response and prevents undispatched work", 
   await expect(request).rejects.toMatchObject({ name: "AbortError" });
 });
 
-it("cancelled native reads retain the six-request admission bound until IPC settles", async () => {
+it("cancelled native reads retain the request admission bound until IPC settles", async () => {
   vi.useFakeTimers();
   const transport = await connectNativeTransport(
     "https://cancelled-native.test",
@@ -656,7 +685,10 @@ it("cancelled native reads retain the six-request admission bound until IPC sett
       active--;
     }
   };
-  const controllers = Array.from({ length: 12 }, () => new AbortController());
+  const controllers = Array.from(
+    { length: API_ACTIVE_LIMIT * 2 },
+    () => new AbortController(),
+  );
   const reads = controllers.map((controller) =>
     transport
       .query([{ kinds: [0], limit: 5 }], controller.signal)
@@ -664,19 +696,25 @@ it("cancelled native reads retain the six-request admission bound until IPC sett
   );
   try {
     await vi.waitFor(() =>
-      expect(requests.filter((r) => r.path === "/query")).toHaveLength(6),
+      expect(requests.filter((r) => r.path === "/query")).toHaveLength(
+        API_ACTIVE_LIMIT,
+      ),
     );
     for (const controller of controllers) controller.abort();
     // A further request has entered the same lane, but cannot dispatch past cancelled native work.
     const last = transport.query([{ kinds: [0], limit: 5 }]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(requests.filter((r) => r.path === "/query")).toHaveLength(6);
+    expect(requests.filter((r) => r.path === "/query")).toHaveLength(
+      API_ACTIVE_LIMIT,
+    );
     gate.resolve({ body: [] });
     await last;
-    expect(requests.filter((r) => r.path === "/query")).toHaveLength(7);
+    expect(requests.filter((r) => r.path === "/query")).toHaveLength(
+      API_ACTIVE_LIMIT + 1,
+    );
     for (const error of await Promise.all(reads))
       expect(error).toMatchObject({ name: "AbortError" });
-    expect(maximum).toBe(6);
+    expect(maximum).toBe(API_ACTIVE_LIMIT);
   } finally {
     gate.resolve({ body: [] });
     await Promise.all(reads);
@@ -1026,7 +1064,7 @@ it("holds the shared admission lease until a cancelled native history request se
   const workflows = transport.workflows;
   assert.exists(workflows);
   const id = "11111111-1111-4111-8111-111111111111";
-  const pending = Array.from({ length: 6 }, () =>
+  const pending = Array.from({ length: API_ACTIVE_LIMIT }, () =>
     deferred<{
       status: number;
       headers: Record<string, string>;
@@ -1052,12 +1090,12 @@ it("holds the shared admission lease until a cancelled native history request se
   const reads = controllers.map((controller) =>
     workflows.runs(id, undefined, controller.signal),
   );
-  await vi.waitFor(() => expect(historyCalls).toHaveLength(6));
+  await vi.waitFor(() => expect(historyCalls).toHaveLength(API_ACTIVE_LIMIT));
   const outcomes = reads.map((read) => expect(read).rejects.toThrow());
   for (const controller of controllers) controller.abort();
   const query = transport.query([{ kinds: [9], limit: 1 }]);
   await Promise.resolve();
-  expect(requests).toHaveLength(1); // Discovery only; all six IPC requests still hold slots.
+  expect(requests).toHaveLength(1); // Discovery only; all IPC requests at the ceiling still hold slots.
   for (const request of pending) {
     request.resolve({
       status: 200,
@@ -1087,6 +1125,12 @@ it("advertises purpose-bound channel capabilities and gates creation on NIP-29",
   });
   expect((await connectNativeTransport(community)).writer?.kinds).toContain(
     9007,
+  );
+});
+
+it("offers pin commands without an advertisement", async () => {
+  expect((await connectNativeTransport(community)).writer?.kinds).toEqual(
+    expect.arrayContaining([40010, 40011]),
   );
 });
 
@@ -1228,6 +1272,49 @@ it("opens direct messages through a purpose-bound command and validates the resu
   ).rejects.toThrow("invalid direct message");
 });
 
+it("hands the command's refusal words to every caller as an Error, so an addition can ask", async () => {
+  const transport = await connectNativeTransport(community);
+  assert.exists(transport.openDirectMessage);
+  const channel = "11111111-1111-4111-8111-111111111111";
+  // The Tauri command rejects with a plain string.
+  vi.mocked(invoke).mockRejectedValueOnce("needs-choice: history");
+  const refusal = await transport
+    .openDirectMessage([relay.pubkey], new AbortController().signal, {
+      channelId: channel,
+      includeHistory: "ask",
+    })
+    .catch((error: unknown) => error);
+  expect(refusal).toBeInstanceOf(Error);
+  expect((refusal as Error).message).toBe("needs-choice: history");
+  const owner = createRelaySession(transport, {
+    outboxStorage: { load: () => [], save: () => {} },
+  });
+  try {
+    const { directMessages } = owner.session;
+    // The command words an old relay's refusal of "ask" as this question too.
+    vi.mocked(invoke).mockRejectedValueOnce("needs-choice: history");
+    await expect(
+      directMessages.add(
+        channel,
+        [relay.pubkey],
+        "ask",
+        new AbortController().signal,
+      ),
+    ).rejects.toBeInstanceOf(NeedsHistoryChoice);
+    vi.mocked(invoke).mockRejectedValueOnce("Couldn’t add them. Try again.");
+    await expect(
+      directMessages.add(
+        channel,
+        [relay.pubkey],
+        "ask",
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Couldn’t add them. Try again.");
+  } finally {
+    owner.dispose();
+  }
+});
+
 it("discards a pending observer decode after disconnect and reconnect", async () => {
   const sockets: Socket[] = [];
   class Socket {
@@ -1268,6 +1355,8 @@ it("discards a pending observer decode after disconnect and reconnect", async ()
     }
     return original?.(command, args);
   });
+  // Draw no reconnect spread when the authenticated connection drops.
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
   const transport = await connectNativeTransport(community);
   const observer = vi.fn();
   const traffic = transport.subscribe?.({
@@ -1344,6 +1433,7 @@ it("discards a pending observer decode after disconnect and reconnect", async ()
     expect(observer.mock.calls[0]?.[0].id).toBe(fresh.id);
   } finally {
     traffic.dispose();
+    random.mockRestore();
   }
 });
 
@@ -1461,6 +1551,7 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
       community,
       agent: agent.pubkey,
       slug: null,
+      strong: false,
       id: expect.any(String),
       onPage: null,
     });
@@ -1470,6 +1561,18 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
     entries: [],
     partial: true,
   });
+  // A check around a write asks for a read from the writer.
+  dispatch.mockImplementationOnce(async (_, args) => {
+    expect(args).toMatchObject({ slug: "mem/notes", strong: true });
+    return { entries: [], partial: false };
+  });
+  await transport.readAgentMemories?.(
+    agent.pubkey,
+    signal,
+    "mem/notes",
+    undefined,
+    true,
+  );
   await expect(
     transport.readAgentMemories?.(viewer.pubkey, signal),
   ).rejects.toThrow("Invalid memory target");
@@ -1521,6 +1624,9 @@ it("routes relay media through the authenticated native scheme only", async () =
   const media = `${community}/media/${hash}.png`;
   expect(transport.media(media)).toBe(
     `buzz-media://localhost/${encodeURIComponent(media)}`,
+  );
+  expect(transport.media(media, undefined, null)).toBe(
+    `buzz-media://localhost/${encodeURIComponent(media)}?cache=no-store`,
   );
   expect(transport.media(media, "small")).toBe(
     `buzz-media://localhost/${encodeURIComponent(`${community}/media/${hash}.thumb.webp`)}`,
@@ -1584,7 +1690,10 @@ it("uploads exact bytes natively and validates the relay descriptor", async () =
 
 it.each([
   [422, { error: "metadata forbidden" }, "metadata"],
-  [415, { error: "unsupported container" }, "rejected"],
+  [415, { error: "unsupported container" }, "type"],
+  [415, { error: "disallowed content type: application/x-msdownload" }, "type"],
+  // A refusal the relay does not name as a type is not called one.
+  [415, { error: "unsupported" }, "rejected"],
   [500, "internal error", "failed"],
 ])(
   "maps relay upload status %i to a user-facing failure",
@@ -1866,7 +1975,7 @@ it("holds native publication admission until cancelled IPC settles", async () =>
     ],
     content: "ciphertext",
   });
-  const gates = Array.from({ length: 6 }, () =>
+  const gates = Array.from({ length: API_ACTIVE_LIMIT }, () =>
     deferred<{
       status: number;
       headers: Record<string, string>;
@@ -1893,7 +2002,7 @@ it("holds native publication admission until cancelled IPC settles", async () =>
           .mock.calls.filter(
             ([command]) => command === "relay_publish_read_state",
           ),
-      ).toHaveLength(6),
+      ).toHaveLength(API_ACTIVE_LIMIT),
     );
     controllers[0]?.abort();
     const queued = readState.publish?.(event, new AbortController().signal);
@@ -1903,7 +2012,7 @@ it("holds native publication admission until cancelled IPC settles", async () =>
         .mock.calls.filter(
           ([command]) => command === "relay_publish_read_state",
         ),
-    ).toHaveLength(6);
+    ).toHaveLength(API_ACTIVE_LIMIT);
     gates[0]?.resolve({
       status: 200,
       headers: {},
@@ -1916,7 +2025,7 @@ it("holds native publication admission until cancelled IPC settles", async () =>
           .mock.calls.filter(
             ([command]) => command === "relay_publish_read_state",
           ),
-      ).toHaveLength(7),
+      ).toHaveLength(API_ACTIVE_LIMIT + 1),
     );
     await expect(queued).resolves.toBeUndefined();
   } finally {
@@ -2104,14 +2213,15 @@ it("routes member administration through the native purpose-bound writer, never 
     await expect(writer.sign(event, signal)).rejects.toThrow();
   const template = memberContract.accepted[0]?.event;
   assert.exists(template);
-  const channelTag = template.tags[0];
-  assert.exists(channelTag);
-  await expect(
-    writer.sign(
-      { ...template, tags: [channelTag, ["p", viewer.pubkey]] },
-      signal,
+  const selfTarget = {
+    ...template,
+    tags: template.tags.map((tag) =>
+      tag[0] === "p" ? ["p", viewer.pubkey] : tag,
     ),
-  ).rejects.toThrow();
+  };
+  await expect(writer.sign(selfTarget, signal)).rejects.toThrow(
+    "Invalid member administration command",
+  );
   await expect(
     writer.publish(signed(relay, template), signal),
   ).rejects.toThrow();

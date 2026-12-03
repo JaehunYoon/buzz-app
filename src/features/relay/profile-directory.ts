@@ -22,17 +22,27 @@ import {
   PROFILE_ENTRY_BYTES,
 } from "./budget";
 import type { Profile } from "./contracts";
-import type { RelayEvent } from "./events";
+import type { ReadFilter, RelayEvent } from "./events";
 import { newer } from "./events";
 import { foldProfiles } from "./profiles";
 import type { Priority, RelayReader } from "./reader";
+import { archiveHides, type IdentityArchives } from "./identity-archives";
 
 /** Shared profile reads for any feature, independent of channel history. */
 export interface ProfileQueries {
   snapshot(): ReadonlyMap<string, Profile>;
   subscribe(listener: () => void): () => void;
-  /** Fetch missing profiles; optional enrichment can yield to conversation reads. */
-  ensure(ids: readonly string[], priority?: Priority): Promise<void>;
+  /** Fetch missing profiles; optional enrichment can yield to conversation reads.
+   * A view that shows these people's statuses reads them beside the profiles.
+   * `live` marks a want that a live-delivered event raised: the first read of
+   * what is missing waits a random 0 to 2 s, and every such want in that wait
+   * shares one read, so a fleet that receives one event together does not
+   * query together. Any other ensure for a waiting identity reads at once. */
+  ensure(
+    ids: readonly string[],
+    priority?: Priority,
+    options?: { withStatuses?: boolean; live?: boolean },
+  ): Promise<void>;
   /** The winning signed kind 0 retained for one identity, for provenance checks. */
   event?(pubkey: string): RelayEvent | undefined;
   /** Identities a completed read found no profile for, until one arrives. */
@@ -79,6 +89,8 @@ export interface ProfileQueries {
 /** Authors per profile read, the reader's largest page. A page that fills it
  * may have left out authors who do have a profile. */
 const PROFILE_PAGE = 500;
+/** The longest a live-delivered want waits before its first read. */
+export const LIVE_READ_JITTER_MS = 2000;
 /** How long a released reservation holds the limit up. */
 const RELEASE_HOLD_MS = 30_000;
 
@@ -101,6 +113,14 @@ export function createProfileDirectory(
       filter: VerifiedProfileFilter,
       sink: VerifiedProfileSink,
     ): (() => void) | undefined;
+  },
+  archives?: Pick<IdentityArchives, "snapshot" | "subscribe" | "ensure">,
+  statuses?: {
+    prefetch(
+      authors: readonly string[],
+    ):
+      | { filter: ReadFilter; settle(events?: readonly RelayEvent[]): void }
+      | undefined;
   },
 ) {
   let limit = PROFILE_CACHE_BASE;
@@ -163,6 +183,10 @@ export function createProfileDirectory(
   let loaded: ReadonlySet<string> = new Set();
   let controller = new AbortController();
   let closed = false;
+  // Offline, a collision waits: a read started now could fail and stick.
+  let online = true;
+  // A collision whose archive read was skipped offline, run on reconnect.
+  let waiting = false;
   let generation = 0;
   // Verified heads arrive one relay frame at a time, and each publish refolds
   // every profile. Coalesce them to one publish per macrotask so socket frames,
@@ -239,6 +263,14 @@ export function createProfileDirectory(
    * readers, and on verified-authority and head changes for
    * `verifiedAuthority()`, `verifiedHeld()` and `verifiedRevision()`. */
   function publish(headChanged = false) {
+    // After the snapshot is out: the read's synchronous `loading` may reenter.
+    const collision = fold(headChanged);
+    waiting = collision && !online;
+    if (collision && online && archives?.snapshot().status === "idle")
+      void archives.ensure();
+  }
+  /** Publishes the snapshot; true when a verified collision wants archives. */
+  function fold(headChanged = false): boolean {
     folded = false;
     const authority = verified?.authority();
     const held = new Set(
@@ -292,29 +324,48 @@ export function createProfileDirectory(
     // Qualify all namesakes in the shared directory, including self-declared
     // names that imitate a verified name. This carries through string consumers.
     // Counted once per publish: a pairwise scan is quadratic in a large roster.
+    // An archived identity is no namesake of an active one, but keeps its own
+    // suffix beside any namesake, since it can still post.
+    const archived = (id: string) => archiveHides(archives, id, undefined);
     const verifiedNames = new Map<string, number>();
     const verifiedUsernames = new Map<string | undefined, number>();
-    for (const [, { verified, username }] of next)
+    const activeNames = new Map<string, number>();
+    const activeUsernames = new Map<string | undefined, number>();
+    const count = (
+      names: Map<string, number>,
+      usernames: Map<string | undefined, number>,
+      name: string,
+      username: string | undefined,
+    ) => {
+      names.set(name, (names.get(name) ?? 0) + 1);
+      usernames.set(username, (usernames.get(username) ?? 0) + 1);
+    };
+    for (const [id, { verified, username }] of next)
       if (verified) {
         const name = collisionName(verifiedLabel(verified, preference));
-        verifiedNames.set(name, (verifiedNames.get(name) ?? 0) + 1);
-        verifiedUsernames.set(
-          username,
-          (verifiedUsernames.get(username) ?? 0) + 1,
-        );
+        count(verifiedNames, verifiedUsernames, name, username);
+        if (!archived(id)) count(activeNames, activeUsernames, name, username);
       }
+    // Only a verified collision needs the lazy archive read; it refolds on arrival.
+    const collision =
+      [...verifiedNames.values()].some((n) => n > 1) ||
+      [...verifiedUsernames].some(([u, n]) => u !== undefined && n > 1);
     for (const [id, profile] of next) {
       const own = profile.verified ? 1 : 0;
+      // Only an active verified profile discounts archived namesakes.
+      const [names, usernames] =
+        profile.verified && !archived(id)
+          ? [activeNames, activeUsernames]
+          : [verifiedNames, verifiedUsernames];
       const duplicate =
-        (verifiedNames.get(
+        (names.get(
           collisionName(
             profile.verified
               ? verifiedLabel(profile.verified, preference)
               : profile.name,
           ),
         ) ?? 0) > own ||
-        (!!profile.verified &&
-          (verifiedUsernames.get(profile.username) ?? 0) > own);
+        (!!profile.verified && (usernames.get(profile.username) ?? 0) > own);
       if (duplicate)
         next.set(
           id,
@@ -354,11 +405,12 @@ export function createProfileDirectory(
       publishedAuthority === verified?.authority() &&
       publishedRevision === verifiedRevision
     )
-      return;
+      return collision;
     publishedVerifiedHeads = held;
     publishedAuthority = verified?.authority();
     publishedRevision = verifiedRevision;
     for (const listener of listeners) notify(listener);
+    return collision;
   }
   /** A completed read that returned no kind 0 is evidence too: the identity is known unnamed. */
   function missed(
@@ -390,13 +442,108 @@ export function createProfileDirectory(
     if (fold) folded = true;
     else for (const listener of listeners) notify(listener);
   }
+  /** Identities live events want, waiting out one shared random delay. */
+  let liveWait:
+    | {
+        ids: Set<string>;
+        statusIds: Set<string>;
+        // Claims on their statuses, so a row mounting meanwhile does not read.
+        claims: { settle(): void }[];
+        timer: ReturnType<typeof setTimeout>;
+        done: Promise<void>;
+        resolve(): void;
+        reject(reason: unknown): void;
+      }
+    | undefined;
+  /** Ends the wait and reads every queued identity within the current budget. */
+  function startLive() {
+    const wait = liveWait;
+    if (!wait) return;
+    liveWait = undefined;
+    clearTimeout(wait.timer);
+    for (const claim of wait.claims) claim.settle();
+    const ids = [...wait.ids];
+    const budget = limit;
+    const reads: Promise<void>[] = [];
+    for (let offset = 0; offset < ids.length; offset += budget)
+      reads.push(
+        ensure(
+          ids.slice(offset, offset + budget),
+          "background",
+          false,
+          wait.statusIds,
+          false,
+        ),
+      );
+    Promise.all(reads).then(() => wait.resolve(), wait.reject);
+  }
+  function cancelLive() {
+    const wait = liveWait;
+    if (!wait) return;
+    liveWait = undefined;
+    clearTimeout(wait.timer);
+    for (const claim of wait.claims) claim.settle();
+    wait.reject(new DOMException("Session closed", "AbortError"));
+  }
+  async function ensureLive(ids: readonly string[], withStatuses: boolean) {
+    if (closed) throw new DOMException("Session closed", "AbortError");
+    const unique = [...new Set(ids)];
+    if (unique.length > limit)
+      throw new Error("Profile request exceeds the directory budget");
+    const claim = withStatuses ? statuses?.prefetch(unique) : undefined;
+    const wanted = unique.some(
+      (id) =>
+        !pending.has(id) &&
+        !loaded.has(id) &&
+        !events.peek(id) &&
+        !(absent.has(id) && unnamed.has(id)),
+    );
+    // Nothing would be read: join what is pending and mark the hits used.
+    if (!wanted && !claim)
+      return ensure(unique, "background", false, withStatuses, false);
+    const queued = liveWait?.ids;
+    if (
+      queued &&
+      queued.size + unique.filter((id) => !queued.has(id)).length > limit
+    )
+      startLive();
+    if (!liveWait) {
+      let resolve!: () => void;
+      let reject!: (reason: unknown) => void;
+      const done = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      liveWait = {
+        ids: new Set(),
+        statusIds: new Set(),
+        claims: [],
+        timer: setTimeout(startLive, Math.random() * LIVE_READ_JITTER_MS),
+        done,
+        resolve,
+        reject,
+      };
+    }
+    const wait = liveWait;
+    for (const id of unique) wait.ids.add(id);
+    if (claim) {
+      for (const id of claim.filter.authors ?? []) wait.statusIds.add(id);
+      wait.claims.push(claim);
+    }
+    return wait.done;
+  }
   async function ensure(
     ids: readonly string[],
     priority: Priority = "foreground",
     refresh = false,
+    withStatuses: boolean | ReadonlySet<string> = false,
+    promote = true,
   ) {
     if (closed) throw new DOMException("Session closed", "AbortError");
     const unique = [...new Set(ids)];
+    // Someone asks for a waiting identity outside the delay: read now.
+    if (promote && liveWait && unique.some((id) => liveWait?.ids.has(id)))
+      startLive();
     if (!refresh && unique.length > limit)
       throw new Error("Profile request exceeds the directory budget");
     // A hit marks the profile recently used, so the budget evicts profiles
@@ -501,12 +648,35 @@ export function createProfileDirectory(
       for (const id of authors) pending.set(id, batch);
       waiting.add(batch.work);
     }
+    // Its own request at the names' priority, so a status answer can never
+    // cost the names; waited on so the caller can warm status images with
+    // avatars.
+    const statusAuthors =
+      withStatuses === true
+        ? unique
+        : withStatuses
+          ? unique.filter((id) => withStatuses.has(id))
+          : [];
+    // Prefetch claims one bounded filter at a time. A live wait can have
+    // collected several such claims, so keep taking pages until all are read.
+    for (let claim = statuses?.prefetch(statusAuthors); claim; ) {
+      const status = claim;
+      waiting.add(
+        reader.read([status.filter], { signal, priority }).then(
+          (events) => status.settle(events),
+          () => status.settle(),
+        ),
+      );
+      claim =
+        withStatuses === true ? undefined : statuses?.prefetch(statusAuthors);
+    }
     await Promise.all(waiting);
     // Every caller sees its names published when its ensure resolves, also
     // one that joined another caller's read.
     flush();
   }
   function clear() {
+    cancelLive();
     controller.abort();
     controller = new AbortController();
     pending.clear();
@@ -586,7 +756,14 @@ export function createProfileDirectory(
         listeners.delete(listener);
       };
     },
-    ensure,
+    ensure: (
+      ids: readonly string[],
+      priority?: Priority,
+      options?: { withStatuses?: boolean; live?: boolean },
+    ) =>
+      options?.live
+        ? ensureLive(ids, options.withStatuses === true)
+        : ensure(ids, priority, false, options?.withStatuses),
     event: (pubkey: string) => events.peek(pubkey),
     unnamed: () => unnamed,
     generation: () => generation,
@@ -616,6 +793,11 @@ export function createProfileDirectory(
     localProfiles = signature;
     publish();
   });
+  // Archiving or unarchiving refolds namesake labels. An archive notification
+  // never starts a read: a disconnect's `idle` must not read while offline.
+  const unsubscribeArchives = archives?.subscribe(() => {
+    if (!closed) fold();
+  });
   // Each reader's own choice of name for verified people refolds every label.
   const unsubscribePreference = subscribeNamePreference(() => {
     if (closed) return;
@@ -629,7 +811,9 @@ export function createProfileDirectory(
     accept,
     clear,
     connected(value: boolean) {
+      online = value;
       verified?.connected(value);
+      if (value && waiting) publish();
     },
     reconnect() {
       verified?.connected(true);
@@ -675,6 +859,7 @@ export function createProfileDirectory(
       verified?.dispose();
       unsubscribeLocal?.();
       unsubscribePreference();
+      unsubscribeArchives?.();
       clear();
       // After clear(): disposing the verified directory schedules a flush.
       clearTimeout(verifiedFlush);

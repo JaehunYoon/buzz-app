@@ -1,4 +1,6 @@
+import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { createHash } from "node:crypto";
+import { matchFilters } from "nostr-tools/filter";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,36 +11,63 @@ import { createAgentMemories } from "../../features/agents/memory";
 import {
   promptMessage,
   promptSections,
+  type TranscriptTurn,
 } from "../../features/agents/activity-transcript";
-import { pubkeyOf } from "../../features/agents/membership";
+import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
+import { withLatest } from "../../features/agents/TranscriptPanel";
 import { ownerReads } from "../../features/agents/reads";
 import { localStore } from "../../features/agents/state";
+import {
+  PROMPTS_BUDGET,
+  sessionPrompts,
+} from "../../features/agents/session-prompts";
 import type {
   Agent,
   AgentHandle,
   Delivery,
 } from "../../features/agents/service";
 import type { Host } from "../../features/host/service";
+import { VECTOR_PROFILE } from "../../features/agents/gateway/vectors";
+import { ELSEWHERE, PROTECTED, UNAPPLIED } from "./attribution";
 import type { AgentProtection } from "../../features/agent-protection/service";
 import type {
   EventData,
   RelayEvent,
   ReadFilter,
 } from "../../features/relay/events";
-import { eventDto } from "../../features/relay/events";
-import { keypair, signed } from "../../features/relay/testing";
 import type { RelayData } from "../../features/relay/service";
 import {
   createToolOperation,
   type AgentToolAuthority,
 } from "../../features/agents/tool-operation";
 import type { MemoryEntry } from "../../features/agents/memory";
-import { CLAUDES, type FakeClaude, fakeSpawn, flush } from "./claude-testing";
-import { RESUMED_PROMPT, TOP_LEVEL_PROMPT } from "../../buzz-mcp/prompt";
+import {
+  STANDALONE_PREFIX,
+  standaloneSessions,
+} from "../../features/agents/standalone-sessions";
+import {
+  CLAUDES,
+  type FakeClaude,
+  fakeSpawn,
+  flush,
+  fsHost,
+  nativeFor,
+} from "./claude-testing";
+import { tmpdir } from "node:os";
+import {
+  RESUMED_PROMPT,
+  TOP_LEVEL_MENTION_PROMPT,
+  TOP_LEVEL_PROMPT,
+} from "../../buzz-mcp/prompt";
 import { ClaudeRuntime, config, DEFAULT_CONFIG, modelName } from "./runtime";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
-import { AgentSessions, localSessions } from "./sessions";
-import { BASE_PROMPT } from "../../features/agent-harness/base-prompt";
+import {
+  AgentSessions,
+  localSessions,
+  PROCESS_LIMIT,
+  withRoom,
+} from "./sessions";
+import { composeBase } from "../../features/agent-harness/sections/compose";
 import {
   assignConversationFolder,
   conversationKey,
@@ -54,8 +83,41 @@ vi.mock("@tauri-apps/api/core", async (actual) => ({
   invoke: native.invoke,
 }));
 
+/** Transcript reads a test answers itself; others read as they do. */
+const transcriptReads = vi.hoisted(() => ({
+  full: undefined as undefined | (() => Promise<unknown>),
+  latest: undefined as undefined | (() => Promise<unknown>),
+}));
+vi.mock("./transcript", async (actual) => {
+  const real = await actual<typeof import("./transcript")>();
+  return {
+    ...real,
+    readTranscript: ((...args: Parameters<typeof real.readTranscript>) =>
+      transcriptReads.full?.() ??
+      real.readTranscript(...args)) as typeof real.readTranscript,
+    readLatestTurns: ((...args: Parameters<typeof real.readLatestTurns>) =>
+      transcriptReads.latest?.() ??
+      real.readLatestTurns(...args)) as typeof real.readLatestTurns,
+  };
+});
+const env = vi.hoisted(() => ({
+  own: new Map<string, boolean | undefined>(),
+  gate: undefined as Promise<void> | undefined,
+  asked: 0,
+}));
+vi.mock("../agents/agent-env", () => ({
+  hasOwnEnv: async (agent: string) => {
+    env.asked++;
+    await env.gate;
+    return env.own.has(agent) ? env.own.get(agent) : false;
+  },
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
+  transcriptReads.full = undefined;
+  transcriptReads.latest = undefined;
+  env.own.clear();
 });
 
 const self = "c".repeat(64);
@@ -98,12 +160,27 @@ function setup(
     nativeHistory?: readonly unknown[];
     /** Raw text after the history, as a line Claude is still writing. */
     nativeTail?: string;
+    /** Each Claude process's own settings env. */
+    env?: Record<string, string>;
+    /** The agent's route for a session control. */
+    gatewayRoute?: ConstructorParameters<typeof ClaudeRuntime>[14];
     resolveDirectory?: Host["resolveDirectory"];
+    /** Claude processes the host runs at once before it refuses one, as it
+     * refuses past its limit on all plugins' processes. */
+    claudeLimit?: number;
+    /** What an earlier run of the app saved, and the Claude sessions it
+     * can resume: shared with that run's setup. */
+    data?: Map<string, string>;
+    known?: Set<string>;
   }> = {},
 ) {
-  const fake = fakeSpawn();
+  const fake = fakeSpawn(options.known, options.env);
+  const running = new Set<FakeClaude>();
   const transcriptReaders: { options: unknown }[] = [];
+  /** Every start asked for, in order. */
+  const spawns: [string, Parameters<typeof fake.spawn>[1]][] = [];
   const spawn: typeof fake.spawn = async (id, spawnOptions) => {
+    spawns.push([id, spawnOptions]);
     await options.starting;
     if (options.nativeHistory && id === "transcript-protected") {
       transcriptReaders.push({ options: spawnOptions });
@@ -153,15 +230,45 @@ function setup(
         kill: async () => {},
       } as unknown as Awaited<ReturnType<typeof fake.spawn>>;
     }
-    const process = fake.spawn(id, spawnOptions);
+    // Like the host, a process holds its place until it exits.
+    if (
+      options.claudeLimit !== undefined &&
+      CLAUDES.has(id) &&
+      running.size >= options.claudeLimit
+    )
+      throw "Too many processes are running";
+    const process = await fake.spawn(id, spawnOptions);
     const started = fake.processes.at(-1);
     if (options.hold && started) started.hold = true;
+    if (started && CLAUDES.has(id)) {
+      running.add(started);
+      void process.exited.finally(() => running.delete(started));
+    }
     return process;
   };
+  // The host's typed calls: the workspace resolves to /Users/me/.buzz and a
+  // session's saved title is its only file.
+  const native = nativeFor({
+    ...fsHost(tmpdir()),
+    resolveDirectory: async (path) => {
+      // Claude's own folders hold no history here.
+      if (path.startsWith("~/.claude"))
+        throw new Error(`Could not find ${path}`);
+      return "/Users/me/.buzz";
+    },
+    readFile: async () =>
+      Buffer.from(
+        options.title
+          ? `${JSON.stringify({ type: "ai-title", aiTitle: options.title })}\n`
+          : "",
+      ),
+    envPresent: () => fake.inheritedHeaders(),
+  });
   const host = {
     spawn,
     request: vi.fn(),
     resolveDirectory: options.resolveDirectory,
+    native,
   } as unknown as Host;
   const read = vi.fn(async (_filters: readonly ReadFilter[]) => thread);
   const memoryRead = vi.fn(
@@ -218,7 +325,7 @@ function setup(
       scope: `https://agent.example:${alice}`,
     }),
   } as unknown as RelayData;
-  const data = new Map<string, string>();
+  const data = options.data ?? new Map<string, string>();
   const storage = localStore({
     get length() {
       return data.size;
@@ -245,6 +352,14 @@ function setup(
     config,
     () => added,
     options.repositories,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    options.gatewayRoute,
   );
   const published: { kind: number; content: string; tags: string[][] }[] = [];
   const publish = vi.fn(async (template: (typeof published)[number]) => {
@@ -317,14 +432,16 @@ function setup(
       interruptible,
       ...(options.named ? { named: options.named } : {}),
       ...picks,
-      // The host's answer, as it is when asked.
-      current: () =>
-        trigger.type === "mention" ||
-        trigger.type === "plugin" ||
-        trigger.type === "attention" ||
-        (attention.on &&
-          objects.get(trigger.slug)?.enabled === true &&
-          !stale.has(trigger.slug)),
+      // The host's answer, as it is when asked, unless the test gives one.
+      current:
+        picks.current ??
+        (() =>
+          trigger.type === "mention" ||
+          trigger.type === "plugin" ||
+          trigger.type === "attention" ||
+          (attention.on &&
+            objects.get(trigger.slug)?.enabled === true &&
+            !stale.has(trigger.slug))),
     } as unknown as Delivery;
     if (
       trigger.type === "mention" ||
@@ -348,7 +465,9 @@ function setup(
     fake.processes.filter((process) => CLAUDES.has(process.id));
   return {
     runtime,
+    native,
     transcriptReaders,
+    spawns,
     added,
     deliver,
     published,
@@ -358,6 +477,7 @@ function setup(
     memoryRead,
     core,
     data,
+    storage,
     agent,
     workingUntil,
     interruptible,
@@ -368,7 +488,7 @@ function setup(
   };
 }
 
-it("names each saved session's channel as the community lists it", () => {
+it("names each saved session's channel as the community lists it, and omits one it does not", () => {
   const { runtime, data } = setup();
   const saved = localSessions(
     localStore({
@@ -380,7 +500,11 @@ it("names each saved session's channel as the community lists it", () => {
   );
   saved.set(channel, { id: "s1", seen: 100, at: 5 });
   saved.set("chan-gone/root-1", { id: "s2", seen: 100, at: 3 });
-  expect(runtime.conversations(self)).toEqual([
+  // Internal consumers keep every saved session; the owner sees only theirs.
+  expect(runtime.conversations(self).map(({ sessionId }) => sessionId)).toEqual(
+    ["s1", "s2"],
+  );
+  expect(runtime.ownerConversations(self)).toEqual([
     {
       key: channel,
       agent: self,
@@ -389,14 +513,6 @@ it("names each saved session's channel as the community lists it", () => {
       name: "general",
       channelType: "stream",
       at: 5,
-    },
-    {
-      key: "chan-gone/root-1",
-      agent: self,
-      sessionId: "s2",
-      channelId: "chan-gone",
-      root: "root-1",
-      at: 3,
     },
   ]);
 });
@@ -426,14 +542,218 @@ it("hands a mention to its thread's session", async () => {
       content: "Build is red",
     }),
   );
-  expect(prompt).toContain(`Request: ${quoted("@Claude can you look?")}`);
+  expect(prompt).not.toContain("\nRequest: ");
   expect(promptContent(prompt)).toBe("@Claude can you look?");
   expect(prompt).not.toContain(RESUMED_PROMPT);
   // The process holds no key: it acts through the tools.
   expect(claude?.options).not.toHaveProperty("agent");
   expect(claude?.options.args).toContain("--mcp-config");
   expect(claude?.options.cwd).toBe("~/.buzz");
+  // It runs the agent, so it asks for the agent environment variables.
+  expect(claude?.options.secrets).toEqual(["agent-env"]);
   expect(published).toEqual([]);
+});
+
+const threadMention = (id: string, created_at: number) => {
+  const root = message(`root-${id}`, `Topic ${id}`);
+  return [
+    root,
+    message(`mention-${id}`, "@Claude can you look?", {
+      created_at,
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    }),
+  ] as const;
+};
+
+it("stops an idle conversation's process when the host runs no more", async () => {
+  const [rootA, a] = threadMention("a", 110);
+  const [rootB, b] = threadMention("b", 120);
+  const { deliver, claudes } = setup([rootA, a, rootB, b], {
+    claudeLimit: 1,
+  });
+  await deliver({ type: "mention", event: a });
+  await flush(10);
+  const [idle] = claudes();
+  await deliver({ type: "mention", event: b });
+  await flush(10);
+  expect(idle?.killed).toBe(true);
+  const next = claudes().at(-1);
+  expect(next).not.toBe(idle);
+  expect(next?.prompts[0]).toContain(b.id);
+});
+
+it("stops the next idle conversation's process when a stopped one never exits", async () => {
+  vi.useFakeTimers();
+  try {
+    const [rootA, a] = threadMention("a", 110);
+    const [rootB, b] = threadMention("b", 120);
+    const [rootC, c] = threadMention("c", 130);
+    const { deliver, claudes } = setup([rootA, a, rootB, b, rootC, c], {
+      claudeLimit: 2,
+    });
+    await deliver({ type: "mention", event: a });
+    await deliver({ type: "mention", event: b });
+    await vi.advanceTimersByTimeAsync(0);
+    const [stuck, idle] = claudes();
+    // Its output stays held open, so the host never reports its exit.
+    if (stuck) stuck.exitOnKill = false;
+    const answered = deliver({ type: "mention", event: c });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stuck?.killed).toBe(true);
+    expect(idle?.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await answered;
+    expect(idle?.killed).toBe(true);
+    expect(claudes().at(-1)?.prompts[0]).toContain(c.id);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops reclaiming idle conversations when the pending turn is interrupted", async () => {
+  vi.useFakeTimers();
+  const [rootA, a] = threadMention("cancel-a", 110);
+  const [rootB, b] = threadMention("cancel-b", 120);
+  const [rootC, c] = threadMention("cancel-c", 130);
+  const f = setup([rootA, a, rootB, b, rootC, c], { claudeLimit: 2 });
+  const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+  try {
+    await f.deliver({ type: "mention", event: a });
+    await f.deliver({ type: "mention", event: b });
+    await vi.advanceTimersByTimeAsync(0);
+    const [stuck, idle] = f.claudes();
+    if (!stuck || !idle) throw new Error("Expected two idle conversations");
+    stuck.exitOnKill = false;
+    await f.deliver({ type: "mention", event: c });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stuck.killed).toBe(true);
+    expect(idle.killed).toBe(false);
+    const stopped = f.runtime.session(
+      agent,
+      { channelId: channel, root: c.id },
+      "interrupt",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await stopped;
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    expect(idle.killed).toBe(false);
+    expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(2);
+  } finally {
+    for (const process of f.claudes()) process.exit(null);
+    f.runtime.dispose();
+    vi.useRealTimers();
+  }
+});
+
+/** Holds the next spawn, as the host prepares it, until refused. */
+const heldSpawn = (f: ReturnType<typeof setup>) => {
+  let refuse: (() => void) | undefined;
+  vi.spyOn(f.fake, "spawn").mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        refuse = () => reject(PROCESS_LIMIT);
+      }),
+  );
+  return () => refuse;
+};
+
+it("moves past a spare still starting once its wait runs out", async () => {
+  vi.useFakeTimers();
+  const [root, a] = threadMention("a", 110);
+  const f = setup([root, a]);
+  const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+  let refuse: (() => void) | undefined;
+  try {
+    await f.deliver({ type: "mention", event: a });
+    await vi.advanceTimersByTimeAsync(0);
+    const [idle] = f.claudes();
+    const held = heldSpawn(f);
+    f.runtime.sync([agent]);
+    await vi.advanceTimersByTimeAsync(0);
+    refuse = held();
+    expect(refuse).toBeTypeOf("function");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const room = f.runtime.room();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await room;
+    }
+    expect(idle?.killed).toBe(true);
+  } finally {
+    refuse?.();
+    await vi.advanceTimersByTimeAsync(0);
+    for (const process of f.claudes()) process.exit(null);
+    f.runtime.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+  }
+});
+
+it("stops no conversation for a wait that ran out after its caller gave up", async () => {
+  vi.useFakeTimers();
+  const [root, a] = threadMention("a", 110);
+  const f = setup([root, a]);
+  const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+  let refuse: (() => void) | undefined;
+  try {
+    await f.deliver({ type: "mention", event: a });
+    await vi.advanceTimersByTimeAsync(0);
+    const [idle] = f.claudes();
+    if (idle) idle.exitOnKill = false;
+    const held = heldSpawn(f);
+    f.runtime.sync([agent]);
+    await vi.advanceTimersByTimeAsync(0);
+    refuse = held();
+    let wanted = true;
+    const settled = withRoom(
+      async () => {
+        throw PROCESS_LIMIT;
+      },
+      () => f.runtime.room(),
+      () => wanted,
+    )("claude").then(
+      () => "started",
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    wanted = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await settled).toBe(PROCESS_LIMIT);
+    // Only now is the spare refused, after its caller has finished.
+    refuse?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(idle?.killed).toBe(false);
+  } finally {
+    refuse?.();
+    await vi.advanceTimersByTimeAsync(0);
+    for (const process of f.claudes()) process.exit(null);
+    f.runtime.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+  }
+});
+
+it("leaves a working conversation running and refuses the new one when none is idle", async () => {
+  const [rootA, a] = threadMention("a", 110);
+  const [rootB, b] = threadMention("b", 120);
+  const { deliver, claudes } = setup([rootA, a, rootB, b], {
+    claudeLimit: 1,
+    hold: true,
+  });
+  void deliver({ type: "mention", event: a });
+  await flush(10);
+  const [working] = claudes();
+  expect(working?.prompts).toHaveLength(1);
+  const refused = deliver({ type: "mention", event: b });
+  await flush(10);
+  expect(working?.killed).toBe(false);
+  expect(claudes()).toHaveLength(1);
+  working?.finish();
+  await refused;
 });
 
 it("shares projected native history with incoming and combined action reviews", async () => {
@@ -921,7 +1241,7 @@ it("gives each turn of a kept session the plugins' instructions as they are now"
   expect(second).toContain("Run dibs_watch first.");
   expect(second).not.toContain("Run dibs_check first.");
   expect(third).not.toContain("<plugin-instructions");
-  expect(BASE_PROMPT).toContain(
+  expect(composeBase({ scope: "thread" }).text).toContain(
     "a turn without any means no plugin instructions apply now",
   );
 });
@@ -1150,6 +1470,84 @@ it("refuses a synced effort its model lacks, but lets a busy turn take a steer",
   expect(prompts()).toBe(2);
   runtime.dispose();
 });
+it("keeps steering a busy turn's effort through a follow-up without a pick", async () => {
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const reply = (id: string) =>
+    message(id, "@Claude also", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+  const { runtime, claudes, agent } = setup([root, reply("3"), reply("4")], {
+    hold: true,
+  });
+  const run = (event: typeof root, effort?: string) =>
+    runtime.run({
+      trigger: { type: "mention", event },
+      channelId: channel,
+      agent,
+      config: DEFAULT_CONFIG,
+      ...(effort ? { effort } : {}),
+      signal: new AbortController().signal,
+      workingUntil: () => {},
+    } as unknown as Delivery);
+  const prompts = () =>
+    claudes().reduce((sum, process) => sum + process.prompts.length, 0);
+  await run(root, "high");
+  await flush(10);
+  expect(prompts()).toBe(1);
+  await run(reply("3"));
+  await flush(10);
+  expect(prompts()).toBe(2);
+  await run(reply("4"), "high");
+  await flush(10);
+  expect(prompts()).toBe(3);
+  expect(claudes()).toHaveLength(1);
+  runtime.dispose();
+});
+it("steers a follow-up's own effort into a busy turn", async () => {
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const reply = message("3", "@Claude lower", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const { runtime, claudes, agent } = setup([root, reply], { hold: true });
+  const run = (event: typeof root, effort: string) =>
+    runtime.run({
+      trigger: { type: "mention", event },
+      channelId: channel,
+      agent,
+      config: DEFAULT_CONFIG,
+      effort,
+      signal: new AbortController().signal,
+      workingUntil: () => {},
+    } as unknown as Delivery);
+  const prompts = () =>
+    claudes().reduce((sum, process) => sum + process.prompts.length, 0);
+  await run(root, "high");
+  await flush(10);
+  expect(prompts()).toBe(1);
+  await run(reply, "low");
+  await flush(10);
+  expect(prompts()).toBe(2);
+  expect(claudes()).toHaveLength(1);
+  runtime.dispose();
+});
 it("checks a synced effort when a saved session resumes or a folder change relaunches it", async () => {
   const mention = (id: string, resumed?: boolean) => ({
     type: "mention" as const,
@@ -1321,6 +1719,70 @@ it("puts the agent's teams in its system prompt, resuming idle sessions when the
   runtime.dispose();
 });
 
+it("refreshes core memory after a queued community wake acquires ownership", async () => {
+  const f = setup([], { hold: true });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  f.core.mockResolvedValue("OLD_CORE");
+  await f.deliver(
+    { type: "mention", event: message("1", "active") },
+    { config },
+  );
+  await vi.waitFor(() =>
+    expect(f.claudes().find((p) => p.prompts.length)).toBeDefined(),
+  );
+  const first = f.claudes().find((p) => p.prompts.length);
+  if (!first) throw new Error("Missing active worker");
+  const read = vi.fn(async () => "OLD_CORE");
+  f.core.mockImplementation(read);
+  const wake = f.runtime.runOnce({
+    delivery: { agent: f.agent, config, current: () => true },
+    key: "queued",
+    signal: new AbortController().signal,
+    prompt: async () => "queued wake",
+  } as unknown as Parameters<typeof f.runtime.runOnce>[0]);
+  try {
+    await flush(10);
+    f.core.mockResolvedValue("NEW_CORE");
+    first.finish();
+    await vi.waitFor(() =>
+      expect(f.claudes().flatMap((p) => p.prompts)).toContainEqual(
+        expect.stringContaining("queued wake"),
+      ),
+    );
+    const current = f
+      .claudes()
+      .find((p) => p.prompts.some((text) => text.includes("queued wake")));
+    if (!current) throw new Error("Missing queued wake worker");
+    expect(systemPromptOf(current)).toContain("NEW_CORE");
+    current.finish();
+    await wake;
+  } finally {
+    for (const p of f.claudes()) p.finish();
+    await wake;
+    f.runtime.dispose();
+  }
+});
+
+it("tells a thread's session and a timer's run what each one is", async () => {
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const { deliver, claudes } = setup([root]);
+  const prompted = () => claudes().filter((process) => process.prompts.length);
+  await deliver({ type: "mention", event: root });
+  await flush(10);
+  await deliver(timer("daily", "ops"));
+  await flush(10);
+  const [thread, standalone] = prompted();
+  expect(systemPromptOf(thread)).toContain("This session is one thread");
+  expect(systemPromptOf(standalone)).toContain(
+    "This run joins no conversation",
+  );
+});
+
 it("runs a timer on the core memory as it is then, after an ordinary turn read it", async () => {
   const root = message("2", "@Claude hi", {
     tags: [
@@ -1372,6 +1834,165 @@ it("resumes an idle session on the agent's new core memory", async () => {
   expect(second?.options.args).toContain("--resume");
   expect(systemPromptOf(second)).toContain("New rules.");
   expect(systemPromptOf(second)).not.toContain("Old rules.");
+});
+
+it("resumes an idle session on the base sections the owner chose since", async () => {
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const reply = (id: string) =>
+    message(id, "@Claude again", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+  const { deliver, claudes, agent, storage } = setup([root, reply("3")]);
+  const prompted = () => claudes().filter((process) => process.prompts.length);
+  let choices: SectionChoices = {};
+  Object.assign(agent, { promptSections: () => choices });
+  await deliver({ type: "mention", event: root });
+  await flush(10);
+  const [first] = prompted();
+  expect(systemPromptOf(first)).toContain("\n\n## Progress\n\n");
+  expect(systemPromptOf(first)).not.toContain("<owner-section id=");
+  const saved = () => {
+    const prompts = sessionPrompts(storage, "claude-code", self);
+    return prompts.get(prompts.sessions()[0]?.id ?? "") ?? [];
+  };
+  expect(saved().map(({ label }) => label)).toEqual([""]);
+
+  choices = {
+    owner: {
+      progress: { mode: "off" },
+      etiquette: { mode: "custom", text: "Be brief." },
+    },
+  };
+  await deliver({ type: "mention", event: reply("3") });
+  await flush(10);
+  const second = prompted()[1];
+  expect(first?.killed).toBe(true);
+  expect(second?.options.args).toContain("--resume");
+  expect(systemPromptOf(second)).not.toContain("## Progress");
+  expect(systemPromptOf(second)).toContain(
+    '\n\n## Etiquette\n<owner-section id="etiquette">\nBe brief.\n</owner-section>\n\n## ',
+  );
+  // The saved prompt shows the base the session runs on now.
+  expect(saved().map(({ label }) => label)).toEqual([
+    "",
+    expect.stringMatching(/^base \d{4}-/),
+  ]);
+  expect(saved()[1]?.text).toContain('<owner-section id="etiquette">');
+  expect(saved()[1]?.text).not.toContain("<identity>");
+
+  // The same choices keep the session and add nothing.
+  await deliver({ type: "mention", event: reply("4") });
+  await flush(10);
+  expect(second?.killed).toBe(false);
+  expect(prompted()).toHaveLength(2);
+  expect(saved()).toHaveLength(2);
+});
+
+it("shows the base sections chosen since on a session that resumes after the app starts again", async () => {
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const reply = message("3", "@Claude again", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const known = new Set<string>();
+  const before = setup([root, reply], { known });
+  await before.deliver({ type: "mention", event: root });
+  await flush(10);
+  const saved = () => {
+    const prompts = sessionPrompts(before.storage, "claude-code", self);
+    return prompts.get(prompts.sessions()[0]?.id ?? "") ?? [];
+  };
+  expect(saved().map(({ label }) => label)).toEqual([""]);
+
+  // The app starts again on what it saved, and the owner has chosen since.
+  const after = setup([root, reply], { data: before.data, known });
+  Object.assign(after.agent, {
+    promptSections: (): SectionChoices => ({
+      owner: { etiquette: { mode: "custom", text: "Be brief." } },
+    }),
+  });
+  await after.deliver({ type: "mention", event: reply });
+  await flush(10);
+  const [resumed] = after.claudes().filter((process) => process.prompts.length);
+  expect(resumed?.options.args).toContain("--resume");
+  expect(systemPromptOf(resumed)).toContain('<owner-section id="etiquette">');
+  expect(saved().map(({ label }) => label)).toEqual([
+    "",
+    expect.stringMatching(/^base \d{4}-/),
+  ]);
+  expect(saved()[1]?.text).toContain('<owner-section id="etiquette">');
+});
+
+it("builds a conversation's prompt with the sections of the plugin that manages it", async () => {
+  const start = (id: string) =>
+    message(id, "@Claude hi", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+  const managedRoot = start("2");
+  const otherRoot = start("5");
+  const reply = message("3", "@Claude again", {
+    tags: [
+      ["h", channel],
+      ["e", managedRoot.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const { deliver, claudes, agent } = setup([managedRoot, otherRoot, reply]);
+  const prompted = () => claudes().filter((process) => process.prompts.length);
+  let managed: SectionChoices = {
+    plugin: {
+      id: "example.plugin",
+      sections: { "working-location": "Work in the task's folder." },
+    },
+  };
+  Object.assign(agent, {
+    promptSections: (channelId?: string, root?: string) =>
+      channelId === channel && root === managedRoot.id ? managed : {},
+  });
+  const wrapper =
+    '## Working location\n<plugin-section id="working-location" plugin="example.plugin">\nWork in the task\'s folder.\n</plugin-section>';
+  await deliver({ type: "mention", event: managedRoot });
+  await flush(10);
+  await deliver({ type: "mention", event: otherRoot });
+  await flush(10);
+  const [here, there] = prompted();
+  expect(systemPromptOf(here)).toContain(wrapper);
+  expect(systemPromptOf(here)).not.toContain(
+    "Make file changes on a new branch",
+  );
+  // Another conversation of the same agent has the default rule.
+  expect(systemPromptOf(there)).not.toContain("<plugin-section id=");
+  expect(systemPromptOf(there)).toContain("Make file changes on a new branch");
+
+  // The plugin clears its sections: the idle session resumes on the default.
+  managed = {};
+  await deliver({ type: "mention", event: reply });
+  await flush(10);
+  const again = prompted()[2];
+  expect(here?.killed).toBe(true);
+  expect(there?.killed).toBe(false);
+  expect(again?.options.args).toContain("--resume");
+  expect(systemPromptOf(again)).not.toContain("<plugin-section id=");
 });
 
 it("starts each session from the host's core memory, reading only recent notes from the relay", async () => {
@@ -1644,6 +2265,50 @@ it("resumes an idle session at a newly saved effort", async () => {
   runtime.dispose();
 });
 
+it("resumes an idle session at a newly saved compaction threshold", async () => {
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const reply = message("3", "@Claude again", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const { runtime, claudes, agent } = setup([root, reply]);
+  const run = (event: typeof root, compactAt?: string) => {
+    const config = { ...DEFAULT_CONFIG, ...(compactAt && { compactAt }) };
+    runtime.sync([{ key: self, pubkey: self, config } as Agent]);
+    return runtime.run({
+      trigger: { type: "mention", event },
+      channelId: channel,
+      agent,
+      config,
+      signal: new AbortController().signal,
+      workingUntil: () => undefined,
+    } as unknown as Delivery);
+  };
+  await run(root);
+  await flush(10);
+  const first = claudes().find((process) => process.prompts.length);
+  expect(first?.options.env).not.toHaveProperty(
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+  );
+  await run(reply, "400000");
+  await flush(10);
+  const second = claudes().filter((process) => process.prompts.length)[1];
+  expect(first?.killed).toBe(true);
+  expect(second?.options.args).toContain("--resume");
+  expect(second?.options.env).toMatchObject({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000",
+  });
+  runtime.dispose();
+});
+
 it("resumes an idle session with new credentials", async () => {
   const root = message("2", "@Claude hi", {
     tags: [
@@ -1746,7 +2411,7 @@ it("answers Claude's tool calls as the agent, in the thread it is working in", a
 });
 
 it("reads a file outside its turns in its saved workspace, but not on an execution target", async () => {
-  const { runtime, fake } = setup();
+  const { runtime, fake, native } = setup();
   const agent = {
     key: self,
     pubkey: self,
@@ -1756,10 +2421,8 @@ it("reads a file outside its turns in its saved workspace, but not on an executi
   const read = runtime.workspaceFile(agent, "report.md", controller.signal);
   read.catch(() => {});
   await flush(10);
-  const reads = () => fake.processes.filter((process) => process.id === "read");
-  expect(reads().map((read) => [read.options.args, read.options.cwd])).toEqual([
-    [["report.md"], "/saved"],
-  ]);
+  const reads = () => native.readFile.mock.calls;
+  expect(reads()).toEqual([["report.md", "/saved"]]);
   controller.abort();
   const remote = new ClaudeRuntime(
     { spawn: fake.spawn } as unknown as Host,
@@ -1786,7 +2449,7 @@ it("reads a busy turn's files from the workspace it started in", async () => {
       ["p", self],
     ],
   });
-  const { runtime, deliver, claudes, fake } = setup();
+  const { runtime, deliver, claudes, native } = setup();
   runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG } as Agent]);
   await flush(10);
   const [spare] = claudes();
@@ -1822,9 +2485,8 @@ it("reads a busy turn's files from the workspace it started in", async () => {
     },
   });
   await flush(10);
-  const reads = fake.processes.filter((process) => process.id === "read");
-  expect(reads.map((read) => [read.options.args, read.options.cwd])).toEqual([
-    [["report.md"], DEFAULT_CONFIG.workspace],
+  expect(native.readFile.mock.calls).toEqual([
+    ["report.md", DEFAULT_CONFIG.workspace],
   ]);
 });
 
@@ -1880,6 +2542,11 @@ it.each(["live", "reload", "legacy"])(
       const previous = f;
       f = setup();
       for (const [key, value] of previous.data) {
+        // A conversation's folder record is no session.
+        if (key.includes("conversation-folder")) {
+          f.data.set(key, value);
+          continue;
+        }
         const saved = JSON.parse(value);
         // Older versions saved only the channel's single `seen` timestamp.
         if (mode === "legacy")
@@ -2009,68 +2676,155 @@ const pluginWake = (root?: string) => ({
   at: 200_000,
 });
 
-it("takes a plugin's wake in its thread's session, as the plugin's and not a message", async () => {
-  const root = message("1", "@Claude watch my PR", {
+it("restores direct and nested task corrections for a rooted wake", async () => {
+  const root = message("1", "Source requirements");
+  const child = (id: string, parent: string, content: string) =>
+    message(id, content, {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "root"],
+        ["e", parent, "", "reply"],
+      ],
+    });
+  const anchor = child("2", root.id, "Start task");
+  const direct = child("3", anchor.id, "DIRECT_CORRECTION");
+  const nested = child("4", direct.id, "NESTED_CORRECTION");
+  const unrelated = child("5", root.id, "UNRELATED_DISCUSSION");
+  const { deliver, read, claudes } = setup();
+  read.mockImplementation(async (filters) =>
+    [root, anchor, direct, nested, unrelated].filter((event) =>
+      matchFilters(
+        filters as unknown as Parameters<typeof matchFilters>[0],
+        event,
+      ),
+    ),
+  );
+  await deliver(pluginWake(anchor.id), {
+    routeConversation: async () => ({
+      root: root.id,
+      parent: anchor.id,
+      turnContext: "CURRENT_TASK_INSTRUCTIONS",
+    }),
+  });
+  await vi.waitFor(() =>
+    expect(claudes().some((process) => process.prompts.length)).toBe(true),
+  );
+  const prompt = claudes().find((process) => process.prompts.length)
+    ?.prompts[0];
+  expect(prompt).toContain("DIRECT_CORRECTION");
+  expect(prompt).toContain("NESTED_CORRECTION");
+  expect(prompt).toContain("CURRENT_TASK_INSTRUCTIONS");
+  expect(prompt).not.toContain("UNRELATED_DISCUSSION");
+});
+
+it("stops a routed community wake before Claude receives its prompt", async () => {
+  const f = setup();
+  const root = "1".repeat(64);
+  const parent = "2".repeat(64);
+  let reachAdmission!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    reachAdmission = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const routeConversation = async () => ({ root, parent });
+  const prompts = () => f.claudes().flatMap((process) => process.prompts);
+  await f.deliver(pluginWake(parent), { config, routeConversation });
+  await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+  const firstPrompts = prompts();
+  expect(firstPrompts.length).toBeGreaterThan(0);
+  f.interruptible.mockClear();
+  f.workingUntil.mockClear();
+  const running = f.deliver(pluginWake(parent), {
+    config,
+    routeConversation,
+    prepareSession: async () => {
+      reachAdmission();
+      await gate;
+      return undefined;
+    },
+  });
+  try {
+    await entered;
+    const stop = f.interruptible.mock.calls[0]?.[0];
+    if (!stop) throw new Error("Expected a request stop control");
+    const stopping = expect(stop()).resolves.toBeUndefined();
+    release();
+    await Promise.all([running, stopping]);
+    const outcomes = await Promise.all(
+      f.workingUntil.mock.calls.map(([done]) => done),
+    );
+    expect(prompts()).toEqual(firstPrompts);
+    expect(outcomes).toContainEqual({ ok: false, stopped: true });
+  } finally {
+    release();
+    await Promise.allSettled([running]);
+    f.runtime.dispose();
+  }
+});
+
+it("answers a placed mention where the matching wake goes, framed as the owner's request", async () => {
+  const earlier = message("1", "The checklist");
+  const mention = message("2", "@Claude back to the checklist", {
+    created_at: 101,
     tags: [
       ["h", channel],
       ["p", self],
     ],
   });
-  const { deliver, claudes, read } = setup();
-  await deliver({ type: "mention", event: root });
-  await flush(10);
-  read.mockResolvedValue([root]);
-  await deliver(pluginWake(root.id));
-  await flush(10);
-  const used = claudes().filter((process) => process.prompts.length);
-  expect(used).toHaveLength(1);
-  const prompt = used[0]?.prompts[1] ?? "";
-  expect(prompt).toContain('<plugin-wake plugin="github">');
-  expect(prompt).toContain("neither your owner nor anyone in the channel");
-  expect(prompt).toContain("CI failed: lint");
-  expect(prompt).toContain(`Thread root: ${root.id}`);
-  expect(prompt).not.toContain("<buzz-event");
-  expect(prompt).not.toContain(WAKE_ID);
-});
-
-it("reports a failed wake at its thread's root, never at the wake's own id", async () => {
-  const root = "1".repeat(64);
-  const { runtime, deliver, published, claudes } = setup();
-  runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG } as Agent]);
-  await flush(10);
-  const [spare] = claudes();
-  if (!spare) throw new Error("no spare");
-  spare.hold = true;
-  await deliver(pluginWake(root));
-  await flush(10);
-  expect(spare.prompts).toHaveLength(1);
-  spare.exit(1, "Error: Invalid API key\n");
-  await flush(10);
-  expect(published.find((event) => event.kind === 9)?.tags).toEqual([
-    ["h", channel],
-    ["e", root, "", "reply"],
-    ["p", alice],
-  ]);
-  expect(JSON.stringify(published)).not.toContain(WAKE_ID);
-});
-
-it("takes a wake with no thread only in a Solo chat", async () => {
-  const ignored = vi.fn();
-  const stream = setup();
-  await stream.deliver(pluginWake(), { ignored });
-  await flush(10);
-  expect(ignored).toHaveBeenCalled();
-  expect(stream.claudes().some((process) => process.prompts.length)).toBe(
-    false,
-  );
-  const solo = setup([], { solo: new Set([channel]) });
-  await solo.deliver(pluginWake());
-  await flush(10);
-  const prompt =
-    solo.claudes().find((process) => process.prompts.length)?.prompts[0] ?? "";
-  expect(prompt).toContain('<plugin-wake plugin="github">');
-  expect(prompt).toContain(TOP_LEVEL_PROMPT);
-  expect(prompt).not.toContain(WAKE_ID);
+  const turn = async (
+    trigger: Delivery["trigger"],
+    picks: Partial<Delivery> = {},
+  ) => {
+    const f = setup([earlier], { hold: true });
+    try {
+      await f.deliver(trigger, picks);
+      await vi.waitFor(() =>
+        expect(f.claudes().some((process) => process.prompts.length)).toBe(
+          true,
+        ),
+      );
+      const claude = f.claudes().find((process) => process.prompts.length);
+      const prompt = claude?.prompts[0] ?? "";
+      await send(claude, "placed-send", { text: "Placed" });
+      return {
+        context: prompt.match(/<context>[\s\S]*?<\/context>/)?.[0],
+        tags: f.published.filter((event) => event.kind === 9).at(-1)?.tags,
+      };
+    } finally {
+      f.runtime.dispose();
+    }
+  };
+  for (const [placement, wake] of [
+    [{ topLevel: true }, { ...pluginWake(), topLevel: true }],
+    [{ root: earlier.id }, pluginWake(earlier.id)],
+  ] as const) {
+    const placed = await turn(
+      { type: "mention", event: mention },
+      { placement },
+    );
+    const woken = await turn(wake);
+    const where = (context = "") =>
+      context
+        .split("\n")
+        .filter((line) =>
+          /^(Scope|Session scope|Channel|Thread root):/.test(line),
+        );
+    // The same session and default `send` target as the wake.
+    expect(where(placed.context), JSON.stringify(placement)).toEqual(
+      where(woken.context),
+    );
+    expect(placed.tags, JSON.stringify(placement)).toEqual(woken.tags);
+    // Framed as a mention: no wake or Interest wording at the top level.
+    if ("topLevel" in placement) {
+      expect(placed.context).toContain(TOP_LEVEL_MENTION_PROMPT);
+      expect(placed.context).not.toContain("Interest");
+      expect(placed.tags).toEqual([["h", channel]]);
+    } else expect(placed.context).toEqual(woken.context);
+  }
 });
 
 it.each(["thread", "channel"] as const)(
@@ -2206,148 +2960,6 @@ it("acts only on messages from its owner and the owner's agents", async () => {
   expect(claudes().some((process) => process.prompts.length)).toBe(true);
 });
 
-it.each([true, false])(
-  "runs a relay workflow mention only with explicit community authority (%s)",
-  async (trusted) => {
-    const relay = keypair();
-    const event = eventDto(
-      signed(relay, {
-        kind: 9,
-        content: "@Claude workflow",
-        tags: [
-          ["h", channel],
-          ["p", self],
-          ["buzz:workflow", "true"],
-          ["buzz:workflow-owner", alice],
-          ["buzz:workflow-mention", self],
-        ],
-      }),
-    );
-    const f = setup(
-      [event],
-      trusted ? { workflowAuthority: relay.pubkey } : {},
-    );
-    try {
-      await f.deliver({ type: "mention", event });
-      if (trusted) {
-        await vi.waitFor(() =>
-          expect(f.claudes().some((process) => process.prompts.length)).toBe(
-            true,
-          ),
-        );
-        expect(f.workingUntil).toHaveBeenCalled();
-      } else {
-        expect(f.claudes()).toHaveLength(0);
-        expect(f.workingUntil).not.toHaveBeenCalled();
-      }
-    } finally {
-      f.runtime.dispose();
-    }
-  },
-);
-
-it("gives the workflow reason for its owner's workflow mention that doesn't name it", async () => {
-  const relay = keypair();
-  const event = eventDto(
-    signed(relay, {
-      kind: 9,
-      content: "@Agent workflow",
-      tags: [
-        ["h", channel],
-        ["p", self],
-        ["buzz:workflow", "true"],
-        ["buzz:workflow-owner", alice],
-      ],
-    }),
-  );
-  const f = setup([event], { workflowAuthority: relay.pubkey });
-  try {
-    const ignored = vi.fn();
-    await f.deliver({ type: "mention", event }, { ignored });
-    expect(ignored).toHaveBeenCalledExactlyOnceWith("workflow");
-    expect(f.claudes()).toHaveLength(0);
-  } finally {
-    f.runtime.dispose();
-  }
-});
-
-it.each([false, true])(
-  "handles sibling workflow authorization with cancellation=%s",
-  async (cancelled) => {
-    const relay = keypair(),
-      human = keypair(),
-      creator = keypair();
-    const attestation = [
-      "auth",
-      human.pubkey,
-      "",
-      bytesToHex(
-        schnorr.sign(
-          createHash("sha256")
-            .update(`nostr:agent-auth:${creator.pubkey}:`)
-            .digest(),
-          human.secret,
-        ),
-      ),
-    ];
-    const profile = eventDto(
-      signed(creator, { kind: 0, content: "{}", tags: [attestation] }),
-    );
-    const event = eventDto(
-      signed(relay, {
-        kind: 9,
-        content: "@Claude workflow",
-        tags: [
-          ["h", channel],
-          ["p", self],
-          ["buzz:workflow", "true"],
-          ["buzz:workflow-owner", creator.pubkey],
-          ["buzz:workflow-mention", self],
-        ],
-      }),
-    );
-    const controller = new AbortController();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const f = setup([event], {
-      workflowAuthority: relay.pubkey,
-      signal: controller.signal,
-    });
-    f.agent.owner = human.pubkey;
-    f.session.profiles.event.mockReturnValue(profile);
-    f.session.profiles.ensure.mockReturnValue(gate);
-    try {
-      const done = f.deliver({ type: "mention", event });
-      await vi.waitFor(() =>
-        expect(f.session.profiles.ensure).toHaveBeenCalledOnce(),
-      );
-      if (cancelled) {
-        f.runtime.sync([]);
-        controller.abort();
-        release();
-        await expect(done).rejects.toMatchObject({ name: "AbortError" });
-        expect(f.fake.processes).toHaveLength(0);
-        expect(f.workingUntil).not.toHaveBeenCalled();
-        expect(f.runtime.sessions(self)).toEqual([]);
-        return;
-      }
-      release();
-      await done;
-      await vi.waitFor(() =>
-        expect(f.claudes().some((process) => process.prompts.length)).toBe(
-          true,
-        ),
-      );
-      expect(f.workingUntil).toHaveBeenCalled();
-    } finally {
-      release();
-      f.runtime.dispose();
-    }
-  },
-);
-
 /** Asks a process for something over its in-process Buzz tool server. */
 async function mcp(
   claude: FakeClaude | undefined,
@@ -2409,6 +3021,106 @@ it("runs a timer as a one-off turn that is never saved", async () => {
   expect(claude?.killed).toBe(true);
   expect(data.get(`buzz.claude-code.sessions.v1:${self}`) ?? "{}").toBe("{}");
   expect(runtime.sessions(self)).toEqual([]);
+});
+
+it("records a one-off turn's session but not its timer while Usage is off, and counts it once Usage is on", async () => {
+  const { deliver, claudes, runtime, storage } = setup();
+  await standaloneSessions(storage, "claude-code", self, () => 0).add(
+    "old",
+    "timer/daily",
+  );
+  const sessionOf = (index: number) => {
+    const args =
+      claudes().filter((process) => process.prompts.length)[index]?.options
+        .args ?? [];
+    return args[args.indexOf("--session-id") + 1] ?? "";
+  };
+  await deliver(timer("daily", "ops"));
+  await flush(10);
+  const off = sessionOf(0);
+  expect(off).toBeTruthy();
+  // Its session is the agent's, as on main; what was past keeping is gone.
+  expect(runtime.sessionPlaces(self, "~/.buzz")).toEqual([
+    { place: "~/.buzz", saved: [], standalone: [off] },
+  ]);
+  const kept = storage
+    .keys()
+    .filter((key) => key.startsWith(STANDALONE_PREFIX))
+    .flatMap((key) => JSON.parse(storage.get(key) ?? "").sessions);
+  expect(kept).toEqual([[off, expect.any(Number)]]);
+  // Turned on, Usage counts the earlier turn, under no routine, and keeps
+  // the key of each turn from then on.
+  runtime.usageOn = () => true;
+  await deliver(timer("weekly", "ops"));
+  await flush(10);
+  const on = sessionOf(1);
+  expect(on).toBeTruthy();
+  expect(runtime.sessionPlaces(self, "~/.buzz")).toEqual([
+    { place: "~/.buzz", saved: [], standalone: [off, on] },
+  ]);
+  const usage = (id: string) => ({
+    id,
+    revision: id,
+    gaps: [],
+    startedAt: 1,
+    lastAt: 2,
+    observations: [],
+  });
+  await expect(
+    runtime.withWakes(self, [usage(off), usage(on)]),
+  ).resolves.toEqual([
+    usage(off),
+    { ...usage(on), wake: "timer/weekly", revision: expect.any(String) },
+  ]);
+});
+
+it("records a one-off turn's session as the agent's, for its usage", async () => {
+  const { deliver, claudes, runtime, storage } = setup();
+  runtime.usageOn = () => true;
+  await deliver(timer("daily", "ops"));
+  await flush(10);
+  const claude = claudes().find((process) => process.prompts.length);
+  const args = claude?.options.args ?? [];
+  const session = args[args.indexOf("--session-id") + 1];
+  expect(session).toBeTruthy();
+  expect(runtime.sessionPlaces(self, "~/.buzz")).toEqual([
+    { place: "~/.buzz", saved: [], standalone: [session] },
+  ]);
+  // Later sessions' prompts push its prompt out of the saved prompts, and
+  // it is still the agent's.
+  const prompts = sessionPrompts(storage, "claude-code", self);
+  for (const later of ["l1", "l2", "l3"])
+    await prompts.save(later, [
+      { label: "", text: later.repeat(PROMPTS_BUDGET / 6) },
+    ]);
+  expect(prompts.sessions().map(({ id }) => id)).not.toContain(session);
+  expect(runtime.sessionPlaces(self, "~/.buzz")).toEqual([
+    { place: "~/.buzz", saved: [], standalone: [session] },
+  ]);
+});
+
+it("tells which timer a one-off turn's session was started for, and no other session's", async () => {
+  const { deliver, claudes, runtime } = setup();
+  runtime.usageOn = () => true;
+  await deliver(timer("daily", "ops"));
+  await flush(10);
+  const claude = claudes().find((process) => process.prompts.length);
+  const args = claude?.options.args ?? [];
+  const session = args[args.indexOf("--session-id") + 1] ?? "";
+  const usage = (id: string) => ({
+    id,
+    revision: id,
+    gaps: [],
+    startedAt: 1,
+    lastAt: 2,
+    observations: [],
+  });
+  await expect(
+    runtime.withWakes(self, [usage(session), usage("a conversation's")]),
+  ).resolves.toEqual([
+    { ...usage(session), wake: "timer/daily", revision: expect.any(String) },
+    usage("a conversation's"),
+  ]);
 });
 
 it("runs a watch on anyone's event as a one-off turn that sees it as data", async () => {
@@ -3441,6 +4153,54 @@ it("delivers a rootless subscription to its channel without publishing its ancho
   expect(JSON.stringify(f.published)).not.toContain(WAKE_ID);
 });
 
+it("hands a channel-level wake into a thread only where the host says threads have their own sessions", async () => {
+  const root = message("7", "a thread in the channel");
+  const metadata = message("8", "", { kind: 39000, tags: [["d", channel]] });
+  for (const scope of ["thread", "channel"] as const) {
+    const f = setup([], { hold: true });
+    f.agent.query.mockImplementation(async (...args: unknown[]) => {
+      const [[filter] = []] = args as { ids?: string[]; kinds?: number[] }[][];
+      if (filter?.ids?.includes(root.id)) return [root];
+      if (filter?.kinds?.includes(39000)) return [metadata];
+      return [];
+    });
+    const handoff = vi.fn();
+    // The host answers from the agent's session scope, as Agents does.
+    const threadsApart = () => scope === "thread";
+    await f.deliver(
+      { ...pluginWake(), type: "attention", topLevel: true },
+      {
+        agent: {
+          ...f.agent,
+          handoff,
+          threadsApart,
+        } as unknown as Delivery["agent"],
+        config: { ...DEFAULT_CONFIG, scope },
+      },
+    );
+    await flush(10);
+    const claude = f.claudes().find((process) => process.prompts.length);
+    const result = (await mcp(claude, 1, "tools/call", {
+      name: "self_handoff",
+      arguments: { channel, thread: root.id, text: "answer there" },
+    })) as { isError?: boolean; content: { text: string }[] } | undefined;
+    if (scope === "thread") {
+      expect(result?.isError).toBeFalsy();
+      expect(handoff).toHaveBeenCalledWith(
+        expect.objectContaining({ channel, root: root.id }),
+      );
+    } else {
+      // One session per channel: the threads share this conversation.
+      expect(result).toMatchObject({
+        isError: true,
+        content: [{ text: "That is this conversation." }],
+      });
+      expect(handoff).not.toHaveBeenCalled();
+    }
+    f.runtime.dispose();
+  }
+});
+
 it("refreshes Attention instructions after Claude starts", async () => {
   let release!: () => void;
   const starting = new Promise<void>((resolve) => {
@@ -3565,6 +4325,393 @@ it("drops a mention stopped while queued behind an Attention refresh", async () 
   } finally {
     release();
     f.runtime.dispose();
+  }
+});
+
+const gatewayIdentity = {
+  community_id: "11111111-2222-4333-8444-555555555555",
+  human_pubkey: alice,
+  agent_pubkey: self,
+};
+const eligible = {
+  kind: "eligible",
+  revision: 2,
+  gatewayOrigin: "https://gateway.example",
+  identity: gatewayIdentity,
+  profile: VECTOR_PROFILE,
+  harnesses: ["claude-code"],
+} as const;
+const { headers: roles } = VECTOR_PROFILE;
+/** A person's own gateway setup, as the tray app writes it. */
+const onGateway = {
+  ANTHROPIC_BASE_URL: "https://gateway.example/pass-through/anthropic",
+  ANTHROPIC_CUSTOM_HEADERS: "x-keep: configured",
+};
+/** The runner's frozen `gateway` for a turn caused by `message`. */
+const dispatched = (message: string | null) =>
+  ({
+    gateway: {
+      route: eligible,
+      turn: { channel_id: null, message_id: message, thread_id: null },
+      upstream: { base: "/claude" },
+    },
+  }) as unknown as Partial<Delivery>;
+/** A header's value in Claude's newline-separated custom headers. */
+const header = (headers: string | undefined, name: string) =>
+  headers
+    ?.split("\n")
+    .find((line) => line.startsWith(`${name}: `))
+    ?.slice(name.length + 2);
+/** A thread's root and a reply in it, for a second turn in one conversation. */
+const threadPair = () => {
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const reply = message("3", "@Claude also", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  return { root, reply };
+};
+const settled = (f: ReturnType<typeof setup>) =>
+  Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+
+it("attributes each new turn, keeps a steer on its turn, and keeps the Buzz session", async () => {
+  const f = setup([], { env: onGateway, hold: true });
+  const { root, reply } = threadPair();
+  await f.deliver({ type: "mention", event: root }, dispatched(root.id));
+  await vi.waitFor(() => expect(f.claudes()[0]?.prompts).toHaveLength(1));
+  const claude = f.claudes()[0];
+  if (!claude) throw new Error("Expected Claude");
+  // Steered into the running turn: no new attribution.
+  await f.deliver({ type: "mention", event: reply }, dispatched(reply.id));
+  await vi.waitFor(() => expect(claude.prompts).toHaveLength(2));
+  claude.finish();
+  await settled(f);
+  const next = message("4", "@Claude more", {
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  claude.hold = false;
+  await f.deliver({ type: "mention", event: next }, dispatched(next.id));
+  await vi.waitFor(() => expect(claude.prompts).toHaveLength(3));
+  await settled(f);
+  const [first, steered, third] = claude.headers;
+  expect(header(first, roles.message_id)).toBe(root.id);
+  expect(steered).toBe(first);
+  expect(header(third, roles.message_id)).toBe(next.id);
+  for (const headers of claude.headers)
+    expect(headers?.split("\n")[0]).toBe("x-keep: configured");
+  // One process, one Buzz session saved beside its harness session.
+  expect(f.claudes()).toHaveLength(1);
+  const session = header(first, roles.launcher_session);
+  expect(header(third, roles.launcher_session)).toBe(session);
+  const [saved] = localSessions(f.runtime["storage"], self)
+    .list()
+    .map(([, saved]) => saved);
+  expect(saved?.gateway).toMatchObject({ client_session_id: session });
+  f.runtime.dispose();
+});
+
+it("resumes a stopped session on its Buzz session, and New session starts another", async () => {
+  const f = setup([], { env: onGateway });
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const place = { channelId: channel, root: root.id };
+  const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+  const turn = async (id: string) => {
+    const event = message(id, "@Claude again", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+    await f.deliver({ type: "mention", event }, dispatched(event.id));
+    await settled(f);
+    const claude = f.claudes().at(-1);
+    return header(claude?.headers.at(-1), roles.launcher_session);
+  };
+  await f.deliver({ type: "mention", event: root }, dispatched(root.id));
+  await settled(f);
+  const first = header(f.claudes()[0]?.headers[0], roles.launcher_session);
+  // Its process stopped: the next turn resumes the session in a new one.
+  f.claudes()[0]?.exit(0);
+  await flush();
+  await expect(turn("3")).resolves.toBe(first);
+  expect(f.claudes().at(-1)?.options.args).toContain("--resume");
+  await f.runtime.session(agent, place, "new");
+  const rotated = await turn("4");
+  expect(rotated).toMatch(/^[0-9a-f-]{36}$/);
+  expect(rotated).not.toBe(first);
+  f.runtime.dispose();
+});
+
+it("checks for custom headers in the environment the agent's claude starts with", async () => {
+  const f = setup([], { env: onGateway });
+  const { root } = threadPair();
+  await f.deliver({ type: "mention", event: root }, dispatched(root.id));
+  await settled(f);
+  // The agent's own list can set `ANTHROPIC_CUSTOM_HEADERS`.
+  expect(f.native.inheritedHeaders).toHaveBeenCalledWith(self);
+  f.runtime.dispose();
+});
+
+it("restores the person's own headers for a turn the gateway doesn't attribute", async () => {
+  const f = setup([], { env: onGateway });
+  const { root, reply } = threadPair();
+  await f.deliver({ type: "mention", event: root }, dispatched(root.id));
+  await settled(f);
+  // Blocked or pending: the runner sends it without `gateway`.
+  await f.deliver({ type: "mention", event: reply }, {
+    gatewayFallback: { reason: "network", notice: "Ran without it." },
+  } as unknown as Partial<Delivery>);
+  await settled(f);
+  const [claude] = f.claudes();
+  expect(claude?.prompts).toHaveLength(2);
+  expect(header(claude?.headers[0], roles.message_id)).toBe(root.id);
+  expect(claude?.headers[1]).toBe("x-keep: configured");
+  f.runtime.dispose();
+});
+
+it("runs a turn unattributed, with a notice, off the gateway or when Claude refuses the headers", async () => {
+  const spy = (f: ReturnType<typeof setup>) =>
+    vi.spyOn(
+      f.runtime as unknown as { noted: (...args: unknown[]) => void },
+      "noted",
+    );
+  const { root, reply } = threadPair();
+  const off = setup([], { env: { ANTHROPIC_BASE_URL: "https://api.example" } });
+  const offNoted = spy(off);
+  await off.deliver({ type: "mention", event: root }, dispatched(root.id));
+  await settled(off);
+  expect(off.claudes()[0]?.headers).toEqual([undefined]);
+  expect(offNoted).toHaveBeenCalledWith(self, expect.any(String), ELSEWHERE);
+  off.runtime.dispose();
+
+  const f = setup([], { env: onGateway });
+  const noted = spy(f);
+  await f.deliver({ type: "mention", event: root }, dispatched(root.id));
+  await settled(f);
+  const [claude] = f.claudes();
+  if (!claude) throw new Error("Expected Claude");
+  claude.refuseEnv = true;
+  await f.deliver({ type: "mention", event: reply }, dispatched(reply.id));
+  await settled(f);
+  // The conversation goes on in the same process and session.
+  expect(claude.prompts).toHaveLength(2);
+  expect(f.claudes()).toHaveLength(1);
+  expect(noted).toHaveBeenLastCalledWith(self, expect.any(String), UNAPPLIED);
+  await expect(f.workingUntil.mock.calls.at(-1)?.[0]).resolves.toMatchObject({
+    ok: true,
+  });
+  f.runtime.dispose();
+});
+
+it("attributes a compaction under the control's own context, and never refuses one", async () => {
+  let route: typeof eligible | undefined = eligible;
+  const f = setup([], { env: onGateway, gatewayRoute: () => route });
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const place = { channelId: channel, root: root.id };
+  const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+  await f.deliver({ type: "mention", event: root }, dispatched(root.id));
+  await settled(f);
+  const idle = () =>
+    vi.waitFor(() => expect(f.runtime.sessionState(agent, place)).toBe("idle"));
+  await idle();
+  await f.runtime.session(agent, place, "compact");
+  const [claude] = f.claudes();
+  expect(claude?.prompts.at(-1)).toBe("/compact");
+  const compacted = claude?.headers.at(-1);
+  // The control's channel isn't a UUID here, so only its thread is sent;
+  // it never carries a message.
+  expect(header(compacted, roles.thread_id)).toBe(root.id);
+  expect(header(compacted, roles.message_id)).toBeUndefined();
+  expect(header(compacted, roles.launcher_session)).toBe(
+    header(claude?.headers[0], roles.launcher_session),
+  );
+  // Flag off, blocked or pending: it compacts on the person's own headers.
+  route = undefined;
+  await idle();
+  await f.runtime.session(agent, place, "compact");
+  expect(claude?.prompts.at(-1)).toBe("/compact");
+  expect(claude?.headers.at(-1)).toBe("x-keep: configured");
+  f.runtime.dispose();
+});
+
+it("sends no /compact when Interrupt comes while a compaction's attribution reads settings", async () => {
+  const f = setup([], { env: onGateway, gatewayRoute: () => eligible });
+  const root = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const place = { channelId: channel, root: root.id };
+  const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
+  await f.deliver({ type: "mention", event: root }, dispatched(root.id));
+  await settled(f);
+  const idle = () =>
+    vi.waitFor(() => expect(f.runtime.sessionState(agent, place)).toBe("idle"));
+  await idle();
+  const [claude] = f.claudes();
+  if (!claude) throw new Error("No Claude");
+  const prompts = claude.prompts.length;
+  const reads = () =>
+    claude.received.filter(
+      (sent) =>
+        (sent.request as { subtype?: string } | undefined)?.subtype ===
+        "get_settings",
+    ).length;
+  const before = reads();
+  claude.withhold = "get_settings";
+  const compacting = f.runtime.session(agent, place, "compact").then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+  await f.runtime.session(agent, place, "interrupt");
+  claude.withhold = undefined;
+  claude.answerLate();
+  expect(await compacting).toMatchObject({
+    message: "Session action interrupted",
+  });
+  await flush();
+  expect(claude.prompts).toHaveLength(prompts);
+  expect(
+    claude.received.some(
+      (sent) =>
+        sent.type === "user" && JSON.stringify(sent).includes("/compact"),
+    ),
+  ).toBe(false);
+  // The session is free again: the next compaction runs.
+  await idle();
+  await f.runtime.session(agent, place, "compact");
+  expect(claude.prompts.at(-1)).toBe("/compact");
+  f.runtime.dispose();
+});
+
+it("attributes a standalone wake on a fresh Buzz session it never saves", async () => {
+  const f = setup([], { env: onGateway });
+  const config = DEFAULT_CONFIG;
+  f.runtime.sync([{ pubkey: self, config } as Agent]);
+  const turn = () =>
+    f.runtime.runOnce({
+      delivery: { agent: f.agent, config, ...dispatched(null) },
+      key: "watch",
+      signal: new AbortController().signal,
+      prompt: () => "check the build",
+    } as unknown as Parameters<typeof f.runtime.runOnce>[0]);
+  await expect(turn()).resolves.toMatchObject({ ok: true });
+  await expect(turn()).resolves.toMatchObject({ ok: true });
+  const sessions = f
+    .claudes()
+    .filter((claude) => claude.prompts.length)
+    .map((claude) => header(claude.headers[0], roles.launcher_session));
+  expect(sessions).toHaveLength(2);
+  expect(sessions[0]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(sessions[0]).not.toBe(sessions[1]);
+  expect(localSessions(f.runtime["storage"], self).list()).toEqual([]);
+  f.runtime.dispose();
+});
+
+it("keeps community wake attribution on the shared session and reports a fallback", async () => {
+  const f = setup([], { env: onGateway });
+  const noted = vi.spyOn(
+    f.runtime as unknown as { noted: (...args: unknown[]) => void },
+    "noted",
+  );
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  f.runtime.sync([{ pubkey: self, config } as Agent]);
+  const turn = (route: Partial<Delivery>) =>
+    f.runtime.runOnce({
+      delivery: { agent: f.agent, config, current: () => true, ...route },
+      key: "watch",
+      signal: new AbortController().signal,
+      prompt: () => "check the build",
+    } as unknown as Parameters<typeof f.runtime.runOnce>[0]);
+  try {
+    const notice = "Ran without gateway attribution: access check pending";
+    await expect(turn(dispatched(null))).resolves.toMatchObject({ ok: true });
+    await expect(
+      turn({ gatewayFallback: { reason: "readiness_pending", notice } }),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(turn(dispatched(null))).resolves.toMatchObject({ ok: true });
+
+    const workers = f.claudes().filter((claude) => claude.prompts.length);
+    expect(workers).toHaveLength(1);
+    const [first, ordinary, last] = workers[0]?.headers ?? [];
+    const session = header(first, roles.launcher_session);
+    expect(session).toMatch(/^[0-9a-f-]{36}$/);
+    expect(ordinary).toBe(onGateway.ANTHROPIC_CUSTOM_HEADERS);
+    expect(header(last, roles.launcher_session)).toBe(session);
+    expect(noted).toHaveBeenCalledExactlyOnceWith(
+      self,
+      expect.any(String),
+      notice,
+    );
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("keeps a protected agent's pinned launch unattributed, saying so", async () => {
+  const f = setup([], { env: onGateway, nativeHistory: [] });
+  const noted = vi.spyOn(
+    f.runtime as unknown as { noted: (...args: unknown[]) => void },
+    "noted",
+  );
+  const protection = {
+    key: "policy",
+    stateKey: "revision",
+    processProtection: { readOnlyPaths: [], hiddenPaths: [] },
+    assertAvailable() {},
+    check: vi.fn<AgentProtection["check"]>().mockResolvedValue(),
+    spawn: async () => {
+      throw new Error("Unused protected runtime");
+    },
+  };
+  const root = message("1", "Howzit");
+  await f.deliver({ type: "mention", event: root }, {
+    agent: { ...f.agent, protection },
+    ...dispatched(root.id),
+  } as unknown as Partial<Delivery>);
+  await vi.waitFor(() =>
+    expect(f.claudes().some((worker) => worker.prompts.length)).toBe(true),
+  );
+  const worker = f.claudes().find((candidate) => candidate.prompts.length);
+  try {
+    expect(worker?.options.args).toContain("--setting-sources");
+    expect(
+      worker?.received.some(
+        (message) =>
+          (message.request as { subtype?: string } | undefined)?.subtype ===
+          "apply_flag_settings",
+      ),
+    ).toBe(false);
+    expect(worker?.headers).toEqual(["x-keep: configured"]);
+    expect(noted).toHaveBeenCalledWith(self, expect.any(String), PROTECTED);
+  } finally {
+    worker?.finish();
+    await f.runtime.retire(self);
   }
 });
 
@@ -3742,6 +4889,54 @@ describe("a conversation given its own folder", () => {
     expect(published).toEqual([]);
   });
 
+  it("refuses a folder once the conversation's first session started in the workspace", async () => {
+    const { deliver, claudes, data } = setup([root, mention], {
+      resolveDirectory: folders(),
+    });
+    await deliver({ type: "mention", event: mention });
+    await flush(10);
+    expect(claudes().find((process) => process.prompts.length)).toBeDefined();
+    await expect(assign(data, "/repos/worktree")).rejects.toThrow(
+      "already started in the agent's workspace",
+    );
+  });
+
+  it("tells a Solo chat that works there to read its Canvas's folders, not to make a worktree", async () => {
+    const { deliver, claudes, data } = setup([], {
+      resolveDirectory: folders(),
+      solo: new Set([channel]),
+      canvas: {
+        content: workspaceCanvas({
+          folders: ["~/Development/app"],
+          worktree: { location: "~/Development/trees", baseBranch: "main" },
+          canvas: "Use the design system.",
+        }),
+      },
+    });
+    await assign(data, "/repos/worktree", channel);
+    await deliver({
+      type: "mention",
+      event: message("1", "@Claude go", {
+        tags: [
+          ["h", channel],
+          ["p", self],
+        ],
+      }),
+    });
+    await flush(10);
+    const claude = claudes().find((process) => process.prompts.length);
+    expect(claude?.options.cwd).toBe("/repos/worktree");
+    expect(systemPromptOf(claude)).toContain(
+      "This conversation has its own folder, and it is your working directory.",
+    );
+    const turn = claude?.prompts[0];
+    expect(turn).toContain(
+      "These folders hold code that is relevant to this chat: `~/Development/app`, `~/Development/trees`. They are for reading.",
+    );
+    expect(turn).toContain("## Project folders\n\n- `~/Development/app`");
+    expect(turn).not.toContain("create a new worktree");
+  });
+
   it("starts a protected agent there, contained as in its workspace", async () => {
     const { deliver, claudes, data, agent, runtime } = setup([root, mention], {
       hold: true,
@@ -3833,28 +5028,6 @@ describe("a conversation given its own folder", () => {
     expect(claude?.options.cwd).toBe("/repos/solo");
   });
 
-  it("refuses its turn, naming the folder, once the folder is gone", async () => {
-    const resolveDirectory = folders(new Set(["/repos/removed"]));
-    const { deliver, claudes, data, published, workingUntil } = setup(
-      [root, mention],
-      { resolveDirectory },
-    );
-    await assign(data, "/repos/removed");
-    await deliver({ type: "mention", event: mention });
-    await flush(10);
-    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
-      ok: false,
-      error: expect.stringContaining(
-        "This conversation's folder /repos/removed no longer exists",
-      ),
-    });
-    // It never falls back to the agent's workspace.
-    expect(claudes().filter((process) => process.prompts.length)).toEqual([]);
-    expect(published.find((event) => event.kind === 9)?.content).toContain(
-      "/repos/removed no longer exists",
-    );
-  });
-
   it("leaves conversations without a folder in the workspace", async () => {
     const resolveDirectory = folders();
     const other = message("3", "Elsewhere");
@@ -3887,7 +5060,9 @@ describe("a conversation given its own folder", () => {
   });
 
   it("reads its sessions' history from the folder without visiting it", async () => {
-    const { runtime, data, fake } = setup([], { resolveDirectory: folders() });
+    const { runtime, data, native } = setup([], {
+      resolveDirectory: folders(),
+    });
     await assign(data, "/repos/worktree");
     const saved = localSessions(
       localStore({
@@ -3901,8 +5076,12 @@ describe("a conversation given its own folder", () => {
     saved.set(channel, { id: "in-workspace", seen: 100, at: 4 });
     // Usage reads each place's sessions.
     expect(runtime.sessionPlaces(self, "~/.buzz")).toEqual([
-      { place: "~/.buzz", saved: ["in-workspace"] },
-      { place: { folder: "/repos/worktree" }, saved: ["in-folder"] },
+      { place: "~/.buzz", saved: ["in-workspace"], standalone: [] },
+      {
+        place: { folder: "/repos/worktree" },
+        saved: ["in-folder"],
+        standalone: [],
+      },
     ]);
     await runtime.find(
       self,
@@ -3910,9 +5089,1349 @@ describe("a conversation given its own folder", () => {
       "~/.buzz",
       new AbortController().signal,
     );
-    // Finding the workspace starts `pwd` there; the folder's project is known.
-    expect(fake.processes.some((process) => process.id === "workspace")).toBe(
-      false,
-    );
+    // Only the workspace needs resolving; the folder's project is known.
+    expect(native.workspace).not.toHaveBeenCalled();
+    const shared = {
+      agent: self,
+      channelId: channel,
+      root: root.id,
+      community: true as const,
+    };
+    const signal = new AbortController().signal;
+    await runtime.transcript(shared, "~/.buzz", false, signal);
+    await runtime.latestTurns(shared, "~/.buzz", false, signal, []);
+    expect(native.workspace).toHaveBeenCalledTimes(2);
   });
+});
+
+it("keeps a turn's notice under its prompt when a live refresh replaces the turns a full read showed", async () => {
+  const f = setup([]);
+  const agent = f.agent.key as AgentKey;
+  const conversation = { agent, channelId: channel, root: "r" } as never;
+  const turn = (reply: string): TranscriptTurn =>
+    ({
+      turnId: "t1",
+      channelId: channel,
+      threadRootId: "r",
+      triggeringEventIds: [],
+      sessionId: "s1",
+      newSession: true,
+      config: [],
+      startedAt: 1,
+      partial: false,
+      items: [
+        { id: "u1", at: 1, type: "prompt", text: "hi" },
+        { id: "a1", at: 2, type: "text", text: reply },
+      ],
+    }) as unknown as TranscriptTurn;
+  const notice = "Ran without gateway attribution: a reason.";
+  (
+    f.runtime as unknown as {
+      noted(agent: AgentKey, uuid: string, notice: string): void;
+    }
+  ).noted(agent, "u1", notice);
+  const notices = (turns: readonly TranscriptTurn[] | undefined) =>
+    (turns ?? []).flatMap((t) =>
+      t.items.filter((item) => item.type === "status" && item.text === notice),
+    );
+  transcriptReads.full = async () => ({ turns: [turn("working")] });
+  const full = await f.runtime.transcript(
+    conversation,
+    "~/.buzz",
+    true,
+    new AbortController().signal,
+  );
+  expect(notices(full?.turns)).toHaveLength(1);
+  transcriptReads.latest = async () => [turn("done")];
+  const latest = await f.runtime.latestTurns(
+    conversation,
+    "~/.buzz",
+    true,
+    new AbortController().signal,
+    full?.turns ?? [],
+  );
+  const merged = full && latest && withLatest(full, latest);
+  expect(notices(merged?.turns)).toHaveLength(1);
+  const items = merged?.turns[0]?.items ?? [];
+  expect(items.map((item) => item.id)).toEqual(["u1", "u1:notice", "a1"]);
+  // A prompt that first arrives in a live update shows its notice too.
+  expect(
+    notices(
+      await f.runtime.latestTurns(
+        conversation,
+        "~/.buzz",
+        true,
+        new AbortController().signal,
+        [],
+      ),
+    ),
+  ).toHaveLength(1);
+  f.runtime.dispose();
+});
+
+it.each([
+  ["mention", false],
+  ["mention", true],
+  ["attention", false],
+  ["plugin", false],
+] as const)(
+  "steers a community session across channels with %s (scope changed: %s)",
+  async (type, changed) => {
+    const f = setup([], {
+      hold: true,
+      solo: new Set([channel]),
+      canvas: { content: "SOURCE_CANVAS" },
+    });
+    const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+    const conversationInstructions = vi.fn((source: string, root?: string) =>
+      source === channel && !root
+        ? { plugin: "acme.tasks", text: "SOURCE_ONLY" }
+        : undefined,
+    );
+    Object.assign(f.agent, { conversationInstructions });
+    const listed = f.session.channels.list();
+    const firstChannel = listed.channels[0];
+    if (!firstChannel) throw new Error("Expected the source channel");
+    vi.spyOn(f.session.channels, "list").mockImplementation(() => ({
+      ...listed,
+      status: "ready",
+      channels: [
+        ...listed.channels,
+        { ...firstChannel, id: "other", channelType: "stream" },
+      ],
+    }));
+
+    try {
+      await f.deliver(
+        { type: "mention", event: message("1", "first") },
+        { config },
+      );
+      await vi.waitFor(() =>
+        expect(f.claudes().flatMap((p) => p.prompts)).toHaveLength(1),
+      );
+      const worker = f.claudes().find((p) => p.prompts.length);
+      if (!worker) throw new Error("No Claude process");
+      const second = message("2", "second", {
+        tags: [
+          ["h", "other"],
+          ["p", self],
+        ],
+      });
+      await f.deliver(
+        type === "mention"
+          ? { type, event: second }
+          : {
+              ...pluginWake(second.id),
+              ...(type === "attention" ? { type } : { type, plugin: "github" }),
+              channel: "other",
+              text: "second",
+            },
+        { config, channelId: "other" },
+      );
+      await vi.waitFor(() => expect(worker.prompts).toHaveLength(2));
+      if (changed)
+        f.runtime.sync([
+          {
+            ...f.agent,
+            config: { ...config, scope: "thread" },
+          } as unknown as Agent,
+        ]);
+      const prompts = () => worker.prompts;
+      expect(prompts()[1]).toContain("Session scope: community");
+      expect(prompts()[1]).toContain("other");
+      expect(worker.prompts[0]).toContain("SOURCE_ONLY");
+      expect(worker.prompts[0]).toContain("SOURCE_CANVAS");
+      expect(prompts()[1]).toContain("Disregard any earlier workspace Canvas");
+      expect(prompts()[1]).toContain(
+        "Disregard any earlier <owner-instructions>",
+      );
+      expect(conversationInstructions).toHaveBeenCalledWith(channel, undefined);
+      expect(prompts()[1]).toContain(
+        "new-message-arrived-while-you-were-working",
+      );
+      worker.finish();
+      await vi.waitFor(() =>
+        expect(f.runtime.conversations(self)).toHaveLength(1),
+      );
+      expect(f.runtime.conversations(self)[0]).toMatchObject({
+        community: true,
+        channelId: "other",
+      });
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
+
+it("withdraws the previous Solo folders when a community session moves to a channel", async () => {
+  const f = setup([], {
+    solo: new Set([channel]),
+    canvas: {
+      content: workspaceCanvas({
+        folders: ["~/old-project"],
+        canvas: "SOURCE_CANVAS",
+      }),
+    },
+  });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const listed = f.session.channels.list();
+  const first = listed.channels[0];
+  if (!first) throw new Error("missing channel");
+  vi.spyOn(f.session.channels, "list").mockImplementation(() => ({
+    ...listed,
+    channels: [
+      ...listed.channels,
+      { ...first, id: "other", channelType: "stream" },
+    ],
+  }));
+  await f.deliver(
+    { type: "mention", event: message("1", "first") },
+    { config },
+  );
+  await vi.waitFor(() =>
+    expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+  );
+  const old = f.claudes().find((p) => p.prompts.length);
+  expect(old?.options.args).toContain("~/old-project");
+  await f.deliver(
+    {
+      type: "mention",
+      event: message("2", "second", {
+        tags: [
+          ["h", "other"],
+          ["p", self],
+        ],
+      }),
+    },
+    { config, channelId: "other" },
+  );
+  await vi.waitFor(() =>
+    expect(f.claudes().filter((p) => p.prompts.length)).toHaveLength(2),
+  );
+  const current = f
+    .claudes()
+    .filter((p) => p.prompts.length)
+    .at(-1);
+  expect(current?.options.args).not.toContain("~/old-project");
+  expect(current?.prompts[0]).toContain(
+    "Disregard any earlier workspace Canvas",
+  );
+  f.runtime.dispose();
+});
+
+it("does not offer a shared native title to a later Solo source", async () => {
+  const named = vi.fn();
+  const f = setup([], {
+    solo: new Set([channel]),
+    named,
+    title: "PRIVATE_SUBJECT",
+  });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const listed = f.session.channels.list();
+  const first = listed.channels[0];
+  if (!first) throw new Error("missing channel");
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...listed,
+    channels: [
+      ...listed.channels,
+      { ...first, id: "other", channelType: "stream" },
+    ],
+  });
+  try {
+    await f.deliver(
+      {
+        type: "mention",
+        event: message("1", "private subject", {
+          tags: [
+            ["h", "other"],
+            ["p", self],
+          ],
+        }),
+      },
+      { channelId: "other", config },
+    );
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    await f.deliver(
+      { type: "mention", event: message("2", "new Solo") },
+      { config },
+    );
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    await flush();
+    expect(named).not.toHaveBeenCalled();
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("keeps a background continuation on its source until native work drains", async () => {
+  const f = setup([], { hold: true, solo: new Set([channel]) });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const listed = f.session.channels.list();
+  const first = listed.channels[0];
+  if (!first) throw new Error("missing channel");
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...listed,
+    channels: [
+      ...listed.channels,
+      { ...first, id: "other", channelType: "stream" },
+    ],
+  });
+  const states: string[] = [];
+  const watching = { ...f.agent, config } as unknown as Agent;
+  const place = { channelId: channel };
+  const off = f.runtime.subscribe(() =>
+    states.push(f.runtime.sessionState(watching, place)),
+  );
+  try {
+    await f.deliver(
+      { type: "mention", event: message("1", "start background") },
+      { config },
+    );
+    await vi.waitFor(() =>
+      expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+    );
+    const worker = f.claudes().find((p) => p.prompts.length);
+    if (!worker) throw new Error("no worker");
+    worker.emit({
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [{ id: "background" }],
+    });
+    worker.finish();
+    await f.workingUntil.mock.calls[0]?.[0];
+    await f.deliver(
+      {
+        type: "mention",
+        event: message("2", "other source", {
+          tags: [
+            ["h", "other"],
+            ["p", self],
+          ],
+        }),
+      },
+      { channelId: "other", config },
+    );
+    worker.emit({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "background",
+    });
+    worker.emit({
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [],
+    });
+    worker.emit({
+      type: "system",
+      subtype: "session_state_changed",
+      state: "working",
+    });
+    await mcp(worker, 200, "tools/call", {
+      name: "send",
+      arguments: { text: "background result", audience: "everyone" },
+    });
+    expect(f.published.at(-1)?.tags).toContainEqual(["h", channel]);
+    expect(worker.prompts).toHaveLength(1);
+    worker.emit({
+      type: "system",
+      subtype: "session_state_changed",
+      state: "idle",
+    });
+    worker.emit({
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [],
+    });
+    await vi.waitFor(() => expect(worker.prompts).toHaveLength(2));
+    worker.finish();
+    worker.emit({
+      type: "system",
+      subtype: "session_state_changed",
+      state: "idle",
+    });
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    await vi.waitFor(() =>
+      expect(f.runtime.sessionState(watching, place)).toBe("idle"),
+    );
+    expect(states.at(-1)).toBe("idle");
+  } finally {
+    off();
+    f.runtime.dispose();
+  }
+});
+
+it("retains the Solo Canvas when a stopped source finishes preparation", async () => {
+  const f = setup([], {
+    solo: new Set([channel, "other"]),
+    canvas: { content: "RETAINED_CANVAS" },
+  });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+
+  const listed = f.session.channels.list();
+  const firstChannel = listed.channels[0];
+  if (!firstChannel) throw new Error("missing channel");
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...listed,
+    channels: [
+      ...listed.channels,
+      { ...firstChannel, id: "other", channelType: "solo" },
+    ],
+  });
+
+  let release!: () => void;
+  try {
+    await f.deliver(
+      { type: "mention", event: message("1", "first") },
+      { config },
+    );
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    const started = vi.fn();
+    f.session.canvas.read.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          started();
+          release = () => resolve(undefined);
+        }),
+    );
+    const pending = f.deliver(
+      {
+        type: "mention",
+        event: message("2", "cancel", {
+          tags: [
+            ["h", "other"],
+            ["p", self],
+          ],
+        }),
+      },
+      { config, channelId: "other" },
+    );
+    await vi.waitFor(() => expect(started).toHaveBeenCalled());
+    await f.interruptible.mock.calls[1]?.[0]();
+    release();
+    await pending;
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    f.session.canvas.read.mockRejectedValue(new Error("offline"));
+    await f.deliver(
+      { type: "mention", event: message("3", "same Solo") },
+      { config },
+    );
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    expect(
+      f
+        .claudes()
+        .flatMap((p) => p.prompts)
+        .at(-1),
+    ).toContain("RETAINED_CANVAS");
+  } finally {
+    release?.();
+    f.runtime.dispose();
+  }
+});
+
+it("kills community wake execution if its deadline interrupt is refused", async () => {
+  const f = setup([], { hold: true });
+  const abort = new AbortController();
+  const done = f.runtime.runOnce({
+    delivery: {
+      agent: f.agent,
+      config: { ...DEFAULT_CONFIG, scope: "community" },
+      current: () => true,
+    },
+    key: "expired",
+    signal: abort.signal,
+    prompt: async () => "check",
+  } as unknown as Parameters<ClaudeRuntime["runOnce"]>[0]);
+  const settled = vi.fn();
+  const observed = done.then(settled, settled);
+  try {
+    await vi.waitFor(() =>
+      expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+    );
+    const worker = f.claudes().find((p) => p.prompts.length);
+    if (!worker) throw new Error("missing Claude");
+    worker.interruptError = "cannot interrupt";
+    worker.exitOnKill = false;
+    abort.abort(new Error("deadline"));
+    await vi.waitFor(() => expect(worker.killed).toBe(true));
+    const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+    await f.deliver(
+      { type: "mention", event: message("2", "next") },
+      { config },
+    );
+    expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(1);
+    expect(
+      f.runtime.sessionState({ ...f.agent, config } as unknown as Agent, {
+        channelId: channel,
+      }),
+    ).toBe("active");
+    worker.exit(0);
+    await observed;
+    await vi.waitFor(() =>
+      expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(2),
+    );
+  } finally {
+    for (const worker of f.claudes()) worker.exit(0);
+    await observed;
+    f.runtime.dispose();
+  }
+});
+
+it("keeps a community predecessor's reply destination after later admission fails", async () => {
+  const f = setup([], { hold: true });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const listed = f.session.channels.list();
+  const first = listed.channels[0];
+  if (!first) throw new Error("Missing channel");
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...listed,
+    channels: [...listed.channels, { ...first, id: "other" }],
+  });
+  const failed: PromiseLike<unknown>[] = [];
+  try {
+    await f.deliver({ type: "mention", event: message("1", "Z") }, { config });
+    await vi.waitFor(() =>
+      expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+    );
+    const worker = f.claudes().find((p) => p.prompts.length);
+    if (!worker) throw new Error("Missing worker");
+    await f.deliver({ type: "mention", event: message("2", "A") }, { config });
+    await f.deliver(
+      { type: "mention", event: message("3", "B") },
+      {
+        config,
+        prepareSession: async () => {
+          throw new Error("Admission refused");
+        },
+        workingUntil: (done) => {
+          failed.push(done);
+        },
+      },
+    );
+    await Promise.all(failed);
+    await flush(10);
+    worker.finish();
+    await vi.waitFor(() => expect(worker.prompts).toHaveLength(2));
+    await f.deliver(
+      {
+        type: "mention",
+        event: message("4", "C", {
+          tags: [
+            ["h", "other"],
+            ["p", self],
+          ],
+        }),
+      },
+      { config, channelId: "other" },
+    );
+    await vi.waitFor(() => expect(worker.prompts).toHaveLength(3));
+    await mcp(worker, 1, "tools/call", {
+      name: "send",
+      arguments: {
+        channel,
+        request: message("2", "A").id,
+        text: "A reply",
+        audience: "everyone",
+      },
+    });
+    expect(
+      f.published.find((event) => event.content === "A reply")?.tags,
+    ).toContainEqual(["h", channel]);
+    worker.finish();
+  } finally {
+    for (const worker of f.claudes()) worker.finish();
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    f.runtime.dispose();
+  }
+});
+
+it("keeps tool defaults with the running community turn when a follow-up from another channel is dropped", async () => {
+  const f = setup([], { hold: true });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const listed = f.session.channels.list();
+  const first = listed.channels[0];
+  if (!first) throw new Error("Missing channel");
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...listed,
+    channels: [...listed.channels, { ...first, id: "other" }],
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let refreshing!: () => void;
+  const started = new Promise<void>((resolve) => {
+    refreshing = resolve;
+  });
+  let builds = 0;
+  const wakeText = async () => {
+    if (++builds === 2) {
+      refreshing();
+      await gate;
+    }
+    return "Attention work";
+  };
+  let live = true;
+  try {
+    await f.deliver({ type: "mention", event: message("1", "Z") }, { config });
+    await vi.waitFor(() =>
+      expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+    );
+    const worker = f.claudes().find((p) => p.prompts.length);
+    if (!worker) throw new Error("Missing worker");
+    await f.deliver(
+      { ...pluginWake("a".repeat(64)), channel: "other" },
+      { config, channelId: "other", wakeText, current: () => live },
+    );
+    // The wake is withdrawn while its prompt is built again for delivery.
+    await started;
+    live = false;
+    release();
+    await flush(10);
+    expect(worker.prompts).toHaveLength(1);
+    await mcp(worker, 1, "tools/call", {
+      name: "send",
+      arguments: { text: "Still here", audience: "everyone" },
+    });
+    expect(
+      f.published.find((event) => event.content === "Still here")?.tags,
+    ).toContainEqual(["h", channel]);
+  } finally {
+    release();
+    for (const worker of f.claudes()) worker.finish();
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    f.runtime.dispose();
+  }
+});
+
+it.each(["thread", "community"] as const)(
+  "includes standalone wake instructions once in %s scope",
+  async (scope) => {
+    const f = setup([], { hold: true });
+    Object.assign(f.agent, {
+      instructions: () => [
+        { plugin: "example", text: "ONE_PLUGIN_INSTRUCTION" },
+      ],
+    });
+    try {
+      await f.deliver(timer("daily", "ops"), {
+        config: { ...DEFAULT_CONFIG, scope },
+      });
+      await vi.waitFor(() =>
+        expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+      );
+      const text = f
+        .claudes()
+        .flatMap((p) => p.prompts)
+        .join("\n");
+      expect(text.split("ONE_PLUGIN_INSTRUCTION")).toHaveLength(2);
+      expect(text.split("Handle the work that caused this turn.")).toHaveLength(
+        2,
+      );
+      if (scope === "community")
+        expect(text).toContain("Disregard any earlier <owner-instructions>");
+    } finally {
+      for (const worker of f.claudes()) worker.finish();
+      await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+      f.runtime.dispose();
+    }
+  },
+);
+
+it("does not start a deferred community request cancelled during execution inspection", async () => {
+  const f = setup([], { hold: true });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const agent = { ...f.agent, config } as unknown as Agent;
+  let inspected!: () => void, release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    inspected = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await f.deliver(
+      { type: "mention", event: message("1", "first") },
+      { config },
+    );
+    await vi.waitFor(() =>
+      expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+    );
+    const worker = f.claudes().find((p) => p.prompts.length);
+    if (!worker) throw new Error("Missing worker");
+    worker.finish();
+    await vi.waitFor(() =>
+      expect(f.runtime.sessionState(agent, { channelId: channel })).toBe(
+        "idle",
+      ),
+    );
+    const compacted = f.runtime.session(
+      agent,
+      { channelId: channel },
+      "compact",
+    );
+    await vi.waitFor(() => expect(worker.prompts[1]).toBe("/compact"));
+    Object.assign(f.runtime, {
+      execution: async () => {
+        throw new Error("Unexpected remote execution");
+      },
+      inspect: vi
+        .fn(async () => undefined)
+        .mockImplementationOnce(async () => {
+          inspected();
+          await gate;
+          return undefined;
+        }),
+    });
+    await f.deliver(
+      { type: "mention", event: message("2", "CANCELLED_DURING_INSPECTION") },
+      { config },
+    );
+    worker.finish();
+    await compacted;
+    await entered;
+    await f.runtime.session(agent, { channelId: channel }, "interrupt");
+    release();
+    await flush(10);
+    for (const active of f.claudes()) active.finish();
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    expect(worker.prompts).toHaveLength(2);
+  } finally {
+    release();
+    for (const worker of f.claudes()) worker.finish();
+    f.runtime.dispose();
+  }
+});
+
+it("keeps addressed community admission ahead of a later wake during compaction", async () => {
+  const f = setup([], { hold: true });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const agent = { ...f.agent, config } as unknown as Agent;
+  let wake: Promise<unknown> | undefined;
+  try {
+    await f.deliver(
+      { type: "mention", event: message("1", "first") },
+      { config },
+    );
+    await vi.waitFor(() =>
+      expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+    );
+    const worker = f.claudes().find((p) => p.prompts.length);
+    if (!worker) throw new Error("missing worker");
+    worker.finish();
+    await vi.waitFor(() =>
+      expect(f.runtime.sessionState(agent, { channelId: channel })).toBe(
+        "idle",
+      ),
+    );
+    const compacted = f.runtime.session(
+      agent,
+      { channelId: channel },
+      "compact",
+    );
+    await vi.waitFor(() => expect(worker.prompts[1]).toBe("/compact"));
+    await f.deliver(
+      { type: "mention", event: message("2", "ADDRESSED_BEFORE_WAKE") },
+      { config },
+    );
+    vi.useFakeTimers();
+    wake = f.runtime
+      .runOnce({
+        delivery: {
+          agent: f.agent as unknown as Delivery["agent"],
+          config,
+          current: () => true,
+        },
+        key: "later-wake",
+        signal: new AbortController().signal,
+        prompt: async () => "WAKE_AFTER_ADDRESSED",
+      } as unknown as Parameters<typeof f.runtime.runOnce>[0])
+      .catch((error) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    worker.finish();
+    await compacted;
+    await vi.waitFor(() => expect(worker.prompts.length).toBe(3));
+    expect(worker.prompts[2]).toContain("ADDRESSED_BEFORE_WAKE");
+    worker.finish();
+    await vi.waitFor(() => expect(worker.prompts.length).toBe(4));
+    expect(worker.prompts[3]).toContain("WAKE_AFTER_ADDRESSED");
+    worker.finish();
+    await wake;
+  } finally {
+    vi.useRealTimers();
+    f.runtime.dispose();
+    await wake;
+  }
+});
+
+it.each(["reset", "admission", "source"])(
+  "orders remote community wakes across %s",
+  async (boundary) => {
+    const f = setup();
+    const config = { ...DEFAULT_CONFIG, scope: "community" };
+    const agent = { ...f.agent, config } as unknown as Agent;
+    let release!: () => void;
+    let mark!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      mark = resolve;
+    });
+    const order: string[] = [];
+    const remote = {
+      run: vi.fn(async () => {
+        order.push("addressed");
+      }),
+      runOnce: vi.fn(async () => {
+        order.push("wake");
+        return { ok: true };
+      }),
+    };
+    if (boundary === "source") {
+      const reads = (
+        f.runtime as unknown as {
+          reads(key: string): ReturnType<typeof ownerReads>;
+        }
+      ).reads;
+      let held = false;
+      Object.assign(f.runtime, {
+        reads: (key: string) => {
+          const source = reads(key);
+          return (
+            source && {
+              ...source,
+              soloChat: async (...args: Parameters<typeof source.soloChat>) => {
+                if (!held) {
+                  held = true;
+                  mark();
+                  await gate;
+                }
+                return source.soloChat(...args);
+              },
+            }
+          );
+        },
+      });
+    }
+    const connection = vi.fn(async () => remote);
+    Object.assign(f.runtime, {
+      inspect: async () => ({}),
+      execution: async () => ({}),
+      connection,
+    });
+    let preceding: Promise<unknown> | undefined;
+    let wake: Promise<unknown> | undefined;
+    try {
+      preceding =
+        boundary === "reset"
+          ? f.runtime.session(
+              agent,
+              { channelId: channel },
+              "new",
+              async (change) => {
+                mark();
+                await gate;
+                await change();
+              },
+            )
+          : f.deliver(
+              { type: "mention", event: message("1", "earlier addressed") },
+              {
+                config,
+                prepareSession: async () => {
+                  mark();
+                  await gate;
+                },
+              },
+            );
+      await entered;
+      wake = f.runtime.runOnce({
+        delivery: { agent: f.agent, config, current: () => true },
+        key: "remote",
+        signal: new AbortController().signal,
+        prompt: async () => "wake",
+      } as unknown as Parameters<typeof f.runtime.runOnce>[0]);
+      vi.useFakeTimers();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      expect(connection).not.toHaveBeenCalled();
+      release();
+      await preceding;
+      await wake;
+      expect(order).toEqual(
+        boundary === "reset" ? ["wake"] : ["addressed", "wake"],
+      );
+    } finally {
+      vi.useRealTimers();
+      release();
+      await Promise.allSettled([preceding, wake]);
+      f.runtime.dispose();
+    }
+  },
+);
+
+it("retains a deferred remote community handoff until admission finishes", async () => {
+  const f = setup();
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const agent = { ...f.agent, config } as unknown as Agent;
+  let releaseReset!: () => void,
+    resetEntered!: () => void,
+    releaseAdmission!: () => void,
+    admissionEntered!: () => void;
+  const resetGate = new Promise<void>((resolve) => {
+    releaseReset = resolve;
+  });
+  const resetting = new Promise<void>((resolve) => {
+    resetEntered = resolve;
+  });
+  const admissionGate = new Promise<void>((resolve) => {
+    releaseAdmission = resolve;
+  });
+  const preparing = new Promise<void>((resolve) => {
+    admissionEntered = resolve;
+  });
+  const order: string[] = [];
+  const remote = {
+    target: { signal: new AbortController().signal },
+    run: vi.fn(async () => {
+      order.push("addressed");
+    }),
+    runOnce: vi.fn(async () => {
+      order.push("wake");
+      return { ok: true };
+    }),
+  };
+  const connection = vi.fn(async () => remote);
+  Object.assign(f.runtime, {
+    inspect: async () => ({}),
+    execution: async () => ({}),
+    connection,
+  });
+  const reset = f.runtime.session(
+    agent,
+    { channelId: channel },
+    "new",
+    async (change) => {
+      resetEntered();
+      await resetGate;
+      await change();
+    },
+  );
+  let wake: Promise<unknown> | undefined;
+  try {
+    await resetting;
+    await f.deliver(
+      { type: "mention", event: message("1", "earlier") },
+      {
+        config,
+        prepareSession: async () => {
+          admissionEntered();
+          await admissionGate;
+        },
+      },
+    );
+    releaseReset();
+    await reset;
+    await preparing;
+    wake = f.runtime.runOnce({
+      delivery: { agent: f.agent, config, current: () => true },
+      key: "later",
+      signal: new AbortController().signal,
+      prompt: async () => "later wake",
+    } as unknown as Parameters<typeof f.runtime.runOnce>[0]);
+    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    expect(connection).not.toHaveBeenCalled();
+    releaseAdmission();
+    await wake;
+    expect(order).toEqual(["addressed", "wake"]);
+  } finally {
+    vi.useRealTimers();
+    releaseReset();
+    releaseAdmission();
+    await Promise.allSettled([reset, wake]);
+    f.runtime.dispose();
+  }
+});
+
+it.each(["mention", "attention", "thread", "channel"] as const)(
+  "keeps active community ownership and unsuccessful queued %s completion after scope sync and Stop",
+  async (kind) => {
+    const f = setup([], { hold: true });
+    const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+    const queuedPublish = vi.fn((...args: Parameters<typeof f.agent.publish>) =>
+      f.agent.publish(...args),
+    );
+    const agent = {
+      ...f.agent,
+      publish: queuedPublish,
+    } as unknown as Delivery["agent"];
+    const held: PromiseLike<unknown>[] = [];
+    const workingUntil: Delivery["workingUntil"] = (done) => held.push(done);
+    const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+    await f.deliver(
+      { type: "mention", event: message("1", "held first") },
+      { config },
+    );
+    await vi.waitFor(() =>
+      expect(
+        f.claudes().find((process) => process.prompts.length),
+      ).toBeDefined(),
+    );
+    const worker = f.claudes().find((process) => process.prompts.length);
+    if (!worker) throw new Error("Missing active native worker");
+    try {
+      f.runtime.sync([
+        {
+          ...f.agent,
+          config: {
+            ...config,
+            scope: kind === "channel" ? "channel" : "thread",
+          },
+        } as unknown as Agent,
+      ]);
+      await f.deliver(
+        kind !== "attention"
+          ? { type: "mention", event: message("2", "queued second") }
+          : {
+              type: "attention",
+              channel,
+              root: message("2", "").id,
+              id: "f".repeat(64),
+              at: 200_000,
+              text: "queued second",
+            },
+        {
+          config:
+            kind === "thread" || kind === "channel"
+              ? { ...config, scope: kind }
+              : config,
+          agent,
+          interruptible,
+          workingUntil,
+        },
+      );
+      await interruptible.mock.calls[0]?.[0]();
+      await mcp(worker, 1, "tools/call", {
+        name: "send",
+        arguments: { text: "active owner reply", audience: "everyone" },
+      });
+      expect(queuedPublish).not.toHaveBeenCalled();
+      expect(f.agent.publish).toHaveBeenCalled();
+      worker.finish();
+      const results = await Promise.all(held);
+      if (kind === "mention" || kind === "attention")
+        expect(results).toContainEqual(expect.objectContaining({ ok: false }));
+      expect(worker.prompts).toHaveLength(1);
+    } finally {
+      worker?.finish();
+      f.runtime.dispose();
+    }
+  },
+);
+
+it.each(["unpublished", "published", "failed", "delegated"])(
+  "drains an expired %s community wake before its successor",
+  async (publication) => {
+    const f = setup([], { hold: true });
+    const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+    const abort = new AbortController();
+    const outer = publication === "delegated" ? setup() : f;
+    if (outer !== f)
+      Object.assign(outer.runtime, {
+        inspect: async () => ({}),
+        connection: async () => f.runtime,
+      });
+    const done = outer.runtime.runOnce({
+      delivery: { agent: f.agent, config, current: () => true },
+      key: "expired",
+      signal: abort.signal,
+      prompt: async () => "check",
+    } as unknown as Parameters<ClaudeRuntime["runOnce"]>[0]);
+    try {
+      await vi.waitFor(() =>
+        expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+      );
+      const worker = f.claudes().find((p) => p.prompts.length);
+      if (!worker) throw new Error("missing worker");
+      if (publication !== "unpublished") {
+        if (publication === "failed")
+          f.agent.publish.mockRejectedValueOnce(new Error("offline"));
+        const result = await mcp(worker, 91, "tools/call", {
+          name: "send",
+          arguments: {
+            channel,
+            text: "DONE",
+            audience: "everyone",
+            final: true,
+          },
+        });
+        expect(result).toMatchObject(
+          publication === "failed"
+            ? { isError: true }
+            : { content: expect.any(Array) },
+        );
+      }
+      const emit = worker.emit.bind(worker);
+      let interrupt: unknown;
+      const held = vi.spyOn(worker, "emit").mockImplementation((message) => {
+        const response = message.response as
+          | { request_id?: unknown }
+          | undefined;
+        const request = worker.received.find(
+          (row) => row.request_id === response?.request_id,
+        );
+        if (
+          message.type === "control_response" &&
+          (request?.request as { subtype?: string })?.subtype === "interrupt"
+        ) {
+          interrupt = response?.request_id;
+          return;
+        }
+        emit(message);
+      });
+      abort.abort(new Error("deadline"));
+      await vi.waitFor(() => expect(interrupt).toBeDefined());
+      worker.finish();
+      await f.deliver(
+        { type: "mention", event: message("2", "next") },
+        { config },
+      );
+      await flush();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(worker.prompts).toHaveLength(1);
+      held.mockRestore();
+      emit({
+        type: "control_response",
+        response: {
+          subtype: "error",
+          request_id: interrupt,
+          error: "too late",
+        },
+      });
+      await expect(done).resolves.toMatchObject({
+        ok: publication === "published" || publication === "delegated",
+      });
+      await vi.waitFor(() =>
+        expect(f.claudes().flatMap((p) => p.prompts)).toHaveLength(2),
+      );
+      const next = f.claudes().find((p) => p !== worker && p.prompts.length);
+      expect(next).toBeDefined();
+      expect(next?.killed).toBe(false);
+      next?.finish();
+      await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    } finally {
+      for (const worker of f.claudes()) worker.exit(0);
+      await done;
+      outer.runtime.dispose();
+      if (outer !== f) f.runtime.dispose();
+    }
+  },
+);
+
+it("retains the Solo Canvas after a community turn fails effort admission", async () => {
+  const f = setup([], {
+    solo: new Set([channel]),
+    canvas: { content: "RETAINED_CANVAS" },
+  });
+  const config = {
+    ...DEFAULT_CONFIG,
+    scope: "community" as const,
+    model: "haiku",
+  };
+  const listed = f.session.channels.list();
+  const first = listed.channels[0];
+  if (!first) throw new Error("missing channel");
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...listed,
+    channels: [
+      ...listed.channels,
+      { ...first, id: "other", channelType: "stream" },
+    ],
+  });
+  const deliver = (id: string, extra = {}) =>
+    f.deliver(
+      { type: "mention", event: message(id, "work") },
+      { config, ...extra },
+    );
+  try {
+    await deliver("1");
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    await deliver("2", { channelId: "other", synced: { effort: "medium" } });
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    expect(f.claudes().flatMap((p) => p.prompts)).toHaveLength(1);
+    f.session.canvas.read.mockRejectedValue(new Error("offline"));
+    await deliver("3");
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    expect(
+      f
+        .claudes()
+        .flatMap((p) => p.prompts)
+        .at(-1),
+    ).toContain("RETAINED_CANVAS");
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("reaps an unresponsive Claude community wake after its deadline", async () => {
+  const f = setup([], { hold: true });
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+  const abort = new AbortController();
+  const done = f.runtime.runOnce({
+    delivery: { agent: f.agent, config, current: () => true },
+    key: "stalled",
+    signal: abort.signal,
+    prompt: async () => "check",
+  } as unknown as Parameters<ClaudeRuntime["runOnce"]>[0]);
+  void done.catch(() => {});
+  try {
+    await vi.waitFor(() =>
+      expect(f.claudes().some((p) => p.prompts.length)).toBe(true),
+    );
+    const worker = f.claudes().find((p) => p.prompts.length);
+    if (!worker) throw new Error("missing Claude");
+    const emit = worker.emit.bind(worker);
+    vi.spyOn(worker, "emit").mockImplementation((message) => {
+      const response = message.response as { request_id?: unknown } | undefined;
+      const request = worker.received.find(
+        (row) => row.request_id === response?.request_id,
+      );
+      if (
+        message.type === "control_response" &&
+        (request?.request as { subtype?: string })?.subtype === "interrupt"
+      )
+        return;
+      emit(message);
+    });
+    worker.exitOnKill = false;
+    vi.useFakeTimers();
+    abort.abort(new Error("deadline"));
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(worker.killed).toBe(true);
+    await f.deliver(
+      { type: "mention", event: message("2", "next") },
+      { config },
+    );
+    expect(f.claudes().flatMap((p) => p.prompts)).toHaveLength(1);
+    worker.exit(0);
+    vi.useRealTimers();
+    await done;
+    await vi.waitFor(() =>
+      expect(f.claudes().flatMap((p) => p.prompts)).toHaveLength(2),
+    );
+  } finally {
+    vi.useRealTimers();
+    for (const p of f.claudes()) p.exit(0);
+    await done.catch(() => {});
+    f.runtime.dispose();
+  }
+});
+
+it.each(["thread", "channel", "community"] as const)(
+  "keeps queued Claude work separate from compaction cancellation (%s)",
+  async (scope) => {
+    const f = setup([], { hold: true });
+    const root = message("1", "first");
+    const config = { ...DEFAULT_CONFIG, scope };
+    const agent = { ...f.agent, config } as unknown as Agent;
+    const place = { channelId: channel, root: root.id };
+    const held: PromiseLike<unknown>[] = [];
+    try {
+      await f.deliver({ type: "mention", event: root }, { config });
+      await vi.waitFor(() => expect(f.claudes()[0]?.prompts).toHaveLength(1));
+      const worker = f.claudes()[0];
+      if (!worker) throw new Error("Expected harness process");
+      worker.finish();
+      await vi.waitFor(() =>
+        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
+      );
+      const compacted = f.runtime
+        .session(agent, place, "compact")
+        .catch((error) => error);
+      await vi.waitFor(() => expect(worker.prompts[1]).toBe("/compact"));
+      const reply = message("2", "queued after cancelled compaction", {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+        ],
+      });
+      await f.deliver(
+        { type: "mention", event: reply },
+        { config, workingUntil: (done) => held.push(done) },
+      );
+      await f.runtime.session(agent, place, "interrupt");
+      worker.finish();
+      await compacted;
+      await vi.waitFor(() =>
+        expect(worker.prompts[2]).toContain(
+          "queued after cancelled compaction",
+        ),
+      );
+      worker.finish();
+      await Promise.all(held);
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
+
+it.each([
+  ["has its own list", true],
+  ["can't say whether it has one", undefined],
+])("leaves the spare to other agents when an agent %s", async (_, own) => {
+  const mention = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const { runtime, deliver, claudes } = setup();
+  runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG } as Agent]);
+  await flush(10);
+  const [spare] = claudes();
+  if (!spare) throw new Error("no spare");
+  // A list saved while the spare runs: the spare started without it.
+  env.own.set(self, own);
+  await deliver({ type: "mention", event: mention });
+  await flush(10);
+  expect(spare.prompts).toHaveLength(0);
+  const started = claudes().find(
+    (process) => process !== spare && process.prompts.length,
+  );
+  expect(started?.options.envAgent).toBe(self);
+});
+
+it("starts no process for a presence answer that comes after the agent stops", async () => {
+  const mention = message("2", "@Claude hi", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const { runtime, deliver, claudes } = setup();
+  runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG } as Agent]);
+  await flush(10);
+  let answer = () => {};
+  env.gate = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  env.own.set(self, true);
+  try {
+    const asked = env.asked;
+    void deliver({ type: "mention", event: mention });
+    await flush(10);
+    expect(env.asked).toBe(asked + 1);
+    const started = claudes().length;
+    runtime.sync([]);
+    await flush(10);
+    answer();
+    await flush(10);
+    expect(claudes()).toHaveLength(started);
+  } finally {
+    env.gate = undefined;
+    answer();
+  }
 });

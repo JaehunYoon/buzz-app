@@ -51,7 +51,7 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   // This fixture's legacy "beta" id cannot carry lifecycle commands, so the
   // menu offers none beside the others.
   await expect(menu.getByRole("menuitem")).toHaveText([
-    "Move channel",
+    "Move to…",
     "Mute",
     "Mark as read",
     "Copy link",
@@ -119,7 +119,7 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   ).toBeEnabled();
   await page.keyboard.press("Escape");
   await page.unroute("**/sidebar-mute");
-  // Session-owned retry UI remains usable while the sidebar is hidden.
+  // Session-owned retry UI remains usable from an app page.
   await openPage(page, "Workflows");
   await expect(
     page.getByRole("heading", { name: "Workflows", exact: true }),
@@ -128,7 +128,8 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   await failure.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(failure).toHaveCount(0);
   await expect(menu).toHaveCount(0);
-  await expect(beta).toBeHidden();
+  // The sidebar stays beside app pages.
+  await expect(beta).toBeVisible();
   await openPage(page, "Messages");
   await beta.focus();
   await expect(beta).toBeFocused();
@@ -196,7 +197,7 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   await expect(menu).toHaveCount(0);
   await expect(beta).toBeFocused();
   const localMark = beta.getByRole("img", {
-    name: "Marked unread on this device only",
+    name: "Marked unread",
   });
   await expect(localMark).toBeVisible();
   await expect(alpha).toHaveAttribute("aria-current", "page");
@@ -276,7 +277,7 @@ test("channel menu mute/read persist without selecting the row; failed mute rema
   // Solo is always available; attention and lifecycle actions remain divider-free.
   await beta.click({ button: "right" });
   await expect(menu.getByRole("menuitem")).toHaveText([
-    "Move channel",
+    "Move to…",
     "Mute",
     "Mark as unread",
     "Copy link",

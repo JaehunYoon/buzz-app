@@ -1,4 +1,3 @@
-import { threadBinding } from "../relay/thread-window";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
@@ -23,12 +22,14 @@ import type { ComposerInputElement } from "../messages/composer-dom";
 import { attachmentDraft } from "../messages/attachment-draft";
 import type { UploadedAttachment } from "../relay/attachments";
 import { mentionDraft } from "../messages/mention-draft";
+import { ThreadPanel } from "../messages/ThreadPanel";
 import { createRelaySession } from "../relay/session";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import type { Navigation } from "../navigation/controller";
 import type { Panels } from "../panels/service";
 import type { RelayEvent } from "../relay/events";
 import { matchesEvent } from "../relay/projection";
+import { DiscoveryState } from "../relay/discovery";
 import {
   bounds,
   keypair,
@@ -36,6 +37,7 @@ import {
   metadata,
   roster,
   signed,
+  threadWindowPage,
 } from "../relay/testing";
 import { composerDOMFixture } from "../messages/composer-testing";
 import { readView, writeView } from "../../shared/view-state";
@@ -46,7 +48,15 @@ vi.mock("virtua", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
   return {
     Virtualizer: forwardRef(function Virtualizer(
-      { children }: { children: import("react").ReactNode },
+      {
+        children,
+        data = [],
+      }: {
+        children:
+          | import("react").ReactNode
+          | ((row: unknown, index: number) => import("react").ReactNode);
+        data?: readonly unknown[];
+      },
       ref,
     ) {
       useImperativeHandle(ref, () => ({
@@ -57,7 +67,11 @@ vi.mock("virtua", async () => {
         scrollToIndex() {},
         scrollTo() {},
       }));
-      return <div>{children}</div>;
+      return (
+        <div>
+          {typeof children === "function" ? data.map(children) : children}
+        </div>
+      );
     }),
   };
 });
@@ -125,42 +139,20 @@ function fixture(upload?: () => Promise<UploadedAttachment>) {
                 historyStarted();
                 await historyGate;
               }
-              const found = events.filter(
-                (event) =>
-                  matchesEvent(event, filter) &&
-                  (filter.thread_cursor === undefined ||
-                    event.created_at > filter.thread_cursor ||
-                    (event.created_at === filter.thread_cursor &&
-                      event.id > (filter.thread_cursor_id ?? ""))),
+              if (filter.thread_window)
+                return threadWindowPage(
+                  {
+                    relay: relayKey,
+                    scope: "https://relay.test",
+                    viewer: viewer.pubkey,
+                  },
+                  filter,
+                  events,
+                );
+              const found = events.filter((event) =>
+                matchesEvent(event, filter),
               );
               const channelId = filter["#h"]?.[0];
-              const rootId = filter["#e"]?.[0];
-              if (filter.thread_window && channelId && rootId)
-                return [
-                  ...found,
-                  signed(relayKey, {
-                    kind: 39007,
-                    created_at: 30,
-                    tags: [
-                      [
-                        "d",
-                        await threadBinding(
-                          filter,
-                          "https://relay.test",
-                          viewer.pubkey,
-                        ),
-                      ],
-                      ["h", channelId],
-                      ["e", rootId],
-                    ],
-                    content: JSON.stringify({
-                      version: 1,
-                      direction: "older",
-                      has_more: false,
-                      next_cursor: null,
-                    }),
-                  }),
-                ];
               if (filter.top_level && channelId) {
                 const ordered = found.sort(
                   (a, b) =>
@@ -300,6 +292,7 @@ function fixture(upload?: () => Promise<UploadedAttachment>) {
       channelId = "room",
       text = "Already sent",
       createdAt = 25,
+      parentId = root.id,
     ) => {
       const sent = message(
         viewer,
@@ -309,7 +302,7 @@ function fixture(upload?: () => Promise<UploadedAttachment>) {
         thread
           ? [
               ["e", root.id, "", "root"],
-              ["e", root.id, "", "reply"],
+              ["e", parentId, "", "reply"],
             ]
           : [],
       );
@@ -391,6 +384,7 @@ it("edits and sends from the real channel composer, then focuses a surviving row
 
 it("opens a verified thread draft with the real reply composer and origin action", async () => {
   const h = fixture();
+  h.seedSent(true, "room", "Reply with an unloaded parent", 25, "f".repeat(64));
   const key = `draft:room:thread:${h.root.id}`;
   writeView(h.session.scope, key, "Thread draft");
   h.render();
@@ -400,6 +394,9 @@ it("opens a verified thread draft with the real reply composer and origin action
   const region = screen.getByRole("region", { name: "Draft for #Design" });
   const editor = await within(region).findByRole("textbox");
   await waitFor(() => expect(editor).toHaveTextContent("Thread draft"));
+  expect(
+    await within(region).findByText("Reply with an unloaded parent"),
+  ).toBeInTheDocument();
   fireEvent.click(
     within(region).getByRole("button", { name: "Open conversation" }),
   );
@@ -421,6 +418,76 @@ it("opens a verified thread draft with the real reply composer and origin action
   ).toContainEqual(["e", h.root.id, "", "reply"]);
 });
 
+it("reopens a saved task draft, edits it, and sends in the task branch", async () => {
+  const h = fixture();
+  const task = h.seedSent(true, "room", "Start task");
+  const key = `draft:room:thread:${h.root.id}:subthread:${task.id}`;
+  const ordinaryKey = `draft:room:thread:${h.root.id}`;
+  writeView(h.session.scope, ordinaryKey, "Ordinary source draft");
+  const taskView = render(
+    <ThreadPanel
+      session={h.session}
+      scope={h.session.scope}
+      channelId="room"
+      channelName="#Design"
+      messageId={task.id}
+      subthreadId={task.id}
+      onOpenLink={() => false}
+    />,
+  );
+  const input = (await screen.findByRole("textbox")) as ComposerInputElement;
+  act(() => {
+    input.value = "Saved task draft";
+    fireEvent.input(input);
+  });
+  await waitFor(() =>
+    expect(mentionDraft(readView(h.session.scope, key, "")).text).toBe(
+      "Saved task draft",
+    ),
+  );
+  taskView.unmount();
+  h.render();
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: /Continue draft.*Saved task draft/,
+    }),
+  );
+  const region = screen.getByRole("region", { name: "Draft for #Design" });
+  const editor = (await within(region).findByRole(
+    "textbox",
+  )) as ComposerInputElement;
+  await waitFor(() => expect(editor).toHaveTextContent("Saved task draft"));
+  fireEvent.click(
+    within(region).getByRole("button", { name: "Open conversation" }),
+  );
+  expect(h.open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      channelId: "room",
+      threadRootId: h.root.id,
+      messageId: task.id,
+    }),
+  );
+  act(() => {
+    editor.value = "Edited task draft";
+    fireEvent.input(editor);
+  });
+  fireEvent.click(within(region).getByRole("button", { name: "Send message" }));
+  await waitFor(() =>
+    expect(
+      h.published.some((event) => event.content === "Edited task draft"),
+    ).toBe(true),
+  );
+  const sent = h.published.find(
+    (event) => event.content === "Edited task draft",
+  );
+  expect(sent?.tags).toContainEqual(["e", h.root.id, "", "root"]);
+  expect(sent?.tags).toContainEqual(["e", task.id, "", "reply"]);
+  expect(mentionDraft(readView(h.session.scope, key, "")).text).toBe("");
+  expect(mentionDraft(readView(h.session.scope, ordinaryKey, "")).text).toBe(
+    "Ordinary source draft",
+  );
+});
+
 it.each([false, true])(
   "keeps a rejected send with Retry and closes after retry succeeds (thread=%s)",
   async (thread) => {
@@ -439,6 +506,12 @@ it.each([false, true])(
     );
     const region = screen.getByRole("region", { name: "Draft for #Design" });
     await within(region).findByRole("textbox");
+    // A thread's composer sends once its thread has loaded.
+    await waitFor(() =>
+      expect(
+        within(region).getByRole("button", { name: "Send message" }),
+      ).toBeEnabled(),
+    );
     vi.useFakeTimers();
     fireEvent.click(
       within(region).getByRole("button", { name: "Send message" }),
@@ -626,21 +699,28 @@ it("does not close on delivery if the person has started a new draft in the same
     const editor = (await screen.findByRole("textbox")) as ComposerInputElement;
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(h.publish).toHaveBeenCalled());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     act(() => {
       editor.value = "New unsent thought";
       fireEvent.input(editor);
     });
+    expect(editor).toHaveTextContent("New unsent thought");
+    expect(mentionDraft(readView(h.session.scope, "draft:room", "")).text).toBe(
+      "",
+    );
+    await act(async () => release());
+    expect(h.published).toHaveLength(1);
+    expect(
+      screen.getByRole("region", { name: "Draft for #Design" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveTextContent("New unsent thought");
     expect(mentionDraft(readView(h.session.scope, "draft:room", "")).text).toBe(
       "New unsent thought",
     );
   } finally {
     await act(async () => release());
+    vi.useRealTimers();
   }
-  await waitFor(() => expect(h.published).toHaveLength(1));
-  expect(
-    screen.getByRole("region", { name: "Draft for #Design" }),
-  ).toBeInTheDocument();
-  expect(screen.getByRole("textbox")).toHaveTextContent("New unsent thought");
 });
 
 it("waits for a background attachment send whose draft cleanup happens before delivery", async () => {
@@ -823,6 +903,74 @@ it.each([
     expect(screen.getByRole("button", { name: "Copy text" })).toBeEnabled();
   },
 );
+
+it.each(["deny", "omit", "all"] as const)(
+  "does not restore draft or sent access from peers retained after %s",
+  (loss) => {
+    const h = fixture();
+    const viewer = h.session.viewer;
+    if (!viewer) throw new Error("Missing viewer");
+    const relay = keypair();
+    const discovery = new DiscoveryState(viewer, relay.pubkey);
+    const details = metadata(relay, "room", "Design", 10, [["public"]]);
+    discovery.accept(details);
+    discovery.accept(roster(relay, "room", [viewer], 10));
+    if (loss === "deny") discovery.deny("room");
+    else if (loss === "omit")
+      discovery.retain(new Set(), discovery.rosterVersions());
+    else discovery.denyAll();
+    discovery.resume("room", details);
+    const preview = discovery.get("room");
+    expect(preview?.members).toContain(viewer);
+    expect(preview?.viewerMembership?.joined).toBe(false);
+    if (!preview) throw new Error("Missing public preview");
+    const props = {
+      entry: { id: "draft:room", channelId: "room", text: "Keep this" },
+      title: "#Design",
+      session: h.session,
+      host: h.host,
+      autoFocus: false,
+      onClose: vi.fn(),
+      onOpen: vi.fn(),
+      onSaved: vi.fn(),
+    };
+    const view = render(<DraftPreview {...props} channel={preview} />);
+    expect(screen.getByText(/can’t post/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy text" })).toBeEnabled();
+    // Read-only public previews retain their existing Sent policy. This row
+    // exercises membership-based readability without that separate capability.
+    const { readOnly: _readOnly, ...membershipOnly } = preview;
+    view.rerender(
+      <DraftPreview {...props} mode="sent" channel={membershipOnly} />,
+    );
+    expect(screen.getByText(/not available for replying/)).toBeVisible();
+  },
+);
+
+it("opens a joined draft without waiting for a peer roster", async () => {
+  const h = fixture();
+  const viewer = h.session.viewer;
+  if (!viewer) throw new Error("Missing viewer");
+  render(
+    <DraftPreview
+      entry={{ id: "draft:room", channelId: "room", text: "Keep this" }}
+      title="#Design"
+      session={h.session}
+      host={h.host}
+      channel={{
+        id: "room",
+        name: "Design",
+        channelType: "stream",
+        viewerMembership: { pubkey: viewer, joined: true },
+      }}
+      autoFocus={false}
+      onClose={vi.fn()}
+      onOpen={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  expect(await screen.findByRole("textbox")).toBeVisible();
+});
 
 it("clears the live announcement between two sends to the same conversation", async () => {
   const h = fixture();

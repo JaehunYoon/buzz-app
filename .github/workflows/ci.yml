@@ -1,8 +1,15 @@
 name: CI
 
 on:
-  # Manual dispatch runs only Windows; automatic checks include macOS recording.
+  # Manual dispatch runs Windows, with an optional fresh FFmpeg install and conversion check.
   workflow_dispatch:
+    inputs:
+      ffmpeg_acceptance:
+        description: Exercise FFmpeg recovery on a clean Windows host
+        type: boolean
+        default: false
+  # Sunday's preview (release.yml) calls this to rebuild main's caches.
+  workflow_call:
   pull_request:
   push:
     branches: [main]
@@ -19,6 +26,22 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  javascript_checks:
+    if: github.event_name != 'workflow_dispatch'
+    name: JavaScript checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Lint and types
+        run: ./bin/pnpm check
+      # check already ran TypeScript; do not repeat pnpm build's typecheck.
+      - name: Frontend build
+        run: ./bin/pnpm exec vite build
+
   javascript:
     if: github.event_name != 'workflow_dispatch'
     name: JavaScript (${{ matrix.shard }}/8)
@@ -37,11 +60,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: Lint and types
-        run: ./bin/pnpm check
-      # check already ran TypeScript; do not repeat pnpm build's typecheck.
-      - name: Frontend build
-        run: ./bin/pnpm exec vite build
       - name: Vitest shard
         env:
           # Bound contention between suites that sign and verify large fixtures.
@@ -71,14 +89,14 @@ jobs:
           source bin/activate-hermit
           cd src/bundled/pi/deps
           npm ci --ignore-scripts --no-audit --no-fund
-      - name: Real Pi tools and recovery
+      - name: Real Pi tools, recovery and host
         env:
           PI_DEPS: ${{ github.workspace }}/src/bundled/pi/deps
-        run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/vitest.json evidence=test-results/protection/timing.json title="Protected Pi" -- ./bin/pnpm exec vitest run src/bundled/pi/protection.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/vitest.json
+        run: ./bin/node scripts/ci-test-report.mjs kind=vitest report=test-results/protection/vitest.json evidence=test-results/protection/timing.json title="Protected Pi" -- ./bin/pnpm exec vitest run src/bundled/pi/protection.live.test.ts src/bundled/pi/host.live.test.ts src/bundled/pi/gateway.live.test.ts --reporter=default --reporter=json --outputFile=test-results/protection/vitest.json
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: agent-protection
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install exact protected Claude fixture
         run: ./bin/node scripts/install-protected-claude-test.mjs
       - name: Native Claude protection boundary
@@ -90,7 +108,7 @@ jobs:
         run: |
           mkdir -p test-results/protection
           set -o pipefail
-          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_process host_command window_state::tests 2>&1 | tee test-results/protection/native.log
+          ./bin/cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- host_process host_command managed::tests window_state::tests 2>&1 | tee test-results/protection/native.log
       - name: Protection test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -102,10 +120,26 @@ jobs:
   native:
     if: github.event_name != 'workflow_dispatch'
     name: Rust and tool integration
-    runs-on: ubuntu-24.04
+    # Select one runner class, shared by native and browser jobs below.
+    # Use the PR author so rerunning a bot PR keeps standard runners.
+    # Fork-owned workflows retain runners they can access.
+    strategy:
+      matrix:
+        runner_class: &runner_class
+          - >-
+            ${{ github.repository == 'block/buzz-app' &&
+                github.event_name == 'pull_request' &&
+                github.event.pull_request.user.type == 'User' && 'large' || 'standard' }}
+    runs-on: >-
+      ${{ fromJSON(
+        matrix.runner_class == 'large' &&
+        '{"group":"buzz-runners","labels":"buzz-ubuntu-x64-16core"}' ||
+        '"ubuntu-24.04"'
+      ) }}
     # A Cargo.lock change rebuilds most crates from a cold cache, and only a
-    # finished main push saves a warm one, so leave room for that cold run.
-    timeout-minutes: 30
+    # finished main push saves a warm one, so leave room for that cold run:
+    # it takes 29 to 33 minutes, against 13 to 18 from a warm cache.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -119,19 +153,35 @@ jobs:
           sudo sed -i '\|^http://azure\.archive\.ubuntu\.com/ubuntu/|d' /etc/apt/apt-mirrors.txt
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y dbus-daemon libwebkit2gtk-4.1-dev build-essential libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - name: Install isolated pinned Rust toolchain
+        # rust-cache hashes every installed toolchain. The hosted image's unused
+        # stable compiler must not split caches for our pinned compiler.
+        run: |
+          export RUSTUP_HOME="$RUNNER_TEMP/buzz-rustup"
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          ./bin/rustup toolchain install
+          ./bin/rustup default "$(./bin/rustup show active-toolchain | cut -d ' ' -f1)"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: native
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Dependency policy
-        run: ./bin/cargo-deny --locked check
+        run: |
+          ./bin/cargo-deny --locked check
+          ./bin/node scripts/check-vendored-advisories.mjs
       - name: Rust formatting
         run: ./bin/cargo fmt --all --check
       - name: Rust lint
         run: ./bin/cargo clippy --workspace --locked --all-targets -- -D warnings
+      # Stage resources before Cargo; verify the executable that the full test
+      # run builds, before FI variants change its configuration.
+      - name: Stage bundled buzz CLI
+        run: ./bin/node scripts/build-buzz-cli.mjs --dev
       # --workspace includes Tauri, unlike the default Cargo member selection.
       - name: All Rust tests and doctests
         run: ./bin/cargo test --workspace --locked
+      - name: Bundled buzz CLI
+        run: ./bin/node scripts/test-buzz-cli.mjs --prebuilt
       - name: FI Builderlab build and grant tests
         env:
           # Fixture authority only; never use a release's real configuration.
@@ -151,16 +201,44 @@ jobs:
           ./bin/cargo test -p Buzz --lib --locked host_request
       - name: Scheduled agent command identity
         run: ./bin/node scripts/test-agent-command.mjs
-      - name: Bundled buzz CLI
-        run: ./bin/node scripts/test-buzz-cli.mjs
       - name: All Node integration tests
         run: ./bin/node --test tests/integration/*.test.mjs
 
+  # Whether a pull request changes what Windows builds natively: the host,
+  # its plugin manifests, or the Claude plugin that runs on it.
+  windows-changes:
+    if: github.event_name == 'pull_request'
+    name: Windows native changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.diff.outputs.native }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --name-only "$BASE...$HEAD" | grep -qE '^(src-tauri|crates/plugin-manager|src/bundled/claude-code)/'; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          else
+            echo native=false >> "$GITHUB_OUTPUT"
+          fi
+
   windows-native:
-    if: github.event_name == 'workflow_dispatch'
+    needs: [windows-changes]
+    # Manual dispatch, and pull requests that change native Windows code.
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      needs.windows-changes.outputs.native == 'true')
     name: Windows native validation
     runs-on: windows-2025
-    timeout-minutes: 20
+    # A cold clippy build takes about 6 minutes and the test build 13.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -179,10 +257,13 @@ jobs:
         with:
           key: windows-native
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Exercise FFmpeg recovery on the Windows host
+        if: inputs.ffmpeg_acceptance
+        run: cargo test -p Buzz --lib --locked ffmpeg_install::tests::host_installation -- --ignored --nocapture
       - name: Native lint including Windows backend
-        run: cargo clippy -p Buzz -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
+        run: cargo clippy -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
       - name: All native package tests
-        run: cargo test -p Buzz -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
+        run: cargo test -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
 
   measurements:
     if: github.event_name != 'workflow_dispatch'
@@ -222,10 +303,6 @@ jobs:
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/browser-classic-scrollbars/ci-report.json
         run: ./bin/node scripts/ci-test-report.mjs kind=playwright report=test-results/browser-classic-scrollbars/ci-report.json evidence=test-results/browser-classic-scrollbars/ci-timing.json title="Browser classic scrollbars" -- ./bin/pnpm test:browser:ci --project chromium-classic-scrollbars --no-deps --reporter=list,json
-      # Exercise the actual perf harness once per case; timing comparisons stay
-      # separate. Keep its Chromium workload serial with the measurements above.
-      - name: Perf suite smoke check
-        run: ./bin/pnpm perf --scenario all --repeat 1 --cpu 4
       # The 100,000-channel broker scale check asserts wall-clock time: about
       # 20 s of single-threaded CPU inside a 30 s budget. A shared Vitest
       # shard's two workers timed it out under load, so it runs alone here on
@@ -246,14 +323,56 @@ jobs:
           path: |
             test-results/browser
             test-results/browser-classic-scrollbars
-            test-results/perf
             test-results/broker-scale
+          retention-days: 7
+
+  perf_smoke:
+    if: github.event_name != 'workflow_dispatch'
+    name: Perf suite smoke check
+    runs-on: ubuntu-24.04
+    # Keep the perf harness isolated from browser measurements and other work.
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
+      options: --init --ipc=host
+    defaults:
+      run:
+        shell: bash
+    env:
+      HOME: /root
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Trust this container workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/setup
+        with:
+          browsers: "true"
+          browser-engine: chromium
+      # Exercise every case once, serially, with the existing CPU slowdown.
+      - name: Perf suite smoke check
+        run: ./bin/pnpm perf --scenario all --repeat 1 --cpu 4
+      - name: Perf evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: perf-smoke
+          path: test-results/perf
           retention-days: 7
 
   browser_fixture:
     if: github.event_name != 'workflow_dispatch'
     name: Native browser fixture
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        runner_class: *runner_class
+    runs-on: &linux_8core_or_standard >-
+      ${{ fromJSON(
+        matrix.runner_class == 'large' &&
+        '{"group":"buzz-runners","labels":"buzz-ubuntu-x64-8core"}' ||
+        '"ubuntu-24.04"'
+      ) }}
     timeout-minutes: 15
     outputs:
       artifact-id: ${{ steps.fixture-upload.outputs.artifact-id }}
@@ -265,7 +384,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: browser-fixture
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build native browser fixture
         timeout-minutes: 8
         run: ./bin/cargo build --locked -p buzzodz-plugins --example fixture-bridge --bin buzzodz --target-dir target/browser-fixture
@@ -293,7 +412,7 @@ jobs:
     # Measurements stay isolated on their own runner, not on our critical path.
     # CI required still requires their success independently of these jobs.
     needs: [browser_fixture]
-    runs-on: ubuntu-24.04
+    runs-on: *linux_8core_or_standard
     # Match package.json's Playwright version and pin immutable browser/OS layers.
     container:
       image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
@@ -305,21 +424,24 @@ jobs:
       HOME: /root
       BUZZ_BROWSER_FIXTURE_DIR: target/ci-browser-fixture
     # Playwright sizes file-level shards by test count, not duration, so costly
-    # files can share one. WebKit runs slower, so it gets eighteen shards to keep
-    # its slowest well inside this deadline on slower runners, setup included;
-    # Chromium keeps nine. Size the WebKit count from a recent run's per-test
-    # durations and `playwright test --list --shard=K/N`: at fourteen, the
-    # slowest shard's summed test time reached 25 minutes (two workers, about
-    # 15 minutes of job time) and hit this deadline with every test passing.
+    # files can share one. Each engine gets enough shards to keep its slowest
+    # well inside this deadline on slower runners, setup included: eighteen for
+    # WebKit, which runs slower, and eleven for Chromium. Size a count from
+    # recent runs' per-test durations and `playwright test --list --shard=K/N`.
+    # WebKit at fourteen: the slowest shard's summed test time reached 25
+    # minutes (two workers, about 15 minutes of job time) and hit this deadline
+    # with every test passing. Chromium at nine: the slowest shard summed 20.5
+    # minutes, a 12.3-minute median job, and slower runners hit this deadline
+    # with every test passing; at eleven it sums 17.8 minutes, a projected
+    # 10.5-minute job.
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        runner_class: *runner_class
         engine: [chromium, webkit]
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
         exclude:
-          - { engine: chromium, shard: 10 }
-          - { engine: chromium, shard: 11 }
           - { engine: chromium, shard: 12 }
           - { engine: chromium, shard: 13 }
           - { engine: chromium, shard: 14 }
@@ -328,7 +450,7 @@ jobs:
           - { engine: chromium, shard: 17 }
           - { engine: chromium, shard: 18 }
         include:
-          - { engine: chromium, shards: 9 }
+          - { engine: chromium, shards: 11 }
           - { engine: webkit, shards: 18 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -340,13 +462,23 @@ jobs:
         with:
           browsers: "true"
           browser-engine: ${{ matrix.engine }}
+      # A failed request can leave a socket alive after a successful retry.
+      # https://github.com/actions/toolkit/issues/2575
+      # download-path is emitted only after download and digest checks succeed.
+      # The next step requires that signal even when this step times out.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        id: fixture-download
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           artifact-ids: ${{ needs.browser_fixture.outputs.artifact-id }}
           merge-multiple: true
           path: target/ci-browser-fixture
       - name: Verify native browser fixture
+        env:
+          FIXTURE_DOWNLOAD_PATH: ${{ steps.fixture-download.outputs.download-path }}
         run: |
+          test -n "$FIXTURE_DOWNLOAD_PATH"
           cd target/ci-browser-fixture
           tar -xf browser-fixture.tar
           test "$(cat revision)" = "$(git rev-parse HEAD)"
@@ -357,6 +489,8 @@ jobs:
       # measurements here; the matrix covers both engines on separate runners.
       - name: Functional journeys
         env:
+          # Keep two workers on the standard runners used by main, bots and forks.
+          BUZZ_BROWSER_WORKERS: ${{ matrix.runner_class == 'large' && '3' || '2' }}
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/browser/ci-report.json
         run: ./bin/node scripts/ci-test-report.mjs kind=playwright report=test-results/browser/ci-report.json evidence=test-results/browser/ci-timing.json title="Browser journeys (${{ matrix.engine }}, ${{ matrix.shard }}/${{ matrix.shards }})" -- ./bin/pnpm test:browser:ci --project ${{ matrix.engine }} --no-deps --shard=${{ matrix.shard }}/${{ matrix.shards }} --reporter=list,json
       - name: Browser evidence
@@ -481,13 +615,23 @@ jobs:
         with:
           browsers: "true"
           browser-engine: ${{ matrix.engine }}
+      # A failed request can leave a socket alive after a successful retry.
+      # https://github.com/actions/toolkit/issues/2575
+      # download-path is emitted only after download and digest checks succeed.
+      # The next step requires that signal even when this step times out.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        id: fixture-download
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           artifact-ids: ${{ needs.browser_fixture.outputs.artifact-id }}
           merge-multiple: true
           path: target/ci-browser-fixture
       - name: Verify native browser fixture
+        env:
+          FIXTURE_DOWNLOAD_PATH: ${{ steps.fixture-download.outputs.download-path }}
         run: |
+          test -n "$FIXTURE_DOWNLOAD_PATH"
           cd target/ci-browser-fixture
           tar -xf browser-fixture.tar
           test "$(cat revision)" = "$(git rev-parse HEAD)"
@@ -511,20 +655,22 @@ jobs:
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Automatic CI (not requested)' || 'CI required' }}
     if: always() && github.event_name != 'workflow_dispatch'
-    needs: [javascript, native, measurements, browser_fixture, browser, media_recorder, agent_protection]
+    needs: [javascript_checks, javascript, native, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Require every lane and every shard
         env:
+          JAVASCRIPT_CHECKS: ${{ needs.javascript_checks.result }}
           JAVASCRIPT: ${{ needs.javascript.result }}
           NATIVE: ${{ needs.native.result }}
           MEASUREMENTS: ${{ needs.measurements.result }}
+          PERF_SMOKE: ${{ needs.perf_smoke.result }}
           FIXTURE: ${{ needs.browser_fixture.result }}
           BROWSER: ${{ needs.browser.result }}
           MEDIA_RECORDER: ${{ needs.media_recorder.result }}
           AGENT_PROTECTION: ${{ needs.agent_protection.result }}
         run: |
-          for result in "$JAVASCRIPT" "$NATIVE" "$MEASUREMENTS" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
+          for result in "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$NATIVE" "$MEASUREMENTS" "$PERF_SMOKE" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
             test "$result" = success || exit 1
           done

@@ -27,12 +27,18 @@ import {
 } from "./events.ts";
 import { yieldToHost } from "./yield.ts";
 import { EMOJI_SET } from "./emoji.ts";
-import { SIDEBAR_COORDINATES } from "./sidebar-preferences.ts";
+import {
+  SIDEBAR_COORDINATES,
+  WORKSPACE_PREFERENCE_COORDINATES,
+} from "./sidebar-preferences.ts";
+import { legacyWorkspaceRecipeCoordinate } from "../channel-templates/model.ts";
+import { relayOrigin } from "../communities/destination.ts";
 import {
   ARTIFACT_SYNC_MAX_VIEWS,
   type ArtifactSyncFilter,
   type ArtifactSyncSink,
 } from "./artifact-sync-filter.ts";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const LIVE_CHANNEL_CAPACITY = 1022;
 export const LIVE_BATCH_SIZE = 2048; // Relay limit for explicit channel IDs per REQ.
@@ -58,9 +64,9 @@ export const SETUP_CONCURRENCY = 4;
 export const SETUP_TIMEOUT_MS = 10_000;
 // Include the in-flight batch. Four 10-channel setup REQs can replay 20,000
 // events before globals/syncs; allow that burst while bounding retained payloads.
-const VERIFY_QUEUE_FRAMES = 32_768;
-const VERIFY_QUEUE_BYTES = 64 * 1024 * 1024;
-const VERIFY_BATCH_SIZE = 12; // Same hash-work slice as finite reads.
+export const VERIFY_QUEUE_FRAMES = 32_768;
+export const VERIFY_QUEUE_BYTES = 64 * 1024 * 1024;
+export const VERIFY_BATCH_SIZE = 12; // Same hash-work slice as finite reads.
 const MAX_QUOTA_RETRIES = 3;
 const BASE_RECONNECT_DELAY = 500;
 const MAX_RECONNECT_DELAY = 30_000;
@@ -87,9 +93,9 @@ export const LIVE_RESUME_LAG = RELAY_TIMESTAMP_DRIFT_SECS + 60;
 export const RESUME_READ_AGE = (LIVE_RESUME_LAG - 60) * 1000;
 /** Signature proofs a live subscription keeps across its reconnects. Each resume
  * replays `LIVE_RESUME_LAG` of events the subscription already verified; a
- * fresh signature check costs about 1 ms of main thread per event, a proof hit
- * only the hash. A resume whose window holds more distinct events than this
- * (about 17 a second for 16 minutes, or 33 channels at `LIVE_REPLAY_LIMIT`)
+ * proof hit only rehashes the event instead of sending it back to the host for
+ * signature verification. A resume whose window holds more distinct events than
+ * this (about 17 a second for 16 minutes, or 33 channels at `LIVE_REPLAY_LIMIT`)
  * evicts each proof before its replay reaches it and gains nothing. Artifact
  * sync events share the memo, so that rate is an upper bound, not a proven fit
  * for a typical community. About 3 MiB of IDs and signatures, about 5 MiB of
@@ -110,16 +116,19 @@ export type LiveCursor = Readonly<{ liveUntil: number }>;
 export function liveResumeSince(original: number, cursor: LiveCursor): number {
   return Math.max(original, cursor.liveUntil - LIVE_RESUME_LAG);
 }
-/** Delay before the next connection attempt. A restarting relay (1001/1012)
- * gets full jitter over the spread window, widening once repeated bounces have
- * grown the backoff past it. Anything else waits half to all of the backoff.
- * `random` is in [0, 1). */
+/** Delay before the next connection attempt. A restarting relay (1001/1012),
+ * or the drop of an `established` (authenticated) connection, gets full jitter
+ * over the spread window, widening once repeated bounces have grown the backoff
+ * past it: a draining proxy cuts a whole fleet at once, often without a close
+ * frame. Anything else waits half to all of the backoff. `random` is in [0, 1). */
 export function liveReconnectDelay(
   closeCode: number | undefined,
   backoff: number,
   random: () => number,
+  established = false,
 ): number {
-  return closeCode !== undefined && RESTART_CLOSE_CODES.includes(closeCode)
+  return established ||
+    (closeCode !== undefined && RESTART_CLOSE_CODES.includes(closeCode))
     ? random() * Math.max(LIVE_RESTART_SPREAD_MS, backoff)
     : backoff * (0.5 + random() / 2);
 }
@@ -213,9 +222,7 @@ export function liveProvenance(value: unknown): LiveProvenance {
   )
     throw new Error("Invalid live source scope");
   return Object.freeze({
-    ...(sourceChannels
-      ? { sourceChannels: Object.freeze(sourceChannels) }
-      : {}),
+    ...(sourceChannels ? { sourceChannels: freezeArray(sourceChannels) } : {}),
     phase: input.phase,
     ...(typeof input.channelId === "string"
       ? { channelId: input.channelId }
@@ -421,13 +428,13 @@ export function subscribeRelayTraffic(
   sign: (event: EventTemplate) => Promise<VerifiedEvent>,
   viewer: string,
   callbacks: LiveCallbacks,
+  signatures: SignatureVerifier,
   socketFactory: (url: string) => LiveSocket = (url) => new WebSocket(url),
   admission: LiveAdmission = createLiveAdmission(),
   setupConcurrency = SETUP_CONCURRENCY,
   setupTimeoutMs = SETUP_TIMEOUT_MS,
   channelBatchSize = LIVE_BATCH_SIZE,
   random: () => number = Math.random,
-  signatures?: SignatureVerifier,
 ): LiveSubscription {
   if (
     !Number.isInteger(channelBatchSize) ||
@@ -510,7 +517,7 @@ export function subscribeRelayTraffic(
   // each establishes when its replay ends, with that replay's continuity.
   const awaitingReplay = new Set<string>();
   // Outlives each socket, so a reconnect's replay reuses the proofs.
-  const verify = createEventVerifier(LIVE_PROOF_ENTRIES, signatures);
+  const verify = createEventVerifier(signatures, LIVE_PROOF_ENTRIES);
   const cursorKeys = (route: Route) =>
     scope(route).length
       ? scope(route).map((id) => `channel:${id}`)
@@ -652,7 +659,7 @@ export function subscribeRelayTraffic(
       Object.freeze({
         status:
           renewing && connection === "connecting" ? "connected" : connection,
-        routes: Object.freeze([...next.values()]),
+        routes: freezeArray([...next.values()]),
         ...(connectionError ? { error: connectionError } : {}),
       }),
     );
@@ -1374,7 +1381,30 @@ export function subscribeRelayTraffic(
               {
                 kinds: [30078],
                 authors: [viewer],
-                "#d": [...SIDEBAR_COORDINATES],
+                "#t": ["read-state-unread-v2"],
+                since: route.since,
+                limit: LIVE_REPLAY_LIMIT,
+              },
+              {
+                kinds: [30078],
+                authors: [viewer],
+                "#t": ["thread-follows"],
+                since: route.since,
+                limit: LIVE_REPLAY_LIMIT,
+              },
+              {
+                kinds: [30078],
+                authors: [viewer],
+                "#d": [
+                  ...SIDEBAR_COORDINATES,
+                  ...WORKSPACE_PREFERENCE_COORDINATES.filter(
+                    (coordinate) =>
+                      !SIDEBAR_COORDINATES.some(
+                        (legacy) => legacy === coordinate,
+                      ),
+                  ),
+                  legacyWorkspaceRecipeCoordinate(relayOrigin(url)),
+                ],
                 since: route.since,
                 limit: LIVE_REPLAY_LIMIT,
               },
@@ -1506,7 +1536,11 @@ export function subscribeRelayTraffic(
     const valid = () => !closed && current === generation;
     heard = false;
     probe = undefined;
-    const reconnect = (reason: string, closeCode?: number) => {
+    const reconnect = (
+      reason: string,
+      closeCode?: number,
+      established = false,
+    ) => {
       if (!valid()) return;
       log.warn(`${peer} ${reason}`);
       clearSocket();
@@ -1520,7 +1554,12 @@ export function subscribeRelayTraffic(
       notify();
       // Transient outages must recover without manual retry. Jitter spreads
       // reconnects while retaining a minimum delay under sustained failure.
-      const delay = liveReconnectDelay(closeCode, reconnectDelay, random);
+      const delay = liveReconnectDelay(
+        closeCode,
+        reconnectDelay,
+        random,
+        established,
+      );
       reconnectDelay = Math.min(MAX_RECONNECT_DELAY, reconnectDelay * 2);
       retryTimer = setTimeout(() => connect(), delay);
     };
@@ -1587,9 +1626,9 @@ export function subscribeRelayTraffic(
       authenticated &&
       typeof data[1] === "string" &&
       (wires.has(data[1]) || syncWires.has(data[1]));
+    const deliver = (event: VerifiedEvent, provenance: LiveProvenance) =>
+      callbacks.receive([event], provenance);
     const drain = async () => {
-      const native = verify.native;
-      if (!native) return;
       draining = true;
       try {
         while (valid() && incoming.length) {
@@ -1601,22 +1640,65 @@ export function subscribeRelayTraffic(
           for (const { data } of batch) {
             if (data[0] !== "EVENT" || !active(data)) continue;
             try {
-              prepared.set(data, native.prepare(data[2]));
+              prepared.set(data, verify.prepare(data[2]));
             } catch {
               // Delivery retains each stream's existing invalid-event policy.
             }
           }
-          const checked = await native.settle([...prepared.values()]);
+          const checked = await verify.settle([...prepared.values()]);
           if (!valid()) return;
           const events = new Map(
             [...prepared.keys()].map((data, index) => [data, checked[index]]),
           );
-          // Keep the batch in the queue through callbacks: a callback can close
-          // the connection, and its resume must include any undelivered frames.
+          let eventsToDeliver: VerifiedEvent[] = [];
+          let provenance: LiveProvenance | undefined;
+          let previousWire: unknown;
+          let previousChannel: string | undefined;
+          let previousTyping = false;
+          const collect: typeof deliver = (event, source) => {
+            provenance ??= source;
+            eventsToDeliver.push(event);
+          };
+          const flush = () => {
+            if (eventsToDeliver.length)
+              callbacks.receive(eventsToDeliver, provenance);
+            eventsToDeliver = [];
+            provenance = undefined;
+          };
+          // Keep the slice queued through delivery so a callback that closes
+          // the connection cannot move the resume cursor past pending frames.
           for (const frame of batch) {
+            const { data } = frame;
+            const checked = events.get(data);
+            const wire = data[1] as string;
+            // Chat and typing need no target evidence from the same batch.
+            // Keep their order relative to each other, and flush before any
+            // other frame can change routing or call into the session.
+            const typing = checked?.kind === 20002;
+            const homes =
+              checked &&
+              (typing || [9, 40002, 40008].includes(checked.kind)) &&
+              !syncWires.has(wire)
+                ? checked.tags.filter(([name]) => name === "h")
+                : [];
+            const channel = homes.length === 1 ? homes[0]?.[1] : undefined;
+            if (
+              !channel ||
+              wire !== previousWire ||
+              channel !== previousChannel ||
+              typing !== previousTyping
+            )
+              flush();
             if (!valid()) return;
-            receive(frame.data, events.get(frame.data));
-            if (!valid()) return;
+            previousWire = wire;
+            previousChannel = channel;
+            previousTyping = typing;
+            receive(data, checked, channel ? collect : deliver);
+          }
+          if (!valid()) return;
+          flush();
+          if (!valid()) return;
+          for (const frame of batch) {
             incoming.shift();
             incomingBytes -= frame.bytes;
             pendingSince = incoming[0]?.receivedAt;
@@ -1750,18 +1832,6 @@ export function subscribeRelayTraffic(
         !["EVENT", "EOSE", "CLOSED"].includes(data[0] as string)
       )
         return;
-      if (!verify.native) {
-        let checked: RelayEvent | undefined;
-        if (data[0] === "EVENT") {
-          try {
-            checked = verify(data[2]);
-          } catch {
-            // The receiving stream decides whether an invalid event ends it.
-          }
-        }
-        receive(data, checked);
-        return;
-      }
       const bytes = event.data.length * 2;
       if (
         incoming.length >= VERIFY_QUEUE_FRAMES ||
@@ -1777,7 +1847,11 @@ export function subscribeRelayTraffic(
         if (!draining) void drain();
       });
     };
-    function receive(data: unknown[], checked?: RelayEvent) {
+    function receive(
+      data: unknown[],
+      checked?: RelayEvent,
+      deliverEvent = deliver,
+    ) {
       if (!valid()) return;
       const sync =
         typeof data[1] === "string" ? syncWires.get(data[1]) : undefined;
@@ -1838,7 +1912,7 @@ export function subscribeRelayTraffic(
         const destination =
           tags.length === 1
             ? tags[0]?.[1]
-            : !tags.length && [39000, 39002].includes(incoming.kind)
+            : !tags.length && [39000, 39002, 30623].includes(incoming.kind)
               ? incoming.tags.find(([name]) => name === "d")?.[1]
               : undefined;
         const channelId =
@@ -1897,10 +1971,11 @@ export function subscribeRelayTraffic(
             }
           // A reply or a deletion changes a thread summary, which the relay
           // never stores, so no replay carries it.
+          // A pin list (30623) names pins, not replies; its store reads it
+          // again on catch-up.
           else if (
-            targets.length ||
-            incoming.kind === 5 ||
-            incoming.kind === 9005
+            incoming.kind !== 30623 &&
+            (targets.length || incoming.kind === 5 || incoming.kind === 9005)
           )
             owesRepair(route, owners);
         }
@@ -1928,8 +2003,8 @@ export function subscribeRelayTraffic(
           )
             callbacks.telemetry?.(incoming, observer);
         } else if (incoming.kind !== OBSERVER_KIND) {
-          callbacks.receive(
-            [incoming],
+          deliverEvent(
+            incoming,
             Object.freeze({
               phase: replaying ? "replay" : "live",
               ...(channelId
@@ -2096,7 +2171,7 @@ export function subscribeRelayTraffic(
           // while signed out; signing in retries at once (onSignedIn).
           FEDERATED_SIGN_IN_REFUSALS.has(failure.message ?? ""),
         );
-      else reconnect("Live connection interrupted");
+      else reconnect("Live connection interrupted", undefined, authenticated);
     };
     // Keep the relay's close detail. A 1008 also ends a normally expired
     // assertion, so the first reconnects with fresh evidence. The relay denies
@@ -2114,7 +2189,8 @@ export function subscribeRelayTraffic(
       const reason = event?.code
         ? `Live connection closed (${event.code}${event.reason ? `: ${event.reason}` : ""})`
         : "Live connection closed";
-      if (event?.code !== 1008) return reconnect(reason, event?.code);
+      if (event?.code !== 1008)
+        return reconnect(reason, event?.code, authenticated);
       if (!policyRecovery) return terminal(reason, false);
       policyRecovery = false;
       reconnect(reason);

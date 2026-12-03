@@ -24,6 +24,7 @@ import {
   roster,
   scriptedTransport,
   signed,
+  threadWindowQuery,
 } from "./testing";
 
 it("clears retained repository homes on live recovery, cache clearing, and disposal", async () => {
@@ -440,7 +441,10 @@ function reconnectHarness(
   const relay = keypair(),
     viewer = keypair(),
     alice = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey, scripted);
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey, {
+    scope: "https://relay.example",
+    ...scripted,
+  });
   let live!: LiveCallbacks;
   /** Every read sent, membership notice reads included. */
   const queries: (readonly ReadFilter[])[] = [];
@@ -466,8 +470,8 @@ function reconnectHarness(
     wire.pending.filter(
       (entry) => !entry.signal?.aborted && entry.filters[0]?.top_level === true,
     );
-  /** The one outstanding window read, after answering profile reads empty.
-   * A head's notice read, sent beside it, stays pending. */
+  /** The one outstanding window read, after answering byline profile reads
+   * empty. A notice read of its own stays pending. */
   const read = (channelId = "c") => {
     for (const entry of wire.pending.splice(0)) {
       if (entry.signal?.aborted) continue;
@@ -475,8 +479,9 @@ function reconnectHarness(
       else wire.pending.push(entry);
     }
     const reads = wire.pending.filter((entry) => !isNoticeRead(entry.filters));
-    expect(reads.map((entry) => entry.filters)).toMatchObject([
-      [{ "#h": [channelId], top_level: true }],
+    // A head read carries its notice filter second.
+    expect(reads.map((entry) => entry.filters[0])).toMatchObject([
+      { "#h": [channelId], top_level: true },
     ]);
     const [entry] = reads;
     assert(entry);
@@ -574,6 +579,8 @@ function reconnectHarness(
   };
   return {
     owner,
+    relay,
+    viewer,
     alice,
     wire,
     queries,
@@ -601,9 +608,11 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
   // Live replay covers minutes. The head alone would leave the loaded rows on
   // screen with a silent gap before it; each page merges as it lands.
   const h = reconnectHarness();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
   try {
+    const bob = keypair();
     const seen = message(h.alice, "c", "seen", 10),
-      between = message(h.alice, "c", "between", 20),
+      between = message(bob, "c", "between", 20),
       missed = message(h.alice, "c", "missed", 30),
       old = message(h.alice, "c", "old", 5);
     await h.reconnect(seen);
@@ -618,6 +627,12 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
     older.respond(h.page(h.cursor(missed), [between, seen], seen));
     await flush();
     expect(h.rows()).toEqual([seen.id, between.id, missed.id]);
+    expect(h.queries.flat()).toContainEqual(
+      expect.objectContaining({
+        kinds: [0],
+        authors: expect.arrayContaining([bob.pubkey]),
+      }),
+    );
     expect(h.window()).toMatchObject({
       status: "ready",
       freshness: "verified",
@@ -634,6 +649,7 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
     expect(h.rows()).toEqual([seen.id, between.id, missed.id]);
   } finally {
     h.owner.dispose();
+    random.mockRestore();
   }
 });
 
@@ -1183,6 +1199,33 @@ it("a fill whose last page lands in the tick the stream drops reports the window
   }
 });
 
+it("a stream drop that cancels an older page's aux read reads it again after the catch-up", async () => {
+  const h = reconnectHarness();
+  try {
+    const seen = message(h.alice, "c", "seen", 10),
+      old = message(h.alice, "c", "old", 5);
+    await h.reconnect(seen);
+    h.read().respond(h.page("head", [seen], seen));
+    await flush();
+    h.owner.session.channels.loadOlder("c");
+    h.read().respond(h.page(h.cursor(seen), [old], null));
+    await flush();
+    const aux = h.read();
+    expect(aux.filters[0]).toMatchObject({ until: 10, include_aux: true });
+    // The history has no older page left to read it with.
+    await h.dropAndReplay([]);
+    expect(aux.signal?.aborted).toBe(true);
+    h.read().respond(h.page("head", [seen], seen));
+    await flush();
+    expect(h.read().filters[0]).toMatchObject({
+      until: 10,
+      include_aux: true,
+    });
+  } finally {
+    h.owner.dispose();
+  }
+});
+
 it("an older page read while the stream is down waits below a settled fill until paging reaches it", async () => {
   // Those rows are not in the drop-time snapshot, so a fill that gives up on
   // the snapshot does not drop them; the settle's cursor hides them below the
@@ -1207,6 +1250,14 @@ it("an older page read while the stream is down waits below a settled fill until
     older.respond(h.page(h.cursor(seen), [old], old));
     await flush();
     expect(h.rows()).toEqual([old.id, seen.id]);
+    // The page's aux closure follows its rows.
+    const aux = h.read();
+    expect(aux.filters[0]).toMatchObject({
+      until: seen.created_at,
+      include_aux: true,
+    });
+    aux.respond(h.page(h.cursor(seen), [old], old));
+    await flush();
     await h.dropAndReplay([]);
     let previous: (typeof missed)[number] | undefined;
     for (const row of missed) {
@@ -1457,7 +1508,9 @@ it("skips the reads a continuous global replay covers, and keeps them after a cu
   const relay = keypair(),
     viewer = keypair(),
     alice = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey, {
+    statuses: true,
+  });
   let live!: LiveCallbacks;
   let journal: ReadJournal | undefined;
   const decodeMarkers = vi.fn(async (events: readonly RelayEvent[]) =>
@@ -2096,7 +2149,9 @@ describe("a reconnect whose replay was continuous", () => {
       expect(h.window().freshness).toBe("verified");
       // The head read also asks for the newest membership notices.
       expect(
-        channelReads(h).filter((filters) => filters[0]?.kinds?.[0] === 40099),
+        channelReads(h).filter((filters) =>
+          filters.some((filter) => filter.kinds?.[0] === 40099),
+        ),
       ).toHaveLength(1);
     } finally {
       h.owner.dispose();
@@ -2267,10 +2322,24 @@ describe("a reconnect whose replay was continuous", () => {
       h.live.state({ status: "connected", routes: [] });
       h.live.established("c");
       await flush();
-      h.read().respond(h.page("head", [seen], seen));
+      // A long drop: a full page of joins lands with the catch-up's head,
+      // so their descent continues below it.
+      const joins = Array.from({ length: 500 }, (_, index) =>
+        signed(h.relay, {
+          kind: 40099,
+          content: JSON.stringify({
+            type: "member_joined",
+            actor: h.alice.pubkey,
+            target: keypair().pubkey,
+          }),
+          created_at: 11 + index,
+          tags: [["h", "c"]],
+        }),
+      );
+      h.read().respond([...h.page("head", [seen], seen), ...joins]);
       await flush();
       expect(h.window().freshness).toBe("verified");
-      // The catch-up's notice read fails: its notices are still owed.
+      // The descent's read fails: the notices below are still owed.
       const owed = notices();
       expect(owed).toHaveLength(1);
       owed[0]?.fail(new Error("Membership notices did not advance"));
@@ -2287,6 +2356,24 @@ describe("a reconnect whose replay was continuous", () => {
     }
   });
 
+  const threadAnswer = (
+    h: ReconnectHarness,
+    filters: readonly ReadFilter[],
+    events: readonly RelayEvent[],
+  ) =>
+    threadWindowQuery(
+      {
+        relay: h.relay,
+        scope: "https://relay.example",
+        viewer: h.viewer.pubkey,
+      },
+      filters,
+      events,
+    ) ??
+    Promise.resolve(
+      events.filter((event) => filters.some((f) => f.ids?.includes(event.id))),
+    );
+
   it("refreshes an open thread only when its channel's replay was cut", async () => {
     const h = reconnectHarness();
     try {
@@ -2300,13 +2387,12 @@ describe("a reconnect whose replay was continuous", () => {
           if (!h.wire.pending.length) quiet++;
           else quiet = 0;
           for (const entry of h.wire.pending.splice(0))
-            entry.respond(
-              entry.filters[0]?.ids?.includes(root.id) ? [root] : [],
-            );
+            entry.respond(await threadAnswer(h, entry.filters, [root]));
         }
       };
-      void thread.refresh();
+      const loaded = thread.refresh();
       await answer();
+      await loaded;
       expect(thread.snapshot().status).toBe("ready");
       const threadReads = () =>
         h.queries.filter((filters) =>
@@ -2349,12 +2435,9 @@ describe("a reconnect whose replay was continuous", () => {
           if (!h.wire.pending.length) quiet++;
           else quiet = 0;
           for (const entry of h.wire.pending.splice(0))
-            entry.respond([
-              ...(entry.filters[0]?.ids?.includes(root.id) ? [root] : []),
-              ...(entry.filters.some((f) => f["#e"]?.includes(root.id))
-                ? replies
-                : []),
-            ]);
+            entry.respond(
+              await threadAnswer(h, entry.filters, [root, ...replies]),
+            );
         }
       };
       const threadReads = () =>
@@ -2363,8 +2446,9 @@ describe("a reconnect whose replay was continuous", () => {
             (f) => f.ids?.includes(root.id) || f["#e"]?.includes(root.id),
           ),
         );
-      void thread.refresh();
+      const loaded = thread.refresh();
       await answer();
+      await loaded;
       expect(thread.snapshot().status).toBe("ready");
       // A reply the live stream dropped before the replay window.
       const reply = message(h.alice, "c", "reply", 20, [
@@ -2384,10 +2468,12 @@ describe("a reconnect whose replay was continuous", () => {
       await resume(h, [], true);
       await answer();
       expect(threadReads().length).toBeGreaterThan(0);
-      expect(thread.snapshot().status).toBe("ready");
-      expect(thread.snapshot().replies.map((row) => row.id)).toEqual([
-        reply.id,
-      ]);
+      await vi.waitFor(() => {
+        expect(thread.snapshot().status).toBe("ready");
+        expect(thread.snapshot().replies.map((row) => row.id)).toEqual([
+          reply.id,
+        ]);
+      });
       thread.dispose();
     } finally {
       h.owner.dispose();
@@ -2410,9 +2496,7 @@ describe("a reconnect whose replay was continuous", () => {
             if (!h.wire.pending.length) quiet++;
             else quiet = 0;
             for (const entry of h.wire.pending.splice(0))
-              entry.respond(
-                entry.filters[0]?.ids?.includes(root.id) ? [root] : [],
-              );
+              entry.respond(await threadAnswer(h, entry.filters, [root]));
           }
         };
         const threadReads = () =>
@@ -2421,18 +2505,19 @@ describe("a reconnect whose replay was continuous", () => {
               (f) => f.ids?.includes(root.id) || f["#e"]?.includes(root.id),
             ),
           );
+        const refresh = async () => {
+          const loaded = thread.refresh();
+          await answer();
+          await loaded;
+        };
         if (change === "a refresh during the outage") {
-          void thread.refresh();
-          await answer();
+          await refresh();
           await h.drop();
-          void thread.refresh();
-          await answer();
+          await refresh();
         } else {
-          void thread.refresh();
-          await answer();
+          await refresh();
           await h.drop();
-          void thread.refresh();
-          await answer();
+          await refresh();
           // A connection that drops before it establishes the channel: the
           // second drop keeps what the first took.
           h.live.state({ status: "connected", routes: [] });
@@ -2444,7 +2529,7 @@ describe("a reconnect whose replay was continuous", () => {
         await resume(h, [], true);
         await answer();
         expect(threadReads().length).toBeGreaterThan(0);
-        expect(thread.snapshot().status).toBe("ready");
+        await vi.waitFor(() => expect(thread.snapshot().status).toBe("ready"));
         thread.dispose();
       } finally {
         h.owner.dispose();
@@ -2469,14 +2554,12 @@ describe("a reconnect whose replay was continuous", () => {
             for (const entry of h.wire.pending.splice(0))
               if (fail && entry.filters[0]?.ids?.includes(root.id))
                 entry.fail(new Error("Relay request failed"));
-              else
-                entry.respond(
-                  entry.filters[0]?.ids?.includes(root.id) ? [root] : [],
-                );
+              else entry.respond(await threadAnswer(h, entry.filters, [root]));
           }
         };
-        void thread.refresh();
+        const loaded = thread.refresh();
         await answer();
+        await loaded;
         expect(thread.snapshot().status).toBe("ready");
         await h.drop();
         // The view no longer holds what the stream kept live before the drop.
@@ -2498,7 +2581,7 @@ describe("a reconnect whose replay was continuous", () => {
         await resume(h, [], true);
         await answer();
         expect(threadReads().length).toBeGreaterThan(0);
-        expect(thread.snapshot().status).toBe("ready");
+        await vi.waitFor(() => expect(thread.snapshot().status).toBe("ready"));
         thread.dispose();
       } finally {
         h.owner.dispose();
@@ -2646,4 +2729,96 @@ it("retries transient sidebar hint failures through existing preference recovery
   } finally {
     owner.dispose();
   }
+});
+
+describe("session recovery and the live reconnect wait", () => {
+  /** The full roster scan, as session-read-retry.test.ts matches it. */
+  const fullRoster = (filters: readonly ReadFilter[]) =>
+    !!filters[0]?.kinds?.includes(39002) &&
+    !!filters[0]["#p"] &&
+    !filters[0]["#t"] &&
+    !filters[0]["#d"];
+  const setup = () => {
+    const viewer = keypair(),
+      relay = keypair();
+    const query = vi.fn(
+      async (_filters: readonly ReadFilter[], _signal?: AbortSignal) =>
+        [] as RelayEvent[],
+    );
+    let live!: LiveCallbacks;
+    const retry = vi.fn();
+    const owner = createRelaySession({
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      query,
+      media: () => undefined,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry, dispose() {} };
+      },
+    });
+    live.state({ status: "connected", routes: [] });
+    return { owner, query, retry, live };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("the background timer retries a failed roster read but keeps the scheduled reconnect", async () => {
+    vi.useFakeTimers();
+    const { owner, query, retry, live } = setup();
+    try {
+      query.mockImplementationOnce(async (filters) => {
+        if (fullRoster(filters))
+          throw new ReadError("unavailable", "offline", 503);
+        return [];
+      });
+      owner.session.channels.refreshList?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(owner.session.live.snapshot().roster).toMatchObject({
+        state: "error",
+        transient: true,
+      });
+      live.state({ status: "retrying", routes: [] });
+      // Recovery ticks land 1s, 3s and 7s after the failure.
+      await vi.advanceTimersByTimeAsync(8_999);
+      expect(owner.session.live.snapshot().roster.state).toBe("verified");
+      expect(
+        query.mock.calls.filter(([filters]) => fullRoster(filters)).length,
+      ).toBeGreaterThan(1);
+      expect(retry).not.toHaveBeenCalled();
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("a signal still skips the live reconnect wait", async () => {
+    vi.useFakeTimers();
+    const { owner, retry, live } = setup();
+    try {
+      live.state({ status: "retrying", routes: [] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      owner.session.recovery?.retryNow();
+      expect(retry).toHaveBeenCalledTimes(1);
+      live.state({ status: "connected", routes: [] });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(retry).toHaveBeenCalledTimes(1);
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("Retry and credential changes skip the live reconnect wait", async () => {
+    vi.useFakeTimers();
+    const { owner, retry, live } = setup();
+    try {
+      live.state({ status: "retrying", routes: [] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      owner.session.recovery?.retryAll();
+      expect(retry).toHaveBeenCalledTimes(1);
+      live.state({ status: "connected", routes: [] });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(retry).toHaveBeenCalledTimes(1);
+    } finally {
+      owner.dispose();
+    }
+  });
 });

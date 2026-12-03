@@ -4,6 +4,20 @@ import {
   writeJSON,
 } from "../../features/agent-protection/json-stream";
 import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
+import { until } from "./native";
+import {
+  type Attribution,
+  customHeaders,
+  ineligible,
+  FOREIGN,
+  HEADERS,
+  MASKED,
+  readSettings,
+  SHARED,
+  STALE,
+  UNAPPLIED,
+  UNREADABLE,
+} from "./attribution";
 // One `claude` process driven over its stream-json protocol: the protocol the
 // Claude Agent SDK speaks to the same binary, so no Node runtime is needed. The
 // process stays alive between turns; messages sent while it works are folded
@@ -11,6 +25,7 @@ import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
 // same pipe, as the SDK serves an in-process MCP server, so the process holds
 // no Buzz key.
 import { MESSAGE_TOOLS } from "../../buzz-mcp/session-tools";
+import { ContextMeter } from "../../features/agent-harness/context-meter";
 import { limited } from "../../features/agents/session-usage";
 import type {
   HostProcess,
@@ -25,11 +40,18 @@ import {
 } from "./security";
 
 export type ActivityReceipt = Readonly<{
+  /** The harness acknowledged this input, whether or not it has message activity. */
+  delivered?: () => void;
   /** Presentation destination; channel-shared sessions may handle several threads. */
   activityScope?: string;
-  step?: (tool: string, target?: string) => void;
+  step?: (tool: string, target?: string, origin?: "buzz") => void;
+  action?: (eventId: string) => void;
   acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
+  accepted?: () => void;
   superseded?: () => void;
+  /** Told the message's id once Claude has taken it: the id its transcript
+   * gives the prompt. A message Claude never took has none. */
+  submitted?: (uuid: string) => void;
 }>;
 
 export type Spawn = (
@@ -61,6 +83,9 @@ export type ClaudeLaunch = Readonly<{
   model?: string;
   /** The session's own effort level; absent is Claude's default. */
   effort?: string;
+  /** The context size, in tokens, it compacts at; absent is Claude's
+   * default. A protected session never compacts. */
+  compactAt?: number;
   /** A saved session to continue. */
   resume?: string;
   /** The id a new session takes, so it is known before its first turn. */
@@ -70,6 +95,11 @@ export type ClaudeLaunch = Readonly<{
   hook?: ClaudeHook;
   /** The agent it works for: the `buzz` it runs acts as that agent. */
   agent?: Readonly<{ pubkey: string; relay: string }>;
+  /** Whether the env it starts with sets custom headers (the host's
+   * presence-only check); absent where the host has none. */
+  inheritedHeaders?: () => Promise<boolean>;
+  /** The computer as `uname -sm` names it, for the protected release. */
+  platform?: () => Promise<string>;
 }>;
 
 /** Answers the in-process server's JSON-RPC for the conversation a process
@@ -81,6 +111,9 @@ export type ToolServer = (
   signal: AbortSignal,
   /** Checks the exact active work that issued a native tool request. */
   check?: () => void,
+  /** The session's context size when it called: the tokens of its last
+   * model call; undefined when unknown. */
+  contextTokens?: number,
 ) => Promise<unknown>;
 /** Its tools are `mcp__buzz__<name>`. */
 export const TOOL_SERVER = "buzz";
@@ -137,6 +170,19 @@ export const ENV: Readonly<Record<string, string | null>> = {
   CLAUDE_PID: null,
 };
 
+/** How long the inherited-headers check may take. */
+const INHERITED_CHECK_MS = 15_000;
+/** How long a turn or compaction waits on one attribution control call
+ * before going on unattributed. */
+const ATTRIBUTION_CALL_MS = 5_000;
+
+/** What `check` says of the env Claude starts with; undefined when it fails
+ * or there is none. */
+async function setsInheritedHeaders(check?: () => Promise<boolean>) {
+  if (!check) return undefined;
+  return until(check(), undefined, INHERITED_CHECK_MS).catch(() => undefined);
+}
+
 export class ClaudeProcess {
   private protection: ClaudeProtection | undefined;
   private protectionLifetime = new AbortController();
@@ -190,6 +236,7 @@ export class ClaudeProcess {
    * starts anew, so a stopped turn's tool calls stay stopped. */
   private workLifetime = new AbortController();
   private callEpoch = 0;
+  private turnLifetime = new AbortController();
   /** The owner's Stop awaiting Claude's answer, for the work it stopped;
    * another Stop of that work shares it. */
   private stopRequest:
@@ -201,9 +248,13 @@ export class ClaudeProcess {
   private working = false;
   /** Its live background tasks that are activity, as Claude last listed them. */
   private tasks = 0;
+  private taskIds = new Set<string>();
+  /** A completion notification queues its own turn after the task disappears. */
+  private continuation: "waiting" | "running" | undefined;
   /** Called when it was active and is no longer. */
   onActivity: (() => void) | undefined;
   onQuiet?: () => void;
+  private readonly idleWaiters = new Set<() => void>();
   private requests = 0;
   /** Control requests awaiting Claude's answer, by request id. */
   private calls = new Map<string, (response: Message) => void>();
@@ -216,6 +267,17 @@ export class ClaudeProcess {
   /** The session's own effort, read before the first change to restore it. */
   private ownEffort: string | undefined;
   private readingEffort: Promise<void> | undefined;
+  /** Whether its inherited env sets custom headers; undefined if unknown. */
+  private inherited: () => Promise<boolean | undefined> = async () => undefined;
+  /** The provider `initialize` reported, such as "firstParty". */
+  private provider: Promise<string | undefined> = Promise.resolve(undefined);
+  /** The custom headers Buzz last applied; undefined while none of its
+   * are in effect, null when a change may or may not have taken. */
+  private attributed: string | null | undefined;
+  /** Buzz has written its headers to this process at least once. */
+  private wrote = false;
+  /** Its flag env held something before Buzz's first write. */
+  private foreign = false;
   readonly exited: Promise<number | null>;
 
   private constructor(
@@ -262,7 +324,9 @@ export class ClaudeProcess {
     launch.protection?.gate.assertAvailable();
     const security = launch.protection;
     const pinned =
-      security || launch.pinned ? await protectedRuntime(spawn) : undefined;
+      security || launch.pinned
+        ? await protectedRuntime(launch.platform)
+        : undefined;
     let claude: ClaudeProcess | undefined;
     const early: string[] = [];
     const earlyErrors: string[] = [];
@@ -342,6 +406,9 @@ export class ClaudeProcess {
               CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
             }
           : {}),
+        ...(launch.compactAt && !security
+          ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(launch.compactAt) }
+          : {}),
         ...(security
           ? {
               CLAUDE_CODE_EAGER_FLUSH: "1",
@@ -414,6 +481,10 @@ export class ClaudeProcess {
       launch.hook,
     );
     claude.protection = launch.protection;
+    // Checked once, only when Buzz first attributes this process.
+    let inherited: Promise<boolean | undefined> | undefined;
+    claude.inherited = () =>
+      (inherited ??= setsInheritedHeaders(launch.inheritedHeaders));
     claude.resuming = !!launch.resume;
     claude.protectedInstructions = launch.systemPrompt ?? "";
     for (const data of earlyErrors) claude.readError(data);
@@ -520,6 +591,18 @@ export class ClaudeProcess {
             )
           : [];
       });
+      // Claude's resolved provider, which its process env can pick too.
+      this.provider = answer.then(
+        (response) => {
+          const account = (response.response as Message | undefined)?.account as
+            | Message
+            | undefined;
+          return typeof account?.apiProvider === "string"
+            ? account.apiProvider
+            : undefined;
+        },
+        () => undefined,
+      );
     } catch (error) {
       await this.kill();
       await this.exited;
@@ -535,7 +618,30 @@ export class ClaudeProcess {
   }
   /** Busy, in a turn of its own, or running background work that may call back. */
   get active() {
-    return this.busy || this.working || this.tasks > 0;
+    return (
+      this.busy ||
+      this.working ||
+      this.tasks > 0 ||
+      this.continuation !== undefined
+    );
+  }
+  /** Includes background tasks that can start tool-using continuations. */
+  idle(): Promise<void> {
+    if (!this.alive || !this.active) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.add(resolve));
+  }
+  /** Reports the activity change since `active`, its earlier state. */
+  private edge(active: boolean) {
+    if (!this.active) this.stopping = false;
+    if (active !== this.active) this.onActivity?.();
+    if (active && !this.active) {
+      this.onQuiet?.();
+      this.releaseIdle();
+    }
+  }
+  private releaseIdle() {
+    for (const resolve of this.idleWaiters) resolve();
+    this.idleWaiters.clear();
   }
   get started() {
     return this.began;
@@ -564,6 +670,106 @@ export class ClaudeProcess {
     return this.reported;
   }
 
+  /** Sets the custom headers the turns sent after it carry: `attribution`'s
+   * over the person's current own when Claude's current endpoint is the
+   * gateway's, else removes Buzz's. A steer into a running turn keeps the turn's. Resolves with
+   * why the turn isn't attributed, as a notice; never throws, so a failure
+   * never stops the turn. */
+  async attribute(
+    attribution: Attribution | undefined,
+  ): Promise<string | undefined> {
+    if (!attribution && this.attributed === undefined) return;
+    // Read fresh each time: Claude reloads its settings files while it runs.
+    const [read, inherited] = await Promise.all([
+      this.attributionCall({ subtype: "get_settings" }).then(readSettings),
+      this.inherited(),
+    ]);
+    if (!read) return this.attributed === undefined ? UNREADABLE : STALE;
+    // Before Buzz's first write the flag env isn't Buzz's; after it, any
+    // other key there would be erased by Buzz's next write.
+    if (!this.wrote && read.flag.any) this.foreign = true;
+    if (this.wrote && read.flag.others)
+      return this.attributed === undefined ? FOREIGN : SHARED;
+    const reason =
+      attribution &&
+      (this.foreign
+        ? FOREIGN
+        : ineligible(
+            { ...read, inherited },
+            attribution.origin,
+            await this.provider,
+          ));
+    const headers =
+      attribution && !reason
+        ? customHeaders(attribution.profile, read.headers, attribution.headers)
+        : undefined;
+    // Settings can't show what Claude still sends, so Buzz's own record
+    // decides; unknown (null) is always written again.
+    if (headers === this.attributed) return reason;
+    if (headers !== undefined) {
+      this.wrote = true;
+      const ok = await this.applyEnv({ [HEADERS]: headers });
+      this.attributed = ok ? headers : null;
+      return ok ? reason : UNAPPLIED;
+    }
+    // Removal first sets the person's current headers, or none: with no
+    // settings value to fall back on, Claude would keep sending Buzz's.
+    // Then it clears the flag env, so later settings changes take effect.
+    if (!(await this.applyEnv({ [HEADERS]: read.headers ?? "" }))) {
+      this.attributed = null;
+      return UNAPPLIED;
+    }
+    if (!(await this.applyEnv({}))) {
+      this.attributed = null;
+      return MASKED;
+    }
+    this.attributed = undefined;
+    return reason;
+  }
+
+  /** Replaces the flag layer's env (Claude replaces `env` whole, though it
+   * merges top-level flag keys such as effort one by one); whether Claude
+   * confirmed it. A late answer leaves Buzz's record unknown, since it may
+   * undo a newer write. */
+  private async applyEnv(env: Record<string, string>) {
+    const answer = await this.attributionCall(
+      { subtype: "apply_flag_settings", settings: { env } },
+      () => {
+        this.attributed = null;
+      },
+    );
+    return answer.subtype === "success";
+  }
+
+  /** A control call attribution makes, answered as an error when it fails or
+   * Claude takes longer than `ATTRIBUTION_CALL_MS`, so it never holds up the
+   * turn or compaction waiting on it. A late answer is dropped, after
+   * `late` runs. */
+  private attributionCall(
+    request: Message,
+    late?: () => void,
+  ): Promise<Message> {
+    const { id, written, answer } = this.request(request);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<Message>((resolve) => {
+      timer = setTimeout(() => {
+        if (late) this.calls.set(id, late);
+        else this.calls.delete(id);
+        resolve({ subtype: "error", error: "timed out" });
+      }, ATTRIBUTION_CALL_MS);
+    });
+    return Promise.race([
+      written.then(
+        () => answer,
+        (): Message => {
+          this.calls.delete(id);
+          return { subtype: "error" };
+        },
+      ),
+      expired,
+    ]).finally(() => clearTimeout(timer));
+  }
+
   /** Sends one user message. Resolves when it, and anything sent after it, has
    * been answered and the session is idle again. A new turn runs with the
    * picked model and effort, or the session's own without them; a message
@@ -589,17 +795,20 @@ export class ClaudeProcess {
     const settled = new Promise<Settled>((resolve) =>
       this.waiters.push(resolve),
     );
+    activity.accepted?.();
     this.write({
       type: "user",
       uuid,
       message: { role: "user", content: text },
       parent_tool_use_id: null,
       session_id: "",
-    }).catch((error) =>
-      this.settle({
-        ok: false,
-        error: `Claude did not take the message: ${error}`,
-      }),
+    }).then(
+      () => activity.submitted?.(uuid),
+      (error) =>
+        this.settle({
+          ok: false,
+          error: `Claude did not take the message: ${error}`,
+        }),
     );
     return settled;
   }
@@ -666,7 +875,7 @@ export class ClaudeProcess {
       request_id: id,
       request,
     });
-    return { written, answer };
+    return { id, written, answer };
   }
   /** Sends a control request and resolves with Claude's response. */
   private call(request: Message): Promise<Message> {
@@ -724,7 +933,6 @@ export class ClaudeProcess {
     return this.readingEffort;
   }
   private settle(settled: Settled) {
-    this.callEpoch++;
     this.pending = 0;
     this.receipts.clear();
     this.activeReceipts.clear();
@@ -732,7 +940,14 @@ export class ClaudeProcess {
     this.stopping = false;
     this.stopped = false;
     this.compacting = false;
+    this.endTurn();
     for (const resolve of this.waiters.splice(0)) resolve(settled);
+    if (!this.alive) this.releaseIdle();
+  }
+  private endTurn() {
+    this.callEpoch++;
+    this.turnLifetime.abort(new Error("The Claude turn has ended"));
+    this.turnLifetime = new AbortController();
   }
 
   private readError(data: string) {
@@ -759,7 +974,10 @@ export class ClaudeProcess {
   // prompt text or tool-result user messages. Only the latest acknowledged
   // request gets steps; settling ends all requests, not just the latest one.
   private readonly receipts = new Map<string, ActivityReceipt>();
+  /** The session's context size, from its model calls' usage. */
+  private context = new ContextMeter();
   private readonly activeReceipts = new Map<string, ActivityReceipt>();
+  private readonly actions = new Set<string>();
   private handle(message: Message) {
     // The CLI may emit a tool callback before its asynchronous transcript write.
     // Keep native protocol evidence alongside persisted history, without replacing it.
@@ -769,8 +987,12 @@ export class ClaudeProcess {
       this.reviewOutput = message.structured_output;
       if (typeof message.result === "string") this.reviewText = message.result;
     }
-    if (typeof message.session_id === "string" && message.session_id)
+    if (typeof message.session_id === "string" && message.session_id) {
+      // Another session's calls say nothing of this one's size.
+      if (this.sessionId && message.session_id !== this.sessionId)
+        this.context = new ContextMeter();
       this.sessionId = message.session_id;
+    }
     if (message.type === "system" && message.subtype === "init") {
       this.began = true;
       // A picked model is not the session's own.
@@ -796,13 +1018,22 @@ export class ClaudeProcess {
       const active = this.active;
       const starts = !this.working && !this.busy && message.state !== "idle";
       this.working = message.state !== "idle";
-      if (!this.working) this.callEpoch++;
+      if (this.working && this.continuation === "waiting")
+        this.continuation = "running";
+      if (!this.working && (this.continuation === "running" || this.stopping))
+        this.continuation = undefined;
       // A turn of its own, such as a background task's, is new work.
       if (starts) this.renew();
-      if (!this.working && this.pending) this.done();
-      if (!this.active) this.stopping = false;
-      if (active !== this.active) this.onActivity?.();
-      if (active && !this.active) this.onQuiet?.();
+      if (!this.working) this.done();
+      this.edge(active);
+      return;
+    }
+    if (
+      message.type === "system" &&
+      message.subtype === "task_notification" &&
+      this.taskIds.has(String(message.task_id))
+    ) {
+      this.continuation = this.working ? "running" : "waiting";
       return;
     }
     // The whole set each time; ambient tasks, such as watchers, are not activity.
@@ -812,12 +1043,18 @@ export class ClaudeProcess {
       Array.isArray(message.tasks)
     ) {
       const active = this.active;
-      this.tasks = message.tasks.filter(
+      const tasks = message.tasks.filter(
         (task) => !(task as Message | null)?.ambient,
-      ).length;
-      if (!this.active) this.stopping = false;
-      if (active !== this.active) this.onActivity?.();
-      if (active && !this.active) this.onQuiet?.();
+      );
+      this.tasks = tasks.length;
+      this.taskIds = new Set(
+        tasks.flatMap((task) => {
+          const id =
+            (task as Message | null)?.task_id ?? (task as Message | null)?.id;
+          return typeof id === "string" ? [id] : [];
+        }),
+      );
+      this.edge(active);
       return;
     }
     // `/compact` ends in a successful result even when compacting failed.
@@ -841,6 +1078,7 @@ export class ClaudeProcess {
       const receipt = this.receipts.get(message.uuid);
       if (receipt) {
         this.receipts.delete(message.uuid);
+        receipt.delivered?.();
         const steering = this.activeReceipts.size > 0;
         // Watches/timers have no message activity: they must not hide a mention.
         if (receipt.step) {
@@ -853,10 +1091,35 @@ export class ClaudeProcess {
       return;
     }
     if (message.type === "assistant") {
+      // Each model call's usage, repeated on each of its content blocks. A
+      // subagent's calls have their own context.
+      if (!message.parent_tool_use_id) this.context.report(callSize(message));
+      const content = (message.message as { content?: unknown } | undefined)
+        ?.content;
+      // Child events can outlive the request that started them.
+      if (
+        !message.parent_tool_use_id &&
+        message.isReplay !== true &&
+        Array.isArray(content)
+      ) {
+        for (const block of content) {
+          const id =
+            block?.type === "tool_use" && typeof block.id === "string"
+              ? `tool:${block.id}`
+              : (block?.type === "text" || block?.type === "thinking") &&
+                  typeof message.uuid === "string"
+                ? `message:${message.uuid}`
+                : undefined;
+          if (typeof id !== "string" || !id || this.actions.has(id)) continue;
+          this.actions.add(id);
+          if (this.activeReceipts.size === 1 && !this.stopping)
+            this.activeReceipts.values().next().value?.action?.(id);
+        }
+      }
       const step = stepLabel(message);
       if (step)
         for (const receipt of this.activeReceipts.values())
-          receipt.step?.(step.tool, step.target);
+          receipt.step?.(step.tool, step.target, step.origin);
       return;
     }
     if (message.type !== "result") return;
@@ -880,11 +1143,14 @@ export class ClaudeProcess {
           ? message.result
           : `Claude stopped (${String(message.subtype)})`;
     if (!this.reportsState) {
-      this.callEpoch++;
-      if (this.pending) this.done();
+      const active = this.active;
+      this.continuation = undefined;
+      this.done();
+      this.edge(active);
     }
   }
   private done() {
+    if (!this.pending) return this.endTurn();
     const error = this.lastError;
     this.settle(
       error
@@ -913,7 +1179,11 @@ export class ClaudeProcess {
         mcp_response: await this.tools(
           this.conversation,
           request.message,
-          AbortSignal.any([this.protectionLifetime.signal, work.signal]),
+          AbortSignal.any([
+            this.protectionLifetime.signal,
+            work.signal,
+            this.turnLifetime.signal,
+          ]),
           () => {
             work.signal.throwIfAborted();
             if (
@@ -924,6 +1194,7 @@ export class ClaudeProcess {
             )
               throw new Error("The Claude turn has ended");
           },
+          this.context.tokens,
         ).catch((error) => ({
           jsonrpc: "2.0",
           id: (request.message as Message | undefined)?.id ?? 0,
@@ -1148,10 +1419,31 @@ export class ClaudeProcess {
   }
 }
 
-/** The last content block of an assistant message as the tool it names and its target. */
+/** A model call's size, from an assistant message's usage: everything it
+ * read, cached or not, and what it wrote. */
+export function callSize(message: Message) {
+  const usage = (message.message as { usage?: Record<string, unknown> })?.usage;
+  if (!usage) return undefined;
+  let total = 0;
+  for (const field of [
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "output_tokens",
+  ]) {
+    const value = usage[field];
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+      total += value;
+  }
+  return total;
+}
+
+/** The last content block of an assistant message as the tool it names and
+ * its target. `origin` marks a call to the `buzz` MCP server, the only place
+ * the server in `mcp__<server>__<tool>` survives. */
 export function stepLabel(
   message: Message,
-): { tool: string; target?: string } | undefined {
+): { tool: string; target?: string; origin?: "buzz" } | undefined {
   const content = (message.message as { content?: unknown } | undefined)
     ?.content;
   if (!Array.isArray(content)) return undefined;
@@ -1163,6 +1455,9 @@ export function stepLabel(
   if (block?.type === "tool_use" && typeof block.name === "string") {
     const tool = block.name.split("__").at(-1);
     if (!tool) return undefined;
+    const origin = block.name.startsWith("mcp__buzz__")
+      ? { origin: "buzz" as const }
+      : {};
     const input = block.input ?? {};
     const target = [
       "description",
@@ -1175,7 +1470,9 @@ export function stepLabel(
     ]
       .map((key) => input[key])
       .find((value): value is string => typeof value === "string" && !!value);
-    return target ? { tool, target: shortTarget(target) } : { tool };
+    return target
+      ? { tool, target: shortTarget(target), ...origin }
+      : { tool, ...origin };
   }
   if (block?.type === "thinking") return { tool: "Thinking" };
   if (block?.type === "text") return { tool: "Writing reply" };

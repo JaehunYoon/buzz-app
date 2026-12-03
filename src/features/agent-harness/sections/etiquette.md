@@ -1,0 +1,1 @@
+- Address people by their exact `display_name`; look one up with `users` only when a message has none and you need to write it.

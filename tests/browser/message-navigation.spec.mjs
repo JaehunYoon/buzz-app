@@ -33,11 +33,21 @@ async function openTarget(page, value) {
   return page.evaluate((value) => window.fixtureNavigation.open(value), value);
 }
 
-test("old root and reply beyond the first thread page open exactly; reclick and Back reveal again", async ({
+async function expectThreadWindowLoaded(region) {
+  await expect(region).toHaveAttribute("aria-busy", "false");
+  await expect(region.getByText("Loading thread…")).toHaveCount(0);
+  await expect
+    .poll(() => region.locator("[data-message-id]").count())
+    .toBeGreaterThanOrEqual(11);
+}
+
+test("old root and its newest reply open exactly; reclick and Back reveal again", async ({
   page,
   app,
 }) => {
-  await open(page, app);
+  // The read ahead stays pending: the old root is not in the loaded window.
+  await open(page, app, { hold: true });
+  const [ahead] = app.pending;
   const initialHeadQueries = app.report.queries.filter(
     (q) => q.filter.top_level,
   ).length;
@@ -87,7 +97,8 @@ test("old root and reply beyond the first thread page open exactly; reclick and 
           exact: true,
         }),
       ).toHaveCount(0); // Edited-body names cannot inherit original signed recipients.
-      await expect(thread(page).locator("[data-message-id]")).toHaveCount(81);
+      // Wait for the thread window (and any viewport fill) to finish settling.
+      await expectThreadWindowLoaded(thread(page));
       await expect(
         page.getByRole("textbox", { name: "Reply to thread", exact: true }),
       ).toBeVisible();
@@ -96,12 +107,12 @@ test("old root and reply beyond the first thread page open exactly; reclick and 
   expect(app.report.queries.filter((q) => q.filter.top_level).length).toBe(
     initialHeadQueries,
   );
-  expect(app.report.queries.some((q) => q.filter.depth_limit)).toBe(true);
+  expect(app.report.queries.some((q) => q.filter.thread_window)).toBe(true);
   expect(
-    app.report.queries.some((q) => q.filter.thread_cursor !== undefined),
-    "the exact reply requires a second thread page",
-  ).toBe(true);
-  expect(app.report.queries.filter((q) => q.filter.until)).toHaveLength(0);
+    app.report.queries.filter(
+      (q) => q.filter.top_level && q.filter.until && q.filter !== ahead?.filter,
+    ),
+  ).toHaveLength(0);
   // Settings temporarily takes the rail without disposing the routed thread.
   const threadElement = page.locator('[aria-label="Thread"]');
   await threadElement.evaluate((element) => {
@@ -252,7 +263,7 @@ test("loaded virtual rows reveal per attempt without thread reads or live-update
     await composer.focus();
     await end(page);
   }
-  expect(app.report.queries.filter((q) => q.filter.depth_limit)).toHaveLength(
+  expect(app.report.queries.filter((q) => q.filter.thread_window)).toHaveLength(
     0,
   );
   await expect(thread(page)).toHaveCount(0);
@@ -380,7 +391,7 @@ for (const nested of [false, true])
               !route
                 .request()
                 .postDataJSON()
-                .some((filter) => filter.depth_limit)
+                .some((filter) => filter.thread_window)
             )
               return route.continue();
             first = false;
@@ -403,22 +414,21 @@ for (const nested of [false, true])
             await expect.poll(() => status(page)).toBe("opened");
             await expect(row).toBeFocused();
             await expect(row).toBeInViewport();
+            // The held read may still bring the parent: nothing calls it gone.
             if (nested)
               await expect(
                 thread(page).getByText(
                   "Earlier reply unavailable in loaded history.",
                   { exact: true },
                 ),
-              ).toBeVisible();
+              ).toHaveCount(0);
             originalRow = await row.elementHandle();
             if (moveFocus) await close.focus();
           } finally {
             release();
           }
           try {
-            await expect(thread(page).locator("[data-message-id]")).toHaveCount(
-              81,
-            );
+            await expectThreadWindowLoaded(thread(page));
             if (nested)
               await expect(
                 thread(page).getByText(
@@ -541,7 +551,8 @@ for (const selected of ["reply", "root"]) {
     page,
     app,
   }) => {
-    await open(page, app);
+    // The read ahead stays pending: the old root is not in the loaded window.
+    await open(page, app, { hold: true });
     const id = selected === "root" ? app.exact.root.id : app.exact.target.id;
     const destination = {
       ...target(app, id),
@@ -643,7 +654,7 @@ test("post-success membership loss removes the thread and live updates do not sn
   const channelButton = page.locator(
     '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "], button[aria-label="Close thread"]',
   );
-  await expect(region.locator("[data-message-id]")).toHaveCount(81);
+  await expectThreadWindowLoaded(region);
   // A shorter edit can legitimately clamp a bottom-aligned scroll offset.
   // Force that geometry instead of depending on the platform's text wrapping.
   const exact = region.locator(`[data-message-id="${app.exact.target.id}"]`);
@@ -869,7 +880,7 @@ readTest(
         !route
           .request()
           .postDataJSON()
-          .some((filter) => filter.depth_limit)
+          .some((filter) => filter.ids?.includes(app.exact.root.id))
       )
         return route.continue();
       intercepted();
@@ -909,7 +920,7 @@ readTest(
       release();
     }
     await page.clock.resume();
-    await expect(thread(page).locator("[data-message-id]")).toHaveCount(81);
+    await expectThreadWindowLoaded(thread(page));
     await expect(
       thread(page).locator(`[data-message-id="${app.exact.target.id}"]`),
     ).toBeFocused();
@@ -1000,7 +1011,11 @@ traversalTest(
     const row = page.locator(
       `[aria-label="Thread messages"] [data-message-id="${child.id}"]`,
     );
-    await row.getByRole("button", { name: "Reveal spoiler" }).click();
+    // The exact reply can appear before its surrounding window is positioned.
+    await expect(
+      thread(page).locator(`[data-message-id="${app.exact.target.id}"]`),
+    ).toBeAttached();
+    await row.getByRole("button", { name: "Reveal spoiler" }).press("Enter");
     await expect(row.locator('[data-revealed="true"]')).toHaveCount(1);
     await openChannelDetails(page);
     const settings = page.getByRole("complementary", {
@@ -1049,8 +1064,7 @@ for (const movedFocus of [false, true])
         status: "opened",
       });
       const region = thread(page);
-      await expect(region.locator("[data-message-id]")).toHaveCount(82);
-      await expect(region.getByText("Loading thread…")).toHaveCount(0);
+      await expectThreadWindowLoaded(region);
       const row = region.locator(`[data-message-id="${parent.id}"]`);
       await row.getByRole("button", { name: "Reveal spoiler" }).click();
       const original = await row.elementHandle();
@@ -1127,13 +1141,26 @@ liveTest(
     await expect.poll(() => app.relay.hasRoute("primary", "alpha")).toBe(true);
     expect(await openTarget(page, target(app))).toEqual({ status: "opened" });
     const region = thread(page);
+    await expectThreadWindowLoaded(region);
+    // Read back through the older windows, then stay midway through the
+    // retained range while the relay disconnects.
+    for (;;) {
+      const beforeCount = await region.locator("[data-message-id]").count();
+      if (beforeCount >= 81) break;
+      await region.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await region.dispatchEvent("wheel", { deltaY: -1 });
+      await expect
+        .poll(() => region.locator("[data-message-id]").count())
+        .toBeGreaterThan(beforeCount);
+      await expect(region).toHaveAttribute("aria-busy", "false");
+    }
     await expect(region.locator("[data-message-id]")).toHaveCount(81);
-    await expect(region.getByText("Loading thread…")).toHaveCount(0);
     const readingRow = region.locator(
       `[data-message-id="${app.exact.replies[40].id}"]`,
     );
     await readingRow.scrollIntoViewIfNeeded();
-    await region.dispatchEvent("wheel", { deltaY: -1 });
     const composer = page.getByRole("textbox", {
       name: "Reply to thread",
       exact: true,
@@ -1189,8 +1216,7 @@ liveTest(
         region.locator(`[data-message-id="${missedReply.id}"]`),
       ).toBeAttached();
       await expect(region.locator("[data-message-id]")).toHaveCount(82);
-      // Arrival count updates only after the retained traversal is ready and
-      // exhausted, including its empty final page. Paint alone can precede it.
+      // The missed reply is new. Older context restored by the repair is not.
       await expect(
         region.getByRole("button", { name: "1 new message", exact: true }),
       ).toBeVisible();
@@ -1221,7 +1247,7 @@ liveTest(
     await open(page, app);
     expect(await openTarget(page, target(app))).toEqual({ status: "opened" });
     const region = thread(page);
-    await expect(region.locator("[data-message-id]")).toHaveCount(81);
+    await expectThreadWindowLoaded(region);
     app.deleteTarget();
     await expect(
       region.locator(`[data-message-id="${app.exact.target.id}"]`),
@@ -1229,7 +1255,9 @@ liveTest(
     await expect(
       region.locator(`[data-message-id="${app.exact.root.id}"]`),
     ).toBeAttached();
-    await expect(region.locator("[data-message-id]")).toHaveCount(80);
+    await expect(
+      region.locator(`[data-message-id="${app.exact.replies.at(-2).id}"]`),
+    ).toBeAttached();
     await expect(region).toBeFocused();
     await expect(region).toHaveAttribute("tabindex", "0");
     app.append(
@@ -1249,6 +1277,12 @@ liveTest(
         '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button[aria-label^="Close "]',
       )
       .focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      page
+        .locator("[data-panel-workspace]")
+        .getByRole("button", { name: "Move inline", exact: true }),
+    ).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(
       page

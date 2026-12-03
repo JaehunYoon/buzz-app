@@ -5,24 +5,26 @@ import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/inter/wght-italic.css";
 import "@fontsource/jetbrains-mono/400.css";
 import { createRoot } from "react-dom/client";
+import { MessageMarkdown } from "../../src/features/messages/MessageMarkdown";
+import { PluginMessageBody } from "../../src/features/messages/PluginMessageBody";
 import { PluginReadme } from "../../src/app/PluginReadme";
 import { CanvasEditor } from "../../src/bundled/channels/CanvasEditor";
 import { CanvasMarkdown } from "../../src/bundled/channels/CanvasView";
 import type { ChannelCanvas } from "../../src/features/channel-templates/capability";
 import { GitHubBody } from "../../src/bundled/github/GitHubBody";
-import { NoteBody } from "../../src/bundled/relay-notes/NotesPage";
-import notesStyles from "../../src/bundled/relay-notes/NotesPage.module.css";
 import { Body as RepoBody } from "../../src/bundled/repos/RepoPage";
 import { InstructionsMarkdown } from "../../src/bundled/watching/InstructionsMarkdown";
 import "../../src/bundled/watching/AttentionPage.css";
 import { ActivityTranscript } from "../../src/features/agents/ActivityTranscript";
+import { TranscriptPanel } from "../../src/features/agents/TranscriptPanel";
 import { activityTranscript } from "../../src/features/agents/activity-transcript";
 import { createAgentMemories } from "../../src/features/agents/memory";
 import { MemoryPanel } from "../../src/features/agents/MemoryPanel";
 import type { Agent } from "../../src/features/agents/service";
-import type { RelaySession } from "../../src/features/relay/session";
 import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import "../../src/shared/styles/globals.css";
+
+const LONG_INLINE = `release_${"unbroken_token_".repeat(18)}`;
 
 const SAMPLE = [
   "# Title",
@@ -30,6 +32,7 @@ const SAMPLE = [
   "### Topic",
   "#### Detail",
   "Text with `code`, ~~gone~~ and [a link](https://example.com).",
+  `A wrapping snippet: \`${LONG_INLINE}\`.`,
   "- one\n  - two\n    - three",
   "1. first\n2. second",
   "- [x] done",
@@ -39,10 +42,46 @@ const SAMPLE = [
   "```\nconst value = 1;\n```",
 ].join("\n\n");
 
-// A line that cannot wrap, a long reply, and a document too deep to render.
-const LONG_LINE = `\`\`\`\n${"abcdefghijklmnopqrstuvwxyz ".repeat(40)}\n\`\`\``;
-const LONG_CODE = `\`\`\`\n${Array.from({ length: 60 }, (_, line) => `${line} ${"x".repeat(160)}`).join("\n")}\n\`\`\``;
+// Indented, unbroken lines and a document too deep to render.
+const LONG_CODE = `\`\`\`\n${Array.from({ length: 60 }, (_, line) => `  ${line} ${"x".repeat(160)}`).join("\n")}\n\`\`\``;
+// Fits at a wide width, but wraps past the height cap in a narrow pane.
+const RESPONSIVE_CODE = `\`\`\`\n${`responsive_${"x".repeat(60)}\n`.repeat(12)}\`\`\``;
 const TOO_DEEP = `${">".repeat(120)} ${"deep ".repeat(200)}`;
+
+// Six lines of each block that line clamping skips, and three paragraphs, for
+// the clamped body.
+const TALL_BODIES = {
+  table: `| n |\n| - |\n${Array.from({ length: 6 }, (_, n) => `| ${n} |`).join("\n")}`,
+  code: `\`\`\`\n${Array.from({ length: 6 }, (_, n) => `line ${n}`).join("\n")}\n\`\`\``,
+  card: "card:six",
+  paragraphs: "First paragraph\n\nSecond paragraph\n\nThird paragraph",
+};
+// Readers return the same snapshot until it changes, as the host's do.
+const reader = <T,>(entries: readonly T[]) => ({
+  snapshot: () => entries,
+  subscribe: () => () => {},
+});
+const none = reader([]);
+const card = {
+  key: "fixture:card",
+  pluginId: "fixture",
+  revision: "1",
+  id: "card",
+  title: "Card",
+  matches: (message: { content: string }) => message.content === "card:six",
+  component: () => (
+    <div style={{ display: "grid", gap: 4 }}>
+      {["one", "two", "three", "four", "five", "six"].map((row) => (
+        <span key={row}>Row {row}</span>
+      ))}
+    </div>
+  ),
+};
+const bodyExtensions = {
+  tools: none,
+  inline: none,
+  messages: reader([card]),
+};
 
 /** A saved Canvas holding content, with no relay behind it. */
 function canvasOf(content: string) {
@@ -99,6 +138,7 @@ const reply = (seq: number, text: string, messageId: string) =>
       },
     },
   });
+const working = params.has("working");
 const transcript = activityTranscript(
   [
     {
@@ -120,7 +160,9 @@ const transcript = activityTranscript(
               },
             }),
             reply(3, LONG_CODE, "m2"),
-            frame(4, "turn_completed", { outcome: "completed" }),
+            ...(working
+              ? []
+              : [frame(4, "turn_completed", { outcome: "completed" })]),
           ],
         },
       }),
@@ -140,23 +182,13 @@ const memories = createAgentMemories(
   () => true,
 );
 const memoryAgent = {
+  key: agent,
   pubkey: agent,
   name: "Ada",
   relay: "wss://current.example",
   place: "here",
 } as Agent;
 
-const note = {
-  id: "d".repeat(64),
-  pubkey: agent,
-  created_at: Math.floor(at / 1000),
-  kind: 30_023,
-  content: SAMPLE,
-  tags: [
-    ["d", "runbook"],
-    ["title", "Runbook"],
-  ],
-};
 const scope = { viewer: agent, communityOrigin: "https://current.example" };
 
 const root = document.getElementById("root");
@@ -166,11 +198,58 @@ createRoot(root).render(
     <main
       style={{
         width: Number(params.get("width") ?? 1100),
+        maxWidth: "100%",
         padding: 16,
         background: "var(--surface-panel)",
         color: "var(--text-standard)",
       }}
     >
+      <section data-screen="message" className="text-message">
+        <MessageMarkdown
+          row={{
+            id: "fixture-message",
+            channelId: "fixture-channel",
+            authorId: "fixture-author",
+            content: `${SAMPLE}\n\n${LONG_CODE}\n\n${RESPONSIVE_CODE}`,
+            createdAt: 1,
+            mentions: [],
+            participants: [],
+            attachments: [],
+            reactions: [],
+            replyCount: 0,
+            emoji: [],
+          }}
+          media={() => undefined}
+          onOpenLink={() => false}
+        />
+      </section>
+      <section data-screen="message-body">
+        {[1, 2].flatMap((lines) =>
+          Object.entries(TALL_BODIES).map(([kind, content]) => (
+            <div key={`${kind}-${lines}`} data-body={kind} data-lines={lines}>
+              <PluginMessageBody
+                row={{
+                  id: `fixture-${kind}`,
+                  channelId: "fixture-channel",
+                  authorId: "fixture-author",
+                  content,
+                  createdAt: 1,
+                  mentions: [],
+                  participants: [],
+                  attachments: [],
+                  reactions: [],
+                  replyCount: 0,
+                  emoji: [],
+                }}
+                media={() => undefined}
+                onOpenLink={() => false}
+                lines={lines}
+                extensions={bodyExtensions}
+              />
+            </div>
+          )),
+        )}
+      </section>
       {/* The real Canvas editor, reading a local Canvas. */}
       <section data-screen="canvas">
         <CanvasEditor
@@ -182,7 +261,7 @@ createRoot(root).render(
       </section>
       <section data-screen="canvas-host">
         <CanvasEditor
-          canvas={canvasOf(LONG_LINE)}
+          canvas={canvasOf(LONG_CODE)}
           profiles={profiles}
           scope="fixture"
           channelId="22222222-2222-4222-8222-222222222222"
@@ -190,14 +269,6 @@ createRoot(root).render(
       </section>
       <section data-screen="canvas-source">
         <CanvasMarkdown content={TOO_DEEP} openLink={() => false} />
-      </section>
-      <section data-screen="notes" className={notesStyles.page}>
-        <NoteBody
-          note={note}
-          session={undefined as unknown as RelaySession}
-          openLink={() => false}
-          author="Ada"
-        />
       </section>
       <section data-screen="repo" className="repos-page text-body">
         <RepoBody text={SAMPLE} open={async () => {}} scope={scope} />
@@ -210,12 +281,25 @@ createRoot(root).render(
         />
       </section>
       <section data-screen="transcript">
-        <ActivityTranscript
-          transcript={transcript}
-          agentName="Ada"
-          state={() => "ended"}
-          follow={false}
-        />
+        {working ? (
+          <TranscriptPanel
+            agent={memoryAgent}
+            read={async () => transcript}
+            readKey="S"
+            working
+            refreshWhileWorking={false}
+            reading="Reading transcript…"
+            failed="Could not read transcript"
+            missing={null}
+          />
+        ) : (
+          <ActivityTranscript
+            transcript={transcript}
+            agentName="Ada"
+            state={() => "ended"}
+            follow={false}
+          />
+        )}
       </section>
       <section data-screen="plugin-readme">
         <PluginReadme text={SAMPLE} />

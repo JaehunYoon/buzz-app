@@ -21,7 +21,13 @@ import {
 } from "../features/navigation/targets";
 import { bindDeepLinks } from "../features/navigation/deep-links";
 import { matchesEvent } from "../features/relay/projection";
-import { bounds, message, metadata, roster } from "../features/relay/testing";
+import {
+  bounds,
+  message,
+  metadata,
+  nativeSignatureChecks,
+  roster,
+} from "../features/relay/testing";
 import type { ReadFilter } from "../features/relay/events";
 import type { StorageResult } from "../plugins/types";
 
@@ -72,17 +78,17 @@ vi.mock("../plugins/modules", async (original) => {
   };
 });
 // Counts the sidebar inventory's renders.
-const soloRenders = vi.hoisted(() => ({ count: 0 }));
-vi.mock("../features/channel-navigation/SoloInventory", async (original) => {
+const inventoryRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../bundled/channels/ChannelInventory", async (original) => {
   const actual =
-    await original<
-      typeof import("../features/channel-navigation/SoloInventory")
-    >();
+    await original<typeof import("../bundled/channels/ChannelInventory")>();
   return {
     ...actual,
-    SoloInventory: (props: Parameters<typeof actual.SoloInventory>[0]) => {
-      soloRenders.count++;
-      return <actual.SoloInventory {...props} />;
+    ChannelInventory: (
+      props: Parameters<typeof actual.ChannelInventory>[0],
+    ) => {
+      inventoryRenders.count++;
+      return <actual.ChannelInventory {...props} />;
     },
   };
 });
@@ -197,6 +203,10 @@ it("keeps an OS entity intent through real community selection and Retry in App"
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -227,6 +237,25 @@ it("keeps an OS entity intent through real community selection and Retry in App"
     ingress: true,
     retryable: true,
   });
+  // Join a community opens in place: a join visit would replace the failed
+  // link and its Retry.
+  const failed = current.navigation.snapshot().entry;
+  await userEvent.click(
+    screen.getByRole("button", { name: /^Community switcher:/ }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Join a community" }),
+  );
+  const joining = await screen.findByRole("dialog", {
+    name: "Join a community",
+  });
+  expect(current.navigation.snapshot()).toMatchObject({
+    ingress: true,
+    retryable: true,
+    entry: failed,
+  });
+  await userEvent.click(within(joining).getByRole("button", { name: "Close" }));
+  expect(current.navigation.snapshot().ingress).toBe(true);
   await userEvent.click(
     screen.getByRole("button", { name: /^Community switcher:/ }),
   );
@@ -341,8 +370,7 @@ it("opens Inbox for a malformed launch link when the catalog settles after the c
     }),
   );
   expect(current.plugins.startup()).toBe("loading");
-  release();
-  await screen.findByRole("dialog", { name: "This link doesn’t work" });
+  await act(async () => release());
   await waitFor(() =>
     expect(current.navigation.snapshot()).toMatchObject({
       status: "opened",
@@ -356,6 +384,7 @@ it("opens Inbox for a malformed launch link when the catalog settles after the c
       },
     }),
   );
+  await screen.findByRole("dialog", { name: "This link doesn’t work" });
 });
 
 it("opens Inbox for a malformed launch link when Inbox activates last", async () => {
@@ -674,6 +703,10 @@ it("keeps Messages on screen when only the linked message fails to open", async 
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -749,6 +782,10 @@ it("keeps a failed message read in place until its own Retry succeeds", async ()
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -853,6 +890,10 @@ it("opens and closes a thread without rendering the sidebar", async () => {
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -885,7 +926,7 @@ it("opens and closes a thread without rendering the sidebar", async () => {
   await waitFor(() =>
     expect(current.navigation.snapshot().status).toBe("opened"),
   );
-  await waitFor(() => expect(soloRenders.count).toBeGreaterThan(0));
+  await waitFor(() => expect(inventoryRenders.count).toBeGreaterThan(0));
   const opened = (entry: string) =>
     waitFor(() =>
       expect(current.navigation.snapshot()).toMatchObject({
@@ -895,7 +936,7 @@ it("opens and closes a thread without rendering the sidebar", async () => {
     );
   // Let the sidebar settle before counting.
   await act(async () => {});
-  const settled = soloRenders.count;
+  const settled = inventoryRenders.count;
   const start = current.navigation.snapshot().entry.id;
   act(() => {
     void current.navigation.open({
@@ -910,12 +951,12 @@ it("opens and closes a thread without rendering the sidebar", async () => {
   await opened(thread);
   act(() => current.navigation.back());
   await opened(start);
-  expect(soloRenders.count).toBe(settled);
+  expect(inventoryRenders.count).toBe(settled);
   // Another conversation is a destination, which the sidebar shows.
   act(() => {
     void current.navigation.open({ ...alpha, channelId: "beta" });
   });
-  await waitFor(() => expect(soloRenders.count).toBeGreaterThan(settled));
+  await waitFor(() => expect(inventoryRenders.count).toBeGreaterThan(settled));
 });
 it("offers to join a code-less link's community, or opens it once joined", async () => {
   const queue = [
@@ -945,7 +986,7 @@ it("offers to join a code-less link's community, or opens it once joined", async
   );
   expect(current.communities.snapshot().selected).toBe(origin);
   // The latest link replaces the unjoined community's dialog.
-  expect(current.invites.snapshot()).toBeUndefined();
+  expect(current.navigation.snapshot().entry.target.join).toBeUndefined();
   await waitFor(() =>
     expect(screen.queryByLabelText("Community URL")).not.toBeInTheDocument(),
   );
@@ -1017,17 +1058,23 @@ it("lists active primary pages in the app dock", async () => {
   services = createServices();
   const current = services;
   render(<App services={current} />);
-  // Activity is a row in the Messages sidebar; the others are dock apps.
+  // Every active primary page is a row in the Messages sidebar; there is no
+  // app dock, so none of them is a tab.
+  const pagesNav = () => screen.getByRole("navigation", { name: "Pages" });
   await within(
     await screen.findByRole("navigation", { name: "Pages" }),
   ).findByRole("button", { name: "Activity" });
-  expect(screen.queryByRole("tab", { name: "Activity" })).toBeNull();
-  expect(screen.getByRole("tab", { name: "Bestie" })).toBeInTheDocument();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Bestie" }),
+  ).toBeInTheDocument();
 
   expect(
-    screen.queryByRole("tab", { name: "Repository" }),
+    within(pagesNav()).queryByRole("button", { name: "Repository" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Agents" })).toBeInTheDocument();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Agents" }),
+  ).toBeInTheDocument();
 
   // The fixture page is active and searchable but never a sidebar row.
   expect(current.pages.snapshot().map((page) => page.key)).toContain(
@@ -1071,9 +1118,13 @@ it("lists active primary pages in the app dock", async () => {
       { name: "Activity" },
     ),
   ).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Bestie" })).toBeInTheDocument();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Bestie" }),
+  ).toBeInTheDocument();
 
-  expect(screen.queryByRole("tab", { name: "Agents" })).not.toBeInTheDocument();
+  expect(
+    within(pagesNav()).queryByRole("button", { name: "Agents" }),
+  ).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Search Buzz" }));
   const search = await screen.findByRole("dialog", { name: "Search Buzz" });
   expect(
@@ -1094,14 +1145,13 @@ it("lists active primary pages in the app dock", async () => {
   // Disabling optional pages removes their entries without hiding Messages.
   for (const id of ["buzz.inbox", "buzz.bestie", "buzz.repos"])
     await act(() => current.plugins.change("disable", id));
+  // Without sidebar pages, the Plugins card keeps only its All plugins row.
   expect(
-    within(screen.getByRole("navigation", { name: "Pages" })).queryByRole(
-      "button",
-      { name: "Activity" },
-    ),
-  ).not.toBeInTheDocument();
-  expect(screen.queryByRole("tab", { name: "Bestie" })).not.toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Messages" })).toBeInTheDocument();
+    within(pagesNav())
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["All plugins"]);
+  expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   expect(
     screen.getByRole("complementary", { name: "Sidebar" }),
   ).toBeInTheDocument();

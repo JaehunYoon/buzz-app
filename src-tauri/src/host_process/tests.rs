@@ -473,14 +473,46 @@ fn a_bundled_program_runs_from_the_app_bin_never_path() {
         program_path(
             &process(true),
             || Some(PathBuf::from("/app/resources")),
-            path
+            path,
+            None
         )
         .unwrap(),
         PathBuf::from("/app/resources/bin/goose-acp")
     );
-    assert!(program_path(&process(true), || None, path).is_err());
+    assert!(program_path(&process(true), || None, path, None).is_err());
     // Only a bundled program asks for the resources.
-    assert!(program_path(&process(false), || unreachable!(), path).is_ok());
+    assert!(program_path(&process(false), || unreachable!(), path, None).is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn on_linux_the_plugins_path_picks_a_path_program() {
+    let composed = tempfile::tempdir().unwrap();
+    let plugin = tempfile::tempdir().unwrap();
+    for (directory, says) in [(&composed, "composed"), (&plugin, "plugin")] {
+        crate::test_executable::write_executable(
+            &directory.path().join("tool"),
+            format!("#!/bin/sh\necho {says}\n"),
+        );
+    }
+    let declared: HostProcess =
+        serde_json::from_value(serde_json::json!({ "id": "tool", "program": "tool" })).unwrap();
+    let path = composed.path().as_os_str();
+    let mut command = Command::new(program_path(&declared, || unreachable!(), path, None).unwrap());
+    set_environment(
+        &mut command,
+        &[],
+        &Default::default(),
+        path,
+        &HashMap::from([(
+            "PATH".to_string(),
+            Some(plugin.path().to_string_lossy().into_owned()),
+        )]),
+        "0.0.0",
+    )
+    .unwrap();
+    let output = command.output().await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "plugin\n");
 }
 
 #[test]
@@ -497,7 +529,12 @@ fn artifacts_may_be_under_home() {
         PathBuf::from(path(at_home(process("~/tools/agent")).unwrap())),
         expand_home("~").unwrap().join("tools/agent")
     );
-    assert_eq!(path(at_home(process("/opt/agent")).unwrap()), "/opt/agent");
+    let absolute = if cfg!(windows) {
+        r"C:\opt\agent"
+    } else {
+        "/opt/agent"
+    };
+    assert_eq!(path(at_home(process(absolute)).unwrap()), absolute);
 }
 
 #[cfg(unix)]
@@ -623,6 +660,16 @@ fn protected_launch_refuses_path_programs_and_preserves_bundled_resolution() {
 }
 
 #[test]
+fn protected_launch_refuses_a_managed_copy() {
+    let store = tempfile::tempdir().unwrap();
+    let process: HostProcess = serde_json::from_value(serde_json::json!({
+        "id": "agent", "program": "agent", "managed": {"dir": "agent"}
+    }))
+    .unwrap();
+    assert!(protected_program_path(&process, || unreachable!(), store.path()).is_err());
+}
+
+#[test]
 #[cfg(unix)]
 fn artifact_program_requires_exact_executable_and_sibling_bytes() {
     use sha2::{Digest, Sha256};
@@ -644,20 +691,20 @@ fn artifact_program_requires_exact_executable_and_sibling_bytes() {
     }))
     .unwrap();
     assert_eq!(
-        program_path(&process, || unreachable!(), OsStr::new("")),
+        program_path(&process, || unreachable!(), OsStr::new(""), None),
         Ok(executable.clone())
     );
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(&sibling, "changed").unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
     std::fs::write(&sibling, "original").unwrap();
     std::fs::remove_file(&executable).unwrap();
     let target = root.join("actual");
     std::fs::write(&target, "#!/bin/sh\nexit 0\n").unwrap();
     symlink(&target, &executable).unwrap();
-    assert!(program_path(&process, || unreachable!(), OsStr::new("")).is_err());
+    assert!(program_path(&process, || unreachable!(), OsStr::new(""), None).is_err());
 }
 
 #[test]
@@ -1187,9 +1234,21 @@ fn every_process_is_told_the_buzz_version_a_plugin_cannot_change() {
             ("NOSTR_KEY", "from-profile"),
         ]
         .map(|(name, value)| (name.into(), value.into()));
+        let agent_env = [
+            ("PROFILE_SETTING", "from-list"),
+            ("PLUGIN_SETTING", "from-list"),
+            ("LIST_SETTING", "listed"),
+            ("BUZZ_FROM_LIST", "1"),
+            ("NOSTR_FROM_LIST", "1"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()));
         set_environment(
             &mut command,
             &login_shell,
+            &crate::agent_env::Lists {
+                own: agent_env.to_vec(),
+                ..Default::default()
+            },
             OsStr::new("/bin"),
             &environment,
             "0.7.12",
@@ -1200,11 +1259,121 @@ fn every_process_is_told_the_buzz_version_a_plugin_cannot_change() {
         assert_eq!(get(&command, "PATH").as_deref(), Some("/bin"));
         assert_eq!(
             get(&command, "PROFILE_SETTING").as_deref(),
-            Some("forwarded")
+            Some("from-list")
         );
+        assert_eq!(get(&command, "LIST_SETTING").as_deref(), Some("listed"));
+        assert_eq!(get(&command, "BUZZ_FROM_LIST"), None);
+        assert_eq!(get(&command, "NOSTR_FROM_LIST"), None);
         assert_eq!(get(&command, "BUZZ_RESOLVING_ENVIRONMENT"), None);
         assert_eq!(get(&command, "NOSTR_KEY"), None);
     }
+}
+
+/// The Anthropic key a Claude turn's child sees, through the spawn's own list
+/// read, environment and secret grants, its harness removing any inherited
+/// key as `claude.ts` does. `own_setup`: the person's own Claude setup works,
+/// so the launch isn't granted `claude_key::SECRET`.
+#[cfg(unix)]
+async fn claude_child_key(
+    own_setup: bool,
+    own: Option<&str>,
+    device: Option<&str>,
+    shared: Option<&str>,
+) -> Option<String> {
+    use crate::agent_env::tests::{envs, set, FakeStore, ADA};
+    let (lists, _) = envs();
+    let mut rows = vec![set("DEVICE_SETTING", "kept")];
+    rows.extend(device.map(|key| set("ANTHROPIC_API_KEY", key)));
+    lists.set_device(rows).await.unwrap();
+    let rows = own
+        .map(|key| set("ANTHROPIC_API_KEY", key))
+        .into_iter()
+        .collect();
+    lists.set(ADA, rows, || Ok(true)).await.unwrap();
+    let store = Arc::new(FakeStore::default());
+    *store.text.lock().unwrap() = shared.map(str::to_owned);
+    let shared = crate::claude_key::ClaudeKey::with(Box::new(store));
+    let mut secrets = vec![crate::agent_env::SECRET.to_owned()];
+    if !own_setup {
+        secrets.push(crate::claude_key::SECRET.to_owned());
+    }
+    let agent_env = lists.for_process(Some(ADA)).await;
+    let removed = HashMap::from([("ANTHROPIC_API_KEY".to_owned(), None)]);
+    let inherited = [("ANTHROPIC_API_KEY".into(), "sk-ant-inherited".into())];
+    let mut command = Command::new("/usr/bin/printenv");
+    set_environment(
+        &mut command,
+        &inherited,
+        &agent_env,
+        OsStr::new("/usr/bin:/bin"),
+        &removed,
+        "0",
+    )
+    .unwrap();
+    grant_secrets(
+        &mut command,
+        &secrets,
+        "buzz.claude-code",
+        "claude",
+        &agent_env,
+        &shared,
+    )
+    .await
+    .unwrap();
+    let output = String::from_utf8(command.output().await.unwrap().stdout).unwrap();
+    let get = |name: &str| {
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}=")).map(str::to_owned))
+    };
+    assert_eq!(get("DEVICE_SETTING").as_deref(), Some("kept"));
+    get("ANTHROPIC_API_KEY")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_device_anthropic_key_never_replaces_the_persons_own_claude_setup() {
+    let (own, device, shared) = (
+        Some("sk-ant-own"),
+        Some("sk-ant-device"),
+        Some("sk-ant-shared"),
+    );
+    // Own setup: only the agent's own key overrides it.
+    for shared in [shared, None] {
+        assert_eq!(claude_child_key(true, None, device, shared).await, None);
+        assert_eq!(
+            claude_child_key(true, own, device, shared).await.as_deref(),
+            own
+        );
+        assert_eq!(
+            claude_child_key(true, own, None, shared).await.as_deref(),
+            own
+        );
+    }
+    // A launch that needs a key: the agent's own, the device's, then shared.
+    assert_eq!(
+        claude_child_key(false, None, device, shared)
+            .await
+            .as_deref(),
+        device
+    );
+    assert_eq!(
+        claude_child_key(false, None, device, None).await.as_deref(),
+        device
+    );
+    assert_eq!(
+        claude_child_key(false, own, device, shared)
+            .await
+            .as_deref(),
+        own
+    );
+    assert_eq!(
+        claude_child_key(false, None, None, shared).await.as_deref(),
+        shared
+    );
+    // An inherited key stays removed.
+    assert_eq!(claude_child_key(true, None, None, None).await, None);
+    assert_eq!(claude_child_key(false, None, None, None).await, None);
 }
 
 #[cfg(unix)]
@@ -1234,4 +1403,59 @@ fn host_programs_never_load_an_appimage_bundle() {
             "{value}"
         );
     }
+}
+
+#[test]
+fn a_spawn_sees_its_own_environment_over_buzzs() {
+    // Buzz's own environment always has PATH; an unset name falls through.
+    let mut command = Command::new("agent");
+    assert_eq!(inherited(&command, "PATH"), std::env::var_os("PATH"));
+    assert_eq!(inherited(&command, "BUZZ_TEST_NEVER_SET"), None);
+    command.env("BUZZ_TEST_SET", "yes").env_remove("PATH");
+    assert_eq!(inherited(&command, "BUZZ_TEST_SET"), Some("yes".into()));
+    assert_eq!(inherited(&command, "PATH"), None, "a removed variable");
+    // Windows names variables without regard to case.
+    assert_eq!(
+        inherited(&command, "buzz_test_set").is_some(),
+        cfg!(windows)
+    );
+}
+
+#[test]
+fn env_presence_is_a_set_nonempty_value() {
+    let mut command = Command::new("agent");
+    command
+        .env("BUZZ_TEST_KEY", "secret")
+        .env("BUZZ_TEST_EMPTY", "");
+    assert!(env_present(&command, "BUZZ_TEST_KEY"));
+    assert!(!env_present(&command, "BUZZ_TEST_EMPTY"));
+    assert!(!env_present(&command, "BUZZ_TEST_NEVER_SET"));
+}
+
+#[test]
+fn proxy_environment_gives_the_lists_and_never_the_proxy() {
+    let mut command = Command::new("agent");
+    for name in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        command.env_remove(name);
+    }
+    assert_eq!(
+        proxy_environment(&command),
+        serde_json::json!({ "lists": ["", ""], "proxied": false })
+    );
+    command
+        .env("HTTPS_PROXY", "http://user:password@proxy:8080")
+        .env("NO_PROXY", "localhost,.internal");
+    let reported = proxy_environment(&command);
+    assert_eq!(reported["proxied"], true);
+    assert_eq!(reported["lists"][0], "localhost,.internal");
+    assert!(!reported.to_string().contains("password"));
 }

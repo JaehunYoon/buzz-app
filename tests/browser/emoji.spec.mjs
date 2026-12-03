@@ -233,7 +233,8 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       trusted: true,
     });
     // Across rows, the handler must omit the same user-select: none row chrome
-    // engines do: the hovered action bars and the hidden full dates.
+    // engines do: the hovered action bars and the hidden full dates. The byline
+    // the range holds copies as one line, name then time.
     const brokenBody = page.getByText("Broken :missing:", { exact: true });
     await historic.hover();
     await brokenBody.hover();
@@ -258,8 +259,10 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       /^Historic :unknown:party: and https:\/\/example\.test\/:party:\n/,
     );
     expect(rowsText).toMatch(
-      /\nFixture ReaderJan 1, 1970 at 12:00 AM\nBroken :missing:$/,
+      /\nFixture Reader Jan 1, 1970 at 12:00 AM\nBroken :missing:$/,
     );
+    // The historic row's reaction copies as its count, not the action bar's.
+    expect(rowsText).toMatch(/\n:party: 1\n/);
     expect(rowsText).not.toMatch(/Thursday|👍|❤️|😂/u);
     // Independently prove this browser's real clipboard transport with the exact
     // handler payload; the editable source path intentionally uses native copy.
@@ -270,8 +273,9 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       "42px",
     );
     await expect(draft()).toHaveCSS("font-size", "14px");
-    const separator = draft().locator("img.ProseMirror-separator");
-    if (await separator.count()) {
+    // ProseMirror puts a separator on each side of a lone inline atom.
+    const separators = draft().locator("img.ProseMirror-separator");
+    for (const separator of await separators.all()) {
       const bounds = await separator.boundingBox();
       expect(bounds.width).toBeLessThanOrEqual(1);
       expect(bounds.height).toBeLessThanOrEqual(1);
@@ -292,10 +296,8 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       "width",
       "42px",
     );
-    await expect(draft().locator("img.ProseMirror-separator")).toHaveCSS(
-      "width",
-      "0px",
-    );
+    for (const separator of await separators.all())
+      await expect(separator).toHaveCSS("width", "0px");
     await draft().press("ControlOrMeta+a");
     await page.keyboard.press("ControlOrMeta+c");
     await draft().fill("");
@@ -577,13 +579,13 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       "rgba(255, 255, 255, 0.9)",
     );
     await expect(region).toHaveCSS("backdrop-filter", "blur(8px)");
-    await expect(region).toHaveCSS("border-radius", "24px");
+    await expect(region).toHaveCSS("border-radius", "16px");
     await expect(region).toHaveCSS("border-top-width", "1px");
     await expect(region).not.toHaveCSS("box-shadow", "none");
     await expect(
       page.getByRole("button", { name: "Refresh emoji" }),
     ).toHaveCount(0);
-    await expect(surface).toHaveCSS("width", "360px");
+    await expect(surface).toHaveCSS("width", "392px");
     const initialRegion = await region.boundingBox();
     const initialSurface = await surface.boundingBox();
     const searchGutters = await searchField.evaluate((input) => {
@@ -682,10 +684,11 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
       exact: true,
     });
     await expect(insert).toBeVisible();
-    // Slack-sized cells: the small-control cell around an inline-emoji glyph.
-    await expect(insert).toHaveCSS("width", "32px");
-    await expect(insert).toHaveCSS("height", "32px");
-    await expect(insert).toHaveCSS("font-size", "22px");
+    // Control-sized cells around a picker-sized glyph; custom images keep
+    // their 2rem cap, which still fits inside the cell.
+    await expect(insert).toHaveCSS("width", "40px");
+    await expect(insert).toHaveCSS("height", "40px");
+    await expect(insert).toHaveCSS("font-size", "28px");
     await expect(insert.locator("img")).toHaveCSS("max-width", "32px");
     await expect(insert.locator("img")).toHaveCSS("max-height", "32px");
     const searchNode = await search.elementHandle();
@@ -761,12 +764,22 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
         }),
       ).toBe(true);
     }
+    // At an intermediate width only 7 cells fit, but the popup still has room
+    // for the category bar it showed before the cells grew.
+    await page.locator("main").evaluate((el) => {
+      el.style.width = "386px";
+    });
+    await expect(page.locator("em-emoji-picker #root")).toHaveCSS(
+      "width",
+      "350px",
+    );
+    await expect(page.locator("em-emoji-picker nav")).toBeVisible();
     await page.locator("main").evaluate((el) => {
       el.style.width = "800px";
     });
     await expect(page.locator("em-emoji-picker #root")).toHaveCSS(
       "width",
-      "360px",
+      "392px",
     );
     await search.fill("");
     const frequent = page.locator(
@@ -1340,6 +1353,10 @@ test("the first toned pick asks for a default skin tone", async ({ page }) => {
     };
     const savedTone = () =>
       page.evaluate(() => localStorage.getItem("emoji-mart.skin"));
+    const usage = () =>
+      page.evaluate(() =>
+        JSON.parse(localStorage.getItem("buzz.emoji-usage.v1") ?? "{}"),
+      );
     const grid = (label) =>
       page
         .locator(`em-emoji-picker .category button[aria-label="${label}"]`)
@@ -1362,13 +1379,17 @@ test("the first toned pick asks for a default skin tone", async ({ page }) => {
         .evaluate((tone) => getComputedStyle(tone, "::before").content),
     ).toBe('"👍🏽"');
     // Dismissing inserts nothing and saves nothing; the hand shows tones again.
+    await expect(toneMenu.locator('input[value="1"]')).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(toneMenu).toHaveCount(0);
     await expect(draft).not.toContainText("👍");
     expect(await savedTone()).toBeNull();
+    // Nor does it count as a use.
+    expect(await usage()).toEqual({ grinning: 1 });
     await page
       .getByRole("button", { name: "Choose default skin tone" })
       .click();
+    await expect(toneMenu.locator('input[value="1"]')).toBeFocused();
     expect(
       await toneMenu
         .locator(".option .skin-tone-4")
@@ -1380,6 +1401,7 @@ test("the first toned pick asks for a default skin tone", async ({ page }) => {
     await toneMenu.locator(".option").nth(3).click();
     await expect(draft).toContainText("👍🏽");
     expect(await savedTone()).toBe("4");
+    expect(await usage()).toEqual({ grinning: 1, "+1": 1 });
     await draft.fill("");
     await openPicker();
     await grid("👍🏽").click();

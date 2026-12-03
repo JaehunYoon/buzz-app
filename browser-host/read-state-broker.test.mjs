@@ -15,6 +15,10 @@ import { createRelayReader } from "../src/features/relay/reader.ts";
 import { createReadState } from "../src/features/relay/read-state.ts";
 import { readJournal } from "../src/features/relay/read-state-storage.ts";
 import {
+  PublishNotSent,
+  PublishRejected,
+} from "../src/features/relay/outbox.ts";
+import {
   ReadStateTimestampRejected,
   READ_STATE_TIMESTAMP_REFUSAL,
 } from "../src/features/relay/read-state-host.ts";
@@ -29,7 +33,7 @@ const community = "01234567-89ab-cdef-0123-456789abcdef";
 async function harness(discovered = true) {
   const key = generateSecretKey(),
     viewer = getPublicKey(key);
-  let handler, response, published;
+  let handler, response, published, refusal;
   const calls = [];
   const socket = brokerSocket((event) => {
     published = event;
@@ -51,17 +55,15 @@ async function harness(discovered = true) {
         const [type, event] = JSON.parse(text);
         if (
           type === "EVENT" &&
-          Math.abs(event.created_at - Math.floor(Date.now() / 1000)) > 900
+          (refusal ||
+            Math.abs(event.created_at - Math.floor(Date.now() / 1000)) > 900)
         ) {
           socket.publications.push(event);
+          const reason = refusal ?? READ_STATE_TIMESTAMP_REFUSAL;
+          refusal = undefined;
           queueMicrotask(() =>
             connection.onmessage?.({
-              data: JSON.stringify([
-                "OK",
-                event.id,
-                false,
-                READ_STATE_TIMESTAMP_REFUSAL,
-              ]),
+              data: JSON.stringify(["OK", event.id, false, reason]),
             }),
           );
           return;
@@ -161,6 +163,9 @@ async function harness(discovered = true) {
     reply(value) {
       response = value;
     },
+    refuseNext(reason) {
+      refusal = reason;
+    },
     post(route, value, headers) {
       return fetch(`${base}/api/relay/${route}`, {
         method: "POST",
@@ -186,6 +191,11 @@ it("real broker discovery -> reader snapshot and scoped encrypted signing/public
     { eventId: event.id, blob },
   ]);
   await h.start();
+  // A policy refusal is a definite rejection, never a send to repeat.
+  h.refuseNext("blocked: writes are fenced");
+  const refused = h.transport.readState.publish(event, signal);
+  await expect(refused).rejects.toBeInstanceOf(PublishRejected);
+  await expect(refused).rejects.not.toBeInstanceOf(PublishNotSent);
   await h.transport.readState.publish(event, signal);
   expect(await h.reader.readStateSnapshot({ fresh: true })).toEqual([event]);
   expect(h.calls.map((call) => new URL(call.url).pathname)).toEqual([
@@ -470,4 +480,44 @@ it("broker stops an oversized streamed snapshot before forwarding or parsing it"
   );
   expect(cancelled).toBe(true);
   expect(pulls).toBeLessThanOrEqual(10);
+});
+it("thread-follows routes sign and admit only their own exact shape", async () => {
+  const h = await harness();
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    v: 1,
+    client_id: "fixture",
+    threads: { [`room:${"1".repeat(64)}`]: { follow: true, at: now } },
+  };
+  const signed = await h.post("thread-follows-sign", {
+    slot: "b".repeat(32),
+    createdAt: now,
+    payload,
+  });
+  expect(signed.status).toBe(200);
+  const event = await signed.json();
+  expect(event.tags[0]).toEqual(["d", `thread-follows:${"b".repeat(32)}`]);
+  const decoded = await h.post("thread-follows-decode", [event]);
+  expect(await decoded.json()).toEqual([{ eventId: event.id, payload }]);
+  // Neither route accepts the other shape, and the window is enforced.
+  expect((await h.post("read-state-publish", event)).status).toBe(400);
+  expect((await h.post("read-state-decode", [event])).status).toBe(400);
+  const read = await h.post("read-state-sign", {
+    slot: "a".repeat(32),
+    createdAt: now,
+    blob: { v: 1, client_id: "fixture", contexts: {} },
+  });
+  expect(
+    (await h.post("thread-follows-publish", await read.json())).status,
+  ).toBe(400);
+  expect(
+    (
+      await h.post("thread-follows-sign", {
+        slot: "b".repeat(32),
+        createdAt: now + 120,
+        payload,
+      })
+    ).status,
+  ).toBe(400);
+  expect(h.calls).toEqual([]);
 });

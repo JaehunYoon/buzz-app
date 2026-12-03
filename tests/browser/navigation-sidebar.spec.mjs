@@ -128,106 +128,131 @@ test("segmented selections slide but window resizing follows the selected tab im
   }
 });
 
-test.describe("scope indicator", () => {
-  test.use({ largeSidebar: false });
+test.describe("workspace heading resize", () => {
+  const title = "Workspace planning and collaboration across multiple teams";
+  test.use({
+    largeSidebar: false,
+    savedSidebar: [{ id: "planning", name: title, order: 1 }],
+    productionBroker: true,
+  });
 
-  // Only browser layout can compare the indicator's measured target with its
-  // rendered box during resize; jsdom cannot exercise flex sizing or transitions.
-  test("scope selection follows sidebar resize at normal and enlarged text", async ({
+  // A compact split control and disclosure must both fit the workspace heading.
+  test("workspace controls stay inside the sidebar during resize and text scaling", async ({
     page,
     app,
   }) => {
     await open(page, app);
-    const scope = page.getByRole("tablist", { name: "Navigation scope" });
+    const workspace = page.locator('[data-sidebar-section="group:planning"]');
+    const heading = workspace.locator(".navigation-section-heading");
+    const disclosure = heading.locator("details");
+    const actions = heading.locator(".navigation-section-heading-actions");
+    const caret = disclosure.locator("summary > [data-navigation-reveal]");
+    const arrow = workspace.getByRole("button", {
+      name: `New options in ${title}`,
+    });
     const handle = page.getByRole("separator", { name: "Resize sidebar" });
-    const aligned = () =>
-      scope.evaluate((list) => {
-        const tab = list
-          .querySelector('[aria-selected="true"]')
-          .getBoundingClientRect();
-        const pill = list
-          .querySelector(".buzz-tabs-indicator")
-          .getBoundingClientRect();
-        return Math.max(
-          Math.abs(tab.left - pill.left),
-          Math.abs(tab.right - pill.right),
-        );
-      });
-
+    await expect(
+      page.getByRole("tablist", { name: "Navigation scope" }),
+    ).toHaveCount(0);
     for (const scale of [1, 2]) {
-      await page.evaluate((scale) => {
+      await page.evaluate((value) => {
         document.documentElement.style.setProperty(
           "--buzz-text-scale",
-          String(scale),
+          String(value),
         );
       }, scale);
-      for (const label of ["All", "Solo", "Team"]) {
-        await handle.press("Home");
-        await scope.getByRole("tab", { name: label, exact: true }).click();
-        await expect.poll(aligned).toBeLessThan(1);
-        const capture = await scope.evaluateHandle((list) => {
-          const indicator = list.querySelector(".buzz-tabs-indicator");
-          const initialWidth = indicator.getBoundingClientRect().width;
-          const state = { sample: undefined };
-          const observer = new MutationObserver(() => {
-            const tab = list
-              .querySelector('[aria-selected="true"]')
-              .getBoundingClientRect();
-            const target = Number.parseFloat(
-              indicator.style.getPropertyValue("--active-tab-width"),
-            );
-            if (
-              Math.abs(target - initialWidth) < 1 ||
-              Math.abs(target - tab.width) > 1
-            )
-              return;
-            // Read at the measurement update, before a CSS transition can settle.
-            // A later retrying geometry assertion would miss resize lag entirely.
-            const pill = indicator.getBoundingClientRect();
-            state.sample = {
-              left: Math.abs(tab.left - pill.left),
-              right: Math.abs(tab.right - pill.right),
-            };
-            observer.disconnect();
-          });
-          observer.observe(indicator, {
-            attributes: true,
-            attributeFilter: ["style"],
-          });
-          return { state, dispose: () => observer.disconnect() };
-        });
-        try {
-          const grip = await handle.boundingBox();
-          await page.mouse.move(
-            grip.x + grip.width / 2,
-            grip.y + grip.height / 2,
-          );
-          await page.mouse.down();
-          await page.mouse.move(
-            grip.x + grip.width / 2 + 180,
-            grip.y + grip.height / 2,
-          );
-          await expect
-            .poll(() => capture.evaluate(({ state }) => state.sample))
-            .toBeDefined();
-          const sample = await capture.evaluate(({ state }) => state.sample);
-          expect(
-            sample.left,
-            `${label} left edge at ${scale * 100}%`,
-          ).toBeLessThan(1);
-          expect(
-            sample.right,
-            `${label} right edge at ${scale * 100}%`,
-          ).toBeLessThan(1);
-        } finally {
-          await page.mouse.up();
-          await capture.evaluate(({ dispose }) => dispose());
-          await capture.dispose();
-        }
-        await expect(
-          scope.getByRole("tab", { name: label, exact: true }),
-        ).toHaveAttribute("aria-selected", "true");
+      for (const width of ["Home", "End"]) {
+        await handle.press(width);
+        const label = heading.getByText(title, { exact: true });
+        // Locator hover may scroll and retry even after scrollIntoViewIfNeeded,
+        // so let it finish before either measurement. It also picks a point
+        // that reaches the heading: the floating New button can cover the
+        // start of a label resting at the bottom of the sidebar.
+        await heading.hover();
+        await expect(actions).toHaveCSS("opacity", "1");
+        await expect(arrow).toBeVisible();
+        const revealed = await label.boundingBox();
+        expect(revealed).not.toBeNull();
+        await expect
+          .poll(async () =>
+            heading.evaluate((row) => {
+              const control = row
+                .querySelector(".buzz-split-button")
+                .getBoundingClientRect();
+              const bounds = row.getBoundingClientRect();
+              return (
+                control.left >= bounds.left - 0.5 &&
+                control.right <= bounds.right + 0.5
+              );
+            }),
+          )
+          .toBe(true);
+        // Leaving with a raw pointer move cannot scroll, so the resting label
+        // is comparable with the revealed one.
+        await page.mouse.move(800, 600);
+        await expect(actions).toHaveCSS("opacity", "0");
+        expect(await label.boundingBox()).toEqual(revealed);
       }
+    }
+    await handle.press("Home");
+    await heading.hover();
+    await expect(caret).toHaveCSS("opacity", "1");
+    await expect(disclosure).toHaveJSProperty("open", true);
+    // The caret follows the title on every card, so a truncated title's caret
+    // sits under the revealed actions; the title start still toggles it.
+    // A locator click waits for the heading to settle and hit-tests the title,
+    // unlike a click at coordinates measured before it settles.
+    await heading
+      .getByText(title, { exact: true })
+      .click({ position: { x: 4, y: 4 } });
+    await expect(disclosure).toHaveJSProperty("open", false);
+    await arrow.click();
+    await expect(
+      page.getByRole("menuitem", { name: "New channel" }),
+    ).toBeVisible();
+  });
+
+  // Revealing actions must not move the rows under the pointer: where they
+  // can't fit beside the label, their wrapped row is kept while hidden.
+  test("revealing heading actions keeps the heading's height at enlarged text", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const workspace = page.locator('[data-sidebar-section="group:work"]');
+    const heading = workspace.locator(".navigation-section-heading");
+    const actions = heading.locator(".navigation-section-heading-actions");
+    const more = workspace.getByRole("button", {
+      name: "More actions for Work",
+    });
+    const firstRow = workspace.locator("[data-channel-id]").first();
+    const layout = async () => ({
+      heading: Math.round((await heading.boundingBox()).height),
+      row: Math.round((await firstRow.boundingBox()).y),
+    });
+    const rest = async () => {
+      await page.mouse.move(800, 600);
+      await page.evaluate(() => document.activeElement?.blur());
+      await expect(actions).toHaveCSS("opacity", "0");
+    };
+    await page.getByRole("separator", { name: "Resize sidebar" }).press("Home");
+    for (const scale of [1.5, 2]) {
+      await page.evaluate((value) => {
+        document.documentElement.style.setProperty(
+          "--buzz-text-scale",
+          String(value),
+        );
+      }, scale);
+      await rest();
+      await heading.scrollIntoViewIfNeeded();
+      const before = await layout();
+      await heading.hover();
+      await expect(actions).toHaveCSS("opacity", "1");
+      expect(await layout()).toEqual(before);
+      await rest();
+      await more.focus();
+      await expect(actions).toHaveCSS("opacity", "1");
+      expect(await layout()).toEqual(before);
     }
   });
 });
@@ -263,6 +288,11 @@ test("channel sidebar resizes from the full gutter and persists", async ({
     if (!(handle instanceof HTMLElement))
       throw new Error("Missing sidebar gutter");
     const contentStyle = getComputedStyle(content);
+    // Each sidebar section is a card that insets its own rows.
+    const card = row.closest("[data-sidebar-card]");
+    if (!(card instanceof HTMLElement))
+      throw new Error("Row is not inside a sidebar card");
+    const cardStyle = getComputedStyle(card);
     const rowStyle = getComputedStyle(row);
     const rootSize = Number.parseFloat(
       getComputedStyle(document.documentElement).fontSize,
@@ -271,12 +301,15 @@ test("channel sidebar resizes from the full gutter and persists", async ({
       panelGap: Number.parseFloat(
         getComputedStyle(panel.closest(".shell-sidebar")).marginInlineEnd,
       ),
-      panelGapToken:
-        Number.parseFloat(contentStyle.getPropertyValue("--space-panel-gap")) *
+      // The sidebar sits a small gap (4px) from the page, tighter than the
+      // panel gap at the app's edge.
+      sidebarGapToken:
+        Number.parseFloat(contentStyle.getPropertyValue("--space-1")) *
         rootSize,
-      // The redesigned sidebar keeps a symmetric inline gutter; rows use the
-      // sidebar's fixed row radius rather than a concentric panel radius.
-      padding: [contentStyle.paddingRight, contentStyle.paddingLeft].map(
+      // The redesigned sidebar keeps a symmetric inline gutter inside each
+      // card; rows use the sidebar's fixed row radius rather than a
+      // concentric panel radius.
+      padding: [cardStyle.paddingRight, cardStyle.paddingLeft].map(
         Number.parseFloat,
       ),
       rowRadius: Number.parseFloat(rowStyle.borderTopLeftRadius),
@@ -289,22 +322,26 @@ test("channel sidebar resizes from the full gutter and persists", async ({
   expect(new Set(geometry.padding).size).toBe(1);
   expect(geometry.padding[0]).toBeGreaterThan(0);
   expect(geometry.rowRadius).toBe(geometry.rowRadiusToken);
+  // PanelFrame wraps the page card: frame > page > panel.
   const conversation = await page
-    .locator("#main-content > .panel")
+    .locator("#main-content > div > div > .panel")
     .boundingBox();
-  expect(geometry.panelGap).toBe(0);
+  // The floating sidebar and conversation card sit 4px apart.
+  expect(geometry.panelGap).toBe(geometry.sidebarGapToken);
+  expect(geometry.panelGap).toBeGreaterThan(0);
   expect(conversation).not.toBeNull();
   expect(conversation.x - (before.x + before.width)).toBeCloseTo(
     geometry.panelGap,
     0,
   );
-  // The resize target begins at the seam, outside sidebar action targets.
-  expect(grip.x).toBeCloseTo(before.x + before.width, 0);
+  // The resize target begins at the conversation card's edge, a panel gap
+  // past the sidebar, outside sidebar action targets.
+  expect(grip.x).toBeCloseTo(before.x + before.width + geometry.panelGap, 0);
   expect(grip.width).toBe(8);
   expect(grip.height).toBeGreaterThan(500);
-  // Joined regions retain the 2px scrollbar inset without an inner panel border.
+  // The scrollport reaches the joined panel seam without an inner border.
   expect(before.x + before.width - (listBox.x + listBox.width)).toBeCloseTo(
-    2,
+    0,
     0,
   );
   await expect(handle).not.toHaveAttribute("title");
@@ -444,10 +481,9 @@ creationSidebar(
 
     const channels = page
       .getByRole("navigation", { name: "Subscribed channels" })
-      .locator("details")
-      .filter({ has: page.locator("summary", { hasText: /^Channels$/ }) });
+      .locator('[data-sidebar-section="channels"]');
     const summary = channels.locator("summary");
-    const create = page.getByRole("button", { name: "Create channel" });
+    const create = channels.getByRole("button", { name: "Create channel" });
     const createContainer = create.locator("..");
     await expect(createContainer).toHaveCSS("opacity", "0");
     await summary.hover();
@@ -457,7 +493,9 @@ creationSidebar(
     // one trailing inset before the row's edge; nothing floats over the title.
     const placement = await create.evaluate((button) => {
       const row = button.closest(".navigation-section-heading");
-      const title = row.querySelector("summary").getBoundingClientRect();
+      const title = row
+        .querySelector("summary")
+        .firstElementChild.getBoundingClientRect();
       const rowEnd = row.getBoundingClientRect().right;
       const { left, right } = button.getBoundingClientRect();
       return { afterTitle: left >= title.right - 0.5, inset: rowEnd - right };
@@ -546,7 +584,7 @@ test("channel navigation preserves sidebar DOM and group state", async ({
   expect(await node.evaluate((element) => element.isConnected)).toBe(true);
   const group = sidebar
     .locator("details")
-    .filter({ has: page.locator("summary", { hasText: /^Channels$/ }) });
+    .filter({ has: page.locator("summary", { hasText: /^Team$/ }) });
   await group.locator("summary").click();
   await expect(group).not.toHaveAttribute("open");
   await button(page, "Go back").click();
@@ -567,6 +605,8 @@ test("navigation reveals the current sidebar entry without moving a visible one"
   page,
   app,
 }) => {
+  // Cards clip at ten rows, so the list only scrolls in a short window.
+  await page.setViewportSize({ width: 1440, height: 420 });
   await open(page, app);
   const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
   const scrollTop = () => sidebar.evaluate((element) => element.scrollTop);
@@ -576,18 +616,19 @@ test("navigation reveals the current sidebar entry without moving a visible one"
       return element.scrollTop;
     });
   const alpha = sidebar.locator('[data-channel-id="alpha"]');
+  // Pages are rows of the Plugins card at the top of the same list.
   const projects = page
-    .getByRole("navigation", { name: "Apps dock" })
-    .getByRole("tab", { name: "Workflows", exact: true });
+    .getByRole("navigation", { name: "Pages", exact: true })
+    .getByRole("button", { name: "Workflows", exact: true });
   const group = sidebar
     .locator("details")
-    .filter({ has: page.locator("summary", { hasText: /^Channels$/ }) });
+    .filter({ has: page.locator("summary", { hasText: /^Team$/ }) });
   await expect(alpha).toHaveAttribute("aria-current", "page");
   expect(await toBottom()).toBeGreaterThan(100);
   await expect(alpha).not.toBeInViewport();
   // Search navigation reveals a page entry.
   await openPage(page, "Workflows");
-  await expect(projects).toHaveAttribute("aria-selected", "true");
+  await expect(projects).toHaveAttribute("aria-current", "page");
   await expect(projects).toBeInViewport({ ratio: 1 });
   // History navigation restores the sidebar and reveals its channel row.
   await button(page, "Go back").click();
@@ -595,7 +636,12 @@ test("navigation reveals the current sidebar entry without moving a visible one"
     page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
   ).toBeVisible();
   await expect(alpha).toBeInViewport({ ratio: 1 });
-  // An already visible entry keeps the user's scroll position.
+  // An already visible entry keeps the user's scroll position. Scroll to a
+  // spot where Beta is in view, so clicking it has no reason to move the list.
+  await sidebar.locator('[data-channel-id="beta"]').scrollIntoViewIfNeeded();
+  await expect(sidebar.locator('[data-channel-id="beta"]')).toBeInViewport({
+    ratio: 1,
+  });
   const settled = await scrollTop();
   await button(page, "Beta").click();
   await expect(
@@ -642,7 +688,8 @@ test("a reveal while the narrow drawer is closed runs when the drawer opens", as
   app,
 }) => {
   await open(page, app);
-  await page.setViewportSize({ width: 600, height: 700 });
+  // Cards clip at seven rows, so the list only scrolls far in a short window.
+  await page.setViewportSize({ width: 600, height: 520 });
   const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
   // Role queries skip the hidden drawer; this locator does not.
   const alpha = page.locator(
@@ -672,23 +719,26 @@ for (const destination of ["Workflows", "Settings", "Back/Forward"]) {
     page,
     app,
   }) => {
+    // Cards clip at ten rows, so the list only scrolls in a short window.
+    await page.setViewportSize({ width: 1440, height: 420 });
     await open(page, app);
     const sidebar = page.getByRole("navigation", {
       name: "Subscribed channels",
     });
     const group = sidebar
       .locator("details")
-      .filter({ has: page.locator("summary", { hasText: /^Channels$/ }) });
+      .filter({ has: page.locator("summary", { hasText: /^Team$/ }) });
     const node = await sidebar.elementHandle();
     const toBottom = () =>
       sidebar.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
         return element.scrollTop;
       });
+    // Pages are rows of the Plugins card in the same sidebar.
     const pageEntry = (name) =>
       page
-        .getByRole("navigation", { name: "Apps dock" })
-        .getByRole("tab", { name, exact: true });
+        .getByRole("navigation", { name: "Pages", exact: true })
+        .getByRole("button", { name, exact: true });
     const leave = async () => {
       if (destination === "Settings") {
         await openSettings(page);
@@ -710,7 +760,8 @@ for (const destination of ["Workflows", "Settings", "Back/Forward"]) {
           ),
         ).toBe(true);
       } else {
-        await expect(sidebar).toHaveCount(0);
+        // The sidebar stays beside the page, revealing the page's own row.
+        await expect(sidebar).toBeVisible();
         expect(await node.evaluate((element) => element.isConnected)).toBe(
           true,
         );
@@ -741,7 +792,7 @@ for (const destination of ["Workflows", "Settings", "Back/Forward"]) {
     else await expect(group.locator("summary")).toBeInViewport({ ratio: 1 });
     if (destination === "Back/Forward") {
       await button(page, "Go forward").click();
-      await expect(sidebar).toHaveCount(0);
+      await expect(sidebar).toBeVisible();
       expect(await node.evaluate((element) => element.isConnected)).toBe(true);
       await expect(
         page.getByRole("region", { name: "Channel message history" }),
@@ -799,7 +850,7 @@ test("sidebar view state does not leak across communities", async ({
   const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
   const group = sidebar
     .locator("details")
-    .filter({ has: page.locator("summary", { hasText: /^Channels$/ }) });
+    .filter({ has: page.locator("summary", { hasText: /^Team$/ }) });
   await group.locator("summary").click();
   await expect(group).not.toHaveAttribute("open");
   await selectCommunity(page, "Secondary");

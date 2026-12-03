@@ -1,6 +1,8 @@
+import { isStableArray } from "../../shared/freeze-array.ts";
 /** Owner-only display projection of observer telemetry into turns and items.
  * Raw session retention is unchanged; this reads allowlisted ACP fields only. */
 import { isMessageTool } from "../../buzz-mcp/message-tools";
+import { namedToolTitle } from "../../buzz-mcp/tool-titles";
 import { readEventBody } from "../agent-harness/turn-records";
 import { terminalOutcome } from "./observer";
 import { freshTurnTriggers, turnTriggerIds } from "./turn-triggers";
@@ -21,7 +23,8 @@ type Base = { id: string; at: number };
 export type ToolDiff = { path: string; oldText?: string; newText: string };
 /** Tool names and inputs are adapter-specific, so they are shown as sent;
  * only ACP's standard `kind`, `status`, `locations` and content are read.
- * The exception is a Buzz message tool, recognized by a title of
+ * One exception is a Buzz tool, which is labeled with its title
+ * (`buzzToolTitle`). The other is a Buzz message tool, recognized by a title of
  * `buzz__<tool>` or `mcp__buzz__<tool>`: when it completes with a
  * `rawInput.text` and no `rawOutput.isError`, it is shown as the agent's
  * posted message instead of as a tool. Renaming those titles or fields in an
@@ -39,8 +42,10 @@ export type ToolItem = Base & {
   completedAt?: number;
   truncated: boolean;
   permission?: { options: string[]; outcome?: string };
-  /** Calls recorded while this script was executing, in recorded order. */
+  /** Calls recorded while this tool was executing, in recorded order. */
   children?: TranscriptItem[];
+  /** Heading above `children`; defaults to `"Calls recorded during this script"`. */
+  childrenLabel?: string;
 };
 export type TranscriptItem =
   | (Base & { type: "system"; sections: PromptSection[] })
@@ -101,6 +106,13 @@ const postsMessage = (title: string) => {
   const name = /^(?:mcp__)?buzz__(\w+)$/.exec(title.trim())?.[1];
   return !!name && isMessageTool(name);
 };
+/** The title of the Buzz tool a call's title names, for a call whose `kind`
+ * is not one of ACP's own. Only an exact Buzz tool name has one: any other
+ * tool keeps the title its adapter sent, and is never given a readable one. */
+export const buzzToolTitle = (tool: Pick<ToolItem, "title" | "kind">) => {
+  if (tool.kind && tool.kind !== "other") return undefined;
+  return namedToolTitle(tool.title);
+};
 const number = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 const eventId = (value: unknown) =>
@@ -138,7 +150,11 @@ export const sectionTitle = (tag: string) => TITLES.get(tag) ?? tag;
 
 /** A steer's section holds its event, or before exact records, a whole turn. */
 export const STEER = "new-message-arrived-while-you-were-working";
-const EVENT_TAGS = new Set(["buzz-event", STEER]);
+/** Sections whose body can be an event record. */
+export const EVENT_TAGS = new Set(["buzz-event", STEER]);
+
+/** Wrappers inside a base section's text: part of that text, not framing. */
+const INLINE = new Set(["owner-section", "plugin-section"]);
 
 /** Split top-level `<tag attrs>` … `</tag>` prompt framing; other text is kept. */
 export function promptSections(text: string): PromptSection[] {
@@ -154,7 +170,8 @@ export function promptSections(text: string): PromptSection[] {
       continue;
     }
     const start = /^<([a-z][a-z0-9-]*)(?:\s[^<>]*)?>$/.exec(line);
-    if (start?.[1]) open = { tag: start[1], lines: [] };
+    if (start?.[1] && !INLINE.has(start[1]))
+      open = { tag: start[1], lines: [] };
     else loose.push(line);
   }
   // An unterminated section is ordinary text, not a silently dropped body.
@@ -260,6 +277,20 @@ function promptThread(sections: PromptSection[]) {
   return /^Scope: (?:channel|dm)$/m.test(context) ? null : undefined;
 }
 
+/** The channel a prompt's `<context>` names: a `Channel: name (#id)` line, or
+ * the `channel_id` of Codex's JSON record. */
+export function promptChannel(sections: readonly PromptSection[]) {
+  const context = sections.find((section) => section.tag === "context")?.body;
+  if (!context) return undefined;
+  const line = /^Channel: (?:.* \(#([^)\s]+)\)|(\S+))$/m.exec(context);
+  if (line) return line[1] ?? line[2];
+  try {
+    return str(object(JSON.parse(context))?.channel_id) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Older harnesses supplied thread scope only in the captured ACP prompt. */
 export function activityPromptThread(payload: unknown) {
   const request = object(payload);
@@ -325,8 +356,9 @@ function configLabels(options: unknown) {
   });
 }
 
-// Snapshot record arrays are frozen and replaced on change, while indicators,
-// stop controls and previews read the same agent/channel on every tick.
+// Snapshot record arrays are published through publishStable and replaced on
+// change, while indicators, stop controls and previews read the same
+// agent/channel on every tick.
 const transcripts = new WeakMap<object, Map<string, Transcript>>();
 
 export function activityTranscript(
@@ -336,10 +368,10 @@ export function activityTranscript(
   name?: (pubkey: string) => string | undefined,
 ): Transcript {
   // The cache is per records, agent and channel, not per `name`.
-  if (name || !Object.isFrozen(records))
-    return buildTranscript(records, scope, name);
+  if (name) return buildTranscript(records, scope, name);
   let byScope = transcripts.get(records);
   if (!byScope) {
+    if (!isStableArray(records)) return buildTranscript(records, scope);
     byScope = new Map();
     transcripts.set(records, byScope);
   }
@@ -351,6 +383,22 @@ export function activityTranscript(
   return transcript;
 }
 
+// Each new record replaces the array, so a transcript is rebuilt from every
+// retained record. Frozen records never change: parse each one once.
+const unparsable = Symbol("unparsable");
+const parsedPlaintext = new WeakMap<object, unknown>();
+function parsed(record: Source) {
+  if (parsedPlaintext.has(record)) return parsedPlaintext.get(record);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(record.plaintext);
+  } catch {
+    raw = unparsable;
+  }
+  if (Object.isFrozen(record)) parsedPlaintext.set(record, raw);
+  return raw;
+}
+
 function buildTranscript(
   records: readonly Source[],
   scope: TranscriptScope,
@@ -359,12 +407,8 @@ function buildTranscript(
   const events: { id: string; at: number; order: number; event: Json }[] = [];
   for (const record of records) {
     if (record.agent !== scope.agent) continue;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(record.plaintext);
-    } catch {
-      continue;
-    }
+    const raw = parsed(record);
+    if (raw === unparsable) continue;
     const envelope = object(raw);
     const children =
       envelope?.kind === "batch" ? object(envelope.payload)?.events : [raw];
@@ -750,4 +794,35 @@ function buildTranscript(
       return turn;
     }),
   };
+}
+
+/** `turns` with each notice right after the prompt it was kept for, by the
+ * prompt's id. A notice whose message the harness never took matches no
+ * prompt, so it shows nowhere rather than on another turn. */
+export function withNotices(
+  turns: readonly TranscriptTurn[],
+  notices: ReadonlyMap<string, string>,
+): TranscriptTurn[] {
+  return turns.map((turn) =>
+    turn.items.some((item) => item.type === "prompt" && notices.has(item.id))
+      ? {
+          ...turn,
+          items: turn.items.flatMap((item): TranscriptItem[] => {
+            const text =
+              item.type === "prompt" ? notices.get(item.id) : undefined;
+            return text
+              ? [
+                  item,
+                  {
+                    id: `${item.id}:notice`,
+                    at: item.at,
+                    type: "status",
+                    text,
+                  },
+                ]
+              : [item];
+          }),
+        }
+      : turn,
+  );
 }

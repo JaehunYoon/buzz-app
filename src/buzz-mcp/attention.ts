@@ -16,6 +16,8 @@ import type {
   WriteOptions,
 } from "../features/agents/attention-objects";
 import type { AgentAttention } from "../features/agents/service";
+import { WEEKDAYS } from "../features/agents/calendar";
+import { type BuzzToolName, TOOL_TITLES } from "./tool-titles";
 import type { Tool } from "./tools";
 
 const str = { type: "string" } as const;
@@ -123,6 +125,25 @@ const watchFields = {
   },
   prompt: { ...str, description: "Timer: what to do when it fires." },
   interval_secs: int,
+  schedule: {
+    type: "object",
+    description:
+      "Timer, instead of interval_secs: run at a local time every day, or on the given days.",
+    properties: {
+      time: { type: "string", description: "HH:MM, 24-hour local time." },
+      days: {
+        type: "array",
+        items: { type: "string", enum: [...WEEKDAYS] },
+        description: "Omit for every day.",
+      },
+      time_zone: {
+        type: "string",
+        description: "IANA time zone, such as Australia/Hobart.",
+      },
+    },
+    required: ["time", "time_zone"],
+    additionalProperties: false,
+  },
   max_occurrences: { ...unbounded, description: "Timer: default 1." },
   expires_at: {
     ...unbounded,
@@ -133,12 +154,13 @@ const watchFields = {
 const WRITES =
   "A successful write is authoritative; show again only when a later decision needs the current object or the result is ambiguous. wrong-scope means the object belongs to another Interest than the one you named. Report conflicts or failures; do not blindly retry an ambiguous write. Attention does not grant channel membership or authority to act. These tools work only while your owner has attention on; the end of each turn says when it is off.";
 const tool = (
-  name: string,
+  name: BuzzToolName,
   description: string,
   properties: Readonly<Record<string, object>>,
   required: readonly string[] = [],
 ): Tool => ({
   name,
+  title: TOOL_TITLES[name],
   description,
   inputSchema: {
     type: "object",
@@ -174,15 +196,15 @@ export const ATTENTION_TOOLS: readonly Tool[] = [
   ),
   tool(
     "watch_add",
-    `Add an event watch (since and channels), a timer (prompt and interval_secs), a source subscription (provider and config) to an Interest; only for a new watch.
+    `Add an event watch (since and channels), a timer (prompt and interval_secs or schedule), a source subscription (provider and config) to an Interest; only for a new watch.
 
-Event watch: it hears the channels you may read: those you are a member of, and public channels you have not joined. "all" means all of those, but hears a public channel you have not joined only about 30 seconds late. A delivery channel must be one you are a member of; the relay decides where you may post. It sees events that arrive while it is on: an earlier since does not replay older ones. Each matching event watch runs independently. Prefer deterministic selectors for hard rules; use the classifier only for judgment. authors keeps only those authors, exclude_authors: ["OWNER_HEX"] drops the owner's own messages, and is_reply: false keeps only top-level messages (true: only thread replies). A watch has authors or exclude_authors, not both. When a watch reports to the owner, exclude the owner's messages unless they are the signal.
+Event watch: it hears the channels you may read: those you are a member of, and public channels you have not joined. "all" means all of those, but hears a public channel you have not joined only about 30 seconds late. A delivery channel must be one you are a member of; the relay decides where you may post. Creating or enabling a watch, adding listening channels or changing its delivery channel requires confirmed access. Removing or reordering an explicit listening list checks no unchanged channels; changing from all to an explicit list checks the full list. Other edits on active event watches and timers keep working while access is unconfirmed or lost. Event delivery still checks current access. Writing an enabled source starts a new run and requires confirmed destination membership. It sees events that arrive while it is on: an earlier since does not replay older ones. Each matching event watch runs independently. Prefer deterministic selectors for hard rules; use the classifier only for judgment. authors keeps only those authors, exclude_authors: ["OWNER_HEX"] drops the owner's own messages, and is_reply: false keeps only top-level messages (true: only thread replies). A watch has authors or exclude_authors, not both. When a watch reports to the owner, exclude the owner's messages unless they are the signal.
 
 Classifier, for noisy event watches or source subscriptions: Jev tests relevance after the normal filters. It sees one event or emitted source output, not history, and has no tools. Use named yes/no questions, for example {"questions":{"release_blocked":{"question":"Does the event say the release cannot proceed until something is fixed?","true":"It reports a release blocker, in any form: a question, an instruction or a status report.","false":"Routine release progress, or a problem that does not stop the release."}}}. Write questions for the facts the Interest needs, not for message types, and accept any phrasing of those facts. Ask one thing per question. The event passes when any question says yes, and each added question can add extra passes, so keep them few. For "A but not B", write one question that says so. Optional per question: true and false descriptions, guidance for examples and exclusions, and threshold (default 0.2; lower passes more). Change a threshold only when eval cases support it. Keep actions in the Interest. Pass uncertain cases. Errors pass events through. Every answer says classifier: available or unavailable. Classifiers can be saved either way and run once one is available; until then a classified watch's events pass unchecked, and the turn they start says so in a <watch-classifier> block.
 
 All subscription types share delivery: channel and optional root continue that conversation; omit both for an independent turn with the Interest instructions. A root requires a channel. Source providers are supplied by plugins and own their configuration. Empty output starts no agent turn. Attention off or watch_disable cancels execution and queued output; watch_enable restarts a completed source. The address selects the execution conversation and default posting destination; explicit reporting instructions in the Interest take precedence. It grants no additional permission.
 
-Timer: its interval is at least 60 seconds, and it runs once by default. max_occurrences (a count, or "unbounded") and expires_at (Unix seconds, or "unbounded") control the budget; remaining budget schedules the next interval automatically. The final allowed wake says it is the last. A spent timer or completed source is removed after its final turn succeeds unless you edit or rearm it first.
+Timer: its interval is at least 60 seconds, and it runs once by default. A schedule runs at a wall-clock time in its time zone instead, through daylight-saving changes; after missed times it runs once, then at the next scheduled time. max_occurrences (a count, or "unbounded") and expires_at (Unix seconds, or "unbounded") control the budget; remaining budget schedules the next interval automatically. The final allowed wake says it is the last. A spent timer or completed source is removed after its final turn succeeds unless you edit or rearm it first.
 
 ${WRITES}`,
     {
@@ -247,7 +269,7 @@ ${WRITES}`,
   ),
   tool(
     "watch_rearm",
-    "Arm a timer, also one that is off: its next occurrence is one interval after at (default now, never earlier). Use it deliberately for a fresh deadline. It keeps its used occurrences and does not bypass expiration: a spent timer needs higher limits, which this takes too.",
+    "Arm a timer, also one that is off: its next occurrence is one interval after at (default now, never earlier), or for a schedule its next scheduled local time after at. Use it deliberately for a fresh deadline. It keeps its used occurrences and does not bypass expiration: a spent timer needs higher limits, which this takes too.",
     {
       id,
       interest: scope,
@@ -255,6 +277,7 @@ ${WRITES}`,
       at: int,
       prompt: watchFields.prompt,
       interval_secs: int,
+      schedule: watchFields.schedule,
       max_occurrences: watchFields.max_occurrences,
       expires_at: watchFields.expires_at,
     },
@@ -446,7 +469,7 @@ async function run(
         // Janet's rule: only a rearm arms a timer, with a new deadline.
         if (value.type === "timer" && !value.enabled && fields.enabled === true)
           refuse("use watch_rearm to turn a timer on");
-        const next: Record<string, unknown> = { ...value, ...fields };
+        const next = withTimerFields(value, fields);
         for (const key of clear) delete next[String(key)];
         return next;
       });
@@ -466,7 +489,7 @@ async function run(
       return edit(
         (value, status) => {
           if (value.type !== "timer") refuse("only a timer can be rearmed");
-          const next = { ...value, ...timerFields(rest) } as TimerWatch;
+          const next = withTimerFields(value, timerFields(rest)) as TimerWatch;
           // Janet's rule: rearming never resets usage, so a spent timer stays
           // spent until its limits are raised.
           const used = status.used ?? 0;
@@ -555,6 +578,7 @@ const TIMER = [
   "enabled",
   "prompt",
   "interval_secs",
+  "schedule",
   "max_occurrences",
   "expires_at",
 ];
@@ -596,6 +620,17 @@ function timerFields(args: Args) {
     if (key in fields)
       fields[key] = fields[key] === "unbounded" ? null : whole(fields[key]);
   return fields;
+}
+/** `value` with `fields`; an interval replaces a schedule, and a schedule an
+ * interval. Given both, it keeps both, so validation refuses the call. */
+function withTimerFields(value: AttentionValue, fields: Args) {
+  const next: Record<string, unknown> = { ...value, ...fields };
+  if (
+    value.type === "timer" &&
+    "schedule" in fields !== "interval_secs" in fields
+  )
+    delete next["schedule" in fields ? "interval_secs" : "schedule"];
+  return next;
 }
 /** Some clients send an integer whose schema also allows a word as its digits. */
 const whole = (value: unknown) =>

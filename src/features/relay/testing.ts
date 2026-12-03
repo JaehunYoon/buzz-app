@@ -1,14 +1,21 @@
 import { schnorr } from "@noble/curves/secp256k1.js";
-import { hexToBytes } from "nostr-tools/utils";
+import { bytesToHex, hexToBytes } from "nostr-tools/utils";
 import {
   finalizeEvent,
   generateSecretKey,
   getPublicKey,
   type EventTemplate,
 } from "nostr-tools";
-import type { ReadFilter, RelayEvent } from "./events";
+import {
+  hasTag,
+  type ReadFilter,
+  type RelayEvent,
+  type SignatureVerifier,
+} from "./events";
 import { PublishRejected } from "./outbox";
 import { authTagOwner } from "../agents/owner-attestation";
+import { threadBinding, type ThreadCursor } from "./thread-window";
+import { selectThreadWindow } from "./thread-window-fixture";
 import type { ReadTransport, Signer } from "./transport";
 
 /** Test-only signing helpers. Real signatures so the transport's verification stays on. */
@@ -23,6 +30,30 @@ export function signed(
 ): RelayEvent {
   return finalizeEvent({ created_at: 1_700_000_000, ...template }, key.secret);
 }
+/** A real NIP-OA delegation on an agent's signed profile. */
+export async function ownedProfile(
+  agent: Key,
+  owner: Key,
+  name?: string,
+): Promise<RelayEvent> {
+  const conditions = "kind=0";
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`nostr:agent-auth:${agent.pubkey}:${conditions}`),
+  );
+  return signed(agent, {
+    kind: 0,
+    content: JSON.stringify(name ? { name } : {}),
+    tags: [
+      [
+        "auth",
+        owner.pubkey,
+        conditions,
+        bytesToHex(schnorr.sign(new Uint8Array(digest), owner.secret)),
+      ],
+    ],
+  });
+}
 /** The native `relay_verify_signatures` command, with real BIP-340 checks. */
 export const nativeSignatureChecks = (args: unknown) =>
   (
@@ -30,6 +61,9 @@ export const nativeSignatureChecks = (args: unknown) =>
   ).claims.map(({ id, pubkey, sig }) =>
     schnorr.verify(hexToBytes(sig), hexToBytes(id), hexToBytes(pubkey)),
   );
+/** Real BIP-340 `SignatureVerifier` for unit tests and mocked hosts. */
+export const verifyTestSignatures: SignatureVerifier = async (claims) =>
+  nativeSignatureChecks({ claims });
 /** Production-shaped host signer: the host authenticates and sends the exact
  * bytes, as the native adapter does. The default host forwards to the test's
  * stubbed `fetch`; credentials never reach JavaScript. */
@@ -37,6 +71,7 @@ export function hostSigner(
   key: Key = keypair(),
   request: Signer["request"] = (url, body, signal) =>
     fetch(url, { method: "POST", body, signal: signal ?? null }),
+  verifySignatures: SignatureVerifier = verifyTestSignatures,
 ) {
   return {
     key,
@@ -44,6 +79,7 @@ export function hostSigner(
     signEvent: async (template: Parameters<typeof signed>[1]) =>
       signed(key, template),
     request,
+    verifySignatures,
   };
 }
 export function message(
@@ -77,6 +113,78 @@ export function bounds(
       ["d", `${channelId}:${cursorSuffix}`],
     ],
   });
+}
+/** A fixture relay as a signed thread window read sees it. */
+export type ThreadRelay = Readonly<{
+  relay: Key;
+  scope: string;
+  viewer: string;
+}>;
+export async function threadWindowBounds(
+  by: ThreadRelay,
+  filter: ReadFilter,
+  cursor: ThreadCursor | null = null,
+): Promise<RelayEvent> {
+  return signed(by.relay, {
+    kind: 39007,
+    tags: [
+      ["d", await threadBinding(filter, by.scope, by.viewer)],
+      ["h", filter["#h"]?.[0] ?? ""],
+      ["e", filter["#e"]?.[0] ?? ""],
+    ],
+    content: JSON.stringify({
+      version: 1,
+      direction: "older",
+      has_more: cursor !== null,
+      next_cursor: cursor,
+    }),
+  });
+}
+export async function threadWindowPage(
+  by: ThreadRelay,
+  filter: ReadFilter,
+  events: readonly RelayEvent[],
+): Promise<RelayEvent[]> {
+  if (filter.thread_window !== true) return [];
+  const selected = selectThreadWindow(filter, events);
+  if (!selected) return [];
+  return [
+    ...selected.rows,
+    ...selected.aux,
+    await threadWindowBounds(by, filter, selected.cursor),
+  ];
+}
+/** Answers a thread-window read from `events`, or returns undefined for other
+ * filters so query mocks can fall through cleanly. */
+export function threadWindowQuery(
+  by: ThreadRelay,
+  filters: readonly ReadFilter[],
+  events: readonly RelayEvent[],
+): Promise<RelayEvent[]> | undefined {
+  if (!filters.length || !filters.every((filter) => filter.thread_window))
+    return undefined;
+  return Promise.all(
+    filters.map((filter) => threadWindowPage(by, filter, events)),
+  ).then((pages) => pages.flat());
+}
+/** Answers a scripted thread-window read with `rows` and signed bounds. */
+export async function threadWindowAnswer(
+  by: ThreadRelay,
+  read: Scripted,
+  rows: readonly RelayEvent[] = [],
+  more?: RelayEvent,
+) {
+  const [filter] = read.filters;
+  if (!filter?.thread_window) throw new Error("Expected a thread window read");
+  read.respond([
+    ...rows,
+    await threadWindowBounds(
+      by,
+      filter,
+      more ? { created_at: more.created_at, id: more.id } : null,
+    ),
+  ]);
+  return filter;
 }
 export function summary(
   relay: Key,
@@ -166,20 +274,34 @@ export const isNoticeRead = (filters: readonly ReadFilter[]) =>
   filters.every(
     (filter) => filter.kinds?.length === 1 && filter.kinds[0] === 40099,
   );
+/** A status read alone, such as the one beside each byline profile read. */
+export const isStatusRead = (filters: readonly ReadFilter[]) =>
+  filters.length > 0 &&
+  filters.every(
+    (filter) => filter.kinds?.length === 1 && filter.kinds[0] === 30315,
+  );
 /** A transport whose responses the test releases explicitly, so ordering and cancellation are observable.
- * Membership notice reads answer empty at once unless `notices` scripts them too. */
+ * Membership notice and status reads answer empty at once unless `notices` or
+ * `statuses` scripts them too. */
 export function scriptedTransport(
   viewer: string,
   relayAuthor: string,
-  { notices = false }: { notices?: boolean } = {},
+  {
+    notices = false,
+    statuses = false,
+    scope,
+  }: { notices?: boolean; statuses?: boolean; scope?: string } = {},
 ) {
   const pending: Scripted[] = [];
+  const waiters: Array<(entry: Scripted) => void> = [];
   const transport: ReadTransport = {
     viewer,
     relayAuthor,
+    ...(scope ? { scope } : {}),
     media: (url) => (/^https:\/\//.test(url) ? url : undefined),
     query(filters, signal) {
       if (!notices && isNoticeRead(filters)) return Promise.resolve([]);
+      if (!statuses && isStatusRead(filters)) return Promise.resolve([]);
       return new Promise<RelayEvent[]>((resolve, reject) => {
         const entry: Scripted = {
           filters,
@@ -190,7 +312,9 @@ export function scriptedTransport(
         signal?.addEventListener("abort", () =>
           reject(new DOMException("Aborted", "AbortError")),
         );
-        pending.push(entry);
+        const waiter = waiters.shift();
+        if (waiter) waiter(entry);
+        else pending.push(entry);
       });
     },
   };
@@ -202,7 +326,33 @@ export function scriptedTransport(
       if (!entry) throw new Error("No pending query");
       return entry;
     },
+    sent: () => {
+      const entry = pending.shift();
+      return entry
+        ? Promise.resolve(entry)
+        : new Promise<Scripted>((resolve) => waiters.push(resolve));
+    },
   };
+}
+/** Answer the pending channel head reads as the channel's whole history:
+ * `history`'s rows in that channel, or none, so that only the rows the live
+ * stream delivered show. */
+export function completeHeads(
+  wire: { pending: Scripted[] },
+  relay: Key,
+  history: readonly RelayEvent[] = [],
+) {
+  for (const entry of [...wire.pending]) {
+    const [filter] = entry.filters;
+    const channelId = filter?.["#h"]?.[0];
+    if (!filter?.top_level || !channelId || filter.until !== undefined)
+      continue;
+    wire.pending.splice(wire.pending.indexOf(entry), 1);
+    entry.respond([
+      ...history.filter((event) => hasTag(event, "h", channelId)),
+      bounds(relay, channelId, "head", { has_more: false, next_cursor: null }),
+    ]);
+  }
 }
 export const flush = () =>
   new Promise<void>((resolve) => setTimeout(resolve, 0));

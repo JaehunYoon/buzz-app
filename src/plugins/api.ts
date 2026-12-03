@@ -23,6 +23,10 @@ export type PluginManifest = Readonly<{
     agentHooks?: readonly string[];
     /** Offer execution targets for these native agent type keys. */
     agentExecution?: readonly string[];
+    /** Replace these sections of an agent's base instructions, by section
+     * ID, in the conversations the plugin manages. Only sections a plugin
+     * can replace are accepted. */
+    agentPromptSections?: readonly string[];
     commands?: readonly Readonly<{
       id: string;
       program: string;
@@ -63,6 +67,14 @@ export type PluginManifest = Readonly<{
         sha256: string;
         siblings?: readonly Readonly<{ name: string; sha256: string }>[];
       }>;
+      /** Run a copy Buzz installs per version, as `<dir>/<version>/<entry>`,
+       * downloaded only from `networkOrigins`. Honored only in a bundled
+       * plugin. */
+      managed?: Readonly<{
+        dir: string;
+        entry?: string;
+        envPresence?: readonly string[];
+      }>;
     }>[];
     /** The plugin may serve MCP with `host.serveMcp`, including tools for
      * commands bound to an Attention source run. */
@@ -99,6 +111,7 @@ declare module "@deepseek-ai/cordis" {
       revision: string;
       agentHooks?: readonly string[];
       agentExecution?: readonly string[];
+      agentPromptSections?: readonly string[];
     }>;
   }
 }

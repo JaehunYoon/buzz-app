@@ -6,7 +6,12 @@ import type { BuzzClient, Memories } from "./client";
 import { nativeToolClient } from "../features/agents/tool-operation";
 import { prepareAttachment } from "../features/messages/prepare-attachment";
 import { imageType } from "../features/relay/attachment-limits";
-import type { AgentHandle, AgentHandoff } from "../features/agents/service";
+import type {
+  AgentHandle,
+  AgentHandoff,
+  WorkspaceAudience,
+  WorkspaceChat,
+} from "../features/agents/service";
 import type {
   HostProcess,
   HostProcessOptions,
@@ -18,6 +23,14 @@ type Spawn = (id: string, options?: HostProcessOptions) => Promise<HostProcess>;
 export const READ_LIMIT = 50 * 1024 * 1024;
 const READ_TIMEOUT_MS = 60_000;
 
+/** A connected host's relay key: `null` when the relay advertises none,
+ * undefined when there is no connection to ask. */
+export function relayKeyOf(
+  source: { workflowAuthority(): string | undefined } | undefined,
+) {
+  return source && (source.workflowAuthority() ?? null);
+}
+
 export function appClient(
   agent: AgentHandle,
   options: Readonly<{
@@ -25,8 +38,11 @@ export function appClient(
      * directory. */
     read(path: string): Promise<Uint8Array>;
     relayAuthor?: string | undefined;
-    signingAuthority?: string | undefined;
-    memories(slug?: string): Promise<Memories>;
+    /** As `BuzzClient.signingAuthority`; undefined when unknown. */
+    signingAuthority?: string | null | undefined;
+    /** Whether the relay advertises `buzz-search-from`; undefined when unknown. */
+    searchFrom?: boolean | undefined;
+    memories(slug?: string, strong?: boolean): Promise<Memories>;
     /** Forget a read that may have started before a successful memory write. */
     remembered?(): void;
     /** Reject operations after the owning turn or community has ended. */
@@ -39,8 +55,16 @@ export function appClient(
     captureProtectionContext?(): Promise<{ value: unknown; release(): void }>;
     /** The runtime reviews each tool call itself before Buzz dispatches it. */
     nativeToolGate?: boolean;
+    /** False when this client's `read` returns bytes from somewhere other than
+     * this desktop. Default true preserves existing local-reader behaviour.
+     * When false, publish drops managedAttachments hints before forwarding so
+     * a remote source cannot trigger local managed cleanup. Remote sends still
+     * publish normally; this option does not add remote deletion authority. */
+    localAttachments?: boolean;
     /** Set only by the native runtime for an active tool request. */
     nativeCall?: () => void;
+    /** The calling session's context size, as `BuzzClient.contextTokens`. */
+    contextTokens?: () => number | undefined;
   }>,
 ): BuzzClient {
   const check = () => {
@@ -60,10 +84,21 @@ export function appClient(
     return found;
   };
   const handoff = agent.handoff;
+  const threadsApart = agent.threadsApart;
+  const isTaskThread = agent.isTaskThread;
   const plugins = agent.plugins;
-  const { settings, soloWorkspaces } = agent;
+  const { settings, workspaces } = agent;
+  const signal = options.callSignal ?? options.signal;
   const client: BuzzClient = {
-    ...(options.callSignal ? { signal: options.callSignal } : {}),
+    ...(signal ? { signal } : {}),
+    ...(options.contextTokens ? { contextTokens: options.contextTokens } : {}),
+    ...(agent.settle
+      ? {
+          settle: async () => {
+            await agent.settle?.(signal ?? new AbortController().signal);
+          },
+        }
+      : {}),
     ...(agent.protection
       ? {
           protect: async (
@@ -110,23 +145,33 @@ export function appClient(
           ...(options.nativeToolGate ? { nativeToolGate: true as const } : {}),
         }
       : {}),
-    ...(soloWorkspaces && {
-      soloWorkspaces: {
+    ...(workspaces && {
+      workspaces: {
         list: async () => {
           check();
-          const result = await soloWorkspaces.list(options.signal);
+          const result = await workspaces.list(options.signal);
+          check();
+          return result;
+        },
+        defaults: async (workspace: string, chat: WorkspaceChat) => {
+          check();
+          const result = await workspaces.defaults(
+            workspace,
+            chat,
+            options.signal,
+          );
           check();
           return result;
         },
         prepare: async (
           workspace: string,
-          members: readonly string[],
+          audience: WorkspaceAudience,
           channelId: string,
         ) => {
           check();
-          const file = await soloWorkspaces.prepare(
+          const file = await workspaces.prepare(
             workspace,
-            members,
+            audience,
             channelId,
             options.signal,
           );
@@ -138,13 +183,25 @@ export function appClient(
             return result;
           };
         },
+        move: async (id: string, workspace?: string) => {
+          check();
+          const result = await workspaces.move(id, workspace, options.signal);
+          check();
+          return result;
+        },
       },
     }),
     pubkey: agent.pubkey,
     key: agent.key,
     owner: agent.owner,
     relayAuthor: options.relayAuthor,
-    signingAuthority: options.signingAuthority,
+    // Absent when the host can't learn the relay's key.
+    ...(options.signingAuthority !== undefined
+      ? { signingAuthority: options.signingAuthority }
+      : {}),
+    ...(options.searchFrom !== undefined
+      ? { searchFrom: options.searchFrom }
+      : {}),
     attention: agent.attention && {
       enabled: () => {
         check();
@@ -191,9 +248,14 @@ export function appClient(
       check();
       return agent.searchProfiles(query, limit);
     },
-    publish: (event) => {
+    publish: (event, publishOptions) => {
       check();
-      return agent.publish(event, check);
+      // A remote source cannot trigger local managed cleanup.
+      const forwarded =
+        options.localAttachments === false ? undefined : publishOptions;
+      return forwarded
+        ? agent.publish(event, check, forwarded)
+        : agent.publish(event, check);
     },
     upload: async (data, mime) => {
       check();
@@ -245,9 +307,9 @@ export function appClient(
       agent.protection?.assertAvailable();
       return bytes;
     },
-    memories: async (slug) => {
+    memories: async (slug, strong) => {
       check();
-      const result = await options.memories(slug);
+      const result = await options.memories(slug, strong);
       check();
       return result;
     },
@@ -322,6 +384,22 @@ export function appClient(
           handoff: (wake: AgentHandoff) => {
             check();
             handoff(wake);
+          },
+        }
+      : {}),
+    ...(threadsApart
+      ? {
+          threadsApart: (channel: string) => {
+            check();
+            return threadsApart(channel);
+          },
+        }
+      : {}),
+    ...(isTaskThread
+      ? {
+          isTaskThread: (channel: string, root: string) => {
+            check();
+            return isTaskThread(channel, root);
           },
         }
       : {}),

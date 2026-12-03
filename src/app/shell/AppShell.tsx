@@ -1,6 +1,12 @@
+import { useToastClearance } from "../../shared/design-system/ui/Toast";
 import { ActivityNavigationProvider } from "./ActivityNavigation";
 import { PageNavigation } from "./PageNavigation";
-import { navigationOwner, orderPages, pagePlacement } from "./presentation";
+import {
+  navigationOwner,
+  listsInSidebar,
+  pinnedPages,
+  legacySidebarAvailable,
+} from "./presentation";
 import {
   useCallback,
   useEffect,
@@ -15,7 +21,6 @@ import {
 import { isApplePlatform } from "../../features/shortcuts/format";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { SidebarIcon } from "../../shared/design-system/icons";
-import { Panel } from "../../shared/design-system/ui/Panel";
 import { isTauri } from "@tauri-apps/api/core";
 import type { SettingsCards } from "../../features/settings/service";
 import type { RegisteredPage } from "../../features/pages/service";
@@ -23,8 +28,8 @@ import type { AccountActionsService } from "../../features/account-actions/servi
 import type { Communities } from "../../features/communities/service";
 import type { CommunityUnreads } from "../../features/notifications/community-unread";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
-import { ResizableSidebar } from "../../features/channel-navigation/ResizableSidebar";
 import type { JoinRequest } from "../../features/communities/invite-intent";
+import type { JoinReports } from "../../features/communities/CommunityDialog";
 import type { OpenTarget } from "../../features/navigation/targets";
 import {
   CommunityPicker,
@@ -71,9 +76,13 @@ function AppShellContent({
   workspace,
   workspaceRef,
   sidebar,
+  sidebarAvailable,
   communities,
   communityUnreads,
   invite,
+  joinVisit,
+  onJoin,
+  joinReports,
   onInviteClose,
   settingsCards,
   federatedIdentity,
@@ -89,6 +98,8 @@ function AppShellContent({
   companion,
   creationAction,
   creationInSidebar = true,
+  pluginPins,
+  allPlugins,
   children,
 }: {
   pages: readonly RegisteredPage[];
@@ -103,11 +114,20 @@ function AppShellContent({
   /** Centered modal frame below window chrome. */
   workspaceRef?: Ref<HTMLDivElement>;
   sidebar?: (pages: ReactNode, creationAction: ReactNode) => ReactNode;
+  /** Plugin ids pinned to the Plugins card, in order; undefined lists every page. */
+  pluginPins?: readonly string[] | undefined;
+  /** The Plugins card's last row, which opens every plugin. */
+  allPlugins?: ReactNode;
+  sidebarAvailable?: boolean;
   communities: Communities;
   /** Unread for communities other than the selected one, on the switcher. */
   communityUnreads?: CommunityUnreads | undefined;
-  invite?: (JoinRequest & { requestId: number }) | undefined;
-  onInviteClose?: ((requestId: number) => void) | undefined;
+  invite?: (JoinRequest & { requestId: string }) | undefined;
+  joinVisit?: string | undefined;
+  onJoin?: (() => void) | undefined;
+  /** The open join dialog's reports to the app: writes and the typed address. */
+  joinReports?: JoinReports | undefined;
+  onInviteClose?: ((requestId: string) => void) | undefined;
   settingsCards?: SettingsCards | undefined;
   federatedIdentity?: FederatedIdentity | undefined;
   accountActions: AccountActionsService;
@@ -132,6 +152,7 @@ function AppShellContent({
   children: ReactNode;
 }) {
   const header = useRef<HTMLElement>(null);
+  useToastClearance(header);
   const historyRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
@@ -186,12 +207,9 @@ function AppShellContent({
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const openSwitcher = useCallback(() => setSwitcherOpen(true), []);
   const connection = useRelayConnection(communities.relay);
-  const sidebarScope = connection.scope ?? "disconnected";
   const owner = navigationOwner(pages, selected);
-  const channelsNavigation = owner === "buzz.channels/channels";
   const hasNavigation =
-    channelsNavigation ||
-    pages.some((page) => page.key === selected && !!page.sidebar);
+    sidebarAvailable ?? legacySidebarAvailable(pages, selected);
   const [narrow, setNarrow] = useState(
     () => window.matchMedia("(max-width: 650px)").matches,
   );
@@ -203,7 +221,7 @@ function AppShellContent({
     return () => query.removeEventListener("change", update);
   }, []);
   const collapsibleSidebar =
-    channelsNavigation ||
+    hasNavigation ||
     selected === "settings" ||
     pages.some(
       (page) => page.key === selected && (page.primary || !!page.sidebar),
@@ -252,38 +270,38 @@ function AppShellContent({
   // navigation element stable across those renders so React skips the whole
   // sidebar subtree instead of re-rendering every row on each click.
   const navigation = useMemo(() => {
-    const selectedPageHasSidebar = pages.some(
-      (page) => page.key === selected && !!page.sidebar,
-    );
     // Sidebars retain their documented app-link and creation slots.
+    const sidebarPages = pinnedPages(
+      pages.filter(listsInSidebar),
+      pluginPins,
+      selected,
+    );
     const content = sidebar
       ? sidebar(
-          <nav aria-label="Pages" className="shell-pages">
-            <PageNavigation
-              pages={orderPages(
-                pages.filter((page) => pagePlacement(page) === "sidebar"),
-              )}
-              selected={selected}
-              onSelect={onSelect}
-              previews
-            />
-          </nav>,
+          (sidebarPages.length > 0 || !!allPlugins) && (
+            <nav aria-label="Pages" className="shell-pages">
+              <PageNavigation
+                pages={sidebarPages}
+                selected={selected}
+                onSelect={onSelect}
+                previews
+              />
+              {allPlugins}
+            </nav>
+          ),
           creationInNavigation ? <div ref={setCreationContainer} /> : null,
         )
       : null;
-    return selectedPageHasSidebar ? (
-      <ResizableSidebar scope={sidebarScope} className="shell-sidebar">
-        {content}
-      </ResizableSidebar>
-    ) : (
-      content
-    );
-  }, [pages, selected, sidebar, sidebarScope, onSelect, creationInNavigation]);
-  const dockPages = orderPages(
-    pages.filter((page) => page.primary && pagePlacement(page) !== "sidebar"),
-    "dock",
-  );
-  const selectedDockPage = dockPages.some((page) => page.key === owner);
+    return content;
+  }, [
+    pages,
+    selected,
+    sidebar,
+    onSelect,
+    creationInNavigation,
+    pluginPins,
+    allPlugins,
+  ]);
   return (
     <div
       data-shell-tone={tone}
@@ -304,6 +322,9 @@ function AppShellContent({
       </a>
       <header
         ref={header}
+        data-integrated-window-controls={
+          hasIntegratedWindowControls() || undefined
+        }
         data-buzz-window-drag={
           macDesktop || hasIntegratedWindowControls() || undefined
         }
@@ -357,28 +378,13 @@ function AppShellContent({
         >
           <div className="shell-actions-fixed">
             {launchers}
-            <WindowControls />
-          </div>
-        </div>
-      </header>
-
-      <div className="shell-workspace">
-        <nav className="shell-side-dock" aria-label="Apps dock">
-          <div className="shell-dock-pages">
-            <PageNavigation
-              pages={dockPages}
-              selected={owner}
-              currentPage={selected}
-              onSelect={onSelect}
-              placement="dock"
-              previews
-            />
-          </div>
-          <div className="shell-community-switcher">
             <CommunityPicker
               communities={communities}
               unreads={communityUnreads}
               invite={invite}
+              joinVisit={joinVisit}
+              onJoin={onJoin}
+              joinReports={joinReports}
               onInviteClose={onInviteClose}
               settingsCards={settingsCards}
               federatedIdentity={federatedIdentity}
@@ -397,8 +403,12 @@ function AppShellContent({
                 onSelect("settings", section ? { section } : undefined)
               }
             />
+            <WindowControls />
           </div>
-        </nav>
+        </div>
+      </header>
+
+      <div className="shell-workspace">
         <div
           ref={workspaceRef}
           className="shell-dialog-frame"
@@ -408,77 +418,63 @@ function AppShellContent({
           className={`shell-body ${selected === "settings" ? "shell-body-settings" : ""}`}
         >
           <div className="relative flex min-h-0 min-w-0 flex-1">
-            <Panel as="div" joined>
-              <div className="shell-content">
-                <div
-                  id="shell-navigation"
-                  hidden={!hasNavigation}
-                  className="shell-navigation"
-                  data-sidebar-collapsible={
-                    (collapsibleSidebar && !narrow) || undefined
+            <div className="shell-content">
+              <div
+                id="shell-navigation"
+                hidden={!hasNavigation}
+                className="shell-navigation"
+                data-sidebar-collapsible={
+                  (collapsibleSidebar && !narrow) || undefined
+                }
+                data-sidebar-open={visibleSidebar || undefined}
+                aria-hidden={(collapsibleSidebar || narrow) && !visibleSidebar}
+                inert={(collapsibleSidebar || narrow) && !visibleSidebar}
+                data-expanded={navigationOpen}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Escape" &&
+                    !event.shiftKey &&
+                    navigationOpen &&
+                    !event.defaultPrevented
+                  ) {
+                    // Closing the drawer consumes Escape, so it marks nothing read.
+                    event.preventDefault();
+                    setNavigationOpen(false);
+                    navigationToggle.current?.focus();
                   }
-                  data-sidebar-open={visibleSidebar || undefined}
-                  aria-hidden={
-                    (collapsibleSidebar || narrow) && !visibleSidebar
-                  }
-                  inert={(collapsibleSidebar || narrow) && !visibleSidebar}
-                  data-expanded={navigationOpen}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key === "Escape" &&
-                      !event.shiftKey &&
-                      navigationOpen &&
-                      !event.defaultPrevented
-                    ) {
-                      // Closing the drawer consumes Escape, so it marks nothing read.
-                      event.preventDefault();
-                      setNavigationOpen(false);
-                      navigationToggle.current?.focus();
-                    }
-                  }}
-                >
-                  <div className="shell-navigation-content">{navigation}</div>
-                </div>
-                <main
-                  id="main-content"
-                  tabIndex={-1}
-                  className="min-h-0 min-w-0 flex-1"
-                >
-                  <Panel as="div" joined>
-                    <PanelFrame scope={connection.scope} companion={companion}>
-                      <div
-                        id={`shell-page-${owner}`}
-                        {...(selectedDockPage
-                          ? {
-                              role: "tabpanel",
-                              "data-focus-inset": "",
-                              "aria-labelledby": `shell-page-${owner}-tab`,
-                              tabIndex: 0,
-                            }
-                          : {})}
-                        className={
-                          fillsWorkspace
-                            ? "buzz-tabs-panel h-full min-h-0"
-                            : "buzz-tabs-panel h-full min-h-0 overflow-y-auto px-2 pt-10 pb-8 sm:px-4 sm:pt-14 sm:pb-10"
-                        }
-                      >
-                        <div
-                          className={
-                            fillsWorkspace
-                              ? "h-full min-h-0"
-                              : "mx-auto w-full max-w-4xl"
-                          }
-                        >
-                          <OpenCommunitySwitcher value={openSwitcher}>
-                            {children}
-                          </OpenCommunitySwitcher>
-                        </div>
-                      </div>
-                    </PanelFrame>
-                  </Panel>
-                </main>
+                }}
+              >
+                <div className="shell-navigation-content">{navigation}</div>
               </div>
-            </Panel>
+              <main
+                id="main-content"
+                tabIndex={-1}
+                className="min-h-0 min-w-0 flex-1"
+              >
+                <PanelFrame scope={connection.scope} companion={companion}>
+                  <div
+                    id={`shell-page-${owner}`}
+                    className={
+                      fillsWorkspace
+                        ? "buzz-tabs-panel h-full min-h-0"
+                        : "buzz-tabs-panel h-full min-h-0 overflow-y-auto px-2 pt-10 pb-8 sm:px-4 sm:pt-14 sm:pb-10"
+                    }
+                  >
+                    <div
+                      className={
+                        fillsWorkspace
+                          ? "h-full min-h-0"
+                          : "mx-auto w-full max-w-4xl"
+                      }
+                    >
+                      <OpenCommunitySwitcher value={openSwitcher}>
+                        {children}
+                      </OpenCommunitySwitcher>
+                    </div>
+                  </div>
+                </PanelFrame>
+              </main>
+            </div>
           </div>
         </div>
       </div>

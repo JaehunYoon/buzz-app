@@ -1,3 +1,5 @@
+import { FfmpegInstall } from "../messages/FfmpegInstall";
+import { UploadError } from "../relay/attachments";
 import { createPortal } from "react-dom";
 import { Popover } from "@base-ui/react/popover";
 import { useEffect, useLayoutEffect, useId, useRef, useState } from "react";
@@ -471,18 +473,20 @@ export function EmojiArtwork({
   emoji,
   scale,
   offset,
+  x,
   animate,
 }: {
   emoji: string;
   scale?: number | undefined;
   offset?: number | undefined;
+  x?: number | undefined;
   animate: boolean;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     if (canvas.current)
-      paintEmojiAvatar(canvas.current, emoji, undefined, scale, offset);
-  }, [emoji, scale, offset]);
+      paintEmojiAvatar(canvas.current, emoji, undefined, scale, offset, x);
+  }, [emoji, scale, offset, x]);
   return (
     <canvas
       ref={canvas}
@@ -557,7 +561,9 @@ function AvatarDraft({
   // A share of the image height that the preview drags; positive is down.
   const [offset, setOffset] = useState(0);
   const [pulse, setPulse] = useState(0);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | { file: File; retry(): void }>(
+    "",
+  );
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -604,8 +610,9 @@ function AvatarDraft({
     pending.current = request;
     setBusy(true);
     setError("");
+    let file: File | undefined;
     try {
-      const file = await makeFile();
+      file = await makeFile();
       request.signal.throwIfAborted();
       const url = await uploadAvatar(file, community, request.signal);
       if (!request.signal.aborted) {
@@ -615,9 +622,11 @@ function AvatarDraft({
     } catch (reason) {
       if (!request.signal.aborted)
         setError(
-          reason instanceof Error
-            ? reason.message
-            : "Image upload failed. Try again.",
+          reason instanceof UploadError && reason.code === "ffmpeg" && file
+            ? { file, retry: () => void upload(makeFile, apply) }
+            : reason instanceof Error
+              ? reason.message
+              : "Image upload failed. Try again.",
         );
     } finally {
       if (!request.signal.aborted) {
@@ -843,10 +852,18 @@ function AvatarDraft({
             Uploading avatar…
           </p>
         )}
-        {error && (
-          <p role="alert" className="text-body-sm text-danger">
-            {error}
-          </p>
+        {typeof error !== "string" ? (
+          <FfmpegInstall
+            file={error.file}
+            disabled={!!disabled}
+            retry={error.retry}
+          />
+        ) : (
+          error && (
+            <p role="alert" className="text-body-sm text-danger">
+              {error}
+            </p>
+          )
         )}
         {!community && (
           <p className="text-body-sm text-subtle">
@@ -892,15 +909,16 @@ export function AvatarEmojiPicker({
 }) {
   const host = useRef<HTMLDivElement>(null);
   const pointer = useRef(false);
-  const callback = useRef<(value: string) => void>(() => {});
+  const callback = useRef<(value: string) => boolean>(() => false);
   callback.current = (value) => {
-    if (disabled) return;
+    if (disabled) return false;
     const fromPointer = pointer.current;
     pointer.current = false;
     const animate =
       fromPointer &&
       !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     onSelect(value, animate);
+    return true;
   };
   const [error, setError] = useState(false);
   const [{ scale, perLine }, setLayout] = useState({

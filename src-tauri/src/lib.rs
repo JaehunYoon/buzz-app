@@ -1,7 +1,10 @@
+mod app_navigation;
 mod archive;
 #[cfg(test)]
 mod build_resources;
 mod federated_identity;
+mod update_channel_config;
+mod update_channels;
 use archive::relay_archive;
 mod browser;
 #[cfg(target_os = "macos")]
@@ -22,6 +25,7 @@ use browser::{
 };
 mod agent_state;
 mod app_agents;
+mod build_identity;
 mod decisions;
 mod deep_links;
 mod dock;
@@ -41,10 +45,13 @@ mod enterprise_auth_build;
 mod enterprise_relay_url;
 mod host_command;
 mod host_files;
+mod host_forward;
 mod host_mcp;
 mod host_process;
 mod host_request;
+mod managed;
 mod mesh_compute;
+mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
 mod native_mcp;
@@ -57,12 +64,11 @@ use nsec_backup::{
     nsec_restore_install, nsec_restore_wait, NsecBackupHost,
 };
 use nsec_backup_choice::{nsec_backup_choice, nsec_backup_set_choice};
+mod agent_env;
 mod claude_key;
 #[cfg(unix)]
 mod cli_link;
 mod clipboard;
-#[cfg(any(target_os = "macos", test))]
-mod gpu_reaper;
 mod jev;
 mod keep_awake;
 #[cfg(target_os = "macos")]
@@ -78,6 +84,8 @@ mod microphone;
 mod mouse_nav;
 #[cfg(target_os = "macos")]
 mod reshow;
+#[cfg(any(target_os = "macos", test))]
+mod webkit_reaper;
 
 mod notifications;
 mod os_idle;
@@ -85,6 +93,7 @@ mod packaged_plugins;
 mod plugin_url;
 mod repositories_folder;
 mod subject_lift;
+mod web_inspector;
 mod window_controls;
 mod window_state;
 mod workspace_folder;
@@ -92,10 +101,13 @@ use legacy_communities::legacy_communities;
 use local_skills::local_skills_list;
 use os_idle::get_os_idle_seconds;
 use repositories_folder::{repositories_folder_list, repositories_folder_validate};
+mod ffmpeg_install;
 mod relaunch;
 mod relay;
 mod relay_admin;
+mod saved_downloads;
 mod sign_out;
+mod speech;
 mod system_clock;
 use identity::{
     identity_create, identity_export, identity_import, identity_import_legacy,
@@ -106,10 +118,11 @@ use relay::{
     file_download, media_copy_image, media_download, media_lift_subject, media_stream_base,
     relay_agent_library, relay_agent_log_proof, relay_agent_memories_read, relay_agent_observer,
     relay_agent_resolve, relay_channel_publish, relay_channel_sign, relay_decode_read_state,
-    relay_decode_reminders, relay_decode_sidebar, relay_direct_message, relay_git_authorization,
-    relay_http, relay_http_cancel, relay_kit_decode, relay_kit_prepare, relay_kit_sign,
-    relay_project_git, relay_project_git_cancel, relay_publish_read_state, relay_sign,
-    relay_sign_read_state, relay_sign_reminder, relay_sign_sidebar, relay_upload,
+    relay_decode_reminders, relay_decode_sidebar, relay_decode_thread_follows,
+    relay_direct_message, relay_git_authorization, relay_http, relay_http_cancel, relay_kit_decode,
+    relay_kit_prepare, relay_kit_sign, relay_project_git, relay_project_git_cancel,
+    relay_publish_read_state, relay_publish_thread_follows, relay_sign, relay_sign_read_state,
+    relay_sign_reminder, relay_sign_sidebar, relay_sign_thread_follows, relay_upload,
     relay_upload_begin, relay_upload_cancel, relay_upload_chunk, relay_verify_signatures,
     relay_workflow_runs,
 };
@@ -130,6 +143,11 @@ use host_command::plugin_host_run_command;
 use host_files::{
     plugin_host_delete_managed_file, plugin_host_read_file, plugin_host_repository_folders,
     plugin_host_resolve_directory, plugin_host_save_bytes,
+};
+use host_forward::{
+    plugin_host_forward_admission, plugin_host_forward_associate, plugin_host_forward_close,
+    plugin_host_forward_open, plugin_host_forward_register_child, plugin_host_forward_seal,
+    HostForward,
 };
 use host_mcp::{
     plugin_host_mcp_authorize, plugin_host_mcp_close, plugin_host_mcp_pairing,
@@ -359,7 +377,29 @@ async fn plugin_import_folder<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     imports: tauri::State<'_, Imports>,
     upload: Option<FolderUpload>,
+    path: Option<String>,
+    check_only: Option<bool>,
 ) -> Result<Option<Preview>, String> {
+    // An agent's request names the folder instead of the picker; the folder
+    // reader's checks apply unchanged, and the owner reviews it before install.
+    if let Some(path) = path {
+        let folder = std::path::PathBuf::from(&path);
+        if !folder.is_absolute() || path.chars().any(char::is_control) {
+            return Err("Enter an absolute folder path".into());
+        }
+        if check_only == Some(true) {
+            // Checks must never lock or replace Add's preview.
+            return tauri::async_runtime::spawn_blocking(move || {
+                prepare_folder(&folder).map(|prepared| Some(prepared.preview))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        return prepare_import(imports.inner().clone(), move || {
+            prepare_folder(&folder).map(Some)
+        })
+        .await;
+    }
     prepare_import(imports.inner().clone(), move || {
         if let Some(upload) = upload {
             return prepare_upload(upload).map(Some);
@@ -589,8 +629,19 @@ async fn plugin_import_install(
 }
 
 fn ready(manager: &Manager, catalog: Catalog) -> InstallationResult {
+    let managed = manager.managed(&catalog);
+    // Every catalog read can start it, so a new or changed policy applies without a
+    // restart; each pinned version is tried once per run, and one apply runs at a time.
+    if manager.automatic_due(&managed, &catalog) {
+        let manager = manager.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = manager.apply_automatic() {
+                eprintln!("Could not apply the managed plugin policy: {error}");
+            }
+        });
+    }
     InstallationResult::Ready {
-        managed: manager.managed(&catalog),
+        managed,
         catalog,
         external_plugins_paused: manager.external_plugins_paused(),
     }
@@ -757,10 +808,15 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         federated_identity::socket::relay_socket_send,
         federated_identity::socket::relay_socket_close,
         draft_diagnostics::draft_diagnostics_save,
+        web_inspector::web_inspector,
+        build_identity::get_build_identity,
         relay_sign,
         relay_decode_read_state,
         relay_sign_read_state,
         relay_publish_read_state,
+        relay_decode_thread_follows,
+        relay_sign_thread_follows,
+        relay_publish_thread_follows,
         relay_http,
         relay_http_cancel,
         relay_verify_signatures,
@@ -794,6 +850,12 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_upload_cancel,
         file_download,
         media_download,
+        relay::media_cache_clear,
+        relay::media_cache_forget,
+        relay::media_cache_usage,
+        ffmpeg_install::install_ffmpeg,
+        saved_downloads::media_download_status,
+        saved_downloads::media_download_open,
         media_copy_image,
         media_lift_subject,
         subject_lift::media_lift_subject_supported,
@@ -829,6 +891,18 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_delete_managed_file,
         plugin_host_upload,
         plugin_host_process_spawn,
+        managed::plugin_host_managed_install,
+        managed::plugin_host_managed_current,
+        managed::plugin_host_managed_use,
+        managed::plugin_host_managed_lock,
+        managed::plugin_host_managed_unlock,
+        host_files::transcripts::plugin_host_list_files,
+        host_files::transcripts::plugin_host_stat,
+        host_files::transcripts::plugin_host_read_file_page,
+        private_folder::plugin_host_platform,
+        private_folder::plugin_host_private_folder,
+        host_process::plugin_host_env_present,
+        host_process::plugin_host_proxy_environment,
         plugin_host_process_bind_agent,
         plugin_host_process_tool_credential,
         plugin_host_process_write,
@@ -838,6 +912,12 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_mcp_pairing,
         plugin_host_mcp_reply,
         plugin_host_mcp_close,
+        plugin_host_forward_admission,
+        plugin_host_forward_open,
+        plugin_host_forward_associate,
+        plugin_host_forward_register_child,
+        plugin_host_forward_seal,
+        plugin_host_forward_close,
         plugin_host_read_file,
         plugin_host_resolve_directory,
         plugin_host_repository_folders,
@@ -878,6 +958,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_remember,
         app_agents::app_agent_claim,
         app_agents::app_agent_release,
+        agent_env::agent_env_status,
+        agent_env::agent_env_set,
         claude_key::claude_api_key_status,
         claude_key::claude_api_key_set,
         claude_key::claude_api_key_clear,
@@ -887,6 +969,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         agent_state::app_agent_state_load,
         agent_state::app_agent_state_set,
         decisions::decide,
+        speech::speech_connect,
         title_bar_double_click,
         notification_show,
         #[cfg(target_os = "macos")]
@@ -906,6 +989,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         terminal_close,
         terminal_close_owner,
         update_restart,
+        update_channels::update_channels,
+        update_channels::update_channel_check,
         sign_out::sign_out,
         sign_out::sign_out_wipe_refusal
     ]
@@ -947,22 +1032,11 @@ pub fn run() {
         sign_out::boot(
             &paths,
             |app_data| {
-                let credentials = buzz_agent_controller::PlatformCredentials::default();
-                let old = app_data.join(sign_out::OLD_AGENTS);
-                if old
-                    .try_exists()
-                    .map_err(|error| format!("check agent registry: {error}"))?
-                {
-                    buzz_agent_controller::delete_local_agent_keys(old, &credentials)?;
-                }
-                // The pending erase runs before the temporary startup migration.
-                for folder in [sign_out::AGENTS, sign_out::migrate_agents::LEGACY] {
-                    buzz_agent_controller::AppAgents::open(
-                        app_data.join(folder).join("identities.json"),
-                    )
-                    .delete_keys(&credentials)?;
-                }
-                Ok(())
+                sign_out::remove_local_agents(
+                    app_data,
+                    &buzz_agent_controller::PlatformCredentials::default(),
+                    &agent_env::os_store,
+                )
             },
             || {
                 host_mcp::pairing::revoke(&paths.app_data)?;
@@ -971,7 +1045,7 @@ pub fn run() {
             },
         )
         .and_then(|instance| {
-            sign_out::forget_signed_out_key(&instance, identity::remove_current_key)
+            sign_out::forget_signed_out_key(&instance, &paths, identity::remove_current_key)
                 .map(|()| instance)
         })
         .unwrap_or_else(|message| sign_out::exit_with(&message))
@@ -1004,6 +1078,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(app_navigation::init())
         .manage(federated_identity.clone())
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())
@@ -1051,7 +1126,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             reshow::install(app.handle());
             #[cfg(target_os = "macos")]
-            gpu_reaper::install(app.handle());
+            webkit_reaper::install(app.handle());
             #[cfg(target_os = "macos")]
             if let Some(home) = dirs::home_dir() {
                 if let Err(error) = legacy_cli_shortcut::remove_stale(&home.join(".local/bin")) {
@@ -1083,11 +1158,20 @@ pub fn run() {
             }
             deep_links::setup(app.handle());
             mesh_compute::setup(app.handle());
+            app.manage(relay::MediaCache::new(
+                app.path()
+                    .app_cache_dir()
+                    .ok()
+                    .map(|path| path.join(relay::MEDIA_CACHE_DIR)),
+            ));
             app.manage(relay::Spools::new(
                 app.path()
                     .app_cache_dir()
                     .map(|path| path.join("upload-spools"))
-                    .map_err(|_| "Media preparation could not access temporary storage".to_owned()),
+                    .map_err(|error| {
+                        eprintln!("Media preparation could not access temporary storage: {error}");
+                        "Media preparation could not access temporary storage".to_owned()
+                    }),
             ));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1106,6 +1190,12 @@ pub fn run() {
                 app.state::<federated_identity::FederatedIdentity>()
                     .inner()
                     .clone(),
+                // Packaged builds keep `devUrl` in their config but never load it.
+                app.config()
+                    .build
+                    .dev_url
+                    .as_ref()
+                    .filter(|_| tauri::is_dev()),
             ) {
                 Ok(stream) => {
                     app.manage(stream);
@@ -1239,24 +1329,30 @@ pub fn run() {
     };
     builder
         .manage(clipboard::Clipboard::default())
+        .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
         .manage(MeshHost::default())
         .manage(keep_awake::KeepAwake::default())
         .manage(identity)
         .manage(archive::ArchiveHost::default())
         .manage(jev::JevHost::new())
+        .manage(agent_env::AgentEnvs::new())
         .manage(claude_key::ClaudeKey::new())
         .manage(decisions::DecisionsHost::new())
         .manage(pairing::Pairing::default())
         .manage(Huddles::default())
         .manage(HuddleWindow::default())
+        .manage(saved_downloads::SavedDownloads::default())
         .manage(relay::Uploads::default())
         .register_asynchronous_uri_scheme_protocol("buzz-media", relay::media_protocol)
         .manage(Imports::default())
         .manage(Terminals::default())
         .manage(HostCalls::default())
         .manage(HostProcesses::default())
+        .manage(managed::ManagedLocks::default())
+        .manage(host_files::ManagedFiles::default())
         .manage(HostMcpServers::default())
+        .manage(HostForward::default())
         .manage(OAuthCallbackHost::default())
         .manage(NsecBackupHost::default().with_federated_identity(federated_identity))
         .manage(Notifications::default())
@@ -1308,7 +1404,10 @@ pub fn run() {
                 webview.state::<federated_identity::socket::Sockets>().clear();
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
+                webview.state::<managed::ManagedLocks>().page_load();
+                webview.state::<agent_env::AgentEnvs>().page_load();
                 webview.state::<HostMcpServers>().stop_all();
+                webview.state::<HostForward>().stop_all();
                 webview.state::<app_agents::AppAgentHost>().page_load();
                 if let Some(credentials) = webview.try_state::<credential_service::CredentialService>() {
                     credentials.page_load();
@@ -1395,6 +1494,7 @@ pub(crate) fn shut_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     app.state::<HostProcesses>().shutdown();
     host_command::stop_login_shell_probe();
     app.state::<HostMcpServers>().stop_all();
+    app.state::<HostForward>().stop_all();
     browser::shutdown();
     if let Err(error) = app.state::<Terminals>().shutdown() {
         eprintln!("Terminal shutdown failed: {error}");

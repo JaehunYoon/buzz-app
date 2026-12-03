@@ -26,22 +26,47 @@ function rootContext() {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("registers a versioned section under its owner and disposes it with the plugin", async () => {
+it("registers rows and custom cards from any plugin as one list of cards, disposed with the plugin", async () => {
   const root = rootContext();
   const registry = new SidebarSectionsService(root);
   const scope = root.extend({
     pluginOwner: { id: "example.plugin", revision: "one" },
   });
-  const fiber = scope.plugin((ctx) => ctx.sidebarSections?.register(section));
+  const Body = () => null;
+  const fiber = scope.plugin((ctx) => {
+    ctx.sidebarSections?.register(section);
+    ctx.sidebarSections?.registerCard?.({
+      id: "chart",
+      title: "Chart",
+      component: Body,
+    });
+    expect(() =>
+      ctx.sidebarSections?.registerCard?.({
+        id: "work",
+        title: "Taken",
+        icon: "T",
+        component: Body,
+      }),
+    ).toThrow();
+    expect(() =>
+      ctx.sidebarSections?.registerCard?.({
+        id: "bare",
+        title: "Bare",
+        icon: "B",
+      } as never),
+    ).toThrow();
+  });
   await fiber.await();
 
   expect(registry.snapshot()).toMatchObject([
     {
-      ...section,
+      id: "work",
+      title: "Work",
       key: "example.plugin/work",
       pluginId: "example.plugin",
       revision: "one",
     },
+    { id: "chart", key: "example.plugin/chart", component: Body },
   ]);
   await fiber.dispose();
   expect(registry.snapshot()).toEqual([]);
@@ -89,5 +114,77 @@ it("lets a plugin use an older host that does not provide sidebar sections", asy
   expect(registerPage).toHaveBeenCalledWith(
     expect.objectContaining({ id: "page", title: "Page" }),
   );
+  await root.fiber.dispose();
+});
+
+it("limits preview sources to bundled owners and removes them on disposal", async () => {
+  const { bundledOwner } = await import("../../plugins/provenance");
+  const root = rootContext();
+  const registry = new SidebarSectionsService(root);
+  const source = {
+    version: 2 as const,
+    id: "inventory",
+    scope: "team" as const,
+    context: "buzz.channels/messages",
+    component: () => null,
+  };
+  const unbundled = root.extend({
+    pluginOwner: { id: "example.plugin", revision: "one" },
+  });
+  expect(() => unbundled.sidebarSections?.registerSource?.(source)).toThrow(
+    /bundled/,
+  );
+  // Claiming the bundled plugin's public name is not provenance.
+  expect(() =>
+    root
+      .extend({ pluginOwner: { id: "buzz.channels", revision: "bundled" } })
+      .sidebarSections?.registerSource?.(source),
+  ).toThrow(/bundled/);
+  expect(registry.sourceSnapshot()).toEqual([]);
+  const fiber = root
+    .extend({
+      pluginOwner: bundledOwner({ id: "buzz.channels", revision: "bundled" }),
+    })
+    .plugin((ctx) => ctx.sidebarSections?.registerSource?.(source));
+  await fiber.await();
+  expect(registry.sourceSnapshot()).toMatchObject([
+    { key: "buzz.channels/inventory", pluginId: "buzz.channels" },
+  ]);
+  expect(registry.snapshot()).toEqual([]);
+  await fiber.dispose();
+  expect(registry.sourceSnapshot()).toEqual([]);
+  await root.fiber.dispose();
+});
+
+it("owns neutral sidebar contexts as bundled contributions and removes them on disposal", async () => {
+  const { bundledOwner } = await import("../../plugins/provenance");
+  const root = rootContext();
+  const registry = new SidebarSectionsService(root);
+  const context = {
+    id: "navigation",
+    matches: () => true,
+    component: () => null,
+  };
+  expect(() =>
+    root
+      .extend({ pluginOwner: { id: "example.plugin", revision: "one" } })
+      .sidebarSections?.registerContext?.(context),
+  ).toThrow(/bundled/);
+  const fiber = root
+    .extend({
+      pluginOwner: bundledOwner({ id: "example.navigation", revision: "one" }),
+    })
+    .plugin((ctx) => {
+      ctx.sidebarSections?.registerContext?.(context);
+    });
+  await fiber.await();
+  expect(registry.contextSnapshot()).toEqual([
+    expect.objectContaining({
+      key: "example.navigation/navigation",
+      component: context.component,
+    }),
+  ]);
+  await fiber.dispose();
+  expect(registry.contextSnapshot()).toEqual([]);
   await root.fiber.dispose();
 });

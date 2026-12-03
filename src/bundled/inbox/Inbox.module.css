@@ -41,6 +41,41 @@
   margin-inline: calc(var(--space-1) * -1);
 }
 
+/* A button cannot shrink away like text, so it takes its width and wraps
+   to the next line instead of clipping past the panel edge. */
+.refreshSlot:has(.refreshIndicator) {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.refreshIndicator {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-inline-start: var(--space-3);
+}
+
+/* Hidden like `sr-only` until there is no hover, so no tooltip. */
+@media (hover: none) {
+  .refreshSlot:has(.failureText) {
+    max-width: 100%;
+  }
+
+  .refreshIndicator .failureText {
+    position: static;
+    order: 1;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+    clip: auto;
+    white-space: normal;
+  }
+}
+
 .refreshStatus {
   min-width: 0;
   padding-inline-start: var(--space-3);
@@ -123,40 +158,6 @@
 @media (hover: hover) and (pointer: fine) {
   .rowSurface:hover {
     background: var(--interaction-row-hover);
-  }
-}
-
-/* Mark as read, on unread rows only: revealed on hover or keyboard focus over
-   the date, and always shown without a hover pointer. */
-.rowAction {
-  display: flex;
-  position: absolute;
-  inset-block-start: var(--space-row-gap);
-  inset-inline-end: calc(
-    var(--space-control-inset) +
-    var(--space-row-gap) +
-    var(--space-2)
-  );
-  opacity: 0;
-}
-
-.row:hover .rowAction,
-.row:focus-within .rowAction {
-  opacity: 1;
-}
-
-.row[data-action]:hover [data-inbox-date],
-.row[data-action]:focus-within [data-inbox-date] {
-  opacity: 0;
-}
-
-@media (hover: none), (pointer: coarse) {
-  .rowAction {
-    opacity: 1;
-  }
-
-  .row[data-action] [data-inbox-date] {
-    opacity: 0;
   }
 }
 

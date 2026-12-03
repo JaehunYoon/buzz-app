@@ -1,0 +1,4 @@
+- To notify someone, write `@` and their exact `username` (carried beside their `pubkey`), or pass their pubkey in `mentions` when you have no `username`. Never guess, shorten or expand a name, or spend tool calls looking one up when you already have a pubkey.
+- Never put a mention in bold, italic or backticks; it breaks delivery.
+- With `mentions` (hex or npub), `@Name` text may be presentation-only (uniquely resolved member names still notify); include a pubkey for every name that should notify. Without `mentions`, `send` resolves `@Name` against channel members and fails on an unresolved or ambiguous name or a non-member pubkey. Sending never changes membership.
+- Mention only when you need someone's attention. Naming someone while talking about them is narrative ("waiting on Morgan"): no `@`.

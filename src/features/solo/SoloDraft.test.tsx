@@ -26,6 +26,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { RelaySession } from "../relay/session";
 import * as modelStorage from "../messages/solo-model-picks-storage";
+import { forgetSoloModelPicks } from "../messages/solo-model-picks";
 import { readView, writeView } from "../../shared/view-state";
 import { linkedDraftKey, type LinkedChat } from "./linked-chat";
 import { SoloDraft, resetNewChatProject } from "./SoloDraft";
@@ -38,6 +39,7 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ChatNotStarted, createChannelWrites } from "../relay/channel-writes";
 import { createOutbox } from "../relay/outbox";
 import { keypair, signed } from "../relay/testing";
+import { ownedSoloAgents } from "../relay/solo-admins";
 import { SOLO_LABEL } from "./labels";
 import { attachmentDraft } from "../messages/attachment-draft";
 import type {
@@ -89,6 +91,10 @@ vi.mock("../channel-navigation/solo-navigation", async (original) => ({
 }));
 
 composerDOMFixture();
+vi.mock("../relay/solo-admins", async (original) => ({
+  ...(await original<typeof import("../relay/solo-admins")>()),
+  ownedSoloAgents: vi.fn(),
+}));
 afterEach(cleanup);
 afterEach(() => regionNavigation.set(undefined));
 afterEach(() => {
@@ -97,7 +103,11 @@ afterEach(() => {
   delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
 });
 beforeEach(() => {
+  vi.mocked(ownedSoloAgents).mockImplementation(
+    async (_profiles, _viewer, keys) => new Set(keys),
+  );
   localStorage.clear();
+  forgetSoloModelPicks();
   Object.defineProperty(navigator, "locks", {
     configurable: true,
     value: { request: async (_name: string, run: () => unknown) => run() },
@@ -314,11 +324,59 @@ it("uses restored explicit mentions, not a separate picker", async () => {
     undefined,
     false,
     undefined,
+    { admins: ["b".repeat(64)] },
   );
   expect(test.channelWrites.addAgents).not.toHaveBeenCalled();
   expect(test.messages.send).toHaveBeenCalledWith(id, "@Outside agent Help", [
     "b".repeat(64),
   ]);
+});
+
+it.each([true, false])(
+  "applies verified ownership equally to workspace defaults (owned=%s)",
+  async (workspaceOwned) => {
+    const test = await projectSetup(["b".repeat(64)]);
+    const admins = workspaceOwned
+      ? ["a".repeat(64), "b".repeat(64)]
+      : ["a".repeat(64)];
+    vi.mocked(ownedSoloAgents).mockResolvedValueOnce(new Set(admins));
+    writeView(
+      "test",
+      "solo:project:work:new-draft",
+      taggedDraft("Use the workspace"),
+    );
+    render(
+      <SoloDraft
+        session={test.session}
+        scope="test"
+        projectId="work"
+        onStarted={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(test.messages.send).toHaveBeenCalledOnce());
+    expect(test.channelWrites.start.mock.calls[0]?.[2]).toEqual([
+      "a".repeat(64),
+      "b".repeat(64),
+    ]);
+    expect(startOptions(test)).toMatchObject({ admins });
+    expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["a".repeat(64)]);
+  },
+);
+
+it("sends to a shared opening agent without requesting Admin", async () => {
+  const test = setup();
+  vi.mocked(ownedSoloAgents).mockResolvedValueOnce(new Set());
+  writeView(
+    "test",
+    "solo:new-draft",
+    taggedDraft("Help with this", "b".repeat(64), "Outside agent"),
+  );
+  render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
+  await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(test.messages.send).toHaveBeenCalledOnce());
+  expect(startOptions(test)).toMatchObject({ admins: [] });
+  expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["b".repeat(64)]);
 });
 type User = ReturnType<typeof userEvent.setup>;
 it.each([
@@ -465,6 +523,7 @@ it("a refused start gives its prompt, files and settings back to a blank New cha
     undefined,
     true,
     undefined,
+    { admins: ["a".repeat(64)] },
   );
   expect(test.messages.send).toHaveBeenLastCalledWith(
     retry,
@@ -866,6 +925,7 @@ it("keeps the chosen agent through draft remount, first send, refused-start reco
     undefined,
     false,
     undefined,
+    { admins: ["b".repeat(64)] },
   );
   expect(test.messages.send).toHaveBeenLastCalledWith(retry, "Hello", [
     "b".repeat(64),
@@ -937,6 +997,128 @@ it("a refused start whose text names only a reference gives the pill's chosen ag
     [person],
     {},
   );
+});
+for (const [title, pick] of [
+  ["an emptied pill", "remove"],
+  ["a pick the text also tags", "pick"],
+] as const)
+  it(`a refused start gives back ${title}, so the retry reaches only the tagged agent`, async () => {
+    const test = setup(),
+      onStarted = vi.fn(),
+      onFailed = vi.fn(),
+      user = userEvent.setup();
+    const refuse = refusedStart(test);
+    const outside = "b".repeat(64);
+    writeView("test", "solo:new-draft", {
+      text: "Ask @Outside agent",
+      recipients: [
+        { pubkey: outside, name: "Outside agent", start: 4, end: 18 },
+      ],
+    });
+    const view = () => (
+      <SoloDraft
+        session={test.session}
+        scope="test"
+        extensions={withPill}
+        onStarted={onStarted}
+        onFailed={onFailed}
+      />
+    );
+    const first = render(view());
+    await waitFor(() =>
+      expect(sendingTo("Member agent, Outside agent")).toBeInTheDocument(),
+    );
+    if (pick === "remove")
+      await user.click(
+        screen.getByRole("button", {
+          name: `Remove agent Member agent ${"a".repeat(64)}`,
+        }),
+      );
+    else
+      await user.click(
+        screen.getByRole("button", { name: "Send to Outside agent" }),
+      );
+    expect(sendingTo("Outside agent")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+    const id = test.channelWrites.create.mock.calls[0]?.[0];
+    expect(test.messages.send).toHaveBeenLastCalledWith(
+      id,
+      "Ask @Outside agent",
+      [outside],
+    );
+    first.unmount();
+    render(view());
+    await refuse();
+    await waitFor(() =>
+      expect(onFailed).toHaveBeenCalledWith(
+        id,
+        expect.stringMatching(/\. Your message is back in New chat\.$/),
+      ),
+    );
+    expect(screen.getByRole("textbox")).toHaveTextContent("Ask @Outside agent");
+    await waitFor(() => expect(sendingTo("Outside agent")).toBeInTheDocument());
+    test.channelWrites.ready = Promise.resolve();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(2));
+    const retry = test.channelWrites.create.mock.calls[1]?.[0];
+    expect(test.messages.send).toHaveBeenLastCalledWith(
+      retry,
+      "Ask @Outside agent",
+      [outside],
+    );
+  });
+it("a refused start keeps an agent picked in New chat while it was starting", async () => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    onFailed = vi.fn(),
+    user = userEvent.setup();
+  const refuse = refusedStart(test);
+  const outside = "b".repeat(64);
+  writeView("test", "solo:new-draft", {
+    text: "Ask @Outside agent",
+    recipients: [{ pubkey: outside, name: "Outside agent", start: 4, end: 18 }],
+  });
+  const view = () => (
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      extensions={withPill}
+      onStarted={onStarted}
+      onFailed={onFailed}
+    />
+  );
+  const first = render(view());
+  await waitFor(() =>
+    expect(sendingTo("Member agent, Outside agent")).toBeInTheDocument(),
+  );
+  await user.click(
+    screen.getByRole("button", {
+      name: `Remove agent Member agent ${"a".repeat(64)}`,
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  first.unmount();
+  // While the start is pending, the cleared New chat gets a new pick.
+  render(view());
+  await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
+  await user.click(
+    screen.getByRole("button", { name: "Send to Outside agent" }),
+  );
+  expect(sendingTo("Outside agent")).toBeInTheDocument();
+  await refuse();
+  await waitFor(() =>
+    expect(onFailed).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringMatching(/\. Your message is back in New chat\.$/),
+    ),
+  );
+  expect(screen.getByRole("textbox")).toHaveTextContent("Ask @Outside agent");
+  // The newer pick stays; the refused start's emptied pill doesn't replace it.
+  expect(readView("test", "solo:new-draft:agents", null)).toEqual([
+    { pubkey: outside, name: "Outside agent" },
+  ]);
 });
 it("a pick after a refused start's agent comes back replaces it across remounts", async () => {
   const test = setup(),
@@ -1116,6 +1298,7 @@ it.each([true, false])(
       undefined,
       false,
       undefined,
+      { admins: ["a".repeat(64)] },
     );
     expect(test.messages.send).toHaveBeenCalledWith(
       id,
@@ -1184,7 +1367,7 @@ it.each([false, true])(
             ],
           }),
         },
-        soloPreferences: {
+        sidebarPreferences: {
           writable: true,
           refresh: async () => {},
           snapshot: () => ({
@@ -1231,6 +1414,37 @@ it.each([false, true])(
     }
   },
 );
+
+it("starts a chat begun from Favorites in its own draft and files it in Favorites", async () => {
+  const test = setup();
+  const setStar = vi.fn(async () => []);
+  Object.assign(test.session, {
+    sidebarPreferences: {
+      writable: true,
+      refresh: async () => {},
+      snapshot: () => ({
+        status: "ready",
+        data: { sections: [], assignments: {} },
+      }),
+      subscribe: () => () => {},
+      setStar,
+    },
+  });
+  writeView("test", "solo:starred:new-draft", taggedDraft("Favorite idea"));
+  const onStarted = vi.fn();
+  render(
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      starred
+      onStarted={onStarted}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  expect(setStar).toHaveBeenCalledWith(onStarted.mock.calls[0]?.[0], true);
+  expect(readView("test", "solo:starred:new-draft", null)).toBe("");
+});
 
 it("edits draft settings before creation, restores them, and applies Canvas once the chat starts", async () => {
   const test = setup();
@@ -1480,7 +1694,7 @@ it("opens and saves local draft settings in a fresh Solo project after a failed 
       .mockRejectedValueOnce(new Error("Settings unavailable"))
       .mockRejectedValueOnce(new Error("Settings unavailable"));
     Object.assign(f.session, {
-      soloPreferences: {
+      sidebarPreferences: {
         writable: true,
         refresh: refreshSolo,
         snapshot: () => ({
@@ -1612,7 +1826,7 @@ async function projectSetup(agents: string[] = []) {
   const saveCanvas = vi.fn(async () => {});
   const assign = vi.fn(async (_id: string, _sectionId?: string) => {});
   Object.assign(f.session, {
-    soloPreferences: {
+    sidebarPreferences: {
       writable: true,
       refresh: async () => {},
       snapshot: () => preferences,
@@ -1812,7 +2026,7 @@ it("`#` chooses New chat's workspace without leaving text, and Send files the ch
     screen.getByRole("button", { name: "Workspace: Other" }),
   ).toBeVisible();
   expect(screen.queryByRole("option")).toBeNull();
-  await user.type(input, "it");
+  await user.type(input, "it", { skipClick: true });
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(started).toHaveBeenCalledOnce());
   expect(f.assign).toHaveBeenCalledWith(expect.any(String), "other");
@@ -1992,7 +2206,7 @@ it.each([{ fields: { name: 7 } }, { fields: { name: "x".repeat(121) } }])(
     const refreshAgents = vi.fn(async () => {});
     Object.assign(h.session, {
       channelKit: { refresh: refreshSetup },
-      soloPreferences: {
+      sidebarPreferences: {
         refresh: refreshPreferences,
         snapshot: () => ({
           data: { sections: [{ id: "work", name: "Work" }] },
@@ -2143,6 +2357,7 @@ it.each([false, true])(
       authority.pubkey,
       undefined,
       true,
+      { sign, publish },
     );
     const agent = { pubkey: viewer.pubkey, name: "Viewer", managed: true };
     const eligible = {
@@ -2264,6 +2479,9 @@ it.each(["remember", "off"])(
       await waitFor(() => expect(started).toHaveBeenCalledOnce());
       expect(f.messages.send).toHaveBeenCalledOnce();
       expect(f.channelWrites.create).toHaveBeenCalledOnce();
+      expect((f.channelWrites.start.mock.calls[0] as unknown[])[6]).toEqual({
+        admins: recipients.map((recipient) => recipient.pubkey),
+      });
       const id = started.mock.calls[0]?.[0];
       expect(readView("first-followup", `draft:${id}`, null)).toEqual({
         text: "",
@@ -3444,6 +3662,7 @@ it("shows an editable ordinary source link and sends it to the pill's default ag
     undefined,
     false,
     undefined,
+    { admins: ["a".repeat(64)] },
   );
   expect(t.messages.send).toHaveBeenCalledWith(
     id,
@@ -3643,6 +3862,7 @@ function soloDraftWithInventory(
         undefined,
         false,
         undefined,
+        { admins: [aaron.pubkey] },
       );
       expect(test.messages.send).toHaveBeenCalledWith(id, "@Aaron hi", [
         aaron.pubkey,
@@ -3730,6 +3950,100 @@ it("does not start a named Solo chat from a file alone", async () => {
 
 const REGION = "buzz.region:example:tasks";
 const regionBinding = { scope: "test", viewer: "f".repeat(64), incarnation: 1 };
+it("updates the region draft breadcrumb from the chosen workspace and original context", async () => {
+  const test = await projectSetup();
+  const user = userEvent.setup();
+  const draft = { key: "item:42", context: { parent: "item:42" } };
+  let parent = "Parent";
+  let enabled = true;
+  const draftHeader = vi.fn<NonNullable<SoloRegionSource["draftHeader"]>>(
+    (_binding, input) =>
+      enabled
+        ? ["Solo", input.workspace ?? "Unfiled", parent, "New subtask"]
+        : [],
+  );
+  const source = { draftHeader };
+  regionNavigation.set({ source, binding: regionBinding });
+  render(
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      region={REGION}
+      projectId="work"
+      draft={draft}
+      onStarted={vi.fn()}
+    />,
+  );
+  expect(
+    screen.getByRole("heading", { name: "Solo › work › Parent › New subtask" }),
+  ).toBeVisible();
+  await user.type(screen.getByRole("textbox"), "Keep this brief");
+  await user.click(screen.getByRole("button", { name: "Workspace: Work" }));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Other" }));
+  expect(
+    screen.getByRole("heading", {
+      name: "Solo › other › Parent › New subtask",
+    }),
+  ).toBeVisible();
+  expect(draftHeader).toHaveBeenLastCalledWith(regionBinding, {
+    workspace: "other",
+    draft,
+  });
+  parent = "Renamed parent";
+  act(() => regionNavigation.set({ source, binding: regionBinding }));
+  expect(
+    screen.getByRole("heading", {
+      name: "Solo › other › Renamed parent › New subtask",
+    }),
+  ).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: "Chat settings and draft location" }),
+  );
+  const settings = await screen.findByRole("dialog");
+  expect(
+    within(settings).getByText("Solo › other › Renamed parent › New subtask"),
+  ).toBeVisible();
+  enabled = false;
+  act(() => regionNavigation.set({ source, binding: regionBinding }));
+  expect(
+    within(settings).queryByText("Solo › other › Renamed parent › New subtask"),
+  ).not.toBeInTheDocument();
+  await user.click(within(settings).getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("heading", { name: "New chat" })).toBeVisible();
+  expect(screen.getByRole("textbox")).toHaveTextContent("Keep this brief");
+});
+
+it.each(["throws", "invalid labels"])(
+  "keeps the native draft usable when its breadcrumb %s",
+  async (failure) => {
+    const test = await projectSetup();
+    regionNavigation.set({
+      source: {
+        draftHeader: () => {
+          if (failure === "throws") throw new Error("Unavailable");
+          return ["x".repeat(161)];
+        },
+      },
+      binding: regionBinding,
+    });
+    render(
+      <SoloDraft
+        session={test.session}
+        scope="test"
+        region={REGION}
+        onStarted={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "New chat" })).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "draft location is unavailable",
+    );
+    expect(screen.getByRole("button", { name: "Chat settings" })).toBeEnabled();
+    await userEvent.setup().type(screen.getByRole("textbox"), "Still editable");
+    expect(screen.getByRole("textbox")).toHaveTextContent("Still editable");
+  },
+);
+
 const startOptions = (test: ReturnType<typeof setup>) =>
   (test.channelWrites.start.mock.calls[0] as unknown[] | undefined)?.[6];
 it.each([false, true])(
@@ -3796,6 +4110,9 @@ it.each([false, true])(
     expect(test.channelWrites.start.mock.calls[0]?.[2]).toEqual(
       prepareStart.mock.calls[0]?.[1].members,
     );
+    expect(startOptions(test)).toMatchObject({
+      admins: ["a".repeat(64), "b".repeat(64)],
+    });
     expect(test.messages.send.mock.calls[0]?.[0]).toBe(
       prepareStart.mock.calls[0]?.[1].channelId,
     );
@@ -3985,7 +4302,10 @@ it("a region's New chat starts a labeled chat its source can find, without filin
   await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
   const id = test.channelWrites.create.mock.calls[0]?.[0] ?? "";
   // Unguarded, so the Outbox replays it after a restart like any New chat.
-  expect(startOptions(test)).toEqual({ labels: [REGION] });
+  expect(startOptions(test)).toEqual({
+    admins: ["a".repeat(64)],
+    labels: [REGION],
+  });
   expect(readView("test", regionStartKey(id), null)).toEqual({
     region: REGION,
     workspace: "work",

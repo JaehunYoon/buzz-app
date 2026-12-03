@@ -1,5 +1,12 @@
 import { useProfileGeneration } from "../../features/relay/react";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
 import type { RelaySession } from "../../features/relay/session";
 import { useIdentityNames } from "../../features/identity-names/react";
@@ -11,6 +18,7 @@ import { formatPublicKey } from "../../shared/identity/public-key";
 import { PROFILE_CACHE_BASE } from "../../features/relay/budget";
 
 const noMembers: readonly string[] = [];
+const shown = 3;
 
 /** Preview people in channels/DMs and participating agents in Solo chats. */
 export function ChannelMemberAvatars({
@@ -31,32 +39,63 @@ export function ChannelMemberAvatars({
     session.agentChoices.snapshot,
   );
   const resolveName = useIdentityNames(session.names);
-  const members =
-    useHeaderChannel(
-      session.channels,
-      channelId,
-      (channel) => channel?.members,
-    ) ?? noMembers;
+  const roster = useHeaderChannel(
+    session.channels,
+    channelId,
+    (channel) => channel?.members,
+  );
+  const members = roster ?? noMembers;
   // Separate selections of stable primitives avoid a memoized members/solo tuple.
   const solo = useHeaderChannel(
     session.channels,
     channelId,
     (channel) => channel?.channelType === "solo",
   );
-  const memberKey = useMemo(() => members.join(":"), [members]);
+  // Three avatars need no more than the base cache. An open channel reserves
+  // room for its whole roster, but only the mention menu reads all of it.
+  const memberKey = useMemo(
+    () => roster?.slice(0, PROFILE_CACHE_BASE).join(":"),
+    [roster],
+  );
   const profileGeneration = useProfileGeneration(session.profiles);
+  const lastRequest = useRef<{
+    session: RelaySession;
+    channelId: string;
+    profileGeneration: number;
+    memberKey: string | undefined;
+  }>(undefined);
   useEffect(() => {
-    void profileGeneration;
-    // Three avatars need no more than the base cache. An open channel reserves
-    // room for its whole roster, but only the mention menu reads all of it.
-    if (memberKey)
+    const previous = lastRequest.current;
+    lastRequest.current = { session, channelId, profileGeneration, memberKey };
+    if (!memberKey) return;
+
+    const candidates = memberKey.split(":");
+    // A roster update reaches every open header. Delay the new candidates so
+    // the header doesn't promote the live notice's profile and status batch.
+    const sameDirectory =
+      previous?.session === session &&
+      previous.channelId === channelId &&
+      previous.profileGeneration === profileGeneration;
+    const previousKey = sameDirectory ? previous.memberKey : undefined;
+    const priorCandidates = new Set(previousKey?.split(":"));
+    const wanted = candidates.filter((id) => !priorCandidates.has(id));
+    if (wanted.length)
       void session.profiles
-        .ensure(memberKey.split(":").slice(0, PROFILE_CACHE_BASE), "background")
+        .ensure(
+          wanted,
+          "background",
+          previousKey === undefined ? undefined : { live: true },
+        )
         .catch(() => {});
-  }, [session, memberKey, profileGeneration]);
+  }, [session, channelId, memberKey, profileGeneration]);
   const agents = useMemo(
     () => new Map(choices.identities.map((agent) => [agent.pubkey, agent])),
     [choices],
+  );
+  // What the preview shows: relay artwork, else a library agent's avatar.
+  const picture = useCallback(
+    (id: string) => profiles.get(id)?.picture ?? agents.get(id)?.avatar,
+    [profiles, agents],
   );
   const preview = useMemo(
     () =>
@@ -67,13 +106,21 @@ export function ChannelMemberAvatars({
             : !agents.has(id) && !profiles.get(id)?.isAgent,
         )
         // Prefer recognizable photos over key-only placeholders.
-        .sort(
-          (a, b) =>
-            Number(!!profiles.get(b)?.picture) -
-            Number(!!profiles.get(a)?.picture),
-        ),
-    [members, solo, agents, profiles],
+        .sort((a, b) => Number(!!picture(b)) - Number(!!picture(a))),
+    [members, solo, agents, profiles, picture],
   );
+  // Shown members with a photo keep their slot for this mount, so a profile
+  // arriving later fills an unknown slot instead of re-sorting the preview.
+  // Only a held member who leaves or no longer qualifies is replaced.
+  const pictured = (id: string) => !!picture(id);
+  const [held, setHeld] = useState(() =>
+    preview.slice(0, shown).filter(pictured),
+  );
+  const kept = held.filter((id) => preview.includes(id) && pictured(id));
+  const ordered = [...kept, ...preview.filter((id) => !kept.includes(id))];
+  const front = ordered.slice(0, shown);
+  const nextHeld = front.filter(pictured);
+  if (nextHeld.join(":") !== held.join(":")) setHeld(nextHeld);
   if (!preview.length) {
     const Icon = solo ? RobotIcon : UsersIcon;
     return (
@@ -86,12 +133,11 @@ export function ChannelMemberAvatars({
       />
     );
   }
-  const shown = 3;
   return (
     <AvatarStack
       size="small"
       max={shown}
-      items={preview.map((id, index) =>
+      items={ordered.map((id, index) =>
         // Members past the shown ones only count.
         index < shown
           ? {
@@ -103,10 +149,7 @@ export function ChannelMemberAvatars({
                   formatPublicKey(id) ??
                   "Member",
               ),
-              src: avatarMedia(
-                profiles.get(id)?.picture ?? agents.get(id)?.avatar,
-                session.media,
-              ),
+              src: avatarMedia(picture(id), session.media),
               shape: solo ? "squircle" : "circle",
             }
           : { id, name: "", shape: solo ? "squircle" : "circle" },

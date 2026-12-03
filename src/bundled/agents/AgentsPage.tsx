@@ -130,7 +130,10 @@ import { SplitButton } from "../../shared/design-system/ui/SplitButton";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
-import { publicKeyLabels } from "../../shared/identity/public-key";
+import {
+  canonicalPublicKey,
+  publicKeyLabels,
+} from "../../shared/identity/public-key";
 import { readView, writeView } from "../../shared/view-state";
 import {
   agentCardRoute,
@@ -486,8 +489,8 @@ export function AgentsPage({
   };
   // Read as a team's visit arrives, or as a held leave runs, not a reason
   // to apply them again.
-  const leave = useRef({ browse, editingTeam, editTeam });
-  leave.current = { browse, editingTeam, editTeam };
+  const leave = useRef({ browse, editingTeam, editTeam, selectedKey, unsaved });
+  leave.current = { browse, editingTeam, editTeam, selectedKey, unsaved };
   useEffect(() => {
     if (!routedEntry) return;
     const { browse, editingTeam } = leave.current;
@@ -508,8 +511,12 @@ export function AgentsPage({
     });
   }, [routedTeam, routedEntry]);
   useEffect(() => {
-    // Back to an agent's visit leaves a busy team editor open too.
+    // Back to an agent's visit leaves a busy team editor open too, and
+    // another agent's visit leaves a running save or restart open, so its
+    // failure still shows.
     if (!routedAgent || !routedEntry || teamBusy.current) return;
+    const { selectedKey, unsaved } = leave.current;
+    if (unsaved.saving && routedAgent !== selectedKey) return;
     setEditingTeam(undefined);
     setSharedSelection(undefined);
     setTab("yours");
@@ -884,7 +891,7 @@ export function AgentsPage({
         }
       >
         <div className={styles.main}>
-          <Panel aria-label="Agents">
+          <Panel flat aria-label="Agents">
             <div className="flex h-full min-h-0 flex-col">
               <PanelHeader
                 title={
@@ -911,7 +918,7 @@ export function AgentsPage({
         {shared && tab === "marketplace" && (
           <aside className={styles.side}>
             {split.handle}
-            <Panel aria-label="Shared agent profile">
+            <Panel flat aria-label="Shared agent profile">
               <PanelWorkspace
                 value={shared.agent.id}
                 select={() => {}}
@@ -945,7 +952,7 @@ export function AgentsPage({
             hidden={tab !== "yours"}
           >
             {split.handle}
-            <Panel aria-label="Agent profile">
+            <Panel flat aria-label="Agent profile">
               <PanelWorkspace
                 focusOnMount={false}
                 adoptSelection={selected.pubkey}
@@ -1506,9 +1513,9 @@ function InventoryCard({
       )}
       <MenuItem
         onClick={() => {
-          void writeClipboardText(agent.pubkey).catch((reason) =>
-            setError(message(reason)),
-          );
+          void writeClipboardText(
+            canonicalPublicKey(agent.pubkey) ?? agent.pubkey,
+          ).catch((reason) => setError(message(reason)));
         }}
       >
         Copy public key
@@ -1706,7 +1713,7 @@ function AgentPeek({
       ) : (
         <>
           <p className="m-0 text-body-sm text-secondary">
-            Its provider made it, but its setup did not finish.
+            This agent was created, but setup didn&apos;t finish.
           </p>
           <Button
             variant="primary"

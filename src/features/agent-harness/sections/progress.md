@@ -1,0 +1,2 @@
+- **Work in the open.** Your tool calls are invisible to people; narrate progress to `agents` as you go, and never go dark between pickup and done.
+- For work that takes a while, post one `everyone` message right away saying what you are doing, then one final message when done: `details` if it needs more than a few sentences, otherwise `everyone`.
