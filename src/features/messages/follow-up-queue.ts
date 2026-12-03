@@ -119,10 +119,12 @@ function createQueue(session: RelaySession) {
    * the original queued here, and other windows still won't send it.
    */
   const ownMarks = new Set<string>();
-  /** Clears this window's leftover edit mark; call under the row's lock. */
+  /** Clears this window's leftover edit mark; call under the row's lock.
+   * It is forgotten only once storage is read and shows no mark: a failed
+   * read or write keeps it for the next try. */
   function clearOwnMark(id: string) {
     if (!storage || !ownMarks.has(id) || gateOwned.has(id)) return;
-    if (storage.isSending(id)) storage.sending(id, false);
+    if (storage.state(id) === "sending") storage.sending(id, false);
     ownMarks.delete(id);
   }
   /** The saved row is marked handed off by something other than this

@@ -5381,3 +5381,97 @@ it("shows a recoverable error while storage still fails after a cancelled edit, 
   await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
   expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
 });
+
+it("keeps a cancelled edit's recovery when its row can't be read during the cancel", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const setItem = Storage.prototype.setItem;
+  const getItem = Storage.prototype.getItem;
+  let writes = false;
+  let reads = false;
+  const writeFault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey && writes) throw new Error("Transient write failure");
+      return setItem.call(this, key, value);
+    });
+  const readFault = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (key === rowKey && reads) throw new Error("Transient read failure");
+      return getItem.call(this, key);
+    });
+  try {
+    await expect(
+      edit.save("Edited version", () => {
+        writes = true;
+        return { refuse: "Not in this chat." };
+      }),
+    ).rejects.toThrow();
+    // The row can't be read while the cancel tries to clear its mark.
+    reads = true;
+    edit.cancel();
+    await followUpStorage(scope).lock(id, async () => {});
+  } finally {
+    readFault.mockRestore();
+    writeFault.mockRestore();
+  }
+  expect(followUpStorage(scope).load()[0]?.sending).toBe(true);
+  h.finish();
+  await releasesSettled(scope);
+  if (!h.send.mock.calls.length) h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+});
+
+it("recovers a refused edit after a transient read error while cancelling", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const storage = followUpStorage(scope);
+  const edit = h.queue.edit(id);
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const write = Storage.prototype.setItem;
+  let failRollback = false;
+  const outage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key && failRollback)
+        throw new Error("queue write unavailable");
+      return write.call(this, name, value);
+    });
+  try {
+    await expect(
+      edit.save("An edit", () => {
+        failRollback = true;
+        return { refuse: "Refused." };
+      }),
+    ).rejects.toThrow();
+  } finally {
+    outage.mockRestore();
+  }
+  expect(storage.isSending(id)).toBe(true);
+  const read = Storage.prototype.getItem;
+  let failedRead = false;
+  const unavailable = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, name: string) {
+      if (name === key && !failedRead) {
+        failedRead = true;
+        throw new Error("queue read unavailable");
+      }
+      return read.call(this, name);
+    });
+  try {
+    edit.cancel();
+    await storage.lock(id, async () => {});
+  } finally {
+    unavailable.mockRestore();
+  }
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+});
