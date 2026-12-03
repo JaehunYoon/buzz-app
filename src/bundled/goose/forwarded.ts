@@ -159,6 +159,10 @@ export async function forwardedTurn(
         open.send(text, turn.activity, turn.model, turn.effort, turn.kept),
         halt.signal,
       );
+      // A final send settles the turn before goose has the send's result:
+      // cancelled or stopped sooner, goose saves that call as interrupted,
+      // or not at all, and the next turn answers it again.
+      if (result.ok) await ended(open, halt.signal);
       const failure = await abortable(children.settled(), halt.signal);
       if (!result.ok) return result;
       return failure === undefined ? result : { ok: false, error: failure };
@@ -204,6 +208,19 @@ export async function forwardedTurn(
 }
 
 const noop = () => {};
+
+/** Resolves once `session`'s turn has ended, `signal` aborts, or
+ * `STOP_TIMEOUT_MS` have passed, whichever is first; retirement then
+ * interrupts whatever still runs. */
+async function ended(session: AcpSession, signal: AbortSignal) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+  });
+  await abortable(Promise.race([session.idle(), timeout]), signal)
+    .catch(noop)
+    .finally(() => clearTimeout(timer));
+}
 
 /** The bearer every forwarded goose sends: a fixed value, not a secret.
  * goose's Databricks provider needs one to send anything; without one it

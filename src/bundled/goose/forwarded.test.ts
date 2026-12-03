@@ -14,6 +14,7 @@ import {
   NOT_KEPT,
   NOT_STOPPED,
 } from "./forwarded";
+import { STOP_TIMEOUT_MS } from "../../features/agent-harness/acp/process";
 import { GooseProcess, type ToolServer } from "./goose";
 import { fakeSpawn, flush } from "./goose-testing";
 
@@ -406,6 +407,52 @@ describe("a forwarded goose turn", () => {
     expect(goose?.closed).toEqual(["session-1"]);
     expect(goose?.killed).toBe(true);
     expect(native.value.close).toHaveBeenCalledOnce();
+  });
+
+  it("retires after a final send only once goose has its result and ended the turn", async () => {
+    const { fake, run } = setup({ hold: true });
+    const turn = run();
+    while (!fake.geese[0]?.turns.length) await flush();
+    const [goose] = fake.geese;
+    await goose?.mcp("session-1", "tools/call", {
+      name: "send",
+      arguments: { content: "hi", final: true },
+      _meta: { "agent-tool-call-request-id": "t1" },
+    });
+    await flush();
+    // Cancelled or stopped now, goose would save the send as interrupted.
+    expect(goose?.cancelled).toEqual([]);
+    expect(goose?.killed).toBe(false);
+    goose?.update("session-1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await expect(turn).resolves.toEqual({ ok: true, answered: true });
+    expect(goose?.cancelled[0]).toBe("session-1");
+    expect(goose?.killed).toBe(true);
+  });
+
+  it("retires after a final send whose result goose never reports", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fake, run } = setup({ hold: true });
+      const turn = run();
+      while (!fake.geese[0]?.turns.length) await vi.advanceTimersByTimeAsync(0);
+      const [goose] = fake.geese;
+      await goose?.mcp("session-1", "tools/call", {
+        name: "send",
+        arguments: { content: "hi", final: true },
+        _meta: { "agent-tool-call-request-id": "t1" },
+      });
+      await vi.advanceTimersByTimeAsync(STOP_TIMEOUT_MS - 1);
+      expect(goose?.cancelled).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(turn).resolves.toEqual({ ok: true, answered: true });
+      expect(goose?.killed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails with the route change when the generation is revoked mid-prompt, whatever the prompt then says", async () => {
