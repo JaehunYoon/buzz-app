@@ -4136,6 +4136,51 @@ it("remembers an import declined with Just send once the question is asked in So
   expect(screen.queryByRole("dialog", { name: "Import Honey?" })).toBeNull();
 });
 
+const soloChatsCreated = (
+  w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>,
+) => w.h.sign.mock.calls.filter(([event]) => event.kind === 9007).length;
+it("asks in a Solo chat only when the outbox has room for the chat and its question, so no empty chat is made", async () => {
+  const w = await mountViewingOnlyHoney({
+    // The filler is refused and stays in the outbox, keeping its slots.
+    publish: async (event) => {
+      if (event.content.startsWith("filler"))
+        throw new PublishRejected("restricted: filler");
+    },
+  });
+  const { outbox } = w.h.owner.session;
+  await outbox?.ready();
+  const filler = Array.from({ length: 255 }, (_, index) =>
+    outbox?.send({
+      kind: 9,
+      content: `filler ${index}`,
+      tags: [["h", "channel"]],
+    }),
+  );
+  const chats = () =>
+    w.h.owner.session.channels
+      .list()
+      .channels.filter((chat) => chat.channelType === "solo");
+  // One slot is left: enough for the chat's create or for its question, not
+  // both. Nothing is made, and the draft is kept with the reason.
+  await w.ask("are we still on for Thursday?");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Too many outstanding operations",
+  );
+  await act(async () => {});
+  expect(chats()).toEqual([]);
+  expect(soloChatsCreated(w)).toBe(0);
+  expect(w.question()).toBeUndefined();
+  expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
+  // With room for both, one chat is made and the question goes into it.
+  await outbox?.dismiss(filler[0] ?? "");
+  fireEvent.click(w.h.send());
+  await w.choose();
+  await act(async () => {});
+  await waitFor(() => expect(w.question()).toBeDefined());
+  expect(chats()).toHaveLength(1);
+  expect(soloChatsCreated(w)).toBe(1);
+});
+
 describe("a Solo question the relay refused to start a chat for", () => {
   const refusing = () => {
     const refusal = deferred<void>();

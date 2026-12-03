@@ -53,7 +53,7 @@ export type OutgoingEvent = Readonly<{
    * device, being asked to wait, or going unanswered. */
   refused?: true | undefined;
 }>;
-type OutboxInput = Pick<EventTemplate, "kind" | "content" | "tags"> & {
+export type OutboxInput = Pick<EventTemplate, "kind" | "content" | "tags"> & {
   /** NIP-AP: created_at of the newest observed head this event replaces. */
   supersedes?: number;
 };
@@ -102,7 +102,14 @@ export interface Outbox {
    * nothing: a caller that must hand work over before sending (a Solo ask's
    * gate) first learns that the send can be admitted. Older hosts may omit
    * this method. */
-  check?(input: OutboxInput, recovery?: OutboxRecovery): void;
+  check?(
+    input: OutboxInput,
+    recovery?: OutboxRecovery,
+    /** Commands queued right after `input`, in order: each is checked as if
+     * everything before it were already queued, so one slot or one allowance
+     * that fits either alone but not both is refused. */
+    behind?: readonly OutboxInput[],
+  ): void;
   /** `send`, but each delivery attempt in this window calls `hold` with the
    * event's id after signing and publishes only once it resolves. Only this
    * event waits, and it uses no delivery slot meanwhile. The wait counts toward
@@ -935,12 +942,15 @@ export function createOutbox(
       hold,
       retiring = [],
       check = false,
+      ahead = [],
     }: {
       replacing?: string;
       hold?: (id: string) => Promise<void>;
       retiring?: readonly string[];
       /** Run every admission check, then stop before anything is queued. */
       check?: boolean;
+      /** What a check treats as already queued before this command. */
+      ahead?: readonly OutgoingEvent[];
     } = {},
   ) {
     const retired = new Set(retiring);
@@ -959,6 +969,7 @@ export function createOutbox(
     const kept = [
       ...snapshot.filter((item) => !retired.has(item.event.id)),
       ...new Set(swaps.values()),
+      ...ahead,
     ];
     if (active && !active())
       throw new DOMException("Channel addition cancelled", "AbortError");
@@ -1074,7 +1085,7 @@ export function createOutbox(
       ...(hold ? { held: true as const } : {}),
     });
     admit([...kept, operation], event.kind);
-    if (check) return { id: event.id, persisted: Promise.resolve() };
+    if (check) return { id: event.id, persisted: Promise.resolve(), operation };
     if (active) admissionGates.set(event.id, active);
     if (hold) sendHolds.set(event.id, hold);
     captureSend(event);
@@ -1110,7 +1121,7 @@ export function createOutbox(
         () => {},
       );
     else schedule(event.id, intent);
-    return { id: event.id, persisted: intent };
+    return { id: event.id, persisted: intent, operation };
   }
   async function withRecovery(
     id: string,
@@ -1381,8 +1392,19 @@ export function createOutbox(
       recovery?: OutboxRecovery,
       active?: () => boolean,
     ) => enqueue(input, recovery, active).id,
-    check: (input: OutboxInput, recovery?: OutboxRecovery) => {
-      enqueue(input, recovery, undefined, { check: true });
+    check: (
+      input: OutboxInput,
+      recovery?: OutboxRecovery,
+      behind: readonly OutboxInput[] = [],
+    ) => {
+      const ahead: OutgoingEvent[] = [];
+      for (const [index, next] of [input, ...behind].entries())
+        ahead.push(
+          enqueue(next, index ? undefined : recovery, undefined, {
+            check: true,
+            ahead,
+          }).operation,
+        );
     },
     sendHeld: (
       input: OutboxInput,

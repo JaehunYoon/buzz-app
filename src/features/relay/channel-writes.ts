@@ -2,7 +2,7 @@ import { canonicalDetailsName } from "./channel-details-protocol";
 import { exactLifecycleTag } from "./channel-lifecycle-protocol";
 import { channelIdentityUnsupported, channelLabelTags } from "./channel-labels";
 import { SOLO_NAMED_LABEL, SOLO_LABEL } from "../solo/labels";
-import type { Outbox, OutboxRecovery } from "./outbox";
+import type { Outbox, OutboxInput, OutboxRecovery } from "./outbox";
 import type { RelayWriter } from "./transport";
 import {
   promoteSoloAdmins,
@@ -806,8 +806,9 @@ export function createChannelWrites(
       labels: readonly string[] = [],
       recovery?: OutboxRecovery,
       description?: string,
-      /** Only check that the create could be queued now; queue nothing. */
-      check = false,
+      /** Only check that the create could be queued now, with these commands
+       * queued right behind it; queue nothing. */
+      check: readonly OutboxInput[] | false = false,
     ) {
       writer();
       identifier(id);
@@ -844,14 +845,17 @@ export function createChannelWrites(
         ],
       };
       if (check) {
-        writer().check?.(input, recovery);
+        writer().check?.(input, recovery, check);
         return "";
       }
       return writer().send(input, recovery, active);
     },
     /** Throws what `start` would throw for these arguments right now, and
      * starts nothing, so work that can't be taken back can be handed over
-     * knowing the chat can be started. */
+     * knowing the chat can be started. `behind` are the commands that will be
+     * queued right after the create (the chat's first message): the chat is
+     * startable only if they are admitted too, so it is never made without
+     * them. */
     canStart(
       id: string,
       title: string,
@@ -863,6 +867,7 @@ export function createChannelWrites(
         admins?: readonly string[];
         about?: string;
       },
+      behind: readonly OutboxInput[] = [],
     ) {
       const recovery = soloAdminRecovery(id, members, options?.admins);
       if (recovery && (!adminWriter || !relayAuthor))
@@ -877,7 +882,7 @@ export function createChannelWrites(
         options?.labels,
         recovery,
         options?.about,
-        true,
+        behind,
       );
     },
     /** Starts a Solo chat whose create names its `members`. It lists at once

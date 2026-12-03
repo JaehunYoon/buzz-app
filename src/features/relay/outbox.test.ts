@@ -1444,6 +1444,11 @@ it("checks that a send would be admitted without queueing it", async () => {
   expect(h.outbox.snapshot()).toHaveLength(255);
   // Room again: the check passes and queues nothing.
   h.outbox.check?.(input);
+  // One slot fits either command, not both: a check with a command behind it
+  // counts the room for the two together.
+  expect(() => h.outbox.check?.(input, undefined, [input])).toThrow(
+    "Too many outstanding operations",
+  );
   await flush();
   expect(h.outbox.snapshot()).toHaveLength(255);
   expect(h.publications).toHaveLength(0);

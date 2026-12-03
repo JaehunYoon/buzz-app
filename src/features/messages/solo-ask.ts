@@ -316,6 +316,10 @@ export function askInSolo(
   // a closed connection, a name the relay won't take) is checked before the
   // gate is asked, and a failure throws with nothing handed over and the
   // draft kept.
+  // The question goes out right behind the chat's create, so both are
+  // admitted together or the ask stops here: with room for only one, the chat
+  // would be made and the question refused, leaving an empty chat beside an
+  // error and a kept draft.
   if (!existing)
     session.channelWrites.canStart(
       channelId,
@@ -324,6 +328,18 @@ export function askInSolo(
       chatLifetime,
       true,
       chatOptions,
+      [
+        signMessageTokens(ask.tokens ?? [], () =>
+          session.messages.sendInput(
+            channelId,
+            text,
+            [ask.agent.pubkey],
+            [],
+            [],
+            picks,
+          ),
+        ),
+      ],
     );
   // A source channel id a label can't hold is saved before the chat starts.
   if (!existing && !label && !writeView(session.scope, key, channelId))

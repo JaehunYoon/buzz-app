@@ -90,7 +90,14 @@ function fakeSession({
       canStart,
       starting: (id: string) => starts.get(id),
     },
-    messages: { send },
+    messages: {
+      send,
+      sendInput: (_channel: string, content: string) => ({
+        kind: 9,
+        content,
+        tags: [],
+      }),
+    },
     outbox: { snapshot: () => queued, observeDismiss: () => () => {} },
     channelDetails: { snapshot: (id: string) => attempts.get(id) },
   } as unknown as Parameters<typeof askInSolo>[0];
