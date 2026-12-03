@@ -176,11 +176,13 @@ doesn't call `controlAttention()`, so turning Watching off still turns
 Attention off for every agent. While a timer can't run, its row says it is
 paused, and a timer paused on its own in the Attention tab says to turn the
 switch off and on again to restart it. A check-in whose Interest or timer was
-deleted shows **Remove** for what is left. After a sleep a timer runs once, not
-once for each missed run. Dreaming is armed at the latest 03:00 here, so
-its first run is the next 03:00; after each run Attention schedules the next
-one a day later, so a run made late by a sleep moves later until the timer is
-turned off and on again. Each check-in is a feature in `features.ts`, so
+deleted shows **Remove** for what is left. Turning it on again keeps an
+Interest whose timer alone was deleted as it is, steps, version and pause too,
+and recreates only the timer, disabled if the Interest is paused. After a sleep
+a timer runs once, not once for each missed run. Dreaming is armed at the
+latest 03:00 here, so its first run is the next 03:00; after each run Attention
+schedules the next one a day later, so a run made late by a sleep moves later
+until the timer is turned off and on again. Each check-in is a feature in `features.ts`, so
 another kind is one more entry.
 
 **Upgrading from Every hour.** Earlier versions had one check-in, `Every hour`:

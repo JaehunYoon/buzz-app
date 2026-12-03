@@ -50,6 +50,7 @@ import {
   restartFeature,
   restoreFeature,
   saveFeature,
+  survivingInterest,
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
 import { liveInterest, Receipts, record } from "./updates";
@@ -412,11 +413,14 @@ function FeatureSwitch({
               AbortSignal.timeout(30_000),
             )
           : undefined;
+      // An Interest whose timer alone was deleted is kept as it is, so On
+      // saves no version of it.
+      const kept = on && survivingInterest(agent, feature);
       await saveFeature(agents, agent, feature, on, {
         ...(channel && { channel }),
       });
       // Turning it on accepts the version it saves.
-      if (on && feature.timer?.marked)
+      if (on && !kept && feature.timer?.marked)
         record(receipts, feature, "on", null, {
           type: "interest",
           instructions: interestText(feature),

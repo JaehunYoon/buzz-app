@@ -2032,3 +2032,61 @@ it("offers nothing to do to a Dreaming a newer Buzz set, not even Undo", async (
   expect(screen.queryByRole("button", { name: /Review|Undo/ })).toBeNull();
   expect(save).toHaveBeenCalledTimes(1);
 });
+
+it("recreates only the timer when On finds Dreaming's Interest without it, keeping the Interest whole", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const { agents, save } = host();
+  const Tab = bestieTab(relay, agents, navigation, settingsCards).component;
+  /** Ada after her Dreaming timer alone was deleted in Attention. */
+  const timerGone = (value: object) => {
+    const { [DREAM_TIMER]: _, ...attention } = dreaming("").attention;
+    return {
+      ...dreaming(""),
+      attention: {
+        ...attention,
+        [DREAM]: { slug: DREAM, value, modifiedAt: 1 },
+      },
+    } as unknown as Agent;
+  };
+  const newer =
+    "<!-- buzz:bestie/dream.nightly v4 -->\nSteps from a newer Buzz.\n<!-- /buzz:bestie/dream.nightly -->";
+  for (const [label, value, enabled] of [
+    [
+      "custom",
+      { type: "interest", instructions: `${dreamV2}\n\n${ownLines}` },
+      true,
+    ],
+    ["newer", { type: "interest", instructions: newer }, true],
+    [
+      "paused",
+      { type: "interest", instructions: interestText(dream), paused: true },
+      false,
+    ],
+  ] as const) {
+    save.mockClear();
+    localStorage.clear();
+    const agent = timerGone(value);
+    const { unmount } = render(<Tab agent={agent} />);
+    const nightly = screen.getByRole("switch", { name: "Dreaming" });
+    expect(nightly, label).not.toBeChecked();
+    await user.click(nightly);
+    expect(save, label).toHaveBeenCalledTimes(1);
+    const [key, change] = save.mock.calls[0] ?? [];
+    expect(key).toBe(ada.key);
+    // The timer only, and only while the Interest is still the one shown.
+    expect(Object.keys(change?.attention ?? {}), label).toEqual([DREAM_TIMER]);
+    expect(change?.attention?.[DREAM_TIMER], label).toMatchObject({
+      type: "timer",
+      interest_id: "bestie-dream",
+      channel: DM,
+      enabled,
+    });
+    expect(change?.attentionExpected, label).toEqual({
+      [DREAM]: agent.attention[DREAM],
+    });
+    // Nothing was replaced, so there is nothing to undo.
+    expect(new Receipts(SCOPE, ada.key).list(dream.id), label).toEqual([]);
+    unmount();
+  }
+});

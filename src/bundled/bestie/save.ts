@@ -161,7 +161,10 @@ function featureAttention(
  * leaves reads as off, which turning it either way finishes. On refuses a
  * section edited by hand: Restore puts it back first. Once `signal` aborts,
  * the instructions aren't saved. With `paused`, On saves its Interest paused
- * and its timer disabled, as Attention pauses them. */
+ * and its timer disabled, as Attention pauses them. An Interest left without
+ * its timer is kept as it is, steps, version and pause too: On recreates only
+ * the timer, disabled if that Interest is paused, and only if the Interest
+ * is still the one shown. */
 export async function saveFeature(
   agents: FeatureAgents,
   agent: Agent,
@@ -186,8 +189,27 @@ export async function saveFeature(
   const off = offWith(feature, on);
   const attention = featureAttention(agent, feature, on, { channel, paused });
   const timer = on && feature.timer;
+  // Only its timer was deleted: the Interest that survived is kept whole,
+  // with its steps, version and pause, and the timer is recreated beside it
+  // only while that Interest is still the one shown.
+  const kept = timer ? survivingInterest(agent, feature) : undefined;
+  if (timer && kept) {
+    delete attention[interestSlug(timer.id)];
+    const wake = attention[watchSlug(timer.id)];
+    if (wake?.type === "timer")
+      attention[watchSlug(timer.id)] = {
+        ...wake,
+        enabled: !paused && !interestPaused(agent.attention, timer.id),
+      };
+  }
   if (Object.keys(attention).length)
-    await agents.save(agent.key, { attention });
+    await agents.save(agent.key, {
+      attention,
+      ...(timer &&
+        kept && {
+          attentionExpected: { [interestSlug(timer.id)]: kept },
+        }),
+    });
   if (timerOnly) return;
   const instructions = instructionsOf(agent);
   const next = on
@@ -218,6 +240,18 @@ export async function saveFeature(
         });
     throw cause;
   }
+}
+
+/** The feature's Interest when it is there without its timer, as when the
+ * timer was deleted in Attention. On keeps it as it is. */
+export function survivingInterest(agent: Agent, feature: Feature) {
+  const timer = feature.timer;
+  const interest = timer && agent.attention[interestSlug(timer.id)];
+  return timer &&
+    interest?.value.type === "interest" &&
+    !agent.attention[watchSlug(timer.id)]
+    ? interest
+    : undefined;
 }
 
 /** Whether the feature's timer or its Interest is paused in Attention. */
