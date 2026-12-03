@@ -14,6 +14,8 @@ if (
 process.env.LC_ALL = "C.UTF-8";
 
 export default defineConfig({
+  // Tests take values from the process and fixtures, never a checkout's .env files.
+  envDir: false,
   define: {
     "import.meta.env.VITE_BUZZ_COMMUNITY_ALIASES":
       JSON.stringify(fixtureAliases),
