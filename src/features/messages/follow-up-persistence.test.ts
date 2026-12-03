@@ -5689,6 +5689,70 @@ describe("with both release switches off", () => {
     ]);
   });
 
+  it("keeps an earlier pending hand-off when its reread fails during Send now", async () => {
+    const storage = followUpStorage(scope);
+    const earlier = "f".repeat(64);
+    const middle = "e".repeat(64);
+    storage.claim("chat", {
+      id: "middle",
+      message: middle,
+      recipients: [agent],
+      complete: true,
+      after: [
+        {
+          id: "earlier",
+          message: earlier,
+          owner: await storage.owner(),
+          recipients: [agent],
+        },
+      ],
+    });
+    const h = fixture();
+    const selected = h.enqueue({ ...message, text: "Send this now" });
+    const later = h.enqueue({ ...message, text: "Keep this queued" });
+    await admitted();
+    h.finish();
+    await releasesSettled(scope);
+    expect(h.publish).not.toHaveBeenCalled();
+
+    const key = `buzz-view.v1:${JSON.stringify([scope, "follow-up-handoff:chat"])}`;
+    const initial = localStorage.getItem(key);
+    const read = Storage.prototype.getItem;
+    let sendStarted = false;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        const value = read.call(this, name);
+        if (name === key && value === initial && sendStarted && !failed) {
+          failed = true;
+          throw new Error("temporary ordering read error");
+        }
+        return value;
+      });
+    try {
+      h.queue.sendNow(selected, () => {
+        sendStarted = true;
+      });
+      await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+      await releasesSettled(scope);
+    } finally {
+      outage.mockRestore();
+    }
+    expect(sendStarted).toBe(true);
+    const sent = h.send.mock.results[0]?.value as string;
+    h.work(sent, "done");
+    await releasesSettled(scope);
+    expect(h.publish).toHaveBeenCalledOnce();
+    expect(storage.has(later)).toBe(true);
+    h.work(earlier, "done");
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+    expect(h.send.mock.calls.map((call) => call[1])).toEqual([
+      "Send this now",
+      "Keep this queued",
+    ]);
+  });
+
   it("holds rows behind an unresolved hand-off at Resume without saving the hold", async () => {
     const storage = followUpStorage(scope);
     storage.save({ ...dmMessage, id: "second", createdAt: 2 });

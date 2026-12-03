@@ -450,7 +450,7 @@ function createQueue(session: RelaySession) {
         (turn.state === "ended" || resumedTurn(turn)),
     );
   }
-  function blockers(channelId: string) {
+  function blockers(channelId: string, marker?: FollowUpHandoff | null) {
     const activity = session.agentActivity?.snapshot();
     let current = waits.get(channelId) ?? [];
     if (activity) {
@@ -478,7 +478,7 @@ function createQueue(session: RelaySession) {
     else waits.delete(channelId);
     // A Send now went past these hand-offs; later rows still follow them
     // while their windows are open.
-    const earlier = earlierHandoffs(channelId).filter(
+    const earlier = earlierHandoffs(channelId, marker).filter(
       (handoff) => handoff.owner && !exited.has(handoff.owner),
     );
     for (const handoff of earlier) if (handoff.owner) watchExit(handoff.owner);
@@ -883,6 +883,8 @@ function createQueue(session: RelaySession) {
       }
       const owner =
         storage && entry.message ? await storage.owner() : undefined;
+      // Under the chat lock, use this marker for all ordering checks and the
+      // next claim, so a later read failure cannot erase carried hand-offs.
       const predecessor =
         storage && entry.message ? storage.handoff(entry.channelId) : null;
       // An earlier hand-off this window doesn't own, with no completion evidence.
@@ -906,7 +908,7 @@ function createQueue(session: RelaySession) {
         !requested.has(entry.id) &&
         (
           await Promise.all(
-            earlierHandoffs(entry.channelId).map((handoff) =>
+            earlierHandoffs(entry.channelId, predecessor).map((handoff) =>
               storage.isLive(handoff),
             ),
           )
@@ -938,7 +940,7 @@ function createQueue(session: RelaySession) {
         (entry.restored ||
           isPaused(entry.channelId, true) ||
           (holds.has(entry.channelId) && !passing.has(entry.id)) ||
-          blockers(entry.channelId))
+          blockers(entry.channelId, predecessor))
       ) {
         // Once it waits like a queued message, a hold keeps it like one.
         passing.delete(entry.id);
@@ -999,7 +1001,7 @@ function createQueue(session: RelaySession) {
         // The replaced hand-off's evidence, and any it carried, stay with
         // this one, so later rows still wait for that earlier work.
         after = [
-          ...earlierHandoffs(entry.channelId),
+          ...earlierHandoffs(entry.channelId, predecessor),
           ...(carries && predecessor?.owner
             ? [
                 {
@@ -1098,12 +1100,16 @@ function createQueue(session: RelaySession) {
     gateOwned.delete(id);
   }
   /** Unfinished hand-offs the chat's marker says a Send now went past. */
-  function earlierHandoffs(channelId: string): FollowUpHandoff[] {
-    let handoff: FollowUpHandoff | null | undefined;
-    try {
-      handoff = storage?.handoff(channelId);
-    } catch {
-      return [];
+  function earlierHandoffs(
+    channelId: string,
+    handoff?: FollowUpHandoff | null,
+  ): FollowUpHandoff[] {
+    if (handoff === undefined) {
+      try {
+        handoff = storage?.handoff(channelId);
+      } catch {
+        return [];
+      }
     }
     return (handoff?.after ?? []).filter(
       (earlier) => !earlier.complete && !handoffFinished(earlier),
