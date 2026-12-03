@@ -411,8 +411,10 @@ export type AgentChange<Config = unknown> = Readonly<{
   attentionEnabled?: boolean;
   /** Slug to new value; `null` deletes the object. */
   attention?: Readonly<Record<string, AttentionValue | null>>;
-  /** Rejects an Attention edit if any displayed object changed before saving. */
-  attentionExpected?: Readonly<Record<string, AttentionObject>>;
+  /** Rejects an Attention edit if any displayed object changed before saving;
+   * `null` expects the slug to be absent, so the edit can't replace an object
+   * another window added. */
+  attentionExpected?: Readonly<Record<string, AttentionObject | null>>;
   /** Sets only a watch's enabled state, if the displayed object is still current. */
   watchEnabled?: Readonly<
     Record<string, Readonly<{ enabled: boolean; expected: AttentionObject }>>
@@ -2391,7 +2393,12 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
   for (const [slug, expected] of Object.entries(
     change.attentionExpected ?? {},
   )) {
-    if (JSON.stringify(record.attention[slug]) !== JSON.stringify(expected))
+    const current = record.attention[slug];
+    if (
+      expected === null
+        ? current !== undefined
+        : JSON.stringify(current) !== JSON.stringify(expected)
+    )
       throw new Error("Attention changed. Review it and try again.");
   }
   let next = record;

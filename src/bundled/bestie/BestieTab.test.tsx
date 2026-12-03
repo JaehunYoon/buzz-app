@@ -2084,8 +2084,83 @@ it("recreates only the timer when On finds Dreaming's Interest without it, keepi
     });
     expect(change?.attentionExpected, label).toEqual({
       [DREAM]: agent.attention[DREAM],
+      [DREAM_TIMER]: null,
     });
     // Nothing was replaced, so there is nothing to undo.
+    expect(new Receipts(SCOPE, ada.key).list(dream.id), label).toEqual([]);
+    unmount();
+  }
+});
+
+it("keeps what another window saved first when On creates Dreaming's missing Interest or timer", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const { agents, save } = host();
+  const Tab = bestieTab(relay, agents, navigation, settingsCards).component;
+  /** What another window saved after this one showed Ada. */
+  const theirs = {
+    interest: {
+      slug: DREAM,
+      value: { type: "interest", instructions: "The owner's own steps." },
+      modifiedAt: 2,
+    },
+    timer: {
+      slug: DREAM_TIMER,
+      value: {
+        type: "timer",
+        interest_id: "bestie-dream",
+        prompt: "Their wake",
+        enabled: false,
+        interval_secs: 3600,
+        armed_at: 1_700_000_000,
+        max_occurrences: null,
+        expires_at: null,
+        channel: DM,
+      },
+      modifiedAt: 2,
+    },
+  };
+  const { [DREAM_TIMER]: _, ...interestOnly } = dreaming(
+    interestText(dream),
+  ).attention;
+  for (const [label, shown, added] of [
+    // A fresh enable, while another window saved its Interest.
+    ["fresh", remembering(true), { [DREAM]: theirs.interest }],
+    // Its timer alone was deleted, and another window restored it with its
+    // own schedule, disabled.
+    [
+      "timer only",
+      { ...remembering(true), attention: interestOnly } as unknown as Agent,
+      { [DREAM_TIMER]: theirs.timer },
+    ],
+  ] as const) {
+    save.mockClear();
+    localStorage.clear();
+    // The store holds what this window shows, then what the other one added.
+    const store: Record<string, unknown> = {
+      ...shown.attention,
+      ...added,
+    };
+    save.mockImplementation(async (_key, change) => {
+      for (const [slug, expected] of Object.entries(
+        change.attentionExpected ?? {},
+      ))
+        if (
+          expected === null
+            ? store[slug] !== undefined
+            : JSON.stringify(store[slug]) !== JSON.stringify(expected)
+        )
+          throw new Error("Attention changed. Review it and try again.");
+      for (const [slug, value] of Object.entries(change.attention ?? {}))
+        if (value) store[slug] = { slug, value, modifiedAt: 3 };
+        else delete store[slug];
+    });
+    const { unmount } = render(<Tab agent={shown} />);
+    await user.click(screen.getByRole("switch", { name: "Dreaming" }));
+    expect(save, label).toHaveBeenCalledTimes(1);
+    // The save was refused, so the other window's object stays as it saved it.
+    for (const [slug, object] of Object.entries(added))
+      expect(store[slug], label).toEqual(object);
     expect(new Receipts(SCOPE, ada.key).list(dream.id), label).toEqual([]);
     unmount();
   }

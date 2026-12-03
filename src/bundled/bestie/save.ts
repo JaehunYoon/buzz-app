@@ -1,4 +1,5 @@
 import {
+  type AttentionObject,
   type AttentionValue,
   interestPaused,
   interestSlug,
@@ -161,10 +162,11 @@ function featureAttention(
  * leaves reads as off, which turning it either way finishes. On refuses a
  * section edited by hand: Restore puts it back first. Once `signal` aborts,
  * the instructions aren't saved. With `paused`, On saves its Interest paused
- * and its timer disabled, as Attention pauses them. An Interest left without
+ * and its timer disabled, as Attention pauses them. It creates each missing
+ * Interest or timer only if it is still missing. An Interest left without
  * its timer is kept as it is, steps, version and pause too: On recreates only
  * the timer, disabled if that Interest is paused, and only if the Interest
- * is still the one shown. */
+ * is still the one shown and no timer came back first. */
 export async function saveFeature(
   agents: FeatureAgents,
   agent: Agent,
@@ -191,7 +193,7 @@ export async function saveFeature(
   const timer = on && feature.timer;
   // Only its timer was deleted: the Interest that survived is kept whole,
   // with its steps, version and pause, and the timer is recreated beside it
-  // only while that Interest is still the one shown.
+  // only while that Interest is still the one shown and no timer came back.
   const kept = timer ? survivingInterest(agent, feature) : undefined;
   if (timer && kept) {
     delete attention[interestSlug(timer.id)];
@@ -202,13 +204,18 @@ export async function saveFeature(
         enabled: !paused && !interestPaused(agent.attention, timer.id),
       };
   }
+  // On creates each missing object only while it is still missing, so an
+  // Interest or timer another window saved first is kept.
+  const expected: Record<string, AttentionObject | null> = {};
+  if (timer) {
+    for (const [slug, value] of Object.entries(attention))
+      if (value && !agent.attention[slug]) expected[slug] = null;
+    if (kept) expected[interestSlug(timer.id)] = kept;
+  }
   if (Object.keys(attention).length)
     await agents.save(agent.key, {
       attention,
-      ...(timer &&
-        kept && {
-          attentionExpected: { [interestSlug(timer.id)]: kept },
-        }),
+      ...(Object.keys(expected).length && { attentionExpected: expected }),
     });
   if (timerOnly) return;
   const instructions = instructionsOf(agent);

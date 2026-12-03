@@ -1449,6 +1449,27 @@ it.each(["pause", "delete"])(
   },
 );
 
+it("creates an object expected absent only while it is absent", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const interest = service.find(bot)?.attention["interest/default"];
+  const value = interest?.value;
+  if (value?.type !== "interest") throw new Error("fixture");
+  const create = (instructions: string) =>
+    service.save(bot, {
+      attentionExpected: { "interest/later": null },
+      attention: { "interest/later": { ...value, instructions } },
+    });
+  await create("Mine");
+  const saved = service.find(bot)?.attention;
+  // Another window created it first: its object stays as it saved it.
+  await expect(create("Theirs")).rejects.toThrow(/changed/);
+  expect(service.find(bot)?.attention).toEqual(saved);
+  expect(saved?.["interest/later"]?.value).toMatchObject({
+    instructions: "Mine",
+  });
+});
+
 it("rejects deleting a displayed interest when a new child was added without saving a partial deletion", async () => {
   const { service } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
