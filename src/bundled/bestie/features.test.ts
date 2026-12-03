@@ -449,12 +449,16 @@ it("has a proposal raised only in the owner's DM, once, and applied only with th
   const search = at('before your final send run mem_get q "asked-<its id>"');
   const gate = at("Only if that search works, is complete and finds nothing");
   const receipt = at(`append "asked-<id> <the owner's message id>"`);
-  // The write's success isn't proof it is there: a fresh read must show it.
-  const readBack = at("to mem/notes/<today>, then mem_get that note.");
+  // Both gates: this delivery's own append must succeed, as one rejected
+  // while another delivery wrote the same line must not ask too; and its
+  // success isn't proof the line is there, so a fresh read must show it.
+  const appended = at("to mem/notes/<today>. If your append succeeds,");
+  const readBack = at("If your append succeeds, mem_get that note.");
   const ask = at(
-    "Only if that read shows that exact line, end the reply asking once, quoting the exact text",
+    "Only if it shows that exact line, end the reply asking once, quoting the exact text",
   );
-  expect(receipt).toBeLessThan(readBack);
+  expect(receipt).toBeLessThan(appended);
+  expect(appended).toBeLessThanOrEqual(readBack);
   expect(readBack).toBeLessThan(ask);
   at("; otherwise leave it out.");
   expect(search).toBeLessThan(gate);
