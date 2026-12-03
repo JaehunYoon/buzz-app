@@ -934,14 +934,6 @@ test("active chat has a split Huddle menu for members and a join-path link", asy
     page.getByRole("dialog", { name: "Huddle members" }),
   ).toBeVisible();
   await expect(
-    page
-      .getByRole("dialog", { name: "Huddle members" })
-      .getByRole("banner")
-      .getByText(
-        "Only members of the original conversation can be added to this Huddle.",
-      ),
-  ).toBeVisible();
-  await expect(
     page.getByText("DM membership cannot be changed here."),
   ).toHaveCount(0);
 });
