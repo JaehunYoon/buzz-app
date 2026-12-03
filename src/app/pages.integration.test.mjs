@@ -8,6 +8,7 @@ import { createServer } from "vite";
 test("the app runtime exposes ready bundled pages and removes them on disable", async () => {
   const vite = await createServer({
     configFile: false,
+    envDir: false,
     optimizeDeps: { noDiscovery: true, include: [] },
     server: { middlewareMode: true, ws: false },
   });
