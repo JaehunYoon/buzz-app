@@ -1164,6 +1164,8 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     agent: Agent<Config>;
     /** The conversation that owns the work and its transcript. */
     conversation: Readonly<{ channelId: string; root?: string }>;
+    /** Dedicated chat channel for this live Huddle, if it uses one. */
+    huddleChatChannelId?: string;
     /** Display names of other live participants, scoped to this voice seat. */
     participants?: {
       snapshot(): readonly string[];
@@ -1179,7 +1181,11 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     /** Agent speech fragments in the host-selected conversation. */
     transcriptDelta?(delta: string): void;
     /** Completes a live transcript or posts one finalized line. */
-    transcript(speaker: "owner" | "agent", text: string): Promise<void>;
+    transcript(
+      speaker: "owner" | "agent",
+      text: string,
+      onPublished?: (id: string) => void,
+    ): Promise<void>;
     /** 48 kHz mono; native accepts exactly 960 finite samples with |s| <= 1,
      * dropping frames when its capacity-5 queue is full. */
     output(samples: number[]): Promise<void>;

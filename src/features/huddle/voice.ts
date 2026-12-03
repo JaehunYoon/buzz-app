@@ -170,6 +170,8 @@ export function createHuddleVoices(
         const opened = await voice({
           agent,
           conversation,
+          ...(transcription === "room" &&
+            conversation.channelId !== room && { huddleChatChannelId: room }),
           subscribeTypedMessages(listener) {
             const seen = new Set<string>();
             return callSession.subscribeLive(({ events }) => {

@@ -125,7 +125,7 @@ export function startHostedHuddleTranscript(
           if ("delta" in update) line.append(update.delta);
           else {
             utterances.delete(id);
-            const write = line.finish(update.final).catch(report);
+            const write = line.finish(update.final).then(() => {}, report);
             writes.add(write);
             void write.finally(() => writes.delete(write));
           }

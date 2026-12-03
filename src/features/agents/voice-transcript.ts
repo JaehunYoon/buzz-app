@@ -89,13 +89,11 @@ export function streamVoiceTranscript(
       const line = draft;
       draft = undefined;
       if (signal.aborted || !text.trim()) return;
-      if (!line?.enabled) {
-        await start(text);
-        return;
-      }
+      if (!line?.enabled) return (await start(text)).id;
       line.text = text;
       await line.pending?.catch(() => {});
       await flush(line);
+      if (!signal.aborted && line.sent === text) return line.id;
     },
   };
 }
