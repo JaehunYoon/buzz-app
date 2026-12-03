@@ -110,7 +110,9 @@ function setup({ archived = [] as string[] } = {}) {
   const empty: never[] = [];
   const emoji = { status: "ready", entries: empty };
   const profiles = new Map();
-  const channels: { channels: ChannelSummary[] } = { channels: [] };
+  const channels: { channels: ChannelSummary[]; ready?: boolean } = {
+    channels: [],
+  };
   const agents = { status: "ready", identities: empty };
   const directMessages = {
     available: true,
@@ -268,6 +270,7 @@ function setup({ archived = [] as string[] } = {}) {
       }
       starred={starred}
       channels={channels.channels}
+      channelsReady={channels.ready}
       host={
         {
           panels: {
@@ -298,8 +301,8 @@ function setup({ archived = [] as string[] } = {}) {
     const view = render(page(visit, to, at, starred, toChannel));
     return {
       ...view,
-      readdress: (next: To, nextAt: number) =>
-        view.rerender(page(visit, next, nextAt)),
+      readdress: (next: To, nextAt: number, toChannel?: string) =>
+        view.rerender(page(visit, next, nextAt, undefined, toChannel)),
     };
   };
   return {
@@ -2789,6 +2792,62 @@ describe("channels in To", () => {
     );
     await waitFor(() => expect(screen.getByRole("textbox")).toHaveFocus());
   });
+
+  // Opened from Drafts & sent for a channel, the page first restores whoever
+  // it was addressed to before. Until the channel is found, nothing is sent
+  // to them; a channel that is gone or read-only empties To, keeps its draft,
+  // and waits for an explicit choice.
+  it.each([
+    ["is gone", "gone", "That channel isn’t available to you."],
+    ["is read-only", "preview", "You can’t post in #preview right now."],
+  ])(
+    "holds Send for the person shown before when a draft's channel %s",
+    async (_case, target, reason) => {
+      const t = withChannels();
+      const [first] = people;
+      if (!first) throw new Error("No people");
+      t.profiles.set(first.pubkey, { name: first.name });
+      writeView(scope, `direct-message:channel-draft:${target}`, "Kept");
+      const now = Date.now();
+      const view = t.mount(undefined, first.pubkey, now + 1);
+      await screen.findByRole("button", { name: "Remove Person 1" });
+      await t.user.type(screen.getByRole("textbox"), "For one");
+      expect(send()).toBeEnabled();
+      // Still looking the channel up: the previous person stays shown, but
+      // Send is held.
+      view.readdress([], now + 2, target);
+      if (target === "gone") {
+        expect(
+          await screen.findByText("Finding the channel for this draft…"),
+        ).toBeVisible();
+        expect(send()).toBeDisabled();
+        await t.user.keyboard("{Enter}");
+        expect(t.messages.send).not.toHaveBeenCalled();
+        t.channels.ready = true;
+        view.readdress([], now + 2, target);
+      }
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        `${reason} Its draft is kept in Drafts & sent. Choose a person or channel in To to send.`,
+      );
+      expect(
+        screen.queryByRole("button", { name: "Remove Person 1" }),
+      ).not.toBeInTheDocument();
+      expect(send()).toBeDisabled();
+      expect(t.messages.send).not.toHaveBeenCalled();
+      // Neither draft is lost.
+      expect(
+        readView(scope, `direct-message:channel-draft:${target}`, null),
+      ).toBe("Kept");
+      await t.user.type(recipient(), "Person 1");
+      await t.user.click(
+        await screen.findByRole("option", { name: "Person 1" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("textbox")).toHaveTextContent("For one"),
+      );
+      expect(send()).toBeEnabled();
+    },
+  );
 
   it("will not send to a channel you can no longer post in", async () => {
     const t = withChannels();

@@ -228,6 +228,7 @@ export function NewMessage({
   scope,
   extensions,
   channels,
+  channelsReady = false,
   onPreparing,
   host,
   onOpenThread,
@@ -248,6 +249,8 @@ export function NewMessage({
   visit?: PageNavigation | undefined;
   extensions?: ConversationExtensions | undefined;
   channels: readonly ChannelSummary[];
+  /** Whether `channels` is the complete list, so a channel it lacks is gone. */
+  channelsReady?: boolean | undefined;
   host: ConversationHostServices;
   onPreparing?(pubkeys: readonly string[]): void;
   onOpenThread(
@@ -288,6 +291,9 @@ export function NewMessage({
   const draftKey = draftKeyFor(draftFor, draftForChannel);
   // Whether anyone, or a channel, is chosen to send to.
   const addressedTo = recipients.length > 0 || !!channel;
+  // A channel this visit was opened for, still being looked up: until it is
+  // taken, To may still show whoever came before, so nothing is sent.
+  const resolvingChannel = !!intent?.channel && untaken(scope, intent);
   const shownKey = useRef(draftKey);
   shownKey.current = draftKey;
   const draftEdited = usePassThroughUntilDrafted(
@@ -619,13 +625,21 @@ export function NewMessage({
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each choice addresses the draft once, after its restore and any send under way.
   useEffect(() => {
     if (!ready || !intent || busy || !untaken(scope, intent)) return;
-    // A channel not listed yet is waited for, not skipped.
-    if (intent.channel && !intended) return;
+    // A channel not listed yet is waited for, not skipped, until the list is
+    // complete. Meanwhile Send is held, so it never reaches whoever the page
+    // was addressed to before.
+    if (intent.channel && !intended && !channelsReady) return;
     writeView(scope, "direct-message:addressed-at", intent.at);
-    if (intent.channel && intended) {
+    if (intent.channel) {
       if (pending) return;
-      if (!postableChannel(intended)) {
-        setError(`You can’t post in #${intended.name} right now.`);
+      // A channel that is gone or read-only is no target. To is emptied, so
+      // Send waits for an explicit choice; the channel's draft stays under
+      // its own key, in Drafts & sent.
+      if (!intended || !postableChannel(intended)) {
+        change([], true);
+        setError(
+          `${intended ? `You can’t post in #${intended.name} right now.` : "That channel isn’t available to you."} Its draft is kept in Drafts & sent. Choose a person or channel in To to send.`,
+        );
         return;
       }
       change([], true, recipientChannel(intended));
@@ -649,7 +663,15 @@ export function NewMessage({
       true,
     );
     if (to.length) focusComposer();
-  }, [ready, busy, intent?.to.join(), intent?.channel, intent?.at, !!intended]);
+  }, [
+    ready,
+    busy,
+    intent?.to.join(),
+    intent?.channel,
+    intent?.at,
+    !!intended,
+    channelsReady,
+  ]);
   async function send(
     draft: MentionDraft,
     files?: AttachmentDraft,
@@ -660,6 +682,7 @@ export function NewMessage({
       attempt.current ||
       !ready ||
       !addressedTo ||
+      resolvingChannel ||
       (!content.trim() && !files?.snapshot().length && !pending) ||
       (!channel && !session.directMessages.available)
     )
@@ -929,8 +952,11 @@ export function NewMessage({
             earlier messages.
           </p>
         )}
-        {!addressedTo && !typed && (
+        {!addressedTo && !typed && !error && (
           <p role="status">Choose a person or channel in To to send.</p>
+        )}
+        {resolvingChannel && !error && (
+          <p role="status">Finding the channel for this draft…</p>
         )}
         {busy && (
           <p role="status">
@@ -996,6 +1022,7 @@ export function NewMessage({
               !ready ||
               !!busy ||
               !addressedTo ||
+              resolvingChannel ||
               typed ||
               (!channel && !session.directMessages.available),
             submit: (

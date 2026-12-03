@@ -393,10 +393,19 @@ export function ChannelsPage({
 
 /** Recent ordering reads activity, which the workspace's roster ignores. */
 function LiveNewMessage(
-  props: Omit<React.ComponentProps<typeof NewMessage>, "channels">,
+  props: Omit<
+    React.ComponentProps<typeof NewMessage>,
+    "channels" | "channelsReady"
+  >,
 ) {
-  const { channels } = useChannelList(props.session.channels);
-  return <NewMessage {...props} channels={channels} />;
+  const { channels, status } = useChannelList(props.session.channels);
+  return (
+    <NewMessage
+      {...props}
+      channels={channels}
+      channelsReady={status === "ready"}
+    />
+  );
 }
 
 function ChannelWorkspace({
