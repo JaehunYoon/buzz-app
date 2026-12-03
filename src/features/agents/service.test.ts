@@ -30227,6 +30227,32 @@ describe("saved wakes", () => {
     await second.ctx.fiber.dispose();
   });
 
+  it("records a permanent conflict reported by a recovered harness", async () => {
+    const { store, base, when } = gated();
+    when((key) => {
+      if (key.endsWith(".claim")) throw new Error("Disk full");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = await start("keyed", store);
+    await first.plugin.agents.wake(bot, wake, guard);
+    const storage = crashed(base);
+    await first.ctx.fiber.dispose();
+
+    const second = await start("keyed", storage, (d) => {
+      d.dropWake?.("conflict");
+    });
+    await vi.waitFor(() =>
+      expect(wakeStates(storage)).resolves.toEqual([
+        { occurrence: "check:pr-1", state: "conflict" },
+      ]),
+    );
+    await expect(second.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
+      status: "dropped",
+      reason: "conflict",
+    });
+    await second.ctx.fiber.dispose();
+  });
+
   it("deletes an agent's saved wakes with it", async () => {
     const f = await setup({ supportsGuardedWake: true });
     await f.service.create({ type: "example/echo", name: "Echo" });
@@ -30562,6 +30588,27 @@ describe("saved timer occurrences", () => {
     });
     await vi.advanceTimersByTimeAsync(30_000);
     expect(timers()).toHaveLength(1);
+    await second.ctx.fiber.dispose();
+  });
+
+  it("cancels a prepared timer occurrence that expires before restart", async () => {
+    const { store, base, when } = gated();
+    const first = await setup({ storage: store, identities: [echo] });
+    await first.service.save(bot, {
+      attention: { "watch/tick": timer({ expires_at: 1_070 }) },
+    });
+    when((key) => (key.endsWith(".claim") ? new Promise(() => {}) : undefined));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(states(base)).resolves.toEqual(["prepared"]);
+    const storage = crashed(base);
+    await first.ctx.fiber.dispose();
+    vi.setSystemTime(1_071_000);
+
+    const second = await setup({ storage, identities: [echo] });
+    await vi.waitFor(() =>
+      expect(states(storage)).resolves.toEqual(["cancelled"]),
+    );
+    expect(second.run).not.toHaveBeenCalled();
     await second.ctx.fiber.dispose();
   });
 

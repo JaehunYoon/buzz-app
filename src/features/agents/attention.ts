@@ -499,9 +499,12 @@ export function timerState(
   }
   return { armedAt: timer.armed_at, nextDue, used };
 }
+export function timerExpired(timer: TimerWatch, now: number) {
+  return timer.expires_at !== null && now >= timer.expires_at;
+}
 export function timerSpent(timer: TimerWatch, state: TimerState, now: number) {
   return (
-    (timer.expires_at !== null && now >= timer.expires_at) ||
+    timerExpired(timer, now) ||
     (timer.max_occurrences !== null && state.used >= timer.max_occurrences)
   );
 }

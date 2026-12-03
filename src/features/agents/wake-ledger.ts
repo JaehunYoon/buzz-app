@@ -15,6 +15,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "nostr-tools/utils";
 import {
   interestPaused,
+  timerExpired,
   type AttentionObject,
   type TimerState,
   type TimerWatch,
@@ -172,6 +173,7 @@ export function fenceTimer(
   if (
     timer?.type !== "timer" ||
     !timer.enabled ||
+    timerExpired(timer, Math.floor(Date.now() / 1000)) ||
     interestPaused(agent.attention, timer.interest_id)
   )
     return { current: false, reason: "suppressed" };
