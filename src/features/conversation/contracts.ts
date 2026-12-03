@@ -214,6 +214,10 @@ export type LinkPreviewRenderer = Readonly<{
 }>;
 /** Presentation for a fenced code block, chosen by its info-string language.
  * The host retains the frame and copy action; failure or removal restores the code. */
+/** Renders a language-tagged fenced code block in conversations. To also reject
+ * invalid blocks before `buzz-mcp` publishes them, pair with a
+ * `CodeBlockValidator` (`src/features/markdown/code-fences.ts`) and register it
+ * in `src/buzz-mcp/code-blocks.ts`. */
 export type CodeBlockRenderer = Readonly<{
   id: string;
   title: string;

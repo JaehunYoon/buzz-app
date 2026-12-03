@@ -56,7 +56,11 @@ import {
   EACH_TURN,
   sessionPrompts,
 } from "../../features/agents/session-prompts";
-import { localStore, type AgentStore } from "../../features/agents/store";
+import {
+  localStore,
+  storeMemo,
+  type AgentStore,
+} from "../../features/agents/store";
 import {
   conversationFolder,
   conversationKey,
@@ -669,7 +673,9 @@ export class CodexRuntime {
     /** The gateway's routes while Codex's gateway mode is on; without
      * them no turn or compaction consults the gateway. */
     private readonly routes?: CodexRoutes,
-  ) {}
+  ) {
+    this.executionBindings = storeMemo(this.storage);
+  }
   /** The folder a plugin gave the conversation, if any. Only the local
    * runtime keeps them; an execution target's conversations refuse one. */
   private folder(
@@ -1537,7 +1543,7 @@ export class CodexRuntime {
             void this.shutdown(agent.key, server).catch(() => undefined);
         });
         try {
-          // Buzz's home, as `codex.sh run` sets it, so the engine's state and
+          // Buzz's home, as the launcher sets it, so the engine's state and
           // sign-in are not the user's `~/.codex`; no home, no engine.
           const home = await buzzHome(this.spawn);
           return await rpc.open(
@@ -1806,6 +1812,11 @@ export class CodexRuntime {
       ? this.withHeldConversations(agent, rows)
       : this.localConversations(agent);
   }
+  /** Each agent's saved execution bindings, read again only once agent
+   * storage changes: `sessions` lists every agent's on each change. */
+  private readonly executionBindings: ReturnType<
+    typeof storeMemo<Record<string, Saved>[]>
+  >;
   conversationVersion = (agent: AgentKey) =>
     this.inventoryVersions.get(agent) ?? 0;
   /** The last observed bindings, most recently used first. */
@@ -1820,19 +1831,21 @@ export class CodexRuntime {
       const scope = this.reads(agent)?.scope;
       if (scope) {
         const prefix = `buzz.codex.sessions.execution.v1:${scope}:${agent}:`;
-        const remote = this.storage
-          .keys()
-          .filter((key) => key.startsWith(prefix))
-          .flatMap((key) => {
-            const stored = this.storage.get(key);
-            if (!stored) return [];
-            return this.savedConversations(
-              agent,
-              this.load(
-                this.storageKey(scope, agent, this.sessionRecord(stored).key),
-              ),
-            );
-          })
+        const remote = this.executionBindings(prefix, () =>
+          this.storage
+            .keys()
+            .filter((key) => key.startsWith(prefix))
+            .flatMap((key) => {
+              const stored = this.storage.get(key);
+              if (!stored) return [];
+              return [
+                this.load(
+                  this.storageKey(scope, agent, this.sessionRecord(stored).key),
+                ),
+              ];
+            }),
+        )
+          .flatMap((saved) => this.savedConversations(agent, saved))
           .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
         const conversations = this.withHeldConversations(agent, remote);
         if (conversations.length) return conversations;
@@ -1999,8 +2012,8 @@ export class CodexRuntime {
     // channels into the channel_* tools; v17 split members into the
     // member_* tools; v18 adds search and removes read's q; v19 replaces
     // solo_workspace_list with workspace_list and adds channel_move; v20
-    // adds canvas versions.
-    return `buzz.codex.sessions.v20:${scope}:${agent}${sessionKey ? `:session:${sessionKey}` : ""}`;
+    // adds canvas versions; v21 adds workspace lookups.
+    return `buzz.codex.sessions.v21:${scope}:${agent}${sessionKey ? `:session:${sessionKey}` : ""}`;
   }
   private save(request: Request, entry: Entry, key: string, saved: Saved) {
     // Reinserted so the bounded set keeps the most recently used bindings.

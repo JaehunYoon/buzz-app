@@ -63,7 +63,7 @@ import {
 } from "../relay/threads";
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
-import { plainText } from "../notifications/content";
+import { plainText } from "../markdown/plain-text";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import {

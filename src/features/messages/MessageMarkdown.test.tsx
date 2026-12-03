@@ -33,7 +33,7 @@ import {
   MessageMarkdown,
   rendersAsText,
 } from "./MessageMarkdown";
-import { plainText } from "../notifications/content";
+import { plainText } from "../markdown/plain-text";
 import { detailsBrief } from "../relay/audience";
 import { serializeSelection } from "./selection-copy";
 import { messageCopyText } from "./message-copy";

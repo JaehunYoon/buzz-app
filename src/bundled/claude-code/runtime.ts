@@ -57,7 +57,11 @@ import {
   ownerRows,
   ownerTurns,
 } from "../../features/agents/owner-view";
-import { localStore, type AgentStore } from "../../features/agents/store";
+import {
+  localStore,
+  storeMemo,
+  type AgentStore,
+} from "../../features/agents/store";
 import {
   agentFolders,
   conversationFolder,
@@ -122,6 +126,7 @@ import {
   AgentSessions,
   type Attribute,
   localSessions,
+  type SavedSession,
   Spare,
 } from "./sessions";
 import { PROTECTED, refused } from "./attribution";
@@ -853,30 +858,41 @@ export class ClaudeRuntime {
   ownerConversations(agent: AgentKey): SavedConversation[] {
     return ownerRows(this.conversations(agent), this.reads(agent));
   }
+  /** Saved session lists, read again only once agent storage changes:
+   * `sessions` lists every agent's on each change. */
+  private savedLists?: ReturnType<typeof storeMemo<[string, SavedSession][]>>;
   /** The agent's saved sessions, most recently used first, including those in
    * channels only the agent can read; show them through `ownerConversations`. */
   conversations(agent: AgentKey): SavedConversation[] {
     const reads = this.reads(agent);
+    this.savedLists ??= storeMemo(this.storage);
+    const lists = this.savedLists;
     const saved =
       this.bound(agent) || this.confirmedRemote.has(agent)
-        ? this.storage
-            .keys()
-            .filter((key) =>
-              key.startsWith("buzz.claude-code.sessions.execution.v1:"),
-            )
-            .flatMap((key) => {
-              const [scope, owner] = JSON.parse(
-                key.slice("buzz.claude-code.sessions.execution.v1:".length),
-              ) as string[];
-              if (owner !== agent || scope !== reads?.scope) return [];
-              const session = this.record(this.storage.get(key) ?? "null");
-              return localSessions(
-                this.storage,
-                agent,
-                `buzz.claude-code.sessions.remote.v1:${session.key}`,
-              ).list();
-            })
-        : this.savedSessions(agent).list();
+        ? lists(
+            JSON.stringify(["execution", agent, reads?.scope ?? null]),
+            () =>
+              this.storage
+                .keys()
+                .filter((key) =>
+                  key.startsWith("buzz.claude-code.sessions.execution.v1:"),
+                )
+                .flatMap((key) => {
+                  const [scope, owner] = JSON.parse(
+                    key.slice("buzz.claude-code.sessions.execution.v1:".length),
+                  ) as string[];
+                  if (owner !== agent || scope !== reads?.scope) return [];
+                  const session = this.record(this.storage.get(key) ?? "null");
+                  return localSessions(
+                    this.storage,
+                    agent,
+                    `buzz.claude-code.sessions.remote.v1:${session.key}`,
+                  ).list();
+                }),
+          )
+        : lists(JSON.stringify(["local", agent]), () =>
+            this.savedSessions(agent).list(),
+          );
     return saved.map(([key, saved]) => {
       const { channelId, root, ...location } = sessionSource(
         this.storage,

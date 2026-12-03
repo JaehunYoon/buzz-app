@@ -25,6 +25,7 @@ import { createRelaySession } from "../../features/relay/session";
 import type { ChannelList } from "../../features/relay/contracts";
 import type { RelaySnapshot } from "../../features/relay/service";
 import {
+  cachedRoster,
   keypair,
   metadata,
   profile,
@@ -1044,18 +1045,12 @@ it("finds and opens saved conversations while the community is unreachable or st
       cachedOnly: true,
       prepared: true,
       persistence: {
-        readStartup: async () => ({
-          discovery: {
-            savedAt: Date.now(),
-            relayAuthor: relay.pubkey,
-            events: [
-              roster(relay, "alpha", [viewer.pubkey]),
-              metadata(relay, "alpha", "Alpha", 1_700_000_000),
-              roster(relay, "beta", [viewer.pubkey]),
-              metadata(relay, "beta", "Beta", 1_700_000_100),
-            ],
-          },
-        }),
+        roster: cachedRoster(relay.pubkey, [
+          roster(relay, "alpha", [viewer.pubkey]),
+          metadata(relay, "alpha", "Alpha", 1_700_000_000),
+          roster(relay, "beta", [viewer.pubkey]),
+          metadata(relay, "beta", "Beta", 1_700_000_100),
+        ]),
         read: async () => [],
         write: async () => {},
         remove: async () => {},
