@@ -675,6 +675,7 @@ function mount(
     emojiListeners,
     user: userEvent.setup(),
     commands: () => commands,
+    extensions: () => props.extensions,
     completionRequests,
     publish(index: number, text = "chosen") {
       const request = completionRequests[index];
@@ -16837,6 +16838,118 @@ it.each([
       recipients: [],
       dmAgent: first.pubkey,
     });
+  },
+);
+
+it.each([
+  ["holds", true],
+  ["refuses", { refuse: "Not in this DM." }],
+  ["allows", false],
+] as const)(
+  "a send gate that %s an untagged message to your own working agent's DM decides before it is queued",
+  async (verdict, answer) => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount({}, undefined, "viewer");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    const list = {
+      status: "ready",
+      channels: [
+        {
+          id: "channel",
+          name: "Honey",
+          channelType: "dm",
+          members: ["viewer", first.pubkey],
+        },
+      ],
+    };
+    const real = h.session.agentChoices;
+    const choice = { ...first, managed: true };
+    const choices = {
+      ...real.snapshot(),
+      complete: true,
+      identities: [choice],
+      selectable: [choice],
+    };
+    const working = {
+      agent: first.pubkey,
+      channelId: "channel",
+      messageId: "previous",
+      state: "working",
+      scope: "scope",
+      threadRootId: "",
+      startedAt: 1,
+    };
+    let activity = {
+      status: "listening",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [working],
+    };
+    const listeners = new Set<() => void>();
+    Object.assign(h.session, {
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: { refreshMembership: async () => list.channels[0] },
+      agentChoices: { ...real, snapshot: () => choices },
+      agentActivity: {
+        activate: () => () => {},
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        snapshot: () => activity,
+      },
+    });
+    const hold = vi.fn((_message: OutgoingMessage) => answer);
+    const gate = { id: "g", key: "t/g", pluginId: "t", revision: "1", hold };
+    const extensions = h.extensions();
+    if (!extensions) throw new Error("The composer has no extensions.");
+    h.retarget({
+      extensions: {
+        ...extensions,
+        sendGates: { snapshot: () => [gate], subscribe: () => () => {} },
+      },
+    });
+    act(() => h.commands().insertText("Use the other repo"));
+    h.submit();
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    expect(hold.mock.calls[0]?.[0]).toMatchObject({
+      channelId: "channel",
+      text: "Use the other repo",
+      recipients: [],
+    });
+    if (verdict === "allows") {
+      // Allowed, it waits on the turn like any queued message, then sends once.
+      await screen.findByRole("region", { name: "Queued follow-ups" });
+      expect(h.messages.send).not.toHaveBeenCalled();
+      act(() => {
+        activity = { ...activity, local: [{ ...working, state: "done" }] };
+        for (const listener of listeners) listener();
+      });
+      await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+      expect(h.messages.send.mock.calls[0]?.[1]).toBe("Use the other repo");
+      expect(hold).toHaveBeenCalledOnce();
+      return;
+    }
+    if (verdict === "refuses")
+      expect(await screen.findByText("Not in this DM.")).toBeVisible();
+    else
+      await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(""));
+    // Held or refused, it is never queued, so the turn ending sends nothing.
+    expect(followUpQueue(h.session).snapshot()).toEqual([]);
+    expect(
+      screen.queryByRole("region", { name: "Queued follow-ups" }),
+    ).not.toBeInTheDocument();
+    act(() => {
+      activity = { ...activity, local: [{ ...working, state: "done" }] };
+      for (const listener of listeners) listener();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(hold).toHaveBeenCalledOnce();
+    if (verdict === "refuses")
+      expect(screen.getByRole("textbox")).toHaveValue("Use the other repo");
   },
 );
 

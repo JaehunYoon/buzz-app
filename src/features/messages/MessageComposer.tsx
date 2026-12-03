@@ -4100,6 +4100,36 @@ function Composer({
       ) => {
         if (compactingNow(recipients))
           throw new Error("Wait for compaction to finish, or interrupt it.");
+        // Send gates see every send, queued or not, before it is queued: a
+        // held message is the gate's to publish, and a refused one stays in
+        // the draft with the gate's reason.
+        const gate =
+          host &&
+          !captured.forward &&
+          heldBySendGate(
+            extensions?.sendGates,
+            {
+              channelId,
+              ...(threadRootId
+                ? { threadRootId: sourceRootId ?? threadRootId }
+                : {}),
+              ...(threadRootId && replyParentId
+                ? { parentId: replyParentId }
+                : {}),
+              text: content,
+              recipients,
+              references,
+              attachments: uploaded,
+              picks: sentPicks,
+              ...(threadRootId && mediaTargetUrl
+                ? { mediaTarget: mediaTargetUrl }
+                : {}),
+              ...(tokens.length ? { tokens } : {}),
+            },
+            host,
+          );
+        if (gate === true) return undefined;
+        if (gate) throw new Error(gate.refuse);
         // A send is an agent follow-up unless it addresses a confirmed person
         // (a loaded, non-agent profile). Those, and untagged conversation in
         // a shared chat, go out now; recipients still being classified keep
@@ -4120,33 +4150,6 @@ function Composer({
             knownAgentPubkeys(profiles, session.agentChoices.snapshot()),
           )
         ) {
-          const gate =
-            host &&
-            !captured.forward &&
-            heldBySendGate(
-              extensions?.sendGates,
-              {
-                channelId,
-                ...(threadRootId
-                  ? { threadRootId: sourceRootId ?? threadRootId }
-                  : {}),
-                ...(threadRootId && replyParentId
-                  ? { parentId: replyParentId }
-                  : {}),
-                text: content,
-                recipients,
-                references,
-                attachments: uploaded,
-                picks: sentPicks,
-                ...(threadRootId && mediaTargetUrl
-                  ? { mediaTarget: mediaTargetUrl }
-                  : {}),
-                ...(tokens.length ? { tokens } : {}),
-              },
-              host,
-            );
-          if (gate === true) return undefined;
-          if (gate) throw new Error(gate.refuse);
           return publishNow(uploaded, session);
         }
         const message: FollowUpMessage = {
