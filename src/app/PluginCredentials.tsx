@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  SavedCredentials,
-  SecretSlot,
-  SecretStatus,
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  type EntryOutcomes,
+  type SavedCredentials,
+  type SecretSlot,
+  type SecretStatus,
+  settingsEntries,
 } from "../features/host/secrets";
 import { AlertDialog } from "../shared/design-system/ui/AlertDialog";
 import { Button } from "../shared/design-system/ui/Button";
@@ -29,6 +37,8 @@ type Pass = {
   current: boolean;
   running: boolean;
   dirty: Set<string>;
+  /** The latest attempt to listen; an older one that settles stops itself. */
+  listening: number;
   stop?: () => void;
 };
 
@@ -39,13 +49,15 @@ function failure(reason: unknown) {
 }
 
 /** A plugin's declared credentials: whether each is saved, and Set, Replace,
- * Clear or Reset. Values are entered only in native's own form. */
+ * Clear or Reset. Values are entered only in native's own form. Mount it
+ * keyed by viewer, plugin and revision, so nothing carries across them. */
 export function PluginCredentials({
   id,
   revision,
   slots,
   viewer,
   credentials,
+  entries = settingsEntries,
   reveal,
   onRevealed,
 }: {
@@ -55,6 +67,8 @@ export function PluginCredentials({
   /** The native identity whose credentials show; none until it is ready. */
   viewer: string | undefined;
   credentials: SavedCredentials;
+  /** How forms this view opened ended, kept while it is closed. */
+  entries?: EntryOutcomes;
   /** A slot a link asked to show, once. */
   reveal?: string | undefined;
   onRevealed(): void;
@@ -66,6 +80,7 @@ export function PluginCredentials({
   const [unobserved, setUnobserved] = useState<string>();
   const pass = useRef<Pass>(undefined);
   const slotIds = slots.map((slot) => slot.id).join("\n");
+  useSyncExternalStore(entries.subscribe, entries.version);
 
   // One slot at a time, so Settings never crowds out native's few workers.
   const read = useCallback(
@@ -102,10 +117,12 @@ export function PluginCredentials({
     (run: Pass) => {
       if (!viewer) return;
       const declared = slotIds.split("\n");
+      const attempt = ++run.listening;
       credentials
         .observeStatus((notice) => {
-          if (
-            notice.viewer === viewer &&
+          if (notice.viewer !== viewer) return;
+          if (notice.scope === "viewer") read(run, declared);
+          else if (
             notice.id === id &&
             notice.revision === revision &&
             declared.includes(notice.slot)
@@ -114,12 +131,14 @@ export function PluginCredentials({
         })
         .then(
           (unlisten) => {
-            if (!run.current) return unlisten();
+            if (!run.current || run.listening !== attempt) return unlisten();
+            run.stop?.();
             run.stop = unlisten;
             setUnobserved(undefined);
           },
           (reason) => {
-            if (run.current) setUnobserved(failure(reason));
+            if (run.current && run.listening === attempt)
+              setUnobserved(failure(reason));
           },
         )
         .finally(() => read(run, declared));
@@ -128,36 +147,50 @@ export function PluginCredentials({
   );
 
   useEffect(() => {
-    const run: Pass = { current: true, running: false, dirty: new Set() };
+    const run: Pass = {
+      current: true,
+      running: false,
+      dirty: new Set(),
+      listening: 0,
+    };
     pass.current = run;
     setRows({});
+    setWorking(undefined);
+    setConfirmReset(false);
+    setResetError(undefined);
     setUnobserved(undefined);
+    if (viewer) entries.retain({ viewer, id, revision });
     observe(run);
     return () => {
       run.current = false;
       run.stop?.();
     };
-  }, [observe]);
+  }, [observe, entries, viewer, id, revision]);
 
-  /** `slot` is where a failure shows; without one it is Reset's. Status is
-   * read again however the action ends. */
+  /** Clear or Reset; `slot` is where a failure shows, without one it is
+   * Reset's. Native says when either really ended, so status is read again
+   * here only while that can't be heard. */
   const act = async (
+    run: Pass | undefined,
     key: string,
     slot: string | undefined,
     action: () => Promise<unknown>,
   ) => {
-    const run = pass.current;
+    if (!run?.current) return false;
     setWorking(key);
     setResetError(undefined);
-    if (slot !== undefined)
+    if (slot !== undefined) {
       setRows((rows) => ({
         ...rows,
         [slot]: { ...rows[slot], action: undefined },
       }));
+      if (viewer) entries.dismiss({ viewer, id, revision, slot });
+    }
     try {
       await action();
+      return true;
     } catch (reason) {
-      if (!run?.current) return;
+      if (!run.current) return false;
       const error = failure(reason);
       if (slot === undefined) setResetError(error);
       else
@@ -165,10 +198,13 @@ export function PluginCredentials({
           ...rows,
           [slot]: { ...rows[slot], action: error },
         }));
+      return false;
     } finally {
-      setWorking((now) => (now === key ? undefined : now));
-      if (run?.current)
-        read(run, slot === undefined ? slotIds.split("\n") : [slot]);
+      if (run.current) {
+        setWorking((now) => (now === key ? undefined : now));
+        if (!run.stop)
+          read(run, slot === undefined ? slotIds.split("\n") : [slot]);
+      }
     }
   };
 
@@ -207,6 +243,9 @@ export function PluginCredentials({
         {slots.map((slot) => {
           const row = rows[slot.id];
           const target = { id, revision, slot: slot.id };
+          const opened = viewer
+            ? entries.failure({ viewer, ...target })
+            : undefined;
           return (
             <div
               key={slot.id}
@@ -218,7 +257,7 @@ export function PluginCredentials({
               <PreferenceRow
                 title={slot.label}
                 subtitle={[
-                  row?.action,
+                  row?.action ?? opened,
                   row?.error ??
                     (row?.state
                       ? STATE[row.state]
@@ -238,8 +277,11 @@ export function PluginCredentials({
                           loading={working === `clear:${slot.id}`}
                           aria-label={`Clear ${slot.label}`}
                           onClick={() =>
-                            void act(`clear:${slot.id}`, slot.id, () =>
-                              credentials.clear(target),
+                            void act(
+                              pass.current,
+                              `clear:${slot.id}`,
+                              slot.id,
+                              () => credentials.clear(target),
                             )
                           }
                         >
@@ -248,13 +290,24 @@ export function PluginCredentials({
                       )}
                       <Button
                         size="sm"
-                        disabled={!!working}
+                        disabled={!!working || !viewer}
                         aria-label={`${row.state === "saved" ? "Replace" : "Set"} ${slot.label}`}
-                        onClick={() =>
-                          void act(`open:${slot.id}`, slot.id, () =>
-                            credentials.open(target),
-                          )
-                        }
+                        // Stays usable while its form is open: pressing it
+                        // again only brings that form forward.
+                        onClick={() => {
+                          if (!viewer) return;
+                          setRows((rows) => ({
+                            ...rows,
+                            [slot.id]: { ...rows[slot.id], action: undefined },
+                          }));
+                          const run = pass.current;
+                          void entries
+                            .open(credentials, { viewer, ...target })
+                            .then(() => {
+                              if (run?.current && !run.stop)
+                                read(run, [slot.id]);
+                            });
+                        }}
                       >
                         {row.state === "saved" ? "Replace" : "Set"}
                       </Button>
@@ -293,7 +346,7 @@ export function PluginCredentials({
           </Button>
         </div>
       )}
-      {(unreadable || resetError) && (
+      {viewer && (unreadable || resetError) && (
         <div className="flex flex-col items-start gap-2">
           {resetError && (
             <p role="alert" className="m-0 text-body-sm text-secondary">
@@ -310,7 +363,7 @@ export function PluginCredentials({
           </Button>
         </div>
       )}
-      {confirmReset && (
+      {viewer && confirmReset && (
         <AlertDialog
           title="Reset saved credentials?"
           description="Deletes this identity’s saved plugin credentials across its profiles in this build of Buzz. Other identities keep theirs."
@@ -327,11 +380,14 @@ export function PluginCredentials({
               <Button
                 variant="destructive"
                 loading={working === "reset"}
-                onClick={() =>
-                  void act("reset", undefined, credentials.reset).then(() =>
-                    setConfirmReset(false),
-                  )
-                }
+                onClick={() => {
+                  const run = pass.current;
+                  void act(run, "reset", undefined, () =>
+                    credentials.reset(viewer),
+                  ).then(() => {
+                    if (run?.current) setConfirmReset(false);
+                  });
+                }}
               >
                 Reset
               </Button>

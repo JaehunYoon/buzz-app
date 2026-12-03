@@ -9,13 +9,13 @@
 //! has happened nothing pretends to undo it.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use buzzodz_plugins::secret_slots::SecretSlot;
 use buzzodz_plugins::secret_vault::{self, Fingerprint, SlotState, Vault};
-use buzzodz_plugins::{CredentialTarget, Manager, Retire};
+use buzzodz_plugins::{CredentialTarget, Manager, Retire, Stale};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -38,11 +38,12 @@ const READY_WAIT: Duration = Duration::from_secs(10);
 /// How long Reset and sign-out wait for running credential work to finish.
 const DRAIN: Duration = Duration::from_secs(2);
 
-/// The entry document's response policy; its page carries the same one in a
-/// meta tag, so the stricter of either and the app's own always applies.
-pub(crate) const ENTRY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-    font-src 'self'; img-src 'none'; connect-src ipc: http://ipc.localhost; object-src 'none'; \
-    frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/// The entry document's response policy. Its build puts the same policy in a
+/// meta tag, less what only a header can say, so the stricter of either and
+/// the app's own always applies.
+const ENTRY_POLICY: &str = include_str!("../secret-entry.csp");
+/// The header carrying a form's token beside the raw value it submits.
+const TOKEN_HEADER: &str = "x-buzz-entry-token";
 
 const UNAVAILABLE: &str = "Saved plugin credentials are unavailable";
 const BUSY: &str = "Saved plugin credentials are in use; try again in a moment";
@@ -62,6 +63,11 @@ const UNREADABLE: &str = "The saved credential can't be read; reset saved plugin
 const RESET_UNFINISHED: &str =
     "Reset may not have finished; check the status of saved plugin credentials";
 const VALUE: &str = "A credential must be 1–512 visible ASCII characters, with no spaces";
+const RAW: &str = "Credential entry sends its value as raw bytes";
+/// Custody's own state broke. Nothing more runs in this process, and work
+/// already running may have finished.
+const FAULTED: &str =
+    "Saved plugin credentials stopped working; restart Buzz, then check the credential's status";
 /// The main window's event asking it to read a slot's status again.
 pub(crate) const INVALIDATED: &str = "plugin-credential-status-invalidated";
 
@@ -118,6 +124,7 @@ pub(crate) struct Session {
     close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Its view was closed; a committed save may still be finishing.
     viewless: AtomicBool,
+    signal: Arc<Signal>,
 }
 
 /// A form's phase and the one answer its opener is owed, taken at most once
@@ -142,16 +149,79 @@ fn answer(done: Option<Completion>, result: Result<EntryOutcome, String>) {
     }
 }
 
-/// Asks the main view to read one slot's status again. It says nothing about
-/// what changed: no value, outcome or error.
+/// Asks the main view to read status again. It says nothing about what
+/// changed: no value, outcome or error.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Invalidated {
-    pub(crate) viewer: String,
-    pub(crate) id: String,
-    pub(crate) revision: String,
-    pub(crate) slot: String,
+#[serde(tag = "scope", rename_all = "lowercase")]
+pub(crate) enum Invalidated {
+    /// One slot of one plugin revision.
+    Slot {
+        viewer: String,
+        id: String,
+        revision: String,
+        slot: String,
+    },
+    /// Every slot of this identity's, after a Reset.
+    Viewer { viewer: String },
 }
 type Notify = Arc<dyn Fn(Invalidated) + Send + Sync>;
+
+/// Whether custody's own locks still hold, and a wake-up for anything waiting
+/// on its state. Owner and sessions each share it, never each other.
+#[derive(Default)]
+struct Signal {
+    faulted: AtomicBool,
+    changed: tokio::sync::Notify,
+}
+impl Signal {
+    /// Something a wait may be checking changed.
+    fn changed(&self) {
+        self.changed.notify_waiters();
+    }
+    /// A custody lock was poisoned: refuse everything from now on.
+    fn fault(&self) {
+        self.faulted.store(true, Ordering::SeqCst);
+        self.changed.notify_waiters();
+    }
+    fn check(&self) -> Result<(), String> {
+        if self.faulted.load(Ordering::SeqCst) {
+            Err(FAULTED.into())
+        } else {
+            Ok(())
+        }
+    }
+    fn lock<'a, T>(&self, mutex: &'a Mutex<T>) -> Result<MutexGuard<'a, T>, String> {
+        mutex.lock().map_err(|_| {
+            self.fault();
+            FAULTED.to_owned()
+        })
+    }
+    /// Until `ready` holds, true; false once `until` passes first. Each look
+    /// happens after its wake-up is armed, so no change between is missed.
+    async fn wait(
+        &self,
+        until: tokio::time::Instant,
+        mut ready: impl FnMut() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            self.check()?;
+            if ready()? {
+                return Ok(true);
+            }
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                return Ok(false);
+            }
+        }
+    }
+    /// Settles only once custody has faulted.
+    async fn faulted(&self) {
+        let never = tokio::time::Instant::now() + Duration::from_secs(60 * 60 * 24 * 365);
+        while self.wait(never, || Ok(false)).await.is_ok() {}
+    }
+}
 
 /// The native call that admitted a form owns it until the call settles;
 /// dropped before then, it retires that form and no other.
@@ -173,8 +243,13 @@ impl Session {
     pub(crate) fn label(&self) -> &str {
         &self.label
     }
-    fn phase(&self) -> MutexGuard<'_, Gate> {
-        self.phase.lock().unwrap_or_else(|e| e.into_inner())
+    fn phase(&self) -> Result<MutexGuard<'_, Gate>, String> {
+        self.signal.lock(&self.phase)
+    }
+    /// Move to `phase` and wake whatever waits on it.
+    fn set(&self, gate: &mut Gate, phase: Phase) {
+        gate.phase = phase;
+        self.signal.changed();
     }
     fn is(&self, id: &str, revision: &str, slot: &str, viewer: &str, page: u64) -> bool {
         self.target.id == id
@@ -184,28 +259,27 @@ impl Session {
             && self.page == page
     }
     /// Retire unless already committed, refuse its answer, then close its view.
+    /// A poisoned gate keeps its answer; custody's fault settles the opener.
     fn retire(&self, error: &str) {
-        let done = {
-            let mut gate = self.phase();
+        let done = self.phase().ok().and_then(|mut gate| {
             if gate.phase != Phase::Committed {
-                gate.phase = Phase::Retired;
+                self.set(&mut gate, Phase::Retired);
             }
             gate.done.take()
-        };
+        });
         self.close_view();
         answer(done, Err(error.into()));
     }
     fn invalidated(&self) -> Invalidated {
-        Invalidated {
-            viewer: self.viewer.clone(),
-            id: self.target.id.clone(),
-            revision: self.target.revision.clone(),
-            slot: self.target.slot.id.clone(),
-        }
+        slot_invalidated(&self.viewer, &self.target)
     }
     fn close_view(&self) {
         self.viewless.store(true, Ordering::SeqCst);
-        let close = self.close.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let close = self
+            .signal
+            .lock(&self.close)
+            .ok()
+            .and_then(|mut c| c.take());
         if let Some(close) = close {
             close();
         }
@@ -230,7 +304,9 @@ struct Reservation {
 struct Reserved<'a>(&'a HostSecrets, Arc<Reservation>);
 impl Drop for Reserved<'_> {
     fn drop(&mut self) {
-        let mut state = self.0 .0.state();
+        let Ok(mut state) = self.0 .0.state() else {
+            return;
+        };
         if state
             .opening
             .as_ref()
@@ -246,9 +322,11 @@ struct Owner {
     mode: Mode,
     deadline: Duration,
     state: Mutex<State>,
-    workers: Mutex<usize>,
+    workers: AtomicUsize,
+    signal: Arc<Signal>,
     notify: OnceLock<Notify>,
-    /// Runs on a save's worker right after its rename, so tests can hold it there.
+    /// Runs on a worker right after its save, clear or reset changed the
+    /// vault, so tests can hold it there.
     #[cfg(test)]
     after_commit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -257,15 +335,19 @@ struct Owner {
 struct Permit(Arc<Owner>);
 impl Drop for Permit {
     fn drop(&mut self) {
-        *self.0.workers.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.workers.fetch_sub(1, Ordering::SeqCst);
+        self.0.signal.changed();
     }
 }
 
-/// Refuses new credential work until dropped; for a sign-out attempt.
-pub(crate) struct Paused(Arc<Owner>);
+/// Refuses new credential work until dropped; for a sign-out attempt. Custody
+/// that has faulted refuses it anyway, and counts nothing.
+pub(crate) struct Paused(Option<Arc<Owner>>);
 impl Drop for Paused {
     fn drop(&mut self) {
-        self.0.state().paused -= 1;
+        if let Some(Ok(mut state)) = self.0.as_ref().map(|owner| owner.state()) {
+            state.paused -= 1;
+        }
     }
 }
 
@@ -294,7 +376,8 @@ impl HostSecrets {
                 opening: None,
                 current: None,
             }),
-            workers: Mutex::new(0),
+            workers: AtomicUsize::new(0),
+            signal: Arc::default(),
             notify: OnceLock::new(),
             #[cfg(test)]
             after_commit: Mutex::new(None),
@@ -318,7 +401,9 @@ impl HostSecrets {
     /// Management is about to change `what`: retire its form at once.
     pub(crate) fn retire(&self, what: Retire<'_>) {
         let session = {
-            let mut state = self.0.state();
+            let Ok(mut state) = self.0.state() else {
+                return;
+            };
             if state
                 .opening
                 .as_ref()
@@ -334,36 +419,37 @@ impl HostSecrets {
         };
         if let Some(session) = session {
             session.retire(CHANGED);
-            self.0.invalidate(&session);
+            self.0.invalidate(session.invalidated());
         }
     }
     /// A new main document: nothing the old one started may finish.
     pub(crate) fn page_load(&self) {
-        {
-            let mut state = self.0.state();
+        if let Ok(mut state) = self.0.state() {
             state.page = state.page.wrapping_add(1);
         }
         self.retire(Retire::All);
     }
     /// Buzz is quitting or its main window closed for good.
     pub(crate) fn stop(&self) {
-        self.0.state().stopped = true;
+        if let Ok(mut state) = self.0.state() {
+            state.stopped = true;
+        }
         self.retire(Retire::All);
     }
     /// Retire every form and refuse new work until the guard drops, then wait
     /// briefly for running work. Work still running keeps what it holds.
     pub(crate) async fn pause(&self) -> Paused {
-        self.0.state().paused += 1;
-        let paused = Paused(self.0.clone());
+        let paused = Paused(self.0.state().ok().map(|mut state| {
+            state.paused += 1;
+            self.0.clone()
+        }));
         self.retire(Retire::All);
         self.drain().await;
         paused
     }
     async fn drain(&self) {
         let until = tokio::time::Instant::now() + DRAIN;
-        while self.running() > 0 && tokio::time::Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let _ = self.0.signal.wait(until, || Ok(self.running() == 0)).await;
     }
     #[cfg(test)]
     fn after_commit(&self) {
@@ -373,7 +459,7 @@ impl HostSecrets {
         }
     }
     fn running(&self) -> usize {
-        *self.0.workers.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.workers.load(Ordering::SeqCst)
     }
 
     /// The slot's saved state for the current identity; with `expected`,
@@ -452,7 +538,7 @@ impl HostSecrets {
             return Err(UNREADABLE.into());
         }
         self.owns_viewer(&viewer, identity)?;
-        let mut current = self.0.state();
+        let mut current = self.0.state()?;
         if current.stopped || current.paused > 0 {
             return Err(STOPPED.into());
         }
@@ -483,12 +569,13 @@ impl HostSecrets {
             loaded: AtomicBool::new(false),
             close: Mutex::new(None),
             viewless: AtomicBool::new(false),
+            signal: self.0.signal.clone(),
         });
         current.current = Some(session.clone());
         Ok(Opened::New(session))
     }
     /// Reserve the one form before any wait, so retirement can cancel it;
-    /// or name the form already open for exactly this target.
+    /// or name the form already showing for exactly this target.
     fn reserve(
         &self,
         id: &str,
@@ -497,17 +584,20 @@ impl HostSecrets {
         viewer: &str,
         page: u64,
     ) -> Result<Result<Reserved<'_>, Opened>, String> {
-        let mut state = self.0.state();
-        match &state.current {
-            // A closed view still finishing its save has nothing to show.
-            Some(session)
-                if session.is(id, revision, slot, viewer, page)
-                    && !session.viewless.load(Ordering::SeqCst) =>
-            {
-                return Ok(Err(Opened::Existing(session.label.clone())));
-            }
-            Some(_) => return Err(FORM_OPEN.into()),
-            None => {}
+        let mut state = self.0.state()?;
+        if let Some(session) = state.current.clone() {
+            // Its gate is taken only after the state lock is let go.
+            drop(state);
+            // One not yet verified, or a closed view still finishing its
+            // save, has nothing to show.
+            let showing = session.is(id, revision, slot, viewer, page)
+                && !session.viewless.load(Ordering::SeqCst)
+                && matches!(session.phase()?.phase, Phase::Editing | Phase::Submitting);
+            return if showing {
+                Ok(Err(Opened::Existing(session.label.clone())))
+            } else {
+                Err(FORM_OPEN.into())
+            };
         }
         if state.opening.is_some() {
             return Err(FORM_OPEN.into());
@@ -520,17 +610,25 @@ impl HostSecrets {
     }
     /// How to close `session`'s view; runs at once if it's already retired.
     pub(crate) fn on_close(&self, session: &Session, close: impl FnOnce() + Send + 'static) {
-        *session.close.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(close));
-        if matches!(session.phase().phase, Phase::Retired | Phase::Committed) {
+        // Custody that has faulted keeps no view open.
+        let Ok(mut slot) = session.signal.lock(&session.close) else {
+            return close();
+        };
+        *slot = Some(Box::new(close));
+        drop(slot);
+        let ended = session.phase().map_or(true, |gate| {
+            matches!(gate.phase, Phase::Retired | Phase::Committed)
+        });
+        if ended {
             session.close_view();
         }
     }
     /// The form's webview was verified private, or couldn't be.
     pub(crate) fn ready(&self, session: &Arc<Session>, private: bool) -> Result<(), String> {
         if private {
-            let mut gate = session.phase();
+            let mut gate = session.phase()?;
             if gate.phase == Phase::Opening && self.is_current(session) {
-                gate.phase = Phase::Editing;
+                session.set(&mut gate, Phase::Editing);
                 return Ok(());
             }
             drop(gate);
@@ -546,10 +644,12 @@ impl HostSecrets {
     pub(crate) fn fail(&self, session: &Arc<Session>, error: &str) {
         self.forget(session);
         session.retire(error);
-        self.0.invalidate(session);
+        self.0.invalidate(session.invalidated());
     }
     fn forget(&self, session: &Arc<Session>) {
-        let mut state = self.0.state();
+        let Ok(mut state) = self.0.state() else {
+            return;
+        };
         if state
             .current
             .as_ref()
@@ -563,9 +663,9 @@ impl HostSecrets {
     /// stays current until the save really ends, so management can still
     /// refuse it.
     fn close_by_user(&self, session: &Arc<Session>, identity: &IdentityHost) {
-        let settled = {
-            let mut gate = session.phase();
-            let mut state = self.0.state();
+        let settled = (|| {
+            let mut gate = session.phase().ok()?;
+            let mut state = self.0.state().ok()?;
             let current = state
                 .current
                 .as_ref()
@@ -579,7 +679,7 @@ impl HostSecrets {
                     && state.page == session.page
                     && self.owns(session, identity).is_ok();
                 state.current = None;
-                gate.phase = Phase::Retired;
+                session.set(&mut gate, Phase::Retired);
                 let result = if cancelled {
                     Ok(EntryOutcome::Cancelled)
                 } else {
@@ -587,11 +687,11 @@ impl HostSecrets {
                 };
                 Some((gate.done.take(), result))
             }
-        };
+        })();
         session.close_view();
         if let Some((done, result)) = settled {
             answer(done, result);
-            self.0.invalidate(session);
+            self.0.invalidate(session.invalidated());
         }
     }
 
@@ -612,7 +712,7 @@ impl HostSecrets {
 
     /// Show a new form, then wait for the answer it owes. If this future is
     /// dropped first, even while the form is still being shown, only that
-    /// form is retired.
+    /// form is retired. Custody faulting ends the wait, its outcome unknown.
     pub(crate) async fn answer(
         &self,
         session: &Arc<Session>,
@@ -621,7 +721,11 @@ impl HostSecrets {
     ) -> Result<EntryOutcome, String> {
         let abandon = Abandon(self, Some(session));
         let result = match shown.await {
-            Ok(()) => done.await.unwrap_or_else(|_| Err(FAILED.into())),
+            Ok(()) => tokio::select! {
+                biased;
+                answer = done => answer.unwrap_or_else(|_| Err(FAILED.into())),
+                () = self.0.signal.faulted() => Err(FAULTED.into()),
+            },
             Err(error) => Err(error),
         };
         abandon.settle();
@@ -637,13 +741,13 @@ impl HostSecrets {
     ) -> Result<Context, String> {
         let session = self.caller(label, document)?;
         let until = tokio::time::Instant::now() + READY_WAIT;
-        loop {
-            match session.phase().phase {
-                Phase::Editing => break,
-                Phase::Opening if tokio::time::Instant::now() < until => {}
-                _ => return Err(GONE.into()),
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let verified = self
+            .0
+            .signal
+            .wait(until, || Ok(session.phase()?.phase != Phase::Opening))
+            .await?;
+        if !verified || session.phase()?.phase != Phase::Editing {
+            return Err(GONE.into());
         }
         self.owns(&session, identity)?;
         Ok(Context {
@@ -662,24 +766,25 @@ impl HostSecrets {
         label: &str,
         document: bool,
         token: &str,
-        value: Zeroizing<String>,
+        value: Zeroizing<Vec<u8>>,
     ) -> Result<(), String> {
+        self.0.signal.check()?;
         let session = self.caller(label, document)?;
         if session.token != token {
             return Err(GONE.into());
         }
-        if !secret_vault::valid_value(value.as_bytes()) {
+        if !secret_vault::valid_value(&value) {
             return Err(VALUE.into());
         }
         let (vault, namespace) = self.vault()?;
         let permit = self.permit()?;
         {
-            let mut gate = session.phase();
+            let mut gate = session.phase()?;
             if gate.phase != Phase::Editing {
                 return Err(GONE.into());
             }
             self.owns(&session, identity)?;
-            gate.phase = Phase::Submitting;
+            session.set(&mut gate, Phase::Submitting);
         }
         let (owner, worker, worker_identity) = (self.clone(), session.clone(), identity.clone());
         let saved = self
@@ -690,7 +795,7 @@ impl HostSecrets {
                     &namespace,
                     &worker.target.id,
                     &worker.target.slot,
-                    value.as_bytes(),
+                    &value,
                     Some(&worker.seen),
                     &mut |publish| {
                         // After any OS prompt, with the vault's locks still held.
@@ -710,24 +815,26 @@ impl HostSecrets {
                 }
                 // Publication has really settled, even if the form's answer
                 // went out long ago: whoever shows its status reads it again.
-                owner.0.invalidate(&worker);
+                owner.0.invalidate(worker.invalidated());
                 saved.map_err(|error| Failure {
                     // Nothing was written, and the form is still current.
-                    retry: changed.is_none()
-                        && matches!(
+                    retry: match &changed {
+                        None => matches!(
                             error,
                             secret_vault::Error::Busy | secret_vault::Error::Store(_)
                         ),
-                    message: changed.unwrap_or_else(|| error.to_string()),
+                        Some(stale) => *stale == Stale::Busy,
+                    },
+                    message: changed.map_or_else(|| error.to_string(), String::from),
                 })
             })
             .await;
         match saved {
             Ok(Ok(())) => self.succeed(&session, identity),
             Ok(Err(Failure { message, retry })) => {
-                let mut gate = session.phase();
+                let mut gate = session.phase()?;
                 if retry && gate.phase == Phase::Submitting {
-                    gate.phase = Phase::Editing;
+                    session.set(&mut gate, Phase::Editing);
                 } else {
                     drop(gate);
                     self.fail(&session, &message);
@@ -742,14 +849,15 @@ impl HostSecrets {
     }
     /// The save really ended. Under the gates, either it is still the current
     /// form and its answer is saved, or something changed and it is refused;
-    /// either way it stops being current at once.
+    /// either way it stops being current at once. Its worker already asked
+    /// the main view to read the slot again.
     fn succeed(&self, session: &Arc<Session>, identity: &IdentityHost) -> Result<(), String> {
         let (done, saved) = {
-            let gate = &mut session.phase();
+            let gate = &mut session.phase()?;
             if gate.phase != Phase::Committed {
                 return Err(GONE.into());
             }
-            let mut state = self.0.state();
+            let mut state = self.0.state()?;
             let current = state
                 .current
                 .as_ref()
@@ -765,7 +873,6 @@ impl HostSecrets {
             (gate.done.take(), saved)
         };
         session.close_view();
-        self.0.invalidate(session);
         if saved {
             answer(done, Ok(EntryOutcome::Saved));
             Ok(())
@@ -782,15 +889,18 @@ impl HostSecrets {
         identity: &IdentityHost,
         publish: &mut dyn FnMut() -> secret_vault::Result<()>,
     ) -> secret_vault::Result<()> {
-        let mut gate = session.phase();
+        let Ok(mut gate) = session.phase() else {
+            return Err(secret_vault::Error::Closed);
+        };
         if gate.phase != Phase::Submitting
             || !self.is_current(session)
             || self.owns(session, identity).is_err()
+            || self.0.signal.check().is_err()
         {
             return Err(secret_vault::Error::Closed);
         }
         publish()?;
-        gate.phase = Phase::Committed;
+        session.set(&mut gate, Phase::Committed);
         Ok(())
     }
 
@@ -828,7 +938,8 @@ impl HostSecrets {
         self.run(move || {
             let target = manager.credential_target(&id, &revision, &slot, &viewer)?;
             let mut changed = None;
-            vault
+            let mut begun = false;
+            let cleared = vault
                 .clear_checked(
                     &viewer,
                     &namespace,
@@ -836,7 +947,7 @@ impl HostSecrets {
                     &target.slot.id,
                     &mut |publish| {
                         if let Err(error) = manager.credential_current(&target, &viewer) {
-                            changed = Some(error);
+                            changed = Some(error.into());
                             return Err(secret_vault::Error::Closed);
                         }
                         // The state lock orders this against a new main document.
@@ -847,18 +958,36 @@ impl HostSecrets {
                                 return Err(secret_vault::Error::Closed);
                             }
                         };
+                        begun = true;
                         publish()
                     },
                 )
-                .map_err(|error| changed.unwrap_or_else(|| error.to_string()))
+                .map_err(|error| changed.unwrap_or_else(|| error.to_string()));
+            #[cfg(test)]
+            if cleared.is_ok() {
+                owner.after_commit();
+            }
+            // However it ended, and whoever still waits for it.
+            if begun {
+                owner.0.invalidate(slot_invalidated(&viewer, &target));
+            }
+            cleared
         })
         .await?
     }
 
     /// Delete this identity's saved plugin credentials in this build, across
-    /// its profiles. Other identities' are untouched.
-    pub(crate) async fn reset(&self, identity: &IdentityHost) -> Result<(), String> {
+    /// its profiles, only while `expected` is that identity. Other
+    /// identities' are untouched.
+    pub(crate) async fn reset(
+        &self,
+        identity: &IdentityHost,
+        expected: &str,
+    ) -> Result<(), String> {
         let (viewer, page) = self.admit(identity)?;
+        if viewer != expected {
+            return Err(GONE_IDENTITY.into());
+        }
         let (vault, _) = self.vault()?;
         self.retire(Retire::All);
         self.drain().await;
@@ -876,6 +1005,15 @@ impl HostSecrets {
                 begun = true;
                 Ok(())
             });
+            #[cfg(test)]
+            if reset.is_ok() {
+                owner.after_commit();
+            }
+            if begun {
+                owner.0.invalidate(Invalidated::Viewer {
+                    viewer: viewer.clone(),
+                });
+            }
             match (reset, refused) {
                 (Ok(()), _) => Ok(()),
                 (Err(_), Some(refused)) => Err(refused),
@@ -887,8 +1025,9 @@ impl HostSecrets {
     }
 
     fn admit(&self, identity: &IdentityHost) -> Result<(String, u64), String> {
+        self.0.signal.check()?;
         let page = {
-            let state = self.0.state();
+            let state = self.0.state()?;
             if state.stopped || state.paused > 0 {
                 return Err(STOPPED.into());
             }
@@ -907,7 +1046,8 @@ impl HostSecrets {
         viewer: &str,
         identity: &IdentityHost,
     ) -> Result<MutexGuard<'_, State>, String> {
-        let state = self.0.state();
+        self.0.signal.check()?;
+        let state = self.0.state()?;
         if state.stopped || state.paused > 0 {
             return Err(STOPPED.into());
         }
@@ -922,7 +1062,9 @@ impl HostSecrets {
     }
     /// The session is current for this page and admission is open.
     fn is_current(&self, session: &Arc<Session>) -> bool {
-        let state = self.0.state();
+        let Ok(state) = self.0.state() else {
+            return false;
+        };
         !state.stopped
             && state.paused == 0
             && state.page == session.page
@@ -944,6 +1086,7 @@ impl HostSecrets {
     fn by_label(&self, label: &str) -> Option<Arc<Session>> {
         self.0
             .state()
+            .ok()?
             .current
             .as_ref()
             .filter(|session| session.label == label)
@@ -966,11 +1109,12 @@ impl HostSecrets {
             .map_err(Clone::clone)
     }
     fn permit(&self) -> Result<Permit, String> {
-        let mut workers = self.0.workers.lock().unwrap_or_else(|e| e.into_inner());
-        if *workers >= WORKERS {
-            return Err(BUSY.into());
-        }
-        *workers += 1;
+        self.0
+            .workers
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
+                (running < WORKERS).then_some(running + 1)
+            })
+            .map_err(|_| BUSY.to_owned())?;
         Ok(Permit(self.0.clone()))
     }
     async fn run<T: Send + 'static>(
@@ -999,14 +1143,23 @@ impl HostSecrets {
     }
 }
 impl Owner {
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn state(&self) -> Result<MutexGuard<'_, State>, String> {
+        self.signal.lock(&self.state)
     }
     /// Never under a session's gate or the state lock.
-    fn invalidate(&self, session: &Session) {
+    fn invalidate(&self, notice: Invalidated) {
         if let Some(notify) = self.notify.get() {
-            notify(session.invalidated());
+            notify(notice);
         }
+    }
+}
+
+fn slot_invalidated(viewer: &str, target: &CredentialTarget) -> Invalidated {
+    Invalidated::Slot {
+        viewer: viewer.to_owned(),
+        id: target.id.clone(),
+        revision: target.revision.clone(),
+        slot: target.slot.id.clone(),
     }
 }
 
@@ -1179,7 +1332,7 @@ pub(crate) fn entry_response(
     }
     response.headers_mut().insert(
         tauri::http::header::CONTENT_SECURITY_POLICY,
-        tauri::http::HeaderValue::from_static(ENTRY_POLICY),
+        tauri::http::HeaderValue::from_static(ENTRY_POLICY.trim()),
     );
     let marker = br#"name="buzz-document" content="secret-entry""#;
     if !response
@@ -1243,9 +1396,10 @@ pub(crate) async fn plugin_host_secret_reset<R: Runtime>(
     webview: Webview<R>,
     secrets: tauri::State<'_, HostSecrets>,
     identity: tauri::State<'_, IdentityHost>,
+    viewer: String,
 ) -> Result<(), String> {
     require_main(&webview)?;
-    secrets.reset(&identity).await
+    secrets.reset(&identity, &viewer).await
 }
 
 #[tauri::command]
@@ -1259,16 +1413,17 @@ pub(crate) async fn plugin_host_secret_entry_context<R: Runtime>(
         .await
 }
 
+/// The value arrives as the raw body, never JSON, with its form's token in a
+/// header.
 #[tauri::command]
 pub(crate) async fn plugin_host_secret_submit<R: Runtime>(
     webview: Webview<R>,
     secrets: tauri::State<'_, HostSecrets>,
     manager: tauri::State<'_, PluginManager>,
     identity: tauri::State<'_, IdentityHost>,
-    token: String,
-    value: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    let value = Zeroizing::new(value);
+    let (token, value) = submitted(request.body(), request.headers())?;
     let manager = manager.0.clone()?;
     secrets
         .submit(
@@ -1276,10 +1431,30 @@ pub(crate) async fn plugin_host_secret_submit<R: Runtime>(
             &identity,
             webview.label(),
             document(&webview),
-            &token,
+            token,
             value,
         )
         .await
+}
+
+/// A submission's token and value, checked where it arrived. Only a valid
+/// value is copied, once, into memory this process clears.
+fn submitted<'a>(
+    body: &tauri::ipc::InvokeBody,
+    headers: &'a tauri::http::HeaderMap,
+) -> Result<(&'a str, Zeroizing<Vec<u8>>), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = body else {
+        return Err(RAW.into());
+    };
+    let token = headers
+        .get(TOKEN_HEADER)
+        .and_then(|token| token.to_str().ok())
+        .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(GONE)?;
+    if !secret_vault::valid_value(bytes) {
+        return Err(VALUE.into());
+    }
+    Ok((token, Zeroizing::new(bytes.clone())))
 }
 
 #[tauri::command]

@@ -44,9 +44,11 @@ await build({ root: process.argv[2], configFile: process.argv[3], mode: "product
     },
   );
 }
-// Native's response policy for the entry document (host_secrets.rs).
-const ENTRY_POLICY =
-  "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'none'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+// Native sends this policy with the entry document; the page's own meta copy
+// is the build's.
+const ENTRY_POLICY = (
+  await readFile(join(root, "src-tauri/secret-entry.csp"), "utf8")
+).trim();
 const TYPES = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -118,8 +120,17 @@ function fakeNative(page, { replace = false, refuse, hold, lost } = {}) {
         window.__violations.push(event.effectiveDirective),
       );
       window.__TAURI_INTERNALS__ = {
-        invoke: async (command, args) => {
-          window.__calls.push({ command, args });
+        invoke: async (command, args, options) => {
+          // A raw body is read as it arrives, then kept so a test can see
+          // the page empty it afterwards.
+          if (args instanceof Uint8Array) {
+            window.__bodies = [...(window.__bodies ?? []), args];
+            window.__calls.push({
+              command,
+              raw: new TextDecoder().decode(args),
+              headers: options?.headers,
+            });
+          } else window.__calls.push({ command, args });
           if (command === "plugin_host_secret_entry_context" && lost)
             throw lost;
           if (command === "plugin_host_secret_entry_context")
@@ -195,16 +206,18 @@ test("saves a value only through native and shows native's destination", async (
   await field.fill("sk-test-123");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(field).toHaveValue("");
+  // The value goes as raw bytes beside its token, never as JSON arguments,
+  // and the page empties its bytes once native has answered.
+  const headers = { "x-buzz-entry-token": "native-token" };
   expect(await calls(page, "plugin_host_secret_submit")).toEqual([
-    {
-      command: "plugin_host_secret_submit",
-      args: { token: "native-token", value: "has space" },
-    },
-    {
-      command: "plugin_host_secret_submit",
-      args: { token: "native-token", value: "sk-test-123" },
-    },
+    { command: "plugin_host_secret_submit", raw: "has space", headers },
+    { command: "plugin_host_secret_submit", raw: "sk-test-123", headers },
   ]);
+  expect(
+    await page.evaluate(() =>
+      window.__bodies.map((body) => body.every((byte) => byte === 0)),
+    ),
+  ).toEqual([true, true]);
   expect(entry.unexpected).toEqual([]);
 });
 
@@ -223,7 +236,8 @@ test("a whole paste goes to native, and the page empties it while native works",
     .toEqual([
       {
         command: "plugin_host_secret_submit",
-        args: { token: "native-token", value: pasted },
+        raw: pasted,
+        headers: { "x-buzz-entry-token": "native-token" },
       },
     ]);
   await expect(field).toHaveValue("");
@@ -281,6 +295,34 @@ test("the built form loads its own bundle and can reach nothing else", async ({
   entry,
 }) => {
   await openForm(page, entry);
+  // The build wrote native's policy into the page, less the header-only
+  // frame-ancestors, ahead of every script.
+  const meta = await page.evaluate(() => {
+    const policies = [
+      ...document.querySelectorAll(
+        'meta[http-equiv="Content-Security-Policy"]',
+      ),
+    ];
+    const own = policies.at(-1);
+    return {
+      content: own?.getAttribute("content"),
+      beforeScripts: [...document.querySelectorAll("script")].every(
+        (script) =>
+          own &&
+          own.compareDocumentPosition(script) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+      document: document
+        .querySelector('meta[name="buzz-document"]')
+        ?.getAttribute("content"),
+    };
+  });
+  expect(meta).toEqual({
+    content: ENTRY_POLICY.replace(/;\s*frame-ancestors 'none'$/, ""),
+    beforeScripts: true,
+    document: "secret-entry",
+  });
+  expect(ENTRY_POLICY).toMatch(/; frame-ancestors 'none'$/);
   // Its bundled stylesheet and font loaded under the entry policy.
   await expect
     .poll(() =>
@@ -469,7 +511,10 @@ async function openSettings(
         if (command === "plugin:event|unlisten") return Promise.resolve();
         if (command === "plugin_host_secret_status")
           return Promise.resolve(window.__status[args.slot] ?? "missing");
-        if (command === "plugin_host_secret_open_entry") {
+        if (
+          command === "plugin_host_secret_open_entry" ||
+          command === "plugin_host_secret_clear"
+        ) {
           if (command in window.__instant)
             return Promise.resolve(window.__instant[command]);
           return new Promise((resolve, reject) =>
@@ -500,7 +545,7 @@ const opened = (page) =>
         .map((call) => call.args),
     OPEN,
   );
-/** Settles the oldest open form as native would. */
+/** Settles the oldest open form, or held Clear, as native would. */
 const settle = (page, answer) =>
   page.evaluate((answer) => {
     const form = window.__held.shift();
@@ -525,6 +570,7 @@ const notify = (page, change = {}) =>
   page.evaluate(
     (change) =>
       window.__notify({
+        scope: "slot",
         viewer: "a".repeat(64),
         id: "example.one",
         revision: "rev",
@@ -651,12 +697,29 @@ for (const colorScheme of ["light", "dark"]) {
 
       // A form's failure stays beside the status read after it.
       const set = settings.getByRole("button", { name: "Set API key" });
+      // Its form stays usable while it is open, and a failure that comes
+      // after Settings closed is there when Settings opens again.
       await set.click();
-      await expect(set).toBeDisabled();
+      await expect(set).toBeEnabled();
+      await settings.getByRole("button", { name: "Close Settings" }).click();
       await settle(page, { error: BUSY });
+      await settings.getByRole("button", { name: "Open Settings" }).click();
       await expect(settings.getByText(`${BUSY} · Not set`)).toBeVisible();
       await expect(set).toBeEnabled();
       await preview("action-error");
+
+      // A Clear whose answer came too late says so; its worker's notice,
+      // once it really ends, shows what happened.
+      const LATE =
+        "Buzz couldn't confirm the result in time; check the credential's status";
+      await settings.getByRole("button", { name: "Clear Other key" }).click();
+      await settle(page, { error: LATE });
+      await expect(settings.getByText(`${LATE} · Saved`)).toBeVisible();
+      await page.evaluate(() => {
+        window.__status.other = "missing";
+      });
+      await notify(page, { slot: "other" });
+      await expect(settings.getByText(`${LATE} · Not set`)).toBeVisible();
       expect(await page.evaluate(() => window.__unexpected)).toEqual([]);
       expect(errors.unexplained()).toEqual([]);
     },

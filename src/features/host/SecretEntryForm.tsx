@@ -50,7 +50,7 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!context || busy) return;
-    const value = input.current?.value ?? "";
+    const value = new TextEncoder().encode(input.current?.value ?? "");
     // The page keeps no copy while native works on it.
     clear();
     setBusy(true);
@@ -60,6 +60,7 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
     } catch (reason) {
       setError(message(reason));
     } finally {
+      value.fill(0);
       setBusy(false);
       input.current?.focus();
     }

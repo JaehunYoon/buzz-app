@@ -13,8 +13,11 @@ export type EntryContext = Readonly<{
  * a value is handed to native. */
 export const credentialEntry = {
   context: () => invoke<EntryContext>("plugin_host_secret_entry_context"),
-  submit: (token: string, value: string) =>
-    invoke<void>("plugin_host_secret_submit", { token, value }),
+  /** The value goes as raw bytes, never JSON, beside its form's token. */
+  submit: (token: string, value: Uint8Array) =>
+    invoke<void>("plugin_host_secret_submit", value, {
+      headers: { "x-buzz-entry-token": token },
+    }),
   /** Without a token, closes a form whose context never loaded. */
   cancel: (token?: string) =>
     invoke<void>("plugin_host_secret_cancel", token ? { token } : {}),
