@@ -12146,54 +12146,81 @@ it("releases cancelled Codex community wakes before earlier work finishes", asyn
   }
 });
 
-it("steers a community DM into an active Huddle voice turn", async () => {
-  vi.stubGlobal("RTCPeerConnection", class {});
-  const f = fixture();
-  const d = f.delivery("@Codex change that");
-  const { config } = scoped(d);
-  const acknowledged = vi.fn();
-  f.snapshot.session.channels.list = () => ({
-    status: "ready",
-    channels: [{ id: "channel", name: "DM", channelType: "dm" }],
-  });
-  if (d.trigger.type !== "mention") throw new Error("Expected a mention");
-  d.trigger.event.tags = [["h", "channel"]];
-  const connection = await join(f, d);
-  try {
-    f.emit({
-      method: "turn/started",
-      params: { threadId: "thread-1", turn: { id: "spoken" } },
-    });
-    await f.runtime.run({
-      ...d,
-      config,
-      model: "test-model",
-      effort: "low",
-      acknowledged,
-    });
-    expect(
-      f.sent.find((wire) => wire.method === "turn/steer")?.params,
-    ).toMatchObject({ threadId: "thread-1", expectedTurnId: "spoken" });
-    expect(f.starts()).toHaveLength(0);
-    expect(acknowledged).toHaveBeenCalledWith({ steering: true });
-    f.emit({
-      method: "turn/completed",
-      params: {
-        threadId: "thread-1",
-        turn: { id: "spoken", status: "completed" },
-      },
-    });
-    await vi.waitFor(() =>
-      expect(
-        f.sent.find((wire) => wire.method === "thread/inject_items")?.params,
-      ).toMatchObject({ threadId: "thread-1" }),
+it.each(["the Huddle room", "a private DM"])(
+  "routes a typed follow-up from %s during an active community Huddle turn",
+  async (source) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("@Codex change that");
+    const { config } = scoped(d);
+    const inRoom = source === "the Huddle room";
+    const acknowledged = vi.fn();
+    if (inRoom) f.huddleChannels.add("channel");
+    else {
+      f.snapshot.session.channels.list = () => ({
+        status: "ready",
+        channels: [{ id: "channel", name: "DM", channelType: "dm" }],
+      });
+    }
+    if (d.trigger.type !== "mention") throw new Error("Expected a mention");
+    d.trigger.event.tags = [["h", "channel"]];
+    const connection = await join(
+      f,
+      d,
+      inRoom ? { conversation: { channelId: "channel" } } : {},
     );
-    expect(f.starts()).toHaveLength(0);
-  } finally {
-    f.runtime.dispose();
-    await connection.close();
-  }
-});
+    try {
+      f.emit({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "spoken" } },
+      });
+      await f.runtime.run({
+        ...d,
+        config,
+        model: "test-model",
+        effort: "low",
+        acknowledged,
+      });
+      const steer = f.sent.find((wire) => wire.method === "turn/steer");
+      if (inRoom) {
+        expect(steer?.params).toMatchObject({
+          threadId: "thread-1",
+          expectedTurnId: "spoken",
+        });
+        expect(acknowledged).toHaveBeenCalledWith({ steering: true });
+      } else {
+        expect(steer).toBeUndefined();
+      }
+      expect(f.starts()).toHaveLength(0);
+      f.emit({
+        method: "turn/completed",
+        params: {
+          threadId: "thread-1",
+          turn: { id: "spoken", status: "completed" },
+        },
+      });
+      if (inRoom) {
+        await vi.waitFor(() =>
+          expect(
+            f.sent.find((wire) => wire.method === "thread/inject_items")
+              ?.params,
+          ).toMatchObject({ threadId: "thread-1" }),
+        );
+        expect(f.starts()).toHaveLength(0);
+      } else {
+        await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+        await f.complete();
+        expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+          content: "DONE",
+          tags: expect.arrayContaining([["h", "channel"]]),
+        });
+      }
+    } finally {
+      await connection.close();
+      f.runtime.dispose();
+    }
+  },
+);
 
 it("replaces community source policies on voice startup and adopted speech", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
