@@ -31174,22 +31174,22 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
-  it("restores a claimed timer's count when its progress write was lost", async () => {
+  it("restores lost progress for an overdue claim", async () => {
     const { store, base, when } = gated();
     const hold = new Promise<void>(() => {});
-    const sent: string[] = [];
-    const first = await armed(store, receipted(hold, sent, true));
+    const first = await armed(store, receipted(hold, [], true));
     when((key) => (key.startsWith("buzz.agent.v1:") ? hold : undefined));
     await vi.advanceTimersByTimeAsync(60_000);
     await expect(states(base)).resolves.toEqual(["dispatching"]);
     const storage = crashed(base);
     await first.ctx.fiber.dispose();
+    vi.setSystemTime(1_240_000);
     const second = await setup({ storage, identities: [echo] });
     await vi.advanceTimersByTimeAsync(0);
     await expect(states(storage)).resolves.toEqual(["interrupted"]);
     expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
       used: 1,
-      nextDue: 1_120,
+      nextDue: 1_300,
     });
     expect(second.run).not.toHaveBeenCalled();
     await second.ctx.fiber.dispose();
