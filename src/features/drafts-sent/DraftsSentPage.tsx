@@ -37,6 +37,7 @@ import {
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import {
   ArrowsClockwiseIcon,
+  PencilSimpleIcon,
   ThreadIcon,
   SendIcon,
   CheckIcon,
@@ -602,7 +603,12 @@ function ScopedPage({
     const destinationIcon = place.kind !== "dm";
     const person = place.kind === "dm" ? (place.members[0] ?? viewer) : viewer;
     const profile = profiles.get(person);
-    const Icon = channelIcon(byId.get(entry.channelId));
+    // A draft to nobody yet has no channel to show, so it shows the pencil it
+    // continues in.
+    const Icon =
+      entry.recipients && !entry.recipients.length
+        ? PencilSimpleIcon
+        : channelIcon(byId.get(entry.channelId));
     const context = entry.threadRootId ? "· Thread" : undefined;
     const line = text(item);
     const time = entry.createdAt

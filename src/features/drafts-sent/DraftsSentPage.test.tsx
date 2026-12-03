@@ -353,6 +353,15 @@ it("continues a draft to a channel, or to nobody yet, on New message", async () 
   const h = harness();
   const Page = h.page.component;
   render(<Page />);
+  // A draft to nobody yet shows the pencil it continues in, not a channel's #.
+  const nobody = screen.getByRole("button", {
+    name: "Continue draft in New message: Who for?",
+  });
+  const channel = screen.getByRole("button", {
+    name: "Continue draft in #launch-room: Post this",
+  });
+  expect(nobody.querySelector(".tabler-icon-pencil")).not.toBeNull();
+  expect(channel.querySelector(".tabler-icon-pencil")).toBeNull();
   fireEvent.click(
     screen.getByRole("button", {
       name: "Continue draft in #launch-room: Post this",
