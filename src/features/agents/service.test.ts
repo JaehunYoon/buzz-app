@@ -30914,6 +30914,34 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("voids a queued timer when Attention is hidden and shown again", async () => {
+    const { store, when } = gated();
+    const f = await armed(store);
+    const saving = runnerGate();
+    const working = runnerGate();
+    f.run.mockImplementation(async ({ trigger }) => {
+      if (trigger.type === "watch") await working.promise;
+    });
+    when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+    await vi.advanceTimersByTimeAsync(60_000);
+    f.emit({ events: [deploy("working")] });
+    when(undefined);
+    saving.resolve();
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    await expect(states(store)).resolves.toEqual(["prepared"]);
+
+    await f.watching?.dispose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await showAttention(f.ctx, "two");
+    working.resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(states(store)).resolves.toEqual(["cancelled"]);
+    expect(f.run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
+      "watch",
+    ]);
+    await f.ctx.fiber.dispose();
+  });
+
   it("recovers an occurrence behind watch work that fills its Interest, once", async () => {
     const { store, base, when } = gated();
     const first = await armed(store);

@@ -1185,7 +1185,7 @@ export class AgentRunners {
       const runner = this.runners.get(identity.key);
       if (runner && !this.host.attentionShown()) {
         runner.epoch++;
-        this.dropWatchWork(runner);
+        this.dropWatchWork(runner, { cancelTimers: true });
       }
       if (!runner) this.runners.set(identity.key, this.runner(identity, type));
       else if (
@@ -3158,8 +3158,8 @@ export class AgentRunners {
     this.admit(runner);
   }
   /** Voids the agent's queued and waiting watch work. */
-  private dropWatchWork(runner: Runner) {
-    this.abandon(runner, runner.queues.watch.splice(0), true);
+  private dropWatchWork(runner: Runner, { cancelTimers = false } = {}) {
+    this.abandon(runner, runner.queues.watch.splice(0), !cancelTimers);
     runner.later.length = 0;
     runner.waiting.clear();
   }
