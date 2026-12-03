@@ -719,11 +719,6 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 .attachmentImage video {
   object-fit: contain;
 }
-/* The scale hides the blur's faded edge. */
-.attachmentImage img[data-thumbnail] {
-  filter: blur(12px);
-  transform: scale(1.1);
-}
 .mediaGridBadge {
   position: absolute;
   inset-inline-start: var(--space-2);
@@ -4735,6 +4730,18 @@ html[data-keyboard-navigation]
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--details-lines);
+}
+/* Past a parse limit, the body is one block of text: its first lines show. */
+.detailsClip > .plainText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--details-lines);
+  max-height: calc(
+    var(--details-lines) *
+    var(--text-message) *
+    var(--text-message--line-height)
+  );
+  overflow: hidden;
 }
 .detailsPreview .detailsClip .text > :is(h1, h2, h3, h4, h5, h6) {
   margin-bottom: 0;

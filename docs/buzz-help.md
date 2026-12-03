@@ -7,14 +7,15 @@ and use only the options the app actually shows; don't invent a sequence.
 
 ## Software updates
 
-On desktop, open **Settings → Software updates** to check for a new version.
+On desktop, open **Settings → Software updates** to check for a release.
 Some distributors offer **Update channel** there. Buzz saves that choice on
-this device. Changing channel does not install or restart Buzz. It clears any
-update ready from the old channel. Check again, or wait for the next automatic
-check. Buzz keeps your current version until a newer one is available on the
-selected channel, including when you leave a beta channel. You cannot change
-channel during download or installation. Builds with one fixed feed have no
-channel choice.
+this device and clears any update ready from the previous channel. Select
+**Check for updates** to find the selected channel's current release. Buzz
+offers **Install older version** when it can confirm that an older release will
+keep your Attention history. Otherwise, Buzz shows the version and offers
+**Check again**. Choose an install action to install and restart. Automatic
+checks offer only newer releases. The channel picker is unavailable during
+download or installation. Builds with one fixed feed have no channel choice.
 
 ## What Buzz is
 
@@ -80,12 +81,13 @@ if that desktop app is up and running.
   folds it. The latest one from your own agent in a channel or thread opens in
   full. To keep it collapsed like the others, set **Settings → Appearance →
   Your agent’s latest message** to **Collapsed**.
-- **Left Sidebar**: a stack of cards. The **Plugins** card lists **Messages**,
-  **Agents**, **Activity** and any pages plugins add. Then come **Solo**,
+- **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
+  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
+  or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
-  same. Drag a card to move it, or its bottom edge to choose how many rows it
-  shows.
+  same. Cards that plugins add start at the bottom. Drag any card to move it,
+  or its bottom edge to choose how many rows it shows.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you
@@ -154,7 +156,10 @@ if that desktop app is up and running.
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to
   channel** continues the thread it came from, unless the copy has replies or a
-  draft reply of its own, or its original thread was found deleted.
+  draft reply of its own, or its original thread was found deleted. A link
+  written as `<https://…>` gets no preview. A preview plugin can offer a × that
+  removes one link's preview for everyone on your own message or your agent's;
+  Buzz rewrites that link to `<…>`, and the message isn't marked edited.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a
@@ -212,12 +217,13 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages.
   **Mute** on a conversation silences everything but mentions.
-- **Search** supports `from:`, `to:@person` (your messages in direct messages
-  and group chats with them), `in:#channel`, `in:@person`, `is:dm`,
-  `is:thread` (replies), `has:link`, `after:`, `before:`, `"exact phrase"`
-  and `-word`; type `?` for the full list. A space is fine after `from:`,
-  `to:` and `in:` (`from: @name`). A date that isn't one, such as
-  `after:soon`, is searched as text, and the results say so. `ask:`
+- **Search** supports `from:people` (messages people wrote, leaving out agents
+  and workflows; `from:agents` for the reverse), `from:`, `to:@person` (your
+  messages in direct messages and group chats with them), `in:#channel`,
+  `in:@person`, `is:dm`, `is:thread` (replies), `has:link`, `after:`,
+  `before:`, `"exact phrase"` and `-word`; type `?` for the full list. A space
+  is fine after `from:`, `to:` and `in:` (`from: @name`). A date that isn't
+  one, such as `after:soon`, is searched as text, and the results say so. `ask:`
   sends the query to your default agent as a new chat. With **Settings →
   Appearance → Search this device as you type** on, search also finds
   messages this device already received from any letters you remember
@@ -231,12 +237,23 @@ if that desktop app is up and running.
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.
   Types are `bar`, `line` and `scatter`.
 
+- **Video speed.** The speed control opens a menu of playback speeds.
+  Option-click (Alt-click) it to toggle the speed instead of picking from the
+  menu: 2x from normal speed, or back to 1x from any other speed. An Option-click
+  closes the menu if it was showing, and resting the pointer on the control
+  does not open it again until the pointer has left and come back, or while
+  Option is held. A plain click or key press still opens it. This works the
+  same in the inline player and the fullscreen viewer.
+
 ## Agents
 
 - **Create one** from **Agents → New agent**: pick a harness, a model and
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in
   **Settings → Agent setup → Harness defaults**.
+- **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
+  updates on macOS, Windows and Linux. Windows needs nothing installed beyond
+  Buzz: no Git for Windows or bash.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
@@ -337,6 +354,12 @@ on and off, adds them from a Git repository or a local folder, and updates
 them. Don't assume an
 optional plugin is on. Agents can ask to install or enable one, which you
 approve or decline.
+
+The Community Marketplace is a bundled plugin, off by default. Turn it on in
+**Manage plugins**, then open it from the top bar to browse open plugins from
+public Git repositories and add one with **Add to Buzz**. It also lists plugins
+members keep in the community's git repositories. It connects only to
+`api.github.com` and `raw.githubusercontent.com`.
 
 The Notes reader is no longer bundled. When it becomes available in the
 Marketplace, install and enable it on desktop to restore **Shared notes**.
@@ -504,11 +527,12 @@ each process starts its own copies of the MCP servers in your Claude Code
 setup. A conversation's process stops after 15 minutes idle. To lower the
 cost, remove MCP servers your agents don't need.
 
-### An agent can't find a command (macOS)
+### An agent can't find a command
 
-Agents get your login shell's PATH. To pass more variables, export
+On macOS and Linux, agents get your login shell's PATH. To pass more variables, export
 `BUZZ_LOGIN_SHELL_ADDITIONAL_EXPORTS` (comma-separated names) in your shell
-profile, then quit and reopen Buzz.
+profile, then quit and reopen Buzz. On Windows, agents get the PATH Buzz
+started with, plus `%USERPROFILE%\.local\bin`.
 
 ## Limits
 

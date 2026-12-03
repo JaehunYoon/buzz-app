@@ -401,6 +401,10 @@ async function relayAuthority(fetch, relay) {
     searchSort:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-search-sort"),
+    // Bridge search accepts `search_from: "people" | "agents"`.
+    searchFrom:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-search-from"),
     // NIP-PM is not advertised: a relay without it refuses the commands. Its
     // lists are verified by `self`, so without it no pin can be shown.
     pins: nip11.self === author,
@@ -3390,7 +3394,11 @@ export function relayBrokerPlugin({
                 failure?.sent === false &&
                 (failure.reason?.startsWith("invalid:") ||
                   ([40010, 40011].includes(filters.kind) &&
-                    failure.reason?.startsWith("restricted:"))) &&
+                    failure.reason?.startsWith("restricted:")) ||
+                  // A policy refusal of read state is not a lost send, so
+                  // the client must not resend it on its own.
+                  (readPublishing &&
+                    /^(blocked|restricted):/.test(failure.reason ?? ""))) &&
                 !(
                   readPublishing &&
                   failure.refusal === READ_STATE_TIMESTAMP_REFUSAL

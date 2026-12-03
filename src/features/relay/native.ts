@@ -503,6 +503,9 @@ export async function connectNativeTransport(
   const searchSort =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-search-sort");
+  const searchFrom =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-search-from");
   const artifacts = info.artifacts as
     | { sync?: { version?: unknown } }
     | undefined;
@@ -827,6 +830,7 @@ export async function connectNativeTransport(
       signal: AbortSignal,
       slug?: string,
       onPage?: (page: MemoryListing) => void,
+      strong?: boolean,
     ): Promise<MemoryListing> {
       if (!memoryAgent(agent, transport.viewer))
         throw new Error("Invalid memory target");
@@ -848,6 +852,7 @@ export async function connectNativeTransport(
           community: origin,
           agent,
           slug: slug ?? null,
+          strong: strong ?? false,
           id,
           onPage: onPage
             ? new Channel<unknown>((page) => {
@@ -1065,6 +1070,7 @@ export async function connectNativeTransport(
       nativeAttachmentUpload(origin, file, signal, progress),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
+    ...(searchFrom ? { searchFrom: true as const } : {}),
     ...(artifactSync ? { artifactSync: true as const } : {}),
     verifiedProfiles: verifiedProfileAuthority(info),
     async readVerifiedProfileAuthority(signal) {

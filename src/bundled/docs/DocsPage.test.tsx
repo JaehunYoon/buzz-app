@@ -7,6 +7,61 @@ import { eventDto } from "../../features/relay/events";
 import { advance, gate, render, workspaceFixture } from "./ui-testing";
 import { WorkingDocsCommunity } from "./WorkingDocsPage";
 
+it("shows text from GFM tables, tasks, and strikethrough with spoilers redacted", async () => {
+  const f = await workspaceFixture();
+  f.seed(
+    "Research plan",
+    [
+      "| Owner | Status |",
+      "| --- | --- |",
+      "| Ana | **Done**! |",
+      "",
+      "- [ ] Ship ~~v1~~ v2",
+      "- [x] Test ~~old **version**~~",
+      "",
+      "The answer is ||[Rosebud](https://example.test)||.",
+    ].join("\n"),
+  );
+  render(<WorkingDocsCommunity workspace={f.workspace} />);
+
+  const card = await screen.findByRole("link", { name: "Research plan" });
+  expect(
+    within(card).getByText(
+      "Owner Status Ana Done! Ship v1 v2 Test old version The answer is [Spoiler].",
+    ),
+  ).toBeVisible();
+  expect(card).not.toHaveTextContent("Rosebud");
+});
+
+it.each([
+  [
+    "strikethrough crosses a spoiler",
+    "Start ||keep ~~Rosebud|| visible~~",
+    "Start [Spoiler] visible~~",
+  ],
+  [
+    "the visible excerpt ends",
+    `${"😀".repeat(309)} ||Rosebud|| trailing`,
+    `${"😀".repeat(309)} [Spoiler]…`,
+  ],
+  [
+    "the source limit cuts a spoiler",
+    `Start ~~||Rosebud~~ ${"do not reveal ".repeat(400)}||`,
+    "Start ~~[Spoiler]",
+  ],
+])(
+  "keeps the thumbnail spoiler hidden when %s",
+  async (_, markdown, excerpt) => {
+    const f = await workspaceFixture();
+    f.seed("Research plan", markdown);
+    render(<WorkingDocsCommunity workspace={f.workspace} />);
+
+    const card = await screen.findByRole("link", { name: "Research plan" });
+    expect(within(card).getByText(excerpt)).toBeVisible();
+    expect(card).not.toHaveTextContent("Rosebud");
+  },
+);
+
 it.each([false, true])(
   "keeps New doc available while loading the collection (slow: %s)",
   async (slow) => {

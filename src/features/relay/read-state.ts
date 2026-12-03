@@ -59,6 +59,9 @@ import {
   type Priority,
   type RelayReader,
 } from "./reader";
+import { ApiPaused } from "./http-admission";
+import { PublishNotSent } from "./outbox";
+import { RECOVERY_DELAYS_MS } from "./recovery";
 
 export type ReadSyncSnapshot = Readonly<{
   capability: "unsupported" | "read-only" | "frontier-sync";
@@ -410,9 +413,15 @@ export function createReadState({
   let timer: ReturnType<typeof setTimeout> | undefined;
   let refreshing: Promise<void> | undefined;
   let publishing: Promise<void> | undefined;
-  // Loading a peer revision is not attempting it. Failed attempts wait for explicit retry.
+  // Loading a peer revision is not attempting it. Failed attempts wait for
+  // explicit retry, except a send the relay proved it did not take.
   let attemptedRevision = -1;
   let failedRevision: number | undefined;
+  /** Sends the relay proved it did not take since it last accepted one. */
+  let notSent = 0;
+  let resend: number | undefined;
+  /** `timer` is an automatic resend, which a stream drop cancels. */
+  let resending = false;
   let work: Promise<unknown> = Promise.resolve();
   let epoch = 0;
   let requested = false;
@@ -1544,6 +1553,7 @@ export function createReadState({
     if (timer) {
       clearTimeout(timer);
       timer = undefined;
+      resending = false;
     }
     let signal = budget(false);
     const sign = host.sign;
@@ -1818,6 +1828,19 @@ export function createReadState({
       } catch (error) {
         if (!closed) {
           health({ status: "error", error: errorText(error) });
+          // Proven non-delivery, such as while the relay reconnects or its
+          // quota pauses requests, is safe to send again, so it retries on
+          // its own with backoff, never before the pause ends.
+          if (
+            (error instanceof PublishNotSent || error instanceof ApiPaused) &&
+            !observationOwed
+          )
+            resend = Math.max(
+              RECOVERY_DELAYS_MS[
+                Math.min(notSent++, RECOVERY_DELAYS_MS.length - 1)
+              ] ?? 0,
+              error instanceof ApiPaused ? (error.retryAfterMs ?? 0) : 0,
+            );
           failedRevision =
             journal &&
             (journal.pending || journal.revision > journal.acceptedRevision)
@@ -1835,6 +1858,16 @@ export function createReadState({
       }
       // Peer intent may have arrived during signing/readback, ahead of its broadcast.
       reconcileJournal();
+      const delay = resend;
+      resend = undefined;
+      if (delay !== undefined && !closed && !timer) {
+        resending = true;
+        timer = setTimeout(() => {
+          timer = undefined;
+          resending = false;
+          void flush();
+        }, delay);
+      }
     });
     return publishing;
   }
@@ -1866,7 +1899,8 @@ export function createReadState({
         throw new Error(UNREAD_STALE);
       }
     }
-    health({ status: "pending", error: undefined });
+    // An automatic resend keeps showing the refusal until a send is accepted.
+    if (!notSent) health({ status: "pending", error: undefined });
     let expired = false;
     try {
       await host.publish(pending.event, signal);
@@ -1884,7 +1918,8 @@ export function createReadState({
     signal.throwIfAborted();
     // Acknowledgement is not coordinate observation. An expired retry may also
     // have been stored before its original response was lost.
-    if (!expired) health({ status: "accepted" });
+    notSent = 0;
+    if (!expired) health({ status: "accepted", error: undefined });
     const coordinate = readCoordinate(pending.event);
     if (!coordinate) throw new Error("Read-state coordinate missing");
     const events = await reader.read(
@@ -2449,6 +2484,13 @@ export function createReadState({
       // Capacity needs a fresh complete snapshot after a gap.
       snapshotSizes = undefined;
       observationOwed = true;
+      // Reconnecting reschedules a pending save; a resend waits for that.
+      if (resending && timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      resending = false;
+      notSent = 0;
       health({ status: "stale", completeness: "unknown" });
     },
     /** The membership route resumed from its cursor and its replay ended

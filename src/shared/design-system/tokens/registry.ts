@@ -1066,6 +1066,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "border-drop-line",
+        variable: "--border-drop-line",
+        pointsAt: "border-focus light / border-focus dark",
+        use: "Where a dragged item will land, in lists, cards and tabs. Drawn size-drop-line thick with pill ends.",
+        status: "core",
+      },
+      {
         token: "border-floating-control",
         variable: "--border-floating-control",
         pointsAt: "border-prominent light / neutral-9 dark",
@@ -2265,7 +2272,12 @@ export const ELEVATION = [
   {
     token: "shadow-panel",
     variable: "--shadow-panel",
-    use: "Workspace panels and floating surfaces: translucent contour and subtle lift; a quiet light rim in dark mode.",
+    use: "Workspace panels and in-layout floating surfaces: translucent contour and subtle lift; a quiet light rim in dark mode.",
+  },
+  {
+    token: "shadow-popover",
+    variable: "--shadow-popover",
+    use: "Popovers, menus, selects and preview cards: the panel contour plus a deeper drop, so they read as above the panels.",
   },
   {
     token: "shadow-xs",

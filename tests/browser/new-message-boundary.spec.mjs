@@ -831,15 +831,15 @@ appTest.describe("a visit that begins before its first verified page", () => {
 // callback runs after that frame's rendering, so a row moved by a later
 // measurement is seen where the reader saw it. Playwright's page clock fakes
 // the page's own requestAnimationFrame, so the journey keeps the native one.
-const startPaintLog = (page) =>
-  page.evaluate(() => {
+const startPaintLog = (page, channel) =>
+  page.evaluate((channelId) => {
     const log = { stop: false, frames: [] };
     const frame = () => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => {
         channel.port1.close();
         const scroller = document.querySelector(
-          '[aria-label="Channel message history"]',
+          `section[data-channel-timeline="${channelId}"]`,
         );
         if (!scroller) return;
         const bounds = scroller.getBoundingClientRect();
@@ -859,7 +859,7 @@ const startPaintLog = (page) =>
     };
     window.nativeFrame(frame);
     window.paintLog = log;
-  });
+  }, channel);
 const stopPaintLog = (page) =>
   page.evaluate(() => {
     window.paintLog.stop = true;
@@ -967,7 +967,7 @@ appTest.describe("a head read that outlasts the reading dwell", () => {
       // Past the head's 60-second freshness lease. Only the wall clock
       // moves, and it returns before anything is signed with it.
       await page.clock.setSystemTime(Date.now() + 61_000);
-      await startPaintLog(page);
+      await startPaintLog(page, "beta");
       await go(page, "Beta");
       await head.reading;
       await page.clock.setSystemTime(Date.now());

@@ -8,6 +8,7 @@ import {
   normalizeFromHandle,
   normalizeInChannel,
   operatorMatches,
+  parseAuthorKindFilter,
   parseSearchOperators,
   searchTextSyntax,
 } from "./parseSearchOperators";
@@ -177,6 +178,15 @@ it("helpers recognize hex pubkeys and channel uuids", () => {
   assert.equal(normalizeInChannel("#general"), "general");
   assert.equal(normalizeInChannel("@alice"), "@alice");
   assert.equal(normalizeInChannel("@"), "");
+  assert.equal(parseAuthorKindFilter("people"), "people");
+  assert.equal(parseAuthorKindFilter("PEOPLE"), "people");
+  assert.equal(parseAuthorKindFilter("@people"), undefined);
+  assert.equal(parseAuthorKindFilter("me"), undefined);
+  assert.equal(parseAuthorKindFilter("agents"), "agents");
+  assert.equal(parseAuthorKindFilter("agent"), "agents");
+  assert.equal(parseAuthorKindFilter("AGENTS"), "agents");
+  assert.equal(parseAuthorKindFilter("@agents"), undefined);
+  assert.equal(parseAuthorKindFilter("@agent"), undefined);
 });
 
 it.each([

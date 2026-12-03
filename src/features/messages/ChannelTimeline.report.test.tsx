@@ -25,6 +25,7 @@ import {
   flush,
   scriptedTransport,
   signed,
+  threadWindowQuery,
 } from "../relay/testing";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { VoiceNoteCard } from "../../bundled/voice-notes/VoiceNoteCard";
@@ -120,11 +121,21 @@ async function mount(
   } = {},
 ) {
   let live: LiveCallbacks | undefined;
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const scope = "https://relay.example";
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey, { scope });
   const owner = createRelaySession(
     {
       ...wire.transport,
-      ...(threadRoot ? { query: async () => initial } : {}),
+      ...(threadRoot
+        ? {
+            query: async (filters) =>
+              threadWindowQuery(
+                { relay, scope, viewer: viewer.pubkey },
+                filters,
+                initial,
+              ) ?? initial,
+          }
+        : {}),
       ...(options.media ? { media: options.media } : {}),
       writer: { sign: async (template) => signed(viewer, template), publish },
       subscribe(callbacks) {

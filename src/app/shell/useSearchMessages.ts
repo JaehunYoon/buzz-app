@@ -1,4 +1,4 @@
-import { plainText } from "../../features/notifications/content";
+import { plainText } from "../../features/markdown/plain-text";
 import { workflowOwner } from "../../features/relay/workflow-attribution";
 import {
   useCallback,
@@ -34,6 +34,7 @@ import {
   normalizeFromHandle,
   normalizeInChannel,
   operatorMatches,
+  parseAuthorKindFilter,
   parseSearchOperators,
   searchTextSyntax,
 } from "./parseSearchOperators";
@@ -353,6 +354,10 @@ export function useSearchMessages(
     !channelId;
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<Result>();
+  const authorKind =
+    parsed.from && session.searchFrom
+      ? parseAuthorKindFilter(parsed.from)
+      : undefined;
   const hasFilters =
     !!(parsed.from && normalizeFromHandle(parsed.from)) ||
     !!(parsed.in && normalizeInChannel(parsed.in)) ||
@@ -364,12 +369,17 @@ export function useSearchMessages(
   // An unfinished author token is an identity prompt, not free-text search.
   // Both from:name and from:@name take the same picker path until an exact key
   // is selected (or the token is completed with a space).
-  // `me` is the viewer, never a name to pick.
+  // `me` is the viewer and `people`/`agents` are author-kind filters, never names to pick.
   const unfinishedAuthor = operatorMatches(query, AUTHOR_PROMPT_RE).at(-1);
   const authorPrompt =
     !!unfinishedAuthor &&
     !isHexPubkey(unfinishedAuthor[2] ?? "") &&
-    !isViewerHandle(unfinishedAuthor[2] ?? "");
+    !isViewerHandle(unfinishedAuthor[2] ?? "") &&
+    !(
+      !unfinishedAuthor[1] &&
+      session.searchFrom &&
+      parseAuthorKindFilter(unfinishedAuthor[2] ?? "")
+    );
   // A prefix search answers a short last word with no hits; a full-text
   // search needs something to find, not only exclusions.
   const textSearchable = syntax.fullText
@@ -378,7 +388,9 @@ export function useSearchMessages(
   const canSearch =
     !authorPrompt &&
     // A filter alone reads history; typed text is always a relay search.
-    (parsed.text ? textSearchable : hasFilters);
+    // `search_from` needs search text on the relay; without text, wait for
+    // words rather than running an unfiltered history read.
+    (parsed.text ? textSearchable : hasFilters && !authorKind);
   const newest = sort === "newest" && session.searchSort;
   // Without text the relay reads its ordinary newest-first history.
   const newestFirst = newest || !parsed.text;
@@ -408,7 +420,8 @@ export function useSearchMessages(
         if (
           !parsed.from ||
           isHexPubkey(parsed.from) ||
-          isViewerHandle(parsed.from)
+          isViewerHandle(parsed.from) ||
+          authorKind
         )
           return 0;
         const next = profiles.verifiedRevision?.() ?? 0;
@@ -427,7 +440,7 @@ export function useSearchMessages(
         return revision;
       },
     };
-  }, [session, parsed, channelId, agents]);
+  }, [session, parsed, channelId, agents, authorKind]);
   const verifiedRevision = useSyncExternalStore(
     session.profiles.subscribe,
     verification.snapshot,
@@ -496,7 +509,7 @@ export function useSearchMessages(
         if (!parsed.from && limits.sent) {
           if (!session.viewer) return { messages: [] };
           author = session.viewer;
-        } else if (parsed.from) {
+        } else if (parsed.from && !authorKind) {
           if (isHexPubkey(parsed.from)) {
             author = parsed.from.toLowerCase();
           } else if (isViewerHandle(parsed.from)) {
@@ -648,6 +661,7 @@ export function useSearchMessages(
                   ? ("fulltext" as const)
                   : ("prefix" as const),
                 ...(newest ? { search_sort: "newest" as const } : {}),
+                ...(authorKind ? { search_from: authorKind } : {}),
               }
             : {}),
           limit: PAGE_SIZE,
@@ -730,6 +744,7 @@ export function useSearchMessages(
     scopedChannelId,
     agents,
     newest,
+    authorKind,
     verification,
     firstPages,
     limits,
@@ -785,6 +800,8 @@ export function useSearchMessages(
       !!parsed.text && !syntax.fullText && !prefixSearchable(parsed.text),
     /** The text only excludes words, so there is nothing to search for. */
     onlyExclusions: !!parsed.text && syntax.fullText && !syntax.positive,
+    /** `from:people` / `from:agents` filters text search only; without text, nothing is read. */
+    needsText: !!authorKind && !parsed.text,
     error: current?.error,
     ambiguousAuthor: current?.ambiguousAuthor,
     newestFirst,
