@@ -77,3 +77,67 @@ it("keeps scroll position across row insertions above the viewport without eleme
   expect(elementsFromPoint).toHaveBeenCalled();
   anchor.dispose();
 });
+
+it("holds the row under a resting pointer when a row is added above it at the top of the list", () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  let scrollTop = 0;
+  Object.defineProperties(viewport, {
+    scrollTop: {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    },
+    clientHeight: { get: () => 400 },
+    getBoundingClientRect: { value: () => rect(0, 400) },
+  });
+  // Rows 0 and 1 stay; a row added between rows 1 and 2 pushes the rest down.
+  let added = 0;
+  const rows: HTMLElement[] = [];
+  for (let i = 0; i < 20; i++) {
+    const row = document.createElement("button");
+    row.dataset.variant = "row";
+    Object.defineProperty(row, "getBoundingClientRect", {
+      value: () => rect(i * 40 - scrollTop + (i >= 2 ? added : 0), 40),
+    });
+    viewport.append(row);
+    rows.push(row);
+  }
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    value: (_x: number, y: number) =>
+      rows.filter((row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return y >= top && y < bottom;
+      }),
+  });
+  const adjustments: number[] = [];
+  const anchor = sidebarScrollAnchor(viewport, (next) => {
+    adjustments.push(next);
+    scrollTop = next;
+  });
+
+  // The pointer rests on row 5, below the rows the top samples would cover.
+  viewport.dispatchEvent(
+    Object.assign(
+      new MouseEvent("pointermove", { clientX: 120, clientY: 220 }),
+      {
+        pointerType: "mouse",
+      },
+    ),
+  );
+  anchor.capture();
+  added = 40;
+  anchor.refresh();
+  expect(adjustments).toEqual([40]);
+
+  // Without a pointer over the list, the top of the list stays in view.
+  scrollTop = 0;
+  viewport.dispatchEvent(new MouseEvent("pointerleave"));
+  anchor.capture();
+  added = 80;
+  anchor.refresh();
+  expect(adjustments).toEqual([40]);
+  anchor.dispose();
+});

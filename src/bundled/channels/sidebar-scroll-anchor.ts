@@ -10,6 +10,69 @@ function layoutTop(row: Element, rect: DOMRect) {
   );
 }
 
+/** Rows in document order. A Solo destination root stands for the rows inside it. */
+function rowCandidates(viewport: HTMLElement) {
+  const candidates: Element[] = [];
+  for (const el of viewport.querySelectorAll(candidateSelector)) {
+    if (
+      !el.hasAttribute("data-solo-destination-root") &&
+      el.closest("[data-solo-destination-root]")
+    )
+      continue;
+    candidates.push(el);
+  }
+  return candidates;
+}
+
+/**
+ * Sample the row under a resting mouse pointer and the row on each side of it.
+ * The user is about to click there, so that row must hold its place when rows
+ * change anywhere above it, including at the top of the list.
+ */
+function capturePointerRows(
+  viewport: HTMLElement,
+  pointer: { x: number; y: number },
+  top: number,
+) {
+  const hit = document
+    .elementsFromPoint(pointer.x, pointer.y)
+    .map(
+      (el) =>
+        el.closest("[data-solo-destination-root]") ?? el.closest(rowSelector),
+    )
+    .find((row) => row && viewport.contains(row) && !row.closest("[inert]"));
+  if (!hit) return undefined;
+  const candidates = rowCandidates(viewport);
+  const laidOut = (step: -1 | 1) => {
+    for (
+      let i = candidates.indexOf(hit) + step;
+      i >= 0 && i < candidates.length;
+      i += step
+    ) {
+      const row = candidates[i];
+      if (row?.getBoundingClientRect().height && !row.closest("[inert]"))
+        return row;
+    }
+    return undefined;
+  };
+  const rect = hit.getBoundingClientRect();
+  return {
+    // Until the pointer leaves this band, the same row is under it.
+    band: { top: rect.top, bottom: rect.bottom },
+    anchors: [laidOut(-1), hit, laidOut(1)].flatMap((row) =>
+      row
+        ? [
+            {
+              row,
+              offset: layoutTop(row, row.getBoundingClientRect()) - top,
+              fallback: false,
+            },
+          ]
+        : [],
+    ),
+  };
+}
+
 /**
  * Find the first laid-out candidate at or after `startLo` whose bottom exceeds
  * `threshold`. Hidden/collapsed rows (height 0) or `[inert]` rows are skipped.
@@ -58,19 +121,7 @@ function captureWithoutHitTest(
   bottom: number,
   primaryBottom: number,
 ): { row: Element; offset: number; fallback: boolean }[] | undefined {
-  const raw = viewport.querySelectorAll(candidateSelector);
-  if (!raw.length) return [];
-  const candidates: Element[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const el = raw[i];
-    if (!el) continue;
-    if (
-      !el.hasAttribute("data-solo-destination-root") &&
-      el.closest("[data-solo-destination-root]")
-    )
-      continue;
-    candidates.push(el);
-  }
+  const candidates = rowCandidates(viewport);
   if (!candidates.length) return [];
   const rectOf = (el: Element | undefined) => {
     if (!el || el.closest("[inert]")) return undefined;
@@ -123,7 +174,8 @@ function captureWithoutHitTest(
 
 /**
  * Native anchoring can lose its anchor during a keyed reorder or follow the
- * focused row as it moves. Keep a small sample of the rows the user is reading.
+ * focused row as it moves. Keep a small sample of the rows the user is reading:
+ * the rows around a resting mouse pointer, else the rows at the top.
  */
 export function sidebarScrollAnchor(
   viewport: HTMLElement,
@@ -133,6 +185,9 @@ export function sidebarScrollAnchor(
   let anchors: { row: Element; offset: number; fallback: boolean }[] = [];
   let inputFrame = 0;
   let pointerDown = false;
+  let pointer: { x: number; y: number } | undefined;
+  let pointerBand: { top: number; bottom: number } | undefined;
+  let pointerFrame = 0;
   const events = new AbortController();
   const inputOptions = { passive: true, signal: events.signal };
 
@@ -165,10 +220,44 @@ export function sidebarScrollAnchor(
     window.addEventListener(
       event,
       () => {
+        if (!pointerDown) return;
         pointerDown = false;
+        // The press sampled without the pointer; it rests on a row again.
+        if (pointer) samplePointer();
       },
       inputOptions,
     );
+  // Sample again when the pointer moves to another row or leaves the list.
+  function pointerMoved(next: typeof pointer) {
+    pointer = next;
+    const sameRow =
+      next && pointerBand
+        ? next.y >= pointerBand.top && next.y < pointerBand.bottom
+        : !next && !pointerBand;
+    if (!sameRow) samplePointer();
+  }
+  function samplePointer() {
+    if (pointerDown || pointerFrame) return;
+    pointerFrame = requestAnimationFrame(() => {
+      pointerFrame = 0;
+      capture();
+    });
+  }
+  viewport.addEventListener(
+    "pointermove",
+    (event) =>
+      pointerMoved(
+        event.pointerType === "mouse"
+          ? { x: event.clientX, y: event.clientY }
+          : undefined,
+      ),
+    inputOptions,
+  );
+  viewport.addEventListener(
+    "pointerleave",
+    () => pointerMoved(undefined),
+    inputOptions,
+  );
   function scrolled() {
     if (inputFrame || pointerDown) onInput();
     capture();
@@ -177,9 +266,20 @@ export function sidebarScrollAnchor(
   function capture() {
     scrollTop = viewport.scrollTop;
     anchors = [];
+    pointerBand = undefined;
+    const { left, top, width } = viewport.getBoundingClientRect();
+    // A drag owns the pointer, and its rows move on purpose.
+    const hovered =
+      pointer && !pointerDown
+        ? capturePointerRows(viewport, pointer, top)
+        : undefined;
+    if (hovered) {
+      anchors = hovered.anchors;
+      pointerBand = hovered.band;
+      return;
+    }
     if (scrollTop <= 0) return;
 
-    const { left, top, width } = viewport.getBoundingClientRect();
     const bottom = top + viewport.clientHeight;
     const primaryBottom = Math.min(top + 160, bottom);
     const x = left + width / 2;
@@ -296,6 +396,7 @@ export function sidebarScrollAnchor(
 
   function dispose() {
     cancelAnimationFrame(inputFrame);
+    cancelAnimationFrame(pointerFrame);
     events.abort();
   }
 
