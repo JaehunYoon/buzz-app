@@ -302,6 +302,28 @@ export class QuestionNotSent extends Error {
   }
 }
 
+/** The question of a new chat was taken back before it was sent: put back in
+ * a draft or discarded, from another window or after a restart. Nothing of it
+ * is sent, and nothing is left to give back. */
+export class QuestionTakenBack extends Error {
+  constructor() {
+    super("The question was taken back before it was sent.");
+    this.name = "QuestionTakenBack";
+  }
+}
+
+/** Where a question waits, kept on this device, while it exists only in
+ * memory: for a new chat until the relay has made it, and for a queued ask
+ * until the queue publishes it. */
+export type QuestionCustody = {
+  /** Saves the question durably, before anything is made, queued or sent.
+   * Throws when it can't be saved, so nothing is asked and the draft stays. */
+  keep(): void;
+  /** Takes the question out of keeping, just before it is handed on. False
+   * when it was taken back meanwhile, or can't be released: send nothing. */
+  claim(): boolean;
+};
+
 /** What a send gate answers for a message: it keeps it, refuses it, or lets it
  * through (see `SendGate`). */
 export type AskGate = (
@@ -342,6 +364,8 @@ export function askInSolo(
   /** An ask in a chat that already exists goes through this when given, so it
    * keeps its place among the follow-ups queued there. */
   queue?: AskQueue,
+  /** For a question that is not sent at once: a new chat, or the queue. */
+  custody?: QuestionCustody,
 ): {
   channelId: string;
   reused: boolean;
@@ -406,6 +430,9 @@ export function askInSolo(
         ),
       ],
     );
+  // Held on this device before anything is made: a question that exists only
+  // in memory while its chat starts is lost if the page closes.
+  if (!existing) custody?.keep();
   // A source channel id a label can't hold is saved before the chat starts.
   if (!existing && !label && !writeView(session.scope, key, channelId))
     throw new Error(
@@ -478,6 +505,9 @@ export function askInSolo(
       chatOptions,
     );
     const delivered = ready.then(async (): Promise<QuestionOutcome> => {
+      // Out of keeping only now, with the chat made: until then the draft's
+      // other window, or a restart, can still take the question back.
+      if (custody && !custody.claim()) throw new QuestionTakenBack();
       try {
         const answer = consult();
         if (answer && answer !== true) throw new Error(answer.refuse);
@@ -517,6 +547,7 @@ export function askInSolo(
   // question joins that queue, behind them, as any send to the chat does.
   let sentLater: ((id: string) => void) | undefined;
   const later = new Promise<string>((resolve) => (sentLater = resolve));
+  if (queue) custody?.keep();
   const question = queue
     ? queue(
         {

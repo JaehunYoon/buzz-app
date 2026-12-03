@@ -4338,6 +4338,9 @@ it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says 
   expect(stableLoadFollowUps(session.scope).map((saved) => saved.text)).toEqual(
     ["earlier follow-up"],
   );
+  // Only in memory, it is kept on this device meanwhile, so a restart finds it.
+  const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+  expect(localStorage.getItem(keptList)).toContain("Q2 second question");
   // Honey finishes: the earlier follow-up goes first, and the ask waits for it.
   const done = (messageId: string) => {
     activity = {
@@ -4353,6 +4356,8 @@ it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says 
     .find((item) => item.event.content === "earlier follow-up")?.event.id;
   await act(async () => done(first ?? ""));
   await waitFor(() => expect(posted()).toEqual(["Q1", "earlier", "Q2"]));
+  // Handed to the outbox, it is no longer kept as unsent.
+  expect(localStorage.getItem(keptList)).toBeNull();
   // The relay has not answered the question: still not Asked.
   expect(asked()).toBe(before);
   await act(async () => confirm.resolve());
@@ -4660,7 +4665,8 @@ describe("a Solo question the relay refused to start a chat for", () => {
         "second question",
       ),
     );
-    // The device can't save what is kept, so it lives only in this page.
+    // The device can't update what is kept, so the page shows it from memory;
+    // the copy saved when the question was asked is all storage holds.
     const saved = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
     const setItem = Storage.prototype.setItem;
     const fail = vi
@@ -4672,7 +4678,7 @@ describe("a Solo question the relay refused to start a chat for", () => {
     try {
       await act(async () => relay.refuse());
       expect(await screen.findByText(/first question/)).toBeVisible();
-      expect(localStorage.getItem(saved)).toBeNull();
+      expect(localStorage.getItem(saved)).toContain('"pending"');
     } finally {
       fail.mockRestore();
     }
@@ -4747,6 +4753,95 @@ describe("a Solo question the relay refused to start a chat for", () => {
     expect(localStorage.getItem(w.draftStorageKey)).not.toContain(
       "first question",
     );
+  });
+
+  /** The kept-question list as this device stores it, for the channel's draft. */
+  const keptKey = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
+    `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+  /** What another window, or a restart, would see: a question handed on by a
+   * page that isn't this one. */
+  const asFromAnotherPage = (key: string) =>
+    localStorage.setItem(
+      key,
+      JSON.stringify(
+        (JSON.parse(localStorage.getItem(key) ?? "[]") as object[]).map(
+          (item) => ({ ...item, pending: "another-page" }),
+        ),
+      ),
+    );
+
+  it("saves the question on this device before clearing its draft, and offers it to copy or put back after a restart, never sending it", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The chat is still starting and the draft is cleared: the question is on
+    // this device, though not offered as unsent in the window handing it on.
+    expect(localStorage.getItem(keptKey(w))).toContain("first question");
+    expect(
+      screen.queryByRole("button", { name: "Put back in draft" }),
+    ).toBeNull();
+    // After a restart, nothing hands it on: it is a question that wasn't sent.
+    asFromAnotherPage(keptKey(w));
+    w.h.remount();
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    expect(localStorage.getItem(keptKey(w))).toBeNull();
+    expect(w.question()).toBeUndefined();
+  });
+
+  it("doesn't send a question that another window put back in its draft while the chat was starting", async () => {
+    const start = deferred<void>();
+    const w = await mountViewingOnlyHoney({
+      publish: async (event) => {
+        if (event.kind === 9007) await start.promise;
+      },
+    });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // Another window sees the question as unsent and puts it back.
+    asFromAnotherPage(keptKey(w));
+    w.h.remount();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Put back in draft" }),
+    );
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    // The chat is made: the question is in the draft, and goes nowhere else.
+    await act(async () => start.resolve());
+    await act(async () => {});
+    expect(w.question()).toBeUndefined();
+    expect(w.h.input()).toHaveValue("first question@Honey ");
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    expect(localStorage.getItem(keptKey(w))).toBeNull();
+  });
+
+  it("asks nothing and keeps the draft when the question can't be saved on this device first", async () => {
+    const w = await mountViewingOnlyHoney();
+    const setItem = Storage.prototype.setItem;
+    const fail = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === keptKey(w)) throw Error("no space");
+        setItem.call(this, key, value);
+      });
+    try {
+      await w.ask("first question");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Couldn’t save this question on this device",
+      );
+      expect(w.h.input()).toHaveValue("first question@Honey ");
+      await act(async () => {});
+      expect(soloChatsCreated(w)).toBe(0);
+      expect(w.question()).toBeUndefined();
+    } finally {
+      fail.mockRestore();
+    }
   });
 
   it("lets the kept question be dropped", async () => {

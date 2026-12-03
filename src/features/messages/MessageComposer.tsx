@@ -237,7 +237,12 @@ import {
   type UnheardAgent,
 } from "./useGuestAgentMentions";
 import { guestKeys, useChannelRoles } from "../channel-members/guests";
-import { askInSolo, QuestionNotSent, soloAskChat } from "./solo-ask";
+import {
+  askInSolo,
+  QuestionNotSent,
+  QuestionTakenBack,
+  soloAskChat,
+} from "./solo-ask";
 import { ChatNotStarted } from "../relay/channel-writes";
 import {
   carryHeldDraft,
@@ -344,7 +349,14 @@ type KeptQuestion = {
   /** The reply in its thread the question was aimed at, which comes back with
    * it. */
   aimedAt?: string | undefined;
+  /** The page that is still handing this question on (starting its chat, or
+   * waiting in the queue), which shows it as nothing yet. Any other page, or a
+   * restart, shows it as a question that wasn't sent. Taking it out of this
+   * list, by putting it back or discarding it, withdraws it from that page. */
+  pending?: string | undefined;
 };
+/** This page, for telling its own pending questions from another window's. */
+const pageId = crypto.randomUUID();
 const noKept: readonly KeptQuestion[] = [];
 const keptViewKey = (draftKey: string) => `kept-questions:${draftKey}`;
 const keptListeners = new Set<() => void>();
@@ -367,7 +379,7 @@ function parseKept(revision: string | null | undefined) {
     if (!Array.isArray(list)) return noKept;
     const kept = list.flatMap((item: unknown): KeptQuestion[] => {
       if (!item || typeof item !== "object") return [];
-      const { id, agent, draft, picks, aimedAt } = item as Record<
+      const { id, agent, draft, picks, aimedAt, pending } = item as Record<
         string,
         unknown
       >;
@@ -381,6 +393,7 @@ function parseKept(revision: string | null | undefined) {
             ? { picks: picks as DraftPicks }
             : {}),
           ...(typeof aimedAt === "string" && aimedAt ? { aimedAt } : {}),
+          ...(typeof pending === "string" && pending ? { pending } : {}),
         },
       ];
     });
@@ -425,6 +438,7 @@ function keepQuestions(
   if (saved) keptUnsaved.delete(id);
   else keptUnsaved.set(id, { purge: viewScopePurgeToken(scope), kept: next });
   for (const listener of keptListeners) listener();
+  return saved;
 }
 /** A saved draft with nothing in it, like the one a send leaves. */
 export function blankDraft(raw: string) {
@@ -4123,52 +4137,141 @@ function Composer({
               // Leaving the community in another window purges its device
               // data; a question asked before that is not given back after.
               const askedPurge = viewScopePurgeToken(scope);
-              const asked = askInSolo(
-                relaySession,
-                {
-                  agent: {
-                    pubkey: agent.pubkey,
-                    name: agent.name,
-                    own: agent.own,
-                  },
-                  question: content,
-                  channelId,
-                  channelName: here.name,
-                  ...(threadRootId ? { threadRootId } : {}),
-                  ...(replyParentId ? { replyParentId } : {}),
-                  ...(tokens.length ? { tokens } : {}),
-                  // The model and effort chosen for this agent go with it.
-                  ...(capturedRunPicks[agent.pubkey]
-                    ? { pick: capturedRunPicks[agent.pubkey] }
-                    : {}),
+              const aimedAt =
+                threadKey &&
+                replyTarget(session, scope, threadKey) === replyParentId
+                  ? replyParentId
+                  : undefined;
+              // Until its chat exists (or the queue publishes it) the question
+              // lives only in memory, and the draft it came from is cleared
+              // below. So it is kept first, on this device, with its chips,
+              // model and effort, and the reply it was aimed at: a reload or a
+              // second window finds it, and taking it back from either stops
+              // it being sent here.
+              const pendingId = crypto.randomUUID();
+              const pending: KeptQuestion = {
+                id: pendingId,
+                agent: agent.name,
+                draft: captured,
+                picks: capturedPicks,
+                ...(aimedAt ? { aimedAt } : {}),
+                pending: pageId,
+              };
+              let claimedHere = false;
+              const stillKept = () =>
+                keptAt(scope, draftKey).some((item) => item.id === pendingId);
+              const releasePending = () =>
+                keepQuestions(scope, draftKey, (kept) =>
+                  kept.filter((item) => item.id !== pendingId),
+                );
+              const custody = {
+                keep() {
+                  const saved = keepQuestions(scope, draftKey, (kept) => [
+                    ...kept.filter((item) => item.id !== pendingId),
+                    pending,
+                  ]);
+                  // Read back from storage, not from page memory.
+                  const stored = parseKept(
+                    viewRevision(scope, keptViewKey(draftKey)),
+                  ).find((item) => item.id === pendingId);
+                  const same = (item: KeptQuestion | undefined) =>
+                    JSON.stringify([
+                      item?.agent,
+                      item && mentionDraft(item.draft),
+                      item?.picks ?? null,
+                      item?.aimedAt ?? null,
+                    ]);
+                  if (!saved || same(stored) !== same(pending)) {
+                    releasePending();
+                    throw new Error(
+                      "Couldn’t save this question on this device, so it wasn’t asked. Your draft is kept.",
+                    );
+                  }
                 },
-                (message) =>
-                  heldBySendGate(extensions?.sendGates, message, relaySession),
-                // A chat an earlier ask started is an own Solo chat with the
-                // agent: with the Queue preference on, a question for it waits
-                // behind an agent still working there and follow-ups queued
-                // earlier, as any send to that chat does.
-                followUpBehaviorPreference() === "queue"
-                  ? (message, onSend) => {
-                      const send = followUpMessage(relaySession, message);
-                      return followUpQueue(relaySession).submit(
-                        // No `message`: a saved follow-up is read, and sent, by
-                        // an older Buzz with no check that its chat is still
-                        // private, so a queued ask is never saved as one.
-                        {
-                          ...message,
-                          beforeRelease: send.beforeRelease,
-                          ready: send.ready,
-                          publish: send.publish,
-                          onSend,
-                        },
-                        // The roster that chose this chat was just read; the queue
-                        // checks it again if the question has to wait.
-                        true,
-                      );
-                    }
-                  : undefined,
-              );
+                claim() {
+                  if (!stillKept()) return false;
+                  claimedHere = releasePending();
+                  return claimedHere;
+                },
+              };
+              let asked!: ReturnType<typeof askInSolo>;
+              try {
+                asked = askInSolo(
+                  relaySession,
+                  {
+                    agent: {
+                      pubkey: agent.pubkey,
+                      name: agent.name,
+                      own: agent.own,
+                    },
+                    question: content,
+                    channelId,
+                    channelName: here.name,
+                    ...(threadRootId ? { threadRootId } : {}),
+                    ...(replyParentId ? { replyParentId } : {}),
+                    ...(tokens.length ? { tokens } : {}),
+                    // The model and effort chosen for this agent go with it.
+                    ...(capturedRunPicks[agent.pubkey]
+                      ? { pick: capturedRunPicks[agent.pubkey] }
+                      : {}),
+                  },
+                  (message) =>
+                    heldBySendGate(
+                      extensions?.sendGates,
+                      message,
+                      relaySession,
+                    ),
+                  // A chat an earlier ask started is an own Solo chat with the
+                  // agent: with the Queue preference on, a question for it waits
+                  // behind an agent still working there and follow-ups queued
+                  // earlier, as any send to that chat does.
+                  followUpBehaviorPreference() === "queue"
+                    ? (message, onSend) => {
+                        const send = followUpMessage(relaySession, message);
+                        return followUpQueue(relaySession).submit(
+                          // No `message`: a saved follow-up is read, and sent, by
+                          // an older Buzz with no check that its chat is still
+                          // private, so a queued ask is never saved as one.
+                          {
+                            ...message,
+                            beforeRelease: send.beforeRelease,
+                            ready: send.ready,
+                            // Taken out of keeping as it is published, and only if
+                            // it is still there: put back in a draft, or
+                            // discarded, from another window, it is not sent.
+                            publish: (recovery) => {
+                              if (!custody.claim())
+                                throw new Error(
+                                  "This question was put back in a draft or discarded, so it wasn’t sent.",
+                                );
+                              try {
+                                return send.publish(recovery);
+                              } catch (error) {
+                                // Not sent: kept again, until it is.
+                                claimedHere = false;
+                                keepQuestions(scope, draftKey, (kept) => [
+                                  ...kept.filter(
+                                    (item) => item.id !== pendingId,
+                                  ),
+                                  pending,
+                                ]);
+                                throw error;
+                              }
+                            },
+                            onSend,
+                          },
+                          // The roster that chose this chat was just read; the queue
+                          // checks it again if the question has to wait.
+                          true,
+                        );
+                      }
+                    : undefined,
+                  custody,
+                );
+              } catch (error) {
+                releasePending();
+                throw error;
+              }
               // The question moved on, so, as after any send, an import the
               // owner declined with "Just send" isn't offered again. A
               // cancelled or failed ask returned before this.
@@ -4193,11 +4296,6 @@ function Composer({
               clearMediaTime?.();
               // The question names the reply it was aimed at, so, as for a
               // send, the draft no longer aims at it.
-              const aimedAt =
-                threadKey &&
-                replyTarget(session, scope, threadKey) === replyParentId
-                  ? replyParentId
-                  : undefined;
               if (threadKey)
                 retireReplyTarget(session, scope, threadKey, replyParentId);
               // The confirmation waits for the question itself: its chat
@@ -4247,6 +4345,29 @@ function Composer({
                     );
                 },
                 (reason: unknown) => {
+                  // Shown as a question that wasn't sent: no longer this
+                  // page's to hand on.
+                  const unpend = () =>
+                    keepQuestions(scope, draftKey, (kept) =>
+                      kept.map((item) =>
+                        item.id === pendingId
+                          ? { ...item, pending: undefined }
+                          : item,
+                      ),
+                    );
+                  // The question was taken back before it was sent: put back
+                  // in a draft or discarded, elsewhere. Nothing is left to
+                  // give back, unless it couldn't be released from keeping
+                  // here, when it stays kept, to copy or put back.
+                  if (reason instanceof QuestionTakenBack) {
+                    if (!stillKept()) return;
+                    unpend();
+                    notify(
+                      `Your question to ${agent.name} wasn’t sent. It’s kept below.`,
+                      "error",
+                    );
+                    return;
+                  }
                   // The relay never made the chat, or it did and the gate
                   // refused the question or it could not be sent: either way
                   // nothing of it was sent, and it goes back to the draft.
@@ -4283,6 +4404,10 @@ function Composer({
                     notify(failed, "error");
                     return;
                   }
+                  // Taken back elsewhere while the chat started: it is in
+                  // that draft, or gone; giving it back here would send or
+                  // keep it twice.
+                  if (!claimedHere && !stillKept()) return;
                   const current = viewRevision(scope, draftKey);
                   const question = JSON.stringify(captured);
                   // Still the question: clearing it after the ask failed.
@@ -4334,6 +4459,7 @@ function Composer({
                     replyTarget(session, scope, threadKey) === undefined
                   )
                     setReplyTarget(session, scope, threadKey, aimedAt);
+                  if (restored) releasePending();
                   if (restored)
                     notifyRecovered(session, recoveryKey, {
                       draft: captured,
@@ -4352,16 +4478,15 @@ function Composer({
                   // The draft holds something newer, so the question can't go
                   // back there. It is kept beside that draft, not only in this
                   // notice, until it is put back, copied or discarded.
-                  keepQuestions(scope, draftKey, (kept) => [
-                    ...kept,
-                    {
-                      id: crypto.randomUUID(),
-                      agent: agent.name,
-                      draft: captured,
-                      picks: capturedPicks,
-                      ...(aimedAt ? { aimedAt } : {}),
-                    },
-                  ]);
+                  keepQuestions(scope, draftKey, (kept) =>
+                    kept.some((item) => item.id === pendingId)
+                      ? kept.map((item) =>
+                          item.id === pendingId
+                            ? { ...item, pending: undefined }
+                            : item,
+                        )
+                      : [...kept, { ...pending, pending: undefined }],
+                  );
                   notify(failed, "error", {
                     label: "Copy question",
                     onClick: () => void copyQuestion(captured),
@@ -5783,30 +5908,32 @@ function Composer({
             )}
           {!editing.target &&
             !submission &&
-            keptQuestion.map((item) => (
-              <div key={item.id}>
-                <p role="status">
-                  Your question to {item.agent} wasn’t sent, and isn’t in this
-                  draft: “{composerMarkdown(item.draft, { authored: true })}”
-                </p>
-                <Button
-                  type="button"
-                  disabled={restoreBlocked}
-                  onClick={() => restoreQuestion(item)}
-                >
-                  Put back in draft
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => void copyQuestion(item.draft)}
-                >
-                  Copy question
-                </Button>
-                <Button type="button" onClick={() => dropQuestion(item.id)}>
-                  Discard question
-                </Button>
-              </div>
-            ))}
+            keptQuestion
+              .filter((item) => item.pending !== pageId)
+              .map((item) => (
+                <div key={item.id}>
+                  <p role="status">
+                    Your question to {item.agent} wasn’t sent, and isn’t in this
+                    draft: “{composerMarkdown(item.draft, { authored: true })}”
+                  </p>
+                  <Button
+                    type="button"
+                    disabled={restoreBlocked}
+                    onClick={() => restoreQuestion(item)}
+                  >
+                    Put back in draft
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => void copyQuestion(item.draft)}
+                  >
+                    Copy question
+                  </Button>
+                  <Button type="button" onClick={() => dropQuestion(item.id)}>
+                    Discard question
+                  </Button>
+                </div>
+              ))}
           {editing.retryable && (
             <>
               <p role="status">Your edit is still in the outbox.</p>

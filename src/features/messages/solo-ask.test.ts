@@ -159,7 +159,7 @@ it("starts one Solo chat for the first ask from a channel, and continues it for 
 it("hands a question for an existing chat to the follow-up queue bound to that chat staying private to the viewer and the agent", () => {
   const f = fakeSession();
   askInSolo(f.session, ask());
-  const queue = vi.fn(() => undefined);
+  const queue = vi.fn((..._args: unknown[]) => undefined);
   const second = askInSolo(
     f.session,
     ask({ question: "And the venue?" }),
