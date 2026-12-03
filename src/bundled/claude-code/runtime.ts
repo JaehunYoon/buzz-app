@@ -2336,6 +2336,7 @@ export class ClaudeRuntime {
             },
             relayAuthor: this.reads(agent)?.relayAuthor?.(),
             signingAuthority: relayKeyOf(this.reads(agent)),
+            searchFrom: this.reads(agent)?.searchFrom?.(),
             read: (path) =>
               this.target
                 ? this.target.readFile(path, { cwd })

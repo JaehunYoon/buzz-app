@@ -264,6 +264,18 @@ it.each([
   },
 );
 it.each([
+  [undefined, undefined],
+  [["buzz-search-sort"], undefined],
+  ["buzz-search-from", undefined],
+  [["buzz-search-from"], true],
+])(
+  "exposes searchFrom only with an explicit buzz-search-from advertisement: %o",
+  async (supported_extensions, expected) => {
+    discovery = { supported_extensions };
+    expect((await connectNativeTransport(community)).searchFrom).toBe(expected);
+  },
+);
+it.each([
   {},
   { supported_extensions: null },
   { supported_extensions: [] },

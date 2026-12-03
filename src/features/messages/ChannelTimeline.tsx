@@ -228,36 +228,43 @@ function positionAt(
   restoredAnchor?: string,
 ): ReadingPosition {
   const top = element.getBoundingClientRect().top;
+  const bottom = top + element.clientHeight;
   const mounted = Array.from(
     element.querySelectorAll<HTMLElement>("[data-message-id]"),
   );
   // A resize restoration keeps its chosen message even if wrapping makes its
   // paragraph taller than the viewport. Only a new gesture chooses a new anchor.
-  const restored = mounted.find((row) => {
-    const rect = row.getBoundingClientRect();
-    return (
-      row.dataset.messageId === restoredAnchor &&
-      rect.bottom > top &&
-      rect.top < top + element.clientHeight
-    );
-  });
+  let restored: HTMLElement | undefined;
+  let restoredTop = 0;
+  if (restoredAnchor !== undefined) {
+    for (const candidate of mounted) {
+      if (candidate.dataset.messageId !== restoredAnchor) continue;
+      const rect = candidate.getBoundingClientRect();
+      if (rect.bottom > top && rect.top < bottom) {
+        restored = candidate;
+        restoredTop = rect.top;
+      }
+      break;
+    }
+  }
   // Otherwise prefer a whole visible message over a partly clipped row.
   const row =
     restored ??
-    mounted.find((row) => {
-      const text = row.querySelector("p")?.getBoundingClientRect();
-      return (
-        text && text.top >= top && text.bottom <= top + element.clientHeight
-      );
+    mounted.find((candidate) => {
+      const text = candidate.querySelector("p")?.getBoundingClientRect();
+      return text && text.top >= top && text.bottom <= bottom;
     }) ??
-    mounted.find((row) => row.getBoundingClientRect().bottom > top);
+    mounted.find((candidate) => candidate.getBoundingClientRect().bottom > top);
   return {
     bottom: latestScrollTop(element) - element.scrollTop < 80,
     ...(row?.dataset.messageId
       ? {
           anchor: {
             id: row.dataset.messageId,
-            y: row.getBoundingClientRect().top - top,
+            y:
+              (row === restored
+                ? restoredTop
+                : row.getBoundingClientRect().top) - top,
           },
         }
       : {}),
@@ -2734,7 +2741,16 @@ function Timeline({
           item="li"
           data={rows}
           startMargin={size.edgeHeight}
-          {...(initialCache.current ? { cache: initialCache.current } : {})}
+          {...(initialCache.current
+            ? {
+                cache: initialCache.current,
+                // Virtua initializes `isInitial = !itemSize`; without itemSize,
+                // a restored cache whose measured heights already match leaves
+                // `isInitial` stuck true and disables bufferSize. `cache[1]`
+                // still takes precedence over this fallback size.
+                itemSize: 40,
+              }
+            : {})}
         >
           {renderedOncePerRender((row, index) => {
             const disclosure = disclosures.get(row.id);

@@ -20,9 +20,16 @@ import { useState } from "react";
 import type { EventTemplate } from "nostr-tools";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import type { LiveCallbacks } from "../relay/live";
-import type { RelayEvent } from "../relay/events";
+import type { ReadFilter, RelayEvent } from "../relay/events";
 import { createRelaySession } from "../relay/session";
-import { keypair, message, metadata, roster, signed } from "../relay/testing";
+import {
+  keypair,
+  message,
+  metadata,
+  roster,
+  signed,
+  threadWindowQuery,
+} from "../relay/testing";
 import { MediaReviewViewer } from "./MediaReviewViewer";
 import { ThreadPanel } from "./ThreadPanel";
 import { HeldReplies, ReplyHold } from "./reply-hold";
@@ -131,9 +138,16 @@ async function setupReview({
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      scope: "https://relay.example",
       media,
       writer: { sign, publish },
       async query(filters) {
+        const window = threadWindowQuery(
+          { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+          filters,
+          events,
+        );
+        if (window) return window;
         return filters.flatMap((filter) => {
           if (filter.kinds?.includes(0))
             return events.filter((event) => event.kind === 0);
@@ -156,12 +170,6 @@ async function setupReview({
             ];
           if (filter.ids)
             return events.filter((event) => filter.ids?.includes(event.id));
-          if (filter.depth_limit)
-            return replies.filter(
-              (event) =>
-                filter.thread_cursor === undefined ||
-                event.created_at > filter.thread_cursor,
-            );
           return [];
         });
       },
@@ -272,10 +280,20 @@ it.each([
     );
     let gate: ReturnType<typeof deferredRead> | undefined;
     let events = [root];
-    const query = vi.fn(async () => (gate ? gate.promise : events));
+    const query = vi.fn(async (filters: readonly ReadFilter[]) => {
+      const held = gate ? await gate.promise : events;
+      return (
+        threadWindowQuery(
+          { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+          filters,
+          held,
+        ) ?? held
+      );
+    });
     const owner = createRelaySession({
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      scope: "https://relay.example",
       media: (url) => url,
       query,
       subscribe(callbacks) {
@@ -475,7 +493,7 @@ it("keeps timed reactions on the exact video while moving through a gallery", as
   });
   fireEvent.durationChange(firstVideo);
   expect(
-    within(dialog).getByRole("button", { name: /^Seek to 0:11,/ }),
+    await within(dialog).findByRole("button", { name: /^Seek to 0:11,/ }),
   ).toBeVisible();
   expect(
     within(dialog).queryByRole("button", { name: /^Seek to 0:21,/ }),
@@ -720,7 +738,9 @@ it("keeps root-parented legacy timecodes visible across a reply-video gallery", 
     value: 60,
   });
   fireEvent.durationChange(firstVideo);
-  expect(within(dialog).getByRole("button", { name: "0:42" })).toBeVisible();
+  expect(
+    await within(dialog).findByRole("button", { name: "0:42" }),
+  ).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "Next media" }));
   const secondVideo = dialog.querySelector("video");
@@ -730,7 +750,9 @@ it("keeps root-parented legacy timecodes visible across a reply-video gallery", 
     value: 60,
   });
   fireEvent.durationChange(secondVideo);
-  expect(within(dialog).getByRole("button", { name: "0:42" })).toBeVisible();
+  expect(
+    await within(dialog).findByRole("button", { name: "0:42" }),
+  ).toBeVisible();
 });
 
 it.each([false, true])(
