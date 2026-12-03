@@ -898,6 +898,23 @@
     pointer-events: auto;
   }
 
+  /* A tip about a control reads like a Tooltip, a step larger so a sentence
+     stays easy to read; its text and controls take the prominent fill's
+     foreground. */
+  .buzz-preview-card[data-tone="inverse"] {
+    @apply text-body-sm;
+    --text-standard: var(--text-on-prominent);
+    display: block;
+    max-width: min(24rem, calc(100vw - 2rem), var(--available-width, 100vw));
+    border: 0;
+    border-radius: calc((1lh + 2 * var(--space-1)) / 2);
+    padding: var(--space-1) var(--space-3);
+    backdrop-filter: none;
+    background: var(--affordance-prominent);
+    color: var(--text-on-prominent);
+    box-shadow: var(--shadow-sm);
+  }
+
   .buzz-preview-card[data-destination] {
     cursor: pointer;
     color: inherit;
@@ -3001,6 +3018,9 @@
     overflow-y: auto;
     padding: var(--space-3);
     color: var(--text-standard);
+  }
+  .buzz-popover-popup[data-elevation="overlay"] {
+    box-shadow: var(--shadow-overlay);
   }
   .buzz-popover-popup[data-size="compact"] {
     width: 14rem;

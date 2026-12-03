@@ -4299,6 +4299,21 @@ export class AgentRunners {
               workspaces.list(
                 AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
               ),
+            conversations: (
+              workspace: string,
+              includeArchived: boolean,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.conversations(
+                workspace,
+                includeArchived,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            locate: (channel: string, signal?: AbortSignal) =>
+              workspaces.locate(
+                channel,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
             defaults: (
               workspace: string,
               chat: WorkspaceChat,

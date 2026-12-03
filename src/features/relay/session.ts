@@ -177,7 +177,7 @@ import {
   projectEvents,
   type VisibleEvent,
 } from "./projection";
-import { freezeArray } from "../../shared/freeze-array.ts";
+import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
 
 export type EventViewSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -1384,7 +1384,7 @@ export function createRelaySession(
           (channel, index) => channel === snapshot.channels[index],
         )
           ? snapshot.channels
-          : freezeArray(projected),
+          : publishStable(projected),
       });
       return activityChannelList;
     },

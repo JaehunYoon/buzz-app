@@ -304,6 +304,11 @@
   line-height: var(--text-body-sm--line-height);
   letter-spacing: var(--text-body-sm--letter-spacing);
 }
+.timestampWithPin {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+}
 .byline time {
   color: var(--text-subtle);
   font-size: var(--text-caption);
@@ -4665,12 +4670,16 @@ html[data-keyboard-navigation]
 }
 
 .pinnedMarker {
-  composes: sentFromThread;
-}
-.pinnedMarker > span {
   display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+  flex: none;
+  align-self: center;
+  color: var(--text-subtle);
+}
+.relayedHeader > .pinnedMarker {
+  position: relative;
+}
+.message:not([data-viewer-message]) .byline > .pinnedMarker:only-child {
+  margin-inline-start: auto;
 }
 
 /* A thread sheet's own reply box has taken the composer's place. */

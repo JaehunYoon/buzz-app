@@ -5,6 +5,10 @@ import type { ProtectionAction } from "../features/agent-protection/service";
 // The tools never see the key itself.
 import type { GitAuth } from "../features/agents/native";
 import type {
+  WorkspaceInventory,
+  WorkspaceSummary,
+} from "../features/agents/workspace-lookup";
+import type {
   AgentAttention,
   WorkspaceAudience,
   WorkspaceChat,
@@ -213,10 +217,14 @@ export interface BuzzClient {
   /** Writes entry `slug`, newer than the one it replaces (`after`, or 0);
    * a `null` body deletes it. */
   remember(slug: string, body: string | null, after: number): Promise<void>;
-  /** The owner's sidebar workspaces, in a local run: their list, defaults,
-   * one-use placement of a newly published conversation, and moves. */
+  /** The owner's sidebar workspaces in a local run. */
   workspaces?: Readonly<{
     list(): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+    conversations(
+      workspace: string,
+      includeArchived: boolean,
+    ): Promise<WorkspaceInventory>;
+    locate(channel: string): Promise<WorkspaceSummary | null>;
     defaults(
       workspace: string,
       chat: WorkspaceChat,

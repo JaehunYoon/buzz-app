@@ -87,7 +87,7 @@ Each line is the main call. Read the types for every field.
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
-| `notifications` | OS notifications | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })` |
+| `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive attention count; competing external owners leave the host dot in place. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
@@ -95,6 +95,34 @@ Each line is the main call. Read the types for every field.
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
 | `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`, and `Menu` (newer hosts: check `ui.Menu`). `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. Fall back to plain elements when missing. |
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
+
+One eligible plugin owner can replace the macOS Dock unread dot with a positive,
+bounded attention count. Host-shipped plugins take precedence. If none contribute,
+exactly one external plugin must contribute for its badges to be eligible.
+The lowest finite `order` wins across eligible badges, including badges from
+different host-shipped plugins. The contribution key breaks ties.
+Buzz displays `1` through `99` directly and shows `99+` for larger counts.
+When there is no positive plugin count, Buzz shows the ordinary dot for unread
+activity. The host owns permission, validation, ordered native writes,
+notification gates, and teardown. The host calls
+`count(allows)` after subscribing, when the plugin signals a change, and when
+notification gates change. Counts are scoped to the current viewer and selected
+community session, so Buzz also re-asks on viewer, community-session, relay
+readiness, and channel-access changes. Derive the count from current accessible
+session state, and apply `allows(target)` to each conversation before aggregating.
+The plugin owns and documents what its number means. Windows, Linux, and browsers
+accept the contribution but show no shell badge.
+
+Declare `notifications` in your plugin's `inject` list. In `apply`, check for
+`dockBadge` before registering your contribution. Older versions of Buzz can
+provide `notifications` without `dockBadge`, so the plugin should skip just the
+badge registration and continue its other setup.
+
+```ts
+if (typeof ctx.notifications?.dockBadge === "function") {
+  ctx.notifications.dockBadge({ id: "attention", count, subscribe });
+}
+```
 
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 

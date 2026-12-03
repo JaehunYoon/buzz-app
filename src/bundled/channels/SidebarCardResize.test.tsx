@@ -7,15 +7,19 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { useState } from "react";
+import userEvent from "@testing-library/user-event";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readView, writeView } from "../../shared/view-state";
+import type { SeenStore } from "../../shared/design-system/ui/EducationHint";
 import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
+import { SeenContext, sidebarTourKey } from "./seen-context";
 
 const ROW = 32;
 afterEach(cleanup);
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 /** Reports from the card's size observer, as a width or row-height change
  * would send. */
@@ -220,6 +224,60 @@ it("steps a row with the keyboard, and double-click opens full and resets to sev
   fireEvent.doubleClick(grip);
   expect(list.style.maxHeight).toBe(`${7 * ROW}px`);
 });
+
+/** A Seen service where the tour is behind them but the grip's tip still
+ * shows. */
+function Unseen({ children }: { children: ReactNode }) {
+  const [seen] = useState<SeenStore>(() => {
+    const marks = new Set<string>([sidebarTourKey]);
+    const listeners = new Set<() => void>();
+    return {
+      has: (key) => marks.has(key),
+      mark: (key) => {
+        marks.add(key);
+        for (const listener of listeners) listener();
+      },
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+  });
+  return <SeenContext.Provider value={seen}>{children}</SeenContext.Provider>;
+}
+
+it.each([
+  [9, false, "Drag to resize · Double-click to expand"],
+  [9, true, "Drag to resize · Double-click to collapse"],
+  [3, false, "Drag to resize"],
+  [3, true, "Drag to resize"],
+])(
+  "offers double-click in the grip's tip only when it changes what %i rows show (full: %s)",
+  async (rows, full, tip) => {
+    const user = userEvent.setup();
+    if (full)
+      writeView("scope", "sidebar:card-sizes", {
+        "group:work": Number.MAX_SAFE_INTEGER,
+      });
+    render(
+      <Unseen>
+        <Card rows={rows} />
+      </Unseen>,
+    );
+    layOut();
+    const grip = screen.getByRole("separator", { name: "Resize Work" });
+    await user.hover(grip);
+    const hint = await screen.findByRole(
+      "tooltip",
+      { hidden: true },
+      { timeout: 3000 },
+    );
+    expect(hint).toHaveTextContent(new RegExp(`^${tip}$`));
+    // The grip keeps its own name, and the tip describes it while it shows.
+    expect(grip).toHaveAccessibleName("Resize Work");
+    expect(grip).toHaveAccessibleDescription(tip);
+  },
+);
 
 it("tells assistive technology how many rows show, and Enter toggles full", () => {
   render(<Card rows={9} />);
@@ -500,6 +558,55 @@ it("pins the open conversation under the last row while it sorts past the edge",
   expect(pinned).not.toHaveAttribute("data-card-pinned");
   expect(pinned).toHaveAttribute("data-card-clipped");
   expect(list.style.maxHeight).toBe(`${7 * ROW}px`);
+});
+
+it("keeps rows showing while a glide trims past the open conversation, then pins it", () => {
+  render(<Card rows={12} open={10} />);
+  const list = layOut();
+  resized();
+  const grip = screen.getByRole("separator", { name: "Resize Work" });
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const open = rows[10] as HTMLElement;
+  fireEvent.doubleClick(grip);
+  expect(list.style.maxHeight).toBe("");
+  // Closing full glides; until the edge lands, the rows past it still show.
+  const computed = window.getComputedStyle.bind(window);
+  const transition: Record<string, string> = {
+    transitionProperty: "max-height",
+    transitionDuration: "0.5s",
+    transitionDelay: "0s",
+  };
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    const style = computed(element, pseudo);
+    if (element !== list) return style;
+    return new Proxy(style, {
+      get: (target, key) =>
+        typeof key === "string" && key in transition
+          ? transition[key]
+          : Reflect.get(target, key),
+    });
+  });
+  fireEvent.doubleClick(grip);
+  expect(list.style.maxHeight).toBe(`${8 * ROW}px`);
+  expect(open).not.toHaveAttribute("data-card-pinned");
+  expect(open.inert).toBe(false);
+  expect(rows[7]).toHaveAttribute("data-card-clipped");
+  // A frame mid-glide settles again without pinning.
+  resized();
+  expect(open).not.toHaveAttribute("data-card-pinned");
+  // Another property finishing is not the edge landing.
+  fireEvent(
+    list,
+    Object.assign(new Event("transitionend"), { propertyName: "opacity" }),
+  );
+  expect(open).not.toHaveAttribute("data-card-pinned");
+  fireEvent(
+    list,
+    Object.assign(new Event("transitionend"), { propertyName: "max-height" }),
+  );
+  expect(open).toHaveAttribute("data-card-pinned");
+  expect(open.style.getPropertyValue("--card-pin-top")).toBe(`${7 * ROW}px`);
+  expect(list.style.maxHeight).toBe(`${8 * ROW}px`);
 });
 
 it("pins a row just moved past the edge in place of the open one, before focus moves", () => {

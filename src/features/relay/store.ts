@@ -599,7 +599,7 @@ export function createChannelStore(
       return;
     list = Object.freeze({
       ...next,
-      channels: sameChannels ? list.channels : freezeArray(channels),
+      channels: sameChannels ? list.channels : publishStable(channels),
     });
     if (!sameChannels)
       directory.protect(
