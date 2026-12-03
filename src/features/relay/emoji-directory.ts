@@ -25,7 +25,17 @@ export type EmojiSnapshot = Readonly<{
   error?: string | undefined;
   /** The error is a failure session recovery retries; see recovery.ts. */
   transient?: true | undefined;
+  /** When a complete (uncapped) relay read last confirmed the catalog. */
+  verifiedAt?: number | undefined;
 }>;
+/** What forwarding may rely on: the desktop's 30030 community catalog,
+ * confirmed by a recent complete read (sets deleted on the relay pruned). */
+export type ForwardEmojiState =
+  | Readonly<{ state: "checking" }>
+  | Readonly<{ state: "error"; message: string }>
+  | Readonly<{ state: "ready"; urls: readonly string[] }>;
+/** A confirmed catalog older than this is checked again before forwarding. */
+export const FORWARD_EMOJI_FRESH_MS = 5 * 60_000;
 export type EmojiAuthoring = Readonly<{
   writer: RelayWriter;
   upload?(file: File, signal: AbortSignal): Promise<UploadedAttachment>;
@@ -40,7 +50,12 @@ export function createEmojiDirectory(
   viewer?: string,
   authoring?: EmojiAuthoring,
 ) {
-  const sets = new Map<string, { event: RelayEvent; bytes: number }>();
+  const sets = new Map<
+    string,
+    { event: RelayEvent; bytes: number; seq: number }
+  >();
+  // Orders accepted sets, so a complete read prunes only what it could see.
+  let received = 0;
   const listeners = new Set<() => void>();
   let bytes = 0,
     closed = false,
@@ -86,10 +101,11 @@ export function createEmojiDirectory(
           transient: undefined,
           error:
             "Community emoji exceeds the catalog budget. Retry after reducing the catalog.",
+          verifiedAt: undefined,
         });
         return;
       }
-      sets.set(event.pubkey, { event, bytes: size });
+      sets.set(event.pubkey, { event, bytes: size, seq: ++received });
       bytes += size - (old?.bytes ?? 0);
       changed = true;
     }
@@ -128,6 +144,7 @@ export function createEmojiDirectory(
       publish({ status: "loading", error: undefined, transient: undefined });
     else if (snapshot.error)
       publish({ error: undefined, transient: undefined });
+    const startSeq = received;
     pending = (async () => {
       try {
         const events = await reader.read(
@@ -137,14 +154,36 @@ export function createEmojiDirectory(
         if (closed || owned.signal.aborted) return;
         accept(events);
         if (closed || owned.signal.aborted || limited) return;
+        const complete = events.length < LIMIT;
+        // A complete read is the relay's current catalog: a set it no longer
+        // returns was deleted. Sets heard live after the read began stay.
+        if (complete) {
+          const current = new Set(events.map((event) => event.pubkey));
+          let pruned = false;
+          for (const [pubkey, entry] of sets)
+            if (!current.has(pubkey) && entry.seq <= startSeq) {
+              sets.delete(pubkey);
+              bytes -= entry.bytes;
+              pruned = true;
+            }
+          if (pruned)
+            publish({
+              entries: freezeArray(
+                communityEmoji([...sets.values()].map(({ event }) => event)),
+              ),
+              mine: viewer
+                ? emojiTags(sets.get(viewer)?.event ?? { tags: [] })
+                : snapshot.mine,
+            });
+        }
         // NIP-01 relays return the newest events first under a limit, so a
         // capped read holds the latest sets and still resolves their shortcodes.
         publish({
           status: "ready",
-          error:
-            events.length >= LIMIT
-              ? "Community emoji catalog may be incomplete (500-set read limit). Retry after reducing the catalog."
-              : undefined,
+          error: complete
+            ? undefined
+            : "Community emoji catalog may be incomplete (500-set read limit). Retry after reducing the catalog.",
+          verifiedAt: complete ? Date.now() : undefined,
         });
       } catch (error) {
         // A failed revalidation keeps the loaded catalog, with its error.
@@ -257,6 +296,22 @@ export function createEmojiDirectory(
   }
   const queries = Object.freeze({
     snapshot: () => snapshot,
+    /** Before a forward relies on forwardEmoji: confirm the catalog with a
+     * complete foreground read unless a recent one already did. Call it from
+     * effects or events, never render. A failure stays in the snapshot; a
+     * transient one retries under the catalog's backoff. */
+    verify(now = Date.now()): Promise<void> {
+      if (closed) return Promise.resolve();
+      if (
+        snapshot.status === "ready" &&
+        !snapshot.error &&
+        snapshot.verifiedAt !== undefined &&
+        now - snapshot.verifiedAt <= FORWARD_EMOJI_FRESH_MS
+      )
+        return Promise.resolve();
+      if (limited) return Promise.resolve();
+      return refresh();
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -318,6 +373,7 @@ export function createEmojiDirectory(
       mine: freezeArray([]),
       error: undefined,
       transient: undefined,
+      verifiedAt: undefined,
     });
     // Authority can cancel the initial optional read. Restart once per clear, not per render.
     if (requested && !closed)
@@ -374,17 +430,33 @@ export function createEmojiDirectory(
       if (pending || snapshot.status !== "ready" || snapshot.error || limited)
         reconnect();
     },
-    /** Every URL in the community's current emoji sets (all members, not
-     * only shortcode winners), or undefined until the catalog is ready. */
-    publishedUrls(): readonly string[] | undefined {
-      if (closed) return undefined;
-      if (snapshot.status !== "ready") {
-        void (snapshot.status === "error" && !limited ? refresh() : ensure());
-        return undefined;
-      }
-      return [...sets.values()].flatMap(({ event }) =>
-        emojiTags(event).map(({ url }) => url),
-      );
+    /** The catalog forwarding may rely on, without reading the relay: every
+     * URL in the current 30030 sets (all members, not only shortcode
+     * winners) once a complete read confirmed them recently. */
+    forwardEmoji(now = Date.now()): ForwardEmojiState {
+      if (snapshot.error)
+        return {
+          state: "error",
+          message: limited
+            ? "Community emoji exceeds the catalog budget, so its custom emoji can’t be checked."
+            : snapshot.verifiedAt === undefined && snapshot.status === "ready"
+              ? "The community emoji catalog is too large to check its custom emoji."
+              : snapshot.transient
+                ? "Couldn’t check this message’s custom emoji yet. Retrying…"
+                : "Couldn’t check this message’s custom emoji. Close this and forward again to retry.",
+        };
+      if (
+        snapshot.status !== "ready" ||
+        snapshot.verifiedAt === undefined ||
+        now - snapshot.verifiedAt > FORWARD_EMOJI_FRESH_MS
+      )
+        return { state: "checking" };
+      return {
+        state: "ready",
+        urls: [...sets.values()].flatMap(({ event }) =>
+          emojiTags(event).map(({ url }) => url),
+        ),
+      };
     },
     tags(content: string): string[][] {
       const codes = referencedEmoji(content);

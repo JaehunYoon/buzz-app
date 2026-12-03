@@ -24,6 +24,7 @@ import { Field } from "../../shared/design-system/ui/Field";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { useForwardSource } from "./use-forward-source";
+import { useForwardEmojiCheck } from "./use-forward-emoji-check";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { useReferenceDirectory } from "./ReferenceText";
@@ -404,13 +405,7 @@ function ForwardMessageDialog({
   const privateSource = isPrivateForwardSource(sourceRead.reference);
   const privacy = privateSource && channel?.id !== source.channelId;
 
-  // The forward check reads the community emoji catalog for relay-hosted
-  // custom emoji, so a catalog that finishes loading rechecks it.
-  useSyncExternalStore(
-    session.emoji.subscribe,
-    session.emoji.snapshot,
-    session.emoji.snapshot,
-  );
+  useForwardEmojiCheck(session, !!sourceSnapshot?.emoji?.length);
   const forwardRow = row
     ? { ...row, mentionLabels: sourceSnapshot?.mentionLabels ?? [] }
     : undefined;

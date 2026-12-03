@@ -1,6 +1,7 @@
 import type { Profile } from "./contracts";
 import { assert, expect, it, vi } from "vitest";
 import { createMessages } from "./messages";
+import type { ForwardEmojiState } from "./emoji-directory";
 import { createOutbox } from "./outbox";
 import { foldMessages } from "./fold";
 import { eventDto, type EventData, type RelayEvent } from "./events";
@@ -26,7 +27,7 @@ function setup(
   events: EventData[] = [original],
   allowed = true,
   profiles: ReadonlyMap<string, Profile> = new Map(),
-  communityEmojiUrls?: () => readonly string[] | undefined,
+  forwardEmoji?: () => ForwardEmojiState,
 ) {
   const writer = {
     kinds: [9],
@@ -55,7 +56,7 @@ function setup(
     undefined,
     undefined,
     undefined,
-    communityEmojiUrls,
+    forwardEmoji,
   );
   const row = foldMessages(
     events[0]?.tags.find(([name]) => name === "h")?.[1] ?? "private-source",
@@ -553,7 +554,7 @@ it("forwards a relay-hosted custom emoji that a community emoji set publishes, k
     [emojiSource()],
     true,
     new Map(),
-    () => [`/media/${partyHash}.gif`],
+    () => ({ state: "ready", urls: [`/media/${partyHash}.gif`] }),
   );
   expect(messages.forwardProblem("destination", row, "Author", "")).toBe(
     undefined,
@@ -576,19 +577,31 @@ it("forwards a relay-hosted custom emoji that a community emoji set publishes, k
     url: partyUrl,
   });
 });
-it("refuses a relay-hosted emoji no current community set publishes, and waits for a cold catalog", () => {
-  const removed = setup([emojiSource()], true, new Map(), () => [
-    `https://relay.example/media/${"b".repeat(64)}.gif`,
-    // Same path on another host is not the relay's media.
-    `https://elsewhere.example/media/${partyHash}.gif`,
-  ]);
+it("refuses a relay-hosted emoji no confirmed community set publishes, while checking, or after a failed check", () => {
+  const removed = setup([emojiSource()], true, new Map(), () => ({
+    state: "ready",
+    urls: [
+      `https://relay.example/media/${"b".repeat(64)}.gif`,
+      // Same path on another host is not the relay's media.
+      `https://elsewhere.example/media/${partyHash}.gif`,
+    ],
+  }));
   expect(
     removed.messages.forwardProblem("destination", removed.row, "Author", ""),
   ).toMatch(/custom emoji that was removed/);
-  const cold = setup([emojiSource()], true, new Map(), () => undefined);
+  const checking = setup([emojiSource()], true, new Map(), () => ({
+    state: "checking",
+  }));
   expect(
-    cold.messages.forwardProblem("destination", cold.row, "Author", ""),
-  ).toMatch(/still loading/);
+    checking.messages.forwardProblem("destination", checking.row, "Author", ""),
+  ).toMatch(/Checking this message’s custom emoji/);
+  const failed = setup([emojiSource()], true, new Map(), () => ({
+    state: "error",
+    message: "Couldn’t check this message’s custom emoji.",
+  }));
+  expect(
+    failed.messages.forwardProblem("destination", failed.row, "Author", ""),
+  ).toBe("Couldn’t check this message’s custom emoji.");
   // Without a catalog source, the original refusal stands.
   const none = setup([emojiSource()]);
   expect(
@@ -602,7 +615,10 @@ it("a published emoji hash does not admit the same hash as a Markdown image with
       ["emoji", "party", partyUrl],
     ]),
   );
-  const { messages, row } = setup([source], true, new Map(), () => [partyUrl]);
+  const { messages, row } = setup([source], true, new Map(), () => ({
+    state: "ready",
+    urls: [partyUrl],
+  }));
   expect(messages.forwardProblem("destination", row, "Author", "")).toMatch(
     /attachment that can’t be forwarded/,
   );

@@ -1,6 +1,7 @@
 import { isPrivateForwardSource } from "./is-private-forward-source";
 import { snapshotMessage } from "../relay/forwarded-message";
 import type { RelaySession } from "../relay/session";
+import { FORWARD_EMOJI_FRESH_MS } from "../relay/emoji-directory";
 import { splitPartition } from "../relay/partition";
 import { linkedMessage } from "../conversation/linked-message";
 import { forwardReference, type ForwardReference } from "./forward-clipboard";
@@ -80,6 +81,10 @@ export async function resolveForward(
       session.profiles.snapshot(),
       session.agentLibrary?.snapshot().identities ?? [],
     );
+    // A detached composer keeps this one answer, so settle the custom emoji
+    // check first rather than returning a transient "checking".
+    if (prepared.snapshot.emoji?.length)
+      await settleEmojiCheck(session, signal);
     return {
       row: prepared.row,
       name,
@@ -97,3 +102,41 @@ export async function resolveForward(
   }
 }
 export type ResolvedForward = Awaited<ReturnType<typeof resolveForward>>;
+
+/** Verify the community emoji catalog, then wait (bounded) until it is
+ * confirmed or has failed for good; transient failures keep the catalog's
+ * own backoff. Resolves either way: forwardProblem reports the outcome. */
+export async function settleEmojiCheck(
+  session: RelaySession,
+  signal: AbortSignal,
+  timeoutMs = 15_000,
+) {
+  const emoji = session.emoji;
+  const settled = () => {
+    const state = emoji.snapshot();
+    return (
+      (state.status === "ready" &&
+        !state.error &&
+        state.verifiedAt !== undefined &&
+        Date.now() - state.verifiedAt <= FORWARD_EMOJI_FRESH_MS) ||
+      (!!state.error && !state.transient)
+    );
+  };
+  void emoji.verify();
+  if (settled()) return;
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      stop();
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    const stop = emoji.subscribe(() => {
+      if (settled()) done();
+    });
+    signal.addEventListener("abort", done, { once: true });
+    if (signal.aborted || settled()) done();
+  });
+  signal.throwIfAborted();
+}

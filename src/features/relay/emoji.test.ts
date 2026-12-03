@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createEmojiDirectory } from "./emoji-directory";
 import {
   EMOJI_SET,
@@ -1189,24 +1189,71 @@ it("jitters each catalog retry within the upper half of its capped delay", async
   }
 });
 
-it("publishedUrls lists every member set's URLs once ready, and starts a cold load", async () => {
-  const reader = {
-    read: vi.fn(async () => [
-      set(member, 1, [["emoji", "party", "https://a.test/m"]]),
-      set(viewer, 1, [["emoji", "party", "https://a.test/v"]]),
-    ]),
-  };
+it("forwardEmoji never reads; verify confirms with a complete read that prunes deleted sets", async () => {
+  let reply: RelayEvent[] = [
+    set(member, 1, [["emoji", "party", "https://a.test/m"]]),
+    set(viewer, 1, [["emoji", "party", "https://a.test/v"]]),
+  ];
+  const reader = { read: vi.fn(async () => reply) };
   const directory = createEmojiDirectory(reader);
   owners.push(directory);
-  // Cold: no answer yet, and the call itself starts the catalog read.
-  expect(directory.publishedUrls()).toBeUndefined();
-  await vi.waitFor(() => expect(reader.read).toHaveBeenCalled());
-  await directory.queries.ensure();
+  // Pure: a cold forward check reports "checking" and starts nothing.
+  expect(directory.forwardEmoji()).toEqual({ state: "checking" });
+  expect(directory.forwardEmoji()).toEqual({ state: "checking" });
+  expect(reader.read).not.toHaveBeenCalled();
+  await directory.queries.verify();
+  const ready = directory.forwardEmoji();
+  assert(ready.state === "ready");
   // Both members' URLs, not only the shortcode winner.
-  expect([...(directory.publishedUrls() ?? [])].sort()).toEqual([
+  expect([...ready.urls].sort()).toEqual([
     "https://a.test/m",
     "https://a.test/v",
   ]);
-  directory.accept([set(member, 2, [])]);
-  expect(directory.publishedUrls()).toEqual(["https://a.test/v"]);
+  // A fresh confirmation is reused, not re-read.
+  await directory.queries.verify();
+  expect(reader.read).toHaveBeenCalledOnce();
+  // Stale: forwarding waits for a new check, which drops the deleted set.
+  const later = Date.now() + 6 * 60_000;
+  expect(directory.forwardEmoji(later)).toEqual({ state: "checking" });
+  reply = [set(viewer, 1, [["emoji", "party", "https://a.test/v"]])];
+  await directory.queries.verify(later);
+  expect(directory.forwardEmoji()).toEqual({
+    state: "ready",
+    urls: ["https://a.test/v"],
+  });
+  expect(directory.queries.snapshot().entries).toEqual([
+    { shortcode: "party", url: "https://a.test/v" },
+  ]);
+  // A complete read returning nothing empties the catalog.
+  reply = [];
+  await directory.queries.refresh();
+  expect(directory.forwardEmoji()).toEqual({ state: "ready", urls: [] });
+});
+it("a capped read cannot verify forwards, and a permanent failure is a retryable error without render reads", async () => {
+  const capped = createEmojiDirectory({
+    read: vi.fn(async () => Array(500).fill(set()) as RelayEvent[]),
+  });
+  owners.push(capped);
+  await capped.queries.verify();
+  expect(capped.forwardEmoji()).toMatchObject({
+    state: "error",
+    message: expect.stringContaining("too large"),
+  });
+  const read = vi.fn(async () => {
+    throw new Error("denied");
+  });
+  const failing = createEmojiDirectory({ read });
+  owners.push(failing);
+  await failing.queries.verify();
+  expect(failing.forwardEmoji()).toMatchObject({
+    state: "error",
+    message: expect.stringContaining("forward again to retry"),
+  });
+  // Rechecking the problem (as render does) never reads again.
+  failing.forwardEmoji();
+  failing.forwardEmoji();
+  expect(read).toHaveBeenCalledOnce();
+  // Opening a new forward retries once.
+  await failing.queries.verify();
+  expect(read).toHaveBeenCalledTimes(2);
 });

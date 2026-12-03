@@ -11,6 +11,7 @@ import { hasEventProof } from "./events";
 import type { ProfileQueries } from "./profile-directory";
 import { attachmentMessage, type UploadedAttachment } from "./attachments";
 import { validReactionContent, type CustomEmoji } from "./emoji";
+import type { ForwardEmojiState } from "./emoji-directory";
 import type { EventTemplate } from "nostr-tools";
 import {
   INVOCATION_INTENT_TAG,
@@ -86,9 +87,9 @@ export function createMessages(
     channelId: string,
     rootId: string,
   ) => ((agentPubkey: string) => boolean) | undefined,
-  /** Every emoji URL in the community's current emoji sets, or undefined
-   * while the catalog is not ready (the call starts loading it). */
-  communityEmojiUrls?: () => readonly string[] | undefined,
+  /** The confirmed 30030 community emoji catalog (emoji-directory
+   * forwardEmoji). Pure: it never starts a relay read. */
+  forwardEmoji?: () => ForwardEmojiState,
 ) {
   const writer = (
     kind: number,
@@ -447,24 +448,24 @@ export function createMessages(
       );
     // Custom emoji media is readable by the whole community through the
     // channel-less emoji sets that reference it (relay media access counts
-    // `emoji` tags on emoji-set kinds, never on messages), so a local emoji
-    // forwards when a current community set still publishes its hash.
+    // `emoji` tags on emoji-set kinds, never on messages). A local emoji
+    // forwards when a recently confirmed 30030 community set publishes its
+    // hash; other set kinds are not consulted, so they still refuse.
     const localEmoji = (snapshot.emoji ?? []).flatMap(({ url }) => {
       const hash = localHash(url);
       return hash ? [hash] : [];
     });
     if (localEmoji.length) {
-      if (!communityEmojiUrls)
+      if (!forwardEmoji)
         throw new Error(
           "This message contains an attachment that can’t be forwarded. Copy its link instead.",
         );
-      const published = communityEmojiUrls();
-      if (!published)
-        throw new Error(
-          "Custom emoji are still loading. Try forwarding again in a moment.",
-        );
+      const catalog = forwardEmoji();
+      if (catalog.state === "checking")
+        throw new Error("Checking this message’s custom emoji…");
+      if (catalog.state === "error") throw new Error(catalog.message);
       const publishedHashes = new Set(
-        published.flatMap((url) => {
+        catalog.urls.flatMap((url) => {
           const hash = localHash(url);
           return hash ? [hash] : [];
         }),
