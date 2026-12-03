@@ -7876,6 +7876,27 @@ describe("an agent in several communities", () => {
     expect(service.find(bot)?.attention).toEqual({});
   });
 
+  it("cleans saved wakes when leaving a membership without local settings", async () => {
+    const f = await joined({ supportsGuardedWake: true });
+    const occurrence = "unconfigured-membership";
+    expect(f.storage.get(`buzz.agent.v1:${away}`)).toBeNull();
+    await expect(
+      f.plugin.agents.wake(
+        away,
+        { channel, text: "Check in", occurrence },
+        { current: () => true },
+      ),
+    ).resolves.toEqual({ status: "delivered" });
+    const id = wakeId(away, occurrence, "example");
+    const transport = keyedStoreKey(away, codexWakeKey(id));
+    await f.storage.set(transport, "transport payload");
+
+    await f.service.leave(away);
+    expect(await f.storage.scan(`${WAKE_PREFIX}${away}:`)).toEqual({});
+    expect(f.storage.get(transport)).toBeNull();
+    await f.ctx.fiber.dispose();
+  });
+
   it("deletes from every community, the one shown last, and forgets one it could not reach", async () => {
     const { service, leave, select } = await joined();
     select("https://relay.example.test");
@@ -30503,6 +30524,54 @@ describe("saved wakes", () => {
     expect(second.run).toHaveBeenCalledOnce();
     await second.ctx.fiber.dispose();
     await first.ctx.fiber.dispose();
+  });
+
+  it.each([false, true])(
+    "does not retry a wake completed by the previous holder (after discovery: %s)",
+    async (discover) => {
+      vi.useFakeTimers();
+      const files = sharedFiles();
+      const first = await start("keyed", files.open(), async (d) => {
+        if (!(await d.dispatching?.({ payload: "input" }))) return;
+        d.received?.();
+        d.workingUntil(never());
+      });
+      await first.plugin.agents.wake(bot, wake, guard);
+      await first.ctx.fiber.dispose();
+
+      const second = await start("keyed", files.open());
+      await vi.waitFor(() =>
+        expect(second.service.unfinishedWakes(bot)).toHaveLength(1),
+      );
+      const [unfinished] = second.service.unfinishedWakes(bot);
+      if (!unfinished) throw new Error("Expected an unfinished wake");
+      const oldHolder = new WakeLedger(files.open());
+      await oldHolder.load(bot);
+      await oldHolder.complete(bot, unfinished.id);
+      if (discover) {
+        await vi.advanceTimersByTimeAsync(35_000);
+        expect(second.service.unfinishedWakes(bot)).toEqual([]);
+      }
+      await expect(
+        second.service.retryInterruptedWake(bot, unfinished.id),
+      ).rejects.toThrow("That wake is not interrupted, or was retried");
+      expect(second.service.unfinishedWakes(bot)).toEqual([]);
+      expect(second.run).not.toHaveBeenCalled();
+      await second.ctx.fiber.dispose();
+    },
+  );
+
+  it("shares one durable discovery scan across running agents", async () => {
+    vi.useFakeTimers();
+    const files = sharedFiles();
+    const reader = files.open();
+    const scan = vi.fn(reader.scan);
+    const ledger = new WakeLedger({ ...reader, scan });
+    await Promise.all([ledger.discover(bot), ledger.discover("b".repeat(64))]);
+    expect(scan).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await ledger.discover(bot);
+    expect(scan).toHaveBeenCalledTimes(2);
   });
 
   it("updates a saved wake notice when custody changes", async () => {

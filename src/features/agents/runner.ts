@@ -131,6 +131,7 @@ import {
   type WakeLedger,
   type WakeRecord,
   type WakeRoute,
+  WAKE_DISCOVERY_INTERVAL_MS,
 } from "./wake-ledger";
 import type { Start } from "./agent-start";
 import { type Pulses, pulseTyping } from "./typing";
@@ -241,7 +242,6 @@ const SEEN_CHANNELS = 128;
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
 const WAKE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
-const WAKE_DISCOVERY_INTERVAL_MS = 30_000;
 /** How long catch-up waits for room in a full queue before it looks again. */
 const CATCH_UP_WAIT_MS = 1_000;
 /** Missed events one catch-up turn holds at most, and their most JSON
@@ -1128,6 +1128,12 @@ export class AgentRunners {
     if (!runner || !agent || !this.runs(key))
       throw new Error("This copy of Buzz does not run that agent");
     const { wakes } = this.host;
+    if (wakes.shared) {
+      await wakes.refreshOccurrence(key, id);
+      if (this.runners.get(key) !== runner || !this.runs(key))
+        throw new Error("This copy of Buzz does not run that agent");
+      this.host.interrupted.changed();
+    }
     const interrupted = wakes.interrupted(key).find((entry) => entry.id === id);
     if (interrupted && !knownWakeFailure(interrupted))
       throw new Error("Delivery uncertain. Check the conversation.");

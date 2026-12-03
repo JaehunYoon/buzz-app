@@ -30,6 +30,7 @@ import type { AgentKey } from "./membership";
 import { readSavedRecord, type AgentStore } from "./store";
 
 export const WAKE_PREFIX = "buzz.agents.wake.v1:";
+export const WAKE_DISCOVERY_INTERVAL_MS = 30_000;
 const VERSION = 1;
 /** Terminal payloads older than this are pruned. */
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
@@ -357,6 +358,11 @@ export class WakeLedger {
   private readonly own = new Map<AgentKey, Set<string>>();
   /** Edits and claims of one occurrence, one after another. */
   private readonly locks = new Map<string, Promise<unknown>>();
+  private discovery?: Readonly<{
+    until: number;
+    before: Map<AgentKey, Map<string, WakeEntry>>;
+    saved: Promise<Map<AgentKey, [string, string | null][]>>;
+  }>;
   constructor(private readonly storage: AgentStore) {}
 
   get shared() {
@@ -408,19 +414,61 @@ export class WakeLedger {
     this.entries.set(agent, known);
     return [...known.values()];
   }
-  /** Finds wakes published by another program after custody passed to us. */
+  /** Refreshes wakes another program wrote after the first custody scan. */
   async discover(agent: AgentKey) {
-    const saved = this.readEntries(
-      agent,
-      Object.entries(await this.storage.scan(agentPrefix(agent))),
-    );
+    const batch = this.discoveryBatch();
+    const saved = this.readEntries(agent, (await batch.saved).get(agent) ?? []);
+    if (this.discovery !== batch) return [];
+    const before = batch.before.get(agent);
     const discovered: WakeEntry[] = [];
     for (const entry of saved.values()) {
       const current = this.entry(agent, entry.id);
-      if (entry.record && !current?.record && !current?.tombstone)
-        discovered.push(this.put(agent, entry));
+      if (
+        current !== before?.get(entry.id) ||
+        current?.tombstone ||
+        (!entry.record && !entry.tombstone)
+      )
+        continue;
+      const merged = entry.tombstone ? entry : { ...current, ...entry };
+      if (JSON.stringify(current) !== JSON.stringify(merged))
+        discovered.push(this.put(agent, merged));
     }
     return discovered;
+  }
+  private discoveryBatch() {
+    if (this.discovery && Date.now() < this.discovery.until)
+      return this.discovery;
+    const before = new Map(
+      [...this.entries].map(([agent, entries]) => [agent, new Map(entries)]),
+    );
+    const saved = this.storage.scan(WAKE_PREFIX).then((rows) => {
+      const agents = new Map<AgentKey, [string, string | null][]>();
+      for (const [key, value] of Object.entries(rows)) {
+        const agent = key.slice(WAKE_PREFIX.length, key.lastIndexOf(":"));
+        if (!agent) continue;
+        const entries = agents.get(agent) ?? [];
+        if (!agents.has(agent)) agents.set(agent, entries);
+        entries.push([key, value]);
+      }
+      return agents;
+    });
+    const batch = {
+      until: Date.now() + WAKE_DISCOVERY_INTERVAL_MS,
+      before,
+      saved,
+    };
+    this.discovery = batch;
+    void saved.catch(() => {
+      if (this.discovery === batch) delete this.discovery;
+    });
+    return batch;
+  }
+  async refreshOccurrence(agent: AgentKey, id: string) {
+    await this.locked(id, async () => {
+      const saved = await this.readOccurrence(agent, id);
+      if (saved?.record || saved?.tombstone) this.put(agent, saved);
+      else this.entries.get(agent)?.delete(id);
+    });
   }
   private readEntries(
     agent: AgentKey,
@@ -926,6 +974,7 @@ export class WakeLedger {
       for (const key of Object.keys(await this.storage.scan(prefix)))
         await this.storage.set(key, null);
     this.entries.delete(agent);
+    delete this.discovery;
     this.release(agent);
   }
 }

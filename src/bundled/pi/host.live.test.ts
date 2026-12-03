@@ -119,7 +119,7 @@ function start(prompt = async () => undefined, extensions = [nesting]) {
     } else if (message.id !== undefined) {
       const call = pending.get(message.id);
       pending.delete(message.id);
-      if (message.error) call.reject(new Error(message.error));
+      if (message.error) call.reject(Object.assign(new Error(message.error), { code: message.errorCode }));
       else call.resolve(message.result);
     }
   });
@@ -464,6 +464,9 @@ out.place = await pi.rpc("place", { agent, key: "chan/root" });
 // A turn Pi could not start leaves what the conversation was shown.
 out.unstarted = await pi.rpc("deliver", { ...turn("F", "eighth"), at: 200, model: "nope" }).catch((error) => error.message);
 out.unstartedPlace = await pi.rpc("place", { agent, key: "chan/root" });
+const beforeRefusal = faux.state.callCount;
+out.standaloneRefusal = await pi.rpc("once", { ...turn("NO_MODEL", "do not submit"), model: "nope" }).catch((error) => ({ code: error.code, message: error.message }));
+out.standaloneRefusal.calls = faux.state.callCount - beforeRefusal;
 // Each turn shows the core memory as it read it, so an edit reaches a running
 // conversation at its next turn; a turn that could not read it keeps what the
 // conversation was shown. A conversation that could not read it is shown
@@ -1086,6 +1089,11 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.place).toEqual({ seen: 100 });
     expect(out.unstarted).toMatch(/Pi has no model nope/);
     expect(out.unstartedPlace).toEqual({ seen: 100 });
+    expect(out.standaloneRefusal).toEqual({
+      code: "preflight",
+      message: "Pi has no model nope from faux",
+      calls: 0,
+    });
     const none = "<core-memory>\nNo core memory found.\n</core-memory>";
     const memory = (text: string) => `<core-memory>\n${text}\n</core-memory>`;
     expect(out.core).toEqual([

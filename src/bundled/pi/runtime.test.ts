@@ -3414,6 +3414,27 @@ it("reads a standalone turn begun before the cutoff by when it answered", async 
   ).toEqual([]);
 });
 
+it.each([true, false])(
+  "reports a standalone host failure as undelivered only with preflight evidence (%s)",
+  async (preflight) => {
+    const { runOnce } = setup({
+      once: (_, process) => {
+        process.send({
+          id: process.requests.at(-1)?.id,
+          error: "Pi has no model missing",
+          ...(preflight ? { errorCode: "preflight" } : {}),
+        });
+        return new Promise(() => {});
+      },
+    });
+    await expect(runOnce("timer/t1", "Run t1")).resolves.toEqual({
+      ok: false,
+      error: "Pi has no model missing",
+      ...(preflight ? { undelivered: true } : {}),
+    });
+  },
+);
+
 it("starts no standalone turn once its prompt is no longer wanted", async () => {
   const { host, runOnce } = setup();
   await expect(runOnce("watch/w1", undefined)).resolves.toEqual({ ok: true });

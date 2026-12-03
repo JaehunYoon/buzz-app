@@ -105,6 +105,8 @@ type Handlers = Readonly<{
 /** The host stopped after it started; its runs continue in the next one. */
 export class PiStopped extends Error {}
 
+export class PiPreflightRefusal extends Error {}
+
 /** What the host's stderr says last, for an error that names a cause. */
 const TAIL = 2_000;
 /** The line of the host's stderr that says why it stopped: Node's error,
@@ -127,6 +129,7 @@ type Message = {
   params?: unknown;
   result?: unknown;
   error?: string;
+  errorCode?: string;
 };
 type RuntimeInfo = {
   file: string;
@@ -372,7 +375,12 @@ export class Pi {
       else if (typeof message.id === "number") {
         const call = connection.calls.get(message.id);
         connection.calls.delete(message.id);
-        if (message.error) call?.reject(new Error(message.error));
+        if (message.error)
+          call?.reject(
+            message.errorCode === "preflight"
+              ? new PiPreflightRefusal(message.error)
+              : new Error(message.error),
+          );
         else call?.resolve(message.result);
       }
     };

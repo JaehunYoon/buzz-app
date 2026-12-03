@@ -668,6 +668,7 @@ const CUT_OFF = {
 };
 /** A turn an Interrupt withdrew while it waited for a run in the other mode. */
 const WITHDRAWN = Symbol("withdrawn");
+class PreflightRefusal extends Error {}
 /** The diagnostic codes of the results Pi writes itself, for a tool call
  * that did not run, or did not finish because Pi stopped it. */
 const UNRUN = new Set([
@@ -2503,33 +2504,39 @@ export function serve({
   ) {
     opened.cores.set(conversation.id, turn.core?.text);
     const steers = busy && turn.steer;
-    const chosen = await choose(turn);
-    const change = steers
-      ? {
-          ...(turn.pick?.model ? { model: chosen.model } : {}),
-          ...(turn.pick?.thinking
-            ? { thinkingLevel: chosen.thinkingLevel }
-            : {}),
-        }
-      : {
-          model: chosen.model,
-          thinkingLevel: chosen.thinkingLevel,
-          instructions: turn.instructions,
-          cwd: turn.cwd.replace(/^~(?=$|[\\/])/, homedir()),
-        };
-    if (Object.keys(change).length)
-      await conversation.configure(change, context);
-    if (refresh) {
-      const prompt = await refresh(!!steers);
-      if (!prompt) return;
-      // Built past any wait: a new run takes the instructions current now,
-      // which its prompt's Canvas reads too. A steer keeps its run's.
-      if (!steers && prompt.instructions !== undefined)
-        await conversation.configure(
-          { instructions: prompt.instructions },
-          context,
-        );
-      turn = { ...turn, ...prompt };
+    try {
+      const chosen = await choose(turn);
+      const change = steers
+        ? {
+            ...(turn.pick?.model ? { model: chosen.model } : {}),
+            ...(turn.pick?.thinking
+              ? { thinkingLevel: chosen.thinkingLevel }
+              : {}),
+          }
+        : {
+            model: chosen.model,
+            thinkingLevel: chosen.thinkingLevel,
+            instructions: turn.instructions,
+            cwd: turn.cwd.replace(/^~(?=$|[\\/])/, homedir()),
+          };
+      if (Object.keys(change).length)
+        await conversation.configure(change, context);
+      if (refresh) {
+        const prompt = await refresh(!!steers);
+        if (!prompt) return;
+        // Built past any wait: a new run takes the instructions current now,
+        // which its prompt's Canvas reads too. A steer keeps its run's.
+        if (!steers && prompt.instructions !== undefined)
+          await conversation.configure(
+            { instructions: prompt.instructions },
+            context,
+          );
+        turn = { ...turn, ...prompt };
+      }
+    } catch (error) {
+      throw new PreflightRefusal(
+        error instanceof Error ? error.message : String(error),
+      );
     }
     if (withdrawn?.()) return;
     const apply = await accept?.();
@@ -3281,6 +3288,9 @@ export function serve({
       write({
         id,
         error: error instanceof Error ? error.message : String(error),
+        ...(error instanceof PreflightRefusal
+          ? { errorCode: "preflight" }
+          : {}),
       });
     }
   }
