@@ -1012,6 +1012,8 @@ export type ConversationWake = Readonly<
     /** The owner retried an interrupted wake: this is its new occurrence, and
      * this the id of the one it retries, whose saved route it keeps. */
     retryOf?: string;
+    /** The host verified the parent wake was never handed over. */
+    retryAfterNonDelivery?: boolean;
   } & (
     | { type: "plugin"; plugin: string }
     | { type: "plugin"; from: HandoffSource }

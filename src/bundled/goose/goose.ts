@@ -358,6 +358,10 @@ export const GOOSE: AcpHooks = {
         ? goose.activeRunId
         : undefined;
     },
+    refused: (error) =>
+      codeOf(error) === -32602 &&
+      error instanceof Error &&
+      error.message === "No active run",
     steer: async (goose, sessionId, runId, text) => {
       await goose.request("_goose/unstable/session/steer", {
         sessionId,

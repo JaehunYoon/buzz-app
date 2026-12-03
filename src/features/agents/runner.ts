@@ -358,7 +358,6 @@ type Job = {
 type Reservation = Readonly<{
   progress: TimerProgress;
   due?: Readonly<{
-    job: Job;
     record: Extract<WakeRecord, { timer: TimerOccurrence }>;
   }>;
 }>;
@@ -3622,6 +3621,7 @@ export class AgentRunners {
       try {
         const cancelled = await cancel();
         runner.cancelling.delete(id);
+        if (cancelled) this.host.interrupted.changed();
         if (!cancelled && parked && this.runners.get(runner.key) === runner) {
           runner.parked.add(id);
           this.wake(runner.key);
@@ -3707,7 +3707,6 @@ export class AgentRunners {
   // disabled or expired meanwhile never runs. The longest-waiting timer runs first,
   // so one whose runs outlast its interval cannot hold back the others.
   private dueTimer(
-    runner: Runner,
     agent: Agent,
     idle: (interest: string) => boolean,
   ): Reservation | undefined {
@@ -3723,7 +3722,6 @@ export class AgentRunners {
       | {
           slug: string;
           timer: TimerWatch;
-          object: AttentionObject;
           state: TimerState;
         }
       | undefined;
@@ -3748,10 +3746,10 @@ export class AgentRunners {
       // Its Interest's lane is busy: it goes once that lane is free.
       if (!idle(timer.interest_id)) continue;
       if (!next || state.nextDue < next.state.nextDue)
-        next = { slug: object.slug, timer, object, state };
+        next = { slug: object.slug, timer, state };
     }
     if (!next) return { progress: changed };
-    const { slug, timer, object, state } = next;
+    const { slug, timer, state } = next;
     const ran = {
       ...state,
       used: state.used + 1,
@@ -3761,7 +3759,6 @@ export class AgentRunners {
     return {
       progress: { ...changed, [slug]: { seen: timers[slug], next: ran } },
       due: {
-        job: this.timerJob(runner, agent, object as TimerObject, ran),
         record: {
           v: 1,
           agent: agent.key,
@@ -3864,13 +3861,26 @@ export class AgentRunners {
       else return this.restoreTimerProgress(current, record.timer);
       return true;
     }
-    this.host.progress(agent.key, progress);
+    const reservation = progress[timer.slug];
+    if (!reservation) return false;
+    const now = seconds();
+    const ran =
+      reservation.next.nextDue <= now
+        ? {
+            ...reservation.next,
+            nextDue: nextOccurrence(fence.object.value, now),
+          }
+        : reservation.next;
+    this.host.progress(agent.key, {
+      ...progress,
+      [timer.slug]: { ...reservation, next: ran },
+    });
     if (saved && stateOf(saved) === "prepared") {
       if (revisionOf(fence.object.value) !== timer.revision)
         this.redispatch(runner, current, saved);
       else
         this.queueOrPark(runner, {
-          ...due.job,
+          ...this.timerJob(runner, current, fence.object, ran),
           occurrence: { id: saved.id, anchor: due.record.anchor },
         });
     }
@@ -3917,19 +3927,23 @@ export class AgentRunners {
       runner.cancelling.has(entry.id)
     )
       return;
+    const parent = record.retryOf
+      ? this.host.wakes.entry(agent.key, record.retryOf)
+      : undefined;
+    const retryAfterNonDelivery = knownWakeFailure(parent);
     if (record.retryOf) {
-      const parent = this.host.wakes.entry(agent.key, record.retryOf);
-      if (!knownWakeFailure(parent) && parent?.outcome?.state !== "accepted") {
-        void this.host.wakes
-          .cancel(agent.key, entry.id, "unavailable")
-          .then(() => this.host.interrupted.changed())
-          .catch(() => this.retryWakeLater(runner, entry.id));
+      if (!retryAfterNonDelivery && parent?.outcome?.state !== "accepted") {
+        void this.cancelSavedWake(runner, entry.id, "unavailable");
         return;
       }
     }
     const occurrence = { id: entry.id, anchor: record.anchor };
     if ("plugin" in record) {
       if (record.recover !== true && !record.retryOf) return;
+      if (runner.type?.supportsGuardedWake !== true) {
+        void this.cancelSavedWake(runner, entry.id, "unsupported");
+        return;
+      }
       const { channel = "", root, topLevel } = record.route;
       const access = this.host.savedPluginAccess(
         agent,
@@ -3943,10 +3957,7 @@ export class AgentRunners {
       }
       if (access === "revision-changed" && !record.retryOf) return;
       if (access !== true) {
-        void this.host.wakes
-          .cancel(agent.key, entry.id, "unavailable")
-          .then(() => this.host.interrupted.changed())
-          .catch((error) => console.warn("A voided wake was kept", error));
+        void this.cancelSavedWake(runner, entry.id, "unavailable");
         return;
       }
       this.queueOrPark(runner, {
@@ -3961,7 +3972,12 @@ export class AgentRunners {
           at: record.anchor.at,
           keyed: true,
           occurrence: record.occurrence,
-          ...(record.retryOf ? { retryOf: record.retryOf } : {}),
+          ...(record.retryOf
+            ? {
+                retryOf: record.retryOf,
+                ...(retryAfterNonDelivery ? { retryAfterNonDelivery } : {}),
+              }
+            : {}),
         },
         channelId: channel,
         occurrence,
@@ -3977,9 +3993,7 @@ export class AgentRunners {
       return;
     }
     if (fence && !fence.current) {
-      void this.host.wakes
-        .cancel(agent.key, entry.id, fence.reason)
-        .catch((error) => console.warn("A voided wake was kept", error));
+      void this.cancelSavedWake(runner, entry.id, fence.reason);
       return;
     }
     const route = fence ? timerRoute(fence.object.value) : record.route;
@@ -3990,20 +4004,18 @@ export class AgentRunners {
         return;
       }
       if (!member) {
-        void this.host.wakes
-          .cancel(agent.key, entry.id, "unavailable")
-          .then(() => this.host.interrupted.changed())
-          .catch((error) => console.warn("A voided wake was kept", error));
+        void this.cancelSavedWake(runner, entry.id, "unavailable");
         return;
       }
     }
     if (!fence) {
       const { content } = timer;
       if (!content) {
-        void this.host.wakes
-          .cancel(agent.key, entry.id, "original reminder unavailable")
-          .then(() => this.host.interrupted.changed())
-          .catch((error) => console.warn("A voided wake was kept", error));
+        void this.cancelSavedWake(
+          runner,
+          entry.id,
+          "original reminder unavailable",
+        );
         return;
       }
       this.queueOrPark(runner, {
@@ -4453,7 +4465,6 @@ export class AgentRunners {
     }
     // A due timer, of an Interest with nothing running or waiting.
     const reserve = this.dueTimer(
-      runner,
       agent,
       (interest) =>
         !runner.busy.has(`interest/${interest}`) &&
@@ -5405,16 +5416,18 @@ export class AgentRunners {
               (job.trigger.type !== "plugin" || !job.guardedWake)) ||
             (!dropped &&
               (record?.retryOf ||
-                (!ok && job.trigger.type === "plugin" && !job.guardedWake))) ||
+                (job.trigger.type === "plugin" && !job.guardedWake))) ||
             (dropped === "pending" && (!job.guardedWake || record?.retryOf))
           ) {
             this.retryWakeLater(runner, id);
             return settle({ status: "dropped", reason: "pending" });
           }
           if (record?.retryOf && dropped) {
-            await wakes.cancel(agent.key, id, dropped);
-            this.host.interrupted.changed();
-            return settle({ status: "dropped", reason: dropped });
+            const cancelled = await this.cancelSavedWake(runner, id, dropped);
+            return settle({
+              status: "dropped",
+              reason: cancelled ? dropped : "pending",
+            });
           }
           // Never handed over. A plugin's stays saved for it, or a restart,
           // to send again, unless its guard said it is no longer wanted.

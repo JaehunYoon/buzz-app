@@ -3296,6 +3296,15 @@ export class CodexRuntime {
               // A saved wake whose steer Codex did not refuse may have gone
               // in: it is never sent again as a turn of its own.
               if (
+                error instanceof WakeUndelivered &&
+                !request.wake &&
+                !request.dispatching
+              ) {
+                if (request.current?.() !== false) queue();
+                else request.answered();
+                return;
+              }
+              if (
                 error instanceof WakeUndelivered ||
                 (request.dispatching && !(error instanceof Refused))
               ) {
@@ -4671,7 +4680,16 @@ export class CodexRuntime {
       if (own) return own.routing.threadId;
       if (request.wake?.retryOf) {
         const parent = await recordOf(`buzz-wake:${request.wake.retryOf}`);
-        if (!parent?.refused) return parent?.routing.threadId;
+        if (
+          parent &&
+          !parent.refused &&
+          !(
+            request.wake.retryAfterNonDelivery &&
+            parent.method === "turn/start" &&
+            !parent.receipt
+          )
+        )
+          return parent.routing.threadId;
       }
       return undefined;
     } catch (error) {

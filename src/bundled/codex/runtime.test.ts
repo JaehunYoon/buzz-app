@@ -5040,51 +5040,66 @@ describe("keyed plugin wakes", () => {
     f.runtime.dispose();
   });
 
-  it("can retry a refused first input without the empty Codex thread", async () => {
-    peer = keyedPeer();
-    peer.refuse = "model busy";
-    const storage = memoryStorage();
-    const before = fixture(
-      [],
-      undefined,
-      false,
-      {},
-      undefined,
-      undefined,
-      undefined,
-      storage,
-    );
-    const wake = keyed(before);
-    await before.runtime.run(wake.delivery);
-    await vi.waitFor(() =>
-      expect(wake.dropWake).toHaveBeenCalledWith("refused"),
-    );
-    before.runtime.dispose();
-    for (const name of storage.keys())
-      if (name.startsWith("buzz.codex.sessions")) storage.set(name, null);
+  it.each(["marker saved", "marker lost"] as const)(
+    "can retry a refused first input without the empty Codex thread (%s)",
+    async (marker) => {
+      peer = keyedPeer();
+      peer.refuse = "model busy";
+      const storage = memoryStorage();
+      const before = fixture(
+        [],
+        undefined,
+        false,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        storage,
+      );
+      const wake = keyed(before);
+      await before.runtime.run(wake.delivery);
+      await vi.waitFor(() =>
+        expect(wake.dropWake).toHaveBeenCalledWith("refused"),
+      );
+      before.runtime.dispose();
+      for (const name of storage.keys()) {
+        if (name.startsWith("buzz.codex.sessions")) storage.set(name, null);
+        if (marker === "marker lost" && name.includes(WAKE_ID)) {
+          const raw = await storage.read(name);
+          if (raw) {
+            const { refused: _, ...record } = JSON.parse(raw);
+            storage.set(name, JSON.stringify(record));
+          }
+        }
+      }
 
-    peer.refuse = undefined;
-    const after = fixture(
-      [],
-      undefined,
-      false,
-      {},
-      undefined,
-      undefined,
-      undefined,
-      storage,
-    );
-    const retry = keyed(after, "e".repeat(64));
-    const { trigger } = retry.delivery;
-    if (trigger.type !== "plugin") throw new Error("Expected a plugin wake");
-    await after.runtime.run({
-      ...retry.delivery,
-      trigger: { ...trigger, retryOf: WAKE_ID },
-    });
-    await vi.waitFor(() => expect(retry.received).toHaveBeenCalledOnce());
-    expect(peer.inputs).toHaveLength(1);
-    after.runtime.dispose();
-  });
+      peer.refuse = undefined;
+      const after = fixture(
+        [],
+        undefined,
+        false,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        storage,
+      );
+      const retry = keyed(after, "e".repeat(64));
+      const { trigger } = retry.delivery;
+      if (trigger.type !== "plugin") throw new Error("Expected a plugin wake");
+      await after.runtime.run({
+        ...retry.delivery,
+        trigger: {
+          ...trigger,
+          retryOf: WAKE_ID,
+          ...(marker === "marker lost" ? { retryAfterNonDelivery: true } : {}),
+        },
+      });
+      await vi.waitFor(() => expect(retry.received).toHaveBeenCalledOnce());
+      expect(peer.inputs).toHaveLength(1);
+      after.runtime.dispose();
+    },
+  );
 
   it("forwards a validated receipt when the keyed receipt write fails", async () => {
     peer = keyedPeer();

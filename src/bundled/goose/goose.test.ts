@@ -216,7 +216,11 @@ describe("GooseProcess", () => {
       sessionId: session.id,
     });
     vi.useFakeTimers();
-    const typed = session.send("typed after leaving");
+    const refused = vi.fn();
+    const typed = session.send("typed after leaving", {
+      dispatching: async () => true,
+      refused,
+    });
     await vi.advanceTimersByTimeAsync(HELD_RETRY_MS + 2_000);
     await expect(typed).resolves.toMatchObject({
       ok: false,
@@ -227,6 +231,7 @@ describe("GooseProcess", () => {
     );
     expect(prompts.length).toBeGreaterThan(2);
     expect(prompts.length).toBeLessThan(40);
+    expect(refused).toHaveBeenCalledOnce();
     expect(process.turns).toHaveLength(0);
     expect(process.killed).toBe(false);
     vi.useRealTimers();

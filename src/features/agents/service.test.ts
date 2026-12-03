@@ -30759,30 +30759,88 @@ describe("saved wakes", () => {
     },
   );
 
-  it("recovers a prepared plugin wake after a temporary startup error", async () => {
-    vi.useFakeTimers();
+  it.each(["startup error", "return before claiming"] as const)(
+    "recovers a prepared plugin wake after a temporary %s",
+    async (failure) => {
+      vi.useFakeTimers();
+      const first = await start("keyed", memoryStorage(), async (d) => {
+        d.dropWake?.("pending");
+      });
+      await first.plugin.agents.wake(bot, wake, guard);
+      const storage = crashed(first.storage);
+      await first.ctx.fiber.dispose();
+      let fail = true;
+      const second = await start("keyed", storage, async (d) => {
+        if (fail) {
+          if (failure === "startup error")
+            throw new Error("Harness is starting");
+          return;
+        }
+        if (await d.dispatching?.({ payload: "input" })) d.received?.();
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(wakeStates(storage)).resolves.toEqual([
+        { occurrence: wake.occurrence, state: "prepared" },
+      ]);
+      fail = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(wakeStates(storage)).resolves.toEqual([
+        { occurrence: wake.occurrence, state: "completed" },
+      ]);
+      expect(second.run).toHaveBeenCalledTimes(2);
+      await second.ctx.fiber.dispose();
+    },
+  );
+
+  it("cancels a saved wake if the new provider cannot take guarded wakes", async () => {
     const first = await start("keyed", memoryStorage(), async (d) => {
       d.dropWake?.("pending");
     });
     await first.plugin.agents.wake(bot, wake, guard);
     const storage = crashed(first.storage);
     await first.ctx.fiber.dispose();
-    let fail = true;
-    const second = await start("keyed", storage, async (d) => {
-      if (fail) throw new Error("Harness is starting");
-      if (await d.dispatching?.({ payload: "input" })) d.received?.();
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    await expect(wakeStates(storage)).resolves.toEqual([
-      { occurrence: wake.occurrence, state: "prepared" },
-    ]);
-    fail = false;
-    await vi.advanceTimersByTimeAsync(5_000);
-    await expect(wakeStates(storage)).resolves.toEqual([
-      { occurrence: wake.occurrence, state: "completed" },
-    ]);
-    expect(second.run).toHaveBeenCalledTimes(2);
+    const second = await setup({ storage, identities: [echo] });
+    await vi.waitFor(async () =>
+      expect(await wakeStates(storage)).toEqual([
+        { occurrence: wake.occurrence, state: "cancelled" },
+      ]),
+    );
+    expect(second.run).not.toHaveBeenCalled();
     await second.ctx.fiber.dispose();
+  });
+
+  it("restores the parent's Retry after a denied saved wake cancellation is saved", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { store, when } = gated();
+    let enabled = true;
+    const source = { id: "reminders", revision: "one" };
+    const f = await setup({
+      storage: store,
+      identities: [echo],
+      supportsGuardedWake: true,
+      wakeReceipts: true,
+      pluginActive: (id) => id !== source.id || enabled,
+      answer: async (d) => {
+        if (await d.dispatching?.({ payload: "input" }))
+          d.dropWake?.("refused");
+      },
+    });
+    await f.ctx.extend({ pluginOwner: source }).agents.wake(bot, wake, guard);
+    const [parent] = f.service.interruptedWakes(bot);
+    if (!parent) throw new Error("Expected a known failed wake");
+    enabled = false;
+    when((key) => {
+      if (key.endsWith(".claim")) throw new Error("Disk full");
+    });
+    await f.service.retryInterruptedWake(bot, parent.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.service.interruptedWakes(bot)).toEqual([]);
+    when(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.service.interruptedWakes(bot)).toMatchObject([{ id: parent.id }]);
+    expect(f.run).toHaveBeenCalledOnce();
+    await f.ctx.fiber.dispose();
   });
 
   it("retains a stale cancellation of a prepared plugin wake while storage is down", async () => {
@@ -31364,6 +31422,29 @@ describe("saved timer occurrences", () => {
     }) as AgentType<Config>["run"];
 
   beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
+
+  it("coalesces timer intervals missed while saving a reservation", async () => {
+    const { store, when } = gated();
+    const reservation = runnerGate();
+    const f = await armed(store, async (d) => {
+      if (await d.dispatching?.({ payload: "check in" })) d.received?.();
+    });
+    when(async (key) => {
+      if (key.startsWith(WAKE_PREFIX) && /:[a-f0-9]{64}$/.test(key))
+        await reservation.promise;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.run).not.toHaveBeenCalled();
+    vi.setSystemTime(1_190_000);
+    reservation.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+      used: 1,
+      nextDue: 1_250,
+    });
+    await f.ctx.fiber.dispose();
+  });
 
   it.each([
     "expiry",

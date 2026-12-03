@@ -132,6 +132,7 @@ export class AcpSession {
     delivered?: () => void;
     accepted?: () => void;
     dispatching?: ActivityReceipt["dispatching"];
+    refused?: ActivityReceipt["refused"];
   } & Turn)[] = [];
   /** The model the running turn runs on; empty is its provider's default. */
   private model = "";
@@ -295,6 +296,7 @@ export class AcpSession {
         ...(activity.delivered ? { delivered: activity.delivered } : {}),
         ...(activity.accepted ? { accepted: activity.accepted } : {}),
         ...(activity.dispatching ? { dispatching: activity.dispatching } : {}),
+        ...(activity.refused ? { refused: activity.refused } : {}),
         ...(activity.current ? { current: activity.current } : {}),
         ...(activity.refresh ? { refresh: activity.refresh } : {}),
         waiter,
@@ -538,9 +540,13 @@ export class AcpSession {
         } catch (error) {
           // A saved wake's steer may have gone in: never send it again.
           if (activity.dispatching) {
+            const refused = steering.refused?.(error);
+            if (refused) activity.refused?.();
             this.discard(waiter, {
               ok: false,
-              error: `${this.acp.hooks.label} may not have taken the steer: ${errorMessage(error)}`,
+              error: refused
+                ? errorMessage(error)
+                : `${this.acp.hooks.label} may not have taken the steer: ${errorMessage(error)}`,
             });
             return;
           }
@@ -562,6 +568,7 @@ export class AcpSession {
           ...(activity.dispatching
             ? { dispatching: activity.dispatching }
             : {}),
+          ...(activity.refused ? { refused: activity.refused } : {}),
           ...(activity.refresh ? { refresh: activity.refresh } : {}),
           waiter,
           ...(model ? { model } : {}),
@@ -633,6 +640,7 @@ export class AcpSession {
           build,
           source = {},
           dispatching,
+          refused,
           route,
         } = this.queue.shift() ?? { text: "" };
         // Built from what the harness has, so a failed turn's messages go again.
@@ -686,15 +694,16 @@ export class AcpSession {
             if (waiter) this.discard(waiter);
             continue;
           }
-          const refused = this.parity?.refuse?.(
+          const parityRefusal = this.parity?.refuse?.(
             this.state,
             { ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
             source,
           );
           // Only its own request fails: queued ones still run.
-          if (refused) {
-            if (waiter) this.discard(waiter, { ok: false, error: refused, undelivered: true });
-            else this.lastFailure = { error: refused };
+          if (parityRefusal) {
+            if (waiter)
+              this.discard(waiter, { ok: false, error: parityRefusal, undelivered: true });
+            else this.lastFailure = { error: parityRefusal };
             continue;
           }
           if (dispatching) {
@@ -705,6 +714,7 @@ export class AcpSession {
             }
             if (this.closed) break;
             if (!claimed || current?.() === false) {
+              if (claimed) refused?.();
               if (waiter) this.discard(waiter);
               continue;
             }
@@ -751,6 +761,8 @@ export class AcpSession {
             });
             continue;
           }
+          if (prompted && this.confirmPrompt && this.acp.hooks.heldByOther?.(error))
+            refused?.();
           const code = codeOf(error);
           signedOut = code === AUTH_REQUIRED;
           this.lastFailure = {

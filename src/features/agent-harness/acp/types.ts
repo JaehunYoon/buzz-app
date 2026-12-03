@@ -304,6 +304,7 @@ export type AcpHooks = Readonly<{
     /** The running turn's id from an update: undefined when none runs,
      * null when the update says nothing about it. */
     runId(update: Record<string, unknown>): string | undefined | null;
+    refused?(error: unknown): boolean;
     steer(
       process: AcpProcess,
       sessionId: string,
