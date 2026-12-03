@@ -710,8 +710,16 @@ export class WakeLedger {
         .map((entry) => entry.record?.retryOf ?? entry.tombstone?.retryOf),
     );
   }
+  private compactsCompleted(record: WakeRecord | undefined) {
+    return (
+      !!record &&
+      (this.storage.compactCompletedWakes === true ||
+        (this.storage.compactCompletedWakes === "timers" && "timer" in record))
+    );
+  }
+
   async compactCompleted(agent: AgentKey, id: string, current: () => boolean) {
-    if (!this.storage.compactCompletedWakes) return;
+    if (!this.compactsCompleted(this.entry(agent, id)?.record)) return;
     await this.locked(id, async () => {
       const entry = this.entry(agent, id);
       if (current() && entry && stateOf(entry) === "completed")
@@ -749,7 +757,7 @@ export class WakeLedger {
           ? tombstone.forget || claim || outcome || done || left
           : record &&
             (record.at < now - KEEP_MS ||
-              (this.storage.compactCompletedWakes && done))
+              (done && this.compactsCompleted(record)))
       )
         await this.locked(id, async () => {
           if (current()) await this.pruneEntry(agent, id, retried.has(id));

@@ -265,6 +265,7 @@ export function fileStore(
     return done;
   };
   return Object.freeze({
+    compactCompletedWakes: "timers" as const,
     keys: () => [...items.keys()],
     get: (key: string) => items.get(key) ?? null,
     read: async (

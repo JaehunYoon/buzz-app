@@ -30817,6 +30817,53 @@ describe("saved wakes", () => {
     await second.ctx.fiber.dispose();
   });
 
+  it("cancels a queued owner retry when the replacement provider cannot take guarded wakes", async () => {
+    const f = await start("keyed", memoryStorage(), declined);
+    const replacement = vi.fn(async () => {});
+    f.plugin.agents.register({
+      id: "replacement",
+      title: "Replacement",
+      defaults: () => ({ config: {} }),
+      run: replacement,
+    });
+    await f.plugin.agents.wake(bot, wake, guard);
+    const [parent] = f.service.interruptedWakes(bot);
+    if (!parent) throw new Error("Expected a known failed wake");
+    const entering = runnerGate();
+    const changing = runnerGate();
+    const persistType = f.native.setType.getMockImplementation();
+    f.native.setType.mockImplementationOnce(async (...args) => {
+      entering.resolve();
+      await changing.promise;
+      return persistType?.(...args);
+    });
+    const retype = f.service.retype(bot, "example/replacement");
+    try {
+      await entering.promise;
+      await f.service.retryInterruptedWake(bot, parent.id);
+      expect(await wakeStates(f.storage)).toContainEqual({
+        occurrence: `retry:${wake.occurrence}`,
+        state: "prepared",
+      });
+      changing.resolve();
+      await retype;
+      await vi.waitFor(async () =>
+        expect(await wakeStates(f.storage)).toContainEqual({
+          occurrence: `retry:${wake.occurrence}`,
+          state: "cancelled",
+        }),
+      );
+      expect(replacement).not.toHaveBeenCalled();
+      expect(f.service.interruptedWakes(bot)).toMatchObject([
+        { id: parent.id },
+      ]);
+    } finally {
+      changing.resolve();
+      await retype.catch(() => {});
+      await f.ctx.fiber.dispose();
+    }
+  });
+
   it("restores the parent's Retry after a denied saved wake cancellation is saved", async () => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -31471,20 +31518,26 @@ describe("saved timer occurrences", () => {
     },
   );
 
-  it("compacts completed saved timer payloads promptly on a quota-limited store", async () => {
-    const store = { ...memoryStorage(), compactCompletedWakes: true as const };
-    const f = await armed(store);
-    await f.service.save(bot, {
-      attention: {
-        "watch/tick": timer({ prompt: "large reminder ".repeat(500) }),
-      },
-    });
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(f.run).toHaveBeenCalledTimes(5);
-    expect(await store.scan(WAKE_PREFIX)).toEqual({});
-    expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(5);
-    await f.ctx.fiber.dispose();
-  });
+  it.each(["browser", "native"] as const)(
+    "compacts completed saved timer payloads promptly on %s storage",
+    async (kind) => {
+      const store =
+        kind === "native"
+          ? sharedFiles().open()
+          : { ...memoryStorage(), compactCompletedWakes: true as const };
+      const f = await armed(store);
+      await f.service.save(bot, {
+        attention: {
+          "watch/tick": timer({ prompt: "large reminder ".repeat(500) }),
+        },
+      });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(f.run).toHaveBeenCalledTimes(5);
+      expect(await store.scan(WAKE_PREFIX)).toEqual({});
+      expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(5);
+      await f.ctx.fiber.dispose();
+    },
+  );
 
   it("coalesces timer intervals missed while saving a reservation", async () => {
     const { store, when } = gated();
@@ -31952,6 +32005,44 @@ describe("saved timer occurrences", () => {
     await expect(states(base)).resolves.toEqual(["completed"]);
     expect(first.service.find(bot)?.attention["watch/tick"]).toBeUndefined();
     await first.ctx.fiber.dispose();
+  });
+
+  it("keeps an overdue second timer occurrence behind a failed dispatch claim", async () => {
+    const { store, when } = gated();
+    const failing = runnerGate();
+    const first = runnerGate();
+    const delivered: number[] = [];
+    let attempts = 0;
+    const f = await armed(store, async (d) => {
+      const attempt = ++attempts;
+      if (await d.dispatching?.({ payload: "check in" })) {
+        delivered.push(attempt);
+        d.received?.();
+      }
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    when(async (key) => {
+      if (key.endsWith(".claim") && attempts === 1) {
+        first.resolve();
+        await failing.promise;
+        throw new Error("Disk full");
+      }
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await first.promise;
+    await vi.advanceTimersByTimeAsync(60_000);
+    failing.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(delivered).toEqual([]);
+    expect(attempts).toBe(1);
+    await expect(states(store)).resolves.toEqual(["prepared"]);
+
+    when(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(delivered).toEqual([2]);
+    await expect(states(store)).resolves.toEqual(["completed"]);
+    expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+    await f.ctx.fiber.dispose();
   });
 
   it("reserves only one timer occurrence while watch work exhausts the rate limit", async () => {

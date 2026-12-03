@@ -517,6 +517,7 @@ type Runner = {
   /** Saved wakes not yet queued, as while attention is off or the lanes
    * are full, sent again as the agent drains. */
   readonly parked: Set<string>;
+  readonly wakeBackoff: Set<string>;
   readonly cancelling: Set<string>;
   attentionShown: boolean;
   /** Replayed events waiting, oldest first, until the agent has room for the
@@ -1912,6 +1913,7 @@ export class AgentRunners {
       mentioned: new Map(),
       delivered: new Set(),
       parked: new Set(),
+      wakeBackoff: new Set(),
       cancelling: new Set(),
       attentionShown: this.host.attentionShown(),
       backlog: [],
@@ -3588,6 +3590,18 @@ export class AgentRunners {
   /** `job` as it runs now, taken from its queue, or undefined when it is no
    * longer current and is let go. */
   private take(runner: Runner, agent: Agent, job: Job) {
+    if (
+      job.trigger.type === "plugin" &&
+      job.occurrence &&
+      !job.guardedWake &&
+      runner.type?.supportsGuardedWake !== true
+    ) {
+      const { id } = job.occurrence;
+      this.inflight.delete(id);
+      job.work?.remove();
+      void this.cancelSavedWake(runner, id, "unsupported");
+      return undefined;
+    }
     const current = this.current(runner, agent, job);
     if (!current) this.abandon(runner, [job]);
     return current;
@@ -3658,6 +3672,7 @@ export class AgentRunners {
         const entry = this.host.wakes.entry(runner.key, job.occurrence.id);
         const record = entry?.record;
         return (
+          runner.type?.supportsGuardedWake === true &&
           !!record &&
           "plugin" in record &&
           this.host.savedPluginAccess(
@@ -3933,7 +3948,8 @@ export class AgentRunners {
       !record ||
       stateOf(entry) !== "prepared" ||
       this.inflight.has(entry.id) ||
-      runner.cancelling.has(entry.id)
+      runner.cancelling.has(entry.id) ||
+      runner.wakeBackoff.has(entry.id)
     )
       return;
     const parent = record.retryOf
@@ -4081,9 +4097,14 @@ export class AgentRunners {
   }
 
   private retryWakeLater(runner: Runner, id?: string) {
+    if (id) {
+      if (runner.wakeBackoff.has(id)) return;
+      runner.parked.add(id);
+      runner.wakeBackoff.add(id);
+    }
     setTimeout(() => {
       if (this.runners.get(runner.key) !== runner) return;
-      if (id) runner.parked.add(id);
+      if (id) runner.wakeBackoff.delete(id);
       else delete runner.wakesRead;
       this.wake(runner.key);
     }, CATCH_UP_WAIT_MS);
@@ -4408,8 +4429,9 @@ export class AgentRunners {
       }
       if (runner.parked.size) {
         const parked = [...runner.parked];
-        runner.parked.clear();
         for (const id of parked) {
+          if (runner.wakeBackoff.has(id)) continue;
+          runner.parked.delete(id);
           const entry = this.host.wakes.entry(runner.key, id);
           if (entry && stateOf(entry) === "prepared")
             this.redispatch(runner, agent, entry);
@@ -4468,8 +4490,16 @@ export class AgentRunners {
     if (timersWait) return undefined;
     const parkedInterests = new Set<string>();
     for (const id of runner.parked) {
-      const record = this.host.wakes.entry(agent.key, id)?.record;
-      if (!record || !("timer" in record) || record.retryOf) continue;
+      const entry = this.host.wakes.entry(agent.key, id);
+      const record = entry?.record;
+      if (
+        !entry ||
+        stateOf(entry) !== "prepared" ||
+        !record ||
+        !("timer" in record) ||
+        record.retryOf
+      )
+        continue;
       const timer = agent.attention[record.timer.slug]?.value;
       if (timer?.type === "timer") parkedInterests.add(timer.interest_id);
     }
