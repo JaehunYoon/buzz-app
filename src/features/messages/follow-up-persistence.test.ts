@@ -1179,6 +1179,65 @@ it("removes a row once another holder of its lock lets go, and never sends it", 
   expect(first.send).not.toHaveBeenCalled();
 });
 
+/** A full store: a write to a key that holds nothing yet throws. */
+function failNewKeys(only?: string) {
+  const write = Storage.prototype.setItem;
+  return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if ((!only || key.includes(only)) && this.getItem(key) === null)
+      throw new DOMException(
+        "The quota has been exceeded.",
+        "QuotaExceededError",
+      );
+    return write.call(this, key, value);
+  });
+}
+
+it("removes a queued row when storage is too full to save the Remove request", async () => {
+  const h = fixture(scope, [], true, true);
+  await h.owner.ready;
+  const id = h.enqueue({ ...message, text: "queued" });
+  await admitted();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  const full = failNewKeys();
+  try {
+    h.queue.remove(id);
+    await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+    await releasesSettled(scope);
+  } finally {
+    full.mockRestore();
+  }
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(h.queue.snapshot()).toEqual([]);
+  expect(h.queue.notices().get("chat")).toBeUndefined();
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it("still drops a row another window asked to remove when storage cannot save the honored record", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  // Another window saved its Remove; this window's release reads it at its
+  // final guard, and storage is too full to record that it honored it.
+  followUpStorage(scope).requestRemoval(id);
+  const full = failNewKeys("follow-up-honored");
+  try {
+    h.finish();
+    await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+    await releasesSettled(scope);
+  } finally {
+    full.mockRestore();
+  }
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(followUpStorage(scope).removalRequested(id)).toBe(false);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
 it("keeps a row removed while its admission waits for the chat lock gone", async () => {
   const first = fixture();
   let release!: () => void;

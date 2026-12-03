@@ -1382,7 +1382,14 @@ function createQueue(session: RelaySession) {
         // meanwhile; the saved request does the same for another window's.
         removing.add(id);
         try {
-          storage.requestRemoval(id);
+          // Best effort: with storage full the request cannot be saved, but
+          // Remove only frees space, so it still waits for the lock and drops
+          // the row, as it would for a window that never saved a request.
+          try {
+            storage.requestRemoval(id);
+          } catch {
+            // Nothing saved; the lock below still settles the row.
+          }
           // One read, after the request is saved, says where the row stood.
           // A window that took it for sending before then never reads the
           // request: if that send lands while this waits, its cleanup removes

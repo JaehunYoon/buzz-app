@@ -182,11 +182,12 @@ export function followUpStorage(scope: string) {
      * Drops a row for a saved Remove and records that a Remove ended it,
      * apart from the request, which a later click can save again. A window
      * whose Remove waits for the lock reads the record to know the removal
-     * was its own, then clears it.
+     * was its own, then clears it. The record is best-effort: with storage
+     * full the row still goes, and that window then reports it as gone
+     * rather than as its own Remove, which never hides an outcome.
      */
     removeRequested(id: string) {
-      if (!writeView(scope, `follow-up-honored:${id}`, true))
-        throw new Error("Could not remove the queued message. Try again.");
+      writeView(scope, `follow-up-honored:${id}`, true);
       clearView(scope, key(id));
       clearView(scope, `follow-up-held:${id}`);
       clearView(scope, `follow-up-removed:${id}`);
