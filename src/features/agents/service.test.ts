@@ -31684,6 +31684,37 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("offers Retry when standalone session startup reports undelivered after claiming the prompt", async () => {
+    let attempts = 0;
+    const f = await setup({
+      identities: [echo],
+      wakeReceipts: true,
+      runOnce: async ({ prompt }) => {
+        expect(await prompt()).toContain("check in");
+        return ++attempts === 1
+          ? {
+              ok: false,
+              error: "Session startup failed",
+              undelivered: true as const,
+            }
+          : { ok: true };
+      },
+    });
+    await f.service.save(bot, {
+      attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    const [entry] = f.service.interruptedWakes(bot);
+    expect(attempts).toBe(1);
+    expect(entry?.uncertain).toBeUndefined();
+    if (!entry) throw new Error("Expected a retryable reminder");
+    await f.service.retryInterruptedWake(bot, entry.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toBe(2);
+    expect(f.service.interruptedWakes(bot)).toEqual([]);
+    await f.ctx.fiber.dispose();
+  });
+
   it.each(["browser", "native"] as const)(
     "compacts completed saved timer payloads promptly on %s storage",
     async (kind) => {
@@ -32059,6 +32090,104 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it.each([false, true])(
+    "preserves a one-shot budget cancelled before counting (restart: %s)",
+    async (restart) => {
+      const { store, when } = gated();
+      const f = await armed(store);
+      const pause = (paused: boolean) =>
+        f.service.save(bot, {
+          attention: {
+            "interest/default": {
+              type: "interest",
+              instructions: "Check in",
+              paused,
+            },
+          },
+        });
+      await f.service.save(bot, {
+        attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+      });
+      const saving = runnerGate();
+      when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await pause(true);
+      when(undefined);
+      saving.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(states(store)).resolves.toEqual(["cancelled"]);
+      expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(0);
+      await pause(false);
+      let active = f;
+      if (restart) {
+        await f.ctx.fiber.dispose();
+        active = await setup({ storage: crashed(store), identities: [echo] });
+      }
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(active.run).toHaveBeenCalledOnce();
+      expect(active.run.mock.calls[0]?.[0].trigger).toMatchObject({
+        type: "timer",
+        spent: true,
+      });
+      expect(active.service.find(bot)?.attention["watch/tick"]).toBeUndefined();
+      await active.ctx.fiber.dispose();
+    },
+  );
+
+  it("waits for Attention shutdown when recovery discovers a timer after the hide sweep", async () => {
+    const handingOff = runnerGate();
+    const first = await armed(
+      memoryStorage(),
+      receipted(handingOff.promise, []),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    const saved = crashed(first.storage);
+    await expect(states(saved)).resolves.toEqual(["prepared"]);
+    await first.ctx.fiber.dispose();
+    handingOff.resolve();
+
+    const scanned = runnerGate();
+    const finishScan = runnerGate();
+    const cancellation = runnerGate();
+    const finishCancellation = runnerGate();
+    let holdCancellation = false;
+    const second = await setup({
+      identities: [echo],
+      storage: {
+        ...saved,
+        async scan(prefix) {
+          if (prefix.startsWith(WAKE_PREFIX)) {
+            scanned.resolve();
+            await finishScan.promise;
+          }
+          return saved.scan(prefix);
+        },
+        async set(key, value) {
+          if (holdCancellation && key === `buzz.agent.v1:${bot}`) {
+            cancellation.resolve();
+            await finishCancellation.promise;
+          }
+          return saved.set(key, value);
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await scanned.promise;
+    holdCancellation = true;
+    await second.watching?.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    await cancellation.promise;
+    await showAttention(second.ctx, "two");
+    finishScan.resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(second.run).not.toHaveBeenCalled();
+    holdCancellation = false;
+    finishCancellation.resolve();
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(second.run).toHaveBeenCalledOnce();
+    await second.ctx.fiber.dispose();
+  });
+
   it("retries cancellation of a saved timer when its Interest is paused during reservation", async () => {
     const { store, when } = gated();
     const f = await armed(store);
@@ -32090,8 +32219,8 @@ describe("saved timer occurrences", () => {
     await pause(false);
     when(undefined);
     await vi.advanceTimersByTimeAsync(5_000);
-    await expect(states(store)).resolves.toEqual(["cancelled"]);
-    expect(f.run).not.toHaveBeenCalled();
+    expect((await states(store)).sort()).toEqual(["cancelled", "completed"]);
+    expect(f.run).toHaveBeenCalledOnce();
     await f.ctx.fiber.dispose();
   });
 

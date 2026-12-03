@@ -216,8 +216,13 @@ export const timerRoute = (timer: TimerWatch): WakeRoute =>
         ...(timer.root ? { root: timer.root } : { topLevel: true }),
       }
     : {};
-export const timerOccurrence = (slug: string, generation: string, n: number) =>
-  `timer:${slug.replace(/^watch\//, "")}@${generation}#${n}`;
+export const timerOccurrence = (
+  slug: string,
+  generation: string,
+  n: number,
+  cancellationId?: string,
+) =>
+  `timer:${slug.replace(/^watch\//, "")}@${generation}${cancellationId ? `:${cancellationId}` : ""}#${n}`;
 
 /** Whether a timer occurrence may still run: its timer is on, of the same
  * schedule generation, under attention that is on. With attention off, as

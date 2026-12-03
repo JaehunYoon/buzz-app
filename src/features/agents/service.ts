@@ -1107,7 +1107,12 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
   prompt(): Promise<string | undefined>;
 }>;
 /** How a standalone turn ended. */
-export type TurnResult = Readonly<{ ok: boolean; error?: string }>;
+export type TurnResult = Readonly<{
+  ok: boolean;
+  error?: string;
+  /** The harness knows the prompt never reached its session. */
+  undelivered?: true;
+}>;
 /** Where a turn lives: its channel, at the top level or in the thread of
  * the message `root`. */
 export type TurnPlace = Readonly<
@@ -4299,12 +4304,11 @@ export class AgentsService extends Service implements Agents {
           ) {
             for (const key of Object.keys(this.records) as AgentKey[]) {
               if (!this.runners.runs(key)) continue;
-              void this.queued(key, async () => {
-                const base = this.records[key];
-                if (!base || !this.runners.runs(key)) return;
-                await this.commit(key, base, cancelTimerReservations(base));
-                this.update();
-              }).catch((error) =>
+              void this.change(key, (base) =>
+                base && this.runners.runs(key)
+                  ? cancelTimerReservations(base)
+                  : undefined,
+              ).catch((error) =>
                 console.warn(
                   "Attention's timer cancellations were not saved",
                   error,
@@ -9659,7 +9663,7 @@ export class AgentsService extends Service implements Agents {
    * the order they are sent, each after the one before it is saved or has
    * failed, so each one applies to the newest saved record, never to a copy
    * another change replaces. `apply` gets that record (or undefined) and
-   * returns the next one, or null to remove it; it may throw to change
+   * returns the next one, null to remove it, or undefined to keep it; it may throw to change
    * nothing. The owner and the agent see a change once it is saved, and the
    * promise settles then. When the save fails, the promise rejects and they
    * keep the saved record, so a form keeps its unsaved changes. `saved`
@@ -9673,7 +9677,11 @@ export class AgentsService extends Service implements Agents {
     key: AgentKey,
     apply: (
       record: AgentRecord | undefined,
-    ) => AgentRecord | null | Promise<AgentRecord | null>,
+    ) =>
+      | AgentRecord
+      | null
+      | undefined
+      | Promise<AgentRecord | null | undefined>,
     saved?: (record: AgentRecord | null) => void,
     writer?: "agent" | "owner",
     checked?: boolean,
@@ -9709,6 +9717,7 @@ export class AgentsService extends Service implements Agents {
           base = early.fresh;
         }
         let next = await apply(base);
+        if (next === undefined) return base ?? null;
         // Only a change to its objects goes to the relay; run state stays
         // here, so it saves even when the relay can't be reached.
         if (
@@ -9723,6 +9732,7 @@ export class AgentsService extends Service implements Agents {
             if (fresh.fresh !== base) {
               base = fresh.fresh;
               next = await apply(base);
+              if (next === undefined) return base;
             }
           }
           const { relay, set } = fresh;
