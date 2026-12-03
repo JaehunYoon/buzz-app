@@ -454,6 +454,27 @@ describe("AgentSessions", () => {
     );
   });
 
+  it("never sends a saved wake again after a steer goose may have taken", async () => {
+    const { fake, sessions } = setup({}, true);
+    const first = sessions.deliver("a", "one", 1);
+    await flush(30);
+    const [goose] = fake.geese;
+    if (!goose) throw new Error("Expected a goose");
+    goose.steerError = "connection reset";
+    const dispatching = vi.fn(async () => true);
+    const delivered = vi.fn();
+    await expect(
+      sessions.deliver("a", "wake", 2, { dispatching, delivered }),
+    ).resolves.toMatchObject({ ok: false });
+    goose.turns[0]?.finish();
+    await first;
+    await flush(30);
+    expect(goose.turns.map((turn) => turn.text)).toEqual(["one"]);
+    expect(goose.turns[0]?.steered).toEqual(["wake"]);
+    expect(dispatching).toHaveBeenCalledOnce();
+    expect(delivered).not.toHaveBeenCalled();
+  });
+
   it("applies a provider change made during a turn at the next turn", async () => {
     const { fake, sessions, choose } = setup({}, true);
     const first = sessions.deliver("a", "one", 1);

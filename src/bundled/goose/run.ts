@@ -13,6 +13,7 @@ export const gooseRun = (
   AgentType<Config>,
   | "sessionControls"
   | "supportsGuardedWake"
+  | "wakeReceipts"
   | "run"
   | "runOnce"
   | "timeoutMs"
@@ -22,6 +23,7 @@ export const gooseRun = (
   | "readFile"
 > => ({
   supportsGuardedWake: true,
+  wakeReceipts: true,
   sessionControls: {
     scope: (agent) => config(agent.config).scope,
     state: (agent, place) => runtime.sessionState(agent, place),

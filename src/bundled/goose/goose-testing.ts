@@ -70,6 +70,9 @@ export type FakeGoose = {
   hold: boolean;
   /** When set, a turn takes a steer and ends before goose answers the steer. */
   endOnSteer: boolean;
+  /** When set, a steer is taken but its reply is this error, as when the
+   * reply is lost. */
+  steerError?: string;
   /** Requests it never answers, as a goose that hangs. */
   silent: Set<string>;
   /** When set, a stopped voice interaction answers at once but keeps the
@@ -473,6 +476,12 @@ export function fakeSpawn(
               .join(""),
           );
           if (fake.endOnSteer) turn.finish();
+          if (fake.steerError)
+            return send({
+              jsonrpc: "2.0",
+              ...(id !== undefined && { id }),
+              error: { code: -32603, message: fake.steerError },
+            });
           return reply(id, { runId: turn.runId, messageId: "m" });
         }
         case "session/set_config_option":

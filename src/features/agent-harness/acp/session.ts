@@ -131,6 +131,7 @@ export class AcpSession {
     waiter?: Waiter;
     delivered?: () => void;
     accepted?: () => void;
+    dispatching?: ActivityReceipt["dispatching"];
   } & Turn)[] = [];
   /** The model the running turn runs on; empty is its provider's default. */
   private model = "";
@@ -293,6 +294,7 @@ export class AcpSession {
         text,
         ...(activity.delivered ? { delivered: activity.delivered } : {}),
         ...(activity.accepted ? { accepted: activity.accepted } : {}),
+        ...(activity.dispatching ? { dispatching: activity.dispatching } : {}),
         ...(activity.current ? { current: activity.current } : {}),
         ...(activity.refresh ? { refresh: activity.refresh } : {}),
         waiter,
@@ -508,6 +510,10 @@ export class AcpSession {
       }
       const { steering } = this.acp.hooks;
       if (runId && steering) {
+        if (activity.dispatching && !(await activity.dispatching(said))) {
+          this.discard(waiter);
+          return;
+        }
         try {
           activity.accepted?.();
           // A steer reply acknowledges queueing, not model consumption. Until
@@ -519,7 +525,15 @@ export class AcpSession {
             this.acknowledge(activity, waiter);
           }
           return;
-        } catch {
+        } catch (error) {
+          // A saved wake's steer may have gone in: never send it again.
+          if (activity.dispatching) {
+            this.discard(waiter, {
+              ok: false,
+              error: `${this.acp.hooks.label} may not have taken the steer: ${errorMessage(error)}`,
+            });
+            return;
+          }
           // The turn ended, or another took its place: run it as the next.
         }
       }
@@ -556,23 +570,17 @@ export class AcpSession {
    * unsent, or failed with `error` when it was refused before its prompt.
    * Either way it is undelivered, so what it carried comes back for the next
    * turn. */
-  private discard(waiter: Waiter, error?: string, code?: number) {
+  private discard(
+    waiter: Waiter,
+    result: Settled = { ok: true, undelivered: true },
+  ) {
     this.withdraw(waiter);
     this.waiters = this.waiters.filter((pending) => pending !== waiter);
     this.pending = this.waiters.length;
     if (this.owner === waiter) this.owner = this.waiters.at(-1);
     for (const [scope, receipt] of this.active)
       if (receipt.current && !receipt.current()) this.active.delete(scope);
-    waiter(
-      error
-        ? {
-            ok: false,
-            error,
-            ...(code === undefined ? {} : { code }),
-            undelivered: true,
-          }
-        : { ok: true, undelivered: true },
-    );
+    waiter(result);
   }
 
   private get handingOff() {
@@ -611,6 +619,7 @@ export class AcpSession {
           accepted,
           build,
           source = {},
+          dispatching,
           route,
         } = this.queue.shift() ?? { text: "" };
         // Built from what the harness has, so a failed turn's messages go again.
@@ -671,8 +680,12 @@ export class AcpSession {
           );
           // Only its own request fails: queued ones still run.
           if (refused) {
-            if (waiter) this.discard(waiter, refused);
+            if (waiter) this.discard(waiter, { ok: false, error: refused, undelivered: true });
             else this.lastFailure = { error: refused };
+            continue;
+          }
+          if (dispatching && !(await dispatching(prompt))) {
+            if (waiter) this.discard(waiter);
             continue;
           }
           accepted?.();
@@ -708,7 +721,13 @@ export class AcpSession {
         } catch (error) {
           // Refused before the harness saw it: only that request fails.
           if (!prompted && waiter) {
-            this.discard(waiter, errorMessage(error), codeOf(error));
+            const code = codeOf(error);
+            this.discard(waiter, {
+              ok: false,
+              error: errorMessage(error),
+              ...(code === undefined ? {} : { code }),
+              undelivered: true,
+            });
             continue;
           }
           const code = codeOf(error);

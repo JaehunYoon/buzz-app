@@ -878,6 +878,21 @@ it("starts over when a saved session no longer loads", async () => {
   expect(store.get("c/root")).toMatchObject({ id: "new-1", seen: 9 });
 });
 
+it("never starts a saved wake over in a new session when Claude may have taken it", async () => {
+  const store = memoryStore();
+  store.set("c/root", { id: "lost", seen: 4, at: 1 });
+  const { pool, claudes } = sessions({ store });
+  const dispatching = vi.fn(async () => true);
+  await expect(
+    pool.deliver("c/root", "wake", 9, {
+      fresh: async () => "wake, with the thread so far",
+      dispatching,
+    }),
+  ).resolves.toMatchObject({ ok: false });
+  expect(claudes()).toHaveLength(1);
+  expect(dispatching).toHaveBeenCalledOnce();
+});
+
 it("compacts a quiet conversation's saved session in place", async () => {
   vi.useFakeTimers();
   const store = memoryStore();

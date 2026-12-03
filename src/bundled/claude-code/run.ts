@@ -22,6 +22,7 @@ export const claudeRun = (
   | "sessionAdmission"
   | "invocationRouting"
   | "supportsGuardedWake"
+  | "wakeReceipts"
   | "sessionControls"
   | "run"
   | "runOnce"
@@ -31,6 +32,7 @@ export const claudeRun = (
   | "readFile"
 > => ({
   supportsGuardedWake: true,
+  wakeReceipts: true,
   sessionAdmission: true,
   invocationRouting: true,
   models: (agent) => runtime.models(agent.key, agent.config),
