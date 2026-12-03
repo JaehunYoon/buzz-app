@@ -461,7 +461,7 @@ it("pins each shipped version's text, so a change ships only as a new version", 
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
     "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
-    "dream.nightly interest v3 bfd5cc61df444df6173f84f18aed5ba142de02dfa4477169bd054861a6ff4f73",
+    "dream.nightly interest v3 3ccf98782823429da11f5feec38a677af5574f55878515ccd86eccac6accced0",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",
   ]);
 });
@@ -490,8 +490,10 @@ it("ships Nightly review 3 between markers, with what it changed, and keeps vers
 it("has Nightly review 3 keep its markers, check its evidence and bound each rewrite", () => {
   const steps = dream.timer?.interest ?? "";
   expect(steps).toContain(
-    "Keep the two buzz:bestie lines around these steps as they are, and change the steps between them only when the owner asks. Add your own lines after the closing one.",
+    "Keep the two buzz:bestie lines around these steps as they are. Change the steps between them, or add lines after the closing one, only when the owner asks.",
   );
+  // It never adds lines to its own nightly steps on its own.
+  expect(steps).not.toContain("Add your own lines");
   expect(steps).toContain(
     "Never count an event you prompted, such as a reply in a format you suggested, as an observation. Count one for a hypothesis only if you would not have predicted the event without it. Only what the owner chose speaks to the owner's preferences.",
   );

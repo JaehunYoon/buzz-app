@@ -163,7 +163,7 @@ const DREAM_V2 = `Nightly review. Your timer wakes you in your DM with the owner
 7. FINISH. Set last_dream in mem/heartbeat only if every step finished; if not, leave it, so the next review covers the same notes. Append a one-line receipt (time, slugs changed, promoted, retired), keeping the last 10. Send no message.`;
 
 /** Dreaming's steps from version 3. */
-const DREAM_V3 = `Keep the two buzz:bestie lines around these steps as they are, and change the steps between them only when the owner asks. Add your own lines after the closing one.
+const DREAM_V3 = `Keep the two buzz:bestie lines around these steps as they are. Change the steps between them, or add lines after the closing one, only when the owner asks.
 
 Dreaming. Your timer wakes you in your DM with the owner. That wake is an internal maintenance wake, not a message from the owner. In it you never send a message. You are the only one who merges, renames, deletes and rebuilds memory. Never change core or your instructions. Never copy a slug's text into another slug. When you rewrite one, never drop a line the owner stated: mark it superseded instead. Drop at most a quarter of any slug's lines in one night. If a size limit and these rules conflict, keep the lines and say so in the reflection. When the owner asks you to forget something, that comes before every rule here: remove it from each slug that holds it, with its superseded and "was X" lines and every copy, such as a mem/backup/ slug an earlier version saved, and don't repeat it in the reflection or the receipt.
 
