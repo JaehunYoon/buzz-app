@@ -5170,10 +5170,11 @@ export class AgentRunners {
     });
     void working.settled
       .then(async () => {
-        await handoff?.ended(
-          !lifetime.aborted && working.ok() && attempted,
+        await handoff?.ended({
+          ok: !lifetime.aborted && working.ok() && attempted,
           receipts,
-        );
+          failed: working.failed(),
+        });
         job.guardedWake?.current();
         job.guardedWake?.drop();
         this.sourceJobs.delete(job);
@@ -5542,7 +5543,11 @@ export class AgentRunners {
       },
       /** `ok` when the run ended well; `receipts` when the harness, not its
        * ending, proves the input went in. */
-      ended: async (ok: boolean, receipts: boolean) => {
+      ended: async ({
+        ok,
+        receipts,
+        failed,
+      }: Readonly<{ ok: boolean; receipts: boolean; failed: boolean }>) => {
         ending = true;
         let requeued = false;
         try {
@@ -5644,6 +5649,15 @@ export class AgentRunners {
             requeued = true;
             return this.redispatch(runner, current, entry);
           }
+          if (
+            failed &&
+            !dropped &&
+            !lifetime.aborted &&
+            this.stillCurrent(runner, job)
+          )
+            return await saveDrop("interrupted", () =>
+              wakes.interrupt(agent.key, id, true),
+            );
           await this.cancelSavedWake(runner, id, "not handed over");
         } catch (error) {
           this.retryWakeLater(runner);
@@ -6129,6 +6143,7 @@ export class AgentRunners {
         return savedNative;
       },
       ok: () => outcome.ok && !outcome.stopped,
+      failed: () => !outcome.ok,
       /** Settles once the run and all it handed off have, or it is retired. */
       settled,
       hold(pending: PromiseLike<unknown>) {

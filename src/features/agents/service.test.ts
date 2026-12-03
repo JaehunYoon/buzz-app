@@ -31749,6 +31749,47 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("does not resend a timer when a custody scan races compaction", async () => {
+    const files = sharedFiles();
+    const writer = files.open();
+    let scannedBeforeCompaction: Record<string, string> = {};
+    const first = await armed({
+      ...writer,
+      async add(key, value) {
+        const kept = await writer.add(key, value);
+        if (key.startsWith(WAKE_PREFIX) && /:[0-9a-f]{64}$/.test(key))
+          scannedBeforeCompaction = { [key]: kept };
+        return kept;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(first.run).toHaveBeenCalledOnce();
+    expect(Object.keys(scannedBeforeCompaction)).toHaveLength(1);
+    expect(await writer.scan(WAKE_PREFIX)).toEqual({});
+    await first.ctx.fiber.dispose();
+
+    const reader = files.open();
+    const second = await setup({
+      identities: [echo],
+      storage: {
+        ...reader,
+        async scan(prefix) {
+          const saved = await reader.scan(prefix);
+          if (!prefix.startsWith(WAKE_PREFIX)) return saved;
+          const scanned = { ...saved, ...scannedBeforeCompaction };
+          scannedBeforeCompaction = {};
+          return scanned;
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(second.run).not.toHaveBeenCalled();
+    expect(await reader.scan(WAKE_PREFIX)).toEqual({});
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(second.run).toHaveBeenCalledOnce();
+    await second.ctx.fiber.dispose();
+  });
+
   it.each([false, true])(
     "does not repeat a late reservation after another holder counts it (older writer: %s)",
     async (olderWriter) => {
@@ -32551,6 +32592,50 @@ describe("saved timer occurrences", () => {
     const second = await setup({ storage: crashed(store), identities: [echo] });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(second.run).toHaveBeenCalledOnce();
+    await second.ctx.fiber.dispose();
+  });
+
+  it("offers Retry when a recovered one-shot timer cannot open its harness", async () => {
+    const store = memoryStorage();
+    const ran = runnerGate();
+    const first = await armed(store, async () => ran.promise);
+    await first.service.save(bot, {
+      attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(states(store)).resolves.toEqual(["prepared"]);
+    await first.ctx.fiber.dispose();
+    ran.resolve();
+
+    const sent = vi.fn();
+    let open = false;
+    const second = await setup({
+      storage: crashed(store),
+      identities: [echo],
+      wakeReceipts: true,
+      standaloneWakeReceipts: true,
+      runOnce: async ({ delivery, prompt }) => {
+        if (!open) return { ok: false, error: "Cannot open the harness" };
+        const input = await prompt();
+        if (input) {
+          sent(input);
+          delivery.received?.();
+        }
+        return { ok: true };
+      },
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sent).not.toHaveBeenCalled();
+    expect(second.service.interruptedWakes(bot)).toHaveLength(1);
+    const [notice] = second.service.interruptedWakes(bot);
+    if (!notice) throw new Error("Expected a retryable wake");
+    expect(notice.uncertain).toBeUndefined();
+
+    open = true;
+    await second.service.retryInterruptedWake(bot, notice.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveBeenCalledOnce();
+    expect(second.service.interruptedWakes(bot)).toEqual([]);
     await second.ctx.fiber.dispose();
   });
 

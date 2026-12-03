@@ -562,7 +562,16 @@ export class WakeLedger {
     content?: TimerWakeContent,
   ) {
     return this.locked(id, async () => {
-      const entry = this.entry(agent, id);
+      let entry = this.entry(agent, id);
+      if (entry && stateOf(entry) === "prepared" && !this.mine(agent, id)) {
+        // A custody scan can catch an old head and miss its compacted parts.
+        const saved = await this.readOccurrence(agent, id);
+        if (!saved?.record && !saved?.tombstone) {
+          this.entries.get(agent)?.delete(id);
+          return false;
+        }
+        entry = this.put(agent, saved);
+      }
       if (!entry || entry.tombstone) return false;
       const held = entry.claim;
       if (held) return held.state === "dispatching" && held.nonce === nonce;
