@@ -15,6 +15,7 @@ import { CATCH_UP_KEY, CATCH_UP_PREFIX } from "./catch-up";
 import { INTERRUPTED_PREFIX } from "./interrupted";
 import { CONVERSATION_SECTIONS_PREFIX } from "./conversation-sections";
 import { PROMPT_SECTIONS_KEY } from "./prompt-sections";
+import { CLAIM_PREFIX } from "./registered-memory";
 import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
@@ -42,6 +43,8 @@ export function isAgentKey(key: string) {
     key.startsWith(INTERRUPTED_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
+    // Plugins' memory claims, which agent storage keeps only ever added.
+    key.startsWith(CLAIM_PREFIX) ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
     // The standing instructions plugins gave agents' conversations.
     key.startsWith("buzz.agents.conversation-instructions.v1:") ||
@@ -116,6 +119,10 @@ const native: Native = {
  * moved into it. */
 export const MOVED_KEY = "buzz.agents.state-moved.v1";
 
+/** Agent storage holds this key once every memory claim in localStorage was
+ * added to it. Until then, Delete keeps an agent's last key. */
+export const CLAIMS_RECONCILED_KEY = "buzz.agents.claims-reconciled.v1";
+
 /** Reads agent storage before the app starts. It moves agent state the app
  * kept in localStorage into it. Before the first move finishes, agent keys in
  * localStorage are the newer copy and replace what agent storage has. After
@@ -156,6 +163,11 @@ export async function loadAgentStorage(
     for (const key of moved) {
       const value = local.getItem(key);
       if (value === null || storage.get(key) === value) continue;
+      // A claim is never replaced, so one saved first wins.
+      if (key.startsWith(CLAIM_PREFIX)) {
+        copies.push(storage.add(key, value).then(() => {}));
+        continue;
+      }
       if (finished && storage.get(key) !== null) {
         console.warn(
           `Agent state ${key} from a start without agent storage was not kept`,
@@ -166,6 +178,8 @@ export async function loadAgentStorage(
     }
     await Promise.all(copies);
     if (!finished) await storage.set(MOVED_KEY, "1");
+    if (storage.get(CLAIMS_RECONCILED_KEY) === null)
+      await storage.set(CLAIMS_RECONCILED_KEY, "1");
     // Too late: the app already started with localStorage, which keeps them.
     // So this start's keys are again the newer copy.
     if (late) {

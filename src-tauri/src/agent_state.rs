@@ -27,6 +27,10 @@ const TEMPORARY: &str = ".tmp";
 /// value is that plugin's id. Saving one waits for the memory writes in
 /// flight, so a claim and a write are never ordered both ways.
 const CLAIM_PREFIX: &str = "buzz.agents.registered-memory.v1:";
+/// Saved once the app has copied every claim a start without agent storage
+/// kept in its localStorage into agent storage. Until then, claims may exist
+/// that this state does not show.
+const CLAIMS_RECONCILED: &str = "buzz.agents.claims-reconciled.v1";
 /// Starts the name of a file that holds its key. `encode` never writes `~`.
 const HASHED: char = '~';
 
@@ -104,9 +108,37 @@ impl AgentState {
         self.read(&format!("{CLAIM_PREFIX}{namespace}"))
     }
 
+    /// Whether a plugin may have claimed a memory namespace on this device:
+    /// one is saved here, or claims the app kept elsewhere were never copied in.
+    pub(crate) fn may_have_claims(&self) -> Result<bool, String> {
+        Ok(self.has_claims()? || self.read(CLAIMS_RECONCILED)?.is_none())
+    }
+
     /// Whether any plugin claimed a memory namespace on this device.
     pub(crate) fn has_claims(&self) -> Result<bool, String> {
-        Ok(self.load()?.keys().any(|key| key.starts_with(CLAIM_PREFIX)))
+        let unknown = || "Could not tell whether a plugin claimed memory here".to_owned();
+        let entries = match fs::read_dir(self.dir()?) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(unknown()),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|_| unknown())?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(key) = decode(name) {
+                if key.starts_with(CLAIM_PREFIX) {
+                    return Ok(true);
+                }
+            } else if name.starts_with(HASHED) {
+                let text = fs::read_to_string(entry.path()).map_err(|_| unknown())?;
+                let saved = serde_json::from_str::<Hashed>(&text).map_err(|_| unknown())?;
+                if saved.key.starts_with(CLAIM_PREFIX) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Reads one key. Only a missing file is absent; other failures stop the read.
@@ -357,6 +389,14 @@ pub(crate) async fn app_agent_state_set(
     }
 }
 
+/// Agent state at `root` as on a device whose app has copied its claims in.
+#[cfg(test)]
+pub(crate) fn reconciled(root: &Path) {
+    AgentState::new(Ok(root.join("state")))
+        .set(CLAIMS_RECONCILED, Some("1"))
+        .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,6 +421,31 @@ mod tests {
         assert!(!AgentState::new(Ok(root.path().join("none")))
             .has_claims()
             .unwrap());
+    }
+
+    #[test]
+    fn a_claim_scan_that_cannot_read_a_file_is_not_an_empty_one() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let state = AgentState::new(Ok(dir.clone()));
+        state.set("other", Some("value")).unwrap();
+        assert!(!state.has_claims().unwrap());
+        // A file named by its key's hash, whose key can't be read.
+        fs::write(dir.join(hashed_name("unknown")), "not json").unwrap();
+        assert!(state.has_claims().is_err());
+    }
+
+    #[test]
+    fn claims_are_assumed_until_the_app_copied_its_own_in() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AgentState::new(Ok(root.path().join("state")));
+        assert!(state.may_have_claims().unwrap());
+        state.set(CLAIMS_RECONCILED, Some("1")).unwrap();
+        assert!(!state.may_have_claims().unwrap());
+        state
+            .add(&format!("{CLAIM_PREFIX}mem/tables"), "tables")
+            .unwrap();
+        assert!(state.may_have_claims().unwrap());
     }
 
     #[test]

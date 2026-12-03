@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import {
+  CLAIMS_RECONCILED_KEY,
   executionStorage,
   fileStore,
   loadAgentStorage,
@@ -57,11 +58,54 @@ it("moves agent state from localStorage, which replaces what agent storage has",
     "buzz.agent.execution.v1:aa": "binding",
     'buzz.agents.conversation-instructions.v1:["s","aa","c"]': "do",
     [MOVED_KEY]: "1",
+    [CLAIMS_RECONCILED_KEY]: "1",
   });
   expect(storage.get("buzz.agents.teams.v1")).toBe("new teams");
   // Moved keys leave localStorage; other keys stay.
   expect(local.length).toBe(1);
   expect(local.getItem("buzz.theme")).toBe("dark");
+});
+
+it("adds memory claims a start without agent storage kept, never replacing one, before marking claims reconciled", async () => {
+  const claim = "buzz.agents.registered-memory.v1:mem/tables";
+  const other = "buzz.agents.registered-memory.v1:mem/other";
+  const local = memoryStorage();
+  local.setItem(claim, "impostor");
+  local.setItem(other, "other");
+  const native = {
+    ...files({ [MOVED_KEY]: "1", [claim]: "tables" }),
+    add: vi.fn(async (key: string, value: string) => {
+      const held = native.saved.get(key);
+      if (held !== undefined) return held;
+      native.saved.set(key, value);
+      return null;
+    }),
+  };
+  await loadAgentStorage(local, native);
+  expect(native.saved.get(claim)).toBe("tables");
+  expect(native.saved.get(other)).toBe("other");
+  expect(native.set).not.toHaveBeenCalledWith(claim, expect.anything());
+  expect(native.saved.get(CLAIMS_RECONCILED_KEY)).toBe("1");
+  expect(local.length).toBe(0);
+});
+
+it("leaves claims unreconciled when one can't be added", async () => {
+  const local = memoryStorage();
+  local.setItem("buzz.agents.registered-memory.v1:mem/tables", "tables");
+  const native = {
+    ...files(),
+    add: vi.fn(async () => {
+      throw new Error("disk full");
+    }),
+  };
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await loadAgentStorage(local, native);
+  } finally {
+    error.mockRestore();
+  }
+  expect(native.saved.has(CLAIMS_RECONCILED_KEY)).toBe(false);
+  expect(local.length).toBe(1);
 });
 
 it("uses localStorage for a start where a copy fails, and keeps its state through a later move", async () => {

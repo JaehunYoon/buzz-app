@@ -15,7 +15,8 @@ import type { MemoryEntry, MemoryListing } from "./memory";
 import type { MemoryWrite } from "./native";
 import type { AgentStore } from "./store";
 
-const PREFIX = "buzz.agents.registered-memory.v1:";
+export const CLAIM_PREFIX = "buzz.agents.registered-memory.v1:";
+const PREFIX = CLAIM_PREFIX;
 
 /** One top-level namespace under `mem/`, never `core`. */
 export function memoryNamespace(namespace: unknown): namespace is string {

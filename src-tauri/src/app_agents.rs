@@ -1601,6 +1601,10 @@ fn admit_memory_write(
                 namespace.as_deref().unwrap_or_default()
             ));
         }
+    } else if writer.is_some() {
+        // Delete keeps the last key only for claims saved here, so a plugin
+        // writes nothing its claim isn't saved for.
+        return Err("This plugin's memory claim isn't saved on this device".into());
     }
     let signed = agent.memory(key, slug, body, after)?;
     let journaled = body.is_some() && namespace.is_some();
@@ -1750,10 +1754,10 @@ pub(crate) async fn app_agent_remember(
     .await
 }
 
-/// Whether a plugin claimed memory on this device, from the agent state saved
-/// beside `agents`.
+/// Whether a plugin may have claimed memory on this device, from the agent
+/// state saved beside `agents`.
 fn claimed(agents: &AppAgents) -> Result<bool, String> {
-    AgentState::new(Ok(agents.root()?.join("state"))).has_claims()
+    AgentState::new(Ok(agents.root()?.join("state"))).may_have_claims()
 }
 
 fn held_removal(host: &AppAgentHost, pubkey: &str, relay: &str) -> Result<Arc<Removal>, String> {
@@ -2322,6 +2326,7 @@ mod tests {
     #[tokio::test]
     async fn delete_waits_for_a_profile_and_refuses_a_reloaded_pages_hold() {
         let dir = tempfile::tempdir().unwrap();
+        crate::agent_state::reconciled(dir.path());
         let path = dir.path().join("identities.json");
         let key = Secret::generate().unwrap();
         let agent = AppAgent {
@@ -2464,6 +2469,7 @@ mod tests {
         .await;
         let f = fixture(base);
         let dir = tempfile::tempdir().unwrap();
+        crate::agent_state::reconciled(dir.path());
         let credentials = Arc::new(Gated::default());
         let host = AppAgentHost {
             agents: Ok(AppAgents::open(dir.path().join("identities.json"))),
@@ -2559,6 +2565,7 @@ mod tests {
     #[tokio::test]
     async fn removal_deletes_its_own_env_only_when_held_and_last() {
         let dir = tempfile::tempdir().unwrap();
+        crate::agent_state::reconciled(dir.path());
         let path = dir.path().join("identities.json");
         let key = Secret::generate().unwrap();
         let home = agent_at("wss://home.example".into(), &key);
@@ -2674,6 +2681,7 @@ mod tests {
     async fn leaving_one_community_keeps_the_grant_until_the_last_goes() {
         let f = crate::federated_identity::agent::tests::fixture("http://unused".into());
         let dir = tempfile::tempdir().unwrap();
+        crate::agent_state::reconciled(dir.path());
         let path = dir.path().join("identities.json");
         let key = Secret::generate().unwrap();
         let home = agent_at("wss://home.example".into(), &key);
@@ -2735,6 +2743,7 @@ mod tests {
         .await;
         let f = fixture(base);
         let dir = tempfile::tempdir().unwrap();
+        crate::agent_state::reconciled(dir.path());
         let host = AppAgentHost {
             agents: Ok(AppAgents::open(dir.path().join("identities.json"))),
             old: Err("unused".into()),
@@ -2899,7 +2908,12 @@ mod tests {
         let slug = "mem/ngoodger_private-tables/a";
         let journal = || fixture.0.memory_entries(&fixture.2.pubkey, None).unwrap();
 
-        // Before the claim, any write is admitted, and no plugin owns it.
+        // Before the claim, a plugin's tools write nothing there.
+        let error = admit(&fixture, slug, Some("{}"), Some(TABLES))
+            .err()
+            .expect("refused");
+        assert!(error.contains("claim isn't saved"), "{error}");
+        // Any other write is admitted, and no plugin owns it.
         let before = admit(&fixture, slug, Some("{}"), None).unwrap();
         assert!(before.journaled);
         let [first] = journal().try_into().unwrap();
