@@ -14,6 +14,7 @@ import { StrictMode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
+import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 import { selectNewestMessage } from "./message-selection";
 import type { MessageRowProps } from "./MessageRow";
@@ -178,6 +179,7 @@ function ordinaryNavigation() {
 function messagesHarness(
   navigation?: PageNavigation,
   onOpenMediaReview?: ThreadPanelProps["onOpenMediaReview"],
+  sheet?: SheetReveal,
 ) {
   const snapshot: { -readonly [K in keyof ThreadSnapshot]: ThreadSnapshot[K] } =
     {
@@ -284,6 +286,13 @@ function messagesHarness(
   };
   let mounted: ReturnType<typeof render> | undefined;
   let element: HTMLElement;
+  const tree = () => (
+    <div role="application" onKeyDown={bubble}>
+      <SheetRevealContext.Provider value={sheet}>
+        <ThreadPanel {...props} />
+      </SheetRevealContext.Provider>
+    </div>
+  );
   return {
     snapshot,
     session,
@@ -309,23 +318,15 @@ function messagesHarness(
           for (const listener of view.listeners) listener();
       });
       if (!mounted) {
-        const tree = (
-          <div role="application" onKeyDown={bubble}>
-            <ThreadPanel {...props} />
-          </div>
-        );
-        mounted = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+        const panel = tree();
+        mounted = render(strict ? <StrictMode>{panel}</StrictMode> : panel);
       }
       element =
         screen.queryByRole("region", { name: "Thread messages" }) ?? element;
       return element;
     },
     rerenderProps() {
-      mounted?.rerender(
-        <div role="application" onKeyDown={bubble}>
-          <ThreadPanel {...props} />
-        </div>,
-      );
+      mounted?.rerender(tree());
     },
     resize(value: number) {
       height = value;
@@ -506,6 +507,39 @@ it("starts a single older page after scrolling through 80% of loaded history, ca
   expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.scroll(2400);
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
+});
+it("reads the next older page for a first window shorter than the screen, measuring again only after its rows or geometry change", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  const reads = vi.mocked(
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight")
+      ?.get as () => number,
+  );
+  h.render();
+  // A window taller than the screen is no demand for another page, and
+  // commits that leave its rows alone do not lay them out again to say so.
+  reads.mockClear();
+  for (let i = 0; i < 5; i++) h.rerenderProps();
+  expect(reads).not.toHaveBeenCalled();
+  expect(h.view.loadMore).not.toHaveBeenCalled();
+  // A window that becomes shorter than the screen is, even when only its
+  // geometry changed in a commit that the resize observer reports after it.
+  h.resize(900);
+  h.rerenderProps();
+  h.deliverResize();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
+});
+it("measures a first older window that has no root yet", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  h.snapshot.root = undefined;
+  h.resize(900);
+  h.render();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
 });
 it("counts live arrivals on Jump to latest for strict threads while older pages remain unloaded, after resumed rows settle", () => {
   const h = messagesHarness();
@@ -3898,4 +3932,58 @@ it("anchors older pages on a visible top-level reply when an earlier branch is e
   h.snapshot.replies = [olderReply, branchParent, branchChild, topLevel];
   h.render();
   expect(h.element.scrollTop).toBe(800);
+});
+it.each([
+  ["first loads without its parent", true],
+  ["first loads with its parent", false],
+])("hands an inline sheet an exact reply that %s", async (_, missing) => {
+  // The quick-open sheet keeps its body inert until the thread reports ready.
+  const sheet = {
+    ready: vi.fn(() => h.element.parentElement?.removeAttribute("inert")),
+    placeholder: vi.fn(),
+  };
+  const h = messagesHarness(undefined, undefined, sheet);
+  const { reply } = unreadReplies(h);
+  const parent = reply("parent", 2);
+  const selected = { ...reply("selected", 3), replyParentId: parent.id };
+  Object.assign(h.props as ThreadPanelProps, {
+    messageId: selected.id,
+    revealSelected: true,
+  });
+  Object.assign(h.snapshot, {
+    status: "loading",
+    target: selected,
+    targetStatus: "ready",
+    replies: missing ? [selected] : [parent, selected],
+    seeking: missing || undefined,
+  });
+  vi.useFakeTimers({
+    toFake: [
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "setTimeout",
+      "clearTimeout",
+    ],
+  });
+  h.render();
+  h.element.parentElement?.setAttribute("inert", "");
+  await act(async () => vi.advanceTimersByTime(128));
+  expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
+  // The first page lands still reading for the missing parent, then finds it.
+  Object.assign(h.snapshot, {
+    status: "ready",
+    direction: "older",
+    canLoadMore: missing,
+  });
+  h.render();
+  Object.assign(h.snapshot, {
+    seeking: undefined,
+    canLoadMore: false,
+    replies: [parent, selected],
+  });
+  h.render();
+  await act(async () => vi.advanceTimersByTime(1500));
+  expect(sheet.ready).toHaveBeenCalled();
+  const row = h.element.querySelector(`[data-message-id="${selected.id}"]`);
+  expect(document.activeElement).toBe(row);
 });

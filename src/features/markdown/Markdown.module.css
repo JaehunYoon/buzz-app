@@ -239,6 +239,13 @@ html[data-keyboard-navigation] .document pre code:focus-visible {
 .inline a:not([aria-disabled="true"]):hover {
   text-decoration-thickness: 2px;
 }
+.image {
+  display: inline-block;
+  max-inline-size: 100%;
+  block-size: auto;
+  border-radius: var(--radius-row);
+  vertical-align: middle;
+}
 .imageAlt {
   color: var(--text-subtle);
   font-style: italic;

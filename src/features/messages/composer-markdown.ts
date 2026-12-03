@@ -374,7 +374,12 @@ function authoredLiteralRanges(doc: EditorNode, mode: ComposerMarkdownMode) {
               context.ranges?.push({ start: from, end: to });
           } else if ("children" in node) node.children.forEach(visit);
         };
-        visit(parseCommonMark(context.source).tree as unknown as Root);
+        const scan = parseCommonMark(context.source);
+        // A rejected scan has no tree to find the literals in, so all of the
+        // run stays as authored.
+        if (scan.tooDeep)
+          context.ranges.push({ start: 0, end: context.source.length });
+        else visit(scan.tree as unknown as Root);
       }
       return context.ranges
         .filter((range) => range.start < end && range.end > start)

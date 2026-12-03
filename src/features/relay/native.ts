@@ -193,8 +193,9 @@ function nativeResponse(result: {
 /** Relay media through the native `buzz-media` scheme (`src-tauri/src/relay.rs`),
  * which signs each Blossom `get`, including every `Range` request. An image is
  * saved with its `channel`, which forgets it when the channel's messages go. */
-export function nativeMediaUrl(url: string, channel?: string): string {
+export function nativeMediaUrl(url: string, channel?: string | null): string {
   const source = convertFileSrc(url, "buzz-media");
+  if (channel === null) return `${source}?cache=no-store`;
   return channel ? `${source}?channel=${encodeURIComponent(channel)}` : source;
 }
 
@@ -406,10 +407,7 @@ export const verifyNativeSignatures: SignatureVerifier = (claims) =>
 
 /** Device evidence can be verified before any relay connection exists. */
 export function verifyNativeStored(values: readonly unknown[]) {
-  return parseEvents(
-    values,
-    createEventVerifier(undefined, verifyNativeSignatures),
-  );
+  return parseEvents(values, createEventVerifier(verifyNativeSignatures));
 }
 
 export const NOT_A_COMMUNITY_ERROR =
@@ -829,6 +827,7 @@ export async function connectNativeTransport(
       signal: AbortSignal,
       slug?: string,
       onPage?: (page: MemoryListing) => void,
+      strong?: boolean,
     ): Promise<MemoryListing> {
       if (!memoryAgent(agent, transport.viewer))
         throw new Error("Invalid memory target");
@@ -850,6 +849,7 @@ export async function connectNativeTransport(
           community: origin,
           agent,
           slug: slug ?? null,
+          strong: strong ?? false,
           id,
           onPage: onPage
             ? new Channel<unknown>((page) => {

@@ -27,7 +27,14 @@ export function AvatarStack({
 }: {
   items: readonly StackAvatar[];
   /** badge: small enough to sit on another avatar's corner. */
-  size?: "compact" | "small" | "mini" | "badge" | "hero" | "hero-large";
+  size?:
+    | "compact"
+    | "small"
+    | "mini"
+    | "badge"
+    | "hero"
+    | "hero-large"
+    | "cluster";
   /** How many avatars show before the overflow count. */
   max?: number;
   /** Playful hero entry, matching the huddle avatar spring. */

@@ -6,6 +6,7 @@ import type { Attachment, ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
+import type { Panels } from "../panels/service";
 
 /**
  * Opens a target, such as a plugin panel URL, where the conversation host
@@ -324,6 +325,7 @@ export type ConversationExtensions = Readonly<{
   inline: ContributionReader<InlineRenderer>;
   completions?: ContributionReader<ComposerCompletion>;
   links?: ContributionReader<LinkRenderer>;
+  linkPanels?: Pick<Panels, "resolve" | "subscribe"> | undefined;
   linkPreviews?: ContributionReader<LinkPreviewRenderer>;
   /** Plugin Settings cards by `plugin/card` key, for a link preview's setup card. */
   settings?: LinkPreviewSettings | undefined;
@@ -535,6 +537,7 @@ export type WorkspaceSlots = Readonly<{
   headerActions?: true;
   trailing?: true;
   aside?: true;
+  replyHold?: true;
 }>;
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
@@ -588,6 +591,16 @@ export type ConversationWorkspaceProps = {
   actions?: readonly { label: string; run(): void }[];
   /** Select this panel on entry. Closing it keeps the main conversation. */
   detail?: { target: string; rootId?: string };
+  /** While true, the workspace shows as usual and its composers take typing,
+   * but nothing in it sends: Send is disabled, and Enter, commands, edits and
+   * queued follow-ups wait. Its messages offer no Send to channel, and its
+   * composers publish no typing and take no files or voice notes. Set it while the page confirms `target`; set the
+   * confirmed `target` in the same render that clears it. The main composer
+   * keeps text typed while held for this `id` only, apart from any target's
+   * draft. Clearing the hold adds that text to the confirmed target's draft,
+   * after any saved text. Until then, no other `id` or conversation shows it.
+   * Keep `id` the same through a hold and its release. */
+  replyHold?: boolean;
 };
 /** `keep` opens a tab beside the others instead of in place of the last.
  * `markRead: false` keeps a conversation tab from marking what it shows read,
