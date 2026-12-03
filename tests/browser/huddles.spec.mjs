@@ -951,6 +951,22 @@ test("Huddle invitations are limited to members of the originating chat", async 
   const dialog = page.getByRole("dialog", { name: "Huddle members" });
   const search = dialog.getByRole("searchbox");
   await search.fill("Alex");
+  await expect(
+    dialog.getByRole("region", { name: "Not yet added to this Huddle" }),
+  ).toBeVisible();
+  const access = dialog.getByRole("combobox", { name: "Huddle chat access" });
+  await expect(access).toHaveText("Invited members");
+  await access.click();
+  await expect(
+    page.getByRole("option", {
+      name: "Community can read and post",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("option", { name: "Community can read", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
   const member = dialog.getByRole("button", { name: "Add Alex Member" });
   await expect(member).toBeVisible();
   await expect(
@@ -990,11 +1006,8 @@ test("lifecycle read errors preserve Join and later View for active calls", asyn
   ).toBeVisible();
 });
 
-// Browser boundary: the separate presentation expands without crowding the call,
-// retains its draft across tab switching, and shares the room with the saved panel.
-test("Huddle chat expands beside the call and stays separate from Live transcript", async ({
-  page,
-}) => {
+// The chat opens beside the call and shares its messages with the saved panel.
+test("Huddle chat opens directly beside the call", async ({ page }) => {
   await page.goto(`${origin}/tests/fixtures/huddles.html?chrome&legacyRoom`);
   const card = page.getByRole("region", { name: "Huddle", exact: true });
   await expect(
@@ -1031,19 +1044,11 @@ test("Huddle chat expands beside the call and stays separate from Live transcrip
   await expect(
     panel.getByText("Let’s keep our notes here while we talk."),
   ).toBeVisible();
+  await expect(panel.getByRole("tablist")).toHaveCount(0);
   const portrait = await panel.locator("img").boundingBox();
   expect(portrait.width).toBeLessThanOrEqual(32);
   const composer = panel.getByRole("textbox", { name: "Message this Huddle" });
   await composer.fill("Follow up after this call");
-  await panel
-    .getByRole("tab", { name: "Live transcript", exact: true })
-    .click();
-  await expect(
-    panel.getByRole("heading", { name: "No live transcript", exact: true }),
-  ).toBeVisible();
-  await expect(composer).toHaveCount(0);
-  await panel.getByRole("tab", { name: "Thread", exact: true }).click();
-  await expect(composer).toHaveText("Follow up after this call");
   await composer.press("Enter");
   await expect(
     panel
@@ -1923,49 +1928,6 @@ test("long caller names keep compact request controls inside the shell", async (
       await expect(capsule).toHaveCount(0);
     }
   }
-});
-
-test("pending companion attachment send survives a transcript tab switch", async ({
-  page,
-}) => {
-  await page.goto(`${origin}/tests/fixtures/huddles.html?chrome`);
-  await page
-    .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
-    .click();
-  const companion = page.getByRole("complementary", {
-    name: "Huddle window preview",
-    exact: true,
-  });
-  await companion
-    .getByRole("button", { name: "Huddle chat", exact: true })
-    .click();
-  const editor = companion.getByRole("textbox", {
-    name: "Message this Huddle",
-  });
-  await page.evaluate(() => window.huddleFixture.holdUpload());
-  try {
-    await editor.fill("Pending upload");
-    await companion.getByLabel("Choose attachments").setInputFiles({
-      name: "held.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("held bytes"),
-    });
-    await expect
-      .poll(() => page.evaluate(() => window.huddleFixture.stats.uploadWaiting))
-      .toBe(1);
-    await editor.press("Enter");
-    await companion
-      .getByRole("tab", { name: "Live transcript", exact: true })
-      .click();
-    await expect(editor).toBeHidden();
-    await companion.getByRole("tab", { name: "Thread", exact: true }).click();
-  } finally {
-    await page.evaluate(() => window.huddleFixture.releaseUpload());
-  }
-  await expect
-    .poll(() => page.evaluate(() => window.huddleFixture.stats.sent.length))
-    .toBe(1);
-  await expect(editor).toBeEmpty();
 });
 
 test("an inactive call error does not suppress the next incoming call", async ({

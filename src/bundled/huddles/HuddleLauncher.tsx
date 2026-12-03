@@ -395,6 +395,7 @@ function ActiveHuddle({
           session={connection.session}
           channelId={call.room}
           title="Huddle members"
+          nonMemberLabel="Not yet added to this Huddle"
           description="Only members of the original conversation can be added to this Huddle."
           close={() => setMembersOpen(false)}
           trigger={trigger}
