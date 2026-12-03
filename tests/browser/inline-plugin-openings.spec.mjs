@@ -128,11 +128,11 @@ test("a plugin's link panel opens inline and drills in with a visit of its own",
   await expect(titled(page, "Wrong panel")).toBeVisible();
   await page.goBack();
   await expect(sheets(page)).toHaveCount(0);
-  // The panel has no address, so Open as tab returns to the visit beneath
+  // The panel has no address, so Move to side panel returns to the visit beneath
   // it, which had no tabs. Its tab still opens, selected.
   await page.goForward();
   await titled(page, "Wrong panel")
-    .getByRole("button", { name: "Open as tab", exact: true })
+    .getByRole("button", { name: "Move to side panel", exact: true })
     .click();
   await expect(sheets(page)).toHaveCount(0);
   await expect(

@@ -122,6 +122,20 @@ it("observes each model response once, its input less the cached part, with its 
   ).toEqual(["A subagent’s rollout is gone", "1 rollout line unreadable"]);
 });
 
+it("titles a thread by its event's content when the turn has no Request line", () => {
+  const exact = message(
+    1,
+    "user",
+    `<context>\n{"channel_id":"chan","session_scope":"thread","session_thread":"${root}"}\n</context>\n<buzz-event>\n{"id":"e","pubkey":"a","kind":9,"content":"fix the \\u003ctests\\u003e\\nand lint"}\n</buzz-event>`,
+  );
+  const file = [
+    line(0, "session_meta", { id: "t" }),
+    instructions(),
+    exact,
+  ].join("\n");
+  expect(rolloutUsage("t", file, [], sol)?.title).toBe("fix the <tests>");
+});
+
 it("keeps only threads Buzz started for this agent", () => {
   const work = record(1000, 1, 0, 1);
   // A teammate's thread names the agent only in its team section.

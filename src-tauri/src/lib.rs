@@ -3,6 +3,8 @@ mod archive;
 #[cfg(test)]
 mod build_resources;
 mod federated_identity;
+mod update_channel_config;
+mod update_channels;
 use archive::relay_archive;
 mod browser;
 #[cfg(target_os = "macos")]
@@ -47,7 +49,9 @@ mod host_forward;
 mod host_mcp;
 mod host_process;
 mod host_request;
+mod managed;
 mod mesh_compute;
+mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
 mod native_mcp;
@@ -97,6 +101,7 @@ use legacy_communities::legacy_communities;
 use local_skills::local_skills_list;
 use os_idle::get_os_idle_seconds;
 use repositories_folder::{repositories_folder_list, repositories_folder_validate};
+mod ffmpeg_install;
 mod relaunch;
 mod relay;
 mod relay_admin;
@@ -848,6 +853,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay::media_cache_clear,
         relay::media_cache_forget,
         relay::media_cache_usage,
+        ffmpeg_install::install_ffmpeg,
         saved_downloads::media_download_status,
         saved_downloads::media_download_open,
         media_copy_image,
@@ -885,6 +891,18 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_delete_managed_file,
         plugin_host_upload,
         plugin_host_process_spawn,
+        managed::plugin_host_managed_install,
+        managed::plugin_host_managed_current,
+        managed::plugin_host_managed_use,
+        managed::plugin_host_managed_lock,
+        managed::plugin_host_managed_unlock,
+        host_files::transcripts::plugin_host_list_files,
+        host_files::transcripts::plugin_host_stat,
+        host_files::transcripts::plugin_host_read_file_page,
+        private_folder::plugin_host_platform,
+        private_folder::plugin_host_private_folder,
+        host_process::plugin_host_env_present,
+        host_process::plugin_host_proxy_environment,
         plugin_host_process_bind_agent,
         plugin_host_process_tool_credential,
         plugin_host_process_write,
@@ -971,6 +989,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         terminal_close,
         terminal_close_owner,
         update_restart,
+        update_channels::update_channels,
+        update_channels::update_channel_check,
         sign_out::sign_out,
         sign_out::sign_out_wipe_refusal
     ]
@@ -1148,7 +1168,10 @@ pub fn run() {
                 app.path()
                     .app_cache_dir()
                     .map(|path| path.join("upload-spools"))
-                    .map_err(|_| "Media preparation could not access temporary storage".to_owned()),
+                    .map_err(|error| {
+                        eprintln!("Media preparation could not access temporary storage: {error}");
+                        "Media preparation could not access temporary storage".to_owned()
+                    }),
             ));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1306,6 +1329,7 @@ pub fn run() {
     };
     builder
         .manage(clipboard::Clipboard::default())
+        .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
         .manage(MeshHost::default())
         .manage(keep_awake::KeepAwake::default())
@@ -1325,6 +1349,7 @@ pub fn run() {
         .manage(Terminals::default())
         .manage(HostCalls::default())
         .manage(HostProcesses::default())
+        .manage(managed::ManagedLocks::default())
         .manage(host_files::ManagedFiles::default())
         .manage(HostMcpServers::default())
         .manage(HostForward::default())
@@ -1379,6 +1404,7 @@ pub fn run() {
                 webview.state::<federated_identity::socket::Sockets>().clear();
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
+                webview.state::<managed::ManagedLocks>().page_load();
                 webview.state::<agent_env::AgentEnvs>().page_load();
                 webview.state::<HostMcpServers>().stop_all();
                 webview.state::<HostForward>().stop_all();
