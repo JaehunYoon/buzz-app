@@ -32192,33 +32192,71 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
-  it("cancels a queued occurrence above the edited timer limit", async () => {
-    const { store, when } = gated();
-    const f = await armed(store);
-    await vi.advanceTimersByTimeAsync(60_000);
-    const saving = runnerGate();
-    const working = runnerGate();
-    f.run.mockImplementation(async ({ trigger }) => {
-      if (trigger.type === "watch") await working.promise;
-    });
-    when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
-    await vi.advanceTimersByTimeAsync(60_000);
-    f.emit({ events: [deploy("working")] });
-    when(undefined);
-    saving.resolve();
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
-    await expect(states(store)).resolves.toEqual(["completed", "prepared"]);
+  it.each([false, true])(
+    "cancels a queued occurrence above the edited timer limit (cancel fails first: %s)",
+    async (failsFirst) => {
+      const { store, when } = gated();
+      const f = await armed(store);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const saving = runnerGate();
+      const working = runnerGate();
+      f.run.mockImplementation(async ({ trigger }) => {
+        if (trigger.type === "watch") await working.promise;
+      });
+      when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+      await vi.advanceTimersByTimeAsync(60_000);
+      f.emit({ events: [deploy("working")] });
+      when(undefined);
+      saving.resolve();
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+      await expect(states(store)).resolves.toEqual(["completed", "prepared"]);
 
+      if (failsFirst) {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        when((key) => {
+          if (key.endsWith(".claim")) throw new Error("Disk full");
+        });
+      }
+      await f.service.save(bot, {
+        attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+      });
+      if (failsFirst) {
+        await expect(states(store)).resolves.toEqual(["completed", "prepared"]);
+        await f.service.save(bot, {
+          attention: { "watch/tick": timer() },
+        });
+      }
+      working.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      when(undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await states(store)).sort()).toEqual(["cancelled", "completed"]);
+      expect(f.run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
+        "timer",
+        "watch",
+      ]);
+      await f.ctx.fiber.dispose();
+    },
+  );
+
+  it("retries cancellation when an original timer exits without claiming delivery", async () => {
+    const { store, when } = gated();
+    const f = await armed(store, async () => {});
     await f.service.save(bot, {
       attention: { "watch/tick": timer({ max_occurrences: 1 }) },
     });
-    working.resolve();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    when((key) => {
+      if (key.endsWith(".claim")) throw new Error("Disk full");
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(states(store)).resolves.toEqual(["prepared"]);
+    expect(f.run).toHaveBeenCalledOnce();
+
+    when(undefined);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect((await states(store)).sort()).toEqual(["cancelled", "completed"]);
-    expect(f.run.mock.calls.map(([{ trigger }]) => trigger.type)).toEqual([
-      "timer",
-      "watch",
-    ]);
+    await expect(states(store)).resolves.toEqual(["cancelled"]);
+    expect(f.run).toHaveBeenCalledOnce();
     await f.ctx.fiber.dispose();
   });
 

@@ -3608,6 +3608,13 @@ export class AgentRunners {
         void this.cancelSavedWake(runner, occurrence.id, "voided");
     }
   }
+  cancelTimerWake(key: AgentKey, id: string, reason: string) {
+    const runner = this.runners.get(key);
+    return runner
+      ? this.cancelSavedWake(runner, id, reason)
+      : this.host.wakes.cancel(key, id, reason);
+  }
+
   private async cancelSavedWake(
     runner: Runner,
     id: string,
@@ -3641,6 +3648,8 @@ export class AgentRunners {
    * applies to a queued job, asked again for work a type queued itself. */
   private stillCurrent(runner: Runner, job: Job, allowExpired = false) {
     if (job.guardedWake && !job.guardedWake.current()) return false;
+    if (job.occurrence && runner.cancelling.has(job.occurrence.id))
+      return false;
     const agent = this.host.agent(runner.key);
     if (!agent) return false;
     const { trigger } = job;
@@ -5455,7 +5464,7 @@ export class AgentRunners {
             requeued = true;
             return this.redispatch(runner, current, entry);
           }
-          await wakes.cancel(agent.key, id, "not handed over");
+          await this.cancelSavedWake(runner, id, "not handed over");
         } catch (error) {
           this.retryWakeLater(runner);
           warn("outcome was not saved")(error);

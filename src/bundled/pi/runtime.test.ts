@@ -1125,7 +1125,14 @@ it("puts a turn's notes back when Pi did not take it, and leaves them when it ne
   const notes = vi.fn(() => ["CI failed: lint"]);
   const restoreNotes = vi.fn();
   Object.assign(f.agent, { notes, restoreNotes });
-  await f.deliver({ type: "mention", event: reply("2", "@Pi look") }).run;
+  const dropWake = vi.fn();
+  const turn = f.deliver(pluginWake(root.id), {
+    dispatching: async () => true,
+    dropWake,
+  });
+  await turn.run;
+  await f.settled(turn);
+  expect(dropWake).toHaveBeenCalledWith("refused");
   expect(restoreNotes.mock.calls).toEqual([
     [channel, ["CI failed: lint"], root.id],
   ]);

@@ -544,6 +544,7 @@ export class AcpSession {
             if (refused) activity.refused?.();
             this.discard(waiter, {
               ok: false,
+              ...(refused ? { undelivered: true } : {}),
               error: refused
                 ? errorMessage(error)
                 : `${this.acp.hooks.label} may not have taken the steer: ${errorMessage(error)}`,

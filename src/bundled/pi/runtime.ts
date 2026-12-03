@@ -773,6 +773,7 @@ export class PiRuntime {
       acknowledged,
       accepted,
       dispatching,
+      dropWake,
       received,
       superseded,
       interruptible,
@@ -934,6 +935,7 @@ export class PiRuntime {
       let configured: { sections: string; instructions: string } | undefined;
       let instructed: string | undefined;
       let notes: readonly string[] | undefined;
+      let claimed = false;
       let acceptProject: (() => void) | undefined;
       const turn = async (
         sections: SectionChoices | undefined,
@@ -1013,13 +1015,10 @@ export class PiRuntime {
           if (!steers) entry.located.set(key, sections);
           notes ??= agent.notes?.(channel, replyRoot) ?? [];
           const text = this.review(entry, base, notes, channel, replyRoot, key);
-          if (
-            dispatching &&
-            (!(await dispatching({ payload: text, session: key })) ||
-              interrupted ||
-              current?.() === false)
-          )
-            return;
+          if (dispatching) {
+            claimed = await dispatching({ payload: text, session: key });
+            if (!claimed || interrupted || current?.() === false) return;
+          }
           accepted?.();
           return {
             text,
@@ -1080,8 +1079,10 @@ export class PiRuntime {
       // Pi answered that it did not take the turn. Notes taken for one whose
       // outcome is unknown, as when it threw, stay taken: a lost note rather
       // than one given twice.
-      if (submitted === false && notes)
-        agent.restoreNotes?.(channel, notes, replyRoot);
+      if (submitted === false) {
+        if (claimed) dropWake?.("refused");
+        if (notes) agent.restoreNotes?.(channel, notes, replyRoot);
+      }
       if (!submitted) return;
       received?.({
         submission: String(submitted.submission),

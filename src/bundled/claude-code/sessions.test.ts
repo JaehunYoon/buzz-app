@@ -1701,11 +1701,19 @@ it("retains a missing remote session until the owner starts a new session", asyn
   store.set("room", { id: "missing", seen: 10, at: 1 });
   const { pool, claudes } = sessions({ store, strictResume: true });
   try {
-    await expect(pool.deliver("room", "continue", 20)).resolves.toMatchObject({
+    const refused = vi.fn();
+    await expect(
+      pool.deliver("room", "continue", 20, {
+        dispatching: async () => true,
+        refused,
+      }),
+    ).resolves.toMatchObject({
       ok: false,
+      undelivered: true,
       error:
         "The remote Claude session cannot be restored. Start a new session to continue.",
     });
+    expect(refused).toHaveBeenCalledOnce();
     expect(store.get("room")?.id).toBe("missing");
     expect(claudes()).toHaveLength(1);
     await pool.forget("room");

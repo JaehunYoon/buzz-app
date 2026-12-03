@@ -129,6 +129,7 @@ type DeliveryOptions = Readonly<{
   /** A saved wake's handoff mark (`Delivery.dispatching`), awaited with the
    * input immediately before it is written; false sends nothing. */
   dispatching?: (input: string) => Promise<boolean>;
+  refused?: () => void;
   restartingWake?: true;
 }> &
   ActivityReceipt;
@@ -392,6 +393,7 @@ export class AgentSessions {
       submitted,
       activityScope,
       dispatching,
+      refused,
       restartingWake,
     }: DeliveryOptions,
     handed: () => void,
@@ -516,12 +518,16 @@ export class AgentSessions {
         !restartingWake &&
         (!dispatching || (!echoed && missing))
       ) {
-        if (this.options.strictResume && !(saved.pending && missing))
+        if (this.options.strictResume && !(saved.pending && missing)) {
+          const undelivered = missing && !echoed;
+          if (undelivered) refused?.();
           return {
             ...delivered,
+            ...(undelivered ? { undelivered: true } : {}),
             error:
               "The remote Claude session cannot be restored. Start a new session to continue.",
           };
+        }
         let retry: string;
         try {
           await this.options.store.delete(key);

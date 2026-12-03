@@ -508,7 +508,11 @@ describe("AgentSessions", () => {
         refused,
         delivered,
       }),
-    ).resolves.toMatchObject({ ok: false, error: "No active run" });
+    ).resolves.toMatchObject({
+      ok: false,
+      error: "No active run",
+      undelivered: true,
+    });
     expect(refused).toHaveBeenCalledOnce();
     expect(delivered).not.toHaveBeenCalled();
     expect(turn.steered).toEqual([]);
