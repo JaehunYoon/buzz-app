@@ -1039,6 +1039,11 @@
     opacity: 1;
   }
 
+  /* Loaded cutout artwork carries its own backdrop; a fallback keeps the fill. */
+  .buzz-avatar:has(> img[data-transparent][data-loaded="true"]) {
+    background: transparent;
+  }
+
   .buzz-avatar-status {
     position: relative;
     display: inline-grid;

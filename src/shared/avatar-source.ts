@@ -60,6 +60,14 @@ function emojiSvg(emoji: string, color: string) {
   return `${emojiSvgPrefix}${encodeURIComponent(`${emojiSvgHead(color)}${text}${emojiSvgTail}`)}`;
 }
 
+// Display URLs of animated avatars' stills (`<still>#buzz-anim=<animation>`):
+// cutouts on a transparent canvas, drawn with their own backdrop disc. Kept
+// apart from the URL, which request warming and native media reads share.
+const cutouts = new Set<string>();
+
+/** Whether avatarMedia displays this URL as an animated avatar's still. */
+export const isCutoutAvatar = (url: string) => cutouts.has(url);
+
 /** Displayable small avatar: inline data as-is, remote art through the
  * session's authenticated media path (never the raw URL). */
 export function avatarMedia(
@@ -67,7 +75,14 @@ export function avatarMedia(
   media: ((url: string, size: "small") => string | undefined) | undefined,
 ) {
   const source = avatarSource(value);
-  return source?.startsWith("data:")
-    ? source
-    : source && media?.(source, "small");
+  if (!source || source.startsWith("data:")) return source;
+  const url = media?.(source, "small");
+  if (url && source.includes("#buzz-anim=")) {
+    // Most recent last, so eviction takes the longest-unused still.
+    cutouts.delete(url);
+    cutouts.add(url);
+    const oldest = cutouts.size > 1024 && cutouts.values().next().value;
+    if (oldest) cutouts.delete(oldest);
+  }
+  return url;
 }

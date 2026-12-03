@@ -12,19 +12,26 @@ import { useReadyImage } from "../useReadyImage";
 
 /** The host may supply artwork for recognized sources; unknown images keep normal loading. */
 export const AvatarArtworkContext = createContext<
-  ((src: string) => ReactNode) | null
+  | ((
+      src: string,
+      options: { fallback: ReactNode; loading: "eager" | "lazy" | undefined },
+    ) => ReactNode)
+  | null
 >(null);
 
 type AvatarSize = "tiny" | "compact" | "small" | "default" | "large" | "fill";
 
-function AvatarArtwork({
+export function AvatarArtwork({
   src,
   fallback,
   loading,
+  transparent = false,
 }: {
   src: string;
   fallback: ReactNode;
   loading: "eager" | "lazy" | undefined;
+  /** Cutout artwork shows the surface behind it once it has loaded. */
+  transparent?: boolean;
 }) {
   const { status, failing, image } = useReadyImage(src, loading);
   const [late, setLate] = useState(false);
@@ -44,6 +51,7 @@ function AvatarArtwork({
     <>
       <img
         {...image}
+        data-transparent={transparent || undefined}
         data-loaded={status === "loaded" ? "true" : undefined}
         alt=""
         referrerPolicy="no-referrer"
@@ -88,9 +96,11 @@ export function Avatar({
   loading?: "eager" | "lazy";
 }) {
   const renderArtwork = useContext(AvatarArtworkContext);
-  const artwork = src ? renderArtwork?.(src) : undefined;
   const initial = Array.from(fallback.trim())[0]?.toUpperCase() || "?";
   const content = fallbackContent ?? initial;
+  const artwork = src
+    ? renderArtwork?.(src, { fallback: content, loading })
+    : undefined;
   return (
     <span
       className="buzz-avatar-status"
