@@ -1115,6 +1115,37 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "settles an unkeyed wake only after Pi answers its submission (%s)",
+  async (submitted) => {
+    const nativeReply = deferred<void>();
+    const promptRead = deferred<void>();
+    const f = setup({
+      wait: () => ({ status: "done", answer: 5, text: "done" }),
+      deliver: async (params, process) => {
+        await process.tool({ agent: self, request: params.request }, "prompt");
+        promptRead.resolve();
+        await nativeReply.promise;
+        return submitted ? { submission: 1, conversation: 2 } : false;
+      },
+    });
+    const accepted = vi.fn();
+    const dropWake = vi.fn();
+    const turn = f.deliver(pluginWake(root.id), { accepted, dropWake });
+    try {
+      await promptRead.promise;
+      expect(accepted).not.toHaveBeenCalled();
+    } finally {
+      nativeReply.resolve();
+      await turn.run;
+      await f.settled(turn);
+    }
+    expect(accepted).toHaveBeenCalledTimes(submitted ? 1 : 0);
+    if (submitted) expect(dropWake).not.toHaveBeenCalled();
+    else expect(dropWake).toHaveBeenCalledWith("refused");
+  },
+);
+
 it("puts a turn's notes back when Pi did not take it, and leaves them when it never reached Pi", async () => {
   const f = setup({
     deliver: async (params, process) => {
@@ -3191,10 +3222,19 @@ it("leaves a removed agent's turn in Pi's storage without a report", async () =>
 });
 
 it("runs a standalone turn in a one-off conversation", async () => {
-  const { host, runOnce, published } = setup({
+  const { host, runtime, agent, published } = setup({
     wait: () => ({ status: "done", answer: 5, text: "Nothing to report." }),
   });
-  await expect(runOnce("timer/t1", "Run t1")).resolves.toEqual({ ok: true });
+  const received = vi.fn(() => expect(host.requests("once")).toHaveLength(1));
+  await expect(
+    runtime.runOnce({
+      delivery: { agent, config: DEFAULT_CONFIG, received },
+      key: "timer/t1",
+      signal: new AbortController().signal,
+      prompt: async () => "Run t1",
+    } as unknown as StandaloneTurn),
+  ).resolves.toEqual({ ok: true });
+  expect(received).toHaveBeenCalledOnce();
   const [once] = host.requests("once");
   expect(String(once?.params.request)).toMatch(/^timer\/t1\//);
   expect(once?.params.text).toBe("Run t1");
@@ -3570,12 +3610,16 @@ it("starts no standalone source turn invalidated during core-memory loading", as
   const memory = deferred<string | null>();
   f.core.mockImplementationOnce(() => memory.promise);
   let valid = true;
+  const dropWake = vi.fn();
+  const received = vi.fn();
   try {
     const running = f.runtime.runOnce({
       delivery: {
         agent: f.agent,
         config: DEFAULT_CONFIG,
         current: () => valid,
+        dropWake,
+        received,
       },
       key: "source/build",
       signal: new AbortController().signal,
@@ -3586,6 +3630,8 @@ it("starts no standalone source turn invalidated during core-memory loading", as
     memory.resolve(null);
     await expect(running).resolves.toEqual({ ok: true });
     expect(f.host.requests("once")).toEqual([]);
+    expect(received).not.toHaveBeenCalled();
+    expect(dropWake).toHaveBeenCalledWith("refused");
   } finally {
     memory.resolve(null);
     f.runtime.dispose();

@@ -542,7 +542,7 @@ export class AgentSessions {
             undelivered: true,
           };
         }
-        return this.deliver(key, retry, seen, {
+        const restarted = await this.deliver(key, retry, seen, {
           pick,
           ...(current ? { current } : {}),
           ...(admit ? { admit } : {}),
@@ -553,6 +553,9 @@ export class AgentSessions {
           ...(dispatching ? { restartingWake: true } : {}),
           ...activity,
         });
+        if (restarted.undelivered && dispatching && missing && !echoed)
+          refused?.();
+        return restarted;
       }
       return delivered;
     }

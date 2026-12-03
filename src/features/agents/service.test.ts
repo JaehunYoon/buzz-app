@@ -30103,7 +30103,7 @@ describe("saved wakes", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(second.run).toHaveBeenCalledTimes(restart ? 0 : 1);
       await expect(
-        second.plugin.agents.wake(bot, wake, options),
+        second.plugin.agents.wake(bot, wake, guard),
       ).resolves.toEqual({
         status: "delivered",
       });
@@ -30115,6 +30115,33 @@ describe("saved wakes", () => {
       await second.ctx.fiber.dispose();
     },
   );
+
+  it("recovers a prepared wake explicitly authorized on resubmission", async () => {
+    const storage = gated();
+    storage.when((key) => {
+      if (key.endsWith(".claim")) throw new Error("Disk full");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = await start("keyed", storage.store);
+    const pending = { status: "dropped", reason: "pending" };
+    await expect(
+      first.plugin.agents.wake(bot, wake, { current: () => true }),
+    ).resolves.toEqual(pending);
+    await expect(first.plugin.agents.wake(bot, wake, guard)).resolves.toEqual(
+      pending,
+    );
+    const saved = crashed(storage.base);
+    await first.ctx.fiber.dispose();
+
+    const next = await start("keyed", saved);
+    await vi.waitFor(() =>
+      expect(wakeStates(next.storage)).resolves.toEqual([
+        { occurrence: wake.occurrence, state: "completed" },
+      ]),
+    );
+    expect(next.run).toHaveBeenCalledOnce();
+    await next.ctx.fiber.dispose();
+  });
 
   describe.each(Object.keys(tiers) as (keyof typeof tiers)[])(
     "with a %s harness",
@@ -31462,7 +31489,9 @@ describe("saved wakes", () => {
     expect(Object.values(saved).join("")).not.toContain(
       "large-transport-marker",
     );
-    await expect(first.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
+    await expect(
+      first.plugin.agents.wake(bot, wake, { current: () => true }),
+    ).resolves.toEqual({
       status: "delivered",
     });
     expect(first.run).toHaveBeenCalledOnce();
@@ -31720,36 +31749,59 @@ describe("saved timer occurrences", () => {
     },
   );
 
-  it("does not deliver a late reservation recreated after another holder compacted it", async () => {
-    const files = sharedFiles();
-    const { store, when } = gated(files.open());
-    const pending = runnerGate();
-    const saving = vi.fn();
-    const first = await armed(store);
-    when((key) => {
-      if (!key.startsWith(WAKE_PREFIX)) return;
-      saving();
-      return pending.promise;
-    });
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(saving).toHaveBeenCalledOnce();
-    await first.ctx.fiber.dispose();
-    const second = await setup({ storage: files.open(), identities: [echo] });
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(second.run).toHaveBeenCalledOnce();
-    expect(await files.open().scan(WAKE_PREFIX)).toEqual({});
-    await second.ctx.fiber.dispose();
+  it.each([false, true])(
+    "does not repeat a late reservation after another holder counts it (older writer: %s)",
+    async (olderWriter) => {
+      const files = sharedFiles();
+      const { store, when } = gated(files.open());
+      const pending = runnerGate();
+      const saving = vi.fn();
+      const first = await armed(store);
+      when((key) => {
+        if (!key.startsWith(WAKE_PREFIX)) return;
+        saving();
+        return pending.promise;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(saving).toHaveBeenCalledOnce();
+      await first.ctx.fiber.dispose();
+      const second = await setup({ storage: files.open(), identities: [echo] });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(second.run).toHaveBeenCalledOnce();
+      expect(await files.open().scan(WAKE_PREFIX)).toEqual({});
+      await second.ctx.fiber.dispose();
 
-    pending.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    await expect(states(files.open())).resolves.toEqual(["prepared"]);
-    const third = await setup({ storage: files.open(), identities: [echo] });
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(third.run).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(50_000);
-    expect(third.run).toHaveBeenCalledOnce();
-    await third.ctx.fiber.dispose();
-  });
+      pending.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(states(files.open())).resolves.toEqual(["prepared"]);
+      if (olderWriter) {
+        const store = files.open();
+        const key = `buzz.agent.v1:${bot}`;
+        const record = JSON.parse((await store.read(key)) ?? "null");
+        delete record.timers["watch/tick"].reservationId;
+        await store.set(key, JSON.stringify(record));
+      }
+      const third = await setup({ storage: files.open(), identities: [echo] });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(third.run).not.toHaveBeenCalled();
+      const notices = third.service.interruptedWakes(bot);
+      if (olderWriter) {
+        expect(notices).toHaveLength(1);
+        const [notice] = notices;
+        if (!notice) throw new Error("Expected an uncertain delivery notice");
+        expect(notice.uncertain).toBe(true);
+        await expect(
+          third.service.retryInterruptedWake(bot, notice.id),
+        ).rejects.toThrow("Delivery uncertain");
+      } else {
+        expect(notices).toEqual([]);
+      }
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(third.run).toHaveBeenCalledOnce();
+      expect(third.service.interruptedWakes(bot)).toEqual(notices);
+      await third.ctx.fiber.dispose();
+    },
+  );
 
   it("coalesces timer intervals missed while saving a reservation", async () => {
     const { store, when } = gated();

@@ -306,10 +306,18 @@ const payloadOf = (record: WakeRecord) => [
   record.route,
   "text" in record ? record.text : undefined,
 ];
-const requestOf = (record: WakeRecord) => [
+const requestWithRecovery = (record: WakeRecord) => [
   ...payloadOf(record),
-  ...("plugin" in record && record.recover === true ? [true] : []),
+  true,
 ];
+
+// Keep the original v1 tombstone hash readable by older builds.
+const tombstoneRequest = (record: WakeRecord) =>
+  hash(
+    "plugin" in record && record.recover === true
+      ? requestWithRecovery(record)
+      : payloadOf(record),
+  );
 function readTombstone(text: string | null | undefined) {
   const tombstone = parse<WakeTombstone>(text);
   return tombstone?.v === VERSION &&
@@ -437,7 +445,7 @@ export class WakeLedger {
       const saved = readRecord(held);
       const tombstone = saved ? undefined : readTombstone(held);
       if (!saved && !tombstone) throw new Error("The saved wake can't be read");
-      const request = hash(requestOf(record));
+      const request = hash(payloadOf(record));
       const sameTimer =
         "timer" in record &&
         !record.retryOf &&
@@ -447,10 +455,12 @@ export class WakeLedger {
         saved.timer.slug === record.timer.slug &&
         saved.timer.generation === record.timer.generation &&
         saved.timer.n === record.timer.n;
-      if (
-        !sameTimer &&
-        (saved ? hash(requestOf(saved)) : tombstone?.request) !== request
-      )
+      const samePayload = saved
+        ? hash(payloadOf(saved)) === request
+        : tombstone?.request === request ||
+          ("plugin" in record &&
+            tombstone?.request === hash(requestWithRecovery(record)));
+      if (!sameTimer && !samePayload)
         return {
           conflict:
             "The occurrence was already sent with other text or to another conversation",
@@ -464,6 +474,11 @@ export class WakeLedger {
       let entry = await this.readOccurrence(record.agent, id);
       if (!entry?.record && !entry?.tombstone)
         throw new Error("The saved wake can't be read");
+      const recoveryRevision =
+        entry.authorization?.revision ??
+        (entry.record && "plugin" in entry.record && entry.record.recover
+          ? entry.record.pluginRevision
+          : undefined);
       if (
         stateOf(entry) === "prepared" &&
         entry.record &&
@@ -472,8 +487,7 @@ export class WakeLedger {
         record.recover &&
         !record.retryOf &&
         record.pluginRevision &&
-        record.pluginRevision !==
-          (entry.authorization?.revision ?? entry.record.pluginRevision) &&
+        record.pluginRevision !== recoveryRevision &&
         stillAuthorized?.()
       ) {
         const authorization = { revision: record.pluginRevision };
@@ -798,7 +812,7 @@ export class WakeLedger {
         return;
       tombstone = {
         v: VERSION,
-        request: hash(requestOf(record)),
+        request: tombstoneRequest(record),
         terminal,
         ...(record.retryOf ? { retryOf: record.retryOf } : {}),
         ...(forget ? { forget: true } : {}),

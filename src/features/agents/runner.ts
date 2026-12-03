@@ -3982,7 +3982,8 @@ export class AgentRunners {
     const state = stateOf(entry);
     const { wakes } = this.host;
     try {
-      if (state === "dispatching") await wakes.interrupt(runner.key, entry.id);
+      if (state === "dispatching" || state === "prepared")
+        await wakes.interrupt(runner.key, entry.id);
       else if (state === "accepted" && !entry.left)
         await wakes.leave(runner.key, entry.id);
     } catch (error) {
@@ -4000,7 +4001,8 @@ export class AgentRunners {
       stateOf(entry) !== "prepared" ||
       this.inflight.has(entry.id) ||
       runner.cancelling.has(entry.id) ||
-      runner.wakeBackoff.has(entry.id)
+      runner.wakeBackoff.has(entry.id) ||
+      runner.wakeRecovery.has(entry.id)
     )
       return;
     const parent = record.retryOf
@@ -4019,7 +4021,8 @@ export class AgentRunners {
     }
     const occurrence = { id: entry.id, anchor: record.anchor };
     if ("plugin" in record) {
-      if (record.recover !== true && !record.retryOf) return;
+      if (record.recover !== true && !entry.authorization && !record.retryOf)
+        return;
       if (runner.type?.supportsGuardedWake !== true) {
         void this.cancelSavedWake(runner, entry.id, "unsupported");
         return;
@@ -4079,11 +4082,17 @@ export class AgentRunners {
     }
     const state = fence?.state;
     if (
-      state?.reservationId &&
+      state &&
       state.used >= timer.n &&
       state.reservationId !== record.anchor.id
     ) {
-      void this.cancelSavedWake(runner, entry.id, "superseded reservation");
+      if (state.reservationId)
+        void this.cancelSavedWake(runner, entry.id, "superseded reservation");
+      // Older builds incremented used before handoff and stored no receipt.
+      else
+        void this.recoverWakeNotice(runner, entry).then(() =>
+          this.host.interrupted.changed(),
+        );
       return;
     }
     const route = fence ? timerRoute(fence.object.value) : record.route;
