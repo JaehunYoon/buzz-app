@@ -25,7 +25,7 @@ function rowCandidates(viewport: HTMLElement) {
 }
 
 /**
- * Find the first laid-out candidate at or after `startLo` whose bottom exceeds
+ * Find the first laid-out candidate from `startLo` to `end` whose bottom exceeds
  * `threshold`. Hidden/collapsed rows (height 0) or `[inert]` rows are skipped.
  */
 function findFirstVisible(
@@ -33,9 +33,10 @@ function findFirstVisible(
   startLo: number,
   threshold: number,
   rectOf: (el: Element | undefined) => DOMRect | undefined,
+  end = candidates.length - 1,
 ): number {
   let lo = startLo;
-  let hi = candidates.length - 1;
+  let hi = end;
   let found = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >>> 1;
@@ -57,6 +58,23 @@ function findFirstVisible(
     }
   }
   return found;
+}
+
+/** The index of the last candidate inside candidate `at`, or `at` if none is. */
+function insideEnd(candidates: readonly Element[], at: number) {
+  const outer = candidates[at];
+  let lo = at + 1;
+  let hi = candidates.length - 1;
+  let end = at;
+  // Candidates are in document order, so the ones inside follow as one run.
+  while (outer && lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (outer.contains(candidates[mid] ?? null)) {
+      end = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return end;
 }
 
 /**
@@ -88,38 +106,60 @@ function capturePointerRows(
       const rect = el.getBoundingClientRect();
       return rect.height > 0 ? rect : undefined;
     };
-    const found = findFirstVisible(candidates, 0, pointer.y, rectOf);
     // A control can sit beside a row or over it, and one laid over a row can
     // end above the row's bottom edge. So the search can land next to the
     // pointer's row. Take the first of the few candidates around the result
     // that contains the pointer.
-    const start = found < 0 ? candidates.length : found;
-    const around = (step: -1 | 1) => {
-      let seen = 0;
-      for (
-        let i = step < 0 ? start - 1 : start;
-        i >= 0 && i < candidates.length && seen < 3;
-        i += step
-      ) {
-        const rect = rectOf(candidates[i]);
-        if (!rect) continue;
-        seen++;
-        if (
-          rect.top <= pointer.y &&
-          rect.bottom > pointer.y &&
-          rect.left <= pointer.x &&
-          rect.right > pointer.x &&
-          (!hit || step < 0)
-        )
-          hit = candidates[i];
-      }
+    const locate = (lo: number, hi: number) => {
+      const found = findFirstVisible(candidates, lo, pointer.y, rectOf, hi);
+      const start = found < 0 ? hi + 1 : found;
+      let match: number | undefined;
+      const around = (step: -1 | 1) => {
+        let seen = 0;
+        for (
+          let i = step < 0 ? start - 1 : start;
+          i >= lo && i <= hi && seen < 3;
+          i += step
+        ) {
+          const rect = rectOf(candidates[i]);
+          if (!rect) continue;
+          seen++;
+          if (
+            rect.top <= pointer.y &&
+            rect.bottom > pointer.y &&
+            rect.left <= pointer.x &&
+            rect.right > pointer.x &&
+            (match === undefined || step < 0)
+          )
+            match = i;
+        }
+      };
+      around(1);
+      around(-1);
+      return match;
     };
-    around(1);
-    around(-1);
+    // A task can hold its subtasks inside its own box. Go down to the
+    // innermost row under the pointer.
+    let at = locate(0, candidates.length - 1);
+    while (at !== undefined) {
+      hit = candidates[at];
+      const inside = insideEnd(candidates, at);
+      at = inside > at ? locate(at + 1, inside) : undefined;
+    }
   }
   if (!hit) return undefined;
   const rect = hit.getBoundingClientRect();
   const from = candidates.indexOf(hit);
+  // The hovered row's own part ends where the first row inside it starts.
+  let bottom = rect.bottom;
+  for (let i = from + 1, end = insideEnd(candidates, from); i <= end; i++) {
+    const row = candidates[i];
+    if (!row || row.closest("[inert]")) continue;
+    const inner = row.getBoundingClientRect();
+    if (!inner.height) continue;
+    if (inner.top > rect.top) bottom = Math.min(bottom, inner.top);
+    break;
+  }
   const neighbor = (step: -1 | 1) => {
     for (let i = from + step; i >= 0 && i < candidates.length; i += step) {
       const row = candidates[i];
@@ -133,7 +173,7 @@ function capturePointerRows(
   };
   return {
     // Until the pointer leaves this box, the same row is under it.
-    band: rect,
+    band: { top: rect.top, bottom, left: rect.left, right: rect.right },
     anchors: [neighbor(-1), hit, neighbor(1)].flatMap((row) =>
       row
         ? [
@@ -232,7 +272,9 @@ export function sidebarScrollAnchor(
   let inputFrame = 0;
   let pointerDown = false;
   let pointer: { x: number; y: number } | undefined;
-  let pointerBand: DOMRect | undefined;
+  let pointerBand:
+    | { top: number; bottom: number; left: number; right: number }
+    | undefined;
   let pointerFrame = 0;
   // Keyboard focus in the list outranks a parked pointer until the mouse moves.
   let keyboard = false;
@@ -429,6 +471,7 @@ export function sidebarScrollAnchor(
                   shift: rowTop - top - offset,
                   offset,
                   rowTop,
+                  height: rect.height,
                   outside: rowTop + rect.height <= top || rowTop >= bottom,
                   fallback,
                   hovered,
@@ -466,23 +509,25 @@ export function sidebarScrollAnchor(
       ).map(({ shift }) => shift);
       // A single task can move past otherwise stationary neighbors. Use the
       // middle shift when three candidates remain so it cannot pull the viewport.
-      // With two, follow the hovered row, else the row that moved less in the
-      // content.
+      // With two, prefer the row that moved less in the content.
       const browserShift = current - scrollTop;
       const held = positions.find(({ hovered }) => hovered);
-      // A hovered row that moved past its neighbor was reordered. Following
-      // it would pull the whole list.
-      const reordered = positions.some(
-        (other) =>
-          held &&
-          other !== held &&
-          other.offset < held.offset !== other.rowTop < held.rowTop,
-      );
+      // The hovered row holds its place, also when it changes places with the
+      // row next to it. A row that moved farther past a neighbor was promoted,
+      // and following it would pull the whole list.
+      const follow =
+        held &&
+        positions.every(
+          (other) =>
+            other === held ||
+            other.offset < held.offset === other.rowTop < held.rowTop ||
+            Math.abs(held.shift) <= other.height + 0.5,
+        );
       const shift =
-        shifts.length === 3
-          ? shifts.sort((a, b) => a - b)[1]
-          : held && !reordered
-            ? held.shift
+        held && follow
+          ? held.shift
+          : shifts.length === 3
+            ? shifts.sort((a, b) => a - b)[1]
             : shifts.sort(
                 (a, b) =>
                   Math.abs(a + browserShift) - Math.abs(b + browserShift),

@@ -368,3 +368,112 @@ it("finds a heading title that shares its line with a control", () => {
     anchor.dispose();
   }
 });
+
+it("follows a hovered last row that changes places with the row above it", () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  let scrollTop = 400;
+  Object.defineProperties(viewport, {
+    scrollTop: {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    },
+    clientHeight: { get: () => 400 },
+    getBoundingClientRect: { value: () => rect(0, 400) },
+  });
+  let swapped = false;
+  const rows: HTMLElement[] = [];
+  for (let i = 0; i < 20; i++) {
+    const row = document.createElement("button");
+    row.dataset.variant = "row";
+    Object.defineProperty(row, "getBoundingClientRect", {
+      value: () => {
+        const slot = !swapped || i < 18 ? i : i === 18 ? 19 : 18;
+        return rect(slot * 40 - scrollTop, 40);
+      },
+    });
+    viewport.append(row);
+    rows.push(row);
+  }
+  const adjustments: number[] = [];
+  const anchor = sidebarScrollAnchor(viewport, (next) => {
+    adjustments.push(next);
+    scrollTop = next;
+  });
+  viewport.dispatchEvent(
+    Object.assign(
+      new MouseEvent("pointermove", { clientX: 120, clientY: 380 }),
+      { pointerType: "mouse" },
+    ),
+  );
+  anchor.capture();
+  swapped = true;
+  viewport.insertBefore(rows[19] as HTMLElement, rows[18] as HTMLElement);
+  anchor.refresh();
+  expect(adjustments).toEqual([360]);
+  anchor.dispose();
+});
+
+it("holds a subtask inside an expanded task, not the task around it", () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  let scrollTop = 100;
+  Object.defineProperties(viewport, {
+    scrollTop: {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    },
+    clientHeight: { get: () => 400 },
+    getBoundingClientRect: { value: () => rect(0, 400) },
+  });
+  // Ten tasks. Task 3 is expanded and holds four subtasks inside its own box.
+  const tasks: HTMLElement[] = [];
+  const subtasks: HTMLElement[] = [];
+  const lines = () =>
+    tasks.flatMap((task, i) =>
+      i === 3 ? [task, ...subtasks.filter((sub) => sub.isConnected)] : [task],
+    );
+  const top = (el: HTMLElement) => lines().indexOf(el) * 40 - scrollTop;
+  const root = (
+    list: HTMLElement[],
+    parent: HTMLElement,
+    height: () => number,
+  ) => {
+    const el = document.createElement("div");
+    el.dataset.soloDestinationRoot = "";
+    Object.defineProperty(el, "getBoundingClientRect", {
+      value: () => rect(top(el), height()),
+    });
+    parent.append(el);
+    list.push(el);
+    return el;
+  };
+  for (let i = 0; i < 10; i++)
+    root(tasks, viewport, () =>
+      i === 3 ? 40 + 40 * subtasks.filter((sub) => sub.isConnected).length : 40,
+    );
+  for (let i = 0; i < 4; i++) root(subtasks, tasks[3] as HTMLElement, () => 40);
+  const adjustments: number[] = [];
+  const anchor = sidebarScrollAnchor(viewport, (next) => {
+    adjustments.push(next);
+    scrollTop = next;
+  });
+  const move = (clientX: number, clientY: number) =>
+    viewport.dispatchEvent(
+      Object.assign(new MouseEvent("pointermove", { clientX, clientY }), {
+        pointerType: "mouse",
+      }),
+    );
+  // Task 3 is at 20 px. Rest on its own line, then move to its third subtask.
+  move(120, 30);
+  anchor.capture();
+  move(120, 150);
+  subtasks[1]?.remove();
+  anchor.refresh();
+  expect(adjustments).toEqual([60]);
+  anchor.dispose();
+});
