@@ -947,35 +947,37 @@ test.describe("Inline, live panels", () => {
     page,
     app,
   }) => {
-    let canvas;
-    await page.route("**/api/relay/primary/query", async (route) => {
-      const filters = route.request().postDataJSON();
-      if (!filters.every((filter) => filter.kinds?.includes(40100)))
-        return route.continue();
-      return route.fulfill({ json: [canvas] });
-    });
-    await open(page, app);
     const [root] = roots(app);
     const reply = app.append(
       "primary",
       "alpha",
       "Linked reply",
-      true,
+      false,
       false,
       root.id,
     );
-    canvas = app.sign({
+    let canvas = app.sign({
       kind: 40100,
       content: `[The thread](buzz://message?channel=alpha&id=${reply.id}&thread=${root.id})`,
       tags: [["h", "alpha"]],
       created_at: 1700000000,
     });
-    await page
-      .getByRole("button", { name: "Channel actions", exact: true })
-      .click();
-    await page
-      .getByRole("menuitem", { name: "View canvas", exact: true })
-      .click();
+    await page.route("**/api/relay/primary/query", async (route) => {
+      const filters = route.request().postDataJSON();
+      if (!filters.every((filter) => filter.kinds?.includes(40100)))
+        return route.continue();
+      return route.fulfill({
+        json: filters.some((filter) => filter["#h"]?.includes("alpha"))
+          ? [canvas]
+          : [],
+      });
+    });
+    await open(page, app);
+    const canvasButton = page.getByRole("button", {
+      name: "View canvas",
+      exact: true,
+    });
+    await canvasButton.click();
     await expect(
       side(page).getByRole("region", { name: "Channel Canvas", exact: true }),
     ).toBeVisible();
@@ -994,5 +996,21 @@ test.describe("Inline, live panels", () => {
     await expect(side(page).getByText("Linked reply")).toBeVisible();
     await expect(side(page).getByRole("tab", { name: "Canvas" })).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
+
+    // A newer, empty revision removes the shortcut even when history remains.
+    canvas = app.sign({
+      kind: 40100,
+      content: "",
+      tags: [["h", "alpha"]],
+      created_at: canvas.created_at + 1,
+    });
+    app.relay.publish("primary", canvas);
+    await expect(canvasButton).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Channel actions", exact: true })
+      .click();
+    await expect(
+      page.getByRole("menuitem", { name: "View canvas", exact: true }),
+    ).toBeVisible();
   });
 });

@@ -1,6 +1,6 @@
 import type { RelayReader } from "../relay/reader";
 import { isTransientFailure } from "../relay/errors";
-import type { RelayEvent, ReadFilter } from "../relay/events";
+import type { EventData, RelayEvent, ReadFilter } from "../relay/events";
 import type { Outbox, LocalEvents, OutgoingEvent } from "../relay/outbox";
 import type { ChannelKitHost } from "./host";
 import type { ChannelSummary } from "../relay/contracts";
@@ -37,7 +37,7 @@ export const selectedHead = (events: readonly RelayEvent[]) =>
     (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
   )[0];
 /** A verified signature does not bind a query result to the requested Canvas. */
-function isChannelCanvas(event: RelayEvent, channel: string) {
+export function isChannelCanvas(event: EventData, channel: string) {
   if (event.kind !== 40100) return false;
   const tags = event.tags.filter((tag) => tag[0] === "h");
   return tags.length === 1 && tags[0]?.length === 2 && tags[0][1] === channel;

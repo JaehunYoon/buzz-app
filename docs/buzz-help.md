@@ -86,6 +86,10 @@ if that desktop app is up and running.
   outside its channel goes to that channel at the thread's first message,
   with the thread closed. Calls, canvases and apps always open as tabs on the
   right.
+- **Canvas**: a channel with Canvas content shows **View canvas** in its
+  header. Use **Channel actions → View canvas** to start one. Agents read
+  channel canvases for shared context. In Solo chats, an approved Canvas can
+  also give the owner's agents standing instructions.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in
