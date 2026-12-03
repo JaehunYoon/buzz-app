@@ -246,14 +246,15 @@ export async function readVoiceSessionMessages(
 ) {
   if (!ids.length) return [];
   const events = await reads.read(
-    [{ kinds: [9], ids, limit: ids.length }],
+    [{ kinds: [9, 40002], ids, limit: ids.length }],
     signal,
   );
   const wanted = new Set(ids);
   const byChannel = new Map<string, EventData[]>();
   for (const event of events) {
     const channelId = event.tags.find(([name]) => name === "h")?.[1];
-    if (!channelId || event.kind !== 9 || !wanted.has(event.id)) continue;
+    if (!channelId || !wanted.has(event.id)) continue;
+    if (event.kind !== 9 && event.kind !== 40002) continue;
     const channel = byChannel.get(channelId) ?? [];
     channel.push(event);
     byChannel.set(channelId, channel);

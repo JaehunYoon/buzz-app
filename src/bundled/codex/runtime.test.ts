@@ -12371,9 +12371,9 @@ it("briefs voice with Buzz I/O from the backing session and the originating conv
     {
       id: postedId,
       pubkey,
-      kind: 9,
+      kind: 40002,
       created_at: 12,
-      content: "The other DM answer.",
+      content: JSON.stringify({ content: "The other DM answer." }),
       tags: [["h", "other-dm"]],
     },
     {
