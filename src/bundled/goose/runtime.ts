@@ -1109,7 +1109,7 @@ export class GooseRuntime {
                     clearTimeout(timer);
                   }
                 })().catch((error) =>
-                  console.error("Goose could not stop expired work", error),
+                  console.error("Goose could not stop the wake", error),
                 );
               };
               signal.addEventListener("abort", stop, { once: true });

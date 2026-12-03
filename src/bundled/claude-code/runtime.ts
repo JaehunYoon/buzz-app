@@ -1757,7 +1757,7 @@ export class ClaudeRuntime {
                 stopping = entry.sessions
                   .interrupt(COMMUNITY_SESSION, true)
                   .catch((error) =>
-                    console.error("Claude could not stop expired work", error),
+                    console.error("Claude could not stop the wake", error),
                   );
               };
               signal.addEventListener("abort", stop, { once: true });
