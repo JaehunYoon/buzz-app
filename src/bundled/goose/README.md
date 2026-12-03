@@ -8,4 +8,4 @@ Create agents that run Goose and answer you in Buzz. Each conversation continues
 2. Configure access to your chosen provider. Buzz includes the Goose executable.
 3. Mention your agent in a conversation to give it work.
 
-Your agents' sessions stay out of the goose app, in Buzz's own goose home, which shares your goose config.
+On macOS and Linux, your agents' sessions stay out of the goose app, in Buzz's own goose home, which shares your goose config.

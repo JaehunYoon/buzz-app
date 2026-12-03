@@ -1,20 +1,19 @@
 import { REQUEST_TIMEOUT_MS, type GooseHost } from "./goose";
 import script from "./goose-home.sh?raw";
 
-const homes = new WeakMap<GooseHost, Promise<string>>();
+let home: Promise<string> | undefined;
 
 /** The environment that puts a goose in Buzz's own goose home, which
- * `goose-home.sh` makes once for each host, or again after it fails. */
+ * `goose-home.sh` makes once, or again after it fails. */
 export async function homeEnv(
   host: GooseHost,
-): Promise<{ GOOSE_PATH_ROOT: string }> {
-  let home = homes.get(host);
-  if (!home) {
-    home = make(host);
-    homes.set(host, home);
-    home.catch(() => homes.delete(host));
-  }
-  return { GOOSE_PATH_ROOT: await home };
+): Promise<Record<string, string>> {
+  home ??= make(host).catch((error) => {
+    home = undefined;
+    throw error;
+  });
+  const root = await home;
+  return root ? { GOOSE_PATH_ROOT: root } : {};
 }
 
 async function make({ spawn }: GooseHost) {
@@ -31,10 +30,9 @@ async function make({ spawn }: GooseHost) {
   });
   const timer = setTimeout(() => void process.kill(), REQUEST_TIMEOUT_MS);
   const code = await process.exited.finally(() => clearTimeout(timer));
-  const home = stdout.trim();
-  if (code !== 0 || !home)
+  if (code !== 0)
     throw new Error(
       `Buzz couldn't make its goose home: ${stderr.trim() || `exit ${code}`}`,
     );
-  return home;
+  return stdout.trim();
 }

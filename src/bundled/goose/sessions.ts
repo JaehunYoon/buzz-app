@@ -79,6 +79,7 @@ export class AgentProcess {
           this.protection &&
           (await nativeProtectionBridge(this.serve, this.protection));
         try {
+          const home = await homeEnv(this.host);
           const goose = await GooseProcess.start(
             (id, options) =>
               this.protection
@@ -89,7 +90,7 @@ export class AgentProcess {
               cwd: await this.host.resolveDirectory("~"),
               serve: this.serve,
               env: {
-                ...(await homeEnv(this.host)),
+                ...home,
                 GOOSE_LIVE_VOICE_ENABLED: String(this.voiceEnabled()),
               },
               onProcess: (goose) => {
@@ -104,6 +105,7 @@ export class AgentProcess {
                 protected: true,
                 env: {
                   ...bridge.env,
+                  ...home,
                   GOOSE_LIVE_VOICE_ENABLED: String(this.voiceEnabled()),
                   BASH_ENV: null,
                   ENV: null,

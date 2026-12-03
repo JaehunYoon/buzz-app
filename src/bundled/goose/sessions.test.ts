@@ -1889,7 +1889,7 @@ it("refuses admission after a failed process refresh until it is retried", async
 });
 
 it.each([false, true])(
-  "passes an explicit disabled voice environment (protected=%s)",
+  "passes the goose home and a disabled voice environment (protected=%s)",
   async (protectedWorker) => {
     const fake = fakeSpawn();
     const process = new AgentProcess(
@@ -1912,7 +1912,10 @@ it.each([false, true])(
     );
     try {
       await process.get();
-      expect(fake.geese[0]?.env.GOOSE_LIVE_VOICE_ENABLED).toBe("false");
+      expect(fake.geese[0]?.env).toMatchObject({
+        GOOSE_PATH_ROOT: expect.stringMatching(/\/goose-home$/),
+        GOOSE_LIVE_VOICE_ENABLED: "false",
+      });
     } finally {
       await process.shutdown();
     }
