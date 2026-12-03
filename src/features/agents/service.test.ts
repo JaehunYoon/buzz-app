@@ -280,6 +280,7 @@ async function setup({
   listed = [] as RelayEvent[],
   history = [] as RelayEvent[],
   pendingChannels = [] as string[],
+  cachedChannels = [] as string[],
   timeoutMs = 60_000,
   runOnce = undefined as AgentType<Config>["runOnce"],
   voice = undefined as AgentType<Config>["voice"],
@@ -354,7 +355,7 @@ async function setup({
     },
     settled: () => settled,
   });
-  const fake = fakeRelay();
+  const fake = fakeRelay(undefined, cachedChannels);
   const second = fakeRelay("https://other.example.test");
   const client = fakeCommunities(fake, second);
   const native = fakeNative(identities);
@@ -30398,6 +30399,35 @@ describe("saved wakes", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("reconciles a wake claim whose save acknowledgement was lost", async () => {
+    const base = memoryStorage();
+    let lost = false;
+    const store: AgentStore = {
+      ...base,
+      add: async (key, value) => {
+        const held = await base.add(key, value);
+        if (!lost && key.endsWith(".claim")) {
+          lost = true;
+          throw new Error("Claim acknowledgement was lost");
+        }
+        return held;
+      },
+    };
+    const f = await start("keyed", store);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(f.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
+      status: "delivered",
+    });
+    expect(lost).toBe(true);
+    await vi.waitFor(() =>
+      expect(wakeStates(base)).resolves.toEqual([
+        { occurrence: wake.occurrence, state: "completed" },
+      ]),
+    );
+    expect(f.run).toHaveBeenCalledOnce();
+    await f.ctx.fiber.dispose();
+  });
+
   it("records a permanent conflict reported by a recovered harness", async () => {
     const { store, base, when } = gated();
     when((key) => {
@@ -31091,10 +31121,13 @@ describe("saved timer occurrences", () => {
     await second.ctx.fiber.dispose();
   });
 
-  it("retries a timer after its dispatch claim could not be saved", async () => {
+  it("retains the final timer until its dispatch claim succeeds", async () => {
     const { store, base, when } = gated();
     const sent: string[] = [];
     const first = await armed(store, receipted(Promise.resolve(), sent));
+    await first.service.save(bot, {
+      attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+    });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     when((key) => {
       if (key.endsWith(".claim")) throw new Error("Disk full");
@@ -31107,13 +31140,19 @@ describe("saved timer occurrences", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(sent).toEqual(["check in"]);
     await expect(states(base)).resolves.toEqual(["completed"]);
-    expect(first.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+    expect(first.service.find(bot)?.attention["watch/tick"]).toBeUndefined();
     await first.ctx.fiber.dispose();
   });
 
-  it.each(["the same holder", "a fresh process"] as const)(
+  it.each([
+    "the same holder",
+    "a fresh process",
+    "a fresh process awaiting the roster",
+    "a legacy timer on the same holder",
+  ] as const)(
     "sends an occurrence whose save was kept but not acknowledged with its saved trigger and schedule, from %s",
     async (path) => {
+      const awaitingRoster = path === "a fresh process awaiting the roster";
       const base = memoryStorage();
       let lost = true;
       const store: AgentStore = {
@@ -31133,13 +31172,21 @@ describe("saved timer occurrences", () => {
       };
       vi.spyOn(console, "warn").mockImplementation(() => {});
       const identities: AgentIdentity[] = [];
-      const first = await setup({ storage: store, identities });
+      let first = await setup({ storage: store, identities });
       await first.service.create({ type: "example/echo", name: "Echo" });
       await first.service.save(bot, {
         attention: {
           "watch/tick": timer({ channel, max_occurrences: null }),
         },
       });
+      if (path === "a legacy timer on the same holder") {
+        const key = `buzz.agent.v1:${bot}`;
+        const record = JSON.parse(base.get(key) ?? "null");
+        delete record.timers["watch/tick"].generation;
+        base.setItem(key, JSON.stringify(record));
+        await first.ctx.fiber.dispose();
+        first = await setup({ storage: store, identities });
+      }
       await vi.advanceTimersByTimeAsync(60_000);
       expect(lost).toBe(false);
       expect(first.run).not.toHaveBeenCalled();
@@ -31147,11 +31194,25 @@ describe("saved timer occurrences", () => {
       const record = saved?.record;
       if (!record || !("timer" in record)) throw new Error("Expected a timer");
       let f = first;
-      if (path === "a fresh process") {
+      if (
+        path === "a fresh process" ||
+        path === "a fresh process awaiting the roster"
+      ) {
         const storage = crashed(base);
         await first.ctx.fiber.dispose();
         vi.advanceTimersByTime(20_000);
-        f = await setup({ storage, identities });
+        f = await setup({
+          storage,
+          identities,
+          cachedChannels: awaitingRoster ? [channel] : [],
+        });
+        if (awaitingRoster) {
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(f.run).not.toHaveBeenCalled();
+          await expect(states(storage)).resolves.toEqual(["prepared"]);
+          f.confirm(channel, [viewer, bot]);
+          await vi.advanceTimersByTimeAsync(5_000);
+        }
       } else await vi.advanceTimersByTimeAsync(20_000);
       // Whichever pass finds it, before the next occurrence is due.
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());

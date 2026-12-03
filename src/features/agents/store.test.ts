@@ -200,7 +200,7 @@ it("skips objects over the count limit in slug order, and refuses to add more", 
   ).toThrow(`at most ${OBJECT_LIMIT}`);
 });
 
-it("keeps a timer's budget and generation across edits; only a rearm moves its deadline and starts a new generation", () => {
+it("keeps the timer budget and deadline when disabling a timer voids its generation", () => {
   const rearmed = (state: object) => ({
     ...state,
     generation: expect.not.stringMatching(/^g1$/),
@@ -229,17 +229,22 @@ it("keeps a timer's budget and generation across edits; only a rearm moves its d
     },
   };
   const later = 100 + 10 * 3600;
-  // A new prompt or interval, pausing and resuming: none of them spends an
-  // occurrence or moves the deadline. A new interval applies from the next run.
-  for (const edit of [
-    { prompt: "tock" },
-    { interval_secs: 60 },
-    { enabled: false },
-    { enabled: true },
-  ])
+  for (const edit of [{ prompt: "tock" }, { interval_secs: 60 }])
     expect(
       setAttention(ran, "watch/t", { ...timer, ...edit }, later).timers,
     ).toEqual(ran.timers);
+  const disabled = setAttention(
+    ran,
+    "watch/t",
+    { ...timer, enabled: false },
+    later,
+  );
+  expect(disabled.timers?.["watch/t"]).toEqual(
+    rearmed({ armedAt: 100, nextDue: 7300, used: 1 }),
+  );
+  expect(setAttention(disabled, "watch/t", timer, later).timers).toEqual(
+    disabled.timers,
+  );
   // A rearm is a new deadline that keeps what was used, as in Janet, even
   // when it is armed in the past.
   expect(

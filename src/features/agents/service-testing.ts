@@ -40,7 +40,10 @@ export const event = (id: string, patch: Partial<RelayEvent> = {}) =>
     ...patch,
   }) as unknown as RelayEvent;
 
-export function fakeRelay(origin = "https://relay.example.test") {
+export function fakeRelay(
+  origin = "https://relay.example.test",
+  cachedChannels: readonly string[] = [],
+) {
   const live = new Set<LiveListener>();
   /** Listeners that asked for replayed history too. */
   const replays = new Set<LiveListener>();
@@ -74,6 +77,9 @@ export function fakeRelay(origin = "https://relay.example.test") {
     { id: "dm-unknown", channelType: "dm", members: [] },
     { id: "saved", name: "saved", members: [viewer, bot], cached: true },
   ];
+  for (const row of rows) {
+    if (cachedChannels.includes(row.id)) row.cached = true;
+  }
   const archived = new Set<string>();
   const archives = {
     archived,

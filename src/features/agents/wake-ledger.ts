@@ -464,6 +464,13 @@ export class WakeLedger {
         nonce,
         at: Date.now(),
         ...binding,
+      }).catch(async (error) => {
+        const kept = parse<Claim>(
+          await this.storage.read(keyOf(agent, id, "claim")),
+        );
+        if (!kept) throw error;
+        this.put(agent, { ...entry, claim: kept });
+        return kept.state === "dispatching" && kept.nonce === nonce;
       });
     });
   }
