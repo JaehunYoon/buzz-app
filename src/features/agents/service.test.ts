@@ -30084,9 +30084,10 @@ describe("saved wakes", () => {
     });
   };
 
-  it.each([true, false])(
-    "reconciles a saved dispatch only on a matching receipt (%s)",
-    async (matched) => {
+  it.each(["matching", "mismatched", "loading", "denied"] as const)(
+    "reconciles a saved dispatch only when authorized and its receipt matches (%s)",
+    async (access) => {
+      const matched = access === "matching" || access === "loading";
       const binding = { payload: "original input", session: "original thread" };
       const first = await start("keyed", memoryStorage(), async (delivery) => {
         await delivery.dispatching?.(binding);
@@ -30100,8 +30101,13 @@ describe("saved wakes", () => {
       );
       const storage = crashed(first.storage);
       await first.ctx.fiber.dispose();
+      if (access === "loading") vi.useFakeTimers();
       const second = await setup({
         storage,
+        starting: access === "loading",
+        pluginActive: (_id, revision) =>
+          access !== "denied" || revision !== "one",
+        revision: access === "denied" ? "two" : "one",
         identities: [echo],
         supportsGuardedWake: true,
         wakeReceipts: true,
@@ -30114,6 +30120,15 @@ describe("saved wakes", () => {
         },
       });
       try {
+        if (access === "loading") {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(second.run).not.toHaveBeenCalled();
+          await expect(wakeStates(storage)).resolves.toEqual([
+            { occurrence: wake.occurrence, state: "dispatching" },
+          ]);
+          second.settleStartup();
+          await vi.advanceTimersByTimeAsync(5_000);
+        }
         await vi.waitFor(() =>
           expect(wakeStates(storage)).resolves.toEqual([
             {
@@ -30122,11 +30137,12 @@ describe("saved wakes", () => {
             },
           ]),
         );
-        expect(second.run).toHaveBeenCalledOnce();
+        expect(second.run).toHaveBeenCalledTimes(access === "denied" ? 0 : 1);
         if (!matched)
           expect(second.service.interruptedWakes(bot)).toMatchObject([
             { occurrence: wake.occurrence, uncertain: true },
           ]);
+        if (access === "denied") return;
         await expect(
           second.plugin.agents.wake(bot, wake, guard),
         ).resolves.toEqual(
@@ -30137,9 +30153,59 @@ describe("saved wakes", () => {
         expect(second.run).toHaveBeenCalledOnce();
       } finally {
         await second.ctx.fiber.dispose();
+        if (access === "loading") vi.useRealTimers();
       }
     },
   );
+
+  it("reconciles saved dispatches that do not fit in the initial queue", async () => {
+    const storage = memoryStorage();
+    const ledger = new WakeLedger(storage);
+    const binding = { payload: "input", session: "thread" };
+    const now = Date.now();
+    const outstanding = 33;
+    for (let index = 0; index < outstanding; index++) {
+      const saved = await ledger.prepare({
+        v: 1,
+        agent: bot,
+        plugin: "example",
+        pluginRevision: "one",
+        recover: true,
+        occurrence: `check:${index}`,
+        text: wake.text,
+        route: { channel, root: wake.root },
+        anchor: { id: index.toString(16).padStart(64, "0"), at: now },
+        at: now,
+      });
+      if ("conflict" in saved) throw new Error(saved.conflict);
+      await ledger.claim(bot, saved.id, "nonce", binding);
+    }
+    const recovered = await setup({
+      storage: crashed(storage),
+      identities: [echo],
+      supportsGuardedWake: true,
+      wakeReceipts: true,
+      reconcilesKeyedWake: true,
+      answer: async (delivery) => {
+        expect(delivery.recoveringWake).toEqual(binding);
+        expect(await delivery.dispatching?.(binding)).toBe(false);
+        delivery.received?.({ turnId: "original turn" });
+      },
+    });
+    try {
+      await vi.waitFor(async () => {
+        const states = await wakeStates(recovered.storage);
+        expect(states).toHaveLength(outstanding);
+        expect(new Set(states.map(({ state }) => state))).toEqual(
+          new Set(["completed"]),
+        );
+      });
+      expect(recovered.run).toHaveBeenCalledTimes(outstanding);
+      expect(recovered.service.interruptedWakes(bot)).toEqual([]);
+    } finally {
+      await recovered.ctx.fiber.dispose();
+    }
+  });
 
   it("rejects a non-string occurrence before saving a wake", async () => {
     const f = await start("keyed", memoryStorage());

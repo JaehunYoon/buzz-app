@@ -3691,7 +3691,12 @@ export class AgentRunners {
   }
   /** Whether `job`, already started, should still run: the rule `current()`
    * applies to a queued job, asked again for work a type queued itself. */
-  private stillCurrent(runner: Runner, job: Job, allowExpired = false) {
+  private stillCurrent(
+    runner: Runner,
+    job: Job,
+    allowExpired = false,
+    onPendingRecovery?: () => void,
+  ) {
     if (job.guardedWake && !job.guardedWake.current()) return false;
     if (job.occurrence && runner.cancelling.has(job.occurrence.id))
       return false;
@@ -3702,21 +3707,24 @@ export class AgentRunners {
       if (trigger.type === "plugin" && job.occurrence && !job.guardedWake) {
         const entry = this.host.wakes.entry(runner.key, job.occurrence.id);
         const record = entry?.record;
-        return (
-          runner.type?.supportsGuardedWake === true &&
-          !!record &&
-          "plugin" in record &&
-          this.host.savedPluginAccess(
-            agent,
-            record.plugin,
-            (job.recoveringWake && entry.claim?.state === "dispatching"
-              ? entry.claim.pluginRevision
-              : undefined) ??
-              entry.authorization?.revision ??
-              record.pluginRevision,
-            trigger.channel,
-          ) === true
+        if (
+          runner.type?.supportsGuardedWake !== true ||
+          !record ||
+          !("plugin" in record)
+        )
+          return false;
+        const access = this.host.savedPluginAccess(
+          agent,
+          record.plugin,
+          (job.recoveringWake && entry.claim?.state === "dispatching"
+            ? entry.claim.pluginRevision
+            : undefined) ??
+            entry.authorization?.revision ??
+            record.pluginRevision,
+          trigger.channel,
         );
+        if (access === undefined && job.recoveringWake) onPendingRecovery?.();
+        return access === true;
       }
       return true;
     }
@@ -4028,17 +4036,20 @@ export class AgentRunners {
     )
       return false;
     const { channel, root, topLevel } = record.route;
-    if (
-      this.host.savedPluginAccess(
-        agent,
-        record.plugin,
-        claim.pluginRevision ??
-          entry.authorization?.revision ??
-          record.pluginRevision,
-        channel,
-      ) !== true
-    )
-      return false;
+    if (runner.wakeBackoff.has(entry.id)) return true;
+    const access = this.host.savedPluginAccess(
+      agent,
+      record.plugin,
+      claim.pluginRevision ??
+        entry.authorization?.revision ??
+        record.pluginRevision,
+      channel,
+    );
+    if (access !== undefined && access !== true) return false;
+    if (access === undefined || !this.fits(runner, 1, [], 0)) {
+      runner.parked.add(entry.id);
+      return true;
+    }
     return this.queueSaved(runner, {
       trigger: {
         type: "plugin",
@@ -4606,8 +4617,16 @@ export class AgentRunners {
           if (runner.wakeBackoff.has(id)) continue;
           runner.parked.delete(id);
           const entry = this.host.wakes.entry(runner.key, id);
-          if (entry && stateOf(entry) === "prepared")
-            this.redispatch(runner, agent, entry);
+          if (!entry || this.inflight.has(id)) continue;
+          const state = stateOf(entry);
+          if (state === "prepared") this.redispatch(runner, agent, entry);
+          else if (
+            state === "dispatching" &&
+            !this.reconcileDispatch(runner, agent, entry)
+          ) {
+            await this.recoverWakeNotice(runner, entry);
+            this.host.interrupted.changed();
+          }
         }
       }
       let retriedWakeRecovery = false;
@@ -5177,7 +5196,9 @@ export class AgentRunners {
         current: () =>
           !lifetime.aborted &&
           (!job.occurrence || this.runs(agent.key)) &&
-          this.stillCurrent(runner, job) &&
+          this.stillCurrent(runner, job, false, () =>
+            handoff?.drop("pending"),
+          ) &&
           (!destination ||
             this.host.member(agent, wakeAnchor(destination)) === true),
       });
@@ -5676,10 +5697,18 @@ export class AgentRunners {
             }
             return;
           }
-          if (job.recoveringWake)
+          if (job.recoveringWake) {
+            if (
+              dropped === "pending" ||
+              runner.custodyGeneration !== custodyGeneration
+            ) {
+              this.retryWakeLater(runner, id);
+              return settle({ status: "dropped", reason: "pending" });
+            }
             return await saveDrop("interrupted", () =>
               wakes.interrupt(agent.key, id),
             );
+          }
           if (dropped === "conflict")
             return await saveDrop("conflict", () =>
               wakes.conflict(agent.key, id, "The harness refused its key"),
