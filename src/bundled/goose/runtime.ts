@@ -1533,7 +1533,7 @@ export class GooseRuntime {
    * never retried. Unlike an ordinary session, which reopens when the
    * agent's instructions, team or memory change, a conversation's forwarded
    * turns keep resuming its saved session, history and all, until New
-   * session. Each turn sets its system prompt again, built from the
+   * session or goose loses it. Each turn sets its system prompt again, built from the
    * agent's current settings. */
   private forward(
     entry: Entry,

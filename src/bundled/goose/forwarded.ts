@@ -50,7 +50,7 @@ export type ForwardedTurn = Readonly<{
   title?: string;
   /** Keys goose indexes a new session by, so its conversation finds it. */
   tags?: Readonly<Record<string, string>>;
-  /** The saved session to resume; it never falls back to a new one. */
+  /** The saved session to resume, or a new one when goose has lost it. */
   load?: string;
   /** The turn's text once its session is open, `fresh` for a new session
    * shown nothing yet; undefined sends nothing. */
@@ -119,21 +119,30 @@ export async function forwardedTurn(
       halt.signal.removeEventListener("abort", kill),
     );
     const { cwd, systemPrompt } = await abortable(turn.launch(), halt.signal);
-    session = await abortable(
+    let { load } = turn;
+    const open = () =>
       goose.open({
         cwd,
         systemPrompt,
         tools: turn.tools,
         choice: turn.choice,
-        ...(turn.load === undefined
+        ...(load === undefined
           ? {
               ...(turn.title ? { title: turn.title } : {}),
               ...(turn.tags ? { tags: turn.tags } : {}),
             }
-          : { load: turn.load }),
+          : { load }),
         onSession: (opened) => {
           session = opened;
         },
+      });
+    session = await abortable(
+      // One goose no longer has, as in another goose home, starts afresh.
+      open().catch((error: unknown) => {
+        if (load === undefined || (error as { code?: unknown }).code !== -32002)
+          throw error;
+        load = undefined;
+        return open();
       }),
       halt.signal,
     );
@@ -141,7 +150,7 @@ export async function forwardedTurn(
     outcome = await (async (open: AcpSession): Promise<Settled> => {
       if (turn.keep && !turn.keep(open.id))
         return { ok: false, error: NOT_KEPT };
-      if (turn.load === undefined) turn.started?.(open.id);
+      if (load === undefined) turn.started?.(open.id);
       await abortable(generation.associate(open.id), halt.signal);
       const children = forwardChildren({
         register: (call, child) => generation.registerChild(call, child),
@@ -150,7 +159,7 @@ export async function forwardedTurn(
       });
       open.observe = children.observe;
       const text = await abortable(
-        turn.prompt(turn.load === undefined),
+        turn.prompt(load === undefined),
         halt.signal,
       );
       if (text === undefined) return { ok: true, undelivered: true };

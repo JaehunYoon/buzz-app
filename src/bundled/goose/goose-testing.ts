@@ -42,7 +42,7 @@ export type FakeGoose = {
   /** Sessions `session/load` resumed. */
   loaded: string[];
   /** Every `session/load` is answered with this error. */
-  loadError?: string;
+  loadError?: { code: number; message: string };
   /** Kill asks it to stop, and it never exits on its own. */
   holdExit: boolean;
   cancelled: string[];
@@ -610,7 +610,7 @@ export function fakeSpawn(
             return send({
               jsonrpc: "2.0",
               ...(id !== undefined && { id }),
-              error: { code: -32603, message: fake.loadError },
+              error: fake.loadError,
             });
           fake.loaded.push(sessionId);
           return reply(id, { configOptions: configOptions(sessionId) });

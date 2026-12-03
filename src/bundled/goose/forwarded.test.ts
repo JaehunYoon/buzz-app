@@ -304,15 +304,33 @@ describe("a forwarded goose turn", () => {
     expect(native.calls.slice(-2)).toEqual(["seal", "close"]);
   });
 
+  it("starts a new session in place of one goose no longer has", async () => {
+    const started = vi.fn();
+    const { fake, order, run } = setup({}, { load: "s-saved", started });
+    const turn = run();
+    await flush();
+    const [goose] = fake.geese;
+    if (goose) goose.loadError = { code: -32002, message: "Session not found" };
+    await expect(turn).resolves.toMatchObject({ ok: true });
+    expect(goose?.opened).toHaveLength(1);
+    expect(started).toHaveBeenCalledExactlyOnceWith("session-1");
+    expect(order.slice(0, 3)).toEqual([
+      "keep session-1",
+      "associate session-1",
+      "prompt true",
+    ]);
+  });
+
   it("fails a session goose can't resume, prompting nothing, and still retires", async () => {
     const { fake, native, order, run } = setup({}, { load: "s-saved" });
     const turn = run();
     await flush();
     const [goose] = fake.geese;
-    if (goose) goose.loadError = "Session not found";
+    if (goose)
+      goose.loadError = { code: -32603, message: "database is locked" };
     await expect(turn).resolves.toEqual({
       ok: false,
-      error: "Session not found",
+      error: "database is locked",
     });
     expect(goose?.opened).toEqual([]);
     expect(goose?.turns).toEqual([]);
