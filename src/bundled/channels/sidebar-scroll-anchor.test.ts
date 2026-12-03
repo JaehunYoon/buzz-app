@@ -188,7 +188,13 @@ function pointerList(options: { at: number; controls?: boolean }) {
         pointerType: "mouse",
       }),
     );
-  return { viewport, state, rows, adjustments, anchor, point, move };
+  const press = (clientX: number, clientY: number) =>
+    viewport.dispatchEvent(
+      Object.assign(new MouseEvent("pointerdown", { clientX, clientY }), {
+        pointerType: "mouse",
+      }),
+    );
+  return { viewport, state, rows, adjustments, anchor, point, move, press };
 }
 
 it("holds the hovered row when a row added above it pushes its lower neighbor out of view", () => {
@@ -216,7 +222,7 @@ it("finds the hovered row below a control that ends above the row's bottom edge"
   }
 });
 
-it("lets the top of the list stay in view once the pointer is beside the rows or pressed", () => {
+it("lets the top of the list stay in view once the pointer is beside the rows or drags", () => {
   const beside = pointerList({ at: 2 });
   beside.point(120, 220);
   // No frame runs between this move and the change.
@@ -226,13 +232,31 @@ it("lets the top of the list stay in view once the pointer is beside the rows or
   expect(beside.adjustments).toEqual([]);
   beside.anchor.dispose();
 
-  const pressed = pointerList({ at: 2 });
-  pressed.point(120, 220);
-  pressed.viewport.dispatchEvent(new MouseEvent("pointerdown"));
-  pressed.state.added = 40;
-  pressed.anchor.refresh();
-  expect(pressed.adjustments).toEqual([]);
-  pressed.anchor.dispose();
+  const dragged = pointerList({ at: 2 });
+  dragged.point(120, 220);
+  dragged.press(120, 220);
+  dragged.move(120, 226);
+  dragged.state.added = 40;
+  dragged.anchor.refresh();
+  expect(dragged.adjustments).toEqual([]);
+  dragged.anchor.dispose();
+});
+
+it("holds the hovered row through a click that stays in place", () => {
+  const { state, adjustments, anchor, point, press, move } = pointerList({
+    at: 2,
+  });
+  point(120, 220);
+  press(120, 220);
+  move(121, 221);
+  state.added = 40;
+  anchor.refresh();
+  expect(adjustments).toEqual([40]);
+  window.dispatchEvent(new MouseEvent("pointerup"));
+  state.added = 80;
+  anchor.refresh();
+  expect(adjustments).toEqual([40, 80]);
+  anchor.dispose();
 });
 
 it("keeps a keyboard-focused row in view while the pointer is parked below it", () => {

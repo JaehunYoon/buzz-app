@@ -446,7 +446,7 @@ for (const row of ["6", "5"])
     await heldThroughSlide(page, row);
   });
 
-test("a press on the held Team row during a slide keeps that row on top", async ({
+test("a click on the held Team row lands on it while the row still slides", async ({
   page,
 }) => {
   await heldThroughSlide(page, "5", true);
@@ -515,15 +515,37 @@ async function heldThroughSlide(page, row, press = false) {
   expect(await under()).toBe(row);
   expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
 
+  // A key pressed outside the list, as in the composer, keeps the hold.
+  await page.keyboard.press("Shift");
+  await settle(page);
+  await expect(sidebar.locator("[data-pointer-held]")).toHaveCount(1);
+  expect(await under()).toBe(row);
+
   if (press) {
-    // A press owns the pointer, so the anchor stops the hold. The row that
-    // the press began on still stays above the row that crosses it.
+    // The slide goes on between the press and the release. The click still
+    // lands on the row that the press began on.
+    await sidebar.evaluate((viewport) => {
+      viewport.addEventListener(
+        "click",
+        (event) => {
+          window.clickedRow = event.target
+            .closest("[data-row]")
+            ?.getAttribute("data-row");
+        },
+        { capture: true, once: true },
+      );
+    });
     await page.mouse.down();
+    await sidebar.evaluate((viewport) => {
+      for (const moved of viewport.querySelectorAll("[data-moving]")) {
+        for (const slide of moved.getAnimations()) slide.currentTime = 110;
+      }
+    });
     await settle(page);
-    await expect(sidebar.locator("[data-pointer-held]")).toHaveCount(1);
     expect(await under()).toBe(row);
+    expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
     await page.mouse.up();
-    return;
+    expect(await page.evaluate(() => window.clickedRow)).toBe(row);
   }
 
   await sidebar.evaluate((viewport) => {

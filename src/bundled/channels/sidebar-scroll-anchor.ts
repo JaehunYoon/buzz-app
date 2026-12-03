@@ -281,7 +281,10 @@ export function sidebarScrollAnchor(
   // The sliding row that Team keeps above the rows that cross it.
   let raised: Element | undefined;
   let inputFrame = 0;
+  // A drag or a scroll with the button down owns the pointer.
   let pointerDown = false;
+  // Where a mouse press began. A click that stays there keeps its row's hold.
+  let press: { x: number; y: number } | undefined;
   let pointer: { x: number; y: number } | undefined;
   let pointerBand:
     | { top: number; bottom: number; left: number; right: number }
@@ -328,10 +331,14 @@ export function sidebarScrollAnchor(
   );
   viewport.addEventListener(
     "pointerdown",
-    () => {
-      pointerDown = true;
-      // A press must not keep the samples of the row it started on.
-      if (pointerBand) capture();
+    (event) => {
+      if (event.pointerType === "mouse") {
+        // The row can still slide before the button comes up. The click
+        // must land on the row that the press began on.
+        press = { x: event.clientX, y: event.clientY };
+        return;
+      }
+      dragged();
     },
     inputOptions,
   );
@@ -339,25 +346,45 @@ export function sidebarScrollAnchor(
     window.addEventListener(
       event,
       () => {
-        if (!pointerDown) return;
+        if (!pointerDown && !press) return;
         pointerDown = false;
+        press = undefined;
         keyboard = false;
-        // The press sampled without the pointer; it rests on a row again.
+        // A drag sampled without the pointer; it rests on a row again.
         if (pointer) samplePointer();
         else release();
       },
       inputOptions,
     );
+  function dragged() {
+    pointerDown = true;
+    // A drag must not keep the samples of the row it started on.
+    release();
+    if (pointerBand) capture();
+  }
+  function inBand(at: typeof pointer) {
+    return (
+      at &&
+      pointerBand &&
+      at.y >= pointerBand.top &&
+      at.y < pointerBand.bottom &&
+      at.x >= pointerBand.left &&
+      at.x < pointerBand.right
+    );
+  }
   // Sample again when the pointer moves to another row or leaves the list.
   function pointerMoved(next: typeof pointer) {
     pointer = next;
-    const sameRow =
-      next && pointerBand
-        ? next.y >= pointerBand.top &&
-          next.y < pointerBand.bottom &&
-          next.x >= pointerBand.left &&
-          next.x < pointerBand.right
-        : !next && !pointerBand;
+    if (
+      press &&
+      !pointerDown &&
+      next &&
+      Math.hypot(next.x - press.x, next.y - press.y) > 4
+    ) {
+      dragged();
+      return;
+    }
+    const sameRow = next && pointerBand ? inBand(next) : !next && !pointerBand;
     const wasKeyboard = keyboard;
     keyboard = false;
     // The samples of a row the pointer left must not outlive this event.
@@ -387,6 +414,8 @@ export function sidebarScrollAnchor(
     inputOptions,
   );
   function scrolled() {
+    // A scroll with the button down is the user's, as a drag is.
+    if (press && !pointerDown && viewport.scrollTop !== scrollTop) dragged();
     if (inputFrame || pointerDown) onInput();
     // The correction that follows a slide scrolls too. A hit test now could
     // find the row that crosses the held one, so keep the samples.
@@ -395,7 +424,19 @@ export function sidebarScrollAnchor(
   }
 
   function capture() {
-    // A pointer that moves inside its row during a slide keeps that row's hold.
+    const withPointer =
+      pointer &&
+      !pointerDown &&
+      !(keyboard && viewport.contains(document.activeElement));
+    // A key or a focus change outside the list is no reason to sample again.
+    // While its row slides, the same hold goes on, with its row on top.
+    if (
+      raised?.hasAttribute("data-moving") &&
+      withPointer &&
+      inBand(pointer) &&
+      viewport.scrollTop === scrollTop
+    )
+      return;
     const tracked =
       viewport.scrollTop === scrollTop
         ? anchors.find(({ painted }) => painted !== undefined)
@@ -408,9 +449,7 @@ export function sidebarScrollAnchor(
     // A drag owns the pointer, and its rows move on purpose. A row that holds
     // keyboard focus must not scroll away to keep the pointer's row in place.
     const hovered =
-      pointer &&
-      !pointerDown &&
-      !(keyboard && viewport.contains(document.activeElement))
+      pointer && withPointer
         ? capturePointerRows(viewport, pointer, top)
         : undefined;
     if (hovered) {
@@ -498,8 +537,6 @@ export function sidebarScrollAnchor(
   }
 
   function release() {
-    // A press that began on the held row must end on it.
-    if (pointerDown) return;
     raised?.removeAttribute("data-pointer-held");
     raised = undefined;
   }
@@ -543,6 +580,7 @@ export function sidebarScrollAnchor(
       // A single surviving sample far from view may have been promoted. Keep
       // the current scroll offset and sample the rows that remain nearby.
       if (primary.length === 1 && primary[0]?.outside) {
+        release();
         capture();
         return;
       }
@@ -619,6 +657,7 @@ export function sidebarScrollAnchor(
         return;
       }
     }
+    release();
     capture();
   }
 
@@ -626,7 +665,6 @@ export function sidebarScrollAnchor(
     cancelAnimationFrame(inputFrame);
     cancelAnimationFrame(pointerFrame);
     cancelAnimationFrame(slideFrame);
-    pointerDown = false;
     release();
     events.abort();
   }
