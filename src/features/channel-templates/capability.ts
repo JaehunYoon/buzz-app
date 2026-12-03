@@ -32,6 +32,20 @@ export type CanvasHistoryPage = {
   next: CanvasHistoryCursor | undefined;
 };
 
+export function canvasRestoredFrom(event: RelayEvent): Date | undefined {
+  const tag = event.tags.find(([name]) => name === "restored-from");
+  if (!tag || !/^[0-9a-f]{64}$/.test(tag[1] ?? "")) return undefined;
+  const timestamp = Number(tag[2]);
+  if (
+    !Number.isSafeInteger(timestamp) ||
+    timestamp <= 0 ||
+    timestamp > event.created_at
+  )
+    return undefined;
+  const date = new Date(timestamp * 1000);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
 export const selectedHead = (events: readonly RelayEvent[]) =>
   [...events].sort(
     (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
@@ -490,21 +504,28 @@ export function createChannelKit({
       content: string,
       expected: string | undefined,
       /** Partial editors retain approval; only a full-document save grants it. */
-      options?: { preserveApproval: boolean },
+      options?: { preserveApproval?: boolean; restoredFrom?: RelayEvent },
     ) {
       signal.throwIfAborted();
       if (!outbox?.supports(40100) || !canWrite(channel))
         throw new Error("Canvas writing is unavailable in this channel");
       if (new TextEncoder().encode(content).length > LIVE_CANVAS_BYTES)
         throw new Error(`Keep Canvas below ${LIVE_CANVAS_LIMIT}`);
+      const source = options?.restoredFrom;
+      if (
+        source &&
+        (!isChannelCanvas(source, channel) || source.content !== content)
+      )
+        throw new Error("Invalid Canvas revision");
       await ready;
       signal.throwIfAborted();
       return claimed(40100, channel, async () => {
         const head = await canvas.read(channel);
         if (head?.id !== expected) throw new CanvasConflictError();
         const unapproved =
-          options?.preserveApproval &&
-          (!head || !(await approvedCanvas(head, viewer)));
+          (source && !(await approvedCanvas(source, viewer))) ||
+          (options?.preserveApproval &&
+            (!head || !(await approvedCanvas(head, viewer))));
         signal.throwIfAborted();
         if (head && head.created_at >= Math.floor(Date.now() / 1000))
           throw new Error("Please wait a second before saving Canvas again");
@@ -516,6 +537,9 @@ export function createChannelKit({
             ["h", channel],
             ["expected-revision", expected ?? "none"],
             ...(unapproved ? [[CANVAS_INSTRUCTIONS, "unapproved"]] : []),
+            ...(source
+              ? [["restored-from", source.id, String(source.created_at)]]
+              : []),
           ],
         });
         await confirm(id);

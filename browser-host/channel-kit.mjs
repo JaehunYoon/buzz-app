@@ -96,20 +96,28 @@ export function validCanvas(event) {
     event.tags.filter((t) => t?.[0] === "h").length === 1 &&
     event.tags.filter((t) => t?.[0] === "expected-revision").length <= 1 &&
     event.tags.filter((t) => t?.[0] === "canvas-instructions").length <= 1 &&
+    event.tags.filter((t) => t?.[0] === "restored-from").length <= 1 &&
     event.tags.every(
       (t) =>
         Array.isArray(t) &&
-        t.length === 2 &&
-        (t[0] === "h"
-          ? /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(t[1])
-          : t[0] === "expected-revision"
-            ? typeof t[1] === "string" &&
-              (t[1] === "none" || /^[0-9a-f]{64}$/.test(t[1]))
-            : t[0] === "canvas-instructions"
-              ? t[1] === "unapproved"
-              : t[0] === "client-id" &&
-                typeof t[1] === "string" &&
-                t[1].length <= 128),
+        (t[0] === "restored-from"
+          ? t.length === 3 &&
+            typeof t[1] === "string" &&
+            /^[0-9a-f]{64}$/.test(t[1]) &&
+            typeof t[2] === "string" &&
+            /^[1-9][0-9]{0,12}$/.test(t[2]) &&
+            Number(t[2]) <= 8_640_000_000_000
+          : t.length === 2 &&
+            (t[0] === "h"
+              ? /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(t[1])
+              : t[0] === "expected-revision"
+                ? typeof t[1] === "string" &&
+                  (t[1] === "none" || /^[0-9a-f]{64}$/.test(t[1]))
+                : t[0] === "canvas-instructions"
+                  ? t[1] === "unapproved"
+                  : t[0] === "client-id" &&
+                    typeof t[1] === "string" &&
+                    t[1].length <= 128)),
     )
   );
 }

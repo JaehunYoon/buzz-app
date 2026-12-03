@@ -83,7 +83,11 @@ if that desktop app is up and running.
   with the thread closed. Calls and apps always open as tabs on the
   right.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
-  header. Use **Channel actions → View canvas** to start one.
+  header. Use **Channel actions → View canvas** to start one. Choose **Editing**
+  for formatting tools or **Markdown source** for direct Markdown editing.
+  Open the dropdown beside the mode selector to choose a saved version.
+  Review the changes and choose **Restore** to publish that version immediately.
+  The version you replaced stays in history.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in

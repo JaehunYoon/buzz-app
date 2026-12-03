@@ -517,7 +517,22 @@ fn valid_canvas(event: &EventTemplate) -> bool {
             .filter(|tag| tag.first().map(String::as_str) == Some("expected-revision"))
             .count()
             <= 1
+        && event
+            .tags
+            .iter()
+            .filter(|tag| tag.first().map(String::as_str) == Some("restored-from"))
+            .count()
+            <= 1
         && event.tags.iter().all(|tag| {
+            if tag.first().map(String::as_str) == Some("restored-from") {
+                return tag.len() == 3
+                    && hex_key(&tag[1])
+                    && !tag[2].starts_with('0')
+                    && tag[2].bytes().all(|b| b.is_ascii_digit())
+                    && tag[2]
+                        .parse::<u64>()
+                        .is_ok_and(|time| (1..=8_640_000_000_000).contains(&time));
+            }
             if tag.len() != 2 {
                 return false;
             }

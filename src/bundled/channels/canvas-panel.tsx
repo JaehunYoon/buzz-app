@@ -149,6 +149,7 @@ export function registerCanvas(ctx: Context) {
         readOnly={readOnly}
         canvas={state.session.canvas}
         profiles={state.session.profiles}
+        media={state.session.media}
         scope={state.scope}
         channelId={channelContext.channelId}
         openLink={openLink}

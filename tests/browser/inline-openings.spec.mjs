@@ -1,3 +1,4 @@
+import { chooseCanvasMode } from "./canvas-controls.mjs";
 import { test, expect } from "./fixture.mjs";
 import { activate, clickRow, frames, open, settle } from "./timeline.mjs";
 import { openPage } from "./navigation.mjs";
@@ -978,21 +979,38 @@ test.describe("Inline Canvas", () => {
     const sheet = titled(page, "Canvas");
     await expect(canvasButton).toHaveAttribute("aria-expanded", "true");
     await expect(sheet.getByRole("link", { name: "The thread" })).toBeVisible();
-    await sheet.getByRole("tab", { name: "Edit" }).click();
-    await sheet
-      .getByRole("textbox", { name: "Canvas Markdown" })
-      .fill("Local draft");
+    await chooseCanvasMode(sheet, "Editing");
+    const formatting = sheet.getByRole("group", {
+      name: "Document formatting",
+    });
+    await expect(formatting).toBeVisible();
+    await expect(
+      sheet.getByRole("button", { name: "Save Canvas" }),
+    ).toHaveCount(0);
+    const formatted = sheet.getByRole("textbox", { name: "Canvas body" });
+    await formatted.fill("Local draft");
+    await formatted.evaluate((element) => {
+      const selection = element.ownerDocument.getSelection();
+      selection.selectAllChildren(element);
+    });
+    await sheet.getByRole("button", { name: "Bold", exact: true }).click();
+    await expect(formatted.locator("strong")).toHaveText("Local draft");
+    const save = formatting.getByRole("button", { name: "Save Canvas" });
+    await expect(save).toBeEnabled();
+    await expect(save).toHaveText("Save");
     await sheet.getByRole("button", { name: "Move to side panel" }).click();
     await expect(
       side(page).getByRole("region", { name: "Channel Canvas", exact: true }),
     ).toBeVisible();
     await expect(side(page).getByRole("tab", { name: "Canvas" })).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
-    await side(page).getByRole("tab", { name: "Edit" }).click();
+    await chooseCanvasMode(side(page), "Editing");
     await expect(
-      side(page).getByRole("textbox", { name: "Canvas Markdown" }),
-    ).toHaveValue("Local draft");
-    await side(page).getByRole("tab", { name: "View" }).click();
+      side(page)
+        .getByRole("textbox", { name: "Canvas body" })
+        .locator("strong"),
+    ).toHaveText("Local draft");
+    await chooseCanvasMode(side(page), "Viewing");
     // The Canvas sits in the side pane, so its thread link opens there.
     await side(page)
       .getByRole("region", { name: "Channel Canvas", exact: true })

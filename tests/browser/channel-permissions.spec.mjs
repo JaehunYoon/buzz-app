@@ -1,3 +1,4 @@
+import { openCanvasSource } from "./canvas-controls.mjs";
 import { fileURLToPath } from "node:url";
 import { test, expect } from "./fixture.mjs";
 import { openPage } from "./navigation.mjs";
@@ -307,7 +308,7 @@ test("a joined guest can read and leave without receiving a composer or Join pro
   await expect(
     canvas.getByRole("article", { name: "Saved Canvas" }),
   ).toBeVisible();
-  await canvas.getByRole("tab", { name: "Edit", exact: true }).click();
+  await openCanvasSource(canvas);
   await expect(editor).toBeEnabled();
   await expect(editor).toHaveJSProperty("readOnly", true);
   await expect(

@@ -313,6 +313,34 @@ it("keeps drafts safe from stale Canvas, unresolved writes and access loss", asy
     content: "New",
   });
 });
+it("restores a Canvas as a new revision without approving inherited instructions", async () => {
+  const f = fixture();
+  const previous = signed(keypair(), {
+    kind: 40100,
+    tags: [["h", channel]],
+    content: "Earlier Canvas",
+    created_at: 100,
+  });
+  const current = signed(viewer, {
+    kind: 40100,
+    tags: [["h", channel]],
+    content: "Current Canvas",
+    created_at: 101,
+  });
+  f.events.push(previous, current);
+
+  const saved = await f.canvas.save(channel, previous.content, current.id, {
+    restoredFrom: previous,
+  });
+
+  expect(saved.pubkey).toBe(viewer.pubkey);
+  expect(saved.content).toBe(previous.content);
+  expect(saved.tags).toContainEqual(["restored-from", previous.id, "100"]);
+  expect(saved.tags).toContainEqual(["canvas-instructions", "unapproved"]);
+  expect(
+    (await f.canvas.history(channel)).revisions.map(({ id }) => id),
+  ).toEqual([saved.id, current.id, previous.id]);
+});
 it.each(["Canvas", "recipe"] as const)(
   "refuses a %s save in another window that loaded before this save began",
   async (target) => {
