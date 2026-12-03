@@ -6,7 +6,14 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { XIcon } from "../icons";
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useId,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type ReactElement,
+} from "react";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { IconButton } from "./IconButton";
 import { ScrollEdgeMaterial } from "./ScrollEdgeMaterial";
@@ -45,8 +52,12 @@ export type DialogProps = {
   headerActions?: ReactNode;
   /** Return true when an inner editor layer consumed Escape. */
   onEscape?: () => boolean;
-  placement?: "center" | "right";
+  placement?: "center" | "right" | "topbar";
+  /** A non-modal panel leaves the rest of the window interactive. */
+  modal?: boolean;
   dismissOnOutsideClick?: boolean;
+  /** A rendered trigger that shares this dialog’s activation and focus handling. */
+  trigger?: ReactElement;
   closeLabel?: string;
   /** Reserve viewport-capped space for changing content; scroll only the body. */
   height?: "content" | "stable" | "stable-tall";
@@ -56,6 +67,7 @@ export type DialogProps = {
   size?: "compact" | "default" | "wide" | "expanded";
   /** Keep frequent surfaces such as search palettes immediate. */
   motion?: "default" | "none";
+  revealOnOpen?: boolean;
   /** An addressable dialog: its own navigation visit, so Back closes it. */
   visit?: boolean;
   /** A pending operation can prevent all user dismissal paths. */
@@ -85,17 +97,21 @@ export function Dialog({
   headerActions,
   onEscape,
   placement = "center",
+  modal = true,
   dismissOnOutsideClick = true,
+  trigger,
   closeLabel = "Close",
   size = "default",
   visit = false,
   preventClose = false,
   motion = "default",
+  revealOnOpen = false,
   height = "content",
   bodyLayout = "flow",
   initialFocus,
   finalFocus,
 }: DialogProps) {
+  const triggerId = useId();
   const [instantClose, setInstantClose] = useState(false);
   const windowDrag = useModalWindowDrag();
   const detail = useRef<HTMLDivElement>(null);
@@ -230,6 +246,8 @@ export function Dialog({
   return (
     <BaseDialog.Root
       open={open}
+      modal={modal}
+      triggerId={trigger ? triggerId : undefined}
       onOpenChangeComplete={onOpenChangeComplete}
       disablePointerDismissal={!dismissOnOutsideClick}
       onOpenChange={(next, details) => {
@@ -249,25 +267,29 @@ export function Dialog({
         onOpenChange(next);
       }}
     >
+      {trigger && <BaseDialog.Trigger id={triggerId} render={trigger} />}
       <BaseDialog.Portal container={container}>
-        <BaseDialog.Backdrop
-          forceRender
-          onPointerDown={windowDrag.onPointerDown}
-          onPointerMove={windowDrag.onPointerMove}
-          onPointerUp={windowDrag.onPointerUp}
-          onPointerCancel={windowDrag.onPointerCancel}
-          onLostPointerCapture={windowDrag.onLostPointerCapture}
-          data-outside-dismissal={dismissOnOutsideClick || undefined}
-          data-placement={placement}
-          data-buzz-ui=""
-          data-motion={transition}
-          className="buzz-dialog-backdrop"
-        />
+        {modal && (
+          <BaseDialog.Backdrop
+            forceRender
+            onPointerDown={windowDrag.onPointerDown}
+            onPointerMove={windowDrag.onPointerMove}
+            onPointerUp={windowDrag.onPointerUp}
+            onPointerCancel={windowDrag.onPointerCancel}
+            onLostPointerCapture={windowDrag.onLostPointerCapture}
+            data-outside-dismissal={dismissOnOutsideClick || undefined}
+            data-placement={placement}
+            data-buzz-ui=""
+            data-motion={transition}
+            className="buzz-dialog-backdrop"
+          />
+        )}
         <BaseDialog.Popup
           data-buzz-ui=""
           className="buzz-dialog gap-0"
           data-placement={placement}
           data-presentation={presentation}
+          data-reveal-on-open={revealOnOpen || undefined}
           data-height={height}
           data-body-layout={bodyLayout}
           data-stepped={step ? "" : undefined}
@@ -276,7 +298,7 @@ export function Dialog({
           data-navigation-visit={visit ? "" : undefined}
           data-contained={container ? "" : undefined}
           data-motion={transition}
-          aria-modal="true"
+          aria-modal={modal || undefined}
           initialFocus={initialFocus}
           ref={focus.ref}
           finalFocus={focus.finalFocus}

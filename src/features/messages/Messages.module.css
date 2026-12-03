@@ -274,14 +274,16 @@
   flex: 1;
   min-width: 0;
 }
-/* Long bubbles stop 32px before the opposite avatar's visible inner edge.
-   Avatars sit space-1 from their body, including the wider timeline gutter. */
-.message:has(> .messageGutter) > .messageBody {
-  /* The rem-based clearance grows with enlarged text; keep a readable floor. */
-  max-width: max(
+.message,
+.askMessage {
+  /* Leave 32px before the opposite avatar, with a readable floor. */
+  --message-bubble-max-width: max(
     60%,
     calc(100% - 2 * var(--message-side-space) + var(--space-1) - var(--space-8))
   );
+}
+.message:has(> .messageGutter) > .messageBody {
+  max-width: var(--message-bubble-max-width);
 }
 .message[data-full-width] {
   width: 100%;
@@ -955,6 +957,65 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
    container with the replies, so they keep the editor's default cap. */
 .composer:not([data-thread]) {
   --composer-input-max-height: max(12rem, 50vh);
+}
+.composerContent[data-prompt-accessory] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-2);
+}
+.composerContent[data-prompt-accessory]
+  > :not(.composerInput, .composerPromptAccessory) {
+  grid-column: 1 / -1;
+}
+.composerPromptAccessory {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.composer[data-query-presentation] {
+  --composer-gap: var(--space-2);
+  width: 100%;
+  padding-block: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+[data-ask-chat-prompt] {
+  border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--surface-panel) 78%, transparent);
+  -webkit-backdrop-filter: blur(var(--blur-md));
+  backdrop-filter: blur(var(--blur-md));
+}
+[data-ask-chat-prompt] .composerContent[data-prompt-accessory] {
+  align-items: center;
+}
+.composer[data-query-presentation] .composerContent {
+  padding-block-start: 0;
+}
+.composer[data-query-presentation] .composerInput {
+  @apply text-body-lg;
+  /* Center the first line against the pickers, even as the prompt grows. */
+  --query-input-padding: max(
+    0px,
+    calc(
+      (
+        var(--size-control) -
+        var(--text-body-lg) *
+        var(--text-body-lg--line-height)
+      ) /
+      2
+    )
+  );
+  padding-block: var(--query-input-padding);
+}
+[data-ask-chat-prompt] .composer[data-query-presentation] .composerContent,
+[data-ask-chat-prompt] .composer[data-query-presentation] .composerInput {
+  padding-inline-start: 0;
+}
+[data-ask-chat-prompt] .composerInput [data-composer-input] {
+  padding-inline-start: var(--space-4);
 }
 .composer .composerInput [data-placeholder]::before {
   color: var(--text-metadata);
@@ -3320,6 +3381,18 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 .messageBubble > :is(.text, .plainText) {
   margin: 0;
+}
+.askMessage {
+  --message-side-space: calc(var(--size-control-sm) + var(--space-2));
+}
+.messageBubble[data-ask-message] {
+  max-width: var(--message-bubble-max-width);
+  --message-radius: var(--radius-panel);
+  padding: var(--space-3) var(--space-5);
+}
+.messageBubble[data-ask-message] > :is(.text, .plainText) {
+  font-size: var(--type-size-18);
+  line-height: var(--text-body-lg--line-height);
 }
 /* Links take the bubble's paired link ink; mentions keep their own tint. */
 .messageBubble .text a {

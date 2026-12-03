@@ -254,6 +254,12 @@ if that desktop app is up and running.
 
 ## Agents
 
+- Select your agent’s avatar next to Search to start a private Solo chat.
+  Switch agents inside the composer or pick a recent Ask chat to continue it in the panel.
+  Ask chats stay in the agent’s dropdown.
+  Drag a sidebar channel or chat icon, or a message’s Copy link button, into
+  the prompt to add its permalink. Drop the link onto the agent avatar to
+  open Ask with the permalink already in the draft.
 - **Create one** from **Agents → New agent**: pick a harness, a model and
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in

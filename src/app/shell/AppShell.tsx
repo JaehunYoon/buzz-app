@@ -40,6 +40,7 @@ import { CommunityShortcuts } from "./CommunityShortcuts";
 import { MarkAllReadShortcut } from "./MarkAllReadShortcut";
 import type { Appearance } from "../../shared/theme/service";
 import { PageSearch, type SearchServices } from "./PageSearch";
+import { AgentAsk } from "./AgentAsk";
 import { FindInPage } from "./FindInPage";
 import { BestieNavigationProvider } from "./BestieNavigation";
 import type { NavigationOpenOptions } from "../../features/navigation/controller";
@@ -156,6 +157,9 @@ function AppShellContent({
   const historyRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
+  const connection = useRelayConnection(communities.relay);
+  const canAsk = !!searchServices && connection.status === "ready";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Adding Ask changes the minimum Search group width, even if the header itself did not resize.
   useLayoutEffect(() => {
     const element = header.current;
     const history = historyRef.current;
@@ -199,14 +203,13 @@ function AppShellContent({
       observer.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [canAsk]);
   const fillsWorkspace = workspace || selected === "settings";
   const [creationContainer, setCreationContainer] =
     useState<HTMLDivElement | null>(null);
   const [creationOpen, setCreationOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const openSwitcher = useCallback(() => setSwitcherOpen(true), []);
-  const connection = useRelayConnection(communities.relay);
   const owner = navigationOwner(pages, selected);
   const hasNavigation =
     sidebarAvailable ?? legacySidebarAvailable(pages, selected);
@@ -368,6 +371,14 @@ function AppShellContent({
             onSelect={onSelect}
             services={searchServices}
           />
+          {canAsk && (
+            <AgentAsk
+              key={connection.scope}
+              session={connection.session}
+              navigation={searchServices.navigation}
+              extensions={searchServices.conversation}
+            />
+          )}
           <FindInPage shortcuts={searchServices?.shortcuts} />
         </div>
         <div
