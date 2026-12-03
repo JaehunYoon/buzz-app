@@ -30184,7 +30184,7 @@ describe("saved wakes", () => {
     },
   );
 
-  it("keeps a saved receipt across a crash mid-turn: delivered, never sent again, not interrupted", async () => {
+  it("keeps a saved receipt across a crash mid-turn, sends nothing again by itself, and shows its turn as unfinished, apart from interrupted wakes", async () => {
     const first = await start("keyed", memoryStorage(), async (d) => {
       if (await d.dispatching?.({ payload: "input" })) d.received?.();
       d.workingUntil(never());
@@ -30195,15 +30195,35 @@ describe("saved wakes", () => {
     const storage = crashed(first.storage);
     await first.ctx.fiber.dispose();
     const second = await start("keyed", storage);
-    await settle();
+    await vi.waitFor(() =>
+      expect(second.service.snapshot().interrupted.map((a) => a.name)).toEqual([
+        "Echo",
+      ]),
+    );
+    expect(second.service.interruptedWakes(bot)).toEqual([]);
+    const [unfinished] = second.service.unfinishedWakes(bot);
+    expect(unfinished).toMatchObject({
+      occurrence: "check:pr-1",
+      channel,
+      root: wake.root,
+    });
     await expect(second.plugin.agents.wake(bot, wake, guard)).resolves.toEqual({
       status: "delivered",
     });
+    await settle();
     expect(second.run).not.toHaveBeenCalled();
-    expect(second.service.snapshot().interrupted).toEqual([]);
-    await expect(wakeStates(second.storage)).resolves.toEqual([
-      { occurrence: "check:pr-1", state: "accepted" },
-    ]);
+    // An explicit retry is one new occurrence on the saved route.
+    await second.service.retryInterruptedWake(bot, unfinished?.id ?? "");
+    await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+    expect(second.run.mock.calls[0]?.[0].trigger).toMatchObject({
+      channel,
+      root: wake.root,
+      occurrence: "retry:check:pr-1",
+      retryOf: unfinished?.id,
+    });
+    await expect(wakeStates(second.storage)).resolves.toEqual(
+      expect.arrayContaining([{ occurrence: "check:pr-1", state: "accepted" }]),
+    );
     await second.ctx.fiber.dispose();
   });
 
@@ -30366,6 +30386,65 @@ describe("saved timer occurrences", () => {
     });
     await f.ctx.fiber.dispose();
   });
+
+  it.each(["the same holder", "a fresh process"] as const)(
+    "sends an occurrence whose save was kept but not acknowledged with its saved trigger and schedule, from %s",
+    async (path) => {
+      const base = memoryStorage();
+      let lost = true;
+      const store: AgentStore = {
+        ...base,
+        add: async (key, value) => {
+          const kept = await base.add(key, value);
+          if (
+            lost &&
+            key.startsWith(WAKE_PREFIX) &&
+            /:[0-9a-f]{64}$/.test(key)
+          ) {
+            lost = false;
+            throw new Error("The save's answer was lost");
+          }
+          return kept;
+        },
+      };
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const identities: AgentIdentity[] = [];
+      const first = await setup({ storage: store, identities });
+      await first.service.create({ type: "example/echo", name: "Echo" });
+      await first.service.save(bot, {
+        attention: {
+          "watch/tick": timer({ channel, max_occurrences: null }),
+        },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lost).toBe(false);
+      expect(first.run).not.toHaveBeenCalled();
+      const [saved] = await new WakeLedger(base).load(bot);
+      const record = saved?.record;
+      if (!record || !("timer" in record)) throw new Error("Expected a timer");
+      let f = first;
+      if (path === "a fresh process") {
+        const storage = crashed(base);
+        await first.ctx.fiber.dispose();
+        vi.advanceTimersByTime(20_000);
+        f = await setup({ storage, identities });
+        await vi.advanceTimersByTimeAsync(5_000);
+      } else await vi.advanceTimersByTimeAsync(20_000);
+      expect(f.run).toHaveBeenCalledOnce();
+      expect(f.run.mock.calls[0]?.[0].trigger).toMatchObject({
+        type: "attention",
+        channel,
+        topLevel: true,
+        id: record.anchor.id,
+        at: record.anchor.at,
+      });
+      expect(f.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+        used: 1,
+        nextDue: record.timer.nextDue,
+      });
+      await f.ctx.fiber.dispose();
+    },
+  );
 
   it("recovers an occurrence saved before its count, once, counting it once", async () => {
     const { store, base, when } = gated();

@@ -92,9 +92,14 @@ function InterruptedDetails({
     agent,
     turns: agents.interruptedTurns(agent),
     wakes: agents.interruptedWakes(agent.key),
+    unfinished: agents.unfinishedWakes(agent.key),
   }));
   const count = groups.reduce((sum, { turns }) => sum + turns.length, 0);
   const wakes = groups.reduce((sum, { wakes }) => sum + wakes.length, 0);
+  const unfinished = groups.reduce(
+    (sum, { unfinished }) => sum + unfinished.length,
+    0,
+  );
   return (
     <Accordion
       variant="activity"
@@ -106,6 +111,7 @@ function InterruptedDetails({
           title: [
             count && `${count} ${count === 1 ? "mention" : "mentions"}`,
             wakes && `${wakes} ${wakes === 1 ? "wake" : "wakes"}`,
+            unfinished && `${unfinished} delivered, turn unfinished`,
           ]
             .filter(Boolean)
             .join(", "),
@@ -116,7 +122,7 @@ function InterruptedDetails({
               tabIndex={0}
               className={`grid max-h-48 gap-3 overflow-y-auto ${styles.conversations}`}
             >
-              {groups.map(({ agent, turns, wakes }) => (
+              {groups.map(({ agent, turns, wakes, unfinished }) => (
                 <div key={agent.key} className="grid gap-2">
                   {interrupted.length > 1 && (
                     <h4 className="m-0 text-label-sm text-subtle">
@@ -126,7 +132,8 @@ function InterruptedDetails({
                   <ul className="m-0 grid list-none gap-2 p-0">
                     {[
                       ...conversations(turns, read[agent.key]),
-                      ...wakes.map(wakeRow),
+                      ...wakes.map((wake) => wakeRow(wake)),
+                      ...unfinished.map((wake) => wakeRow(wake, true)),
                     ].map((row) => (
                       <li key={row.key} className="min-w-0">
                         <div className="truncate text-label-sm">
@@ -148,13 +155,16 @@ function InterruptedDetails({
   );
 }
 
-/** A wake a crash left handing over: Resume sends it again as a new one. */
-const wakeRow = (wake: InterruptedWake) => ({
+/** A wake a crash left handing over, which Resume sends again as a new
+ * one, or one it was delivered whose turn the crash left unfinished. */
+const wakeRow = (wake: InterruptedWake, delivered = false) => ({
   key: wake.id,
   channel: wake.plugin
     ? `Wake from ${wake.plugin}`
     : `Timer ${wake.timer?.replace(/^watch\//, "") ?? ""}`,
-  place: "It may not have reached the agent",
+  place: delivered
+    ? "Delivered, turn unfinished"
+    : "It may not have reached the agent",
 });
 
 /** One row per conversation once its mentions are read; until then, or when

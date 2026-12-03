@@ -2282,6 +2282,11 @@ export type Agents = {
   /** The saved wakes a crash left an `interrupted` agent handing over, which
    * Resume retries, each as one new occurrence, and Don't resume forgets. */
   interruptedWakes(key: AgentKey): readonly InterruptedWake[];
+  /** The saved wakes an `interrupted` agent was delivered whose turns a
+   * crash left unfinished. They are never sent again by themselves; Resume
+   * and Don't resume clear them, and `retryInterruptedWake` may retry one
+   * as a new linked occurrence. */
+  unfinishedWakes(key: AgentKey): readonly InterruptedWake[];
   /** Reads an `interrupted` agent's mentions from the relay, as Resume reads
    * them. Resume reads them again, so what it finds can differ. */
   readInterrupted(agent: Agent, signal: AbortSignal): Promise<RelayEvent[]>;
@@ -5660,6 +5665,8 @@ export class AgentsService extends Service implements Agents {
    * retry or forget. */
   interruptedWakes = (key: AgentKey): readonly InterruptedWake[] =>
     runnersOf(this).runs(key) ? runnersOf(this).interruptedWakes(key) : [];
+  unfinishedWakes = (key: AgentKey): readonly InterruptedWake[] =>
+    runnersOf(this).runs(key) ? runnersOf(this).unfinishedWakes(key) : [];
   /** The owner's explicit retry of an interrupted wake: one new occurrence,
    * sent to the same conversation and linked to the original. */
   async retryInterruptedWake(key: AgentKey, id: string) {

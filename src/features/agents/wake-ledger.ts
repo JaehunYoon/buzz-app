@@ -94,9 +94,11 @@ export type WakeEntry = Readonly<{
   claim?: Claim;
   outcome?: Outcome;
   done?: true;
+  /** A crash left its turn unfinished after its receipt was saved. */
+  left?: Readonly<{ at: number; dismissed?: true }>;
 }>;
 
-const PARTS = ["claim", "outcome", "done"] as const;
+const PARTS = ["claim", "outcome", "done", "left"] as const;
 type Part = (typeof PARTS)[number];
 
 /** The occurrence's id: for a plugin's, also the trigger id its wake keeps. */
@@ -405,9 +407,19 @@ export class WakeLedger {
   complete(agent: AgentKey, id: string) {
     return this.add(agent, id, "done", { at: Date.now() });
   }
+  /** Marks a delivered occurrence whose turn a crash left unfinished. */
+  leave(agent: AgentKey, id: string) {
+    return this.add(agent, id, "left", { at: Date.now() });
+  }
   /** The owner chose not to retry an interrupted occurrence. */
   async dismiss(agent: AgentKey, id: string) {
     const entry = this.entry(agent, id);
+    if (entry?.left && !entry.done) {
+      const left = { ...entry.left, dismissed: true as const };
+      await this.storage.set(keyOf(agent, id, "left"), JSON.stringify(left));
+      this.put(agent, { ...entry, left });
+      return;
+    }
     if (entry?.outcome?.state !== "interrupted") return;
     const outcome = { ...entry.outcome, dismissed: true as const };
     await this.storage.set(
@@ -418,14 +430,29 @@ export class WakeLedger {
   }
   /** Interrupted occurrences the owner has neither retried nor dismissed. */
   interrupted(agent: AgentKey): readonly WakeEntry[] {
+    return this.unsettled(
+      agent,
+      (entry) =>
+        entry.outcome?.state === "interrupted" && !entry.outcome.dismissed,
+    );
+  }
+  /** Delivered occurrences whose turn a crash left unfinished, until the
+   * owner has seen them or retried them. */
+  unfinished(agent: AgentKey): readonly WakeEntry[] {
+    return this.unsettled(
+      agent,
+      (entry) =>
+        entry.outcome?.state === "accepted" &&
+        !entry.done &&
+        !!entry.left &&
+        !entry.left.dismissed,
+    );
+  }
+  private unsettled(agent: AgentKey, shown: (entry: WakeEntry) => boolean) {
     const entries = this.list(agent);
     const retried = new Set(entries.map((entry) => entry.record?.retryOf));
     return entries.filter(
-      (entry) =>
-        entry.record &&
-        entry.outcome?.state === "interrupted" &&
-        !entry.outcome.dismissed &&
-        !retried.has(entry.id),
+      (entry) => entry.record && !retried.has(entry.id) && shown(entry),
     );
   }
   /** Forgets terminal occurrences older than a week. */

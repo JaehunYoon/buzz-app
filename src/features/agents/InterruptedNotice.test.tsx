@@ -50,6 +50,7 @@ function fake(
     dismissInterrupted: vi.fn(forget),
     interruptedTurns: (agent: Agent) => turns[agent.key] ?? [],
     interruptedWakes: () => [],
+    unfinishedWakes: () => [],
     readInterrupted: vi.fn(read),
   };
   render(

@@ -400,6 +400,25 @@ function conversationWake(
     ...anchor,
   };
 }
+/** Saved wakes as the owner is shown them. */
+const shownWakes = (
+  entries: readonly WakeEntry[],
+): readonly InterruptedWake[] =>
+  entries.flatMap(({ id, record }) =>
+    record
+      ? [
+          {
+            id,
+            occurrence: record.occurrence,
+            ...("plugin" in record
+              ? { plugin: record.plugin }
+              : { timer: record.timer.slug }),
+            ...(record.route.channel ? { channel: record.route.channel } : {}),
+            ...(record.route.root ? { root: record.route.root } : {}),
+          },
+        ]
+      : [],
+  );
 const channelOf = (event: RelayEvent) =>
   event.tags.find(([key]) => key === "h")?.[1];
 /** The key of the catch-up stream that `trigger`'s event is in. */
@@ -1047,30 +1066,21 @@ export class AgentRunners {
     return new Set([
       ...Object.keys(this.left).filter((key) => !this.resuming.has(key)),
       ...[...this.runners.keys()].filter(
-        (key) => this.host.wakes.interrupted(key).length,
+        (key) =>
+          this.host.wakes.interrupted(key).length +
+          this.host.wakes.unfinished(key).length,
       ),
     ]);
   }
   /** The saved wakes a crash interrupted for `key`, until the owner retries
    * or forgets them. */
   interruptedWakes(key: AgentKey): readonly InterruptedWake[] {
-    return this.host.wakes.interrupted(key).flatMap(({ id, record }) =>
-      record
-        ? [
-            {
-              id,
-              occurrence: record.occurrence,
-              ...("plugin" in record
-                ? { plugin: record.plugin }
-                : { timer: record.timer.slug }),
-              ...(record.route.channel
-                ? { channel: record.route.channel }
-                : {}),
-              ...(record.route.root ? { root: record.route.root } : {}),
-            },
-          ]
-        : [],
-    );
+    return shownWakes(this.host.wakes.interrupted(key));
+  }
+  /** The saved wakes `key` was delivered whose turns a crash left
+   * unfinished: never sent again by themselves. */
+  unfinishedWakes(key: AgentKey): readonly InterruptedWake[] {
+    return shownWakes(this.host.wakes.unfinished(key));
   }
   /** The owner's retry of an interrupted wake: one new occurrence, derived
    * from it so asking again is the same retry, to the same conversation. */
@@ -1079,9 +1089,10 @@ export class AgentRunners {
     const agent = this.host.ready(key);
     if (!runner || !agent || !this.runs(key))
       throw new Error("This copy of Buzz does not run that agent");
-    const record = this.host.wakes
-      .interrupted(key)
-      .find((entry) => entry.id === id)?.record;
+    const record = [
+      ...this.host.wakes.interrupted(key),
+      ...this.host.wakes.unfinished(key),
+    ].find((entry) => entry.id === id)?.record;
     if (!record)
       throw new Error("That wake is not interrupted, or was retried");
     const prepared = await this.host.wakes.prepare({
@@ -1104,6 +1115,8 @@ export class AgentRunners {
    * its community is connected. */
   resumeInterrupted(keys: readonly AgentKey[]) {
     for (const key of keys) {
+      // A delivered wake's unfinished turn is only shown; Resume clears it.
+      this.forgetWakes(key, this.host.wakes.unfinished(key));
       for (const { id } of this.host.wakes.interrupted(key))
         void this.retryWake(key, id).catch((error) =>
           console.warn("An interrupted wake was not retried", error),
@@ -1116,15 +1129,21 @@ export class AgentRunners {
     }
     for (const runner of this.runners.values()) this.resumeTurns(runner);
   }
+  private forgetWakes(key: AgentKey, entries: readonly WakeEntry[]) {
+    if (!this.runs(key)) return;
+    for (const { id } of entries)
+      void this.host.wakes.dismiss(key, id).then(
+        () => this.host.interrupted.changed(),
+        (error) => console.warn("A saved wake was kept", error),
+      );
+  }
   /** Forgets the turns the app left `keys` working on last time. */
   dismissInterrupted(keys: readonly AgentKey[]) {
     for (const key of keys) {
-      if (this.runs(key))
-        for (const { id } of this.host.wakes.interrupted(key))
-          void this.host.wakes.dismiss(key, id).then(
-            () => this.host.interrupted.changed(),
-            (error) => console.warn("An interrupted wake was kept", error),
-          );
+      this.forgetWakes(key, [
+        ...this.host.wakes.interrupted(key),
+        ...this.host.wakes.unfinished(key),
+      ]);
       const { [key]: turns, ...rest } = this.left;
       if (!turns || !this.runs(key)) continue;
       const agent = this.host.agent(key);
@@ -3619,6 +3638,21 @@ export class AgentRunners {
       );
       return false;
     }
+    const saved = "conflict" in prepared ? undefined : prepared.entry;
+    const record = saved?.record;
+    if (
+      saved &&
+      record &&
+      record.anchor.id !== due.record.anchor.id &&
+      "timer" in record
+    ) {
+      // Saved before, its answer lost: the saved occurrence is the one that
+      // runs, with its own trigger and schedule, as a recovered one does.
+      const { [record.timer.slug]: _, ...others } = progress;
+      if (Object.keys(others).length) this.host.progress(agent.key, others);
+      if (stateOf(saved) === "prepared") this.redispatch(runner, agent, saved);
+      return true;
+    }
     this.host.progress(agent.key, progress);
     if (!("conflict" in prepared) && stateOf(prepared.entry) === "prepared")
       this.queueSaved(runner, {
@@ -3628,7 +3662,8 @@ export class AgentRunners {
     return true;
   }
   /** Settles `runner`'s saved wakes once this copy holds it: one a crash
-   * left handing over is interrupted, and one never handed over is sent. */
+   * left handing over is interrupted, one it left delivered but its turn
+   * unfinished is shown as such, and one never handed over is sent. */
   private async recoverWakes(runner: Runner, agent: Agent) {
     const { wakes } = this.host;
     const entries = await wakes.load(runner.key);
@@ -3637,6 +3672,7 @@ export class AgentRunners {
       if (this.inflight.has(entry.id) || wakes.mine(entry.id)) continue;
       const state = stateOf(entry);
       if (state === "dispatching") await wakes.interrupt(runner.key, entry.id);
+      else if (state === "accepted") await wakes.leave(runner.key, entry.id);
       else if (state === "prepared") this.redispatch(runner, agent, entry);
     }
     await wakes.prune(runner.key);
