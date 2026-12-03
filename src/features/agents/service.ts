@@ -10037,9 +10037,16 @@ export class AgentsService extends Service implements Agents {
         );
       // Its runtime keeps running the set it read back until its own first
       // sync, so nothing is held or dropped across the switch. A repair
-      // switches nothing: the running read finds the channel again itself.
-      if (saved.attentionStorage !== "relay")
-        this.attentionVerified.set(key, outcome.set);
+      // starts a new read the same way: the running one may follow a
+      // deleted channel, or none, until its backoff ends.
+      this.attentionVerified.set(key, outcome.set);
+      const running = this.relayAttention.get(key);
+      if (running) {
+        running.relay.dispose();
+        this.relayAttention.delete(key);
+        this.attentionLive.delete(key);
+        this.attentionWritten.delete(key);
+      }
       this.attentionMoved.set(
         key,
         Object.fromEntries(

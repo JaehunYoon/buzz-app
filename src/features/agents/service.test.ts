@@ -21255,11 +21255,12 @@ it("a repeated move of an agent already moved leaves its channel's roster alone"
     migrated: true,
   });
   expect(f.roster()).toContain(bot);
-  // The relay's roster event for the add: its read finds the channel again.
-  f.members(f.roster());
+  // Its read starts again from the set the move read back, without waiting
+  // for the relay's roster event or its backoff.
   await vi.waitFor(() =>
     expect(f.service.find(bot)?.attentionProblem).toBeUndefined(),
   );
+  expect(f.service.find(bot)?.attentionEnabled).toBe(true);
 });
 
 it("a first move creates the attention channel as its owner, without the agent", async () => {
