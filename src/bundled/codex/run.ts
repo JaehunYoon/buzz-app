@@ -22,6 +22,7 @@ export const codexRun = (
   | "invocationRouting"
   | "supportsGuardedWake"
   | "supportsKeyedWake"
+  | "interruptedWakes"
   | "sessionControls"
   | "run"
   | "runOnce"
@@ -33,6 +34,10 @@ export const codexRun = (
 > => ({
   supportsGuardedWake: true,
   supportsKeyedWake: true,
+  interruptedWakes: {
+    list: (agent) => runtime.interruptedWakes(agent),
+    retry: (agent, id) => runtime.retryInterrupted(agent, id),
+  },
   sessionAdmission: true,
   invocationRouting: true,
   models: (agent) => runtime.preview(agent),

@@ -727,7 +727,9 @@ export type AgentWake = Readonly<{
    * restart. It is only ever sent keyed: to an agent whose type cannot do
    * that, it drops as `unsupported` and stays the plugin's to retry. A drop as
    * `conflict` is permanent: the occurrence was never delivered and cannot
-   * be, so stop retrying it and tell the owner. */
+   * be, so stop retrying it and tell the owner. A drop as `interrupted` is
+   * also terminal: a crash left it unknown whether the model got the input,
+   * and only the owner can choose to retry it, as a new occurrence. */
   occurrence?: string;
 }>;
 /** The conversation a self-handoff came from: no channel for a watch's or
@@ -994,12 +996,27 @@ export type ConversationWake = Readonly<
     at: number;
     /** The wake names an occurrence, which its `id` derives from. */
     keyed?: true;
+    occurrence?: string;
+    /** The owner retried an interrupted wake: this is its new occurrence, and
+     * this the id of the one it retries, whose saved route it keeps. */
+    retryOf?: string;
   } & (
     | { type: "plugin"; plugin: string }
     | { type: "plugin"; from: HandoffSource }
     | { type: "attention" }
   )
 >;
+/** A keyed wake whose dispatch a crash left uncertain, as the owner is shown it. */
+export type InterruptedWake = Readonly<{
+  /** The wake's id, to `retry` it by. */
+  id: string;
+  occurrence?: string;
+  plugin?: string;
+  channel: string;
+  root?: string;
+  /** The id of the wake the owner retried it as, once they have. */
+  retriedAs?: string;
+}>;
 export type Trigger =
   /** Directly addressed: a chat message that mentions the agent. `resumed`
    * when its turn was working as the app closed or reloaded, which stopped it
@@ -1164,9 +1181,16 @@ export type Delivery<Config = unknown> = Readonly<{
    * plugin keeps the occurrence to retry. `unsupported`: the recipient was sent
    * nothing; `pending`: it was admitted but is not yet running; `unavailable`:
    * the outcome is unknown; `conflict`: its key can never settle (it belongs
-   * to another thread or other input), so it is never sent again. */
+   * to another thread or other input), so it is never sent again;
+   * `interrupted`: a crash left it unknown whether the model got it, so it is
+   * never sent again by itself and only the owner's retry sends it anew. */
   dropWake?(
-    reason: "unsupported" | "pending" | "unavailable" | "conflict",
+    reason:
+      | "unsupported"
+      | "pending"
+      | "unavailable"
+      | "conflict"
+      | "interrupted",
   ): void;
   /** A newer acknowledged request owns this turn's activity; hide this message's
    * bubble without claiming success or changing the execution outcome. */
@@ -1318,6 +1342,17 @@ export type AgentType<Config = unknown> = {
    * proof of that, resolves it through `Delivery.accepted` only on a receipt
    * that shows it running, and otherwise calls `Delivery.dropWake`. */
   readonly supportsKeyedWake?: true;
+  /** Keyed wakes whose input may or may not have reached the model before a
+   * crash. Each is settled as interrupted and never sent again by itself;
+   * only the owner's `retry` sends it as a new occurrence to its saved route,
+   * which this resolves to the wake to deliver. */
+  readonly interruptedWakes?: Readonly<{
+    list(agent: AgentKey): Promise<readonly InterruptedWake[]>;
+    retry(
+      agent: AgentKey,
+      id: string,
+    ): Promise<Extract<Trigger, { type: "plugin" }> | undefined>;
+  }>;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -2194,7 +2229,8 @@ export type Agents = {
             | "refused"
             | "unsupported"
             | "pending"
-            | "conflict";
+            | "conflict"
+            | "interrupted";
         }
     >
   >;
@@ -5605,8 +5641,28 @@ export class AgentsService extends Service implements Agents {
           )
         : bytesToHex(crypto.getRandomValues(new Uint8Array(32))),
       at: Date.now(),
-      ...(keyed ? { keyed: true as const } : {}),
+      ...(keyed ? { keyed: true as const, occurrence } : {}),
     };
+  }
+  /** Interrupted keyed wakes of `key`'s agent, for the owner to retry. */
+  async interruptedWakes(key: AgentKey): Promise<readonly InterruptedWake[]> {
+    const agent = this.ready(key);
+    const hooks =
+      agent &&
+      this.types().find((kind) => kind.key === agent.type)?.interruptedWakes;
+    return hooks ? hooks.list(key) : [];
+  }
+  /** The owner's explicit retry of an interrupted wake: a new occurrence, sent
+   * to the same saved route and linked to the original. */
+  async retryInterruptedWake(key: AgentKey, id: string) {
+    const agent = this.ready(key);
+    const hooks =
+      agent &&
+      this.types().find((kind) => kind.key === agent.type)?.interruptedWakes;
+    if (!hooks) throw new Error("This agent has no interrupted wakes");
+    const wake = await hooks.retry(key, id);
+    if (!wake) throw new Error("That wake is not interrupted, or was retried");
+    this.runners.wakeIn(key, wake);
   }
   snapshot = () => this.state;
   subscribeSteps = (agent: AgentKey, listener: () => void) => {

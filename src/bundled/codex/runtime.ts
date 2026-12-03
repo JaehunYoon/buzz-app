@@ -11,10 +11,13 @@ import {
   rememberCommunitySource,
   sessionSource,
 } from "../../features/agent-harness/session-scope";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "nostr-tools/utils";
 import { openVoice } from "./voice";
 import {
   type KeyedSend,
   keyedRecord,
+  keyedRecords,
   keyedStoreKey,
   sendKeyed,
   wakeKey,
@@ -78,6 +81,7 @@ import type {
   AgentVoiceConnection,
   Agents,
   Delivery,
+  InterruptedWake,
   Models,
   StandaloneTurn,
   TurnResult,
@@ -4545,10 +4549,26 @@ export class CodexRuntime {
     key: string,
     send: KeyedSend,
   ) {
+    const { wake } = request;
     const { outcome, response } = await sendKeyed<T>({
       rpc,
       key,
-      send,
+      send: {
+        ...send,
+        ...(wake
+          ? {
+              wake: {
+                channel: wake.channel,
+                ...(wake.root ? { root: wake.root } : {}),
+                ...(wake.topLevel ? { topLevel: wake.topLevel } : {}),
+                text: wake.text,
+                ...(wake.occurrence ? { occurrence: wake.occurrence } : {}),
+                ...("plugin" in wake ? { plugin: wake.plugin } : {}),
+              },
+            }
+          : {}),
+        ...(wake?.retryOf ? { retryOf: `buzz-wake:${wake.retryOf}` } : {}),
+      },
       store: this.storage,
       storeKey: keyedStoreKey(request.agent.key, key),
     });
@@ -4562,8 +4582,71 @@ export class CodexRuntime {
         sessionKey,
         new KeyedConflict(outcome.detail ?? "The wake's key conflicts"),
       );
-    else request.dropWake?.(outcome.reason);
+    else if (outcome.reason === "interrupted") {
+      request.dropWake?.("interrupted");
+      this.status(
+        request.agent.key,
+        sessionKey,
+        "Interrupted, retry?",
+        "A crash left it unknown whether the model received a plugin's wake. It will not be sent again unless you retry it.",
+      );
+    } else request.dropWake?.(outcome.reason);
     return undefined;
+  }
+  /** The keyed wakes a crash interrupted, for the owner to retry. */
+  async interruptedWakes(agent: AgentKey): Promise<InterruptedWake[]> {
+    const records = await keyedRecords(this.storage, agent);
+    const retried = new Map(
+      records.flatMap(([key, record]) =>
+        record.retryOf
+          ? [[record.retryOf, key.replace(/^buzz-wake:/, "")] as const]
+          : [],
+      ),
+    );
+    return records.flatMap(([key, record]) => {
+      const retriedAs = retried.get(key);
+      return record.interrupted && record.wake
+        ? [
+            {
+              id: key.replace(/^buzz-wake:/, ""),
+              channel: record.wake.channel,
+              ...(record.wake.root ? { root: record.wake.root } : {}),
+              ...(record.wake.occurrence
+                ? { occurrence: record.wake.occurrence }
+                : {}),
+              ...(record.wake.plugin ? { plugin: record.wake.plugin } : {}),
+              ...(retriedAs ? { retriedAs } : {}),
+            },
+          ]
+        : [];
+    });
+  }
+  /** The owner's retry of an interrupted wake: the same wake under a new key
+   * that is derived from the old one, so asking twice is one retry. It keeps
+   * the saved route, and its record names the wake it retries. */
+  async retryInterrupted(agent: AgentKey, id: string) {
+    const record = await keyedRecord(
+      this.storage,
+      keyedStoreKey(agent, `buzz-wake:${id}`),
+    );
+    const { wake } = record ?? {};
+    if (!record?.interrupted || !wake?.plugin) return undefined;
+    const retry = bytesToHex(
+      sha256(new TextEncoder().encode(`buzz-wake-retry:${id}`)),
+    );
+    return {
+      type: "plugin" as const,
+      plugin: wake.plugin,
+      channel: wake.channel,
+      ...(wake.root ? { root: wake.root } : {}),
+      ...(wake.topLevel ? { topLevel: wake.topLevel } : {}),
+      text: wake.text,
+      id: retry,
+      at: Date.now(),
+      keyed: true as const,
+      occurrence: `${wake.occurrence ?? id}:retry`,
+      retryOf: id,
+    };
   }
   /** Drops a keyed wake: a conflict is permanent and shown to the owner, any
    * other failure leaves its outcome unknown and the wake retryable. */
@@ -4653,9 +4736,14 @@ export class CodexRuntime {
     const saved = entry.saved[key];
     const existing = resumable(saved, agent.protection);
     const wakeId = wakeKey(request.wake);
+    const routeOf = async (key: string) =>
+      (await keyedRecord(this.storage, keyedStoreKey(agent.key, key)))?.routing
+        .threadId;
     const claimed = wakeId
-      ? (await keyedRecord(this.storage, keyedStoreKey(agent.key, wakeId)))
-          ?.routing.threadId
+      ? ((await routeOf(wakeId)) ??
+        (request.wake?.retryOf
+          ? await routeOf(`buzz-wake:${request.wake.retryOf}`)
+          : undefined))
       : undefined;
     const claimLost = () =>
       new KeyedConflict(

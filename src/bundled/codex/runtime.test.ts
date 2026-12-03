@@ -165,7 +165,7 @@ function keyedPeer(
   const admitted = new Map<string, Record<string, unknown>>();
   return {
     capabilities,
-    disposition: "started" as "started" | "pending",
+    disposition: "started" as "started" | "pending" | "interrupted",
     loseReply: false,
     refuse: undefined as string | undefined,
     receipt: "matching" as "matching" | "missing" | "foreign",
@@ -189,8 +189,15 @@ function keyedPeer(
         turnId,
         itemId: `item-${admitted.size + 1}`,
         admittedDisposition: disposition,
-        disposition: pending ? "pending" : disposition,
+        disposition: pending
+          ? "pending"
+          : this.disposition === "interrupted"
+            ? "interrupted"
+            : disposition,
         deduplicated: false,
+        ...(this.disposition === "interrupted"
+          ? { dispatchUncertain: true }
+          : {}),
         ...(pending ? {} : { executionTurnId: turnId }),
       };
       admitted.set(key, receipt);
@@ -4915,7 +4922,7 @@ describe("keyed plugin wakes", () => {
     if (base.trigger.type !== "plugin") throw new Error("Expected a wake");
     const delivery: Delivery = {
       ...base,
-      trigger: { ...base.trigger, id, keyed: true },
+      trigger: { ...base.trigger, id, keyed: true, occurrence: "check:pr-1" },
       accepted,
       dropWake,
     };
@@ -5183,6 +5190,65 @@ describe("keyed plugin wakes", () => {
     expect(peer.inputs).toHaveLength(1);
     // Only the owner's own mention, which carries no key.
     expect(peer.unkeyed).toEqual(["turn/start"]);
+  });
+
+  it("settles an interrupted receipt as terminal, shows it to the owner, and retries it only as a new occurrence", async () => {
+    peer = keyedPeer();
+    peer.disposition = "interrupted";
+    const f = fixture();
+    const first = keyed(f);
+    await f.runtime.run(first.delivery);
+    await vi.waitFor(() =>
+      expect(first.dropWake).toHaveBeenCalledWith("interrupted"),
+    );
+    expect(first.accepted).not.toHaveBeenCalled();
+    expect(f.runtime.sessions(pubkey).map((view) => view.status)).toContain(
+      "Interrupted, retry?",
+    );
+    const sent = wakes(f);
+    expect(sent).toHaveLength(1);
+    const again = keyed(f);
+    await f.runtime.run(again.delivery);
+    await vi.waitFor(() =>
+      expect(again.dropWake).toHaveBeenCalledWith("interrupted"),
+    );
+    expect(wakes(f)).toEqual(sent);
+    expect(await f.runtime.interruptedWakes(pubkey)).toEqual([
+      {
+        id: WAKE_ID,
+        channel: "channel",
+        root,
+        occurrence: "check:pr-1",
+        plugin: "github",
+      },
+    ]);
+
+    peer.disposition = "started";
+    const retry = await f.runtime.retryInterrupted(pubkey, WAKE_ID);
+    expect(retry).toMatchObject({
+      keyed: true,
+      retryOf: WAKE_ID,
+      occurrence: "check:pr-1:retry",
+      text: "CI failed: lint",
+    });
+    expect(retry?.id).not.toBe(WAKE_ID);
+    const accepted = vi.fn();
+    await f.runtime.run({
+      ...first.delivery,
+      trigger: retry as never,
+      accepted,
+    });
+    await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+    const [original, retried] = wakes(f);
+    expect(retried?.idempotencyKey).toBe(`buzz-wake:${retry?.id}`);
+    expect(retried?.threadId).toBe(original?.threadId);
+    expect(peer.inputs).toHaveLength(2);
+    expect(await f.runtime.interruptedWakes(pubkey)).toMatchObject([
+      { id: WAKE_ID, retriedAs: retry?.id },
+    ]);
+    expect(await f.runtime.retryInterrupted(pubkey, "f".repeat(64))).toBe(
+      undefined,
+    );
   });
 
   it("sends two occurrences under two keys", async () => {

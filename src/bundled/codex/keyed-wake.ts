@@ -8,6 +8,17 @@ export type KeyedRpc = {
 /** What a keyed wake sends: the method, where it goes, and the input with its
  * settings. */
 export type KeyedSend = Readonly<{
+  /** The wake it delivers, kept so an interrupted one can be retried. */
+  wake?: Readonly<{
+    channel: string;
+    root?: string;
+    topLevel?: true;
+    text: string;
+    occurrence?: string;
+    plugin?: string;
+  }>;
+  /** The key of the interrupted wake this one retries, whose route it keeps. */
+  retryOf?: string;
   method: KeyedMethod;
   routing: Readonly<{ threadId: string } & Record<string, unknown>>;
   payload: Readonly<{
@@ -23,6 +34,8 @@ export type KeyedRecord = KeyedSend &
   Readonly<{
     receipt?: Readonly<{ turnId: string; itemId: string }>;
     conflict?: string;
+    /** Codex settled it as interrupted with its dispatch uncertain. */
+    interrupted?: true;
   }>;
 
 export type KeyedStore = {
@@ -32,7 +45,12 @@ export type KeyedStore = {
   set(key: string, value: string | null): Promise<void>;
 };
 
-export type KeyedDrop = "unsupported" | "pending" | "unavailable" | "conflict";
+export type KeyedDrop =
+  | "unsupported"
+  | "pending"
+  | "unavailable"
+  | "conflict"
+  | "interrupted";
 export type KeyedOutcome =
   | Readonly<{ status: "delivered" }>
   | Readonly<{ status: "dropped"; reason: KeyedDrop; detail?: string }>;
@@ -76,6 +94,18 @@ const conflict = (detail: string): KeyedOutcome => ({
   detail,
 });
 
+/** The saved records of `agent`'s keyed wakes, by key. */
+export async function keyedRecords(
+  store: KeyedStore & { scan(prefix: string): Promise<Record<string, string>> },
+  agent: string,
+) {
+  const prefix = keyedStoreKey(agent, "");
+  return Object.entries(await store.scan(prefix)).map(
+    ([name, text]) =>
+      [name.slice(prefix.length), JSON.parse(text) as KeyedRecord] as const,
+  );
+}
+
 /** Sends one keyed `turn/start` or `turn/steer` and settles it from Codex's
  * receipt alone.
  *
@@ -84,7 +114,10 @@ const conflict = (detail: string): KeyedOutcome => ({
  * steered into a turn. Unsupported, pending and every unknown outcome stay
  * retryable; a key Codex says belongs to another thread, or was used with
  * other input, or whose receipt contradicts the record, is a conflict and is
- * never sent again. A recipient that does not offer keyed admission for the
+ * never sent again. A receipt Codex settles as interrupted, or marks
+ * `dispatchUncertain`, is saved and is never delivered nor sent again by
+ * itself: only a new key, by the owner's explicit retry, sends it anew. A
+ * recipient that does not offer keyed admission for the
  * method is sent nothing: there is no unkeyed fallback. A transport or Codex
  * error rejects, and the same key stays safe to retry. */
 export async function sendKeyed<T>(options: {
@@ -97,6 +130,8 @@ export async function sendKeyed<T>(options: {
   const { rpc, key, store, storeKey } = options;
   let kept = await keyedRecord(store, storeKey);
   if (kept?.conflict) return { outcome: conflict(kept.conflict) };
+  if (kept?.interrupted)
+    return { outcome: { status: "dropped", reason: "interrupted" } };
   if (kept && kept.routing.threadId !== options.send.routing.threadId)
     return {
       outcome: conflict(
@@ -147,14 +182,22 @@ export async function sendKeyed<T>(options: {
         record.receipt.turnId !== receipt.turnId))
   )
     return refuse("Codex answered the key with a receipt that does not match");
-  if (!record.receipt)
+  const interrupted =
+    receipt.disposition === "interrupted" || receipt.dispatchUncertain === true;
+  if (!record.receipt || interrupted)
     await store.set(
       storeKey,
       JSON.stringify({
         ...record,
         receipt: { turnId: receipt.turnId, itemId: receipt.itemId },
+        ...(interrupted ? { interrupted: true } : {}),
       }),
     );
+  if (interrupted)
+    return {
+      outcome: { status: "dropped", reason: "interrupted" },
+      response,
+    };
   if (receipt.disposition === "pending")
     return { outcome: { status: "dropped", reason: "pending" }, response };
   if (

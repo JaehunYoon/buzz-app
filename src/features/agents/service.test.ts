@@ -289,6 +289,7 @@ async function setup({
   invocationRouting = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   supportsKeyedWake = undefined as AgentType<Config>["supportsKeyedWake"],
+  interruptedWakes = undefined as AgentType<Config>["interruptedWakes"],
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
   protection = undefined as true | undefined,
@@ -400,6 +401,7 @@ async function setup({
     ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
     ...(supportsKeyedWake ? { supportsKeyedWake } : {}),
+    ...(interruptedWakes ? { interruptedWakes } : {}),
     id: typeId,
     title: "Echo",
     timeoutMs,
@@ -3613,6 +3615,50 @@ describe("guarded plugin wakes", () => {
           status: "dropped",
           reason: "pending",
         });
+      } finally {
+        await f.ctx.fiber.dispose();
+      }
+    });
+
+    it("retries an interrupted wake only when the owner asks, as a new wake", async () => {
+      const retry = vi.fn(async (_agent: string, id: string) =>
+        id === "original"
+          ? ({
+              type: "plugin",
+              plugin: "example",
+              channel,
+              root: wake.root,
+              text: wake.text,
+              id: "f".repeat(64),
+              at: 1,
+              keyed: true,
+              retryOf: "original",
+            } as const)
+          : undefined,
+      );
+      const list = vi.fn(async () => [{ id: "original", channel }]);
+      const f = await setup({
+        supportsGuardedWake: true,
+        supportsKeyedWake: true,
+        interruptedWakes: { list, retry },
+      });
+      try {
+        await f.service.create({ type: "example/echo", name: "Echo" });
+        await expect(f.service.interruptedWakes(bot)).resolves.toEqual([
+          { id: "original", channel },
+        ]);
+        f.run.mockImplementationOnce((delivery) => {
+          delivery.workingUntil(Promise.resolve());
+        });
+        await f.service.retryInterruptedWake(bot, "original");
+        await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+        expect(f.run.mock.calls[0]?.[0].trigger).toMatchObject({
+          id: "f".repeat(64),
+          retryOf: "original",
+        });
+        await expect(
+          f.service.retryInterruptedWake(bot, "other"),
+        ).rejects.toThrow(/not interrupted/);
       } finally {
         await f.ctx.fiber.dispose();
       }
