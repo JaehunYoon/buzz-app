@@ -1521,6 +1521,27 @@ it("offers Dreaming's new version, and saves it only when asked, with a way back
   });
 });
 
+it("keeps no copy of Dreaming's steps on this device once it is turned off", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const { agents, save } = host();
+  const Tab = bestieTab(relay, agents, navigation, settingsCards).component;
+  const { rerender } = render(<Tab agent={dreaming(dreamV2)} />);
+  await user.click(screen.getByRole("button", { name: "See changes" }));
+  await user.click(
+    await screen.findByRole("button", {
+      name: `Update to version ${dream.version}`,
+    }),
+  );
+  rerender(<Tab agent={dreaming(interestText(dream))} />);
+  // The receipt holds the whole of version 2, for Undo.
+  expect(new Receipts(SCOPE, ada.key).list(dream.id)).toHaveLength(1);
+  save.mockClear();
+  await user.click(screen.getByRole("switch", { name: "Dreaming" }));
+  expect(save).toHaveBeenCalled();
+  expect(new Receipts(SCOPE, ada.key).list(dream.id)).toEqual([]);
+});
+
 it("hides Dreaming's update for now with Later, and keeps a way to review it", async () => {
   const user = userEvent.setup();
   const { relay } = community(ada.pubkey);

@@ -16,6 +16,7 @@ import {
   withWordsKept,
 } from "./features";
 import type { FeatureAgents } from "./save";
+import { readView, writeView } from "../../shared/view-state";
 
 /** The most an Interest's instructions can be, as Attention checks them. */
 export const INTEREST_LIMIT = 16_384;
@@ -55,22 +56,26 @@ type Stored = {
 };
 
 /** The receipts and hidden updates of one agent in one community, on this
- * device. Each read is from storage, so two tabs agree. */
+ * device. They are kept in the community's view scope, which removing the
+ * community from this device clears. Each read is from storage, so two tabs
+ * agree. */
 export class Receipts {
   readonly key: string;
-  constructor(community: string, agent: string) {
-    this.key = `buzz.bestie.updates.v1:${community}:${agent}`;
+  constructor(
+    readonly scope: string,
+    agent: string,
+  ) {
+    this.key = `bestie.updates.v1:${agent}`;
   }
   private read(): Stored {
-    try {
-      const stored = JSON.parse(localStorage.getItem(this.key) ?? "null");
-      if (stored?.version === 1 && Array.isArray(stored.receipts))
-        return { hidden: {}, ...stored };
-    } catch {}
+    const stored = readView<Partial<Stored> | null>(this.scope, this.key, null);
+    if (stored?.version === 1 && Array.isArray(stored.receipts))
+      return { hidden: {}, ...stored } as Stored;
     return { version: 1, receipts: [], hidden: {} };
   }
   private write(stored: Stored) {
-    localStorage.setItem(this.key, JSON.stringify(stored));
+    if (!writeView(this.scope, this.key, stored))
+      throw new Error("This device couldn't save the change's record.");
   }
   /** The feature's receipts, newest first. */
   list(part: string) {
@@ -130,6 +135,17 @@ export class Receipts {
         ...stored.hidden,
         [part]: { version, ...(later && { until: Date.now() + LATER_MS }) },
       },
+    });
+  }
+  /** Forgets the feature's receipts and hidden update, as when it is turned
+   * off: they hold its whole Interest, steps and all. */
+  forget(part: string) {
+    const stored = this.read();
+    const { [part]: _, ...hidden } = stored.hidden;
+    this.write({
+      ...stored,
+      receipts: stored.receipts.filter((receipt) => receipt.part !== part),
+      hidden,
     });
   }
   show(part: string) {

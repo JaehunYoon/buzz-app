@@ -7,6 +7,8 @@ import type {
 } from "../../features/agents/attention";
 import type { Agent, AgentChange } from "../../features/agents/service";
 import { dream, interestState, interestText } from "./features";
+import { purgeCommunityDeviceState } from "../../features/communities/device-state";
+import { relayPartition } from "../../features/relay/partition";
 import { restartFeature } from "./save";
 import {
   acceptedVersion,
@@ -765,6 +767,30 @@ it("saves again with Restore previous text, whose Undo puts back the text from b
   const again = await apply({ action: "undo", receipt: restore });
   expect(again.redo).toBeUndefined();
   expect(here.live()).toBe(marked(2, v2));
+});
+
+it("forgets a feature's receipts and hidden update, and is cleared with its community from this device", async () => {
+  const origin = "wss://relay.example";
+  const viewer = "b".repeat(64);
+  const receipts = new Receipts(relayPartition(origin, viewer), "a".repeat(64));
+  const interest: Interest = { type: "interest", instructions: v3 };
+  record(receipts, dream, "on", null, interest);
+  record(receipts, { ...dream, id: "other" }, "on", null, interest);
+  receipts.hide(dream.id, 3, false);
+  receipts.hide("other", 3, false);
+  // Off forgets its own feature's alone.
+  receipts.forget(dream.id);
+  expect(receipts.list(dream.id)).toEqual([]);
+  expect(receipts.hidden(dream.id, 3)).toBe(false);
+  expect(receipts.list("other")).toHaveLength(1);
+  expect(receipts.hidden("other", 3)).toBe(true);
+  // Removing the community from this device clears the rest.
+  expect(await purgeCommunityDeviceState(origin, viewer)).toEqual([]);
+  expect(receipts.list("other")).toEqual([]);
+  expect(receipts.hidden("other", 3)).toBe(false);
+  expect(
+    Object.keys(localStorage).filter((key) => key.includes("bestie")),
+  ).toEqual([]);
 });
 
 it("hides an update for 7 days with Later, until a newer version with Keep as is, and keeps the last 10 receipts", () => {

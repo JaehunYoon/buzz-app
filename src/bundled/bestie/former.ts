@@ -18,6 +18,7 @@ import {
   saveFeature,
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
+import { Receipts } from "./updates";
 import { readView, writeView } from "../../shared/view-state";
 
 type ReconcileAgents = FeatureAgents & Pick<Agents, "snapshot" | "subscribe">;
@@ -354,12 +355,16 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
               tried.delete(agent.key);
               return;
             }
-            if (feature)
+            if (feature) {
               await saveFeature(agents, fresh, feature, false, {
                 timerOnly,
                 signal,
               });
-            else await replaceCheckIn(agents, fresh, { timerOnly, signal });
+              // Its steps are gone, so this device keeps no copy of them.
+              new Receipts(relaySnapshot.scope ?? "", fresh.key).forget(
+                feature.id,
+              );
+            } else await replaceCheckIn(agents, fresh, { timerOnly, signal });
           }
         })
         .catch((error: unknown) => {

@@ -419,6 +419,8 @@ function FeatureSwitch({
       await saveFeature(agents, agent, feature, on, {
         ...(channel && { channel }),
       });
+      // Off deletes its steps, so this device keeps no copy of them.
+      if (!on && feature.timer) receipts.forget(feature.id);
       // Turning it on accepts the version it saves.
       if (on && !kept && feature.timer?.marked)
         record(receipts, feature, "on", null, {
