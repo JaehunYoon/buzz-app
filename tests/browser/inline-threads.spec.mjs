@@ -5,7 +5,14 @@ import {
   openSettings,
   selectSettingsSection,
 } from "./navigation.mjs";
-import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
+import {
+  anchor,
+  clickRow,
+  edge,
+  expectAnchor,
+  open,
+  settle,
+} from "./timeline.mjs";
 
 // Browser-only: the inline thread and details are dialogs on the conversation
 // visit. Only real history events, layout around a composer and the composer's
@@ -435,11 +442,22 @@ test.describe("Inline", () => {
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
     // A long one takes the maximum and reads up from its reply box.
     await expect.poll(() => sheet(page).evaluate(room)).toBeLessThan(1);
-    await sheet(page)
-      .locator("[data-message-scroller]")
-      .evaluate((element) => {
-        element.scrollTop = 0;
-      });
+    const scroller = sheet(page).getByRole("region", {
+      name: "Thread messages",
+      exact: true,
+    });
+    await expect(scroller).toHaveAttribute("aria-busy", "false");
+    await expect
+      .poll(
+        () =>
+          scroller.evaluate(
+            ({ scrollTop, scrollHeight, clientHeight }) =>
+              scrollTop > 80 && scrollHeight - clientHeight - scrollTop < 1,
+          ),
+        { message: "long thread opens at the latest reply" },
+      )
+      .toBe(true);
+    await edge(page, -1, scroller);
     await expect(
       sheet(page).getByRole("button", { name: "Jump to latest", exact: true }),
     ).toBeVisible();
