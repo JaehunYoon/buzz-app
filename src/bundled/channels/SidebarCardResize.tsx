@@ -160,9 +160,11 @@ export function SidebarCardResize({
   // the grip saves a size; settling never does.
   useLayoutEffect(() => {
     saved.current = size;
-    if (list.current && !stop.current && !isAway.current)
-      apply(list.current, size);
-  }, [size, apply]);
+    // Back from the open card, the returning rows re-clip before paint. The
+    // card's height never lapses (its cap stays while they're away), but
+    // which rows are past the edge, and inert, is settled at once.
+    if (list.current && !stop.current && !away) apply(list.current, size);
+  }, [size, apply, away]);
   // A row held in view (one just moved here) pins in the same commit, before
   // the sidebar's own layout effects move focus to it: an inert row can't
   // take focus. The observer below covers everything else.

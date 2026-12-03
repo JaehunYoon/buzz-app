@@ -16,6 +16,7 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { useScrollEdges } from "../../shared/design-system/ui/useScrollEdges";
 import { FoldIcon } from "../../shared/design-system/icons";
+import { steppingConversation } from "./conversation-rows";
 import styles from "./Channels.module.css";
 
 type HeadingButtons = (menu: {
@@ -258,9 +259,8 @@ function OpenSheet({
         }}
         onClick={(event) => {
           if (!event.currentTarget.contains(event.target as Node)) return;
-          // Stepping with the conversation shortcuts activates rows from
-          // script; the card stays open to step on through.
-          if (!event.nativeEvent.isTrusted) return;
+          // A conversation shortcut's step keeps the card open to step on.
+          if (steppingConversation()) return;
           const row = (event.target as Element).closest(conversation);
           if (!row) return;
           const id = conversationId(row);

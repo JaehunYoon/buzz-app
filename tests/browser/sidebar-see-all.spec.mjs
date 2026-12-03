@@ -63,11 +63,39 @@ test("See more shows a card's conversations in place over the sidebar", async ({
     scrolled,
   );
 
-  // The collapse button closes it too.
+  // The collapse button closes it too, shrinking onto the card at its real
+  // size: nothing below the card moves while it does.
   await expand.click();
   await expect(sheet).toBeVisible();
+  // Grown and settled.
+  await expect
+    .poll(() =>
+      sheet.evaluate((element) =>
+        element
+          .getAnimations()
+          .some((animation) => animation.playState === "running"),
+      ),
+    )
+    .toBe(false);
+  const sampling = page.evaluate(
+    (key) =>
+      new Promise((resolve) => {
+        const card = document.querySelector(`[data-sidebar-section="${key}"]`);
+        const at = () => Math.round(card.getBoundingClientRect().bottom);
+        const seen = new Set([at()]);
+        const frame = () => {
+          seen.add(at());
+          if (document.querySelector("[data-sidebar-sheet]"))
+            requestAnimationFrame(frame);
+          else resolve([...seen]);
+        };
+        requestAnimationFrame(frame);
+      }),
+    await section.getAttribute("data-sidebar-section"),
+  );
   await collapse.click();
   await expect(sheet).toHaveCount(0);
+  expect((await sampling).length).toBe(1);
 
   // Reopened while it shrinks over See more, Collapse takes focus again.
   await expand.click();
@@ -126,6 +154,23 @@ test("rows in the open card are the live ones", async ({ page, app }) => {
   const second = sheet.locator('button[aria-current="page"]');
   await expect(second).toHaveCount(1);
   await expect(second).not.toHaveAttribute("data-channel-id", firstId);
+  // Stepping past the open card's visible rows scrolls its own rows, so the
+  // open conversation stays in view.
+  const scroller = sheet.locator("[data-scroll-fade]");
+  const before = await scroller.evaluate((element) => element.scrollTop);
+  for (let step = 0; step < 30; step++)
+    await page.keyboard.press("Alt+ArrowDown");
+  await expect(sheet.locator('button[aria-current="page"]')).toBeInViewport();
+  expect(
+    await scroller.evaluate((element) => element.scrollTop),
+  ).toBeGreaterThan(before);
+  const current = await sheet
+    .locator('button[aria-current="page"]')
+    .boundingBox();
+  const box = await scroller.boundingBox();
+  expect(current.y + current.height).toBeLessThanOrEqual(
+    box.y + box.height + 1,
+  );
 
   // A row's menu opens once, and Escape in it closes only the menu.
   await second.click({ button: "right" });

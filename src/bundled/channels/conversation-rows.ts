@@ -100,7 +100,7 @@ export function stepConversation(
 ) {
   const row = adjacentConversation(direction, unreadOnly);
   if (!row) return;
-  const list = row.closest("nav");
+  const list = scroller(row);
   if (list) {
     const frame = list.getBoundingClientRect();
     // A row past a card's edge opens pinned under the card's last row: where
@@ -118,7 +118,36 @@ export function stepConversation(
     else if (box.bottom > frame.bottom)
       list.scrollTop += box.bottom - frame.bottom;
   }
-  row.click();
+  stepping = true;
+  try {
+    row.click();
+  } finally {
+    stepping = false;
+  }
+}
+
+let stepping = false;
+/** Whether the click being handled is a conversation shortcut's step, not the
+ * user choosing a row. */
+export const steppingConversation = () => stepping;
+
+/** What scrolls a row into view: the nearest scrolling box between it and the
+ * sidebar's list (an open card's own rows), or the list itself. */
+function scroller(row: HTMLElement) {
+  const nav = row.closest("nav");
+  for (
+    let node = row.parentElement;
+    node && node !== nav && nav?.contains(node);
+    node = node.parentElement
+  ) {
+    const { overflowY } = getComputedStyle(node);
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      node.scrollHeight > node.clientHeight
+    )
+      return node;
+  }
+  return nav;
 }
 
 /** Terminals keep Escape and Option+Arrow for the shell. */
