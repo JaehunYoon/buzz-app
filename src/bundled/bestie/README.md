@@ -110,8 +110,9 @@ appends only `forget: <event id>` to `mem/heartbeat` and reads it back, then
 removes it at once, from every slug and old `mem/backup/` copy; Dreaming's
 first step finishes each such request, so a chat stopped part way leaves
 nothing behind, and never writes it back. Dreaming uses only that event's own
-line in `read`: a request the owner edited after the chat accepted it becomes
-an Open loop instead. A request found only in the DM's history is not one the
+line in `read`, which shows the named message and its author's latest edit
+however busy its thread is: a request the owner edited after the chat accepted
+it becomes an Open loop instead, and one the read can't show stays pending. A request found only in the DM's history is not one the
 chat accepted, so Dreaming does nothing with it. Sizes are asked for in the text; nothing enforces them yet. An
 agent with an earlier version's section has it replaced where it is by the
 current one, whenever the account's Bestie is known, but only while its text is

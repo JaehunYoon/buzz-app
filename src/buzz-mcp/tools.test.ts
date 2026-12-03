@@ -1234,6 +1234,54 @@ it("reads the current thread with each message's latest edit", async () => {
   ]);
 });
 
+it("shows the reply a thread read names, with its author's latest edit, however many newer replies and edits there are", async () => {
+  const reply = (digit: string, at: number, content: string) =>
+    event({
+      id: digit.repeat(64),
+      created_at: at,
+      content,
+      tags: [
+        ["h", "chan"],
+        ["e", root, "", "root"],
+        ["e", root, "", "reply"],
+      ],
+    });
+  const asked = reply("3", 101, "forget my gym");
+  const { client } = fake(
+    [
+      event({ id: root, created_at: 100, content: "admin" }),
+      asked,
+      reply("4", 102, "newer"),
+      reply("5", 103, "newest"),
+      event({
+        id: "6".repeat(64),
+        kind: 40003,
+        created_at: 110,
+        content: "forget my bank",
+        tags: [
+          ["h", "chan"],
+          ["e", asked.id],
+        ],
+      }),
+    ],
+    {
+      // As when a busy page's edits fill its bounded lookup first.
+      hidden: (filter, item) => item.kind === 40003 && !filter.authors,
+    },
+  );
+  const text = (await callTool(client, { channel: "chan" }, "read", {
+    thread: asked.id,
+    limit: 1,
+  })) as string;
+  expect(text.split("\n")).toEqual([
+    `thread ${root} in chan`,
+    `${root} from ${alice} at 1970-01-01T00:01Z: admin`,
+    `${asked.id} from ${alice} edited 1970-01-01T00:01Z at 1970-01-01T00:01Z: forget my bank`,
+    `${"5".repeat(64)} from ${alice} at 1970-01-01T00:01Z: newest`,
+    `Older replies remain; continue with ${JSON.stringify({ thread: root, limit: 1, before: 103, before_id: "5".repeat(64) })}`,
+  ]);
+});
+
 // As a model that fills in every optional field sends it.
 it("reads the current thread when optional fields are blank or 0", async () => {
   const { client } = fake(community);

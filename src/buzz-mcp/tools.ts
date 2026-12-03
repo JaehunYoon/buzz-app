@@ -998,6 +998,9 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     let more: Args;
     let found: readonly BuzzEvent[];
     let first: BuzzEvent | undefined;
+    /** The reply a thread read names, shown on its first page wherever it
+     * falls, with its author's own edits. */
+    let named: BuzzEvent | undefined;
     if (text(args.thread) || (args.channel === undefined && context.root)) {
       if (author || since !== undefined)
         throw new Error(
@@ -1009,6 +1012,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         const event = await tools.event(id);
         root = rootOf(event);
         channel = tag(event, "h") ?? channel;
+        if (event.id !== root) named = event;
       }
       if (!channel) throw new Error("channel is required here.");
       const sourceRoot = root === context.root ? context.sourceRoot : undefined;
@@ -1068,6 +1072,22 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const shown = found.slice(0, max);
     const last = shown.at(-1);
     const page = first ? [first, ...shown] : shown;
+    // A page of a busy thread may hold neither the named reply nor its edit,
+    // as the page's own edit lookup is bounded.
+    const pinned =
+      named && before === undefined && !context.sourceRoot
+        ? [
+            ...(page.some((event) => event.id === named.id) ? [] : [named]),
+            ...(await client.query([
+              {
+                kinds: [40003],
+                authors: [named.pubkey],
+                "#e": [named.id],
+                limit: 1,
+              },
+            ])),
+          ]
+        : [];
     const branch =
       scope.root && scope.root === context.root && context.sourceRoot
         ? await readSubthread(
@@ -1077,7 +1097,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
             (filters) => client.query(filters),
           )
         : undefined;
-    const lines = await tools.messages(branch?.events ?? page, scope);
+    const lines = await tools.messages(
+      branch?.events ?? [...page, ...pinned],
+      scope,
+    );
     if (!lines.length && !(scope.root === context.root && context.sourceRoot))
       return "No messages.";
     const noun = scope.root ? "replies" : "messages";
