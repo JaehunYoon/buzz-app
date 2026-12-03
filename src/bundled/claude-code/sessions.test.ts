@@ -1073,6 +1073,20 @@ it("tells which one-off turn a new session was started for", async () => {
   expect(started.mock.calls).toEqual([["new-1", "prompt", "timer/a"]]);
 });
 
+it("reports non-delivery when Claude exits before a claimed one-off prompt can be sent", async () => {
+  const { pool, claudes } = sessions();
+  await expect(
+    pool.runOnce("timer/a", async () => {
+      const process = claudes()[0];
+      if (!process) throw new Error("Expected a Claude process");
+      process.exit(1);
+      await flush();
+      return "claimed reminder";
+    }),
+  ).resolves.toMatchObject({ ok: false, undelivered: true });
+  expect(claudes().flatMap((process) => process.prompts)).toEqual([]);
+});
+
 it("asks a one-off turn for its prompt only once its process is ready", async () => {
   let release!: () => void;
   const launched = new Promise<void>((resolve) => {
