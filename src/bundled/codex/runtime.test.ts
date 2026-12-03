@@ -15092,8 +15092,12 @@ it.each([
         ).toBe(true),
       );
       if (steer) {
+        const followUp = f.delivery("Keep the accepted steering");
+        if (followUp.trigger.type !== "mention")
+          throw new Error("Expected a mention");
+        followUp.trigger.event.tags = [["h", "channel"]];
         await f.runtime.run({
-          ...f.delivery("Keep the accepted steering"),
+          ...followUp,
           config,
           model: "test-model",
           effort: "low",
