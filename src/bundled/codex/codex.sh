@@ -277,6 +277,84 @@ rollout-stat)
 read-window)
   # Copy the snapshot prefix even when a working thread has appended since.
   [ "$3" -gt 0 ] || exit 0
+  # Where there is Perl, read the same bytes from one open file in 64 KiB
+  # blocks, without the pipelines below, which a long line makes slow.
+  if command -v perl >/dev/null 2>&1; then
+    exec perl -e '
+      use strict;
+      use warnings;
+      my ($path, $start, $count, @flags) = @ARGV;
+      $start =~ /^[1-9][0-9]*$/ && $count =~ /^[0-9]+$/ or die "Invalid range\n";
+      my $block = 64 << 10;
+      my $end = $start - 1 + $count;
+      open(my $in, "<:raw", $path) or die "$path: $!\n";
+      sub get {
+        for (;;) {
+          my $read = sysread($in, my $data, $_[0]);
+          return $data if defined $read;
+          die "$path: $!\n" unless $!{EINTR};
+        }
+      }
+      sub put {
+        my ($data) = @_;
+        my $done = 0;
+        while ($done < length $data) {
+          my $wrote = syswrite(STDOUT, $data, length($data) - $done, $done);
+          if (defined $wrote) { $done += $wrote }
+          elsif (!$!{EINTR}) { die "$!\n" }
+        }
+      }
+      sub at { sysseek($in, $_[0] - 1, 0) or die "$path: $!\n" }
+      sub copy {
+        my ($left) = @_;
+        while ($left > 0) {
+          my $data = get($left < $block ? $left : $block);
+          last if $data eq "";
+          put($data);
+          $left -= length $data;
+        }
+      }
+      # Reads through the first newline, within $limit bytes when given, and
+      # returns how many bytes that took.
+      sub through_newline {
+        my ($limit, $keep) = @_;
+        my $seen = 0;
+        while (!defined $limit || $seen < $limit) {
+          my $want = $block;
+          $want = $limit - $seen if defined $limit && $limit - $seen < $block;
+          my $data = get($want);
+          last if $data eq "";
+          my $newline = index($data, "\n");
+          $data = substr($data, 0, $newline + 1) if $newline >= 0;
+          put($data) if $keep;
+          $seen += length $data;
+          last if $newline >= 0;
+        }
+        return $seen;
+      }
+      at($start);
+      if (($flags[0] // "") eq "align") {
+        shift @flags;
+        my $skipped = through_newline($count, 0);
+        print STDERR "$skipped\n";
+        $start += $skipped;
+        $count -= $skipped;
+      }
+      if ($count > 0) {
+        at($start);
+        if (($flags[0] // "") eq "through-line") {
+          copy($count - 1);
+          at($end);
+          through_newline(undef, 1);
+        } else {
+          copy($count);
+        }
+      }
+      (my @stat = stat($path)) or die "$path: $!\n";
+      if ($stat[7] < $end) { print STDERR "$path shrank\n"; exit 3 }
+      close(STDOUT) or die "$!\n";
+    ' -- "$@"
+  fi
   copy_range() {
     tail -c "+$2" -- "$1" | head "$3" "$4"
     codes=("${PIPESTATUS[@]}")
