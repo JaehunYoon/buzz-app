@@ -139,7 +139,7 @@ test("link previews draw web cards below messages and let a plugin claim its own
     }
 
     await launch.click();
-    await expect(page.getByRole("status")).toHaveText(
+    await expect(page.getByRole("status", { name: "Opened link" })).toHaveText(
       "https://news.example.com/launch",
     );
 

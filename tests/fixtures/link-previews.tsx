@@ -334,7 +334,9 @@ function Preview() {
           />
         </div>
       ))}
-      <p role="status">{opened}</p>
+      <p role="status" aria-label="Opened link">
+        {opened}
+      </p>
     </main>
   );
 }
