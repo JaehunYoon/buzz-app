@@ -354,9 +354,21 @@ function createQueue(session: RelaySession) {
   // Other windows' writes reach this queue while it shows rows or still has
   // work to watch, whether or not a composer is mounted.
   let observingStorage = false;
+  // The window outlives the relay session: a disposed session's queue must
+  // not keep hearing it, or keep that session reachable through it.
+  let disposed = !!session.lifetimeSignal?.aborted;
+  session.lifetimeSignal?.addEventListener(
+    "abort",
+    () => {
+      disposed = true;
+      observeStorage();
+    },
+    { once: true },
+  );
   function observeStorage() {
     const wanted =
       !!storage &&
+      !disposed &&
       typeof window !== "undefined" &&
       (listeners.size > 0 || !!stop);
     if (wanted === observingStorage) return;

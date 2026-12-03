@@ -249,9 +249,11 @@ function fixture(
         : [],
   );
   const send = vi.spyOn({ ...messages }, "send");
+  const lifetime = new AbortController();
   const session = {
     scope: partition,
     viewer,
+    lifetimeSignal: lifetime.signal,
     channels: {
       list: () => ({
         status: rosterStatus,
@@ -310,6 +312,8 @@ function fixture(
     session,
     queue,
     owner,
+    /** The relay session is disposed. */
+    dispose: () => lifetime.abort(),
     save,
     publish,
     refresh,
@@ -2781,6 +2785,23 @@ it("treats a Remove of a row still being saved as a finished send", async () => 
   await busy;
   await expect(admission).resolves.toBeUndefined();
   expect(followUpStorage(scope).load()).toEqual([]);
+});
+
+it("stops hearing other windows' saves once its relay session is disposed", async () => {
+  const added = vi.spyOn(window, "addEventListener");
+  const removed = vi.spyOn(window, "removeEventListener");
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  h.enqueue({ ...dmMessage, text: "Waiting" });
+  await admitted();
+  const observer = added.mock.calls.find(([type]) => type === "storage")?.[1];
+  expect(observer).toBeTypeOf("function");
+  h.dispose();
+  expect(removed).toHaveBeenCalledWith("storage", observer);
+  // A save in another window no longer reaches the disposed session's queue.
+  followUpStorage(scope).save({ ...dmMessage, id: "other", createdAt: 9 });
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(h.queue.snapshot().map((row) => row.text)).toEqual(["Waiting"]);
 });
 
 it("holds at most 20 saved rows when two windows queue the last slot together", async () => {
