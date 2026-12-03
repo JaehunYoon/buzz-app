@@ -393,13 +393,16 @@ const owner = createRelaySession(
       ? {
           prepared: true,
           persistence: {
-            readStartup: async () => ({
-              discovery: {
-                savedAt: Date.now(),
-                relayAuthor: authority.pubkey,
-                events: launchSaved,
-              },
-            }),
+            // Startup restores the saved roster per channel, from the same
+            // signed events discovery would have returned.
+            roster: {
+              author: async () => authority.pubkey,
+              read: async (author: string) =>
+                author === authority.pubkey ? launchSaved : undefined,
+              write: async () => {},
+              forgetBaseline() {},
+            },
+            readStartup: async () => ({}),
             read: async () => [],
             write: async () => {},
             remove: async () => {},
