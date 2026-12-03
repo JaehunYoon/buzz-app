@@ -2754,7 +2754,13 @@ export class CodexRuntime {
     }
   }
   private async standalone(
-    { delivery, key, signal: turnSignal, prompt }: StandaloneTurn,
+    {
+      delivery,
+      key,
+      signal: turnSignal,
+      prompt,
+      stopAvailable,
+    }: StandaloneTurn,
     reserved = false,
     published = () => {},
   ): Promise<TurnResult> {
@@ -2765,6 +2771,7 @@ export class CodexRuntime {
         turnSignal,
         (signal) =>
           this.standalone({ delivery, key, signal, prompt }, true, published),
+        stopAvailable,
       );
     const { agent } = delivery;
     const reads = this.reads(agent.key);

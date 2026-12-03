@@ -3446,9 +3446,27 @@ export class AgentRunners {
           handle,
           trigger,
           delivery.current,
-          (key, prompt) => {
+          async (key, prompt) => {
             woke();
-            return runOnce({ delivery, key, signal: lifetime, prompt });
+            const deadline = new AbortController();
+            const timer = setTimeout(() => {
+              deadline.abort(
+                new Error(
+                  "The turn ran past its 300s deadline and was stopped",
+                ),
+              );
+            }, 5 * 60_000);
+            try {
+              return await runOnce({
+                delivery,
+                key,
+                signal: AbortSignal.any([lifetime, deadline.signal]),
+                prompt,
+                stopAvailable: () => clearTimeout(timer),
+              });
+            } finally {
+              clearTimeout(timer);
+            }
           },
           type.title,
         ),

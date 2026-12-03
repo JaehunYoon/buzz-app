@@ -1138,7 +1138,7 @@ export class PiRuntime {
     }
   }
   private async standalone(
-    { delivery, key, signal, prompt }: StandaloneTurn,
+    { delivery, key, signal, prompt, stopAvailable }: StandaloneTurn,
     community = false,
     reserved = false,
     published = () => {},
@@ -1155,6 +1155,7 @@ export class PiRuntime {
             true,
             published,
           ),
+        stopAvailable,
       );
     const { agent, team } = delivery;
     const entry = this.entry(agent, settings);

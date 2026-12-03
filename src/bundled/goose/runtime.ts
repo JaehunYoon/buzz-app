@@ -1021,7 +1021,7 @@ export class GooseRuntime {
     }
   }
   private async standalone(
-    { delivery, key, signal, prompt }: StandaloneTurn,
+    { delivery, key, signal, prompt, stopAvailable }: StandaloneTurn,
     reserved = false,
     answered = () => {},
   ): Promise<TurnResult> {
@@ -1032,6 +1032,7 @@ export class GooseRuntime {
         signal,
         (signal) =>
           this.standalone({ delivery, key, signal, prompt }, true, answered),
+        stopAvailable,
       );
     const { agent, team } = delivery;
     await this.follow(delivery.config);

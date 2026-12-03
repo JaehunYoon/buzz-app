@@ -9157,12 +9157,13 @@ it("runs a type's wakes as standalone turns, one at a time per Interest, and dro
   expect(run).not.toHaveBeenCalled();
 });
 
-it("keeps a standalone turn running until its agent is removed", async () => {
+it.each([false, true])("bounds wakes without Stop (%s)", async (stop) => {
   vi.useFakeTimers({ now: 1_000_000 });
   let signal: AbortSignal | undefined;
   const { service } = await setup({
     runOnce: (turn) => {
       signal = turn.signal;
+      if (stop) turn.stopAvailable?.();
       return new Promise((resolve) => {
         turn.signal.addEventListener(
           "abort",
@@ -9189,7 +9190,7 @@ it("keeps a standalone turn running until its agent is removed", async () => {
     },
   });
   await vi.advanceTimersByTimeAsync(7 * 60_000);
-  expect(signal?.aborted).toBe(false);
+  expect(signal?.aborted).toBe(!stop);
   await service.remove(bot);
   expect(signal?.aborted).toBe(true);
 });

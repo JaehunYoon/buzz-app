@@ -1680,7 +1680,7 @@ export class ClaudeRuntime {
     }
   }
   private async standalone(
-    { delivery, key, signal, prompt }: StandaloneTurn,
+    { delivery, key, signal, prompt, stopAvailable }: StandaloneTurn,
     reserved = false,
     published = () => {},
   ): Promise<TurnResult> {
@@ -1691,6 +1691,7 @@ export class ClaudeRuntime {
         signal,
         (signal) =>
           this.standalone({ delivery, key, signal, prompt }, true, published),
+        stopAvailable,
       );
     const { agent, team } = delivery;
     if (await this.inspect?.(agent.key)) {

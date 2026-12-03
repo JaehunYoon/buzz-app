@@ -127,9 +127,10 @@ no Buzz messages. Set `BUZZ_CODEX_TEST_MODEL` to override its model.
 
 - Only the owner's mentions start conversation work. Attention tools load on
   search; each turn receives the current attention guidance. Unaddressed watches
-  and timers use ephemeral threads queued per Interest, with no saved binding or
-  default reply destination. They do not run if their watch, timer or attention
-  changed while queued. Watched events are observed data and can come from anyone.
+  and timers queue per Interest and have no default reply destination. A wake
+  has five minutes to finish or enter a community session where Stop can cancel
+  it. A queued wake is skipped if its watch, timer or Attention settings change.
+  Watched events are observed data and can come from anyone.
 - Replies use Agents' host signer; Codex receives no Buzz agent key. Shared Buzz
   instructions, custom instructions and fresh `core` memory are supplied as
   developer instructions, preserving Codex's native coding prompt.

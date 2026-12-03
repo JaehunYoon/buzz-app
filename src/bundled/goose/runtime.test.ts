@@ -4958,22 +4958,29 @@ it.each([
 
 it("interrupts an executing community wake when it is stopped", async () => {
   const f = setup({ hold: true, scope: "community" });
-  const abort = new AbortController();
+  const stopAvailable = vi.fn();
+  const config = { ...DEFAULT_CONFIG, scope: "community" as const };
   const done = f.runtime.runOnce({
     delivery: {
       agent: f.agent,
-      config: { ...DEFAULT_CONFIG, scope: "community" },
+      config,
       current: () => true,
     },
-    key: "deadline",
-    signal: abort.signal,
+    key: "wake",
+    signal: new AbortController().signal,
+    stopAvailable,
     prompt: async () => "check",
   } as unknown as Parameters<GooseRuntime["runOnce"]>[0]);
   void done.catch(() => {});
   try {
     await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
-    abort.abort(new Error("deadline"));
-    await vi.waitFor(() => expect(f.goose()?.cancelled).toHaveLength(1));
+    expect(stopAvailable).toHaveBeenCalledOnce();
+    await f.runtime.session(
+      { ...f.agent, config } as unknown as Agent,
+      { channelId: channel },
+      "interrupt",
+    );
+    await vi.waitFor(() => expect(f.goose()?.cancelled).toContain("session-1"));
   } finally {
     f.goose()?.turns[0]?.finish();
     await done.catch(() => {});

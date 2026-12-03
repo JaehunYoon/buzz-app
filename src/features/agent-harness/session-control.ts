@@ -119,12 +119,16 @@ export class SessionControls {
     key: string,
     signal: AbortSignal,
     run: (signal: AbortSignal) => Promise<TurnResult>,
+    stopAvailable?: () => void,
   ): Promise<TurnResult> {
     let result: TurnResult = { ok: false, error: "Session work interrupted" };
     const handoff = this.deliver(
       key,
       async (_deferred, cancel) => {
-        result = await run(AbortSignal.any([signal, cancel]));
+        const lifetime = AbortSignal.any([signal, cancel]);
+        lifetime.throwIfAborted();
+        stopAvailable?.();
+        result = await run(lifetime);
       },
       true,
     );
