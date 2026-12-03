@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { relayBrokerPlugin } from "../../browser-host/relay-broker.mjs";
 import { verifySignatureClaims } from "../../browser-host/verify-signatures.mjs";
+import { selectThreadWindow } from "../../src/features/relay/thread-window-fixture.ts";
 import { policyRelay } from "./policy-relay.mjs";
 import { buildApp } from "./build.mjs";
 import { fixtureBody } from "./fixture-body.mjs";
@@ -123,6 +124,7 @@ export const test = base.extend({
   firstSeenHistory: [false, { option: true }],
   // Opt-in perf workload: let modeled HTTP pages arrive during wheel input.
   olderPageDelayMs: [null, { option: true }],
+  holdThreadPages: [false, { option: true }],
   membershipActivity: [false, { option: true }],
   // Joins newer than all alpha history, by distinct new members.
   membershipBurst: [0, { option: true }],
@@ -217,6 +219,7 @@ export const test = base.extend({
       shortMessages,
       firstSeenHistory,
       olderPageDelayMs,
+      holdThreadPages,
       membershipActivity,
       membershipBurst,
       launchAnimation,
@@ -1055,6 +1058,7 @@ export const test = base.extend({
         shortMessages,
         firstSeenHistory,
         olderPageDelayMs,
+        holdThreadPages,
         browserVersion: browser.version(),
         node: process.version,
         platform: platform(),
@@ -1792,28 +1796,19 @@ export const test = base.extend({
           rootId = filter["#e"][0];
         const candidates = [
           ...(histories.get(`${community}/${channelId}`) ?? []),
-          ...(community === "primary" ? (threadReplies.get(rootId) ?? []) : []),
+          ...(community === "primary"
+            ? [
+                ...(threadReplies.get(rootId) ?? []),
+                ...(displacedReplies.get(rootId) ?? []),
+              ]
+            : []),
         ];
-        const rows = [
-          ...new Map(candidates.map((event) => [event.id, event])).values(),
-        ]
-          .filter(
-            (event) =>
-              filter.kinds.includes(event.kind) &&
-              event.tags.some(
-                ([k, v]) => k === "e" && v.toLowerCase() === rootId,
-              ) &&
-              (filter.until === undefined ||
-                event.created_at < filter.until ||
-                (event.created_at === filter.until &&
-                  event.id > filter.before_id)),
-          )
-          .toSorted(
-            (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
-          );
-        const page = rows.slice(0, filter.limit),
-          last = page.at(-1);
-        const hasMore = rows.length > page.length;
+        const selected = selectThreadWindow(
+          filter,
+          candidates,
+          community === "primary" ? targetEvents : [],
+        );
+        if (!selected) return [];
         const binding = createHash("sha256")
           .update(
             JSON.stringify([
@@ -1822,8 +1817,8 @@ export const test = base.extend({
               "older",
               `${community}.example`,
               viewer,
-              channelId,
-              rootId,
+              selected.channelId,
+              selected.rootId,
               filter.limit,
               filter.depth_limit ?? 100,
               [...new Set(filter.kinds)].sort((a, b) => a - b),
@@ -1835,74 +1830,23 @@ export const test = base.extend({
           )
           .digest("hex");
         return [
-          ...page,
+          ...selected.rows,
+          ...selected.aux,
           sign(
             39007,
             [
               ["d", `tw:1:${binding}`],
-              ["h", channelId],
-              ["e", rootId],
+              ["h", selected.channelId],
+              ["e", selected.rootId],
             ],
             JSON.stringify({
               version: 1,
               direction: "older",
-              has_more: hasMore,
-              next_cursor: hasMore
-                ? { created_at: last.created_at, id: last.id }
-                : null,
+              has_more: selected.cursor !== null,
+              next_cursor: selected.cursor,
             }),
           ),
         ];
-      }
-      if (filter.depth_limit) {
-        const rootId = filter["#e"]?.[0];
-        const candidates = [
-          ...(community === "primary"
-            ? [
-                ...(threadReplies.get(rootId) ?? []),
-                ...(displacedReplies.get(rootId) ?? []),
-              ]
-            : []),
-          ...(histories.get(`${community}/${filter["#h"]?.[0]}`) ?? []),
-        ].filter((event) => {
-          const refs = event.tags.filter(([key]) => key === "e");
-          const root =
-            refs.find((tag) => tag[3] === "root") ??
-            refs.find((tag) => tag[3] === "reply");
-          return root?.[1]?.toLowerCase() === rootId;
-        });
-        const rows = [
-          ...new Map(candidates.map((event) => [event.id, event])).values(),
-        ]
-          .filter(
-            (event) =>
-              filter.thread_cursor === undefined ||
-              event.created_at > filter.thread_cursor ||
-              (event.created_at === filter.thread_cursor &&
-                event.id > filter.thread_cursor_id),
-          )
-          .toSorted(
-            (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
-          )
-          .slice(0, filter.limit);
-        const ids = new Set(rows.map((event) => event.id));
-        const aux = [];
-        if (filter.include_aux && community === "primary")
-          for (let hop = 0; hop < 2; hop++)
-            for (const event of targetEvents) {
-              if (
-                ids.has(event.id) ||
-                ![5, 7, 9005, 39005, 40003].includes(event.kind)
-              )
-                continue;
-              if (
-                event.tags.some(([key, value]) => key === "e" && ids.has(value))
-              ) {
-                aux.push(event);
-                ids.add(event.id);
-              }
-            }
-        return [...rows, ...aux];
       }
       // Unread conversation lookup: the viewer's replies to undecided parents.
       if (
@@ -2305,6 +2249,7 @@ export const test = base.extend({
           report,
           pending,
           olderPageDelayMs,
+          holdThreadPages,
           // The production broker advertises read-state writes for every session,
           // not only tests opting into complete snapshot reads.
           acceptPublication: acceptReadPublication,
@@ -2627,11 +2572,9 @@ export const test = base.extend({
           filter.search === undefined &&
           filter.until !== undefined &&
           filter["#h"]?.length &&
-          !(
-            filter.include_aux &&
-            !filter.include_summaries &&
-            !filter.thread_window
-          )
+          (filter.thread_window
+            ? holdThreadPages || olderPageDelayMs !== null
+            : !filter.include_aux || filter.include_summaries)
         ) {
           const queuedAt = performance.now();
           const receipt = {

@@ -243,6 +243,7 @@ export function createInboxFeed({
       work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve()),
     refresh,
     stale() {
+      reactions.stale();
       epoch++;
       controller?.abort();
       controller = undefined;

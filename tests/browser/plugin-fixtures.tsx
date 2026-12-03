@@ -906,8 +906,19 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             return () => listeners.delete(listener);
           },
           settings: "setup",
-          component: ({ url }) => (
-            <p data-tracker-card>Tracker issue {new URL(url).pathname}</p>
+          component: ({ url, dismiss }) => (
+            <p data-tracker-card>
+              Tracker issue {new URL(url).pathname}
+              {dismiss ? (
+                <button
+                  type="button"
+                  aria-label="Remove preview"
+                  onClick={() => void dismiss()}
+                >
+                  Remove
+                </button>
+              ) : null}
+            </p>
           ),
         });
         function TrackerSetup() {

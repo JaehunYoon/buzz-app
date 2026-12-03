@@ -164,6 +164,13 @@ export interface BuzzClient {
   /** The relay's NIP-11 self key as the app host knows it: `null` when the
    * relay advertises none; absent when the host can't tell. */
   readonly signingAuthority?: string | null;
+  /** Whether the relay advertises `buzz-search-from` (supporting `search_from`
+   * on search queries): `false` when known not supported, `true` when
+   * supported, `undefined` when unknown. */
+  readonly searchFrom?: boolean | undefined;
+  /** Without `searchFrom`: learns whether the relay advertises
+   * `buzz-search-from` from NIP-11 when a people-only search first needs it. */
+  readonly searchFromLookup?: (signal?: AbortSignal) => Promise<boolean>;
   /** The posting session's context size: the tokens of its last model call;
    * undefined when unknown. Each message it posts carries it. */
   contextTokens?(): number | undefined;

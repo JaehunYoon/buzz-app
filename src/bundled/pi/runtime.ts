@@ -1319,6 +1319,7 @@ export class PiRuntime {
           }),
         relayAuthor: this.reads(call.agent)?.relayAuthor?.(),
         signingAuthority: relayKeyOf(this.reads(call.agent)),
+        searchFrom: this.reads(call.agent)?.searchFrom?.(),
         read: (path) => {
           // Relative to where the asking run works: its conversation's latest
           // run here started there, or, for a run an earlier app left, the

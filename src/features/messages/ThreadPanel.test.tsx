@@ -413,7 +413,7 @@ it("allocation failure exposes an effective retry rather than leaving a spinner"
   expect(h.thread).toHaveBeenCalledTimes(2);
   expect(h.view.refresh).toHaveBeenCalledOnce();
 });
-it("loads history automatically with error-only retry and no routine history controls", () => {
+it("offers error-only retry and no routine history controls", () => {
   const h = messagesHarness();
   h.render();
   expect(h.ensure).toHaveBeenCalledExactlyOnceWith(
@@ -424,22 +424,14 @@ it("loads history automatically with error-only retry and no routine history con
   for (const name of ["Refresh thread", "Try again", "Load more replies"])
     expect(screen.queryByRole("button", { name })).toBeNull();
   expect(screen.queryByText(/Existing history may be incomplete/)).toBeNull();
-  expect(h.view.loadMore).not.toHaveBeenCalled();
-  h.snapshot.canLoadMore = true;
-  h.render();
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
-  h.snapshot.status = "loading";
-  h.render();
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
   h.snapshot.status = "error";
   h.snapshot.error = "offline";
   h.render();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  expect(h.view.loadMore).not.toHaveBeenCalled();
   expect(h.view.refresh).toHaveBeenCalledTimes(2);
   h.snapshot.status = "ready";
   h.snapshot.error = undefined;
-  h.snapshot.canLoadMore = false;
   h.render();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   h.snapshot.limited = true;
@@ -455,7 +447,7 @@ it("loads history automatically with error-only retry and no routine history con
 });
 it("keeps initial rows pending until positioned, exposes errors, and lets reading interrupt loading", () => {
   const h = messagesHarness(ordinaryNavigation());
-  h.snapshot.canLoadMore = true;
+  h.snapshot.status = "loading";
   h.render();
   expect(h.element).toHaveAttribute("data-positioning");
   expect(h.element.querySelector("[data-thread-rows]")).toHaveAttribute(
@@ -476,7 +468,6 @@ it("keeps initial rows pending until positioned, exposes errors, and lets readin
   expect(h.element).not.toHaveAttribute("data-positioning");
   h.scroll(500);
   h.snapshot.status = "ready";
-  h.snapshot.canLoadMore = false;
   h.render();
   expect(h.element.scrollTop).toBe(500);
 });
@@ -732,69 +723,6 @@ it.each([
     );
   },
 );
-it("holds seeded rows behind the loader until the first page, and unread until the legacy walk settles", async () => {
-  vi.useFakeTimers();
-  const h = messagesHarness(ordinaryNavigation());
-  h.resize(600);
-  vi.mocked(document.hasFocus).mockReturnValue(true);
-  vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([
-    new DOMRect(0, 0, 500, 500),
-  ] as unknown as DOMRectList);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 500, 500),
-  );
-  const observe = vi.fn(async () => {});
-  const reading = vi.fn(() => ({
-    view: vi.fn(),
-    observe,
-    catchUp: vi.fn(async () => {}),
-    dispose: vi.fn(),
-  }));
-  Object.assign(h.session.unread, {
-    sync: () => ({ capability: "frontier-sync" }),
-    reading,
-    leave() {},
-  });
-  h.snapshot.status = "loading";
-  h.snapshot.readKind = "refresh";
-  h.render();
-  h.element.focus();
-  expect(h.element).toHaveAttribute("data-positioning");
-  expect(h.element.querySelector("[data-thread-rows]")).toHaveAttribute(
-    "inert",
-  );
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  expect(reading).not.toHaveBeenCalled();
-
-  h.snapshot.status = "ready";
-  h.snapshot.readKind = undefined;
-  h.snapshot.direction = "forward";
-  h.snapshot.canLoadMore = true;
-  h.snapshot.replies = [{ ...row, id: "reply", content: "reply" }];
-  h.render();
-  expect(h.view.loadMore).toHaveBeenCalledOnce();
-  h.snapshot.status = "loading";
-  h.snapshot.readKind = "older";
-  h.render();
-  expect(h.element).not.toHaveAttribute("data-positioning");
-  expect(h.element.querySelector("[data-thread-rows]")).not.toHaveAttribute(
-    "inert",
-  );
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  expect(reading).not.toHaveBeenCalled();
-
-  // The empty continuation changes neither rows nor geometry. Readiness must
-  // wake the existing reader, without a new focus or scroll gesture.
-  h.snapshot.status = "ready";
-  h.snapshot.readKind = undefined;
-  h.snapshot.canLoadMore = false;
-  h.render();
-  expect(h.element).not.toHaveAttribute("data-positioning");
-  await act(() => vi.advanceTimersByTimeAsync(299));
-  expect(observe).not.toHaveBeenCalled();
-  await act(() => vi.advanceTimersByTimeAsync(1));
-  expect(observe).toHaveBeenCalledExactlyOnceWith([row.id, "reply"]);
-});
 it.each([false, true])(
   "reads a background-completed exact thread after fresh dwell (deactivate before reveal=%s)",
   async (deactivateBeforeReveal) => {
@@ -1945,14 +1873,12 @@ it("keeps video threads free of the timestamp comment shortcut at any playback p
 
 it("counts replies recovered after a completed traversal, not initial history pages", () => {
   const h = messagesHarness();
-  h.snapshot.canLoadMore = true;
+  h.snapshot.status = "loading";
   h.render();
   h.scroll(500);
-  h.snapshot.status = "loading";
   h.snapshot.replies = [{ ...row, id: "history", createdAt: 1 }];
   h.render();
   h.snapshot.status = "ready";
-  h.snapshot.canLoadMore = false;
   h.render();
   h.scroll(500);
   expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
@@ -2208,65 +2134,6 @@ it.each([
     expect(h.element.scrollTop).toBe(follows ? 4200 : 3400 - gap);
   },
 );
-it("finishes automatic pages before initial positioning and preserves a reader’s intervening scroll", () => {
-  const h = messagesHarness();
-  h.snapshot.canLoadMore = true;
-  h.render();
-  expect(h.view.loadMore).toHaveBeenCalledTimes(1);
-  expect(h.element.scrollTop).toBe(0);
-  const section = h.render();
-  fireEvent.wheel(section, { deltaY: -1 });
-  h.scroll(500);
-  h.snapshot.status = "loading";
-  h.render();
-  h.snapshot.status = "ready";
-  h.snapshot.canLoadMore = false;
-  h.snapshot.replies = [{ ...row, id: "history" }];
-  h.resize(4800);
-  h.render();
-  expect(h.element.scrollTop).toBe(500);
-  h.scroll(4200);
-  h.snapshot.replies = [...h.snapshot.replies, { ...row, id: "live" }];
-  h.resize(5500);
-  h.render();
-  expect(h.element.scrollTop).toBe(4900);
-});
-it.each([
-  { limited: false, routed: false },
-  { limited: false, routed: true },
-])(
-  "positions after automatic loading stops (limited=$limited, routed=$routed), without restarting pagination",
-  ({ limited, routed }) => {
-    const navigation = routed ? ordinaryNavigation() : undefined;
-    const h = messagesHarness(navigation);
-    h.snapshot.canLoadMore = true;
-    h.render();
-    expect(h.element.scrollTop).toBe(0);
-    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
-    if (navigation)
-      expect(navigation.complete).toHaveBeenCalledExactlyOnceWith({
-        status: "opened",
-      });
-    h.snapshot.status = "loading";
-    h.render();
-    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
-    h.snapshot.status = "ready";
-    h.snapshot.canLoadMore = false;
-    h.snapshot.limited = limited;
-    h.snapshot.replies = [{ ...row, id: "history" }];
-    h.resize(4800);
-    h.render();
-    expect(h.element.scrollTop).toBe(4200);
-    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
-    // A live update follows without completing the same visit twice.
-    h.snapshot.replies = [...h.snapshot.replies, { ...row, id: "live" }];
-    h.render();
-    if (navigation)
-      expect(navigation.complete).toHaveBeenCalledExactlyOnceWith({
-        status: "opened",
-      });
-  },
-);
 it.each(
   [false, true].flatMap((routed) =>
     (routed ? ["wheel", "touchMove", "pointerDown", "keyDown"] : ["wheel"]).map(
@@ -2338,7 +2205,6 @@ it("a presented ordinary thread survives the real navigation deadline while hist
   const controller = createNavigationController(createMemoryHistory());
   // The visit deadline runs only while a presenter is attached, as the app's is.
   controller.attach();
-  let release = () => {};
   try {
     const navigation = ordinaryNavigation();
     const result = controller.navigation.open(navigation.target);
@@ -2348,13 +2214,6 @@ it("a presented ordinary thread survives the real navigation deadline while hist
       controller.complete(attempt, result),
     );
     const h = messagesHarness(navigation);
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    h.view.loadMore.mockImplementation(() => held);
-    h.snapshot.canLoadMore = true;
-    h.render();
-    expect(h.view.loadMore).toHaveBeenCalledTimes(1);
     h.snapshot.status = "loading";
     h.render();
     await act(() => vi.advanceTimersByTimeAsync(16_000));
@@ -2363,16 +2222,12 @@ it("a presented ordinary thread survives the real navigation deadline while hist
     expect(attempt.signal.aborted).toBe(false);
     expect(h.view.dispose).not.toHaveBeenCalled();
     expect(h.element.scrollTop).toBe(0);
-    release();
-    await held;
     h.snapshot.status = "ready";
-    h.snapshot.canLoadMore = false;
     h.render();
     expect(h.element.scrollTop).toBe(3400);
     expect(navigation.complete).toHaveBeenCalledTimes(1);
     h.unmount();
   } finally {
-    release();
     controller.dispose();
     vi.useRealTimers();
   }

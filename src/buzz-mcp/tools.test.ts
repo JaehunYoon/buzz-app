@@ -1703,6 +1703,76 @@ it("asks for newest first, and says when the community ranked anyway", async () 
   expect(await header()).toBe(`2 results for "x", newest first.`);
 });
 
+it("filters search to people only and carries people_only across pages", async () => {
+  const hit = event({ id: "3".repeat(64), created_at: 200, content: "deploy" });
+  const { client } = fake([hit]);
+  const supported = { ...client, searchFrom: true };
+  const first = await search(supported, {
+    q: "deploy",
+    people_only: true,
+    limit: 1,
+  });
+  expect(client.query).toHaveBeenCalledWith([
+    { kinds: SEARCH_KINDS, limit: 1, search: "deploy", search_from: "people" },
+  ]);
+  expect(first.split("\n")[0]).toBe(
+    `1 result for "deploy" from people, best match first.`,
+  );
+  expect(next(first)).toEqual({
+    q: "deploy",
+    people_only: true,
+    limit: 1,
+    page: 2,
+  });
+});
+
+it("rejects people_only search when the relay does not advertise buzz-search-from", async () => {
+  const hit = event({ id: "3".repeat(64), created_at: 200, content: "deploy" });
+  const { client } = fake([hit]);
+
+  // Explicit false or unknown without lookup refuses without querying.
+  await expect(
+    search(
+      { ...client, searchFrom: false },
+      { q: "deploy", people_only: true },
+    ),
+  ).rejects.toThrow("This community does not support people_only search.");
+  await expect(
+    search(client, { q: "deploy", people_only: true }),
+  ).rejects.toThrow("This community does not support people_only search.");
+  expect(client.query).not.toHaveBeenCalled();
+
+  // Lazy lookup rejects when unsupported, and queries when supported.
+  const unsupportedLookup = vi.fn(async () => false);
+  await expect(
+    search(
+      { ...client, searchFromLookup: unsupportedLookup },
+      { q: "deploy", people_only: true },
+    ),
+  ).rejects.toThrow("This community does not support people_only search.");
+  expect(unsupportedLookup).toHaveBeenCalledOnce();
+  expect(client.query).not.toHaveBeenCalled();
+
+  const controller = new AbortController();
+  const supportedLookup = vi.fn(async () => true);
+  const out = await search(
+    {
+      ...client,
+      signal: controller.signal,
+      searchFromLookup: supportedLookup,
+    },
+    { q: "deploy", people_only: true },
+  );
+  expect(supportedLookup).toHaveBeenCalledOnce();
+  expect(supportedLookup).toHaveBeenCalledWith(controller.signal);
+  expect(client.query).toHaveBeenCalledWith([
+    { kinds: SEARCH_KINDS, limit: 30, search: "deploy", search_from: "people" },
+  ]);
+  expect(out.split("\n")[0]).toBe(
+    `1 result for "deploy" from people, best match first.`,
+  );
+});
+
 it("keeps a span back from now fixed across pages", async () => {
   vi.useFakeTimers();
   try {
@@ -1765,6 +1835,8 @@ it("refuses search arguments it cannot apply, saying how to fix them", async () 
     [{}, "Give q, or from, in, after or before."],
     [{ q: " ", limit: 0, page: 0 }, "Give q, or from, in, after or before."],
     [{ q: "x", sort: "oldest" }, "sort must be relevance or newest."],
+    [{ people_only: true }, "people_only requires q."],
+    [{ q: "x", people_only: "yes" }, "people_only must be true or false."],
     [{ q: "x", page: -1 }, "page must be a whole number, 1 or more."],
     [{ q: "x", page: 1.5 }, "page must be a whole number, 1 or more."],
     [{ q: "x", after: "friday" }, "after must be a date (YYYY-MM-DD)"],
