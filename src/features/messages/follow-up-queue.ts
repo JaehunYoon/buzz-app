@@ -1711,12 +1711,14 @@ function createQueue(session: RelaySession) {
         throw new Error(
           "The follow-up queue is full. Send or remove a queued message first.",
         );
+      const queueFull = () =>
+        new Error("Queue is full: remove one or send now.");
       if (
         entry.message?.dmAgent &&
         entries.filter((item) => item.channelId === entry.channelId).length >=
           DM_QUEUE_LIMIT
       )
-        throw new Error("Queue is full: remove one or send now.");
+        throw queueFull();
       const id = crypto.randomUUID();
       const createdAt = ++sequence;
       const row = { ...entry, id, createdAt, admitted: true };
@@ -1742,6 +1744,13 @@ function createQueue(session: RelaySession) {
       return storage
         .lockChat(entry.channelId, async () => {
           if (!entries.some((item) => item.id === id)) return;
+          // Another window may have taken the last slot since the check above.
+          if (
+            message.dmAgent &&
+            storage.load().filter((row) => row.channelId === entry.channelId)
+              .length >= DM_QUEUE_LIMIT
+          )
+            throw queueFull();
           let state: FollowUpPauseState | undefined;
           try {
             state = storage.pauseState(entry.channelId);

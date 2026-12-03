@@ -2745,6 +2745,35 @@ it("holds at most 20 rows in a DM queue", async () => {
   expect(h.queue.snapshot()).toHaveLength(20);
 });
 
+it("holds at most 20 saved rows when two windows queue the last slot together", async () => {
+  const first = fixture(scope, [], false, true);
+  for (let index = 0; index < 19; index++)
+    first.enqueue({ ...dmMessage, text: `Row ${index}` });
+  await admitted();
+  const second = fixture(scope, [], false, true);
+  expect(second.queue.snapshot()).toHaveLength(19);
+  // Neither window sees the other's row before its own save takes the lock.
+  first.enqueue({ ...dmMessage, text: "From first" });
+  second.enqueue({ ...dmMessage, text: "From second" });
+  const results = await Promise.allSettled([
+    first.admission(),
+    second.admission(),
+  ]);
+  expect(
+    results
+      .filter((result) => result.status === "rejected")
+      .map((result) => String((result as PromiseRejectedResult).reason)),
+  ).toEqual(["Error: Queue is full: remove one or send now."]);
+  expect(
+    followUpStorage(scope)
+      .load()
+      .filter((row) => row.channelId === "chat"),
+  ).toHaveLength(20);
+  // The window whose save was refused shows no row for it.
+  const refused = results.findIndex((result) => result.status === "rejected");
+  expect([first, second][refused]?.queue.snapshot()).toHaveLength(19);
+});
+
 describe("Stop pauses the queue", () => {
   it("holds automatic release until Resume queue, then releases in order", async () => {
     const h = fixture(scope, [], false, true);
