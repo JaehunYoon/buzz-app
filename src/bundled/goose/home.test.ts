@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readlinkSync, realpathSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -27,10 +34,11 @@ describe("goose-home.sh", () => {
     // Run again, it keeps what's there, even a folder in the link's place.
     expect(run(home)).toBe(root);
     const other = realpathSync(mkdtempSync(join(tmpdir(), "goose-home-")));
-    mkdirSync(join(other, root.slice(home.length), "config"), {
-      recursive: true,
-    });
-    expect(() => run(other)).not.toThrow();
+    const folder = join(other, root.slice(home.length), "config");
+    mkdirSync(folder, { recursive: true });
+    run(other);
+    expect(lstatSync(folder).isDirectory()).toBe(true);
+    expect(readdirSync(folder)).toEqual([]);
   });
 });
 

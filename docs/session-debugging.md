@@ -78,6 +78,7 @@ The viewer doesn't read Goose sessions. Buzz keeps them in its own goose home,
 find one by a Buzz event ID:
 
 ```sh
+# On Linux: export GOOSE_PATH_ROOT="$HOME/.local/share/buzz/goose-home"
 export GOOSE_PATH_ROOT="$HOME/Library/Application Support/Buzz/goose-home"
 sqlite3 -readonly "$GOOSE_PATH_ROOT/data/sessions/sessions.db" \
   "SELECT DISTINCT s.id, s.created_at FROM sessions s
