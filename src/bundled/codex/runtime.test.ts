@@ -15409,9 +15409,15 @@ it.each([
   },
 );
 
-it.each(["channel", "thread"] as const)(
-  "routes live Huddle room chat to the originating %s session and replies in the room",
-  async (scope) => {
+it.each([
+  ["channel", "room reply"],
+  ["thread", "room reply"],
+  ["channel", "room then origin"],
+  ["thread", "origin then room"],
+  ["channel", "leave during room reply"],
+] as const)(
+  "keeps Huddle chat with the originating %s session (%s)",
+  async (scope, scenario) => {
     vi.stubGlobal("RTCPeerConnection", class {});
     const f = fixture();
     const d = f.delivery("finish this");
@@ -15432,19 +15438,58 @@ it.each(["channel", "thread"] as const)(
         },
       ],
     });
-    if (d.trigger.type !== "mention") throw new Error("Expected a mention");
-    d.trigger.event.tags = [["h", room]];
+    const sendTo = (delivery: Delivery, channelId: string) => {
+      if (delivery.trigger.type !== "mention")
+        throw new Error("Expected a mention");
+      delivery.trigger.event.tags =
+        channelId === room
+          ? [["h", room]]
+          : [
+              ["h", origin],
+              ["e", root, "", "reply"],
+            ];
+      return f.runtime.run({ ...delivery, channelId, config });
+    };
     f.read.mockImplementation((filters) => f.query(filters ?? []));
+    const signal = new AbortController();
     const connection = await join(f, d, {
       config,
+      signal: signal.signal,
       conversation: { channelId: origin, root },
       huddleChatChannelId: room,
       resumeOnClose: () => true,
     });
     try {
-      await f.runtime.run({ ...d, channelId: room, config });
+      const first = scenario === "origin then room" ? origin : room;
+      await sendTo(d, first);
       await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
       expect(f.starts()[0]?.params).toMatchObject({ threadId: "thread-1" });
+      if (scenario === "room then origin" || scenario === "origin then room") {
+        const second = first === room ? origin : room;
+        await sendTo(f.delivery("finish the other request"), second);
+        await f.complete(0, "First conversation answer.");
+        await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+        expect(f.starts()[1]?.params).toMatchObject({ threadId: "thread-1" });
+        await f.complete(1, "Second conversation answer.");
+        await vi.waitFor(() =>
+          expect(f.publish).toHaveBeenCalledWith(
+            expect.objectContaining({
+              content: "Second conversation answer.",
+              tags: expect.arrayContaining([["h", second]]),
+            }),
+            expect.any(Function),
+          ),
+        );
+        expect(f.publish).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: "First conversation answer.",
+            tags: expect.arrayContaining([["h", first]]),
+          }),
+          expect.any(Function),
+        );
+        return;
+      }
+      if (scenario === "leave during room reply") signal.abort();
       f.emit({
         method: "item/completed",
         params: {
@@ -15466,6 +15511,7 @@ it.each(["channel", "thread"] as const)(
           }),
         ),
       );
+      if (scenario === "leave during room reply") return;
       f.events.push({
         id: "d".repeat(64),
         pubkey,

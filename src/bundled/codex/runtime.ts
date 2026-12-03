@@ -3173,6 +3173,11 @@ export class CodexRuntime {
                 active.finished ||
                 active.stopped ||
                 (!communityLane && !request.solo !== !active.reply.solo) ||
+                // Temporary Huddle chat shares the origin's session, but each
+                // conversation must still get its own reply.
+                ((request.sessionOrigin || active.reply.sessionOrigin) &&
+                  request.conversation.channelId !==
+                    active.reply.conversation.channelId) ||
                 (request.model && request.model !== active.model) ||
                 (request.effort && request.effort !== active.effort) ||
                 // A steered request runs under the turn's frozen headers,
@@ -4923,10 +4928,17 @@ export class CodexRuntime {
     let seat: Lane["voice"];
     const canPostHuddleReply = (reply: Request) =>
       !reply.wake &&
-      seat?.origin !== undefined &&
-      (reply.conversation.channelId === seat.chatChannelId ||
-        matchesHuddleOrigin(reply, seat.origin.channelId, seat.origin.root)) &&
-      !seat.signal.aborted;
+      // A typed request admitted from the temporary channel keeps its
+      // destination if the audio seat closes before the answer is ready.
+      (reply.sessionOrigin !== undefined ||
+        (seat?.origin !== undefined &&
+          !seat.signal.aborted &&
+          (reply.conversation.channelId === seat.chatChannelId ||
+            matchesHuddleOrigin(
+              reply,
+              seat.origin.channelId,
+              seat.origin.root,
+            ))));
     const speechContinuation = (): VoiceContinuation | undefined => {
       if (!adopted || !request.event || !active.threadId) return;
       const { adopted: _adopted, ...rest } = request;
