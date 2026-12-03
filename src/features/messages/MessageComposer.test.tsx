@@ -16953,6 +16953,145 @@ it.each([
   },
 );
 
+it.each([
+  ["refuses", { refuse: "Not in this DM." }],
+  ["holds", true],
+  ["allows", false],
+] as const)(
+  "asks a send gate again when a queued DM's text is edited, and it %s the change",
+  async (_name, answer) => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const h = mount({}, undefined, "viewer");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    const list = {
+      status: "ready",
+      channels: [
+        {
+          id: "channel",
+          name: "Honey",
+          channelType: "dm",
+          members: ["viewer", first.pubkey],
+        },
+      ],
+    };
+    const real = h.session.agentChoices;
+    const choice = { ...first, managed: true };
+    const choices = {
+      ...real.snapshot(),
+      complete: true,
+      identities: [choice],
+      selectable: [choice],
+    };
+    const working = {
+      agent: first.pubkey,
+      channelId: "channel",
+      messageId: "previous",
+      state: "working",
+      scope: "scope",
+      threadRootId: "",
+      startedAt: 1,
+    };
+    let activity = {
+      status: "listening",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [working],
+    };
+    const listeners = new Set<() => void>();
+    Object.assign(h.session, {
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => list },
+      channelWrites: { refreshMembership: async () => list.channels[0] },
+      agentChoices: { ...real, snapshot: () => choices },
+      agentActivity: {
+        activate: () => () => {},
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        snapshot: () => activity,
+      },
+    });
+    const hold = vi.fn((outgoing: OutgoingMessage) =>
+      outgoing.text.includes("restricted") ? answer : false,
+    );
+    const gate = { id: "g", key: "t/g", pluginId: "t", revision: "1", hold };
+    const extensions = h.extensions();
+    if (!extensions) throw new Error("The composer has no extensions.");
+    h.retarget({
+      extensions: {
+        ...extensions,
+        sendGates: { snapshot: () => [gate], subscribe: () => () => {} },
+      },
+    });
+    act(() => h.commands().insertText("Use the other repo"));
+    h.submit();
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    expect(hold.mock.calls[0]?.[0]).toMatchObject({
+      channelId: "channel",
+      text: "Use the other repo",
+      recipients: [],
+    });
+    await screen.findByRole("region", { name: "Queued follow-ups" });
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveProperty("readOnly", false),
+    );
+    await h.user.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    const input = h.input();
+    act(() => {
+      input.setSelectionRange(0, input.value.length);
+      h.commands().insertText("restricted text");
+    });
+    await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(hold).toHaveBeenCalledTimes(2));
+    expect(hold.mock.calls[1]?.[0]).toMatchObject({
+      channelId: "channel",
+      text: "restricted text",
+      recipients: [],
+    });
+    const queue = followUpQueue(h.session);
+    if (answer === false)
+      // Allowed: the change is saved in the row's place.
+      await waitFor(() =>
+        expect(queue.snapshot().map((row) => row.text)).toEqual([
+          "restricted text",
+        ]),
+      );
+    else if (answer === true)
+      // Held: the gate delivers it, so the queue lets the row go.
+      await waitFor(() => expect(queue.snapshot()).toEqual([]));
+    else {
+      // Refused: the edit stays open with the reason, and the row is unchanged.
+      expect(await screen.findByText("Not in this DM.")).toBeTruthy();
+      expect(h.input().value).toBe("restricted text");
+      expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+      expect(queue.snapshot().map((row) => row.text)).toEqual([
+        "Use the other repo",
+      ]);
+    }
+    act(() => {
+      activity = { ...activity, local: [{ ...working, state: "done" }] };
+      for (const listener of listeners) listener();
+    });
+    const published = answer === false ? ["restricted text"] : [];
+    await waitFor(() =>
+      expect(h.messages.send.mock.calls.map((call) => call[1])).toEqual(
+        published,
+      ),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(h.messages.send.mock.calls.map((call) => call[1])).toEqual(
+      published,
+    );
+    expect(hold).toHaveBeenCalledTimes(2);
+  },
+);
+
 it("sends now an untagged DM message to a person", async () => {
   localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
   const h = mount({}, undefined, "viewer");

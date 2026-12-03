@@ -1938,7 +1938,15 @@ function createQueue(session: RelaySession) {
       };
       return {
         cancel,
-        async save(text: string) {
+        /**
+         * `decide` is the send gates' answer for the changed text, asked under
+         * the row's lock: `true` when a gate holds it, so the gate delivers it
+         * and the queue drops the row; a refusal keeps the edit open.
+         */
+        async save(
+          text: string,
+          decide?: (text: string) => boolean | { refuse: string },
+        ) {
           if (closed) throw new Error("This edit is no longer available.");
           if (
             !text.trim() &&
@@ -1957,6 +1965,17 @@ function createQueue(session: RelaySession) {
               throw new Error(
                 "This message changed in another window. Your edit has been kept.",
               );
+            // A gate's answer covers the text it saw; changed text asks again.
+            const verdict = text !== originalText && decide?.(text);
+            if (verdict && verdict !== true) throw new Error(verdict.refuse);
+            if (verdict) {
+              storage.remove(id);
+              requested.delete(id);
+              approvals.delete(id);
+              entries = entries.filter((item) => item !== entry);
+              emit();
+              return;
+            }
             storage.save({ ...saved, text });
             entry.text = text;
             if (entry.message) entry.message.text = text;

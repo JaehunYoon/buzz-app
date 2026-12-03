@@ -2509,9 +2509,27 @@ function Composer({
       const entry = queue
         .snapshot()
         .find((entry) => entry.id === id && entry.channelId === channelId);
-      if (!entry?.message)
+      const message = entry?.message;
+      if (!entry || !message)
         throw new Error("This queued message is no longer available to edit.");
       const lease = queue.edit(id);
+      // Send gates decide changed text again before it can be sent: a held
+      // edit is the gate's to publish, and a refused one stays open.
+      const gateEdit = (text: string) =>
+        !message.forward &&
+        heldBySendGate(
+          extensions?.sendGates,
+          {
+            channelId: message.channelId,
+            text,
+            recipients: message.recipients,
+            references: message.references,
+            attachments: message.attachments,
+            picks: message.picks,
+            ...(message.tokens?.length ? { tokens: message.tokens } : {}),
+          },
+          host,
+        );
       flushDraft();
       completion.invalidate();
       beforeEdit.current = {
@@ -2521,7 +2539,7 @@ function Composer({
       const body = editing.startDraft({
         id,
         content: entry.text,
-        saveDraft: lease.save,
+        saveDraft: (text) => lease.save(text, gateEdit),
         cancelDraft: lease.cancel,
       });
       const next = mentionDraft(body);
