@@ -98,6 +98,11 @@ export interface Outbox {
     recovery?: OutboxRecovery,
     active?: () => boolean,
   ): string;
+  /** Throws what `send` would throw for this command right now, and queues
+   * nothing: a caller that must hand work over before sending (a Solo ask's
+   * gate) first learns that the send can be admitted. Older hosts may omit
+   * this method. */
+  check?(input: OutboxInput, recovery?: OutboxRecovery): void;
   /** `send`, but each delivery attempt in this window calls `hold` with the
    * event's id after signing and publishes only once it resolves. Only this
    * event waits, and it uses no delivery slot meanwhile. The wait counts toward
@@ -929,10 +934,13 @@ export function createOutbox(
       replacing,
       hold,
       retiring = [],
+      check = false,
     }: {
       replacing?: string;
       hold?: (id: string) => Promise<void>;
       retiring?: readonly string[];
+      /** Run every admission check, then stop before anything is queued. */
+      check?: boolean;
     } = {},
   ) {
     const retired = new Set(retiring);
@@ -1066,6 +1074,7 @@ export function createOutbox(
       ...(hold ? { held: true as const } : {}),
     });
     admit([...kept, operation], event.kind);
+    if (check) return { id: event.id, persisted: Promise.resolve() };
     if (active) admissionGates.set(event.id, active);
     if (hold) sendHolds.set(event.id, hold);
     captureSend(event);
@@ -1372,6 +1381,9 @@ export function createOutbox(
       recovery?: OutboxRecovery,
       active?: () => boolean,
     ) => enqueue(input, recovery, active).id,
+    check: (input: OutboxInput, recovery?: OutboxRecovery) => {
+      enqueue(input, recovery, undefined, { check: true });
+    },
     sendHeld: (
       input: OutboxInput,
       hold: (id: string) => Promise<void>,

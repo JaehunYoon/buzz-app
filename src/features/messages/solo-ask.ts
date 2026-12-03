@@ -1,5 +1,6 @@
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
-import type { Outbox } from "../relay/outbox";
+import type { Outbox, OutgoingEvent } from "../relay/outbox";
+import type { ChannelDetailsCapability } from "../relay/channel-details";
 import type { RelaySession } from "../relay/session";
 import { validChannelLabel } from "../relay/channel-labels";
 import { eligibleSolo, ownSolo } from "../solo/labels";
@@ -111,12 +112,23 @@ function audienceChanging(
     );
 }
 
+/** A General access (or other details) change to `chat` that this device
+ * published directly, not through the outbox, has not settled: still being
+ * signed and sent, or sent with no answer yet. The channel summary can keep
+ * saying Private until it does, though the chat may be opening to others. */
+function detailsUnsettled(
+  details: Pick<ChannelDetailsCapability, "snapshot"> | undefined,
+  chat: string,
+) {
+  return !!details?.snapshot(chat);
+}
+
 /** Your Solo chat with `agent` for asks from `channelId`: one you started,
  * still open and private to the two of you, that records this source
  * channel. */
 export function soloAskChat(
   session: Pick<RelaySession, "channels" | "viewer" | "scope"> &
-    Partial<Pick<RelaySession, "outbox">>,
+    Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
   agent: string,
   channelId: string,
 ): ChannelSummary | undefined {
@@ -134,6 +146,7 @@ export function soloAskChat(
         ownSolo(chat, viewer) &&
         privateWith(chat, viewer, agent) &&
         !audienceChanging(session.outbox, chat.id) &&
+        !detailsUnsettled(session.channelDetails, chat.id) &&
         (label ? !!chat.labels?.includes(label) : chat.id === saved),
     )
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
@@ -174,18 +187,24 @@ export function soloAskMessage(
  * the relay took it. `refused`: the relay said no. `not-sent`: it never left
  * this device, or the relay asked it to wait. `unconfirmed`: it may or may
  * not have arrived. The last three leave the question in the outbox, where
- * Retry resends the same signed event, so it can't arrive twice. */
+ * Retry resends the same signed event, so it can't arrive twice. `dismissed`:
+ * it was discarded from the outbox before the relay took it, so it is gone and
+ * was never delivered. */
 export type QuestionOutcome =
   | { status: "delivered" }
+  | { status: "dismissed" }
   | { status: "refused" | "not-sent" | "unconfirmed"; reason: string };
 
 /** Settles with the first outcome the outbox reaches for the event `id`, once
  * it was sent: the relay accepting it, refusing it, or the attempt ending
  * without an answer. While the outbox is still delivering it, nothing is
- * known. An event the outbox no longer holds was confirmed. */
+ * known. An event the outbox no longer holds was confirmed, unless it was
+ * discarded: `dismissed()` returns the entry as it was when the user removed
+ * it, which may have happened before this was called. */
 export function questionOutcome(
   outbox: Pick<Outbox, "snapshot" | "subscribe"> | undefined,
   id: string,
+  dismissed?: () => OutgoingEvent | undefined,
 ): Promise<QuestionOutcome> {
   if (!outbox)
     return Promise.resolve({
@@ -197,16 +216,24 @@ export function questionOutcome(
     let settled = false;
     const inspect = () => {
       if (settled) return;
-      const item = outbox.snapshot().find((entry) => entry.event.id === id);
+      const found = outbox.snapshot().find((entry) => entry.event.id === id);
+      // Gone from the outbox is confirmed delivery only if the user didn't
+      // remove it; a removed entry counts by what was known when it went.
+      const gone = found ? undefined : dismissed?.();
+      const item = found ?? gone;
       const reason = item?.error ?? "The question wasn’t delivered.";
       const outcome: QuestionOutcome | undefined =
-        !item || item.delivery === "accepted" || item.delivery === "seen"
+        item?.delivery === "accepted" || item?.delivery === "seen"
           ? { status: "delivered" }
-          : item.delivery === "unknown"
-            ? { status: "unconfirmed", reason }
-            : item.delivery === "failed"
-              ? { status: item.refused ? "refused" : "not-sent", reason }
-              : undefined;
+          : !item
+            ? { status: "delivered" }
+            : gone
+              ? { status: "dismissed" }
+              : item.delivery === "unknown"
+                ? { status: "unconfirmed", reason }
+                : item.delivery === "failed"
+                  ? { status: item.refused ? "refused" : "not-sent", reason }
+                  : undefined;
       if (!outcome) return;
       settled = true;
       stop?.();
@@ -245,7 +272,8 @@ export function askInSolo(
   session: Pick<
     RelaySession,
     "channels" | "channelWrites" | "messages" | "outbox" | "viewer" | "scope"
-  >,
+  > &
+    Partial<Pick<RelaySession, "channelDetails">>,
   ask: SoloAsk,
   gate?: AskGate,
 ): {
@@ -274,6 +302,29 @@ export function askInSolo(
   const picks = ask.pick ? { [ask.agent.pubkey]: ask.pick } : {};
   const label = askLabel(ask.channelId);
   const key = askKey(ask.agent.pubkey, ask.channelId);
+  const chatName = soloAskName(ask.channelName, ask.agent.name);
+  const chatLifetime = readDefaultLifetime(session.scope);
+  const chatOptions = {
+    ...(label ? { labels: [label] } : {}),
+    about: soloAskAbout(ask),
+    // Any Solo chat the viewer starts makes an agent they own an Admin,
+    // and holds its first message until that is done.
+    ...(ask.agent.own ? { admins: [ask.agent.pubkey] } : {}),
+  };
+  // A gate that keeps the question owns it for good: there is no taking it
+  // back. So everything that can stop the chat from starting (a full outbox,
+  // a closed connection, a name the relay won't take) is checked before the
+  // gate is asked, and a failure throws with nothing handed over and the
+  // draft kept.
+  if (!existing)
+    session.channelWrites.canStart(
+      channelId,
+      chatName,
+      [ask.agent.pubkey],
+      chatLifetime,
+      true,
+      chatOptions,
+    );
   // A source channel id a label can't hold is saved before the chat starts.
   if (!existing && !label && !writeView(session.scope, key, channelId))
     throw new Error(
@@ -292,25 +343,25 @@ export function askInSolo(
     if (!existing && !label) writeView(session.scope, key, null);
     throw new Error(answer.refuse);
   }
+  // A gate that keeps the question does not stop the chat: the private Solo
+  // chat is still created (below) while the plugin holds the question, so a
+  // message the gate publishes later has somewhere to land. Nothing is sent
+  // from here. If the relay then refuses the chat, the chat is withdrawn and
+  // the composer gives the question back to its draft (or keeps it beside
+  // the draft), exactly as for an ordinary ask; a retry asks again.
   const held = answer === true;
   let ready = Promise.resolve();
   if (!existing) {
     // The chat lists at once and the question goes out behind its create.
     ({ ready } = session.channelWrites.start(
       channelId,
-      soloAskName(ask.channelName, ask.agent.name),
+      chatName,
       [ask.agent.pubkey],
-      readDefaultLifetime(session.scope),
+      chatLifetime,
       // Named on purpose, so a first-message title never replaces it.
       true,
       undefined,
-      {
-        ...(label ? { labels: [label] } : {}),
-        about: soloAskAbout(ask),
-        // Any Solo chat the viewer starts makes an agent they own an Admin,
-        // and holds its first message until that is done.
-        ...(ask.agent.own ? { admins: [ask.agent.pubkey] } : {}),
-      },
+      chatOptions,
     ));
   }
   if (held)
@@ -335,11 +386,24 @@ export function askInSolo(
         )
       : session.messages.send(channelId, text, [ask.agent.pubkey]),
   );
+  // Watched from now, not from when the chat is ready: a question that fails
+  // while its chat is still starting can be discarded before then, and a
+  // question the outbox no longer holds would otherwise read as delivered.
+  let discarded: OutgoingEvent | undefined;
+  const stopWatching = session.outbox?.observeDismiss((item) => {
+    if (item.event.id !== question) return;
+    discarded = item;
+    stopWatching?.();
+  });
+  void ready.catch(() => stopWatching?.());
   return {
     channelId,
     reused: !!existing,
     held,
     ready,
-    delivery: () => ready.then(() => questionOutcome(session.outbox, question)),
+    delivery: () =>
+      ready
+        .then(() => questionOutcome(session.outbox, question, () => discarded))
+        .finally(() => stopWatching?.()),
   };
 }

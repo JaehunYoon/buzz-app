@@ -1415,6 +1415,40 @@ it("never saves a replacement beside the entry it retires, even from a queued wr
   for (const ids of rows)
     expect(ids.includes(old.id) && ids.includes(id)).toBe(false);
 });
+it("checks that a send would be admitted without queueing it", async () => {
+  const storage = memoryStorage();
+  const messages = Array.from({ length: 256 }, (_, i) =>
+    signed(viewer, {
+      kind: 9,
+      content: `m${i}`,
+      tags: [["h", "c"]],
+      created_at: 1700000000 + i,
+    }),
+  );
+  await storage.save(
+    messages.map((event) => ({
+      event,
+      signed: event,
+      delivery: "failed" as const,
+    })),
+  );
+  const h = setup(storage);
+  await vi.waitFor(() => expect(h.outbox.snapshot()).toHaveLength(256));
+  const input = { kind: 9, content: "one more", tags: [["h", "c"]] };
+  // Full: what `send` would say, so a caller can stop before it hands work over.
+  expect(() => h.outbox.check?.(input)).toThrow(
+    "Too many outstanding operations",
+  );
+  expect(() => h.outbox.send(input)).toThrow("Too many outstanding operations");
+  await h.outbox.dismiss(messages[0]?.id ?? "");
+  expect(h.outbox.snapshot()).toHaveLength(255);
+  // Room again: the check passes and queues nothing.
+  h.outbox.check?.(input);
+  await flush();
+  expect(h.outbox.snapshot()).toHaveLength(255);
+  expect(h.publications).toHaveLength(0);
+  expect(await storage.load()).toHaveLength(255);
+});
 it("lets only one replacement claim a failed entry at the pending limit", async () => {
   const storage = memoryStorage();
   const lost = signed(viewer, {

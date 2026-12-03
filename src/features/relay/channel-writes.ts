@@ -806,6 +806,8 @@ export function createChannelWrites(
       labels: readonly string[] = [],
       recovery?: OutboxRecovery,
       description?: string,
+      /** Only check that the create could be queued now; queue nothing. */
+      check = false,
     ) {
       writer();
       identifier(id);
@@ -823,27 +825,59 @@ export function createChannelWrites(
           ttlSeconds > 2_147_483_647)
       )
         throw new Error("Choose a valid chat duration.");
-      return writer().send(
-        {
-          kind: 9007,
-          content: "",
-          tags: [
-            ["h", id],
-            ["name", title],
-            ["visibility", "private"],
-            ["channel_type", "stream"],
-            ...(about ? [["about", about]] : []),
-            ...(ttlSeconds !== undefined ? [["ttl", String(ttlSeconds)]] : []),
-            ...channelLabelTags([
-              SOLO_LABEL,
-              ...(named ? [SOLO_NAMED_LABEL] : []),
-              ...labels,
-            ]),
-            ...[...new Set(members)].map((key) => ["p", key]),
-          ],
-        },
+      const input = {
+        kind: 9007,
+        content: "",
+        tags: [
+          ["h", id],
+          ["name", title],
+          ["visibility", "private"],
+          ["channel_type", "stream"],
+          ...(about ? [["about", about]] : []),
+          ...(ttlSeconds !== undefined ? [["ttl", String(ttlSeconds)]] : []),
+          ...channelLabelTags([
+            SOLO_LABEL,
+            ...(named ? [SOLO_NAMED_LABEL] : []),
+            ...labels,
+          ]),
+          ...[...new Set(members)].map((key) => ["p", key]),
+        ],
+      };
+      if (check) {
+        writer().check?.(input, recovery);
+        return "";
+      }
+      return writer().send(input, recovery, active);
+    },
+    /** Throws what `start` would throw for these arguments right now, and
+     * starts nothing, so work that can't be taken back can be handed over
+     * knowing the chat can be started. */
+    canStart(
+      id: string,
+      title: string,
+      members: readonly string[],
+      ttlSeconds?: number,
+      named = false,
+      options?: {
+        labels?: readonly string[];
+        admins?: readonly string[];
+        about?: string;
+      },
+    ) {
+      const recovery = soloAdminRecovery(id, members, options?.admins);
+      if (recovery && (!adminWriter || !relayAuthor))
+        throw new Error("This connection cannot set up chat admins.");
+      api.create(
+        id,
+        title,
+        ttlSeconds,
+        named,
+        members,
+        undefined,
+        options?.labels,
         recovery,
-        active,
+        options?.about,
+        true,
       );
     },
     /** Starts a Solo chat whose create names its `members`. It lists at once

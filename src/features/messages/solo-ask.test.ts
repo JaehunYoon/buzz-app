@@ -72,10 +72,14 @@ function fakeSession({
       return { create: Promise.resolve(), ready: started };
     },
   );
+  // Whether the chat could be started now; throws when it couldn't.
+  const canStart = vi.fn((..._args: unknown[]) => {});
   // The chips a send is signing, as the real publisher reads them.
   const send = vi.fn((..._args: unknown[]) => signedMessageTokenTags());
   // Commands this device has queued that the relay hasn't taken yet.
   const queued: { event: { kind: number; tags: string[][] } }[] = [];
+  // General access changes published directly, not through the outbox.
+  const attempts = new Map<string, { status: "saving" | "unconfirmed" }>();
   const session = {
     viewer,
     scope,
@@ -83,12 +87,14 @@ function fakeSession({
     channelWrites: {
       available,
       start,
+      canStart,
       starting: (id: string) => starts.get(id),
     },
     messages: { send },
-    outbox: { snapshot: () => queued },
+    outbox: { snapshot: () => queued, observeDismiss: () => () => {} },
+    channelDetails: { snapshot: (id: string) => attempts.get(id) },
   } as unknown as Parameters<typeof askInSolo>[0];
-  return { session, channels, start, send, queued };
+  return { session, channels, start, canStart, send, queued, attempts };
 }
 const ask = (extra: Partial<SoloAsk> = {}): SoloAsk => ({
   agent: { pubkey: agent, name: "Bestie" },
@@ -415,4 +421,141 @@ it("creates and sends nothing when a gate refuses the question, and forgets a ch
     false,
   );
   expect(f.start).toHaveBeenCalledOnce();
+});
+
+it.each(["saving", "unconfirmed"] as const)(
+  "starts a new chat while a General access change to the old one is %s",
+  (status) => {
+    const f = fakeSession();
+    const first = askInSolo(f.session, ask());
+    // The chat may be opening to the community: the summary still says
+    // Private, and the direct publisher is not the outbox.
+    f.attempts.set(first.channelId, { status });
+    const next = askInSolo(f.session, ask());
+    expect(next.reused).toBe(false);
+    expect(next.channelId).not.toBe(first.channelId);
+    // Once the change settles, the old chat is not reused either way: the
+    // replacement is the newer one, and a settled chat is still private.
+    f.attempts.delete(first.channelId);
+    f.channels.pop();
+    expect(askInSolo(f.session, ask())).toMatchObject({
+      channelId: first.channelId,
+      reused: true,
+    });
+    // A change to another chat changes nothing.
+    f.attempts.set(bar, { status });
+    expect(askInSolo(f.session, ask()).channelId).toBe(first.channelId);
+  },
+);
+
+it("asks a gate for nothing when the chat can't be started, so no question is stranded with it", () => {
+  const f = fakeSession();
+  // A full outbox: starting the chat would throw after a gate had kept the
+  // question, leaving it addressed to a chat that was never made.
+  f.canStart.mockImplementation(() => {
+    throw new Error(
+      "Too many outstanding operations; resolve a pending operation",
+    );
+  });
+  const gate = vi.fn<AskGate>(() => true);
+  expect(() =>
+    askInSolo(f.session, ask({ channelId: "Legacy Room" }), gate),
+  ).toThrow("Too many outstanding operations");
+  expect(gate).not.toHaveBeenCalled();
+  expect(f.start).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+  // Nothing was saved for the chat either: with room again, the ask starts
+  // one chat and the gate keeps the question once.
+  f.canStart.mockImplementation(() => {});
+  const kept = askInSolo(f.session, ask({ channelId: "Legacy Room" }), gate);
+  expect(kept).toMatchObject({ held: true, reused: false });
+  expect(gate).toHaveBeenCalledOnce();
+  expect(f.start).toHaveBeenCalledOnce();
+});
+
+/** The outbox as a question's delivery sees it: one entry per event id. */
+type Entry = {
+  event: { id: string; kind: number; tags: string[][] };
+  delivery: string;
+  error?: string;
+  refused?: true;
+};
+function questionOutbox() {
+  let items: readonly Entry[] = [];
+  const listeners = new Set<() => void>();
+  const dismissals = new Set<(item: Entry) => void>();
+  return {
+    outbox: {
+      snapshot: () => items,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      observeDismiss: (
+        listener: typeof dismissals extends Set<infer L> ? L : never,
+      ) => {
+        dismissals.add(listener);
+        return () => dismissals.delete(listener);
+      },
+    },
+    set(next: typeof items) {
+      items = next;
+      for (const listener of [...listeners]) listener();
+    },
+    /** The user removes the entry, as OutboxStatus's Discard does. */
+    dismiss(id: string) {
+      const item = items.find((entry) => entry.event.id === id);
+      items = items.filter((entry) => entry.event.id !== id);
+      for (const listener of [...listeners]) listener();
+      if (item) for (const listener of [...dismissals]) listener(item);
+    },
+  };
+}
+const queuedQuestion = (delivery: string, extra: object = {}) => ({
+  event: { id: "question", kind: 9, tags: [] },
+  delivery,
+  ...extra,
+});
+
+it("settles a question's delivery only once the relay took it, not when its chat is ready", async () => {
+  const f = fakeSession();
+  const wire = questionOutbox();
+  Object.assign(f.session, { outbox: wire.outbox });
+  f.send.mockImplementation(() => "question" as unknown as string[][]);
+  wire.set([queuedQuestion("sending")]);
+  const asked = askInSolo(f.session, ask());
+  await asked.ready;
+  let outcome: unknown;
+  void asked.delivery().then((value) => (outcome = value));
+  await Promise.resolve();
+  await Promise.resolve();
+  // The chat is ready and the question is still on the wire.
+  expect(outcome).toBeUndefined();
+  wire.set([queuedQuestion("accepted")]);
+  await vi.waitFor(() => expect(outcome).toEqual({ status: "delivered" }));
+});
+
+it("doesn't call a question discarded before its chat was ready delivered", async () => {
+  let release = (): void => {};
+  const f = fakeSession({
+    ready: () => new Promise<void>((resolve) => (release = resolve)),
+  });
+  const wire = questionOutbox();
+  Object.assign(f.session, { outbox: wire.outbox });
+  f.send.mockImplementation(() => "question" as unknown as string[][]);
+  const asked = askInSolo(f.session, ask());
+  // It fails to sign while the chat is still starting, and is discarded.
+  wire.set([queuedQuestion("failed", { error: "The signer is unavailable." })]);
+  wire.dismiss("question");
+  release();
+  await expect(asked.delivery()).resolves.toEqual({ status: "dismissed" });
+  // A question delivered and then removed was still delivered.
+  const g = fakeSession();
+  const other = questionOutbox();
+  Object.assign(g.session, { outbox: other.outbox });
+  g.send.mockImplementation(() => "question" as unknown as string[][]);
+  other.set([queuedQuestion("accepted")]);
+  const sent = askInSolo(g.session, ask());
+  other.dismiss("question");
+  await expect(sent.delivery()).resolves.toEqual({ status: "delivered" });
 });
