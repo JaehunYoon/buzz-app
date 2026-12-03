@@ -118,6 +118,7 @@ import { ComposerAttachments } from "./ComposerAttachments";
 import {
   attachmentDraft,
   attachmentDraftCount,
+  savedAttachmentCount,
   unsupportedTypes,
   useAttachmentDraft,
   type AttachmentDraft,
@@ -4233,7 +4234,12 @@ function Composer({
                     (unchanged || current === null || blankDraft(current)) &&
                     (!live.current ||
                       blankDraft(JSON.stringify(valueRef.current))) &&
-                    !attachmentDraftCount(session, recoveryKey);
+                    !attachmentDraftCount(session, recoveryKey) &&
+                    // Another window's file, saved for this draft on this
+                    // device, is not in this window's count.
+                    !(host
+                      ? savedAttachmentCount([scope, `${draftKey}:files`])
+                      : 0);
                   // The failed cleanup is retired first, so the editor
                   // unlocks and "Retry draft cleanup" never writes the empty
                   // draft over the question.

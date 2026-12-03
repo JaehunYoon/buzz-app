@@ -4438,6 +4438,38 @@ describe("a Solo question the relay refused to start a chat for", () => {
     expect(w.h.input()).toHaveValue("");
   });
 
+  it("keeps the question beside a draft that another window gave a file, instead of restoring over it", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // Another window attaches a file to this draft: its files are saved on
+    // this device, but its count is not this window's.
+    localStorage.setItem(
+      `buzz-view.v1:${JSON.stringify([w.h.scope, "draft:channel:files"])}`,
+      JSON.stringify([
+        {
+          name: "plan.pdf",
+          url: "https://relay.example.test/media/plan.pdf",
+          type: "application/pdf",
+          size: 10,
+          sha256: "e".repeat(64),
+        },
+      ]),
+    );
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    // The file-only draft is not written over: the question is kept beside it.
+    expect(screen.queryByText(/It’s back in your draft/)).toBeNull();
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeVisible();
+    expect(localStorage.getItem(w.draftStorageKey)).not.toContain(
+      "first question",
+    );
+  });
+
   it("lets the kept question be dropped", async () => {
     const relay = refusing();
     const w = await mountViewingOnlyHoney({ publish: relay.publish });

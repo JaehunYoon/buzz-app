@@ -140,6 +140,12 @@ function restoreFiles([scope, key]: SavedFiles) {
     .map(uploadedItem);
 }
 
+/** Uploaded files saved for a draft on this device, whichever window added
+ * them. `attachmentDraftCount` sees only this window's own files. */
+export function savedAttachmentCount(saved: SavedFiles) {
+  return restoreFiles(saved).length;
+}
+
 /** Tab-local files survive navigation. With `saved`, uploaded files also
  * survive reload; local bytes still upload in this tab only. Delivery remains
  * outbox-owned. A new chat's draft uploads before its channel exists. */
