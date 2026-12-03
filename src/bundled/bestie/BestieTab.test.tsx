@@ -1542,6 +1542,34 @@ it("keeps no copy of Dreaming's steps on this device once it is turned off", asy
   expect(new Receipts(SCOPE, ada.key).list(dream.id)).toEqual([]);
 });
 
+it("keeps no copy of Dreaming's steps on this device once Remembers you, which it needs, is turned off", async () => {
+  const user = userEvent.setup();
+  const { relay } = community(ada.pubkey);
+  const { agents, save } = host();
+  const Tab = bestieTab(relay, agents, navigation, settingsCards).component;
+  const { rerender } = render(<Tab agent={dreaming(dreamV2)} />);
+  await user.click(screen.getByRole("button", { name: "See changes" }));
+  await user.click(
+    await screen.findByRole("button", {
+      name: `Update to version ${dream.version}`,
+    }),
+  );
+  rerender(<Tab agent={dreaming(interestText(dream))} />);
+  expect(new Receipts(SCOPE, ada.key).list(dream.id)).toHaveLength(1);
+  save.mockClear();
+  await user.click(screen.getByRole("switch", { name: "Remembers you" }));
+  await vi.waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      ada.key,
+      expect.objectContaining({
+        attention: expect.objectContaining({ [DREAM]: null }),
+      }),
+    ),
+  );
+  // Off removes Dreaming too, so its receipts and their Undo copies go.
+  expect(new Receipts(SCOPE, ada.key).list(dream.id)).toEqual([]);
+});
+
 it("hides Dreaming's update for now with Later, and keeps a way to review it", async () => {
   const user = userEvent.setup();
   const { relay } = community(ada.pubkey);

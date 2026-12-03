@@ -137,6 +137,31 @@ export class Receipts {
       },
     });
   }
+  /** Forgets every receipt and hidden update of this agent here, as when it
+   * is deleted or stops being Bestie. */
+  clear() {
+    if (this.read().receipts.length || Object.keys(this.read().hidden).length)
+      this.write({ version: 1, receipts: [], hidden: {} });
+  }
+  /** Saves what an earlier build kept under its own key, unless this store
+   * already holds something. Whether it can be removed. */
+  adopt(stored: unknown) {
+    const old = stored as Partial<Stored> | null;
+    if (old?.version !== 1 || !Array.isArray(old.receipts)) return true;
+    const current = this.read();
+    if (current.receipts.length || Object.keys(current.hidden).length)
+      return true;
+    try {
+      this.write({
+        version: 1,
+        receipts: old.receipts,
+        hidden: old.hidden ?? {},
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   /** Forgets the feature's receipts and hidden update, as when it is turned
    * off: they hold its whole Interest, steps and all. */
   forget(part: string) {
@@ -152,6 +177,36 @@ export class Receipts {
     const stored = this.read();
     const { [part]: _, ...hidden } = stored.hidden;
     this.write({ ...stored, hidden });
+  }
+}
+
+/** Where builds before the view scope kept receipts:
+ * `buzz.bestie.updates.v1:<scope>:<agent>`. */
+const LEGACY_KEY = "buzz.bestie.updates.v1:";
+/** Moves receipts an earlier build kept outside the view scope into it, each
+ * under its own scope and agent, so removing its community from this device
+ * clears them too. Nothing of another viewer or community is dropped. */
+export function adoptLegacyReceipts() {
+  const keys: string[] = [];
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(LEGACY_KEY)) keys.push(key);
+    }
+  } catch {
+    return;
+  }
+  for (const key of keys) {
+    const rest = key.slice(LEGACY_KEY.length);
+    // Scopes may hold ":"; agent keys never do.
+    const at = rest.lastIndexOf(":");
+    if (at < 0) continue;
+    let stored: unknown = null;
+    try {
+      stored = JSON.parse(localStorage.getItem(key) ?? "null");
+    } catch {}
+    if (new Receipts(rest.slice(0, at), rest.slice(at + 1)).adopt(stored))
+      localStorage.removeItem(key);
   }
 }
 

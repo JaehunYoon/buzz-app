@@ -18,7 +18,7 @@ import {
   saveFeature,
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
-import { Receipts } from "./updates";
+import { adoptLegacyReceipts, Receipts } from "./updates";
 import { readView, writeView } from "../../shared/view-state";
 
 type ReconcileAgents = FeatureAgents & Pick<Agents, "snapshot" | "subscribe">;
@@ -269,6 +269,16 @@ export function subscribePrivateMembers(
   };
 }
 
+/** Forgets an agent's receipts in one community, logging a failure: the
+ * Interests they copied are already gone or not Bestie's. */
+function forgetReceipts(scope: string, key: string) {
+  try {
+    new Receipts(scope, key).clear();
+  } catch (error) {
+    console.warn("A Bestie update record wasn't cleared", error);
+  }
+}
+
 /** Stops the check-ins of each agent here that isn't the community's Bestie,
  * and replaces the Bestie's old hourly check-in with Hourly notes and Nightly
  * review (`replaceCheckIn`), whenever the saved Bestie or the agents change. A choice made on another
@@ -292,6 +302,9 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let session = relay.snapshot().session;
+  /** The agents the last look saw, in its community. */
+  let seen: { scope: string; keys: ReadonlySet<string> } | undefined;
+  adoptLegacyReceipts();
   const reconcile = () => {
     if (signal.aborted) return;
     const relaySnapshot = relay.snapshot();
@@ -309,7 +322,24 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
     if (!current && !bestie.recorded()) return;
     if (current && relaySnapshot.scope)
       rememberBestie(relaySnapshot.scope, current);
-    const { agents: here, running = [] } = agents.snapshot();
+    const { status, agents: here, running = [] } = agents.snapshot();
+    // Receipts hold whole Interests, steps and all: an agent being deleted
+    // or removed here, gone since the last look, or no longer this
+    // community's Bestie keeps none on this device. A list that is still
+    // read, or empty, as while its community is disconnected, shows
+    // nobody gone.
+    if (relaySnapshot.scope && status === "ready") {
+      const keys = new Set(here.map(({ key }) => key));
+      for (const agent of here)
+        if (agent.deleting || agent.pubkey !== current)
+          forgetReceipts(relaySnapshot.scope, agent.key);
+      if (here.length > 0) {
+        if (seen?.scope === relaySnapshot.scope)
+          for (const key of seen.keys)
+            if (!keys.has(key)) forgetReceipts(relaySnapshot.scope, key);
+        seen = { scope: relaySnapshot.scope, keys };
+      }
+    }
     for (const agent of here) {
       const timerOnly = running.some(
         (other) =>

@@ -12,6 +12,7 @@ import {
   rememberNewBestie,
   stopFormerCheckIns,
 } from "./former";
+import { Receipts } from "./updates";
 
 afterEach(() => localStorage.clear());
 
@@ -100,6 +101,7 @@ function community(channels: readonly ChannelSummary[] = [], account = true) {
 
 function host(list: Agent[], running: Agent[] = []) {
   let agents = list;
+  let status = "ready";
   const listeners = new Set<() => void>();
   const save = vi.fn<Agents["save"]>(async (key, change) => {
     agents = agents.map((each) =>
@@ -126,10 +128,21 @@ function host(list: Agent[], running: Agent[] = []) {
     notify: () => {
       for (const listener of listeners) listener();
     },
+    /** The agents become `next`, as `read` shows them, and their listeners
+     * are told. */
+    replace: (next: Agent[], read = "ready") => {
+      agents = next;
+      status = read;
+      for (const listener of listeners) listener();
+    },
     agents: {
       save,
       types: () => [{ key: "test/echo", adopt: () => ({}) }],
-      snapshot: () => ({ agents, running: [...agents, ...running] }),
+      snapshot: () => ({
+        status,
+        agents,
+        running: [...agents, ...running],
+      }),
       subscribe: (listener: () => void) => {
         listeners.add(listener);
         return () => void listeners.delete(listener);
@@ -167,6 +180,61 @@ it("stops a former Bestie's check-ins once the Bestie is known, and leaves its m
   notify();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(save).not.toHaveBeenCalled();
+  stop();
+});
+
+it("keeps Dreaming's update receipts only for this community's Bestie, until it is deleted or gone", async () => {
+  const { relay, settle } = community();
+  const cara = agent("c");
+  const hidden = (scope: string, who: Agent) =>
+    new Receipts(scope, who.key).hidden(dream.id, 3);
+  for (const who of [bea, cara])
+    new Receipts(SCOPE, who.key).hide(dream.id, 3, false);
+  // Bestie in another community keeps its own.
+  new Receipts("https://other.example:viewer", bea.key).hide(
+    dream.id,
+    3,
+    false,
+  );
+  const { agents, replace } = host([bea, cara]);
+  const stop = stopFormerCheckIns(relay, agents);
+  // Nothing goes while the Bestie is read.
+  await Promise.resolve();
+  expect(hidden(SCOPE, cara)).toBe(true);
+  await settle(bea.pubkey);
+  // One that isn't this community's Bestie keeps none.
+  await vi.waitFor(() => expect(hidden(SCOPE, cara)).toBe(false));
+  expect(hidden(SCOPE, bea)).toBe(true);
+  // A community disconnected, or its agents read again, shows nobody gone.
+  replace([], "ready");
+  replace([cara], "loading");
+  replace([bea, cara]);
+  expect(hidden(SCOPE, bea)).toBe(true);
+  // While Bestie is deleted or removed from here.
+  replace([{ ...bea, deleting: true } as Agent, cara]);
+  expect(hidden(SCOPE, bea)).toBe(false);
+  // And once it is gone, whatever it held since.
+  new Receipts(SCOPE, bea.key).hide(dream.id, 3, false);
+  replace([cara]);
+  expect(hidden(SCOPE, bea)).toBe(false);
+  expect(hidden("https://other.example:viewer", bea)).toBe(true);
+  stop();
+});
+
+it("moves an earlier build's receipts where leaving the community clears them, once the plugin starts", () => {
+  const { relay } = community();
+  const legacy = `buzz.bestie.updates.v1:${SCOPE}:${bea.key}`;
+  localStorage.setItem(
+    legacy,
+    JSON.stringify({
+      version: 1,
+      receipts: [],
+      hidden: { [dream.id]: { version: 3 } },
+    }),
+  );
+  const stop = stopFormerCheckIns(relay, host([bea]).agents);
+  expect(localStorage.getItem(legacy)).toBeNull();
+  expect(new Receipts(SCOPE, bea.key).hidden(dream.id, 3)).toBe(true);
   stop();
 });
 

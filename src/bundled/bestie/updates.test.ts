@@ -21,6 +21,7 @@ import {
   LATER_MS,
   type Receipt,
   Receipts,
+  adoptLegacyReceipts,
   type ShownInterest,
   record,
   recover,
@@ -791,6 +792,114 @@ it("forgets a feature's receipts and hidden update, and is cleared with its comm
   expect(
     Object.keys(localStorage).filter((key) => key.includes("bestie")),
   ).toEqual([]);
+});
+
+it("moves an earlier build's receipts into their own community and viewer, so leaving clears them, and keeps the others", async () => {
+  const origin = "wss://relay.example";
+  const viewer = "b".repeat(64);
+  const other = "c".repeat(64);
+  const scope = relayPartition(origin, viewer);
+  const agent = "a".repeat(64);
+  const interest: Interest = { type: "interest", instructions: v3 };
+  const old = (version: number) =>
+    JSON.stringify({
+      version: 1,
+      receipts: [
+        {
+          id: `${version}`,
+          part: dream.id,
+          action: "on",
+          from: "untracked",
+          to: `v${version}`,
+          before: null,
+          after: interest,
+          status: "applied",
+          accepts: true,
+        },
+      ],
+      hidden: { [dream.id]: { version } },
+    });
+  // Builds before the view scope kept them under their own key, outside
+  // what leaving a community clears.
+  localStorage.setItem(`buzz.bestie.updates.v1:${scope}:${agent}`, old(3));
+  localStorage.setItem(
+    `buzz.bestie.updates.v1:${relayPartition(origin, other)}:${agent}`,
+    old(4),
+  );
+  localStorage.setItem(
+    `buzz.bestie.updates.v1:${relayPartition("wss://other.example", viewer)}:${agent}@guest`,
+    old(5),
+  );
+  // A store this build already wrote is not replaced.
+  const kept = new Receipts(relayPartition(origin, other), "d".repeat(64));
+  kept.hide(dream.id, 6, false);
+  localStorage.setItem(
+    `buzz.bestie.updates.v1:${relayPartition(origin, other)}:${"d".repeat(64)}`,
+    old(7),
+  );
+  adoptLegacyReceipts();
+  expect(
+    Object.keys(localStorage).filter((key) =>
+      key.startsWith("buzz.bestie.updates.v1:"),
+    ),
+  ).toEqual([]);
+  const here = new Receipts(scope, agent);
+  expect(here.list(dream.id)).toHaveLength(1);
+  expect(here.hidden(dream.id, 3)).toBe(true);
+  expect(
+    new Receipts(relayPartition(origin, other), agent).hidden(dream.id, 4),
+  ).toBe(true);
+  expect(
+    new Receipts(
+      relayPartition("wss://other.example", viewer),
+      `${agent}@guest`,
+    ).hidden(dream.id, 5),
+  ).toBe(true);
+  expect(kept.hidden(dream.id, 6)).toBe(true);
+  expect(kept.hidden(dream.id, 7)).toBe(false);
+  // Leaving the community clears what was moved, and only for that viewer.
+  expect(await purgeCommunityDeviceState(origin, viewer)).toEqual([]);
+  expect(here.list(dream.id)).toEqual([]);
+  expect(
+    new Receipts(relayPartition(origin, other), agent).hidden(dream.id, 4),
+  ).toBe(true);
+  expect(
+    new Receipts(
+      relayPartition("wss://other.example", viewer),
+      `${agent}@guest`,
+    ).hidden(dream.id, 5),
+  ).toBe(true);
+});
+
+it("keeps an earlier build's receipts where they are when this device can't save the move", () => {
+  const key = `buzz.bestie.updates.v1:${relayPartition("wss://relay.example", "b".repeat(64))}:${"a".repeat(64)}`;
+  const old = JSON.stringify({
+    version: 1,
+    receipts: [],
+    hidden: { [dream.id]: { version: 3 } },
+  });
+  localStorage.setItem(key, old);
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("full");
+    });
+  adoptLegacyReceipts();
+  setItem.mockRestore();
+  expect(localStorage.getItem(key)).toBe(old);
+});
+
+it("clears all of an agent's receipts and hidden updates in one community", () => {
+  const receipts = receiptsHere();
+  const interest: Interest = { type: "interest", instructions: v3 };
+  record(receipts, dream, "on", null, interest);
+  receipts.hide("other", 3, false);
+  const elsewhere = new Receipts("other", "a".repeat(64));
+  elsewhere.hide(dream.id, 3, false);
+  receipts.clear();
+  expect(receipts.list(dream.id)).toEqual([]);
+  expect(receipts.hidden("other", 3)).toBe(false);
+  expect(elsewhere.hidden(dream.id, 3)).toBe(true);
 });
 
 it("hides an update for 7 days with Later, until a newer version with Keep as is, and keeps the last 10 receipts", () => {

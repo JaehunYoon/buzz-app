@@ -100,7 +100,7 @@ const armedAt = ({ atHour }: { atHour?: number }) =>
     : lastHour(atHour, new Date());
 
 /** The feature, and with Off the features that require it. */
-const offWith = (feature: Feature, on: boolean) =>
+export const offWith = (feature: Feature, on: boolean) =>
   on
     ? []
     : [feature, ...FEATURES.filter(({ requires }) => requires === feature.id)];
