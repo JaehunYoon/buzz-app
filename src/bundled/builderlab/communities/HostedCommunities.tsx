@@ -97,7 +97,7 @@ export function HostedCommunities({
   onSwitchAccount,
   server,
   hostSuffix,
-  refusalExplained = false,
+  signOut,
 }: {
   api: Api;
   active(): boolean;
@@ -120,9 +120,9 @@ export function HostedCommunities({
   server?: string | undefined;
   /** The host new communities are created under; see `CommunityAddressField`. */
   hostSuffix?: string | undefined;
-  /** The account notice above already explains a refused link, so the
-   * refusal here adds only what that notice lacks. */
-  refusalExplained?: boolean;
+  /** With `sharedSignIn`: the owner's own sign-out, offered with its label
+   * beside a refused link. */
+  signOut?: { label: string; run(): void } | undefined;
 }) {
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -541,36 +541,44 @@ export function HostedCommunities({
               <InlineHeader
                 icon={<WarningCircleIcon size={16} aria-hidden="true" />}
                 title="This identity couldn’t be linked"
-                subtitle={
-                  refusalExplained
-                    ? `It can’t be linked to ${auth.email || "this account"}. Nothing on this device has changed.`
-                    : `The Buzz identity on this device is already linked to another Builderlab account, or was previously unlinked, so it can’t be linked to ${auth.email || "this one"}. To keep using it, sign in with the email you used when you set up this identity. Nothing on this device has changed.`
-                }
+                subtitle={`The Buzz identity on this device can’t be linked to ${auth.email || "this account"}: it’s already linked to a different Builderlab account, or was previously unlinked. Nothing on this device has changed. Sign in with the account it was linked to.`}
               />
-              {switchAccount && (
-                <Button
-                  ref={takenAction}
-                  variant="primary"
-                  disabled={busy}
-                  onClick={switchAccount}
-                >
-                  Sign in with a different email
-                </Button>
-              )}
-              {(!refusalExplained || taken.reference) && (
-                <p className="m-0 text-caption text-subtle">
-                  {!refusalExplained &&
-                    "If that doesn’t work, contact support."}
-                  {taken.reference && (
-                    <span className={refusalExplained ? "block" : "mt-1 block"}>
-                      Reference code for support:{" "}
-                      <span className="select-all text-mono">
-                        {taken.reference}
-                      </span>
-                    </span>
+              {(switchAccount || (sharedSignIn && signOut)) && (
+                <div className="flex flex-wrap gap-2">
+                  {switchAccount && (
+                    <Button
+                      ref={takenAction}
+                      variant="primary"
+                      disabled={busy}
+                      onClick={switchAccount}
+                    >
+                      Sign in with a different email
+                    </Button>
                   )}
-                </p>
+                  {sharedSignIn && signOut && (
+                    <Button
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => {
+                        if (activeRef.current()) signOut.run();
+                      }}
+                    >
+                      {signOut.label}
+                    </Button>
+                  )}
+                </div>
               )}
+              <p className="m-0 text-caption text-subtle">
+                If that doesn’t work, contact support.
+                {taken.reference && (
+                  <span className="mt-1 block">
+                    Reference code for support:{" "}
+                    <span className="select-all text-mono">
+                      {taken.reference}
+                    </span>
+                  </span>
+                )}
+              </p>
             </section>
           ) : (
             <div className="space-y-3">

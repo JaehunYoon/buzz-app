@@ -4,7 +4,11 @@ import { Header } from "../../../shared/design-system/ui/Header";
 import { Button } from "../../../shared/design-system/ui/Button";
 import { InfoIcon } from "../../../shared/design-system/icons";
 import { brokerBuilderlab } from "../dev-session";
-import { nativeBuilderlab, type BuilderlabSession } from "../session";
+import {
+  nativeBuilderlab,
+  sharedSignOut,
+  type BuilderlabSession,
+} from "../session";
 
 const kept = () =>
   brokerBuilderlab()
@@ -55,8 +59,8 @@ export function Login({
   const identityLink = useRef<HTMLButtonElement>(null);
   const linkRefused = state.status === "signed-in" && !!linkRefusal;
   // A refusal's recovery is another account, so its action names the sign-out
-  // rather than account management. The shared native sign-in ends in
-  // Identity, so there the label says so; elsewhere it signs out directly.
+  // rather than account management.
+  const signOut = sharedSignOut(session, openIdentity);
   const showsIdentity =
     nativeBuilderlab() &&
     state.status === "signed-in" &&
@@ -115,10 +119,7 @@ export function Login({
         if (!active()) return;
         if (state.status === "pending") session.cancel();
         else if (state.status !== "signed-in") void session.signIn();
-        // The shared native sign-in ends in Identity, which confirms what
-        // signing out disconnects and reports a sign-out that fails.
-        else if (nativeBuilderlab()) openIdentity?.();
-        else session.signOut();
+        else signOut.run();
       }}
     >
       {state.checking
@@ -126,9 +127,7 @@ export function Login({
         : state.status === "pending"
           ? "Cancel sign-in"
           : state.status === "signed-in"
-            ? nativeBuilderlab()
-              ? "Sign out in Identity"
-              : "Sign out"
+            ? signOut.label
             : `Sign in with ${provider}`}
     </Button>
   );

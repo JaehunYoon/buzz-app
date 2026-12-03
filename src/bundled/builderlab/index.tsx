@@ -20,6 +20,7 @@ import {
   followCommunity,
   nativeBuilderlab,
   sessionTarget,
+  sharedSignOut,
   signInAgain,
 } from "./session";
 import { createAgentClient } from "./agents/client";
@@ -282,15 +283,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
     navigation,
     initialCreate,
     onCreateClose,
-    refusalExplained,
   }: {
     active(): boolean;
     onOverview: OverviewObserver;
     navigation: ReactNode;
     initialCreate: boolean;
     onCreateClose(): void;
-    /** Settings' account notice is explaining a refused link. */
-    refusalExplained: boolean;
   }) => {
     const state = useSyncExternalStore(
       agentSession.subscribe,
@@ -345,8 +343,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         server={server}
         // A server without a wildcard host: no suffix beats a wrong one.
         hostSuffix={agentSession.hostSuffix ?? (dev ? undefined : "")}
-        // The account notice explains only the build's sign-in.
-        refusalExplained={refusalExplained && !agentSession.target}
+        signOut={sharedSignOut(agentSession, openIdentity)}
       />
     ) : agentSession.target ? (
       // Another server's sign-in is not the account notice's, so it lives here.
@@ -445,7 +442,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
             navigation={back}
             active={active}
             onOverview={setCommunityOverview}
-            refusalExplained={!!linkRefusal}
           />
         )}
         agents={
