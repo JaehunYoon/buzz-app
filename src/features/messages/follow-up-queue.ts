@@ -832,9 +832,10 @@ function createQueue(session: RelaySession) {
       // A live owner may still be handing it off. After a restart, its former
       // window's exit proves nothing about delivery, so a row restored from
       // storage waits for completion evidence or its own Send.
+      const predecessorLive = replaces && (await storage.isLive(predecessor));
       const heldBy = !unresolved
         ? undefined
-        : (await storage.isLive(predecessor))
+        : predecessorLive
           ? "live"
           : entry.recovered
             ? "unresolved"
@@ -901,8 +902,11 @@ function createQueue(session: RelaySession) {
       requested.get(entry.id)?.();
       if (storage && entry.message) {
         // Sending past an unresolved hand-off replaces its evidence; every
-        // other row keeps waiting for its own Send.
-        if (replaces) holdSuccessors(entry.channelId, entry.id);
+        // other row keeps waiting for its own Send. A live owner still
+        // reports its own turn, so later rows follow this one as usual. A
+        // marker with no owner evidence looks like a closed window's.
+        if (replaces && !(predecessorLive && predecessor?.owner))
+          holdSuccessors(entry.channelId, entry.id);
         // Retain the claim after removing the row: storage events and agent
         // activity in another window may both arrive after this handoff.
         storage.claim(entry.channelId, {

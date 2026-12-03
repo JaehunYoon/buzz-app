@@ -2910,6 +2910,40 @@ describe("Stop pause across windows and restarts", () => {
     await vi.waitFor(() => expect(storage.held("third")).toBe(false));
   });
 
+  it("keeps later rows automatic when Send now goes past a live window's hand-off", async () => {
+    const storage = followUpStorage(scope);
+    const b = fixture(scope, [], true, true);
+    await b.owner.ready;
+    b.enqueue({ ...dmMessage, text: "first" });
+    await admitted();
+    b.finish();
+    await vi.waitFor(() => expect(b.send).toHaveBeenCalledOnce());
+    const first = b.send.mock.results[0]?.value as string;
+    const a = fixture(scope, [], true, true);
+    await a.owner.ready;
+    const second = a.enqueue({ ...dmMessage, text: "second" });
+    const third = a.enqueue({ ...dmMessage, text: "third" });
+    await admitted();
+    a.finish();
+    await releasesSettled(scope);
+    // B is alive and still handing off "first", so A waits for its own Send.
+    expect(a.send).not.toHaveBeenCalled();
+    // Send now replaces that hand-off's evidence, but B will report its own
+    // turn, so the row behind it still follows automatically.
+    a.queue.sendNow(second);
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalledOnce());
+    expect(storage.held(third)).toBe(false);
+    const sent = a.send.mock.results[0]?.value as string;
+    b.work(first, "done");
+    a.work(sent, "working");
+    a.work(sent, "done");
+    await vi.waitFor(() => expect(a.send).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(storage.has(third)).toBe(false));
+    expect(storage.held(third)).toBe(false);
+    expect(a.send).toHaveBeenCalledTimes(2);
+    expect(a.send.mock.calls[1]?.[1]).toBe("third");
+  });
+
   it("persists Stop when another window queued after this window stopped observing", async () => {
     const stopping = fixture(scope, [], true, true);
     const producing = fixture(scope, [], true, true);
