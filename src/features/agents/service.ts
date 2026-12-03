@@ -1179,7 +1179,11 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     /** Agent speech fragments in the host-selected conversation. */
     transcriptDelta?(delta: string): void;
     /** Completes a live transcript or posts one finalized line. */
-    transcript(speaker: "owner" | "agent", text: string): Promise<void>;
+    transcript(
+      speaker: "owner" | "agent",
+      text: string,
+      onPublished?: (id: string) => void,
+    ): Promise<void>;
     /** 48 kHz mono; native accepts exactly 960 finite samples with |s| <= 1,
      * dropping frames when its capacity-5 queue is full. */
     output(samples: number[]): Promise<void>;

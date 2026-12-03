@@ -13,6 +13,7 @@ export async function openVoice(
   thinking?: (active: boolean) => void,
   voice?: string,
   briefing?: string,
+  speechStarted?: () => void,
 ) {
   signal.throwIfAborted();
   const peer = new RTCPeerConnection();
@@ -128,6 +129,8 @@ export async function openVoice(
       try {
         const event = JSON.parse(data);
         if (event.type === "response.created") thinking?.(true);
+        if (event.type === "input_audio_buffer.speech_started")
+          speechStarted?.();
         if (
           event.type === "response.done" ||
           event.type === "output_audio_buffer.started" ||
