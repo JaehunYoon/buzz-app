@@ -26,7 +26,6 @@ import {
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  ArrowsMoveVerticalIcon,
   CaretDownIcon,
   DotsThreeIcon,
   PlusIcon,
@@ -153,9 +152,6 @@ export function SidebarSection({
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [customFilterOpen, setCustomFilterOpen] = useState(false);
-  // Some conversations don't show, so the heading offers to expand the card.
-  const [clipped, setClipped] = useState(false);
-  const sheet = useSidebarSheet();
   const [display, setDisplay] = useSidebarCardDisplay(
     iconView ? heightScope : undefined,
     sectionKey,
@@ -202,7 +198,7 @@ export function SidebarSection({
     open: boolean;
     setOpen(open: boolean): void;
     trigger: RefObject<HTMLButtonElement | null>;
-    /** Expands the card, or collapses it once open; after the menu. */
+    /** The open card's collapse button, after the menu. */
     toggle?: ReactNode;
   }) => (
     <>
@@ -370,20 +366,6 @@ export function SidebarSection({
                 open: menuOpen,
                 setOpen: setMenuOpen,
                 trigger: actionsTrigger,
-                toggle: heightScope && sheet && clipped && (
-                  <IconButton
-                    size="compact"
-                    aria-label={`Expand ${title}`}
-                    title="Expand"
-                    aria-expanded={sheet.card === sectionKey}
-                    onClick={(event) =>
-                      sheet.show(sectionKey, event.currentTarget)
-                    }
-                    icon={
-                      <ArrowsMoveVerticalIcon strokeWidth={2.5} size={15} />
-                    }
-                  />
-                ),
               })}
               {customFilterOpen && filter && (
                 <SidebarActiveDialog
@@ -510,7 +492,6 @@ export function SidebarSection({
                     scope={heightScope}
                     card={sectionKey}
                     label={title}
-                    onClipChange={setClipped}
                   >
                     {children}
                   </ResizableRows>
@@ -520,12 +501,7 @@ export function SidebarSection({
               </SidebarCardDisplayContext.Provider>
             </div>
           ) : heightScope ? (
-            <ResizableRows
-              scope={heightScope}
-              card={sectionKey}
-              label={title}
-              onClipChange={setClipped}
-            >
+            <ResizableRows scope={heightScope} card={sectionKey} label={title}>
               {children}
             </ResizableRows>
           ) : (
@@ -551,23 +527,22 @@ function ResizableRows({
   scope,
   card,
   label,
-  onClipChange,
   children,
 }: {
   scope: string;
   card: string;
   label: string;
-  onClipChange(clipped: boolean): void;
   children: ReactNode;
 }) {
   const [size, resize, toggle] = useSidebarCardSize(scope, card);
+  const sheet = useSidebarSheet();
   return (
     <SidebarCardResize
       label={label}
       size={size}
       onResize={resize}
       onToggle={toggle}
-      onClipChange={onClipChange}
+      onSeeMore={sheet && ((opener) => sheet.show(card, opener))}
     >
       {children}
     </SidebarCardResize>

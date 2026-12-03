@@ -9,6 +9,8 @@ import {
 } from "react";
 import { readView, subscribeView, writeView } from "../../shared/view-state";
 import { Button } from "../../shared/design-system/ui/Button";
+import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
+import { ArrowsMoveVerticalIcon } from "../../shared/design-system/icons";
 import { needsYou } from "./conversation-rows";
 import styles from "./Channels.module.css";
 
@@ -69,7 +71,7 @@ export function SidebarCardResize({
   size,
   onResize,
   onToggle,
-  onClipChange,
+  onSeeMore,
   children,
 }: {
   label: string;
@@ -79,8 +81,8 @@ export function SidebarCardResize({
   onResize(size: number): void;
   /** Open full, or close full back to the default. */
   onToggle(): void;
-  /** Whether some conversations don't show, for the heading's expand button. */
-  onClipChange?: ((clipped: boolean) => void) | undefined;
+  /** Show every conversation, from "See more" under the last one that shows. */
+  onSeeMore?: ((opener: HTMLElement) => void) | undefined;
   children: ReactNode;
 }) {
   const list = useRef<HTMLDivElement>(null);
@@ -102,8 +104,6 @@ export function SidebarCardResize({
   const [count, setCount] = useState(0);
   // Rows the card shows now, for assistive technology.
   const [shown, setShown] = useState(0);
-  const clipped = shown < count;
-  useEffect(() => onClipChange?.(clipped), [clipped, onClipChange]);
   // The size the card last settled on or was stepped to, ahead of any glide:
   // keyboard steps count from here, never from the edge mid-animation.
   const committed = useRef(0);
@@ -248,6 +248,18 @@ export function SidebarCardResize({
         <div ref={list} className={styles.cardRows} data-card-rows="">
           {children}
         </div>
+        {/* Outside the clipped rows, so it follows the edge as the card
+            resizes and always ends the card while some don't show. */}
+        {onSeeMore && shown < count && (
+          <div className={styles.cardSeeMore} data-card-see-more="">
+            <NavigationItem
+              label="See more"
+              aria-label={`See ${count} in ${label}`}
+              icon={<ArrowsMoveVerticalIcon size={16} aria-hidden="true" />}
+              onClick={(event) => onSeeMore(event.currentTarget)}
+            />
+          </div>
+        )}
         {waiting.count > 0 && (
           <div className={styles.cardWaiting} data-card-waiting="">
             <Button

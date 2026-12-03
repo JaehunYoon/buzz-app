@@ -1230,6 +1230,11 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   }
 }
 
+/* "See more": a row under the last conversation that shows, while some don't. */
+.cardSeeMore {
+  display: flow-root;
+}
+
 /* One card's conversations, in a sheet over the sidebar's list. */
 .sheetHost:empty {
   display: none;

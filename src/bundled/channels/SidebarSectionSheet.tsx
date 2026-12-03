@@ -32,8 +32,7 @@ type SidebarSheet = {
   /** The card that opened the sheet, which it grows from and shrinks onto. */
   origin: HTMLElement | null;
   show(card: string, opener: HTMLElement | null): void;
-  /** `focus`: send focus back to the expand button; opening a conversation
-   * doesn't. */
+  /** `focus`: send focus back to "See more"; opening a conversation doesn't. */
   close(focus?: boolean): void;
   host: HTMLElement | null;
   setHost(host: HTMLElement | null): void;
@@ -118,10 +117,10 @@ const conversation =
  * Every conversation of one card, in the card's own rows, over the sidebar:
  * the card itself, grown up and down from where it sits until it shows them
  * all or nearly fills the list, leaving a sliver of the cards around it. It
- * shrinks back onto the card on close. The card's expand button opens it,
- * and the collapse button in the same spot, which takes focus, closes it.
- * Escape, the collapse button or the heading closes it and
- * sends focus back to the expand button; opening a conversation closes it.
+ * shrinks back onto the card on close. "See more" opens it; its heading's
+ * collapse button takes focus. Escape, the collapse button or the heading
+ * closes it and sends focus back to "See more"; opening a conversation closes
+ * it too.
  */
 export function SidebarSectionSheet({
   card,
@@ -221,7 +220,6 @@ function OpenSheet({
             open: menuOpen,
             setOpen: setMenuOpen,
             trigger,
-            // Where the card's expand button was, so the same spot closes it.
             toggle: (
               <IconButton
                 ref={dismiss}
