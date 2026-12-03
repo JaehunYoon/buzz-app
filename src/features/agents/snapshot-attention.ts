@@ -47,11 +47,11 @@ export function snapshotAttention(
     : undefined;
 }
 
-const record = (value: unknown, label: string) => {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error(`${label} must be an object`);
+function record(value: unknown, label: string) {
+  const object = typeof value === "object" && !Array.isArray(value);
+  if (!value || !object) throw new Error(`${label} must be an object`);
   return value as Record<string, unknown>;
-};
+}
 
 /** The values in a snapshot's `attention`, ready to save for a new agent.
  * Throws, naming the object, when any of them is not one this app could save,
@@ -64,29 +64,38 @@ export function importedAttention(
   const { interests = {}, watches = {} } = record(field, "attention");
   const ids = Object.keys(record(interests, "attention.interests"));
   const entries = [
-    ...Object.entries(record(interests, "attention.interests")).map(
-      ([id, value]) => [interestSlug(id), value] as const,
+    ...ids.map(
+      (id) =>
+        [interestSlug(id), (interests as Record<string, unknown>)[id]] as const,
     ),
     ...Object.entries(record(watches, "attention.watches")).map(
       ([id, value]) => [watchSlug(id), stamped(value, now)] as const,
     ),
   ];
-  if (ids.length > OBJECT_LIMIT || entries.length - ids.length > OBJECT_LIMIT)
+  checkLimits(ids.length, entries.length - ids.length);
+  const imported = Object.fromEntries(
+    entries.map(([slug, value]) => [slug, valid(slug, value, ids)]),
+  );
+  return entries.length ? imported : undefined;
+}
+
+function checkLimits(interests: number, watches: number) {
+  if (interests > OBJECT_LIMIT || watches > OBJECT_LIMIT)
     throw new Error(
       `A snapshot holds at most ${OBJECT_LIMIT} Interests and ${OBJECT_LIMIT} watches`,
     );
-  const imported: Record<string, AttentionValue> = {};
-  for (const [slug, value] of entries) {
-    const problem = validateObject(slug, value);
-    if (problem) throw new Error(`Attention ${slug}: ${problem}`);
-    const valid = value as AttentionValue;
-    if (valid.type !== "interest" && !ids.includes(valid.interest_id))
-      throw new Error(
-        `Attention ${slug} uses Interest ${valid.interest_id}, which the snapshot does not have`,
-      );
-    imported[slug] = valid;
-  }
-  return entries.length ? imported : undefined;
+}
+
+/** `value` as one this app could save, its watch using one of `ids`. */
+function valid(slug: string, value: unknown, ids: readonly string[]) {
+  const problem = validateObject(slug, value);
+  if (problem) throw new Error(`Attention ${slug}: ${problem}`);
+  const checked = value as AttentionValue;
+  if (checked.type !== "interest" && !ids.includes(checked.interest_id))
+    throw new Error(
+      `Attention ${slug} uses Interest ${checked.interest_id}, which the snapshot does not have`,
+    );
+  return checked;
 }
 
 /** A watch armed now: a timer's schedule starts and an event watch's matching
