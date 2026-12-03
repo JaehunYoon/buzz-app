@@ -128,6 +128,9 @@ test("a temporary chat opens over its message, stays out of the sidebar and post
     .getByRole("button", { name: "View original", exact: true })
     .click();
   await expect(sheet).toBeVisible();
+  await expect(
+    sheet.locator(`[data-message-id="${answer.id}"]`),
+  ).toBeInViewport();
   await expect(thread).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
@@ -175,7 +178,12 @@ test("a temporary chat opens over its message, stays out of the sidebar and post
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
-  // Search finds the archived temporary chat's message and reopens it over its source.
+  // An older search hit must be loaded and revealed even after a fresh visit.
+  app.archiveSoloChat(chat, false);
+  for (let index = 0; index < 80; index++)
+    app.soloAgentMessage(chat, `Later update ${index}`);
+  app.archiveSoloChat(chat, true);
+  await page.reload();
   await page
     .getByRole("button", { name: /Search/i })
     .first()
@@ -186,6 +194,9 @@ test("a temporary chat opens over its message, stays out of the sidebar and post
   await expect(hit).toBeVisible();
   await hit.click();
   await expect(sheet).toBeVisible();
+  await expect(
+    sheet.locator(`[data-message-id="${followUp.id}"]`),
+  ).toBeInViewport();
   // Unarchiving restores the composer in place.
   await sheet.getByRole("button", { name: "Unarchive", exact: true }).click();
   await expect(

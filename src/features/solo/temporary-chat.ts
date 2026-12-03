@@ -128,6 +128,9 @@ export function useTemporaryChat(session: RelaySession, messageId: string) {
 export type OpenTemporaryChat = Readonly<{
   chatId: string;
   source: TemporarySource;
+  /** A message link or search hit inside this chat. */
+  messageId?: string | undefined;
+  threadRootId?: string | undefined;
 }>;
 
 type Sheet = {

@@ -824,12 +824,14 @@ function ChannelWorkspace({
       requestedTemporary &&
       temporaryParent &&
       requestedDestination &&
-      navigation &&
+      navigation?.target.kind === "conversation" &&
       viewer
     ) {
       showTemporaryChat(queries, {
         chatId: requestedDestination.id,
         source: requestedTemporary,
+        messageId: navigation.target.messageId,
+        threadRootId: navigation.target.threadRootId,
       });
       navigation.resolve({
         version: 1,
@@ -2584,12 +2586,17 @@ function ChannelWorkspace({
         parsed && "channelId" in parsed && parsed.channelId
           ? queries.channels.get?.(parsed.channelId)
           : undefined;
-      if (ownTemporaryChat(linkedTemporary, queries.viewer)) {
+      if (
+        parsed?.format === "legacy" &&
+        ownTemporaryChat(linkedTemporary, queries.viewer)
+      ) {
         const tempSource = temporarySource(linkedTemporary.description);
         if (tempSource && tempSource.channelId === current?.id) {
           showTemporaryChat(queries, {
             chatId: linkedTemporary.id,
             source: tempSource,
+            messageId: parsed.messageId,
+            threadRootId: parsed.threadRootId,
           });
           return true;
         }

@@ -12,6 +12,7 @@ import { ConfirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import {
   ConversationChannel,
   ConversationComposer,
+  ConversationThread,
 } from "../../features/conversation/Conversation";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import type { ConversationInteractions } from "../../features/conversation/ConversationHost";
@@ -27,6 +28,7 @@ import { ForwardDisclosure } from "../../features/messages/ForwardDisclosure";
 import { isPrivateForwardSource } from "../../features/messages/is-private-forward-source";
 import type { ForwardReference } from "../../features/messages/forward-clipboard";
 import { flushPendingDraft } from "../../features/messages/MessageComposer";
+import { useMessageOpening } from "../../features/messages/use-message-opening";
 import { mentionDraft } from "../../features/messages/mention-draft";
 import type { Navigation } from "../../features/navigation/controller";
 import { ChannelLifecycleUnconfirmed } from "../../features/relay/channel-lifecycle";
@@ -405,6 +407,53 @@ function TemporaryChatArchivedFooter({
   );
 }
 
+/** Open exact results with the same paged timeline and thread reader as a conversation tab. */
+function TemporaryChatHistory({
+  session,
+  open,
+}: {
+  session: RelaySession;
+  open: OpenTemporaryChat;
+}) {
+  const { chatId, messageId, threadRootId } = open;
+  const inTimeline = useMessageOpening(
+    session.channels,
+    chatId,
+    threadRootId ? undefined : messageId,
+  );
+  const [reveal, setReveal] = useState<{
+    messageId: string;
+    signal: AbortSignal;
+  }>();
+  useEffect(() => {
+    if (!open.messageId || open.threadRootId) return;
+    const request = new AbortController();
+    setReveal({ messageId: open.messageId, signal: request.signal });
+    return () => request.abort();
+  }, [open]);
+  if (messageId && (threadRootId || inTimeline === false)) {
+    return (
+      <ConversationThread
+        messageId={messageId}
+        threadRootId={threadRootId}
+        revealSelected
+      />
+    );
+  }
+  return (
+    <ChannelBody
+      cached={false}
+      viewer={session.viewer}
+      holding={!!messageId && inTimeline === undefined}
+      inlineTarget={
+        messageId && reveal?.messageId === messageId && !reveal.signal.aborted
+          ? reveal
+          : undefined
+      }
+    />
+  );
+}
+
 /** The open temporary chat, as a sheet over the composer of the view it
  * covers (the conversation, or its open inline thread) with its own
  * composer in that one's place. Closing it leaves the chat; its source
@@ -453,12 +502,12 @@ export function TemporaryChatSheet({
           <ComposerScopeProvider local>
             <div className={styles.chat} data-temporary-chat={chat.id}>
               <div className={styles.history}>
-                <ChannelBody cached={false} viewer={session.viewer} />
+                <TemporaryChatHistory session={session} open={open} />
               </div>
               {chat.archived ? (
                 <TemporaryChatArchivedFooter chat={chat} session={session} />
               ) : (
-                <ConversationComposer autoFocus />
+                <ConversationComposer autoFocus={!open.messageId} />
               )}
             </div>
           </ComposerScopeProvider>
