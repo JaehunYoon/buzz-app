@@ -179,13 +179,13 @@ it("sorts from the card's Sort submenu and turns unreads first off", async () =>
 it("filters from the card's Filter submenu and applies a custom window", async () => {
   const user = userEvent.setup();
   const change = vi.fn();
-  const card = (days: number | undefined) => (
+  const card = (days: number | undefined, unreads = false) => (
     <SidebarSection
       sectionKey="channels"
       title="Channels"
       open
       onToggle={() => {}}
-      filter={{ days, change }}
+      filter={{ days, unreads, change }}
     >
       <p>Rows</p>
     </SidebarSection>
@@ -203,7 +203,15 @@ it("filters from the card's Filter submenu and applies a custom window", async (
     within(filter)
       .getAllByRole("menuitemradio")
       .map((item) => item.textContent),
-  ).toEqual(["All", "1 day", "3 days", "7 days", "30 days", "Custom…"]);
+  ).toEqual([
+    "All",
+    "Unreads",
+    "1 day",
+    "3 days",
+    "7 days",
+    "30 days",
+    "Custom…",
+  ]);
   expect(
     within(filter).getByRole("menuitemradio", { name: "All" }),
   ).toBeChecked();
@@ -239,6 +247,20 @@ it("filters from the card's Filter submenu and applies a custom window", async (
   ).toBeChecked();
   expect(
     within(filter).getByRole("menuitemradio", { name: "Custom…" }),
+  ).not.toBeChecked();
+  fireEvent.click(
+    within(filter).getByRole("menuitemradio", { name: "Unreads" }),
+  );
+  expect(change).toHaveBeenLastCalledWith("unreads");
+  await user.keyboard("{Escape}{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  rerender(card(undefined, true));
+  filter = await openFilter();
+  expect(
+    within(filter).getByRole("menuitemradio", { name: "Unreads" }),
+  ).toBeChecked();
+  expect(
+    within(filter).getByRole("menuitemradio", { name: "All" }),
   ).not.toBeChecked();
 });
 

@@ -16,6 +16,7 @@ import { platform, arch } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { relayBrokerPlugin } from "../../browser-host/relay-broker.mjs";
+import { verifySignatureClaims } from "../../browser-host/verify-signatures.mjs";
 import { policyRelay } from "./policy-relay.mjs";
 import { buildApp } from "./build.mjs";
 import { fixtureBody } from "./fixture-body.mjs";
@@ -1213,6 +1214,13 @@ export const test = base.extend({
         });
         return [sign(13534, [["member", viewer, "member"]])];
       }
+      // The Community Marketplace's shelf of member repositories.
+      if (
+        filter.limit === 200 &&
+        filter.kinds?.length === 1 &&
+        [30617, 30618].includes(filter.kinds[0])
+      )
+        return [];
       if (filter.kinds?.includes(30617) || filter.kinds?.includes(30621)) {
         if ("#buzz-channel" in filter) {
           // A channel’s repository discovery: one kind, one channel.
@@ -2433,6 +2441,14 @@ export const test = base.extend({
         const { body } = parsed;
         if (route === "identity") return send(response, { viewer });
         if (route === "register") return send(response, {});
+        if (route === "verify-signatures" && request.method === "POST")
+          return Array.isArray(body?.claims)
+            ? send(response, await verifySignatureClaims(body.claims))
+            : send(
+                response,
+                { error: "Invalid signature verification request" },
+                400,
+              );
         if (!["primary", "secondary"].includes(community))
           throw new Error(`Unexpected community: ${request.url}`);
         if (route === "gif-info" && request.method === "GET")

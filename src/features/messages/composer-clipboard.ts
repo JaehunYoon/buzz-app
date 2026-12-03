@@ -158,6 +158,11 @@ export function composerClipboard(
           {
             ...serializer.nodes,
             heading: (node) => [`h${node.attrs.level}`, 0],
+            markdown_image: (node) => [
+              "span",
+              { "data-source": node.attrs.source },
+              node.attrs.source,
+            ],
             markdown_table: (node) => ["p", node.attrs.source],
             bullet_list: (node) => ["ul", spread(node), 0],
             ordered_list: (node) => [
@@ -219,22 +224,44 @@ export function composerClipboard(
 export function buzzCopyDocument(
   html: string,
   mode: ComposerMarkdownMode = "chat",
+  renderImages = false,
 ): EditorNode | undefined {
   if (!html.includes("data-buzz-copy")) return;
   const copy = new DOMParser()
     .parseFromString(html, "text/html")
     .querySelector("[data-buzz-copy]");
   return (
-    (copy && sourced(copyDocument(copy, undefined, mode), mode)) ?? undefined
+    (copy &&
+      sourced(copyDocument(copy, undefined, mode), mode, renderImages)) ??
+    undefined
   );
 }
 
 function sourced(
   node: EditorNode,
   mode: ComposerMarkdownMode,
+  renderImages: boolean,
 ): EditorNode | null {
   if (node.isText || (mode === "document" && node.type.name === "hard_break"))
     return node;
+  if (
+    mode === "document" &&
+    renderImages &&
+    node.type === composerSchema.nodes.token &&
+    node.textContent.includes("![")
+  ) {
+    const parsed = readComposerSnapshot(
+      documentEditorDraft(node.textContent, true).document,
+      mode,
+    );
+    const paragraph = parsed?.childCount === 1 ? parsed.firstChild : null;
+    const image = paragraph?.childCount === 1 ? paragraph.firstChild : null;
+    if (
+      image?.type === composerSchema.nodes.markdown_image &&
+      image.attrs.source === node.textContent
+    )
+      return image.mark(node.marks);
+  }
   const first = node.firstChild;
   if (
     mode === "document" &&
@@ -260,7 +287,9 @@ function sourced(
       : null;
   return node.copy(
     Fragment.fromArray(
-      node.content.content.flatMap((child) => sourced(child, mode) ?? []),
+      node.content.content.flatMap(
+        (child) => sourced(child, mode, renderImages) ?? [],
+      ),
     ),
   );
 }

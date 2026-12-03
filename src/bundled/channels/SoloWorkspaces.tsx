@@ -750,7 +750,6 @@ export function SoloWorkspaces({
               sectionKey={projectKey}
               groupIndex={groupIndex}
               reorderable={reorderable}
-              capturePointerDown={trailing?.hasInteractiveDecoration ?? false}
             >
               {primary}
             </WorkspaceDragHandle>
@@ -1408,7 +1407,6 @@ function WorkspaceDragHandle({
   sectionKey: string;
   groupIndex: number;
   reorderable: boolean;
-  capturePointerDown: boolean;
 }) {
   const drag = useSidebarSectionDrag(options);
   // Preserve the heading recipe's direct trigger and the composed workspace's

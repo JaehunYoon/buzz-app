@@ -70,7 +70,11 @@ it("keeps a guest joined and readable across admission-default changes until exp
   expect(state.canParticipate(id)).toBe(true);
   expect(state.canWrite(id)).toBe(false);
   expect(state.suspend(id)).toBe(false);
+  // Unchanged signed state reads as the same summary; new metadata does not.
+  const guest = state.get(id);
+  expect(state.get(id)).toBe(guest);
   state.accept(details("member", 20));
+  expect(state.get(id)).not.toBe(guest);
   expect(state.get(id)).toMatchObject({
     viewerRole: "guest",
     joinRole: "member",

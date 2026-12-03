@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import type { Agents } from "../../features/agents/service";
 import { CreateChannelDialog } from "../../bundled/channels/CreateChannelDialog";
 import { revealCreatedChannel } from "../../features/channel-navigation/created-channel";
+import { newMessageTarget } from "../../features/channel-navigation/new-message-route";
 import { useSidebarPreferences } from "../../bundled/channels/useSidebarPreferences";
 import type { Navigation } from "../../features/navigation/controller";
 import { useRelayConnection } from "../../features/relay/react";
@@ -89,14 +90,8 @@ function ReadyNewMenu({
     }
     if (kind === "dm") {
       if (scope)
-        void navigator.open({
-          version: 1,
-          kind: "page",
-          pluginId: "buzz.channels",
-          pageId: "channels",
-          scope,
-          route: { version: 1, params: "new-message" },
-        });
+        // Each is a new message; an addressed draft waits in Drafts & sent.
+        void navigator.open(newMessageTarget(scope, []));
       return;
     }
     const target = navigator.snapshot().entry?.target;

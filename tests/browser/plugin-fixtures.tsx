@@ -5,7 +5,13 @@ import { trailingBrief, trailingCard } from "./trailing-fixture";
 import { AsideWidget, type AsideSize } from "./aside-fixture";
 import * as shortcutCounter from "../../examples/plugins/shortcut-counter/plugin.js";
 import shortcutManifest from "../../examples/plugins/shortcut-counter/manifest.json";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { flushSync } from "react-dom";
 import type { BundledPlugin } from "../../src/plugins/manager";
 import type { Navigation } from "../../src/features/navigation/controller";
@@ -84,6 +90,8 @@ declare global {
     fixturePageBroken?: boolean;
     fixtureSidebarWorkIconThrows?: boolean;
     fixtureSidebarRecovery?: boolean;
+    /** Adds a tall sidebar card registered without a header. */
+    fixtureHeaderlessCard?: boolean;
     delayFixture?: { started: boolean; release?: () => void };
     stopFixtureDependency?: () => Promise<void>;
     startFixtureDependency?: () => void;
@@ -391,6 +399,13 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             pageId: "channels",
           }),
         });
+        if (window.fixtureHeaderlessCard)
+          ctx.reflect.get("sidebarSections")?.registerCard?.({
+            id: "agenda",
+            title: "Agenda",
+            header: false,
+            component: AgendaCardFixture,
+          });
       },
     },
   },
@@ -894,5 +909,123 @@ export const fixturePlugins: readonly BundledPlugin[] = [
       },
     },
   },
+  {
+    manifest: {
+      id: "fixture.surface-reload",
+      name: "Reload fixture",
+      apiVersion: 1,
+    },
+    enabledByDefault: false,
+    module: {
+      inject: ["pages"],
+      apply(ctx) {
+        let counts = { first: 0, second: 0 };
+        const listeners = new Set<() => void>();
+        const subscribe = (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        };
+        const bump = (which: keyof typeof counts) => {
+          counts = { ...counts, [which]: counts[which] + 1 };
+          for (const listener of [...listeners]) listener();
+        };
+        function ReloadSurface({
+          which,
+          title,
+          navigation,
+        }: {
+          which: keyof typeof counts;
+          title: string;
+          navigation?: PageNavigation;
+        }) {
+          const snapshot = useSyncExternalStore(subscribe, () => counts);
+          const [consume, setConsume] = useState(true);
+          const [draft, setDraft] = useState("");
+          const consumeRef = useRef(consume);
+          consumeRef.current = consume;
+          useEffect(
+            () =>
+              navigation?.onReload?.(() => {
+                if (!consumeRef.current) return false;
+                bump(which);
+                return true;
+              }),
+            [navigation, which],
+          );
+          return (
+            <section>
+              <h1>{title}</h1>
+              <output>
+                {`First reloads: ${snapshot.first}; Second reloads: ${snapshot.second}`}
+              </output>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={consume}
+                  onChange={(event) => setConsume(event.target.checked)}
+                />
+                Handle reload
+              </label>
+              <label>
+                {`${title} draft`}
+                <input
+                  aria-label={`${title} draft`}
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                />
+              </label>
+            </section>
+          );
+        }
+        ctx.pages.register({
+          id: "first",
+          title: "Reload surface A",
+          primary: true,
+          component: ({ navigation }) => (
+            <ReloadSurface
+              which="first"
+              title="Reload surface A"
+              navigation={navigation}
+            />
+          ),
+        });
+        ctx.pages.register({
+          id: "second",
+          title: "Reload surface B",
+          primary: true,
+          component: ({ navigation }) => (
+            <ReloadSurface
+              which="second"
+              title="Reload surface B"
+              navigation={navigation}
+            />
+          ),
+        });
+      },
+    },
+  },
   ...companionPlugins,
 ];
+
+/** A card body tall enough that a preview sized to it would show. */
+function AgendaCardFixture() {
+  const [prepared, setPrepared] = useState(false);
+  return (
+    <div className="grid gap-2 py-2">
+      {["Standup", "Design review", "Planning", "Retro", "Demo"].map((item) => (
+        <p key={item} className="m-0">
+          {item}
+        </p>
+      ))}
+      <label>
+        <input
+          type="checkbox"
+          checked={prepared}
+          onChange={(event) => setPrepared(event.currentTarget.checked)}
+        />{" "}
+        Prepared
+      </label>
+      <input aria-label="Agenda note" />
+    </div>
+  );
+}

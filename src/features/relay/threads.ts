@@ -20,6 +20,7 @@ import { foldMessages } from "./fold";
 import { compareMessages, MessageClock } from "./message-order";
 import { shareMessageRows } from "./row-identity";
 import { RESUME_READ_AGE } from "./live";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 const AUX = new Set([5, 7, 9005, 40003, 39005, 39006]);
 const PAGE_SIZE = 50;
@@ -297,7 +298,7 @@ export function createThreadView({
   let snapshot: ThreadSnapshot = Object.freeze({
     status: "idle",
     root: undefined,
-    replies: Object.freeze([]),
+    replies: freezeArray([]),
     error: undefined,
     canLoadMore: false,
     limited: false,
@@ -535,7 +536,7 @@ export function createThreadView({
       snapshot.replies.length === nextReplies.length &&
       snapshot.replies.every((row, index) => row === nextReplies[index])
         ? snapshot.replies
-        : Object.freeze(nextReplies);
+        : freezeArray(nextReplies);
     emit({
       ...snapshot,
       ...patch,

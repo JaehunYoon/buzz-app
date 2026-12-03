@@ -28,11 +28,14 @@ export type SidebarViewSort = {
 export const SIDEBAR_FILTER_DAYS = [1, 3, 7, 30] as const;
 
 export type SidebarViewFilter = {
+  /** Unreads: shows only conversations with unreads. */
+  unreads?: boolean | undefined;
   /** Days a conversation must have been active within; undefined shows all. */
   days: number | undefined;
   disabled?: boolean | undefined;
-  /** Saves the choice; a rejection means it wasn't saved. */
-  change: (days: number | undefined) => unknown;
+  /** Saves the choice, Unreads or a window in days; a rejection means it
+   * wasn't saved. */
+  change: (days: number | "unreads" | undefined) => unknown;
   dismissError?: (() => void) | undefined;
 };
 
@@ -64,8 +67,9 @@ export function SidebarViewMenuItems({
   const preset =
     filter?.days === undefined ||
     (SIDEBAR_FILTER_DAYS as readonly number[]).includes(filter.days);
-  const filterValue =
-    filter?.days === undefined
+  const filterValue = filter?.unreads
+    ? "unreads"
+    : filter?.days === undefined
       ? "all"
       : preset
         ? String(filter.days)
@@ -131,7 +135,13 @@ export function SidebarViewMenuItems({
                 // Custom opens its dialog from the item's click instead.
                 if (value === "custom") return;
                 void Promise.resolve(
-                  filter.change(value === "all" ? undefined : Number(value)),
+                  filter.change(
+                    value === "all"
+                      ? undefined
+                      : value === "unreads"
+                        ? "unreads"
+                        : Number(value),
+                  ),
                 ).catch(() => {});
               }}
             >
@@ -141,6 +151,13 @@ export function SidebarViewMenuItems({
                 disabled={filter.disabled}
               >
                 All
+              </MenuRadioItem>
+              <MenuRadioItem
+                value="unreads"
+                selection="highlight"
+                disabled={filter.disabled}
+              >
+                Unreads
               </MenuRadioItem>
               {SIDEBAR_FILTER_DAYS.map((days) => (
                 <MenuRadioItem

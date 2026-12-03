@@ -509,12 +509,12 @@ async function historyFixture(deleted = false) {
   else await waitFor(() => expect(f.title).toHaveValue("New plan"));
   return { ...f, current };
 }
-async function previewOriginal() {
+async function previewOriginal(name = /^Plan/) {
   fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
   fireEvent.click(
     await screen.findByRole("menuitem", { name: "Revision history" }),
   );
-  fireEvent.click(await screen.findByRole("menuitem", { name: /^Plan/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name }));
   const preview = await screen.findByRole("dialog", {
     name: "Revision preview",
   });
@@ -699,6 +699,7 @@ it("keeps formatted Buzz conversation links and Page navigation through the shar
       text={`[the **thread**](${message}) and [target page](<${docUrl(doc, f.origin)}>) and [unsafe](javascript:alert(1))\n\n| Item | Status |\n| --- | --- |\n| Plan | Ready |`}
       community={f.origin}
       session={f.session}
+      channel={doc.channel}
       onOpen={openPage}
       openLink={openLink}
     />,
@@ -717,6 +718,86 @@ it("keeps formatted Buzz conversation links and Page navigation through the shar
   } finally {
     view.unmount();
   }
+});
+
+it("shows HTTPS images and scopes relay media in every saved doc view", async () => {
+  const remote = "https://images.example/diagram.png";
+  const proxy = "https://media.example/authorized.png";
+  const mediaPath = `/media/${"a".repeat(64)}.png`;
+  const scopedProxy = (channel?: string | null) =>
+    channel ? `${proxy}?channel=${channel}` : proxy;
+  const f = await workspaceFixture(undefined, (session) => ({
+    ...session,
+    media: (url, _size, channel) =>
+      url.endsWith(mediaPath) ? scopedProxy(channel) : url,
+  }));
+  const media = `${f.origin}${mediaPath}`;
+  const report = "https://example.com/report";
+  const markdown = [
+    `[![Diagram](${remote})](${report})`,
+    `![Inline relay image](${media})`,
+    "![Relay image][relay]",
+    "![Unsafe](javascript:alert%281%29)",
+    "![Insecure](http://images.example/diagram.png)",
+    `[relay]: ${media}`,
+  ].join("\n\n");
+  const doc = f.seed("Images", markdown);
+  const props = { address: doc, workspace: f.workspace, onOpen: vi.fn() };
+  const view = render(<DocDocument {...props} view={{ edit: false }} />);
+
+  expect(await screen.findByRole("img", { name: "Diagram" })).toHaveAttribute(
+    "src",
+    remote,
+  );
+  expect(screen.getByRole("link", { name: "Diagram" })).toHaveAttribute(
+    "href",
+    report,
+  );
+  expect(screen.getByRole("img", { name: "Relay image" })).toHaveAttribute(
+    "src",
+    scopedProxy(doc.channel),
+  );
+  expect(screen.getByText("Unsafe")).toBeVisible();
+  expect(screen.queryByRole("img", { name: "Unsafe" })).toBeNull();
+  expect(screen.getByText("Insecure")).toBeVisible();
+  expect(screen.queryByRole("img", { name: "Insecure" })).toBeNull();
+
+  view.rerender(<DocDocument {...props} />);
+  const editor = screen.getByRole("textbox", { name: "Doc body" });
+  expect(within(editor).getByRole("img", { name: "Diagram" })).toHaveAttribute(
+    "src",
+    remote,
+  );
+  expect(
+    within(editor).getByRole("img", { name: "Inline relay image" }),
+  ).toHaveAttribute("src", scopedProxy(doc.channel));
+
+  const preview = await previewOriginal(/^Images/);
+  expect(
+    within(preview).getByRole("img", { name: "Relay image" }),
+  ).toHaveAttribute("src", scopedProxy(doc.channel));
+});
+
+it("limits inline image previews when opening a doc in formatted Editing", async () => {
+  const f = await workspaceFixture(undefined, (session) => ({
+    ...session,
+    media: (url) => url,
+  }));
+  const images = Array.from(
+    { length: 50 },
+    (_, index) =>
+      `![Chart ${index + 1}](https://images.example/${index + 1}.png)`,
+  );
+  const overflow = "![Chart 51](https://images.example/51.png)";
+  const doc = f.seed("Images", [...images, overflow].join("\n\n"));
+  render(
+    <DocDocument address={doc} workspace={f.workspace} onOpen={vi.fn()} />,
+  );
+
+  const editor = await screen.findByRole("textbox", { name: "Doc body" });
+  expect(within(editor).getAllByRole("img")).toHaveLength(50);
+  expect(within(editor).getByRole("img", { name: "Chart 50" })).toBeVisible();
+  expect(within(editor).getByText(overflow)).toBeVisible();
 });
 
 it("does not let an older head replace a newer one after a slow authority read", async () => {

@@ -18,6 +18,10 @@ import styles from "./ChannelSidebarRows.module.css";
 // Fast Refresh preserves refs; a replaced module must restart the prepared batch.
 const animationGeneration = {};
 
+const fadeSeconds = 0.1;
+// Generous beside the fade, so only a lost completion ever reaches it.
+const fadeDeadlineMs = 500;
+
 type RowPositions = Map<
   HTMLElement,
   { index: number; top: number; left: number }
@@ -99,6 +103,13 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
   const pending = useRef(new Set<string>());
   const batchStart = useRef<number | null>(null);
   const generation = useRef(animationGeneration);
+  // Before Motion 13.4.4, AnimatePresence initial={false} also blocks the enter
+  // of a row that returns after its exit finished, leaving it invisible. Skip
+  // only the first render's fade, per row.
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+  }, []);
   const ids: string[] = JSON.parse(order);
   const byId = new Map(children.map((child) => [String(child.key), child]));
   const sameMembers =
@@ -146,14 +157,23 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
     return () => clearTimeout(timer);
   }, [animated, desired, fading.size, order, sameMembers, updateOrder]);
   // Finish the prepared batch; subsequent activity gets its own quiet period.
+  const finishBatch = useCallback(() => {
+    pending.current.clear();
+    updateOrder(target.current);
+    setFading((previous) => (previous.size ? new Set() : previous));
+  }, [updateOrder]);
   const applyOrder = useCallback(
     (id: string) => {
-      if (!pending.current.delete(id) || pending.current.size) return;
-      updateOrder(target.current);
-      setFading((previous) => (previous.size ? new Set() : previous));
+      if (pending.current.delete(id) && !pending.current.size) finishBatch();
     },
-    [updateOrder],
+    [finishBatch],
   );
+  // A fade whose completion never arrives must not leave its rows invisible.
+  useEffect(() => {
+    if (!fading.size) return;
+    const timer = setTimeout(finishBatch, fadeDeadlineMs);
+    return () => clearTimeout(timer);
+  }, [fading, finishBatch]);
   // Membership changes render immediately, before their old slots can be read.
   // Preserve presence fades, but do not slide from an unverified baseline.
   const rows = sameMembers
@@ -164,15 +184,12 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
     : children;
   return (
     <div ref={container} className={styles.rows}>
-      <AnimatePresence
-        initial={false}
-        mode="popLayout"
-        presenceAffectsLayout={false}
-      >
+      <AnimatePresence mode="popLayout" presenceAffectsLayout={false}>
         {rows.map((child, index) => (
           <ChannelRow
             key={child.key}
             animated={animated}
+            appear={mounted.current}
             slide={animated && sameMembers}
             index={index}
             positions={positions}
@@ -203,6 +220,7 @@ function sameRows(
 type ChannelRowProps = {
   children: ReactElement;
   animated: boolean;
+  appear: boolean;
   slide: boolean;
   index: number;
   positions: RowPositions;
@@ -219,7 +237,7 @@ function sameRow(
 
 const ChannelRow = memo(
   forwardRef<HTMLDivElement, ChannelRowProps>(function ChannelRow(
-    { children, animated, slide, index, positions, hiding, onHidden },
+    { children, animated, appear, slide, index, positions, hiding, onHidden },
     forwardedRef,
   ) {
     const ref = useRef<HTMLDivElement>(null);
@@ -317,10 +335,10 @@ const ChannelRow = memo(
         ref={ref}
         className={styles.row}
         data-card-row=""
-        initial={{ opacity: animated ? 0 : 1 }}
+        initial={appear && { opacity: animated ? 0 : 1 }}
         animate={{ opacity: hiding ? 0 : 1 }}
         exit={{ opacity: 0 }}
-        transition={{ duration: animated ? 0.1 : 0 }}
+        transition={{ duration: animated ? fadeSeconds : 0 }}
         onAnimationComplete={() => {
           if (hiding && present) onHidden(String(children.key));
         }}

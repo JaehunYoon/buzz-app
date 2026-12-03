@@ -2,6 +2,8 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import { createRelaySession } from "../../features/relay/session";
+import type { UnreadCapability } from "../../features/relay/unread";
 import { sidebarSections } from "./sidebar-sections";
 import {
   SIDEBAR_ACTIVE_WINDOW,
@@ -10,6 +12,19 @@ import {
 } from "./useSidebarFilters";
 
 const none = new Set<string>();
+const relay = createRelaySession(null);
+const noUnreads = relay.session.unread;
+
+/** Unreads where `unread` lists the channels with ordinary unread messages. */
+const unreadsOf = (unread: ReadonlySet<string>): UnreadCapability => ({
+  ...noUnreads,
+  snapshot: (target) => {
+    const { row: _, ...state } = noUnreads.snapshot(target);
+    return target.kind === "channel" && unread.has(target.channelId)
+      ? { ...state, observedCount: 1, attentionCount: 0 }
+      : noUnreads.snapshot(target);
+  },
+});
 
 afterEach(() => {
   cleanup();
@@ -50,6 +65,8 @@ it("keeps the open conversation and ones that need you, and expires idle activit
         { channels: mode },
         current,
         new Set(["waiting"]),
+        noUnreads,
+        undefined,
       ),
     { initialProps: { current: "old", mode: "active" as SidebarFilter } },
   );
@@ -61,9 +78,6 @@ it("keeps the open conversation and ones that need you, and expires idle activit
   rerender({ current: "quiet", mode: "active" });
   expect(rowsOf(result)).toEqual(["quiet", "waiting"]);
   rerender({ current: "quiet", mode: "all" });
-  expect(rowsOf(result)).toEqual(["fresh", "old", "quiet", "waiting"]);
-  // An older app's Unreads filter is no longer offered and shows everything.
-  rerender({ current: "quiet", mode: "unreads" });
   expect(rowsOf(result)).toEqual(["fresh", "old", "quiet", "waiting"]);
   expect(result.current.find(({ key }) => key === "channels")?.allRows).toEqual(
     sections.find(({ key }) => key === "channels")?.rows,
@@ -79,7 +93,14 @@ it("reschedules activity deadlines beyond the browser timeout limit", () => {
     { id: "fresh", name: "Fresh", lastActivityAt: Date.now() / 1000 },
   ]);
   const { result, unmount } = renderHook(() =>
-    useSidebarFilters(sections, { channels: "active" }, undefined, none),
+    useSidebarFilters(
+      sections,
+      { channels: "active" },
+      undefined,
+      none,
+      noUnreads,
+      undefined,
+    ),
   );
   act(() => {
     vi.advanceTimersByTime(2_147_483_647);
@@ -101,9 +122,15 @@ it("uses each section's saved window", () => {
   ]);
   const { result, rerender, unmount } = renderHook(
     ({ seconds }) =>
-      useSidebarFilters(sections, { channels: "active" }, undefined, none, {
-        channels: seconds,
-      }),
+      useSidebarFilters(
+        sections,
+        { channels: "active" },
+        undefined,
+        none,
+        noUnreads,
+        undefined,
+        { channels: seconds },
+      ),
     { initialProps: { seconds: age } },
   );
   expect(rowsOf(result)).toEqual([]);
@@ -125,6 +152,8 @@ it("preserves unknown activity until a successful read", () => {
         { channels: "active" },
         undefined,
         none,
+        noUnreads,
+        undefined,
         {},
         ready,
       ),
@@ -133,5 +162,48 @@ it("preserves unknown activity until a successful read", () => {
   expect(rowsOf(result)).toEqual(["unknown"]);
   rerender({ ready: true });
   expect(rowsOf(result)).toEqual([]);
+  unmount();
+});
+
+it("shows only unreads, keeping the open conversation and ones that need you", () => {
+  const unread = new Set(["unread", "muted", "muted-dm"]);
+  const sections = sidebarSections([
+    { id: "read", name: "Read" },
+    { id: "unread", name: "Unread" },
+    { id: "waiting", name: "Waiting" },
+    { id: "open", name: "Open" },
+    { id: "muted", name: "Muted" },
+    { id: "muted-dm", name: "Muted DM", channelType: "dm" },
+  ]);
+  const { result, rerender, unmount } = renderHook(
+    ({ unread, mode }) =>
+      useSidebarFilters(
+        sections,
+        { channels: mode, dms: mode },
+        "open",
+        new Set(["waiting"]),
+        unread,
+        ["muted", "muted-dm"],
+      ),
+    {
+      initialProps: {
+        unread: unreadsOf(unread),
+        mode: "unreads" as SidebarFilter,
+      },
+    },
+  );
+  // A muted channel's ordinary messages leave its row quiet; a DM's don't.
+  expect(rowsOf(result)).toEqual(["open", "unread", "waiting"]);
+  expect(rowsOf(result, "dms")).toEqual(["muted-dm"]);
+  rerender({ unread: unreadsOf(new Set()), mode: "unreads" });
+  expect(rowsOf(result)).toEqual(["open", "waiting"]);
+  rerender({ unread: unreadsOf(new Set()), mode: "all" });
+  expect(rowsOf(result)).toEqual([
+    "muted",
+    "open",
+    "read",
+    "unread",
+    "waiting",
+  ]);
   unmount();
 });

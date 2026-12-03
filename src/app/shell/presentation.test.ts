@@ -12,6 +12,10 @@ import {
   listsInSidebar,
   orderPages,
   pagePresentation,
+  pinnedPages,
+  resolvePluginPins,
+  addPinsByLabel,
+  sortPinsByLabel,
 } from "./presentation";
 
 function page(key: string, title: string, icon?: string): RegisteredPage {
@@ -232,4 +236,86 @@ test("unlisted conversation pages keep Messages without adding a navigation row"
     navigationOwner([{ ...messages, primary: true }, taskPage], taskPage.key),
   ).toBe(messages.key);
   expect(navigationOwner([taskPage], taskPage.key)).toBe(taskPage.key);
+});
+
+describe("plugin pins", () => {
+  const reminders = page("buzz.reminders/reminders", "Reminders");
+  const notes = page("fixture.notes/notes", "Notes");
+  const pages = [projects, notes, reminders, inbox];
+  const builtInOn = ["buzz.reminders", "buzz.inbox"];
+
+  test("before any choice, built-in plugins are pinned in navigation order", () => {
+    expect(resolvePluginPins(undefined, builtInOn, pages)).toEqual([
+      "buzz.inbox",
+      "buzz.reminders",
+    ]);
+  });
+
+  test("a built-in plugin that's on is a default pin before its page arrives", () => {
+    // Saving the defaults while it is still starting keeps it pinned.
+    expect(
+      resolvePluginPins(undefined, [...builtInOn, "buzz.agents"], pages),
+    ).toEqual(["buzz.inbox", "buzz.reminders", "buzz.agents"]);
+  });
+
+  test("a saved choice wins, even an empty one", () => {
+    expect(resolvePluginPins(["fixture.notes"], builtInOn, pages)).toEqual([
+      "fixture.notes",
+    ]);
+    expect(resolvePluginPins([], builtInOn, pages)).toEqual([]);
+  });
+
+  test("new pins land A–Z among the pins, without moving dragged ones", () => {
+    // Untouched A–Z list: stays A–Z.
+    expect(
+      addPinsByLabel(
+        ["buzz.inbox", "buzz.reminders"],
+        ["fixture.notes"],
+        pages,
+      ),
+    ).toEqual(["buzz.inbox", "fixture.notes", "buzz.reminders"]);
+    // Pins without a page stay last; already pinned ones aren't added twice.
+    expect(
+      addPinsByLabel(
+        ["buzz.inbox", "gone.plugin"],
+        ["buzz.reminders", "buzz.inbox"],
+        pages,
+      ),
+    ).toEqual(["buzz.inbox", "buzz.reminders", "gone.plugin"]);
+    // A new pin without a page has no label to place it by, so it goes last.
+    expect(
+      addPinsByLabel(["buzz.inbox", "buzz.reminders"], ["new.plugin"], pages),
+    ).toEqual(["buzz.inbox", "buzz.reminders", "new.plugin"]);
+  });
+
+  test("A–Z sorts pins by label and keeps pins without a page last", () => {
+    expect(
+      sortPinsByLabel(
+        ["buzz.reminders", "gone.plugin", "fixture.notes", "buzz.inbox"],
+        pages,
+      ),
+    ).toEqual(["buzz.inbox", "fixture.notes", "buzz.reminders", "gone.plugin"]);
+  });
+
+  test("unknown built-ins leave pins unresolved", () => {
+    expect(resolvePluginPins(undefined, undefined, pages)).toBeUndefined();
+  });
+
+  test("the card lists pinned pages in pin order and skips missing plugins", () => {
+    expect(
+      pinnedPages(pages, ["fixture.notes", "gone.plugin", "buzz.inbox"], ""),
+    ).toEqual([notes, inbox]);
+  });
+
+  test("the open page shows after the pins while it isn't pinned", () => {
+    expect(pinnedPages(pages, ["buzz.inbox"], projects.key)).toEqual([
+      inbox,
+      projects,
+    ]);
+    expect(pinnedPages(pages, ["buzz.inbox"], inbox.key)).toEqual([inbox]);
+  });
+
+  test("without pins, the card lists every page", () => {
+    expect(pinnedPages(pages, undefined, "")).toEqual(orderPages(pages));
+  });
 });

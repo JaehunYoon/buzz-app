@@ -507,6 +507,39 @@ it("starts a single older page after scrolling through 80% of loaded history, ca
   h.scroll(2400);
   expect(h.view.loadMore).toHaveBeenCalledTimes(2);
 });
+it("reads the next older page for a first window shorter than the screen, measuring again only after its rows or geometry change", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  const reads = vi.mocked(
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight")
+      ?.get as () => number,
+  );
+  h.render();
+  // A window taller than the screen is no demand for another page, and
+  // commits that leave its rows alone do not lay them out again to say so.
+  reads.mockClear();
+  for (let i = 0; i < 5; i++) h.rerenderProps();
+  expect(reads).not.toHaveBeenCalled();
+  expect(h.view.loadMore).not.toHaveBeenCalled();
+  // A window that becomes shorter than the screen is, even when only its
+  // geometry changed in a commit that the resize observer reports after it.
+  h.resize(900);
+  h.rerenderProps();
+  h.deliverResize();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
+});
+it("measures a first older window that has no root yet", () => {
+  const h = messagesHarness();
+  h.snapshot.direction = "older";
+  h.snapshot.canLoadMore = true;
+  h.snapshot.root = undefined;
+  h.resize(900);
+  h.render();
+  expect(h.view.loadMore).toHaveBeenCalledOnce();
+  h.unmount();
+});
 it("counts live arrivals on Jump to latest for strict threads while older pages remain unloaded, after resumed rows settle", () => {
   const h = messagesHarness();
   const initial = {

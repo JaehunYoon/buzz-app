@@ -12,6 +12,7 @@ import {
   resumeSoloDraftTarget,
   starredMessageTarget,
 } from "./routes";
+import { workspaceMessageTarget } from "./new-message-route";
 
 const viewer = "c".repeat(64);
 const scope = { viewer, communityOrigin: "https://relay.test" };
@@ -88,21 +89,41 @@ it("accepts empty, new-message and Solo draft destinations", () => {
   });
 });
 
-it("addresses a New message draft to one person by key", () => {
+it("addresses a New message draft to people by key", () => {
   expect(newMessage("new-message")).toEqual({});
   const target = newMessageTarget(scope, agent, 1700000000000);
   const params = target.kind === "page" ? target.route?.params : undefined;
   expect(newMessage(params)).toEqual({
-    intent: { to: agent, at: 1700000000000 },
+    intent: { to: [agent], at: 1700000000000 },
+  });
+  // Drafts & sent continues a draft to several; New starts one to nobody.
+  for (const to of [[agent, "b".repeat(64)], []]) {
+    const several = newMessageTarget(scope, to, 1700000000000);
+    expect(
+      newMessage(several.kind === "page" ? several.route?.params : undefined),
+    ).toEqual({ intent: { to, at: 1700000000000 } });
+  }
+  // A workspace's New DM starts one too; earlier builds named only it.
+  const inWorkspace = workspaceMessageTarget(scope, "work", 1700000000000);
+  expect(
+    newMessage(
+      inWorkspace.kind === "page" ? inWorkspace.route?.params : undefined,
+    ),
+  ).toEqual({ workspace: "work", intent: { to: [], at: 1700000000000 } });
+  expect(newMessage({ kind: "new-message", workspace: "work" })).toEqual({
+    workspace: "work",
   });
   expect(isChannelRoute(params ?? null)).toBe(true);
   for (const invalid of [
+    { kind: "new-message", workspace: "work", at: 0 },
+    { kind: "new-message", workspace: "work", to: agent, at: 1 },
     { kind: "new-message" },
     { kind: "new-message", to: agent },
     { kind: "new-message", to: "not-a-key", at: 1 },
     { kind: "new-message", to: agent.toUpperCase(), at: 1 },
     { kind: "new-message", to: agent, at: 1, text: "private draft" },
-    { kind: "new-message", to: [agent], at: 1 },
+    { kind: "new-message", to: [agent, agent], at: 1 },
+    { kind: "new-message", to: [], at: 1 },
     { kind: "new-message", to: agent, at: 0 },
     { kind: "new-message", to: agent, at: 1.5 },
     { kind: "new-message", to: agent, at: "1" },
@@ -115,7 +136,12 @@ it("addresses a New message draft to one person by key", () => {
 it("places a New message or Solo draft in a workspace or Favorites, never both", () => {
   const params = (target: OpenTarget) =>
     target.kind === "page" ? target.route?.params : undefined;
-  expect(newMessage(params(starredMessageTarget(scope)))).toEqual({
+  expect(newMessage(params(starredMessageTarget(scope, 1)))).toEqual({
+    starred: true,
+    intent: { to: [], at: 1 },
+  });
+  // Earlier builds' routes named only Favorites.
+  expect(newMessage({ kind: "new-message", starred: true })).toEqual({
     starred: true,
   });
   expect(newMessage({ kind: "new-message", workspace: "work" })).toEqual({

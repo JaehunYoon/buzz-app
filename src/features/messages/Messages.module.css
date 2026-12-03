@@ -719,11 +719,6 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 .attachmentImage video {
   object-fit: contain;
 }
-/* The scale hides the blur's faded edge. */
-.attachmentImage img[data-thumbnail] {
-  filter: blur(12px);
-  transform: scale(1.1);
-}
 .mediaGridBadge {
   position: absolute;
   inset-inline-start: var(--space-2);
@@ -1971,6 +1966,11 @@ button.mediaPreview {
 .text :where(p, li),
 .plainText {
   text-wrap-style: pretty;
+}
+/* A plugin's clamped MessageBody shows its lines without the gaps between
+   blocks, so its height cap of that many lines holds as many lines of text. */
+[data-clamped] .text :where(*) {
+  margin-block: 0;
 }
 
 /* Metadata after the body's last line; on its own line after a closing block
@@ -3310,6 +3310,10 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .messageBubble .text [data-mention-kind] {
   font-weight: var(--type-weight-medium);
   padding-inline: var(--space-1h);
+}
+/* An avatar keeps the same inset before it as above and below it. */
+.messageBubble .text [data-mention-kind][data-mention-avatar] {
+  padding-inline-start: var(--space-half);
 }
 .messageBubble .text :is(pre, .codeBlock, table) {
   border-radius: var(--message-inner-radius);

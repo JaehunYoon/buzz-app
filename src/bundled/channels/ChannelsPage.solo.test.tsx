@@ -1859,7 +1859,11 @@ it("names the owner in the header and marks the sidebar row Shared", async () =>
     name: "Share access to Planning, Teammate’s chat",
   });
   expect(header).toHaveTextContent("Planning");
-  expect(header).toHaveAttribute("title", "Teammate’s chat");
+  await user.hover(header);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Teammate’s chat",
+  );
+  await user.unhover(header);
   // The mark is not a control; sharing opens from the header or row menu.
   expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();
