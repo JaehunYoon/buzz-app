@@ -152,10 +152,11 @@ export function SidebarCardResize({
   const held = useRef<Element | null>(null);
   useLayoutEffect(() => {
     const rows = list.current;
-    const next = rows?.querySelector(HELD) ?? null;
+    if (!rows || rows.closest("[hidden]")) return;
+    const next = rows.querySelector(HELD);
     if (next === held.current) return;
     held.current = next;
-    if (rows && !stop.current) apply(rows, saved.current);
+    if (!stop.current) apply(rows, saved.current);
   });
   useEffect(() => {
     const rows = list.current;

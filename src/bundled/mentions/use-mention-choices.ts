@@ -32,6 +32,7 @@ import {
 import { useListedChannel } from "../../features/relay/listed-channel";
 import { useProfileGeneration } from "../../features/relay/react";
 import { useNamesRevision } from "../../features/identity-names/react";
+import { splitChecked } from "../../features/search/checked-first";
 import {
   useVerifiedNames,
   withVerifiedNames,
@@ -524,17 +525,15 @@ export function useMentionChoices(
       MENTION_ROWS,
     );
   // Browse addressed agents before the cap; typed searches keep match quality first.
-  const rank = (choices: readonly MentionChoice[]) =>
-    addressed?.size && !query.trim()
-      ? [
-          ...normalRank(
-            choices.filter((c) => addressed.has(c.recipient.pubkey)),
-          ),
-          ...normalRank(
-            choices.filter((c) => !addressed.has(c.recipient.pubkey)),
-          ),
-        ].slice(0, MENTION_ROWS)
-      : normalRank(choices);
+  const rank = (choices: readonly MentionChoice[]) => {
+    if (!addressed?.size || query.trim()) return normalRank(choices);
+    const [first, rest] = splitChecked(
+      choices,
+      addressed,
+      (choice) => choice.recipient.pubkey,
+    );
+    return [...normalRank(first), ...normalRank(rest)].slice(0, MENTION_ROWS);
+  };
   // Ranked only when read: a full set of installed rows never needs outside choices.
   let outsideRows: readonly MentionChoice[] | undefined;
   const outside = () =>

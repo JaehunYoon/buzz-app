@@ -276,7 +276,8 @@ if that desktop app is up and running.
   error and offers **Remove from Buzz anyway**. That takes the agent out of
   Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
-  defaults**, is one list every local agent on this device starts with. An
+  defaults**, is one list every local agent on this device except custom ACP
+  agents starts with. An
   agent's own list wins over it for a variable with the same name. **Restart
   agents** asks first, then reloads Buzz, which ends calls and turns in
   progress, so every local agent's next message starts it with the saved list.
@@ -293,6 +294,11 @@ if that desktop app is up and running.
   a section, or put the default text back in the editor for you to save.
 - **Sessions.** By default an agent starts a fresh conversation for each
   thread. Its settings can make it one per channel or one per community.
+- **Custom ACP agents** run the command you confirmed. A conversation a plugin
+  gave its own folder works there, and a change to a conversation's
+  instructions starts a new session on its next turn. The agent's **History**
+  tab replays a session only when the harness supports it. A custom ACP agent
+  starts with only its own environment list, never the device list.
 - **Auto models.** Some builds add choices such as **Auto Balanced** to the
   Model menu of Claude Code, Codex and Goose agents. Before each new turn, the build
   picks a model and thinking level for that message, and the turn's activity

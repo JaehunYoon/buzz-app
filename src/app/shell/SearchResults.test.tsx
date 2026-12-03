@@ -30,6 +30,7 @@ import { eventDto, type RelayEvent } from "../../features/relay/events";
 import type { VerifiedProfileSink } from "../../features/relay/verified-profile";
 import { ReadError } from "../../features/relay/errors";
 import {
+  cachedRoster,
   keypair,
   message,
   metadata,
@@ -2418,13 +2419,7 @@ it.each(
             cachedOnly: true,
             prepared: true,
             persistence: {
-              readStartup: async () => ({
-                discovery: {
-                  savedAt: Date.now(),
-                  relayAuthor: relay.pubkey,
-                  events: discovery,
-                },
-              }),
+              roster: cachedRoster(relay.pubkey, discovery),
               read: async () => [],
               write: async () => {},
               remove: async () => {},

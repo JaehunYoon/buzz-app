@@ -14,9 +14,25 @@ import {
 } from "./events";
 import { PublishRejected } from "./outbox";
 import { authTagOwner } from "../agents/owner-attestation";
+import type { HeadPersistence } from "./persistence";
 import { threadBinding, type ThreadCursor } from "./thread-window";
 import { selectThreadWindow } from "./thread-window-fixture";
 import type { ReadTransport, Signer } from "./transport";
+
+export function cachedRoster(
+  relayAuthor: string,
+  events?: readonly unknown[],
+): NonNullable<HeadPersistence["roster"]> {
+  return {
+    author: async () => (events ? relayAuthor : undefined),
+    read: async (author) =>
+      author === relayAuthor && events
+        ? structuredClone([...events])
+        : undefined,
+    write: async () => {},
+    forgetBaseline() {},
+  };
+}
 
 /** Test-only signing helpers. Real signatures so the transport's verification stays on. */
 export function keypair() {
