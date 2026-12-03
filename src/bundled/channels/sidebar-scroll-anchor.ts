@@ -514,15 +514,20 @@ export function sidebarScrollAnchor(
       const held = positions.find(({ hovered }) => hovered);
       // The hovered row holds its place, also when it changes places with the
       // row next to it. A row that moved farther past a neighbor was promoted,
-      // and following it would pull the whole list.
+      // and following it would pull the whole list. A swap moves the hovered
+      // row by the other row's height plus the space between the two rows.
       const follow =
         held &&
-        positions.every(
-          (other) =>
+        positions.every((other) => {
+          if (
             other === held ||
-            other.offset < held.offset === other.rowTop < held.rowTop ||
-            Math.abs(held.shift) <= other.height + 0.5,
-        );
+            other.offset < held.offset === other.rowTop < held.rowTop
+          )
+            return true;
+          const upper = other.offset < held.offset ? other : held;
+          const gap = Math.abs(other.offset - held.offset) - upper.height;
+          return Math.abs(held.shift) <= other.height + gap + 0.5;
+        });
       const shift =
         held && follow
           ? held.shift

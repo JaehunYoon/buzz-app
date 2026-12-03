@@ -372,7 +372,8 @@ it("finds a heading title that shares its line with a control", () => {
 it("follows a hovered last row that changes places with the row above it", () => {
   const viewport = document.createElement("div");
   document.body.append(viewport);
-  let scrollTop = 400;
+  // Team rows: a 28 px button with a 2 px margin below it.
+  let scrollTop = 200;
   Object.defineProperties(viewport, {
     scrollTop: {
       get: () => scrollTop,
@@ -391,7 +392,7 @@ it("follows a hovered last row that changes places with the row above it", () =>
     Object.defineProperty(row, "getBoundingClientRect", {
       value: () => {
         const slot = !swapped || i < 18 ? i : i === 18 ? 19 : 18;
-        return rect(slot * 40 - scrollTop, 40);
+        return rect(slot * 30 - scrollTop, 28);
       },
     });
     viewport.append(row);
@@ -412,7 +413,7 @@ it("follows a hovered last row that changes places with the row above it", () =>
   swapped = true;
   viewport.insertBefore(rows[19] as HTMLElement, rows[18] as HTMLElement);
   anchor.refresh();
-  expect(adjustments).toEqual([360]);
+  expect(adjustments).toEqual([170]);
   anchor.dispose();
 });
 
