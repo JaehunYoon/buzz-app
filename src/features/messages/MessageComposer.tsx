@@ -91,7 +91,7 @@ import { isApplePlatform } from "../shortcuts/format";
 import { useChosenAgent } from "../solo/default-agent";
 import { soloAudience } from "../solo/recipients";
 import { agentUnavailable } from "../agents/choices";
-import { ownAgentDm } from "../agents/own-agent-dm";
+import { ownAgentDm, ownAgentDmPending } from "../agents/own-agent-dm";
 import { useAgentChoices } from "../agents/use-choices";
 import {
   soloAgentsOnly,
@@ -3712,6 +3712,25 @@ function Composer({
       setError(
         choicesNow?.error ??
           "Saved model and effort choices are still loading. Try sending again shortly.",
+      );
+      return;
+    }
+    // Until agent discovery says whether this DM is with the viewer's agent,
+    // a send neither queues nor jumps ahead of rows already queued.
+    if (
+      host &&
+      !ownSoloConversation &&
+      !threadRootId &&
+      followUpBehaviorPreference() === "queue" &&
+      ownAgentDmPending(
+        host.channels.list().channels.find((row) => row.id === channelId),
+        host.viewer,
+        host.agentChoices.snapshot(),
+        session.profiles.snapshot(),
+      )
+    ) {
+      setError(
+        "Checking whether this is your agent's DM. Try sending again shortly.",
       );
       return;
     }

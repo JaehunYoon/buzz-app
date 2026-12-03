@@ -28,3 +28,28 @@ export function ownAgentDm(
   const agent = choices.selectable.find((row) => row.pubkey === other);
   return agent && canMessageAgent(agent) ? agent.pubkey : undefined;
 }
+
+/** Whether this is the viewer's one-to-one DM and agent discovery has yet to
+ * say if its other member is an agent of theirs: neither a confirmed person
+ * (a loaded, non-agent profile) nor a decided agent. Until it ends, a send
+ * can neither queue behind that agent nor safely go ahead of the queue. */
+export function ownAgentDmPending(
+  channel: Parameters<typeof ownAgentDm>[0],
+  viewer: string | undefined,
+  choices: Pick<AgentChoicesSnapshot, "selectable" | "pending">,
+  profiles: ReadonlyMap<string, { isAgent?: boolean | undefined }>,
+): boolean {
+  if (!choices.pending || ownAgentDm(channel, viewer, choices)) return false;
+  const members = channel?.members;
+  if (
+    channel?.channelType !== "dm" ||
+    channel.archived ||
+    !viewer ||
+    members?.length !== 2 ||
+    !members.includes(viewer)
+  )
+    return false;
+  const other = members.find((key) => key !== viewer);
+  const profile = other ? profiles.get(other) : undefined;
+  return !!other && (!profile || !!profile.isAgent);
+}

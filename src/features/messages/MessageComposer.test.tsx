@@ -16841,6 +16841,84 @@ it.each([
   },
 );
 
+it("waits for agent discovery before sending into a DM that may be your agent's", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const choice = { ...first, managed: true };
+  let discovered = false;
+  // Until discovery ends the agent is not yet known to be the viewer's.
+  const loading = {
+    ...real.snapshot(),
+    complete: false,
+    pending: true,
+    identities: [],
+    selectable: [],
+  };
+  const loaded = {
+    ...loading,
+    complete: true,
+    pending: false,
+    identities: [choice],
+    selectable: [choice],
+  };
+  const activity = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => (discovered ? loaded : loading) },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: () => () => {},
+      snapshot: () => activity,
+    },
+  });
+  act(() => h.commands().insertText("Use the other repo"));
+  h.submit();
+  expect(
+    await screen.findByText(
+      "Checking whether this is your agent's DM. Try sending again shortly.",
+    ),
+  ).toBeInTheDocument();
+  // It neither jumped the queue nor left the draft.
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(followUpQueue(h.session).snapshot()).toEqual([]);
+  expect(h.input()).toHaveValue("Use the other repo");
+  discovered = true;
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
 it.each([
   ["holds", true],
   ["refuses", { refuse: "Not in this DM." }],

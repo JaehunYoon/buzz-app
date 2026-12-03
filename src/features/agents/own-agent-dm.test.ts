@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ownAgentDm } from "./own-agent-dm";
+import { ownAgentDm, ownAgentDmPending } from "./own-agent-dm";
 
 describe("ownAgentDm", () => {
   const viewer = "v".repeat(64);
@@ -44,5 +44,51 @@ describe("ownAgentDm", () => {
     expect(
       ownAgentDm({ ...dm([viewer, agent]), archived: true }, viewer, owned),
     ).toBe(undefined);
+  });
+});
+
+describe("ownAgentDmPending", () => {
+  const viewer = "v".repeat(64);
+  const other = "a".repeat(64);
+  const dm = { channelType: "dm", members: [viewer, other] };
+  const loading = { pending: true, selectable: [] as { pubkey: string }[] };
+  const pending = (
+    channel: Parameters<typeof ownAgentDmPending>[0],
+    choices: Pick<Parameters<typeof ownAgentDmPending>[2], "pending"> & {
+      selectable: { pubkey: string; managed?: boolean }[];
+    },
+    profiles: Parameters<typeof ownAgentDmPending>[3] = new Map(),
+  ) =>
+    ownAgentDmPending(
+      channel,
+      viewer,
+      choices as unknown as Parameters<typeof ownAgentDmPending>[2],
+      profiles,
+    );
+  it("waits while discovery runs and the other member is not a known person", () => {
+    expect(pending(dm, loading)).toBe(true);
+    expect(pending(dm, loading, new Map([[other, { isAgent: true }]]))).toBe(
+      true,
+    );
+  });
+  it("does not wait for a person, once discovery ends, or for another kind of chat", () => {
+    expect(pending(dm, loading, new Map([[other, { isAgent: false }]]))).toBe(
+      false,
+    );
+    expect(pending(dm, { ...loading, pending: false })).toBe(false);
+    expect(pending({ ...dm, channelType: "solo" }, loading)).toBe(false);
+    expect(
+      pending({ ...dm, members: [viewer, other, "c".repeat(64)] }, loading),
+    ).toBe(false);
+    expect(pending({ ...dm, archived: true }, loading)).toBe(false);
+    expect(pending(undefined, loading)).toBe(false);
+  });
+  it("is decided once the agent is the viewer's", () => {
+    expect(
+      pending(dm, {
+        pending: true,
+        selectable: [{ pubkey: other, managed: true }],
+      }),
+    ).toBe(false);
   });
 });
