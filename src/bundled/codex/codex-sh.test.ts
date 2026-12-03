@@ -7,7 +7,7 @@ import {
   spawn,
 } from "node:child_process";
 import { once } from "node:events";
-import { watch } from "node:fs";
+import { existsSync, watch } from "node:fs";
 import {
   chmod,
   lstat,
@@ -876,3 +876,152 @@ it("never hard-links a file a link swapped in for the copy points to", async () 
   expect((await stat(checker)).nlink).toBe(1);
   expect((await lstat(copy)).isSymbolicLink()).toBe(true);
 });
+
+/** The first `name` on this process's PATH. */
+function onPath(name: string) {
+  return (process.env.PATH ?? "")
+    .split(":")
+    .map((folder) => join(folder, name))
+    .find((file) => existsSync(file));
+}
+
+const perl = onPath("perl");
+const bash = onPath("bash") ?? "/bin/bash";
+
+/** `read-window` on `content`, with its output as bytes. Its PATH has Perl,
+ * or only the tools the shell reader needs. */
+async function readWindow(withPerl: boolean) {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "buzz-codex-")));
+  homes.push(home);
+  let PATH = process.env.PATH ?? "";
+  if (!withPerl) {
+    PATH = join(home, "bin");
+    await mkdir(PATH);
+    for (const tool of ["uname", "tail", "head", "wc"]) {
+      const found = onPath(tool);
+      if (!found) throw new Error(`${tool} is not on PATH`);
+      await symlink(found, join(PATH, tool));
+    }
+  }
+  const env = { PATH, HOME: home };
+  const path = join(home, "rollout.jsonl");
+  const read = async (...args: string[]) => {
+    if (!homes.includes(home))
+      throw new Error(`${home} is removed: its test has ended`);
+    const running = execFileAsync(
+      bash,
+      ["-c", script, "codex.sh", "read-window", path, ...args],
+      { env, encoding: "buffer" },
+    );
+    runs.push(running);
+    try {
+      const { stdout, stderr } = await running;
+      return { code: 0, stdout, stderr: stderr.toString() };
+    } catch (error) {
+      const failed = error as { code: number; stdout: Buffer; stderr: Buffer };
+      return {
+        code: failed.code,
+        stdout: failed.stdout,
+        stderr: failed.stderr.toString(),
+      };
+    }
+  };
+  const hasPerl = async () =>
+    execFileAsync(bash, ["-c", "command -v perl"], { env }).then(
+      () => true,
+      () => false,
+    );
+  return { path, read, hasPerl };
+}
+
+// A NUL-filled record whose `é` straddles the reader's 64 KiB blocks, then
+// shorter records, the last without a newline.
+const first = Buffer.concat([Buffer.alloc(65535), Buffer.from("é€\n")]);
+const second = Buffer.from("second ü record\n");
+const third = Buffer.from("third\n");
+const last = Buffer.from("last, unfinished");
+const rollout = Buffer.concat([first, second, third, last]);
+const at = (record: Buffer) => rollout.indexOf(record) + 1;
+
+it.for([
+  { reader: "Perl", withPerl: true },
+  { reader: "shell", withPerl: false },
+])(
+  "reads exact bytes of a rollout with the $reader reader",
+  async ({ withPerl }, { skip }) => {
+    if (withPerl && !perl) skip("Perl is not on PATH");
+    const { path, read, hasPerl } = await readWindow(withPerl);
+    expect(await hasPerl()).toBe(withPerl);
+    await writeFile(
+      path,
+      Buffer.concat([rollout, Buffer.from("\nappended\n")]),
+    );
+    const window = async (from: number, to: number, ...flags: string[]) =>
+      read(String(from), String(to - from + 1), ...flags);
+    const bytes = (from: number, to: number) => rollout.subarray(from - 1, to);
+    const cut = at(first) + first.length - 3; // within `€`
+
+    // A range, cut within characters, never past its end.
+    expect(await window(10, cut)).toEqual({
+      code: 0,
+      stdout: bytes(10, cut),
+      stderr: "",
+    });
+    expect(await window(1, rollout.length)).toEqual({
+      code: 0,
+      stdout: rollout,
+      stderr: "",
+    });
+    // Aligned, it skips through the first newline and says how far.
+    const inside = at(first) + 65536; // the second byte of `é`
+    const secondEnd = at(second) + second.length - 1;
+    expect(await window(inside, secondEnd, "align")).toEqual({
+      code: 0,
+      stdout: second,
+      stderr: `${at(second) - inside}\n`,
+    });
+    // A newline just past the range: it skips the whole range.
+    expect(await window(at(second) + 2, secondEnd - 1, "align")).toEqual({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: `${second.length - 3}\n`,
+    });
+    // Through the line its last byte is in, and no further.
+    expect(await window(1, at(second) + 2, "through-line")).toEqual({
+      code: 0,
+      stdout: Buffer.concat([first, second]),
+      stderr: "",
+    });
+    expect(await window(at(third), at(last) + 3, "through-line")).toEqual({
+      code: 0,
+      stdout: Buffer.concat([third, last, Buffer.from("\n")]),
+      stderr: "",
+    });
+    // Both: aligned, then through the last line.
+    expect(
+      await window(inside, at(second) + 2, "align", "through-line"),
+    ).toEqual({ code: 0, stdout: second, stderr: `${at(second) - inside}\n` });
+    expect(
+      await window(at(second) + 2, secondEnd - 1, "align", "through-line"),
+    ).toEqual({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: `${second.length - 3}\n`,
+    });
+    // Nothing to read, and a file shorter than the range.
+    expect(await read("1", "0")).toEqual({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: "",
+    });
+    await writeFile(path, rollout);
+    expect(await window(at(last), at(last) + 3, "through-line")).toEqual({
+      code: 0,
+      stdout: last,
+      stderr: "",
+    });
+    const short = await window(at(last), rollout.length + 5);
+    expect(short.code).toBe(3);
+    expect(short.stderr).toContain(`${path} shrank`);
+  },
+);
