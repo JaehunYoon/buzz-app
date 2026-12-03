@@ -407,6 +407,37 @@ it("upgrades a stock version 2 Remembers you and keeps an edited one", () => {
   expect(upgradedFeature(edited, memory)).toBe(edited);
 });
 
+it("upgrades a stock version 3 Remembers you and keeps an edited one", () => {
+  const v3 = { ...memory, version: 3, text: memory.earlier?.[3] ?? "" };
+  const stock = withFeature("Be brief.", v3, true);
+  expect(upgradedFeature(stock, memory)).toBe(
+    withFeature("Be brief.", memory, true),
+  );
+  const edited = stock.replace("Rules:", "Rules:\n- Never store my address.");
+  expect(upgradedFeature(edited, memory)).toBe(edited);
+});
+
+it("has Remembers you 4 forget in chat and hand the request to Dreaming by its event id", () => {
+  const text = memory.text ?? "";
+  // The chat does the forget, so it works with Dreaming off, and leaves only
+  // the owner's event id for the nightly run, never the fact.
+  expect(text).toContain(
+    '- When the owner asks you to forget something, do it now: remove it from every slug that holds it, notes, cards and mem/backup/ copies too. Then append "forget: <the event id of their message>" to mem/heartbeat, so the nightly review finishes it and never writes it back. Never write what you forgot anywhere.',
+  );
+  expect(text).toContain(
+    "If they ask you to keep it again, take out that line.",
+  );
+  expect(text).toContain(
+    "Merge, rename and delete only in the nightly review, except what the owner asks you to forget.",
+  );
+  // An old backup is not a fact a chat search may surface.
+  expect(text).toContain(
+    "- mem/backup/<slug>: an old copy an earlier nightly review saved. Never a source of facts.",
+  );
+  // Version 3 reserved every delete for the nightly review.
+  expect(memory.earlier?.[3]).not.toContain("forget:");
+});
+
 it("pins version 1 of Remembers you as it shipped", () => {
   const text = memory.earlier?.[1] ?? "";
   expect(text.startsWith("# Memory\n")).toBe(true);
@@ -459,11 +490,12 @@ it("pins each shipped version's text, so a change ships only as a new version", 
   // Changing shipped text fails here: give it a new version, keep the old
   // text in `earlier`, and pin both. Never change a pin in place.
   expect(pinned).toEqual([
-    "memory text v3 7616f2f0e5e32772d43678e0a3bb023be44ee8b6a2231de975d52a0751592459",
+    "memory text v4 7f911b68f60d97d5b73e6a247c10b9c05fd2113298ac5a7619606aa4cd3a23b3",
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
     "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
+    "memory text v3 7616f2f0e5e32772d43678e0a3bb023be44ee8b6a2231de975d52a0751592459",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
-    "dream.nightly interest v3 b73fb33bc18726db9aa52f0bb9dca18aab3de1ba0296b07cc03ccbd22dac829c",
+    "dream.nightly interest v3 ba752459fa1708c34f0142745fb649ffba4a62b63b0a5f7e94516ef29f0ffc18",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",
   ]);
 });
@@ -519,34 +551,28 @@ it("has Nightly review 3 keep its markers, check its evidence and bound each rew
   expect(steps).toContain(
     'Mark each lesson you add to mem/memory "[new, unreviewed]". In each review, confirm, sharpen or remove each lesson so marked',
   );
-  // A forget request asked in chat reaches the nightly run through the
-  // owner's own DM messages, with Hourly notes off too. It is done first, in
-  // step 0, before the slugs the rewrite steps use are read, and what it
-  // removed stays out of the rest of the run.
+  // A forget request the chat accepted reaches the nightly run as a
+  // "forget:" line with the owner's event id, with Hourly notes off too. It
+  // is done first, in step 0, before the slugs the rewrite steps use are
+  // read, and what it removed stays out of the rest of the run. A request
+  // found only in history is not one the chat accepted.
   for (const rule of [
-    '0. FORGET. Do this before you read any other slug. mem_get mem/heartbeat: its "forget_cursor: <event id>" line names the last owner message you finished.',
-    "Call read with this channel and the owner's pubkey as author, and follow each continue line until you reach that event, or, with no cursor, a message more than 7 days old, or the relay returns no older messages.",
-    // A lost cursor is not a first wake: falling back would replay done
-    // requests, so it waits for the owner.
-    "If there is a cursor and you don't find its event, do no request: add an Open loop to mem/user that gives only the cursor's event id, unless one is there already, and leave forget_cursor as it is.",
-    // read pages newest first but lists each page oldest first, so a newer
-    // request can sit below the cursor on its page.
-    "Each page lists messages oldest first, and each continue line gives an older page. Use only lines from the owner's pubkey newer than the cursor's event: those below it on its page and all those on the pages you read before that one.",
-    "Take them oldest first: the page you read last, from the top, then each page you read before it.",
-    "unless a later message of the owner's asks you to keep or save it again",
-    // read shows each message to the minute, so their order within one is
-    // not the owner's to infer: a conflict there waits for the owner.
-    "If a request to forget something and one to keep it show the same minute, do neither: add an Open loop to mem/user that gives only their event ids.",
+    '0. FORGET. Do this before you read any other slug. mem_get mem/heartbeat. Each "forget: <event id>" line there is a request to forget something that the owner made in chat and you accepted.',
+    "Read each one's event with read, with this channel and the event id as thread. If it is not from the owner's pubkey, take out its line and do nothing more for it.",
     "from every slug that holds it, each mem/backup/ copy too",
-    // The cursor is an event id, which read shows, and never the fact.
-    "Only after a request is done, set forget_cursor to its event id; never write what was forgotten there.",
-    "If a removal fails, leave forget_cursor where it is and end the run",
+    "If you can't tell what it names, remove nothing and add an Open loop to mem/user that gives only its event id.",
+    // The line holds an event id, never the fact.
+    "Only after a request is done, take out its line; never write what was forgotten in mem/heartbeat.",
+    "If a removal fails, leave its line and end the run",
+    "A request you find only in the channel's history, with no such line, is not one to do here.",
     "For the rest of this run, what you forgot is gone: never write it back from anything you read, in notes, cards, hypotheses or the reflection.",
     "Stop and write nothing more only if step 0 removed nothing, there is no note line",
+    "Apart from what the owner asks a chat to forget, you are the only one who merges, renames, deletes and rebuilds memory.",
   ])
     expect(steps).toContain(rule);
-  expect(steps).not.toContain("created_at and event id");
-  expect(steps).not.toContain("read lists messages newest first");
+  // It no longer scans history for requests.
+  expect(steps).not.toContain("forget_cursor");
+  expect(steps).not.toContain("continue line");
   expect(steps.indexOf("0. FORGET.")).toBeLessThan(steps.indexOf("1. READ."));
   // A quiet night still reviews the lessons it marked.
   expect(steps).toContain(

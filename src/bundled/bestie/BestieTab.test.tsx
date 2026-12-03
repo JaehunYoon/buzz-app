@@ -653,7 +653,7 @@ it("turns memory on and off as a marked section of the instructions", async () =
     base,
   });
   expect(on).toMatch(
-    /^Be brief\.\n\n<!-- buzz:bestie\/memory v3 -->\n# Memory\n/,
+    /^Be brief\.\n\n<!-- buzz:bestie\/memory v4 -->\n# Memory\n/,
   );
 
   // The saved instructions are what the switch shows.
