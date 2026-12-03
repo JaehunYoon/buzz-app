@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { activate, clickRow, open, settle } from "./timeline.mjs";
+import { activate, clickRow, frames, open, settle } from "./timeline.mjs";
 import { openPage } from "./navigation.mjs";
 
 // Browser-only: with the Inline setting, profiles and link panels open as
@@ -18,14 +18,14 @@ const pullLink = (scope) =>
   scope.getByRole("link", { name: "project#42 · Fixture change", exact: true });
 const pullHeading = (scope) =>
   scope.getByRole("heading", { name: "Fixture change #42", exact: true });
-const routePull = (page) =>
+const routePull = (page, body = "Read-only fixture content") =>
   page.route("https://api.github.com/repos/sample/project/pulls/*", (route) =>
     route.fulfill({
       json: {
         title: "Fixture change",
         state: "open",
         user: { login: "fixture" },
-        body: "Read-only fixture content",
+        body,
       },
     }),
   );
@@ -144,27 +144,26 @@ test.describe("Inline", () => {
     await expect(side(page).getByRole("tab")).toHaveCount(0);
   });
 
-  test("a link here to a reply opens its thread inline at that reply", async ({
+  test("a bare link here to a reply opens its thread inline at that reply, from a click or Open link", async ({
     page,
     app,
   }) => {
     await open(page, app);
-    const [root, other] = roots(app);
+    const [root] = roots(app);
     const [linked] = Array.from({ length: 30 }, () =>
       app.reply(root.id, false, false),
     );
-    // The link's thread hint names another thread. The reply's own thread
-    // opens, and the address names the root read from the reply.
+    // The link names only the reply, as a forwarded message's does. Its
+    // thread opens inline, and the address names the root read from it.
     const message = app.append(
       "primary",
       "alpha",
-      `See <buzz://message?channel=alpha&id=${linked.id}&thread=${other.id}>`,
+      `See <buzz://message?channel=alpha&id=${linked.id}>`,
     );
-    await activate(
-      page
-        .locator(`[data-channel-timeline] [data-message-id="${message.id}"]`)
-        .getByRole("link", { name: /Alpha$/ }),
-    );
+    const link = page
+      .locator(`[data-channel-timeline] [data-message-id="${message.id}"]`)
+      .getByRole("link", { name: /Alpha$/ });
+    await activate(link);
     await expect
       .poll(() => address(page))
       .toMatchObject({ inline: root.id, inlineMessage: linked.id });
@@ -178,6 +177,49 @@ test.describe("Inline", () => {
     await expect(thread(page)).toHaveCount(0);
     expect(await address(page)).not.toHaveProperty("inline");
     expect(await address(page)).not.toHaveProperty("inlineMessage");
+    // Open link from the link's menu follows the setting as a click does.
+    await link.focus();
+    await link.press("Shift+F10");
+    await page
+      .getByRole("menuitem", { name: "Open link", exact: true })
+      .click();
+    await expect(row).toBeInViewport();
+    await expect(side(page).getByRole("tab")).toHaveCount(0);
+    // Once the thread has a tab, the link selects that tab instead.
+    await thread(page)
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    const tab = side(page).locator(
+      `[role="tab"][data-tab-value="thread:alpha:${root.id}"]`,
+    );
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await activate(link);
+    await expect
+      .poll(() => address(page))
+      .toMatchObject({ messageId: linked.id, threadRootId: root.id });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(side(page).getByRole("tab")).toHaveCount(1);
+    await expect(thread(page)).toHaveCount(0);
+    // The tab reveals the reply a moment after it shows; the next link is
+    // chosen only once that focus has landed.
+    await expect(
+      side(page).locator(`[data-message-id="${linked.id}"]`),
+    ).toBeFocused();
+    // A link to a message that's gone says so inline, too.
+    const gone = app.append(
+      "primary",
+      "alpha",
+      `See <buzz://message?channel=alpha&id=${"f".repeat(64)}>`,
+    );
+    await activate(
+      page
+        .locator(`[data-channel-timeline] [data-message-id="${gone.id}"]`)
+        .getByRole("link", { name: /Alpha$/ }),
+    );
+    await expect(
+      thread(page).getByText("This message isn’t available."),
+    ).toBeVisible();
+    await expect(side(page).getByRole("tab")).toHaveCount(1);
   });
 
   test("a thread link in a side-pane thread opens beside it; the same link in the conversation opens inline", async ({
@@ -499,11 +541,15 @@ test.describe("Inline", () => {
     });
   });
 
-  test("a pull request and a profile open over the conversation; Open as tab hands them to a tab", async ({
+  test("a pull request and a profile open inline and can move to the side panel", async ({
     page,
     app,
   }) => {
-    await routePull(page);
+    const endOfDescription = "End of the pull request description";
+    await routePull(
+      page,
+      `${"Read-only fixture content.\n\n".repeat(60)}${endOfDescription}`,
+    );
     await open(page, app);
     await settle(page);
     app.append("primary", "alpha", `Review ${pull}`);
@@ -522,6 +568,15 @@ test.describe("Inline", () => {
     // The conversation's own dialog: no view root.
     expect((await address(page)).layer).toMatchObject({ target: pull });
     expect((await address(page)).layer.rootId).toBeUndefined();
+    await github(page).getByText(endOfDescription).scrollIntoViewIfNeeded();
+    const moveToSidePanel = github(page).getByRole("button", {
+      name: "Move to side panel",
+      exact: true,
+    });
+    await expect(moveToSidePanel).toBeInViewport();
+    await expect(
+      github(page).locator("header").getByText("GitHub", { exact: true }),
+    ).toBeInViewport();
     // Back and Forward walk it as a dialog; reload restores it.
     await page.goBack();
     await expect(github(page)).toHaveCount(0);
@@ -529,10 +584,8 @@ test.describe("Inline", () => {
     await expect(pullHeading(github(page))).toBeVisible();
     await page.reload();
     await expect(pullHeading(github(page))).toBeVisible();
-    // Open as tab: the layer closes and its tab opens; the draft stays.
-    await github(page)
-      .getByRole("button", { name: "Open as tab", exact: true })
-      .click();
+    // The layer closes and its tab opens. The draft stays.
+    await moveToSidePanel.click();
     await expect(github(page)).toHaveCount(0);
     await expect(
       pullHeading(page.getByRole("complementary", { name: "GitHub" })),
@@ -621,9 +674,12 @@ test.describe("Inline", () => {
     await expect(profile(page)).toHaveCount(0);
     await expect(thread(page)).toBeVisible();
     expect((await address(page)).layer).toBeUndefined();
+    // The closing Profile leaves the accessibility tree before it unmounts.
+    // The remaining dialog can restore focus on the next animation frame.
+    await expect(sheets(page)).toHaveCount(1);
+    await frames(page);
     // A press in the top sheet closes nothing; each press on the conversation
-    // around the sheets closes the top one. The sheet is still moving when its
-    // heading shows, so the click waits for it to come to rest.
+    // around the sheets closes the top one.
     await activate(pullLink(thread(page)));
     await pullHeading(github(page)).click();
     await expect(github(page)).toBeVisible();

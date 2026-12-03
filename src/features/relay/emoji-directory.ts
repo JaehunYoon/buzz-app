@@ -15,6 +15,7 @@ import {
 import { eventDto, newer, type RelayEvent } from "./events";
 import type { Priority, RelayReader } from "./reader";
 import type { RelayWriter } from "./transport";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type EmojiSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -54,8 +55,8 @@ export function createEmojiDirectory(
   let editing: Promise<unknown> = Promise.resolve();
   let snapshot: EmojiSnapshot = Object.freeze({
     status: "idle",
-    entries: Object.freeze([]),
-    mine: Object.freeze([]),
+    entries: freezeArray([]),
+    mine: freezeArray([]),
   });
   function publish(patch: Partial<EmojiSnapshot> = {}) {
     snapshot = Object.freeze({ ...snapshot, ...patch });
@@ -80,8 +81,8 @@ export function createEmojiDirectory(
         limited = true;
         publish({
           status: "error",
-          entries: Object.freeze([]),
-          mine: Object.freeze([]),
+          entries: freezeArray([]),
+          mine: freezeArray([]),
           transient: undefined,
           error:
             "Community emoji exceeds the catalog budget. Retry after reducing the catalog.",
@@ -94,7 +95,7 @@ export function createEmojiDirectory(
     }
     if (!changed) return;
     publish({
-      entries: Object.freeze(
+      entries: freezeArray(
         communityEmoji([...sets.values()].map(({ event }) => event)),
       ),
       mine: viewer
@@ -313,8 +314,8 @@ export function createEmojiDirectory(
     limited = false;
     publish({
       status: "idle",
-      entries: Object.freeze([]),
-      mine: Object.freeze([]),
+      entries: freezeArray([]),
+      mine: freezeArray([]),
       error: undefined,
       transient: undefined,
     });

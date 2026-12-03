@@ -6,6 +6,8 @@ use crate::{with_manager, PluginManager};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod transcripts;
+
 /// The largest file a plugin reads: the community's upload limit.
 const MAX_READ_BYTES: u64 = 50 * 1024 * 1024;
 /// How long a read may take, as on a stalled network share, before its caller
@@ -230,7 +232,7 @@ pub(crate) struct FileReadLease(());
 impl FileReadLease {
     pub(crate) fn new() -> Result<Self, String> {
         FILE_READS
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,
                 |reads| (reads < READ_EXCLUSIVE - 1).then(|| reads + 1),
@@ -789,6 +791,7 @@ impl Drop for ManagedLock {
 
 /// One verified fixed lock covers accounting through final eligibility/cleanup.
 fn managed_lock(root: &Path) -> Result<ManagedLock, String> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -1221,7 +1224,7 @@ mod tests {
         let expected = serde_json::json!([{
             "name": "checkout",
             "path": root.join("checkout").to_str().unwrap(),
-            "displayPath": root.join("checkout").to_str().unwrap(),
+            "displayPath": crate::workspace_folder::display(&root.join("checkout"), dirs::home_dir().as_deref()).unwrap(),
         }]);
         let plugin = |fixture: &managed_tests::Fixture, revision: &str, path: &str| {
             let body =

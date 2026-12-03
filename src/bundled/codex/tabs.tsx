@@ -918,7 +918,8 @@ export function createTabs(
     const handoff = useRef(false);
     // Setup's dialog and button leave once Codex is ready; focus they held
     // moves to the model field, not to the page. The field takes it once
-    // the models load, as it is disabled until then.
+    // the models load, as it is disabled until then. Its trigger can still be
+    // disabled when `checking` clears, and focus() skips a disabled control.
     useEffect(() => {
       const unfocused = () =>
         !document.activeElement || document.activeElement === document.body;
@@ -926,9 +927,21 @@ export function createTabs(
       else if (hadStep.current) handoff.current = unfocused();
       hadStep.current = Boolean(step);
       if (!handoff.current || checking) return;
-      handoff.current = false;
-      if (unfocused())
-        field.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+      const combobox =
+        field.current?.querySelector<HTMLButtonElement>('[role="combobox"]');
+      if (!combobox) return;
+      const take = () => {
+        if (combobox.disabled) return false;
+        handoff.current = false;
+        if (unfocused()) combobox.focus();
+        return true;
+      };
+      if (take()) return;
+      const enabled = new MutationObserver(() => {
+        if (take()) enabled.disconnect();
+      });
+      enabled.observe(combobox, { attributeFilter: ["disabled"] });
+      return () => enabled.disconnect();
     }, [step, checking]);
     if (bound)
       return (

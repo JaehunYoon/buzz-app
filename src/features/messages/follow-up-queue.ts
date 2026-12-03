@@ -371,6 +371,9 @@ function createQueue(session: RelaySession) {
   // check their recipients again before taking them back.
   const revalidating = new Set<string>();
   const requested = new Map<string, (() => void) | undefined>();
+  const holds = new Map<string, number>();
+  // Sends that had nothing to wait for; a hold keeps only what queued earlier.
+  const passing = new Set<string>();
   const acknowledging = new Set<string>();
   let activating = false;
   const emit = () => {
@@ -853,9 +856,13 @@ function createQueue(session: RelaySession) {
         !requested.has(entry.id) &&
         (entry.restored ||
           isPaused(entry.channelId, true) ||
+          (holds.has(entry.channelId) && !passing.has(entry.id)) ||
           blockers(entry.channelId))
-      )
+      ) {
+        // Once it waits like a queued message, a hold keeps it like one.
+        passing.delete(entry.id);
         return;
+      }
       if (storage && entry.message && !storage.has(entry.id)) return;
       if (!requested.has(entry.id) && entry.message && held(entry.id)) {
         showHold(entry);
@@ -959,6 +966,8 @@ function createQueue(session: RelaySession) {
         requested.delete(entry.id);
         approvals.delete(entry.id);
       }
+      if (!entries.some((item) => item.id === entry.id))
+        passing.delete(entry.id);
       emit();
       reconcileDelivery();
       queueMicrotask(pump);
@@ -1317,6 +1326,7 @@ function createQueue(session: RelaySession) {
         unpauseEmpty(channelId);
       if (isPaused(channelId) || blockers(channelId)) continue;
       const first = entries.find((entry) => entry.channelId === channelId);
+      if (holds.has(channelId) && !(first && passing.has(first.id))) continue;
       if (first && !first.error && !first.restored && first.ready?.() !== false)
         void release(first);
     }
@@ -1422,6 +1432,7 @@ function createQueue(session: RelaySession) {
       if (entry?.message) storage?.remove(id);
       requested.delete(id);
       approvals.delete(id);
+      passing.delete(id);
       entries = entries.filter((item) => item.id !== id);
     } catch (error) {
       entries = entries.map((item) =>
@@ -1559,13 +1570,11 @@ function createQueue(session: RelaySession) {
           storageError ?? "Queued message storage is unavailable.",
         );
       watch();
-      if (
-        (validated || !entry.beforeRelease) &&
+      const clear =
         !isPaused(entry.channelId) &&
         !blockers(entry.channelId) &&
-        !entries.some((item) => item.channelId === entry.channelId)
-      )
-        return sent(entry);
+        !entries.some((item) => item.channelId === entry.channelId);
+      if ((validated || !entry.beforeRelease) && clear) return sent(entry);
       if (entries.length >= 50)
         throw new Error(
           "The follow-up queue is full. Send or remove a queued message first.",
@@ -1581,6 +1590,7 @@ function createQueue(session: RelaySession) {
       const row = { ...entry, id, createdAt, admitted: true };
       if (!entry.message) {
         entries = [...entries, row];
+        if (clear) passing.add(id);
         watch();
         emit();
         pump();
@@ -1593,6 +1603,8 @@ function createQueue(session: RelaySession) {
       // or ends its pause before this row reads it.
       admitting.add(id);
       entries = [...entries, row];
+      // It only revalidates first, so a hold does not keep it.
+      if (clear) passing.add(id);
       watch();
       emit();
       return storage
@@ -1943,6 +1955,22 @@ function createQueue(session: RelaySession) {
       watch();
       pump();
       return saved;
+    },
+    /** Keeps a chat's queued messages from sending on their own until the
+     * returned release, for a page that has yet to confirm the chat. Explicit
+     * Send still releases one, and a send with nothing queued goes out, also
+     * one that revalidates its recipients first. */
+    hold(channelId: string) {
+      holds.set(channelId, (holds.get(channelId) ?? 0) + 1);
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        const count = (holds.get(channelId) ?? 1) - 1;
+        if (count) holds.set(channelId, count);
+        else holds.delete(channelId);
+        pump();
+      };
     },
     sendNow(id: string, beforePublish?: () => void) {
       const entry = entries.find((item) => item.id === id);

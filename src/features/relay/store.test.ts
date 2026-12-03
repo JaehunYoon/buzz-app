@@ -1,7 +1,8 @@
-import { assert, describe, expect, it, vi } from "vitest";
+import { assert, afterEach, describe, expect, it, vi } from "vitest";
 import { huddleDescription } from "../huddle/lifecycle";
 import { ReadError } from "./errors";
 import { listByteSize } from "./budget";
+import { isStableArray } from "../../shared/freeze-array";
 import { createRelaySession } from "./session";
 import type { LiveCallbacks } from "./live";
 import type { HeadPersistence, SavedStartup } from "./persistence";
@@ -29,6 +30,8 @@ function setup(maxWindows = 2, now = Date.now) {
   return { ...scripted, store, queries: store.session.channels };
 }
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe("channel store", () => {
   it("is unavailable without a transport and rejects bad capacity", () => {
     const store = createRelaySession(null);
@@ -42,6 +45,19 @@ describe("channel store", () => {
     });
     expect(store.session.media("https://x.test/a.png")).toBeUndefined();
     expect(() => createRelaySession(null, { maxWindows: 0 })).toThrow();
+  });
+  it("publishes the members of a Solo chat it is starting as a stable array in a production build", () => {
+    vi.stubEnv("DEV", false);
+    const { queries } = setup();
+    queries.start?.({
+      id: "solo-chat",
+      name: "Work",
+      members: [alice.pubkey],
+      labels: [],
+    });
+    const members = queries.get?.("solo-chat")?.members;
+    expect(members).toEqual([alice.pubkey, viewer.pubkey].sort());
+    expect(members && isStableArray(members)).toBe(true);
   });
   it("loads the roster once, notifies list subscribers, and reports errors without losing state", async () => {
     // Roster and metadata phases have identical asOf values for this dedupe check.

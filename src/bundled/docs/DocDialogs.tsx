@@ -14,7 +14,7 @@ import { formatPublicKey } from "../../shared/identity/public-key";
 import { avatarMedia } from "../../shared/avatar-source";
 import { DocAuthor, DocTime } from "./DocMetadata";
 import readerStyles from "./DocsPage.module.css";
-import { useDocsUi } from "./ui";
+import { useDocImages, useDocsUi } from "./ui";
 import { docUrl, type Doc } from "./model";
 import type { DocsWorkspace } from "./workspace";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -258,6 +258,7 @@ export function DocRevisionPreview({
   label: string;
 }) {
   const Markdown = useDocsUi().conversation.Markdown;
+  const images = useDocImages(workspace.session, revision.channel);
   const authors = useMemo(
     () => [revision.event.pubkey],
     [revision.event.pubkey],
@@ -279,6 +280,7 @@ export function DocRevisionPreview({
           <Markdown
             content={revision.markdown}
             scale="document"
+            images={images}
             session={workspace.session}
           />
         ) : (

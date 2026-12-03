@@ -6,12 +6,11 @@
 // back to the plugin. `pi.sh` runs this with Node in the folder its packages
 // are installed in.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { homedir } from "node:os";
-import { realpathSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -155,12 +154,19 @@ export function protectModels(models, inspect, conversationFor) {
 /** How Pi's own providers reach the model gateway: each by its native
  * protocol, under the gateway's root for Pi. A request keeps its model's
  * own ID, which the gateway resolves; any other provider is refused there
- * (README: "gateway mode"). */
+ * (README: "gateway mode"). An Anthropic model sends its effort once, at
+ * the top level: the gateway may serve it from a backend that takes one
+ * effort per request and refuses Pi's per-message effort markers and inline
+ * tool_addition blocks. */
 const PROTOCOLS = {
   anthropic: {
     api: "anthropic-messages",
     path: "anthropic",
-    compat: { sendSessionAffinityHeaders: true },
+    compat: {
+      sendSessionAffinityHeaders: true,
+      supportsMidConvoEffort: false,
+      supportsMidConvoToolChanges: false,
+    },
   },
   openai: { api: "openai-responses", path: "openai/v1" },
 };
@@ -872,8 +878,10 @@ const PACKAGE_MS = 30_000;
  * package lists them as `"pi": { "durable": ["./durable.ts"] }` in its
  * package.json, which the `pi` command ignores. Each one's default export
  * returns the `extensions` every agent runs with and the `providers` added
- * to Pi's. A package that fails is left out, and said why. Only packages in
- * a local folder load for now. */
+ * to Pi's. A package that fails is left out, and said why. A package loads
+ * from a local folder, or, for an `npm:` source, from where `pi install` put
+ * it; Buzz installs nothing. Each folder loads once, however many sources
+ * name it. */
 export async function loadPackages(dir, limit = PACKAGE_MS) {
   const loaded = { extensions: [], providers: [], errors: [] };
   let settings;
@@ -896,13 +904,23 @@ export async function loadPackages(dir, limit = PACKAGE_MS) {
   const registry = createRegistry();
   registry.install(CodingTools);
   registry.install(createToolSearchExtension());
+  const seen = new Set();
   for (const item of sources) {
     const source = typeof item === "string" ? item : item?.source;
     const installed = [];
     try {
-      if (typeof source !== "string" || /^(?:npm|git|https?|ssh):/.test(source))
-        throw new Error("Buzz loads only Pi packages in a local folder");
-      const root = resolvePath(dir, source.replace(/^~(?=$|[\\/])/, homedir()));
+      if (typeof source !== "string" || /^(?:git|https?|ssh):/.test(source))
+        throw new Error(
+          "Buzz loads only Pi packages in a local folder or installed with `pi install npm:…`",
+        );
+      const root = source.startsWith("npm:")
+        ? npmPackageRoot(dir, source)
+        : resolvePath(dir, source.replace(/^~(?=$|[\\/])/, homedir()));
+      // `pi` loads a folder once, so a package listed both by its `npm:`
+      // source and by its folder's path is one package here too.
+      const real = existsSync(root) ? realpathSync(root) : root;
+      if (seen.has(real)) continue;
+      seen.add(real);
       // A timer the host waits for: a setup that never settles may hold
       // nothing else that keeps Node running.
       let timer;
@@ -1015,6 +1033,25 @@ function compatExtension(extension) {
     return { ...registration, handlers: wrapped };
   });
   return changed ? { ...extension, hooks } : extension;
+}
+
+/** An npm package name, optionally scoped, without empty or dot-prefixed parts. */
+const NPM_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
+
+/** The folder `pi install npm:<name>[@version]` installs a package in for
+ * Pi's settings folder `dir`, as `pi` resolves it. It throws when there's
+ * nothing there: Buzz runs no npm. */
+function npmPackageRoot(dir, source) {
+  const spec = source.slice("npm:".length).trim();
+  const name = spec.match(/^(@?[^@]+(?:\/[^@]+)?)(?:@.+)?$/)?.[1] ?? spec;
+  if (!NPM_NAME.test(name))
+    throw new Error(`${source} doesn't name an npm package`);
+  const root = join(dir, "npm", "node_modules", ...name.split("/"));
+  if (!existsSync(join(root, "package.json")))
+    throw new Error(
+      `It isn't installed. Run \`pi install ${source}\`, then restart Buzz`,
+    );
+  return root;
 }
 
 /** Whether a provider has what listing Pi's providers reads, which one made

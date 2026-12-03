@@ -82,6 +82,21 @@ const turn = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
+it("shows an exact-record turn's content as its request", () => {
+  const text = `<buzz-event>\n{"id":"e","pubkey":"sam","kind":9,"content":"fix it"}\n</buzz-event>`;
+  const [mapped] = codexTurns(
+    [
+      turn({
+        items: [
+          { type: "userMessage", id: "u1", content: [{ type: "text", text }] },
+        ],
+      }),
+    ],
+    conversation,
+  );
+  expect(mapped?.items[0]).toMatchObject({ type: "prompt", text: "fix it" });
+});
+
 it("shows a Codex turn's request, steering, tools and reply in the shared transcript model", () => {
   const [mapped] = codexTurns([turn()], conversation, (pubkey) =>
     pubkey === "sam" ? "Sam" : undefined,

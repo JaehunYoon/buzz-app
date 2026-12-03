@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionUsage } from "../../features/agents/service";
-import type { HostProcessOptions } from "../../features/host/service";
 import { manifestProcesses } from "./claude-testing";
 import { readUsage, sessionUsage } from "./usage";
 
@@ -360,15 +359,12 @@ async function readLarge(text: string) {
   writeFileSync(join(project, "one/subagents/agent-big.jsonl"), text);
   const host = desktop(home);
   const sessions = await readUsage(
-    {
-      ...host,
-      readFile: async (path) => {
-        const file = await host.readFile(path);
-        if (file.length > 1 << 20)
-          throw new Error(`${path} is larger than 50 MB`);
-        return file;
-      },
-    },
+    reading(host, async (path) => {
+      const file = await host.native.readFile(path);
+      if (file.length > 1 << 20)
+        throw new Error(`${path} is larger than 50 MB`);
+      return file;
+    }),
     "~/.buzz",
     agent,
     [],
@@ -444,14 +440,11 @@ it("reports a too-large transcript gone before its pages are read", async () => 
   writeFileSync(big, reply(1500, "s1", usage(3, 4)));
   const host = desktop(home);
   const [session] = await readUsage(
-    {
-      ...host,
-      readFile: async (path) => {
-        if (!path.includes("/subagents/")) return host.readFile(path);
-        rmSync(big);
-        throw new Error(`${path} is larger than 50 MB`);
-      },
-    },
+    reading(host, async (path) => {
+      if (!path.includes("/subagents/")) return host.native.readFile(path);
+      rmSync(big);
+      throw new Error(`${path} is larger than 50 MB`);
+    }),
     "~/.buzz",
     agent,
     [],
@@ -597,18 +590,13 @@ it("shares one listing between agents read together", async () => {
     recursive: true,
   });
   const host = desktop(home);
-  const listings: string[] = [];
-  const spawn: typeof host.spawn = (id, options) => {
-    if (id === "list") listings.push(id);
-    return host.spawn(id, options);
-  };
   const signal = new AbortController().signal;
   await Promise.all(
     [agent, other, root].map((who) =>
-      readUsage({ ...host, spawn }, "~/.buzz", who, [], 0, signal),
+      readUsage(host, "~/.buzz", who, [], 0, signal),
     ),
   );
-  expect(listings).toEqual(["list"]);
+  expect(host.native.list).toHaveBeenCalledTimes(1);
 });
 
 it("starts no more reads once the read is stopped", async () => {
@@ -628,14 +616,11 @@ it("starts no more reads once the read is stopped", async () => {
   });
   const controller = new AbortController();
   const read = readUsage(
-    {
-      ...host,
-      readFile: async (path) => {
-        const file = await host.readFile(path);
-        await held;
-        return file;
-      },
-    },
+    reading(host, async (path) => {
+      const file = await host.native.readFile(path);
+      await held;
+      return file;
+    }),
     "~/.buzz",
     agent,
     [],
@@ -672,15 +657,12 @@ it("starts no more subagent reads once the read is stopped", async () => {
   });
   const controller = new AbortController();
   const read = readUsage(
-    {
-      ...host,
-      // The session's own file reads at once; its subagents' are held.
-      readFile: async (path) => {
-        const file = await host.readFile(path);
-        if (path.includes("/subagents/")) await held;
-        return file;
-      },
-    },
+    // The session's own file reads at once; its subagents' are held.
+    reading(host, async (path) => {
+      const file = await host.native.readFile(path);
+      if (path.includes("/subagents/")) await held;
+      return file;
+    }),
     "~/.buzz",
     agent,
     [],
@@ -697,23 +679,16 @@ it("starts no more subagent reads once the read is stopped", async () => {
 });
 
 it("fails rather than undercount when a search fails partway", async () => {
-  const spawn = async (id: string, options: HostProcessOptions = {}) => {
-    if (id === "workspace") options.onStdout?.("/Users/me/.buzz\n");
-    if (id === "list") options.onStdout?.("./s.jsonl\n");
-    if (id === "starts") {
-      options.onStdout?.(`./s.jsonl:Channel: dm\n./s.jsonl:Agent: ${agent}\n`);
-      options.onStderr?.("grep: ./t.jsonl: Permission denied\n");
-    }
-    return {
-      write: async () => undefined,
-      end: async () => undefined,
-      kill: async () => undefined,
-      exited: Promise.resolve(id === "starts" ? 2 : 0),
-    };
-  };
+  const native = manifestProcesses(tmpdir());
+  native.workspace.mockResolvedValue("/Users/me/.buzz");
+  native.list.mockResolvedValue(["s.jsonl", "t.jsonl"]);
+  native.starts.mockResolvedValue({
+    found: new Map([["s.jsonl", ["Channel: dm", `Agent: ${agent}`]]]),
+    failed: new Map([["t.jsonl", "Permission denied"]]),
+  });
   await expect(
     readUsage(
-      { spawn, readFile: async () => new Uint8Array() },
+      { native },
       "~/.buzz",
       agent,
       [],
@@ -726,21 +701,25 @@ it("fails rather than undercount when a search fails partway", async () => {
 /** The manifest's processes and the app's file read, `~` being `home`;
  * `reads` collects the paths read within the project. */
 function desktop(home: string, reads: string[] = []) {
-  return {
-    spawn: manifestProcesses(home),
-    readFile: async (path: string) => {
-      reads.push(path.replace(/^~\/\.claude\/projects\/[^/]+\//, ""));
-      try {
-        return readFileSync(path.replace(/^~/, home));
-      } catch (error) {
-        // The app's wording for a missing file.
-        if ((error as { code?: string }).code === "ENOENT")
-          throw new Error(`${path}: No such file`);
-        throw error;
-      }
-    },
-  };
+  const native = manifestProcesses(home);
+  native.readFile.mockImplementation(async (path: string) => {
+    reads.push(path.replace(/^~\/\.claude\/projects\/[^/]+\//, ""));
+    try {
+      return readFileSync(path.replace(/^~/, home));
+    } catch (error) {
+      // The app's wording for a missing file.
+      if ((error as { code?: string }).code === "ENOENT")
+        throw new Error(`${path}: No such file`);
+      throw error;
+    }
+  });
+  return { native };
 }
+/** `host`, reading files with `readFile`. */
+const reading = (
+  host: ReturnType<typeof desktop>,
+  readFile: (path: string) => Promise<Uint8Array>,
+) => ({ native: { ...host.native, readFile } });
 
 it("counts a community lifetime first opened by an unaddressed wake", () => {
   const session = sessionUsage(
