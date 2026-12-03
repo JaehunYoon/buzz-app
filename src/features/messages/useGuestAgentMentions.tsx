@@ -196,12 +196,16 @@ export function joinOffer(
   const run = roles?.run;
   // The signed roster says the agent is a Guest; a role read under way may
   // not show it yet, so only the viewer's own authority comes from the roles.
+  // As in the members panel, they count only while the connection can change
+  // roles, once read, with no change of theirs still unsettled.
+  if (!roles || !run || !viewer || agent.pubkey === viewer) return undefined;
+  const state = roles.snapshot(channel.id);
   if (
-    !roles ||
-    !run ||
-    !viewer ||
-    agent.pubkey === viewer ||
-    !roles.snapshot(channel.id).authority.canManage
+    roles.available !== true ||
+    state.status !== "ready" ||
+    !state.authority.canManage ||
+    state.operation?.status === "pending" ||
+    state.operation?.status === "uncertain"
   )
     return undefined;
   return async (signal) => {

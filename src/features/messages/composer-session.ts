@@ -72,7 +72,9 @@ export type ComposerSession = Pick<
         RelaySession["memberAdministration"],
         "snapshot" | "subscribe" | "refresh"
       > &
-        Partial<Pick<RelaySession["memberAdministration"], "run">>)
+        Partial<
+          Pick<RelaySession["memberAdministration"], "run" | "available">
+        >)
     | undefined;
   channelWrites: Pick<
     RelaySession["channelWrites"],

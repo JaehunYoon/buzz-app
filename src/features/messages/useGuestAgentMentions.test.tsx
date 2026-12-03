@@ -173,6 +173,7 @@ it("neither re-adds nor sends to an agent the fresh roster shows was removed", a
     {
       viewer,
       memberAdministration: {
+        available: true,
         refresh: vi.fn(async () => {
           roles = { [viewer]: "owner" };
         }),
@@ -204,4 +205,49 @@ it("neither re-adds nor sends to an agent the fresh roster shows was removed", a
   expect(settled).toBe("pending");
   await userEvent.keyboard("{Escape}");
   await expect(choice).resolves.toBeNull();
+});
+
+/** The offer for a viewer who may manage roles, where `admin` overrides what
+ * the session's member administration reports. */
+function promotion(admin: object = {}, state: object = {}) {
+  return joinOffer(
+    {
+      viewer: "f".repeat(64),
+      memberAdministration: {
+        available: true,
+        refresh: vi.fn(async () => {}),
+        snapshot: () => ({
+          status: "ready",
+          authority: { canManage: true, roles: {} },
+          ...state,
+        }),
+        run: vi.fn(async () => {}),
+        ...admin,
+      },
+    } as unknown as Parameters<typeof joinOffer>[0],
+    { id: "foo-3", name: "foo-3" } as ChannelSummary,
+    pollen,
+  );
+}
+
+it("offers to make a viewing-only agent a member when roles are available and read", () => {
+  expect(promotion()).toBeTypeOf("function");
+});
+
+it.each([
+  [
+    "member administration is unavailable on this connection",
+    { available: false },
+    {},
+  ],
+  ["the roles were last read in a failed read", {}, { status: "error" }],
+  ["the roles are being read again", {}, { status: "loading" }],
+  ["a role change is still pending", {}, { operation: { status: "pending" } }],
+  [
+    "a role change may have taken effect",
+    {},
+    { operation: { status: "uncertain" } },
+  ],
+])("offers no promotion while %s", (_name, admin, state) => {
+  expect(promotion(admin, state)).toBeUndefined();
 });

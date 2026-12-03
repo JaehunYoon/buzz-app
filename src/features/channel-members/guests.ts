@@ -47,8 +47,12 @@ export function useChannelRoles(
     () => (roles && channelId ? roles.snapshot(channelId) : undefined),
     () => (roles && channelId ? roles.snapshot(channelId) : undefined),
   );
+  // What the roles depend on: who is in the channel, and the viewer's own
+  // role there, which changes what they may do with the same members.
   const roster = useListedChannel(session.channels, channelId, (channel) =>
-    channel && !channel.cached ? (channel.members ?? []).join(":") : undefined,
+    channel && !channel.cached
+      ? `${channel.viewerRole ?? ""}|${(channel.members ?? []).join(":")}`
+      : undefined,
   );
   useEffect(() => {
     if (!roles || !channelId || roster === undefined) return;
@@ -57,10 +61,20 @@ export function useChannelRoles(
       asked = new Map();
       refreshed.set(roles, asked);
     }
-    // The composer remounts often; read once per roster.
+    // The composer remounts often; read once per roster, but a read that
+    // failed is not remembered, so a later visit tries again.
     if (asked.get(channelId) === roster) return;
     asked.set(channelId, roster);
-    void roles.refresh(channelId).catch(() => {});
+    const forget = () => {
+      if (asked.get(channelId) === roster) asked.delete(channelId);
+    };
+    // A failed read settles with an error state rather than rejecting.
+    void roles
+      .refresh(channelId)
+      .then(() => {
+        if (roles.snapshot(channelId).status === "error") forget();
+      })
+      .catch(forget);
   }, [roles, channelId, roster]);
   // Session access invalidation can clear roles without changing the roster.
   const idle = state?.status === "idle";

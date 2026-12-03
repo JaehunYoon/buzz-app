@@ -27,6 +27,7 @@ function relay(
 ) {
   let clock = 100;
   let reads = 0;
+  let failing = false;
   // A held read answers with the roles it saw when it began.
   const held: (() => void)[] = [];
   const record = (kind: number, tags: string[][]) =>
@@ -47,6 +48,7 @@ function relay(
     reader: {
       read: async () => {
         reads++;
+        if (failing) throw new Error("Channel access unavailable.");
         const seen = roles;
         if (hold) await new Promise<void>((resolve) => held.push(resolve));
         return [
@@ -95,6 +97,15 @@ function relay(
     /** Stops holding: later reads answer at once. */
     unhold: () => {
       hold = false;
+    },
+    /** Role reads fail, or (false) answer again. */
+    failReads: (next: boolean) => {
+      failing = next;
+    },
+    /** The viewer's own role changes; the members stay the same. */
+    setViewerRole: (role: "admin" | "member") => {
+      roles = roles.map(([key, was]) => [key, key === viewer ? role : was]);
+      publish({ viewerRole: role });
     },
     /** The relay confirms the downloaded membership. */
     confirm: () => publish({}),
@@ -194,4 +205,29 @@ it("reads roles once the relay confirms the roster, and again only when its memb
   expect(h.reads()).toBe(1);
   h.addGuest();
   await waitFor(() => expect(h.reads()).toBe(2));
+});
+
+it("reads roles again when only the viewer's own role changes", async () => {
+  const h = relay([viewer, agent], "guest");
+  h.confirm();
+  renderHook(() => useChannelRoles(h.session, id));
+  await waitFor(() => expect(h.status()).toBe("ready"));
+  expect(h.reads()).toBe(1);
+  // The members are the same, but what the viewer may do is not.
+  h.setViewerRole("member");
+  await waitFor(() => expect(h.reads()).toBe(2));
+});
+
+it("reads roles again on a later visit after a failed read", async () => {
+  const h = relay([viewer]);
+  h.confirm();
+  h.failReads(true);
+  const first = renderHook(() => useChannelRoles(h.session, id));
+  await waitFor(() => expect(h.status()).toBe("error"));
+  expect(h.reads()).toBe(1);
+  first.unmount();
+  h.failReads(false);
+  renderHook(() => useChannelRoles(h.session, id));
+  await waitFor(() => expect(h.status()).toBe("ready"));
+  expect(h.reads()).toBe(2);
 });
