@@ -14,13 +14,14 @@ import { AnimatePresence, usePresence } from "motion/react";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { useScrollEdges } from "../../shared/design-system/ui/useScrollEdges";
-import { XIcon } from "../../shared/design-system/icons";
+import { FoldIcon } from "../../shared/design-system/icons";
 import styles from "./Channels.module.css";
 
 type HeadingButtons = (menu: {
   open: boolean;
   setOpen(open: boolean): void;
   trigger: RefObject<HTMLButtonElement | null>;
+  toggle?: ReactNode;
 }) => ReactNode;
 
 type Opened = { card: string; opener: HTMLElement | null };
@@ -31,7 +32,8 @@ type SidebarSheet = {
   /** The card that opened the sheet, which it grows from and shrinks onto. */
   origin: HTMLElement | null;
   show(card: string, opener: HTMLElement | null): void;
-  /** `focus`: send focus back to "See all"; opening a conversation doesn't. */
+  /** `focus`: send focus back to the expand button; opening a conversation
+   * doesn't. */
   close(focus?: boolean): void;
   host: HTMLElement | null;
   setHost(host: HTMLElement | null): void;
@@ -116,9 +118,10 @@ const conversation =
  * Every conversation of one card, in the card's own rows, over the sidebar:
  * the card itself, grown up and down from where it sits until it shows them
  * all or nearly fills the list, leaving a sliver of the cards around it. It
- * shrinks back onto the card on close. The close button
- * takes focus. Escape, the close button or the heading closes it and sends
- * focus back to "See all"; opening a conversation closes it too.
+ * shrinks back onto the card on close. The card's expand button opens it,
+ * and the collapse button in the same spot, which takes focus, closes it.
+ * Escape, the collapse button or the heading closes it and
+ * sends focus back to the expand button; opening a conversation closes it.
  */
 export function SidebarSectionSheet({
   card,
@@ -214,25 +217,22 @@ function OpenSheet({
       >
         <NavigationSectionHeading
           disclosure
-          actions={
-            <>
-              {/* The card's buttons show on hover, as on the card; the close
-                  button always shows. */}
-              <span
-                className={styles.sheetHeadingButtons}
-                data-navigation-reveal=""
-              >
-                {buttons({ open: menuOpen, setOpen: setMenuOpen, trigger })}
-              </span>
+          actions={buttons({
+            open: menuOpen,
+            setOpen: setMenuOpen,
+            trigger,
+            // Where the card's expand button was, so the same spot closes it.
+            toggle: (
               <IconButton
                 ref={dismiss}
                 size="compact"
-                aria-label={`Close ${title}`}
-                icon={<XIcon size={15} aria-hidden="true" />}
+                aria-label={`Collapse ${title}`}
+                title="Collapse"
                 onClick={() => close()}
+                icon={<FoldIcon strokeWidth={2.5} size={15} />}
               />
-            </>
-          }
+            ),
+          })}
         >
           <button
             type="button"
@@ -281,20 +281,23 @@ const px = (box: Box) => ({
  * Where the open card sits in the layer: grown from the card's own place
  * until it shows every row, or reaches the layer's padding, which keeps a
  * sliver of the list visible past each end. It grows down first and up once
- * it meets the bottom. A card already near an edge keeps its own gap there.
+ * it meets the bottom. A card already near the top keeps its own gap there.
  */
 function openBox(layer: HTMLElement, sheet: HTMLElement, card: Box): Box {
   const style = getComputedStyle(layer);
   const height = layer.clientHeight;
   const peek = Number.parseFloat(style.paddingBlockStart) || 0;
+  // It always covers the card it grew from, so none of its rows show twice.
   const start = Math.min(peek, Math.max(0, card.top));
-  const end =
-    height - Math.min(peek, Math.max(0, height - card.top - card.height));
+  const end = Math.max(
+    card.top + card.height,
+    height - (Number.parseFloat(style.paddingBlockEnd) || 0),
+  );
   // Its full height, measured unconstrained.
   sheet.style.height = "auto";
   const natural = sheet.scrollHeight;
   sheet.style.height = "";
-  const tall = Math.min(natural, end - start);
+  const tall = Math.max(card.height, Math.min(natural, end - start));
   const top = Math.max(start, Math.min(card.top, end - tall));
   return { top, height: tall };
 }

@@ -1230,11 +1230,6 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   }
 }
 
-/* "See all": a row under the last conversation that shows, while some don't. */
-.cardSeeAll {
-  display: flow-root;
-}
-
 /* One card's conversations, in a sheet over the sidebar's list. */
 .sheetHost:empty {
   display: none;
@@ -1242,10 +1237,18 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
 /* Holds the open card over the list. Its block padding is the sliver of
    list it leaves showing past each end, so you can tell there is more. */
 .sheetLayer {
+  /* At the foot it also stays clear of the sidebar's floating New button. */
+  --sheet-foot-clearance: var(--sidebar-floating-action-clearance, 0px);
   position: absolute;
   inset: 0;
   z-index: 4;
-  padding-block: var(--space-6);
+  padding-block: var(--space-6)
+    calc(var(--space-6) + var(--sheet-foot-clearance));
+}
+/* The list's unread cues point into the list, which waits behind the open
+   card, so they step aside until it closes. */
+.unreadEdge:has(~ .sheetHost:not(:empty)) {
+  visibility: hidden;
 }
 .sheetDismiss {
   position: absolute;
@@ -1262,9 +1265,6 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   min-width: 0;
   padding: var(--space-1) var(--space-2);
   box-shadow: var(--shadow-sheet), var(--shadow-card);
-}
-.sheetHeadingButtons {
-  display: flex;
 }
 .sectionSheetRows {
   flex: 1;
