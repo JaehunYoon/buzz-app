@@ -105,11 +105,14 @@ rules, which every turn needs: each slug with its size and who writes it
 `mem/hypotheses`, `mem/notes/YYYY-MM-DD`, `mem/heartbeat`), add-then-organize
 (each card write is linked from that day's note, which is how Dreaming
 finds it), what is a fact and what a guess, and checking a fact against its source before
-relying on it. When the owner asks it to forget something, the chat turn removes
-it at once, from every slug and old `mem/backup/` copy, and appends only
-`forget: <event id>` to `mem/heartbeat`; Dreaming's first step finishes each such
-request and never writes it back. A request found only in the DM's history is
-not one the chat accepted, so Dreaming does nothing with it. Sizes are asked for in the text; nothing enforces them yet. An
+relying on it. When the owner asks it to forget something, the chat turn first
+appends only `forget: <event id>` to `mem/heartbeat` and reads it back, then
+removes it at once, from every slug and old `mem/backup/` copy; Dreaming's
+first step finishes each such request, so a chat stopped part way leaves
+nothing behind, and never writes it back. Dreaming uses only that event's own
+line in `read`: a request the owner edited after the chat accepted it becomes
+an Open loop instead. A request found only in the DM's history is not one the
+chat accepted, so Dreaming does nothing with it. Sizes are asked for in the text; nothing enforces them yet. An
 agent with an earlier version's section has it replaced where it is by the
 current one, whenever the account's Bestie is known, but only while its text is
 still that version as it shipped; an edited one stays until Remembers you is

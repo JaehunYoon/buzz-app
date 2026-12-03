@@ -3249,7 +3249,7 @@ class Tools {
 /** A message's line in a read, omitting what `scope` names, then its other
  * tags. */
 function messageLine(
-  event: BuzzEvent,
+  event: Edited,
   name: string | undefined,
   scope: Readonly<{ channel?: string; root?: string }>,
 ) {
@@ -3276,6 +3276,8 @@ function messageLine(
       reference.parentId !== thread &&
       `reply_to ${reference.parentId}`,
     tags.length > 0 && `tags ${JSON.stringify(tags)}`,
+    // The text is its author's latest edit, not what was first sent.
+    event.edited !== undefined && `edited ${time(event.edited)}`,
     `at ${time(event.created_at)}: ${event.content}`,
   ]
     .filter(Boolean)
@@ -3292,11 +3294,15 @@ function rootOf(event: BuzzEvent) {
   return ((root && reply ? root : reply)?.[1] ?? event.id) as string;
 }
 
+/** A message as a read shows it, with its latest edit's time when its
+ * author edited it. */
+type Edited = BuzzEvent & { edited?: number };
+
 /** Messages oldest first, each showing its author's latest edit, with the
  * files it leaves (none when it clears them, as the relay serves; the
  * timeline's `foldMessages` still shows the last files) and its custom
  * emoji. */
-function edited(events: readonly BuzzEvent[]) {
+function edited(events: readonly BuzzEvent[]): Edited[] {
   const messages = events.filter((event) => event.kind !== 40003);
   const byId = new Map(messages.map((event) => [event.id, event]));
   const edits = new Map<string, BuzzEvent>();
@@ -3318,6 +3324,7 @@ function edited(events: readonly BuzzEvent[]) {
       return edit
         ? {
             ...event,
+            edited: edit.created_at,
             content: edit.content,
             tags: editedTags(
               event.tags,

@@ -1228,7 +1228,8 @@ it("reads the current thread with each message's latest edit", async () => {
   expect(text.split("\n")).toEqual([
     `thread ${root} in chan`,
     `${root} from ${alice} "Alice Smith" at 1970-01-01T00:01Z: `,
-    `${nested} from ${alice} "Alice Smith" at 1970-01-01T00:01Z: edited`,
+    // It says the text is an edit, and when it was made.
+    `${nested} from ${alice} "Alice Smith" edited 1970-01-01T00:02Z at 1970-01-01T00:01Z: edited`,
     "The relay returned no older replies.",
   ]);
 });
@@ -1399,7 +1400,7 @@ it("reads an edited message with the files and emoji its latest edit leaves", as
   expect(line).toContain(
     `tags ${JSON.stringify([
       ["emoji", "wave", "https://relay.test/wave.png"],
-    ])} at `,
+    ])} edited 1970-01-01T00:02Z at `,
   );
 });
 

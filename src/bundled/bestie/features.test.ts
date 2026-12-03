@@ -420,9 +420,14 @@ it("upgrades a stock version 3 Remembers you and keeps an edited one", () => {
 it("has Remembers you 4 forget in chat and hand the request to Dreaming by its event id", () => {
   const text = memory.text ?? "";
   // The chat does the forget, so it works with Dreaming off, and leaves only
-  // the owner's event id for the nightly run, never the fact.
+  // the owner's event id for the nightly run, never the fact. It saves and
+  // confirms that line before it removes anything, so a chat stopped after
+  // its first removal still leaves the rest for the nightly run.
   expect(text).toContain(
-    '- When the owner asks you to forget something, do it now: remove it from every slug that holds it, notes, cards and mem/backup/ copies too. Then append "forget: <the event id of their message>" to mem/heartbeat, so the nightly review finishes it and never writes it back. Never write what you forgot anywhere.',
+    "- When the owner asks you to forget something, do it now. If you can't tell what they mean, ask first. Before you remove anything, append \"forget: <the event id of their message>\" to mem/heartbeat and read it back, so the nightly review finishes it and never writes it back; if the line isn't there, remove nothing and tell them. Then remove it from every slug that holds it, notes, cards and mem/backup/ copies too. Never write what you forgot anywhere.",
+  );
+  expect(text.indexOf("read it back")).toBeLessThan(
+    text.indexOf("Then remove it from every slug"),
   );
   expect(text).toContain(
     "If they ask you to keep it again, take out that line.",
@@ -490,12 +495,12 @@ it("pins each shipped version's text, so a change ships only as a new version", 
   // Changing shipped text fails here: give it a new version, keep the old
   // text in `earlier`, and pin both. Never change a pin in place.
   expect(pinned).toEqual([
-    "memory text v4 7f911b68f60d97d5b73e6a247c10b9c05fd2113298ac5a7619606aa4cd3a23b3",
+    "memory text v4 9bafb3d90472ae31e59f7d623c67b1e292fbf6f18a90b60fc9268efdf669efe9",
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
     "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
     "memory text v3 7616f2f0e5e32772d43678e0a3bb023be44ee8b6a2231de975d52a0751592459",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
-    "dream.nightly interest v3 ba752459fa1708c34f0142745fb649ffba4a62b63b0a5f7e94516ef29f0ffc18",
+    "dream.nightly interest v3 8cea58b8ae50b1f3b7008390d6e8045d2ce40500f25d2a2e040f6f3869ba194a",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",
   ]);
 });
@@ -558,7 +563,11 @@ it("has Nightly review 3 keep its markers, check its evidence and bound each rew
   // found only in history is not one the chat accepted.
   for (const rule of [
     '0. FORGET. Do this before you read any other slug. mem_get mem/heartbeat. Each "forget: <event id>" line there is a request to forget something that the owner made in chat and you accepted.',
-    "Read each one's event with read, with this channel and the event id as thread. If it is not from the owner's pubkey, take out its line and do nothing more for it.",
+    // A read of a thread returns its other messages too, and shows an edit's
+    // text under the first message's id: only the unedited line with that
+    // id is the request the chat accepted.
+    "Read each one's event with read, with this channel and the event id as thread, and use only the result line that starts with that event id: the others are other messages in its thread. If there is no such line or it is not from the owner's pubkey, take out its line and do nothing more for it.",
+    'If that line says "edited" before its "at", the owner changed the request after the chat accepted it: remove nothing for it, add an Open loop to mem/user that gives only its event id, and take out its line.',
     "from every slug that holds it, each mem/backup/ copy too",
     "If you can't tell what it names, remove nothing and add an Open loop to mem/user that gives only its event id.",
     // The line holds an event id, never the fact.
