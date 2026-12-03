@@ -741,6 +741,38 @@ it("a hidden sidebar is shown, its Bestie row focused, and Escape hides it again
   expect(draft).toHaveFocus();
 });
 
+it("Escape before the list shows hides the sidebar the press showed and keeps its release", async () => {
+  const { draft } = setup({ hidden: true, collapsed: true });
+  draft.focus();
+  ctrlD();
+  const heard = vi.fn();
+  draft.addEventListener("keydown", heard);
+  draft.addEventListener("keyup", heard);
+  expect(press("Escape", { code: "Escape" }).defaultPrevented).toBe(true);
+  await frames(4);
+  expect(screen.getByTestId("sidebar")).not.toBeVisible();
+  expect(numbers()).toEqual([]);
+  expect(release("Escape", "Escape").defaultPrevented).toBe(true);
+  expect(heard).not.toHaveBeenCalled();
+  expect(draft).toHaveFocus();
+  // Typing goes to the field again.
+  expect(press("a", { code: "KeyA" }).defaultPrevented).toBe(false);
+  expect(heard).toHaveBeenCalledOnce();
+});
+
+it("after a click while the list shows, Escape belongs to what has focus", async () => {
+  const { draft } = setup({ hidden: true });
+  draft.focus();
+  ctrlD();
+  act(() => {
+    window.dispatchEvent(new PointerEvent("pointerdown"));
+  });
+  expect(press("Escape", { code: "Escape" }).defaultPrevented).toBe(false);
+  await frames(2);
+  expect(numbers()).toEqual([]);
+  expect(draft).toHaveFocus();
+});
+
 it.each([
   ["a click and focus elsewhere", "click"],
   ["the window losing focus", "blur"],

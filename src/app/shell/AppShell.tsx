@@ -245,13 +245,14 @@ function AppShellContent({
   const shown = useRef({ sidebarOpen, navigationOpen, narrow });
   shown.current = { sidebarOpen, navigationOpen, narrow };
   const revealSidebar = useCallback(() => {
+    // Only the current layout's state changes: a narrow window shows the
+    // drawer, and the wide sidebar keeps its own choice.
     const before = shown.current;
-    setSidebarOpen(true);
-    // Only a narrow window shows the sidebar as a drawer.
     if (before.narrow) setNavigationOpen(true);
+    else setSidebarOpen(true);
     return () => {
-      setSidebarOpen(before.sidebarOpen);
-      setNavigationOpen(before.navigationOpen);
+      if (before.narrow) setNavigationOpen(before.navigationOpen);
+      else setSidebarOpen(before.sidebarOpen);
     };
   }, []);
   const creationInNavigation = !!creationAction && creationInSidebar;

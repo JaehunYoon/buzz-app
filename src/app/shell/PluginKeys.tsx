@@ -47,16 +47,34 @@ const MODIFIER_KEYS = ["Meta", "Shift", "Control", "Alt", "AltGraph"];
 /**
  * Armed while a press waits a frame for the list to show: a click, another
  * key, focus moving, the window losing focus or a community change means the
- * person has moved on, so the press never takes focus.
+ * person has moved on, so the press never takes focus. Escape before then
+ * takes back the press itself, so it is consumed here.
  */
-function armPending(communities: Communities) {
+function armPending(
+  communities: Communities,
+  onEscape: (event: KeyboardEvent) => void,
+) {
   const inScope = pressScope(communities);
   let moved = false;
   const cancel = () => {
     moved = true;
   };
   const key = (event: KeyboardEvent) => {
-    if (!event.repeat && !MODIFIER_KEYS.includes(event.key)) cancel();
+    if (event.repeat || MODIFIER_KEYS.includes(event.key)) return;
+    if (
+      event.key === "Escape" &&
+      !moved &&
+      inScope() &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      onEscape(event);
+    }
+    cancel();
   };
   window.addEventListener("pointerdown", cancel, true);
   window.addEventListener("keydown", key, true);
@@ -249,7 +267,13 @@ export function usePluginKeys({
       if (!list) {
         // A hidden sidebar is shown first, then a collapsed Plugins card is
         // expanded; the rows arrive a frame or two after each.
-        shown.pending ??= armPending(communities);
+        shown.pending ??= armPending(communities, (event) => {
+          // The drawer this press opened goes, and the field keeps the
+          // release.
+          held.current = event.code;
+          shown.restore?.();
+          shown.restore = undefined;
+        });
         const control = collapsedControl();
         if (control) {
           if (!shown.expanded) {

@@ -1029,3 +1029,92 @@ it.each(["sidebar", "topbar"] as const)(
     }
   },
 );
+
+it("Go to Plugins in a narrow window opens only the drawer, so a hidden wide sidebar stays hidden", async () => {
+  vi.stubGlobal("isTauri", true);
+  let narrow = false;
+  const changes = new Set<() => void>();
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    get matches() {
+      return media.includes("max-width") && narrow;
+    },
+    addEventListener: (_: string, listener: () => void) =>
+      changes.add(listener),
+    removeEventListener: (_: string, listener: () => void) =>
+      changes.delete(listener),
+  }));
+  const resize = (next: boolean) => {
+    narrow = next;
+    act(() => {
+      for (const listener of changes) listener();
+    });
+  };
+  // jsdom lays nothing out; hidden and inert elements still read as hidden.
+  vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+    this: Element,
+  ) {
+    return (this.closest("[hidden], [inert]")
+      ? []
+      : [{}]) as unknown as DOMRectList;
+  });
+  const current = createServices();
+  services = current;
+  const select = vi.fn();
+  const shell = (attempt: string) => (
+    <ToastProvider>
+      <AppShell
+        pages={[
+          { id: "channels", pluginId: "buzz.channels" },
+          { id: "main", pluginId: "example.listed" },
+        ].map((page) => ({
+          ...page,
+          key: `${page.pluginId}/${page.id}`,
+          title: page.pluginId,
+          revision: "one",
+          primary: true,
+          component: () => null,
+        }))}
+        selected="buzz.channels/channels"
+        navigationAttempt={attempt}
+        onSelect={select}
+        tone="default"
+        communities={current.communities}
+        accountActions={current.accountActions}
+        appearance={testAppearance}
+        searchServices={current}
+        sidebar={(pages) => <aside aria-label="Sidebar">{pages}</aside>}
+      >
+        <input aria-label="Draft" />
+      </AppShell>
+    </ToastProvider>
+  );
+  const { rerender } = render(shell("first"));
+  const nav = document.getElementById("shell-navigation");
+  await userEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  resize(true);
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  const draft = screen.getByRole("textbox", { name: "Draft" });
+  draft.focus();
+  fireEvent.keyDown(draft, { key: "d", code: "KeyD", ctrlKey: true });
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "example.listed" }),
+    ).toHaveFocus(),
+  );
+  expect(nav).toHaveAttribute("aria-hidden", "false");
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "d",
+    code: "KeyD",
+    ctrlKey: true,
+  });
+  expect(select).toHaveBeenCalledWith(
+    "example.listed/main",
+    expect.objectContaining({ focus: "content" }),
+  );
+  rerender(shell("second"));
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  resize(false);
+  expect(nav).toHaveAttribute("aria-hidden", "true");
+  expect(screen.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+});
