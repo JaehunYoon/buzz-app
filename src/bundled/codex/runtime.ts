@@ -3129,6 +3129,7 @@ export class CodexRuntime {
             this.start(request, key, current, entry);
           };
           const steer = async (active: Active) => {
+            const durable = !!request.dispatching || !!savedKey(request.wake);
             try {
               await active.ready;
               if (entry.abort.signal.aborted) {
@@ -3232,6 +3233,7 @@ export class CodexRuntime {
                       routing: { threadId, expectedTurnId: active.turnId },
                       payload: { input: steerInput, settings: {} },
                     },
+                    shown,
                     current,
                     (input) => this.dispatching(request, input, threadId),
                     markVoiceSteered,
@@ -3248,7 +3250,7 @@ export class CodexRuntime {
                 }
                 if (!current()) {
                   restoreNotes(request);
-                  request.dropWake?.("refused");
+                  if (durable) request.dropWake?.("refused");
                   throw new WakeUndelivered();
                 }
                 markVoiceSteered();
@@ -3305,11 +3307,7 @@ export class CodexRuntime {
               }
               // A saved wake whose steer Codex did not refuse may have gone
               // in: it is never sent again as a turn of its own.
-              if (
-                error instanceof WakeUndelivered &&
-                !request.wake &&
-                !request.dispatching
-              ) {
+              if (error instanceof WakeUndelivered && !durable) {
                 if (request.current?.() !== false) queue();
                 else request.answered();
                 return;
@@ -4647,6 +4645,7 @@ export class CodexRuntime {
     sessionKey: string,
     key: string,
     send: KeyedSend,
+    shown: string[],
     current: () => boolean,
     beforeSend: (input: unknown) => Promise<boolean>,
     onSend?: () => void,
@@ -4657,6 +4656,7 @@ export class CodexRuntime {
       key,
       send: {
         ...send,
+        shown,
         ...(request.notes?.length ? { notes: request.notes } : {}),
       },
       store: this.storage,
@@ -4664,11 +4664,12 @@ export class CodexRuntime {
       current,
       beforeSend,
       onSend: (record) => {
-        if (
-          request.notes?.length &&
+        const replayingOtherInput =
           JSON.stringify(record.payload.input) !==
-            JSON.stringify(send.payload.input)
-        ) {
+          JSON.stringify(send.payload.input);
+        if (record.shown || replayingOtherInput)
+          shown.splice(0, shown.length, ...(record.shown ?? []));
+        if (request.notes?.length && replayingOtherInput) {
           const saved = [...(record.notes ?? [])];
           const kept: string[] = [];
           request.notes = request.notes.filter((note) => {
@@ -5405,6 +5406,7 @@ export class CodexRuntime {
                 routing: { threadId: active.threadId },
                 payload: { input: startInput, settings: startSettings },
               },
+              shown,
               current,
               beforeSend,
               () => {

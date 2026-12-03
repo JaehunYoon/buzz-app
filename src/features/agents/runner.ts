@@ -358,6 +358,7 @@ type Job = {
 type Reservation = Readonly<{
   progress: TimerProgress;
   due?: Readonly<{
+    interest: string;
     record: Extract<WakeRecord, { timer: TimerOccurrence }>;
   }>;
 }>;
@@ -1477,25 +1478,24 @@ export class AgentRunners {
         return dropped("conflict");
       case "cancelled":
         return dropped("stale");
-      case "prepared":
+      case "prepared": {
         if (
           this.inflight.has(prepared.id) ||
           runner.cancelling.has(prepared.id)
         )
           return dropped("pending");
+        const anchor = prepared.entry.record?.anchor ?? record.anchor;
         return this.guarded(
           runner,
-          this.host.wakes.mine(runner.key, prepared.id)
+          prepared.created
             ? trigger
-            : { ...trigger, recoveredPrepared: true },
+            : { ...trigger, ...anchor, recoveredPrepared: true },
           options,
           available,
           lifetime,
-          {
-            id: prepared.id,
-            anchor: prepared.entry.record?.anchor ?? record.anchor,
-          },
+          { id: prepared.id, anchor },
         );
+      }
       default:
         return dropped("pending");
     }
@@ -3794,6 +3794,7 @@ export class AgentRunners {
     return {
       progress: { ...changed, [slug]: { seen: timers[slug], next: ran } },
       due: {
+        interest: timer.interest_id,
         record: {
           v: 1,
           agent: agent.key,
@@ -4354,7 +4355,7 @@ export class AgentRunners {
   private async drain(runner: Runner) {
     if (runner.running || runner.transitioning) return;
     runner.running = true;
-    let timersWait = false;
+    const waitingInterests = new Set<string>();
     let wakesTried = false;
     while (this.runners.get(runner.key) === runner) {
       const agent = this.host.ready(runner.key);
@@ -4449,11 +4450,12 @@ export class AgentRunners {
         }
       }
       for (const queued of runner.queues.mention) this.showWork(runner, queued);
-      const next = this.next(runner, agent, timersWait);
+      const next = this.next(runner, agent, waitingInterests);
       if (!next) break;
       if (next.reserve) {
         // A timer whose occurrence can't be saved waits for a later pass.
-        timersWait = !(await this.reserve(runner, agent, next.reserve));
+        if (!(await this.reserve(runner, agent, next.reserve)))
+          waitingInterests.add(next.reserve.due.interest);
         continue;
       }
       // Taking a job made room: held and backlogged work may go in now.
@@ -4467,7 +4469,7 @@ export class AgentRunners {
   private next(
     runner: Runner,
     agent: Agent,
-    timersWait = false,
+    waitingInterests: ReadonlySet<string>,
   ):
     | {
         lane: string;
@@ -4498,7 +4500,6 @@ export class AgentRunners {
       const [queued] = watch.splice(index, 1) as [Job];
       return { lane: lane(queued), job: this.take(runner, agent, queued) };
     }
-    if (timersWait) return undefined;
     const parkedInterests = new Set<string>();
     for (const id of runner.parked) {
       const entry = this.host.wakes.entry(agent.key, id);
@@ -4518,6 +4519,7 @@ export class AgentRunners {
     const reserve = this.dueTimer(
       agent,
       (interest) =>
+        !waitingInterests.has(interest) &&
         !runner.busy.has(`interest/${interest}`) &&
         !parkedInterests.has(interest) &&
         !watch.some((job) => queuedInterest(job) === interest),
@@ -5463,6 +5465,11 @@ export class AgentRunners {
             return await saveDrop("conflict", () =>
               wakes.conflict(agent.key, id, "The harness refused its key"),
             );
+          const found = wakes.entry(agent.key, id);
+          if (!claimed && found && stateOf(found) === "dispatching") {
+            this.retryWakeLater(runner);
+            return settle({ status: "dropped", reason: "pending" });
+          }
           if (
             claimed ||
             dropped === "interrupted" ||

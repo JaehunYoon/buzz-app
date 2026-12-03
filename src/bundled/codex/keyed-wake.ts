@@ -19,6 +19,7 @@ export type KeyedSend = Readonly<{
     settings: Readonly<Record<string, unknown>>;
   }>;
   notes?: readonly string[];
+  shown?: readonly string[];
 }>;
 
 /** Saved under the key before the first dispatch, first writer winning, so

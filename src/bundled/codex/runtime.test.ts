@@ -5059,6 +5059,72 @@ describe("keyed plugin wakes", () => {
     f.runtime.dispose();
   });
 
+  it.each(["start", "steer"] as const)(
+    "keeps history available when a saved %s replay did not include it",
+    async (method) => {
+      peer = keyedPeer();
+      const f = fixture();
+      if (method === "steer") {
+        await f.runtime.run(f.delivery("@Codex start work"));
+        await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      }
+      f.read.mockRejectedValue(
+        new ReadError("unavailable", "Relay read timed out"),
+      );
+      const first = keyed(f);
+      await f.runtime.run({
+        ...first.delivery,
+        dispatching: async () => false,
+      });
+      await vi.waitFor(() =>
+        expect(first.dropWake).toHaveBeenCalledWith("unavailable"),
+      );
+
+      const previous = f.delivery("RECOVERED_HISTORY");
+      if (previous.trigger.type !== "mention")
+        throw new Error("Expected a mention");
+      f.read.mockResolvedValue([
+        { ...previous.trigger.event, id: "6".repeat(64), created_at: 9 },
+      ]);
+      const retry = keyed(f);
+      await f.runtime.run(retry.delivery);
+      await vi.waitFor(() => expect(retry.received).toHaveBeenCalledOnce());
+      expect(JSON.stringify(wakes(f).at(-1))).not.toContain(
+        "RECOVERED_HISTORY",
+      );
+
+      const followUp = keyed(f, "7".repeat(64));
+      await f.runtime.run(followUp.delivery);
+      await vi.waitFor(() => expect(followUp.received).toHaveBeenCalledOnce());
+      expect(JSON.stringify(wakes(f).at(-1))).toContain("RECOVERED_HISTORY");
+      f.runtime.dispose();
+    },
+  );
+
+  it("requeues a non-durable plugin wake when the active turn finishes before steer", async () => {
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const runtime = f.runtime as unknown as { dispatching(): Promise<boolean> };
+    vi.spyOn(runtime, "dispatching").mockImplementationOnce(async () => {
+      await f.complete(0);
+      return true;
+    });
+    const accepted = vi.fn();
+    const dropWake = vi.fn();
+    await f.runtime.run({
+      ...pluginWake(f, root),
+      accepted,
+      dropWake,
+      current: () => !dropWake.mock.calls.length,
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(dropWake).not.toHaveBeenCalled();
+    expect(f.sent.filter(({ method }) => method === "turn/steer")).toEqual([]);
+    f.runtime.dispose();
+  });
+
   it.each([
     ["start", "keyed plugin"],
     ["steer", "keyed plugin"],

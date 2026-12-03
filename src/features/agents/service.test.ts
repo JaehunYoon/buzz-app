@@ -30070,38 +30070,49 @@ describe("saved wakes", () => {
     await f.ctx.fiber.dispose();
   });
 
-  it("marks a saved wake resubmitted after restart by a plugin using a fresh guard", async () => {
-    const storage = gated();
-    storage.when((key) => {
-      if (key.endsWith(".claim")) throw new Error("Disk full");
-    });
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const first = await start("keyed", storage.store);
-    const options = { current: () => true };
-    await expect(first.plugin.agents.wake(bot, wake, options)).resolves.toEqual(
-      {
+  it.each([false, true])(
+    "keeps a saved wake's original time on resubmission (restart: %s)",
+    async (restart) => {
+      vi.useFakeTimers();
+      const storage = gated();
+      storage.when((key) => {
+        if (key.endsWith(".claim")) throw new Error("Disk full");
+      });
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const first = await start("keyed", storage.store);
+      const options = { current: () => true };
+      await expect(
+        first.plugin.agents.wake(bot, wake, options),
+      ).resolves.toEqual({
         status: "dropped",
         reason: "pending",
-      },
-    );
-    expect(first.run.mock.calls[0]?.[0].trigger).not.toHaveProperty(
-      "recoveredPrepared",
-    );
-    const secondStore = crashed(storage.base);
-    await first.ctx.fiber.dispose();
-    const second = await start("keyed", secondStore);
-    await settle();
-    expect(second.run).not.toHaveBeenCalled();
-    await expect(
-      second.plugin.agents.wake(bot, wake, options),
-    ).resolves.toEqual({
-      status: "delivered",
-    });
-    expect(second.run.mock.calls[0]?.[0].trigger).toMatchObject({
-      recoveredPrepared: true,
-    });
-    await second.ctx.fiber.dispose();
-  });
+      });
+      expect(first.run.mock.calls[0]?.[0].trigger).not.toHaveProperty(
+        "recoveredPrepared",
+      );
+      const firstTrigger = first.run.mock.calls[0]?.[0].trigger;
+      if (firstTrigger?.type !== "plugin")
+        throw new Error("Expected a plugin wake");
+      vi.setSystemTime(Date.now() + 1_000);
+      storage.when(undefined);
+      const secondStore = restart ? crashed(storage.base) : undefined;
+      if (restart) await first.ctx.fiber.dispose();
+      const second = secondStore ? await start("keyed", secondStore) : first;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(second.run).toHaveBeenCalledTimes(restart ? 0 : 1);
+      await expect(
+        second.plugin.agents.wake(bot, wake, options),
+      ).resolves.toEqual({
+        status: "delivered",
+      });
+      expect(second.run.mock.calls.at(-1)?.[0].trigger).toMatchObject({
+        recoveredPrepared: true,
+        id: firstTrigger.id,
+        at: firstTrigger.at,
+      });
+      await second.ctx.fiber.dispose();
+    },
+  );
 
   describe.each(Object.keys(tiers) as (keyof typeof tiers)[])(
     "with a %s harness",
@@ -31609,6 +31620,81 @@ describe("saved timer occurrences", () => {
       used: 1,
       nextDue: 1_250,
     });
+    await f.ctx.fiber.dispose();
+  });
+
+  it("runs a saved timer in a separate Interest when the oldest reservation cannot save", async () => {
+    const base = memoryStorage();
+    const store: AgentStore = {
+      ...base,
+      async add(key, value) {
+        if (
+          key.startsWith(WAKE_PREFIX) &&
+          value.includes('"slug":"watch/tick"')
+        )
+          throw new Error("Disk full");
+        return base.add(key, value);
+      },
+    };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = await armed(store);
+    await f.service.save(bot, {
+      attention: {
+        "interest/other": { type: "interest", instructions: "Other" },
+        "watch/other": timer({
+          interest_id: "other",
+          interval_secs: 61,
+          expires_at: 1_066,
+        }),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.run.mock.calls[0]?.[0].trigger).toMatchObject({
+      slug: "watch/other",
+    });
+    await f.ctx.fiber.dispose();
+  });
+
+  it("settles a saved timer claim found on retry after a lost acknowledgement and read", async () => {
+    const base = memoryStorage();
+    let loseRead = false;
+    let loseWrite = true;
+    const store: AgentStore = {
+      ...base,
+      async add(key, value) {
+        const held = await base.add(key, value);
+        if (loseWrite && key.endsWith(".claim")) {
+          loseWrite = false;
+          loseRead = true;
+          throw new Error("Claim acknowledgement was lost");
+        }
+        return held;
+      },
+      async read(key) {
+        if (loseRead && key.endsWith(".claim")) {
+          loseRead = false;
+          throw new Error("Claim read failed");
+        }
+        return base.read(key);
+      },
+    };
+    const received = vi.fn();
+    const f = await armed(store, async (d) => {
+      if (await d.dispatching?.({ payload: "check in" })) {
+        received();
+        d.received?.();
+      }
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.run).toHaveBeenCalledOnce();
+    await expect(states(base)).resolves.toEqual(["dispatching"]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(received).not.toHaveBeenCalled();
+    expect(f.service.interruptedWakes(bot)).toMatchObject([
+      { uncertain: true },
+    ]);
     await f.ctx.fiber.dispose();
   });
 

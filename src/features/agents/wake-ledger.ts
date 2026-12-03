@@ -319,7 +319,7 @@ function readTombstone(text: string | null | undefined) {
 }
 
 export type Prepared =
-  | Readonly<{ id: string; entry: WakeEntry }>
+  | Readonly<{ id: string; entry: WakeEntry; created: boolean }>
   | Readonly<{ conflict: string }>;
 
 /** The occurrences of each agent this program knows, read from storage once
@@ -425,7 +425,11 @@ export class WakeLedger {
         throw error;
       }
       if (held === text)
-        return { id, entry: this.put(record.agent, { id, record }) };
+        return {
+          id,
+          entry: this.put(record.agent, { id, record }),
+          created: true,
+        };
       if (!alreadyOwned) own.delete(id);
       const saved = readRecord(held);
       const tombstone = saved ? undefined : readTombstone(held);
@@ -449,7 +453,11 @@ export class WakeLedger {
             "The occurrence was already sent with other text or to another conversation",
         };
       if (tombstone)
-        return { id, entry: this.put(record.agent, { id, tombstone }) };
+        return {
+          id,
+          entry: this.put(record.agent, { id, tombstone }),
+          created: false,
+        };
       let entry = await this.readOccurrence(record.agent, id);
       if (!entry?.record && !entry?.tombstone)
         throw new Error("The saved wake can't be read");
@@ -472,7 +480,7 @@ export class WakeLedger {
         );
         entry = { ...entry, authorization };
       }
-      return { id, entry: this.put(record.agent, entry) };
+      return { id, entry: this.put(record.agent, entry), created: false };
     });
   }
   private async readOccurrence(agent: AgentKey, id: string) {
