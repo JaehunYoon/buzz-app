@@ -3116,6 +3116,7 @@ export class AgentsService extends Service implements Agents {
   /** Each new synced team's home, fixed at its first Save, by draft id. */
   private readonly teamDrafts = new Map<string, string>();
   private state: AgentsSnapshot;
+  private savedWakeRows = "[]";
   /** By origin, so each agent listens in its own community, selected or not. */
   private bound = new Map<string, Bound>();
   /** Agents whose community a reload made ready, with that session, until
@@ -5680,7 +5681,7 @@ export class AgentsService extends Service implements Agents {
     if (topLevel !== undefined && (topLevel !== true || root !== undefined))
       throw new Error("A wake is in a thread or at the top level, not both");
     if (occurrence !== undefined) {
-      if (!OCCURRENCE.test(occurrence))
+      if (typeof occurrence !== "string" || !OCCURRENCE.test(occurrence))
         throw new Error(
           "A wake's occurrence is 1 to 200 of A-Z a-z 0-9 . _ : -",
         );
@@ -9836,7 +9837,12 @@ export class AgentsService extends Service implements Agents {
   private async settleTimerWakes(key: AgentKey, next: AgentRecord) {
     for (const entry of this.wakes.list(key)) {
       const record = entry.record;
-      if (!record || !("timer" in record) || stateOf(entry) !== "prepared")
+      if (
+        !record ||
+        !("timer" in record) ||
+        record.retryOf ||
+        stateOf(entry) !== "prepared"
+      )
         continue;
       const fence = fenceTimer(record.timer, {
         ...next,
@@ -10890,6 +10896,13 @@ export class AgentsService extends Service implements Agents {
     const interrupted = running.filter(
       (agent) => left.has(agent.key) && runnersOf(this).runs(agent.key),
     );
+    const savedWakeRows = JSON.stringify(
+      interrupted.map(({ key }) => [
+        key,
+        this.runners.interruptedWakes(key),
+        this.runners.unfinishedWakes(key),
+      ]),
+    );
     const same = (next: readonly Agent[], prior: readonly Agent[]) =>
       next.length === prior.length &&
       next.every((agent, index) => agent === prior[index]);
@@ -10898,8 +10911,10 @@ export class AgentsService extends Service implements Agents {
       !same(agents, this.state.agents) ||
       !same(running, this.state.running) ||
       !same(interrupted, this.state.interrupted) ||
+      savedWakeRows !== this.savedWakeRows ||
       syncsTeams !== !!this.state.syncsTeams
     ) {
+      this.savedWakeRows = savedWakeRows;
       this.state = Object.freeze({
         ...this.state,
         agents: freezeArray(agents),

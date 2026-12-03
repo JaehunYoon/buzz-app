@@ -484,6 +484,7 @@ export class WakeLedger {
     nonce: string,
     binding: WakeBinding,
     revision?: string,
+    content?: TimerWakeContent,
   ) {
     return this.locked(id, async () => {
       const entry = this.entry(agent, id);
@@ -494,6 +495,19 @@ export class WakeLedger {
       const record = entry.record;
       if (record && "timer" in record && record.timer.revision !== revision)
         return false;
+      let saved = entry;
+      if (
+        record &&
+        "timer" in record &&
+        !record.retryOf &&
+        content &&
+        hash(record.timer.content ?? null) !== hash(content)
+      ) {
+        const next = { ...record, timer: { ...record.timer, content } };
+        await this.storage.set(keyOf(agent, id), JSON.stringify(next));
+        saved = { ...entry, record: next };
+        this.put(agent, saved);
+      }
       return this.writePart(agent, id, "claim", {
         state: "dispatching",
         nonce,
@@ -504,7 +518,7 @@ export class WakeLedger {
           await this.storage.read(keyOf(agent, id, "claim")),
         );
         if (!kept) throw error;
-        this.put(agent, { ...entry, claim: kept });
+        this.put(agent, { ...saved, claim: kept });
         return kept.state === "dispatching" && kept.nonce === nonce;
       });
     });
@@ -640,7 +654,18 @@ export class WakeLedger {
   /** Removes old payloads while preserving plugin outcomes and retry links. */
   async prune(agent: AgentKey, now = Date.now()) {
     const entries = this.list(agent);
-    const retried = this.retryParents(entries);
+    const retried = new Set(
+      entries.flatMap((entry) => {
+        const parent = entry.record?.retryOf ?? entry.tombstone?.retryOf;
+        const state = stateOf(entry);
+        return parent &&
+          (state === "accepted" ||
+            state === "completed" ||
+            state === "interrupted")
+          ? [parent]
+          : [];
+      }),
+    );
     for (const { id, record, tombstone, claim, outcome, done, left } of entries)
       if (
         tombstone
