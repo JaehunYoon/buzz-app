@@ -82,8 +82,8 @@ Each line is the main call. Read the types for every field.
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
-| `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink`, `registerLinkPreview` (a link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
+| `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, header? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
+| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`. a link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
@@ -156,6 +156,19 @@ reader widens, and closes the overlay on Escape or a press elsewhere in the
 reader, reporting each change. Without that control a floating aside stays
 closed. `onAsideFloatingChange` tells you whether it floats, for example to
 close it after a pick. Messages under the overlay are not marked read.
+
+Check `ctx.conversation.workspaceSlots?.replyHold === true` before passing
+`replyHold` to `ui.Workspace`. Use it while your page confirms that `target` is
+still the right destination, for example after opening from a saved copy. The
+workspace shows as usual and its composers take typing, but nothing in it
+sends until you clear the hold: no messages, no Send to channel and no typing
+indicator. Files and voice notes also wait for the release. Clear it once you confirm the target, with the
+confirmed `target` in the same render if it changed. Text typed in the main
+composer while held belongs to the workspace `id`, not to a conversation. On
+release, the host adds it to the confirmed target's draft, after any saved
+text. If you never release, it stays with that `id` only, so give each task
+or page its own `id`. On an older host, wait to mount the workspace until you
+confirm the target.
 
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 
@@ -270,6 +283,11 @@ Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`
 - Use the `ui` controls for buttons, fields, switches, dialogs and action menus. Use `className="ui-card"` for a card, `var(--space-panel-inset)` and `var(--space-2)` for spacing, and inline styles for layout. Plain `h1`–`h3`, `p` and `button` get host styling.
 - Use host color tokens (`var(--...)`) so light and dark themes both work. Rely only on the `core` roles in `src/shared/design-system/tokens/registry.ts`; other custom properties, classes and `data-*` attributes are internal.
 - Avoid fixed widths; pages can be narrow.
+- A page's `badge` can opt its sidebar label into the unread-channel weight by
+  rendering `data-navigation-unread="true"` on an element. Remove the marker,
+  set it to `"false"`, or render nothing when read to restore the normal weight.
+  A count alone does not imply unread state. This changes only the sidebar
+  label's weight, not selected-row colors or badges on other surfaces.
 - The legacy `buzz.relay-notes/notes` page uses the host's Notes icon even when installed as an external plugin.
 - A canonical plugin page link can open beside a conversation if the named
   plugin registers a matching panel with `addressable: true`. Links fall back
@@ -296,6 +314,13 @@ Buzz's own sidebar row (`label`, `icon?`, `trailing?`, `destination`). Use
 dragged files like every other row. Draw anything else your own way with host
 tokens. A card is as tall as its body up to a limit, and a taller body
 scrolls inside the card.
+
+`header: false` draws no title row, so the body is the whole card. Such a
+card can't be collapsed and takes no `actions`; its `title` still names it to
+assistive technology and in the drag preview, and it is dragged by its body;
+a press in a text field, select or editable text edits it instead.
+It has no menu, so the keyboard can move its neighbours past it but not the
+card itself. An older host ignores `header` and draws the title row.
 
 `register` is a shorthand for a card whose body lists `rows` with `Row`.
 

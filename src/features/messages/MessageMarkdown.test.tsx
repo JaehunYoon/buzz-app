@@ -27,10 +27,17 @@ import { profileKey, profileTarget } from "../profiles/target";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import styles from "./Messages.module.css";
 import { LinkLabel } from "../../bundled/links/InlineLink";
-import { MessageMarkdown } from "./MessageMarkdown";
+import { parseGfm, peekGfm } from "../markdown/parse-cache";
+import {
+  fitsMessageBudget,
+  MessageMarkdown,
+  rendersAsText,
+} from "./MessageMarkdown";
 import { plainText } from "../notifications/content";
 import { detailsBrief } from "../relay/audience";
 import { serializeSelection } from "./selection-copy";
+import { messageCopyText } from "./message-copy";
+import { messageEditText } from "./message-edit";
 import { buzzCopyDocument } from "./composer-clipboard";
 import { projectComposerDocument } from "./composer-document";
 import { createRelaySession } from "../relay/session";
@@ -40,6 +47,7 @@ import {
   MAX_MARKDOWN_LENGTH,
   safeLinkUrl,
   safeMessageUrl,
+  scanMarkdown,
 } from "../relay/message-content";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 
@@ -111,6 +119,20 @@ function props(
 }
 function render(content: string, options: RenderOptions = {}) {
   return renderToStaticMarkup(<MessageMarkdown {...props(content, options)} />);
+}
+/** A GFM table of `columns × (rows + 1)` cells once rows are padded. */
+const table = (columns: number, rows: number) =>
+  `|${"h|".repeat(columns)}\n|${"-|".repeat(columns)}\n${"|x|\n".repeat(rows)}`;
+/** `levels` of strikethrough nested by alternating `~~` and `~`. */
+function strikethrough(levels: number) {
+  let open = "";
+  let close = "";
+  for (let level = 0; level < levels; level++) {
+    const run = level % 2 ? "~" : "~~";
+    open += `${run}a `;
+    close = ` a${run}${close}`;
+  }
+  return `${open}x${close}`;
 }
 afterEach(() => {
   cleanup();
@@ -382,6 +404,283 @@ second
     expect(html).toContain("**not parsed**");
     expect(html).not.toContain("<strong>");
   });
+
+  it("falls back to literal text before sparse tables expand past the cell budget", () => {
+    // 9,604 bytes that GFM pads to 1,441,200 cells.
+    const sparse = render(table(1_200, 1_200));
+    expect(sparse).toContain(`|${"h|".repeat(1_200)}\n|${"-|".repeat(1_200)}`);
+    expect(sparse).not.toContain("<table");
+    expect(render(table(16, 16))).toContain("<table");
+    // Exactly 10,000 cells render; one more cell anywhere does not.
+    expect(render(table(100, 99))).toContain("<table");
+    expect(render(`${table(100, 99)}\n|h|\n|-|\n`)).not.toContain("<table");
+    expect(render(table(1, 10_000))).not.toContain("<table");
+    // The budget is for the whole body: 6,000 cells twice, or in a footnote.
+    for (const content of [
+      `${table(100, 59)}\n${table(100, 59)}`,
+      `a[^1]\n\n[^1]: ${table(200, 60).replaceAll("\n", "\n    ")}`,
+      // Spoiler pipes become placeholders before the parse, which leaves a
+      // 200-column header that the signed text does not have.
+      `|x||x|${"h|".repeat(199)}\n|${"-|".repeat(200)}\n${"|x|\n".repeat(60)}`,
+    ])
+      expect(render(content)).not.toContain("<table");
+  });
+
+  it("tells Edit and Copy when the conversation shows a body as text", () => {
+    const fallback = `<div class="${styles.plainText}">`;
+    for (const content of [
+      table(16, 16),
+      table(100, 99),
+      table(73, 136),
+      `${table(100, 99)}\n|h|\n|-|\n`,
+      `a[^1]\n\n[^1]: ${table(200, 60).replaceAll("\n", "\n    ")}`,
+      `|x||x|${"h|".repeat(199)}\n|${"-|".repeat(200)}\n${"|x|\n".repeat(60)}`,
+      `[^1]\n\n[^1]: ${"> ".repeat(97)}x`,
+      `[^1]\n\n[^1]: ${"> ".repeat(98)}x`,
+      `[^1]\n\n[^1]: ${"> ".repeat(95)}+ [x] hi\n\n[x]: u`,
+      `[^1]\n\n[^1]: ${"> ".repeat(96)}+ [x] hi\n\n[x]: u`,
+      `[^1]\n\n[^1]: ${"> ".repeat(96)}www.example.com/*a **b***`,
+      `[^1]\n\n[^1]: ${"> ".repeat(96)}www.example.com/*a **b***\n\n${table(73, 136)}`,
+      `[^1]\n\n[^1]: ${"> ".repeat(96)}www.example.com/*a **b***\n\n${table(100, 99)}`,
+      `www.example.com ${"~a ".repeat(1000)}b${" a~".repeat(1000)}`,
+      `${"> ".repeat(101)}x`,
+      "**bold** and ~~gone~~",
+      "plain words",
+    ]) {
+      const body = `Hello @Mic\n\n${content}`;
+      const { row } = props(body);
+      expect(rendersAsText(row, profiles, []), content.slice(0, 40)).toBe(
+        render(body).startsWith(fallback),
+      );
+    }
+  });
+
+  it("links names in Edit and Copy where a literal autolink hides the depth", () => {
+    // Chat shows this body as text. GFM without literal autolinks cannot tell
+    // it from a body where an autolink keeps GFM within the limit, so Edit
+    // and Copy link the names: a link keeps the mention when an edit is saved.
+    const body = `Hello @Mic\n\n[^1]\n\n[^1]: ${"> ".repeat(98)}www.example.com`;
+    const { row } = props(body);
+    expect(rendersAsText(row, profiles, [])).toBe(false);
+    // Once chat has shown the body, its result decides.
+    expect(render(body)).toMatch(
+      new RegExp(`^<div class="${styles.plainText}">`),
+    );
+    expect(rendersAsText(row, profiles, [])).toBe(true);
+  });
+
+  it("gives Edit and Copy chat's result for a body that chat shows, with no parse", () => {
+    const fallback = `<div class="${styles.plainText}">`;
+    // Chat keeps a result for 1M characters of bodies with GFM syntax: 12 new
+    // ones of 90,000 are past it.
+    let fillers = 0;
+    const filler = (syntax: string) =>
+      `${"a ".repeat(45_000)}${syntax}${fillers++}`;
+    const shown = [
+      table(73, 136),
+      table(100, 99),
+      `[^1]\n\n[^1]: ${"> ".repeat(98)}www.example.com`,
+    ].map((content) => {
+      // Other tests show these bodies with another first line.
+      const body = `Copy @Mic\n\n${content}`;
+      const { row } = props(body);
+      fromMarkdownCalls.mockClear();
+      const parsed = rendersAsText(row, profiles, []);
+      expect(fromMarkdownCalls).toHaveBeenCalled();
+      const text = render(body).startsWith(fallback);
+      const copied = text
+        ? body
+        : body.replace("@Mic", `[@Mic](${profileTarget(mic)})`);
+      fromMarkdownCalls.mockClear();
+      expect(rendersAsText(row, profiles, []), content.slice(0, 40)).toBe(text);
+      expect(messageCopyText(row, profiles, [])).toBe(copied);
+      expect(messageEditText(row, profiles, [])).toBe(copied);
+      expect(fromMarkdownCalls).not.toHaveBeenCalled();
+      return { content, row, parsed, text };
+    });
+    // Each filler is a large parse, so all three bodies share them.
+    // Bodies without GFM syntax need no result, so they do not evict one.
+    for (let index = 0; index < 12; index++) render(filler(""));
+    fromMarkdownCalls.mockClear();
+    for (const { content, row, text } of shown)
+      expect(rendersAsText(row, profiles, []), content.slice(0, 40)).toBe(text);
+    expect(fromMarkdownCalls).not.toHaveBeenCalled();
+    // Chat evicts its results for the bodies that it shows later. Then the
+    // parse decides again.
+    for (let index = 0; index < 12; index++) render(filler("~"));
+    for (const { content, row, parsed } of shown) {
+      fromMarkdownCalls.mockClear();
+      expect(rendersAsText(row, profiles, []), content.slice(0, 40)).toBe(
+        parsed,
+      );
+      expect(fromMarkdownCalls).toHaveBeenCalled();
+    }
+  });
+
+  it("holds a cached GFM parse to the table cell budget", () => {
+    // Another view of the same text, such as a details brief, cached its
+    // parse, so the conversation renders that tree. Empty cells keep the
+    // tree small enough for the shared cache.
+    const empty = (columns: number, rows: number) =>
+      `|${" |".repeat(columns)}\n|${"-|".repeat(columns)}\n${"|\n".repeat(rows)}`;
+    const over = empty(101, 99);
+    expect(parseGfm(over).tableCells).toBe(10_100);
+    expect(peekGfm(over)).toBeDefined();
+    expect(render(over)).not.toContain("<table");
+    const under = empty(100, 99);
+    expect(parseGfm(under).tableCells).toBe(10_000);
+    expect(peekGfm(under)).toBeDefined();
+    expect(render(under)).toContain("<table");
+  });
+
+  it("falls back to literal text past the strikethrough work limit", () => {
+    const html = render(`${"~a~".repeat(3_000)} **marker**`);
+    expect(html).toContain("**marker**");
+    expect(html).not.toMatch(/<(del|strong)>/);
+    // Escapes in nested spans cost more for each character than words do.
+    const nested = `${"~a ".repeat(50)}${"\\! ".repeat(21_000)}${" a~".repeat(50)}`;
+    expect(render(`${nested} **marker**`)).not.toMatch(/<(del|strong)>/);
+    expect(render(`${"~a~".repeat(10)} **marker**`)).toContain("<del>");
+    const items = Array.from({ length: 300 }, (_, i) => `- ~~item ${i}~~`);
+    expect(render(items.join("\n")).match(/<del>/g)).toHaveLength(300);
+  });
+
+  it("renders ordinary struck lists, tables and code past the estimate", () => {
+    const numbered = Array.from(
+      { length: 120 },
+      (_, i) => `${i + 1}. ~~struck~~ entry number ${i} of the list`,
+    ).join("\n");
+    expect(render(numbered).match(/<del>/g)).toHaveLength(120);
+    const table = `| old | new |\n| - | - |\n${Array.from({ length: 150 }, (_, i) => `| ~~old ${i}~~ new | x |`).join("\n")}`;
+    const cells = render(table);
+    expect(cells).toContain("<table");
+    expect(cells.match(/<del>/g)).toHaveLength(150);
+    const code = `\`\`\`sh\n${Array.from({ length: 400 }, (_, i) => `git rebase -i HEAD~${(i % 9) + 1} # step ${i}`).join("\n")}\n\`\`\`\n\n**marker**`;
+    expect(render(code)).toContain("<strong>marker</strong>");
+    // 55 pairs of `~~w~~` in one 5,000-character paragraph.
+    const pairs = `${"~~w~~ ".repeat(55)}${"a".repeat(5_000 - 6 * 55)}`;
+    expect(render(pairs).match(/<del>/g)).toHaveLength(55);
+  });
+
+  it("falls back to literal text past the depth limit in nesting that only GFM parses", () => {
+    for (const deep of [
+      `[^1]\n\n[^1]: ${"> ".repeat(150)}x **marker**`,
+      `[^1]: ${"- ".repeat(150)}x **marker**`,
+      `${strikethrough(150)} **marker**`,
+      // These overflowed the stack in GFM's autolink transform, as a
+      // RangeError and as a SyntaxError.
+      `[^1]\n\n[^1]: ${"> ".repeat(20_000)}x **marker**`,
+      `[^1]: ${"- ".repeat(2_700)}x **marker**`,
+    ]) {
+      const html = render(deep);
+      expect(html).toContain("**marker**");
+      expect(html).not.toMatch(/<(blockquote|li|del|strong)>/);
+    }
+    expect(render(`${strikethrough(3)} **marker**`)).toContain("<del>");
+  });
+
+  it("gives previews the verdict of the conversation's render", () => {
+    for (const content of [
+      table(100, 99),
+      `${table(100, 99)}\n|h|\n|-|\n`,
+      `h\n:-\n${"x\n".repeat(10_000)}`,
+      `[^1]\n\n[^1]: ${"> ".repeat(150)}x`,
+      `[^1]: ${"- ".repeat(150)}x`,
+      // In CommonMark, these are one paragraph. In GFM, the second nests one
+      // level past the limit.
+      `[^1]: ${"> ".repeat(97)}x`,
+      `[^1]: ${"> ".repeat(98)}x`,
+      strikethrough(150),
+      strikethrough(3),
+      "a[^1]\n\n[^1]: > ~~b~~",
+      `${"> ".repeat(150)}x`,
+      `${"> ".repeat(50)}x`,
+      // GFM makes a link of a literal autolink, also of an email: one level
+      // more than CommonMark.
+      `${"> ".repeat(97)}www.example.com`,
+      `${"> ".repeat(98)}www.example.com`,
+      `${"> ".repeat(98)}HTTPS://example.com`,
+      `${"> ".repeat(98)}a@example.com`,
+      `${"> ".repeat(98)}www\\.example.com`,
+      `${"> ".repeat(98)}a&commat;example.com`,
+      `${"> ".repeat(98)}x`,
+      `${"> ".repeat(150)}www.example.com`,
+      // With GFM syntax too.
+      `${"> ".repeat(97)}www.example.com ~`,
+      `${"> ".repeat(98)}www.example.com ~`,
+      `[^1]: ${"> ".repeat(96)}a@example.com`,
+      `[^1]: ${"> ".repeat(97)}a@example.com`,
+    ]) {
+      const body = `${content}\n\n**marker**`;
+      expect(fitsMessageBudget(body)).toBe(
+        render(body).includes("<strong>marker</strong>"),
+      );
+    }
+    expect(fitsMessageBudget("plain words")).toBe(true);
+  });
+
+  it("leaves previews a level for a literal autolink that CommonMark cannot see", () => {
+    const body = (levels: number, text: string) =>
+      `${"> ".repeat(levels)}${text}\n\n**marker**`;
+    // GFM makes no link here, so the conversation renders it, but a preview
+    // that cannot tell shows it as text.
+    expect(render(body(98, "a & b"))).toContain("<strong>marker</strong>");
+    expect(fitsMessageBudget(body(98, "a & b"))).toBe(false);
+    expect(fitsMessageBudget(body(97, "a & b"))).toBe(true);
+    expect(fitsMessageBudget(body(98, "a b"))).toBe(true);
+    expect(fitsMessageBudget(body(98, "a & ~b"))).toBe(false);
+    expect(fitsMessageBudget(body(97, "a & ~b"))).toBe(true);
+    expect(fitsMessageBudget(body(98, "a ~b"))).toBe(true);
+  });
+
+  it("gives previews their verdict without GFM's literal autolink parse", () => {
+    // GFM's literal autolink parse takes seconds for this text. A table, a
+    // footnote or a `~` makes the verdict parse GFM.
+    for (const suffix of ["", " ~", " [^", " -:", "\n\n|a|\n|-|"]) {
+      const body = `x ${"www.a_".repeat(2_666)}${suffix}`;
+      const start = performance.now();
+      expect(fitsMessageBudget(body)).toBe(true);
+      expect(performance.now() - start).toBeLessThan(500);
+    }
+  });
+
+  it("gives previews text past the inline work limit, without a GFM parse", () => {
+    // GFM reads the title as footnote text, and each `*` and `_` scans back
+    // through it: 16 KB can take most of a second to parse. CommonMark reads
+    // a link definition title.
+    const body = (n: number) =>
+      `Hello\n\n[^1]\n\n[^1]: x "${"*a_ ".repeat(n)}"\n\n**marker**`;
+    expect(fitsMessageBudget(body(705))).toBe(true);
+    expect(fitsMessageBudget(body(706))).toBe(false);
+    // The conversation still renders it.
+    expect(render(body(706))).toContain("<strong>marker</strong>");
+    const start = performance.now();
+    expect(fitsMessageBudget(body(4_000))).toBe(false);
+    expect(performance.now() - start).toBeLessThan(100);
+  });
+
+  it("bounds the depth of the text that protection binds, not only the signed text", () => {
+    const star = "d".repeat(64);
+    const options = {
+      participantProfiles: new Map([[star, { name: "*" }]]),
+      patch: { mentions: [star] },
+    };
+    const nest = (levels: number) => {
+      let text = "x";
+      for (let level = 0; level < levels; level++) text = `*a @* ${text} a*`;
+      return `${text} **marker**`;
+    };
+    // Each bound name takes its star from the signed text's emphasis, so
+    // emphasis that nests 3 deep in the signed text nests 200 deep here.
+    expect(scanMarkdown(nest(200)).tooDeep).toBe(false);
+    const html = render(nest(200), options);
+    expect(html).toContain("**marker**");
+    expect(html).not.toMatch(/<(em|strong)>|data-mention-kind/);
+    const control = render(nest(3), options);
+    expect(control).toContain("<strong>marker</strong>");
+    expect(control.match(/<em>/g)).toHaveLength(3);
+    expect(control.match(/data-mention-name="\*"/g)).toHaveLength(3);
+  });
 });
 
 describe("mounted Markdown preparation", () => {
@@ -601,6 +900,20 @@ describe("mounted Markdown preparation", () => {
 
     view.rerender(<MessageMarkdown {...props("**parsed again**")} />);
     expect(screen.getByText("parsed again").tagName).toBe("STRONG");
+  });
+
+  it("crosses the table cell budget both ways after mount", () => {
+    const view = renderDom(<MessageMarkdown {...props(table(16, 16))} />);
+    expect(view.container.querySelector("table")).not.toBeNull();
+
+    // 101 columns × 100 rows: 10,100 cells.
+    const over = table(101, 99);
+    view.rerender(<MessageMarkdown {...props(over)} />);
+    expect(view.container.querySelector("table")).toBeNull();
+    expect(view.container).toHaveTextContent(over.slice(0, 40));
+
+    view.rerender(<MessageMarkdown {...props(table(16, 16))} />);
+    expect(view.container.querySelector("table")).not.toBeNull();
   });
 });
 
@@ -2115,6 +2428,40 @@ it("falls back to plain text without styles.text wrapper when GFM depth exceeds 
   }
 });
 
+it("masks from the first pair of pipes to the last in a body that shows as its text past the parse limits", () => {
+  const deep = `${"- ".repeat(51)}x\n\n`;
+  for (const content of [
+    `\`\`\`\n${"- ".repeat(51)}x\n\`\`\`\n\n||secret||`,
+    `${"- ".repeat(49)}x\n${"\n".repeat(6_000)}|||| ||secret||`,
+    // A `||` that is code, or that has no pair, comes before the spoiler.
+    `${deep}\`||\` ||secret||`,
+    `${deep}a || b\n\n||secret||`,
+  ]) {
+    const view = renderDom(<MessageMarkdown {...props(content)} />);
+    expect(view.container.firstElementChild?.className).toBe(styles.plainText);
+    expect(
+      view.getAllByRole("button", { name: "Reveal spoiler" }),
+    ).toHaveLength(1);
+    const shown = view.container.cloneNode(true) as HTMLElement;
+    for (const hidden of shown.querySelectorAll("[inert]")) hidden.remove();
+    expect(shown.textContent).not.toContain("secret");
+    expect(view.container.querySelector("[inert]")).toHaveTextContent("secret");
+    view.unmount();
+  }
+  // Pipes with nothing between them, and a body past the length limit, show
+  // as their text, as before.
+  for (const [content, text] of [
+    [`${deep}a |||| b`, "a |||| b"],
+    [`${"a".repeat(MAX_MARKDOWN_LENGTH)} ||secret||`, "||secret||"],
+  ] as const) {
+    const view = renderDom(<MessageMarkdown {...props(content)} />);
+    expect(view.container.firstElementChild?.className).toBe(styles.plainText);
+    expect(view.queryByRole("button", { name: "Reveal spoiler" })).toBeNull();
+    expect(view.container).toHaveTextContent(text);
+    view.unmount();
+  }
+});
+
 it("masks authored spoilers in the GFM-too-deep plain fallback so rows agree with previews", () => {
   let open = "";
   let close = "";
@@ -2171,23 +2518,33 @@ it("masks authored spoilers in the GFM-too-deep plain fallback so rows agree wit
   expect(nonInteractive).toContain('data-spoiler=""');
   expect(nonInteractive).toContain("inert");
 
-  // Editing resets revealed state on fallback spoilers.
-  const first = `Before ||secret-one||\n\n${">".repeat(98)}www.example.com`;
-  const edited = `Before ||secret-two||\n\n${">".repeat(98)}www.example.com`;
-  const view = renderDom(<MessageMarkdown {...props(first)} />);
-  fireEvent.click(view.getByRole("button", { name: "Reveal spoiler" }));
-  expect(
-    view.getByRole("button", { name: "Hide spoiler" }),
-  ).toBeInTheDocument();
-  view.rerender(<MessageMarkdown {...props(edited, { edited: true })} />);
-  expect(
-    view.getByRole("button", { name: "Reveal spoiler" }),
-  ).toBeInTheDocument();
-  expect(view.container.querySelector("[inert]")).toHaveTextContent(
-    "secret-two",
-  );
-  expect(view.container.textContent).toContain("(edited)");
-  view.unmount();
+  // Editing resets revealed state on fallback spoilers, also past the parse
+  // limits.
+  for (const [before, after] of [
+    ["Before ", `\n\n${">".repeat(98)}www.example.com`],
+    [`${"- ".repeat(51)}x\n\nBefore `, ""],
+  ]) {
+    const view = renderDom(
+      <MessageMarkdown {...props(`${before}||secret-one||${after}`)} />,
+    );
+    fireEvent.click(view.getByRole("button", { name: "Reveal spoiler" }));
+    expect(
+      view.getByRole("button", { name: "Hide spoiler" }),
+    ).toBeInTheDocument();
+    view.rerender(
+      <MessageMarkdown
+        {...props(`${before}||secret-two||${after}`, { edited: true })}
+      />,
+    );
+    expect(
+      view.getByRole("button", { name: "Reveal spoiler" }),
+    ).toBeInTheDocument();
+    expect(view.container.querySelector("[inert]")).toHaveTextContent(
+      "secret-two",
+    );
+    expect(view.container.textContent).toContain("(edited)");
+    view.unmount();
+  }
 
   // Block boundaries and nested inline nodes pair per CommonMark parent node,
   // matching remarkSpoilers and previews rather than flat source order.

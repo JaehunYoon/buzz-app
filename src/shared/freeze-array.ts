@@ -16,24 +16,25 @@ export function freezeArray<T extends readonly unknown[]>(
   return import.meta.env?.DEV ? Object.freeze(items) : items;
 }
 
-/** `freezeArray`, plus a production tag that `isStableArray` recognizes, for
- * the arrays that feed identity caches. Tagging costs more per array than
- * freezing on V8, so do not use it for arrays that no cache reads. */
+/** `freezeArray`, plus a hidden tag that `isStableArray` checks in O(1), for
+ * the arrays that feed identity caches. Tagging in every build avoids
+ * JavaScriptCore's slow `Object.isFrozen` scan on frozen arrays and skips
+ * re-freezing when the same array is republished. Tagging costs more per array
+ * than freezing on V8, so do not use it for arrays that no cache reads. */
 export function publishStable<T extends readonly unknown[]>(
   items: T,
 ): Readonly<T> {
-  if (import.meta.env?.DEV) return Object.freeze(items);
-  if (Object.isExtensible(items) && !Object.hasOwn(items, STABLE)) {
+  if (Object.hasOwn(items, STABLE)) return items;
+  if (Object.isExtensible(items)) {
     // Not enumerable, so spread, Object.assign and deep equality never see it;
     // not configurable, so it cannot be removed or redefined.
     Object.defineProperty(items, STABLE, { value: true });
   }
-  return items;
+  return freezeArray(items);
 }
 
-/** Whether `items` will never change: frozen, or published through
- * `publishStable`. Caches keyed by array identity use this where they used
- * `Object.isFrozen`, which production arrays no longer satisfy. */
+/** Whether `items` will never change: published through `publishStable`, or
+ * frozen. Checks the tag first so published arrays skip `Object.isFrozen`. */
 export function isStableArray(items: readonly unknown[]): boolean {
-  return Object.isFrozen(items) || Object.hasOwn(items, STABLE);
+  return Object.hasOwn(items, STABLE) || Object.isFrozen(items);
 }

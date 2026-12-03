@@ -15,6 +15,7 @@ import {
   roster,
   profile,
   signed,
+  threadWindowQuery,
 } from "./testing";
 import { connectSignedTransport, type ReadTransport } from "./transport";
 import { eventDto, type ReadFilter, type RelayEvent } from "./events";
@@ -126,6 +127,7 @@ function setup(
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      scope: "https://relay.example",
       query,
       media: () => undefined,
       ...(verifyStored ? { verifyStored } : {}),
@@ -1135,8 +1137,13 @@ describe("device-local startup", () => {
       query.mockImplementation(async (filters) => {
         if (filters.some((f) => f.kinds?.includes(39002)))
           return membership.promise;
-        if (filters.some((f) => f.ids?.includes(fresh.id) || f.depth_limit))
-          return [fresh];
+        const window = threadWindowQuery(
+          { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+          filters,
+          [fresh],
+        );
+        if (window) return window;
+        if (filters.some((f) => f.ids?.includes(fresh.id))) return [fresh];
         return [];
       });
       const exact = owner.session.thread("alpha", fresh.id, { exact: true });
@@ -1155,7 +1162,10 @@ describe("device-local startup", () => {
       );
       await exact.refresh();
       if (outcome === "confirm") {
-        expect(exact.snapshot().target?.content).toBe("Never saved");
+        expect(exact.snapshot()).toMatchObject({
+          status: "ready",
+          target: { content: "Never saved" },
+        });
         expect(
           (await owner.session.read([{ ids: [fresh.id], limit: 1 }]))[0]?.id,
         ).toBe(fresh.id);

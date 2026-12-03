@@ -33,17 +33,17 @@ export function isSettledWork(entry: Pick<RequestWork, "state">): boolean {
   return ["done", "ended", "superseded", "stopped"].includes(entry.state);
 }
 
-// Snapshot record arrays are published through freezeArray (immutable by
+// Snapshot record arrays are published through publishStable (immutable by
 // contract, not engine-frozen in production) and replaced on change, and every
 // mounted row asks about the same channels: index each array's agents once.
 const recordAgents = new WeakMap<object, Map<string, string[]>>();
 function channelAgents(records: Snapshot["records"], channelId: string) {
-  if (!isStableArray(records))
-    return records
-      .filter((record) => record.channelIds.includes(channelId))
-      .map((record) => record.agent);
   let byChannel = recordAgents.get(records);
   if (!byChannel) {
+    if (!isStableArray(records))
+      return records
+        .filter((record) => record.channelIds.includes(channelId))
+        .map((record) => record.agent);
     byChannel = new Map();
     for (const record of records)
       for (const id of record.channelIds) {

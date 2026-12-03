@@ -28,6 +28,7 @@ import type { OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { DraftMentionRoster } from "../messages/draft-mention-roster";
+import { reserveDirectMessageMentions } from "../messages/mention-admission";
 import {
   attachmentDraft,
   clearAttachmentDraft,
@@ -392,6 +393,17 @@ export function NewMessage({
   const [error, setError] = useState("");
   const [uploadFailed, setUploadFailed] = useState(false);
   const [draftChannel] = useState(() => crypto.randomUUID());
+  // Mentions follow the DM this message starts, from its first render.
+  const reservation = useRef<() => void>(undefined);
+  reservation.current ??= reserveDirectMessageMentions(draftChannel);
+  useEffect(() => {
+    reservation.current ??= reserveDirectMessageMentions(draftChannel);
+    const release = reservation.current;
+    return () => {
+      release();
+      reservation.current = undefined;
+    };
+  }, [draftChannel]);
   const attempt = useRef<AbortController | null>(null);
   const outbox = session.outbox;
   const operations = useSyncExternalStore(
@@ -755,6 +767,9 @@ export function NewMessage({
       if (!current) {
         validateAgents();
         let id: string;
+        // A DM's members: anyone named outside them is a reference, as in a
+        // DM. A channel's own composer rules apply to a channel target.
+        let members: Set<string | undefined> | undefined;
         if (channel) {
           // The channel can change while the page is open.
           if (
@@ -781,15 +796,25 @@ export function NewMessage({
           );
           controller.signal.throwIfAborted();
           validateAgents();
+          members = new Set([
+            session.viewer,
+            ...recipients.map((person) => person.pubkey),
+          ]);
         }
+        const tagged = draft.recipients.map((person) => person.pubkey);
+        const mentions = members
+          ? tagged.filter((key) => members.has(key))
+          : tagged;
         const messageId = sendWithOwnerMentions(
           session,
-          explicitRecipientIds,
+          members
+            ? explicitRecipientIds?.filter((key) => members.has(key))
+            : explicitRecipientIds,
           () =>
             session.messages.send(
               id,
               content,
-              draft.recipients.map((person) => person.pubkey),
+              mentions,
               uploaded,
               {
                 key: recoveryKey,
@@ -802,6 +827,10 @@ export function NewMessage({
                   ...(starred && !channel ? { starred } : {}),
                 }),
               },
+              // A DM names others as references; a channel has none.
+              ...(members
+                ? ([tagged.filter((key) => !members.has(key))] as const)
+                : []),
             ),
         );
         current = {

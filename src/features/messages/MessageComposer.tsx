@@ -5,8 +5,12 @@ import { ComposerForward, useComposerForward } from "./ComposerForward";
 import { draftEditorId, traceDraft } from "../../shared/draft-diagnostics";
 import {
   soloModelPicksKey,
+  confirmedSoloModelPicks,
   parseSoloModelPicks,
   readSoloModelPicks,
+  dropSoloModelPicks,
+  rememberSoloModelPicks,
+  type SavedSoloModelPicks,
   updateSoloModelPicks,
 } from "./solo-model-picks";
 import { subscribeModelPicks } from "./solo-model-picks-storage";
@@ -124,6 +128,7 @@ import {
   useCallback,
   useId,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   useMemo,
@@ -218,6 +223,12 @@ import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
 import { QueuedFollowUps } from "./QueuedFollowUps";
+import {
+  carryHeldDraft,
+  endRelease,
+  StillHeld,
+  useReplyHold,
+} from "./reply-hold";
 
 const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
   status: "idle",
@@ -243,6 +254,9 @@ function registerDraftSave(key: string, flush: FlushDraft) {
     if (!pending.size) pendingDraftSaves.delete(key);
   };
 }
+
+// Held draft keys whose composer had focus when the hold released.
+const typingThroughRelease = new Set<string>();
 
 /** Operations that retire or replace a saved draft must see pending edits. */
 export function flushPendingDraft(scope: string, key: string) {
@@ -452,31 +466,112 @@ export type MessageComposerProps = {
 };
 
 /** Safe to retarget through ordinary props; callers do not own internal remount keys. */
-export function MessageComposer({
+export function MessageComposer(
+  props: MessageComposerProps & {
+    evidenceOwner?: typeof hostComposerProvenance;
+  },
+) {
+  return (
+    <TargetComposer
+      key={`${props.submission?.draftKey ?? ""}:${messageViewKey(
+        props.session,
+        props.scope,
+        props.channelId,
+        props.threadRootId,
+      )}`}
+      {...props}
+    />
+  );
+}
+
+function TargetComposer({
   evidenceOwner,
   ...props
 }: MessageComposerProps & { evidenceOwner?: typeof hostComposerProvenance }) {
   const ownerProvenance = evidenceOwner === hostComposerProvenance;
-  const key = `${props.submission?.draftKey ?? ""}:${messageViewKey(
-    props.session,
-    props.scope,
-    props.channelId,
-    props.threadRootId,
-  )}`;
+  const hold = useReplyHold();
+  // The confirmed target's composer takes the held text before it shows its
+  // draft. It can mount long after the release, once its thread loads.
+  const heldKey = props.submission ? undefined : hold.draftKey;
+  const release = !hold.held && heldKey ? hold.release : undefined;
+  // Nothing to carry only if the slot is empty and no mounted composer can
+  // still save an edit to it.
+  const empty = () =>
+    !!heldKey &&
+    viewRevision(props.scope, heldKey) == null &&
+    !pendingDraftSaves.has(`${props.scope}:${heldKey}`);
+  const [carried, setCarried] = useState(() => (empty() ? release : undefined));
+  const carrying = release !== undefined && carried !== release;
+  // A held composer stays, with its focus, until its text has moved. So does
+  // text that could not move yet, so it never leaves the screen.
+  const shownHeld = useRef(false);
+  const [stuck, setStuck] = useState<number>();
+  const keepHeld = carrying && (shownHeld.current || stuck === release);
+  // Held text has its own draft; a release reopens the target's.
+  const key = (hold.held || keepHeld) && hold.draftKey ? hold.draftKey : "";
+  // A carry that failed tries again once the held text is saved again.
+  const [, retry] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    if (!heldKey || !carrying || stuck !== release) return;
+    return subscribeView(props.scope, retry, heldKey);
+  }, [props.scope, heldKey, carrying, stuck, release]);
+  useLayoutEffect(() => {
+    shownHeld.current = hold.held;
+    if (release === undefined || !heldKey) return;
+    if (carrying) {
+      if (
+        flushPendingDraft(props.scope, heldKey) &&
+        carryHeldDraft(
+          props.scope,
+          heldKey,
+          props.threadRootId
+            ? threadDraftKey(
+                props.channelId,
+                props.threadRootId,
+                props.sourceRootId,
+              )
+            : `draft:${props.channelId}`,
+        )
+      )
+        setCarried(release);
+      else setStuck(release);
+    }
+    if (empty()) endRelease(release);
+  });
+  if (carrying && !keepHeld) return null;
   return (
-    <TypingPresentation active key={key}>
-      <TargetOpenerProvider canOpen={props.canOpenLink} open={props.onOpenLink}>
-        {props.ownSoloConversation ? (
-          <PersonalComposer {...props} ownerProvenance={ownerProvenance} />
-        ) : (
-          <Composer {...props} ownerProvenance={ownerProvenance} />
-        )}
-      </TargetOpenerProvider>
-    </TypingPresentation>
+    // The same tree either way, so the held composer is not remounted. Tools
+    // and dialogs inside it see the hold but not the held draft.
+    <StillHeld active={keepHeld}>
+      <TypingPresentation active key={key}>
+        <TargetOpenerProvider
+          canOpen={props.canOpenLink}
+          open={props.onOpenLink}
+        >
+          {props.ownSoloConversation ? (
+            <PersonalComposer
+              {...props}
+              ownerProvenance={ownerProvenance}
+              heldSlot={hold.draftKey}
+            />
+          ) : (
+            <Composer
+              {...props}
+              ownerProvenance={ownerProvenance}
+              heldSlot={hold.draftKey}
+            />
+          )}
+        </TargetOpenerProvider>
+      </TypingPresentation>
+    </StillHeld>
   );
 }
 
-type OwnedComposerProps = MessageComposerProps & { ownerProvenance: boolean };
+type OwnedComposerProps = MessageComposerProps & {
+  ownerProvenance: boolean;
+  /** The workspace's held slot, which only this editor may read. */
+  heldSlot?: string | undefined;
+};
 function PersonalComposer(props: OwnedComposerProps) {
   const { session, channelId, submission, agentFilter } = props;
   const choices = useAgentChoices(session, true, true);
@@ -582,6 +677,7 @@ function sameAttachmentSelection(
 }
 
 function Composer({
+  heldSlot,
   session,
   extensions,
   scope,
@@ -638,12 +734,18 @@ function Composer({
     soloConversation,
   );
   const disabled = requestedDisabled || readOnly;
+  // A held page still takes typing; nothing sends until it confirms where.
+  const hold = useReplyHold();
+  const replyHeld = hold.held;
+  const heldDraftKey = replyHeld && !submission ? heldSlot : undefined;
+  const sendHeld = useRef(replyHeld);
+  sendHeld.current = replyHeld;
   const [sending, setSending] = useState(false);
   const sendAttempt = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => sendAttempt.current?.abort(), []);
   useLayoutEffect(() => {
-    if (disabled || !active) sendAttempt.current?.abort();
-  }, [disabled, active]);
+    if (disabled || !active || replyHeld) sendAttempt.current?.abort();
+  }, [disabled, active, replyHeld]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retargeting invalidates an in-flight send, not the root-keyed draft.
   useLayoutEffect(
     () => () => sendAttempt.current?.abort(),
@@ -654,7 +756,10 @@ function Composer({
   const threadKey = threadRootId
     ? threadDraftKey(channelId, threadRootId, sourceRootId)
     : undefined;
-  const draftKey = submission?.draftKey ?? threadKey ?? `draft:${channelId}`;
+  const draftKey =
+    heldDraftKey ?? submission?.draftKey ?? threadKey ?? `draft:${channelId}`;
+  // Held text can still wait in the composer that this one replaces.
+  useState(() => heldDraftKey && flushPendingDraft(scope, heldDraftKey));
   const [admitting, setAdmitting] = useState(false);
   const admission = useRef(false);
   const live = useRef(true);
@@ -977,13 +1082,31 @@ function Composer({
   const stickyPicks = !!ownSoloConversation;
   const stickyPicksKey =
     submission?.modelPicksKey ?? soloModelPicksKey(channelId);
+  // A remount reuses the picks another composer confirmed, so Send needs no
+  // read. New chat keeps its loading gate: its settings, outside this
+  // composer, stay editable until it starts.
+  const reusePicks = stickyPicks && !submission;
+  const [mountedPicks] = useState(() =>
+    reusePicks ? confirmedSoloModelPicks(scope, stickyPicksKey) : undefined,
+  );
   const [picksSnapshot, setPicksSnapshot] = useState<{
     picks: DraftPicks;
     revision: string | null | undefined;
-  }>({ picks: {}, revision: stickyPicks ? undefined : null });
+  }>(() =>
+    mountedPicks
+      ? {
+          picks: parseSoloModelPicks(mountedPicks.revision),
+          revision: mountedPicks.version,
+        }
+      : { picks: {}, revision: stickyPicks ? undefined : null },
+  );
   const [pickReadFailed, setPickReadFailed] = useState(false);
-  const [picksLoaded, setPicksLoaded] = useState(!stickyPicks);
-  const [pickReadPending, setPickReadPending] = useState(stickyPicks);
+  const [picksLoaded, setPicksLoaded] = useState(
+    !stickyPicks || !!mountedPicks,
+  );
+  const [pickReadPending, setPickReadPending] = useState(
+    stickyPicks && !mountedPicks,
+  );
   const committedPicks = useRef(picksSnapshot);
   const awaitingPickCommit = useRef<typeof picksSnapshot | undefined>(
     undefined,
@@ -995,10 +1118,12 @@ function Composer({
   }, [picksSnapshot]);
   const { picks } = picksSnapshot;
   const picksRevision = useRef(picksSnapshot.revision);
+  const latestPicks = useRef(picksSnapshot);
   const setPicks = useCallback((next: DraftPicks, acknowledgeSave = false) => {
     const snapshot = { picks: next, revision: picksRevision.current };
     if (acknowledgeSave || awaitingPickCommit.current)
       awaitingPickCommit.current = snapshot;
+    latestPicks.current = snapshot;
     setPicksSnapshot(snapshot);
   }, []);
   const unsavedDraft = useRef(false);
@@ -1011,45 +1136,91 @@ function Composer({
   const pendingPickSaves = useRef(0);
   const [pickStorageFailed, setPickStorageFailed] = useState(false);
   const pickReadRequest = useRef(0);
-  const refreshPicks = useCallback(async () => {
-    const request = ++pickReadRequest.current;
-    picksRevision.current = undefined;
-    setPickReadPending(true);
-    try {
-      const { revision, version } = await readSoloModelPicks(
-        scope,
-        stickyPicksKey,
-      );
-      if (!live.current || request !== pickReadRequest.current) return;
+  // A peer's change notification can arrive after its write commits, so a
+  // copy is unconfirmed until this mount reads. Send waits for the newest
+  // read in flight; from the first render, that is the mount's read, which
+  // its effect starts.
+  const [mountPickRead] = useState(() => {
+    let start: (read: Promise<void>) => void = () => {};
+    const read = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    return { read, start };
+  });
+  const pendingPickRead = useRef<Promise<void> | undefined>(
+    stickyPicks ? mountPickRead.read : undefined,
+  );
+  const applyPicks = useCallback(
+    ({ revision, version }: SavedSoloModelPicks) => {
+      const unchanged =
+        latestPicks.current.revision === version && !unsavedPicks.current.size;
       picksRevision.current = version;
-      const merged = { ...parseSoloModelPicks(revision) };
-      for (const [pubkey, { pick }] of unsavedPicks.current) {
-        if (pick) merged[pubkey] = pick;
-        else delete merged[pubkey];
+      if (!unchanged) {
+        const merged = { ...parseSoloModelPicks(revision) };
+        for (const [pubkey, { pick }] of unsavedPicks.current) {
+          if (pick) merged[pubkey] = pick;
+          else delete merged[pubkey];
+        }
+        setPicks(merged, true);
       }
-      setPicks(merged, true);
       setPickReadFailed(false);
       setPicksLoaded(true);
       setPickReadPending(false);
       setPickStorageFailed(
         [...unsavedPicks.current.values()].some((intent) => !intent.pending),
       );
-    } catch {
-      if (live.current && request === pickReadRequest.current) {
-        setPickReadFailed(true);
-        setPickReadPending(false);
+    },
+    [setPicks],
+  );
+  // `reuse`: start from confirmed picks and reread without holding Send. A
+  // change notification always holds Send until its reread.
+  const refreshPicks = useCallback(
+    (reuse = false) => {
+      const request = ++pickReadRequest.current;
+      const confirmed = reuse
+        ? confirmedSoloModelPicks(scope, stickyPicksKey)
+        : undefined;
+      const read = readSoloModelPicks(scope, stickyPicksKey);
+      const current = () => live.current && request === pickReadRequest.current;
+      if (confirmed) applyPicks(confirmed);
+      else {
+        picksRevision.current = undefined;
+        setPickReadPending(true);
       }
-    }
-  }, [scope, stickyPicksKey, setPicks]);
+      const settled = (async () => {
+        try {
+          const saved = await read;
+          if (!current()) return;
+          applyPicks(saved);
+          rememberSoloModelPicks(scope, stickyPicksKey, saved);
+        } catch {
+          if (current()) {
+            dropSoloModelPicks(scope, stickyPicksKey);
+            picksRevision.current = undefined;
+            setPickReadFailed(true);
+            setPickReadPending(false);
+          }
+        }
+      })();
+      pendingPickRead.current = settled;
+      mountPickRead.start(settled);
+      void settled.then(() => {
+        if (pendingPickRead.current === settled)
+          pendingPickRead.current = undefined;
+      });
+      return settled;
+    },
+    [scope, stickyPicksKey, applyPicks, mountPickRead],
+  );
   useEffect(() => {
     if (!stickyPicks) return;
     const stop = subscribeModelPicks(scope, () => void refreshPicks());
-    void refreshPicks();
+    void refreshPicks(reusePicks);
     return () => {
       stop();
       pickReadRequest.current++;
     };
-  }, [scope, stickyPicks, refreshPicks]);
+  }, [scope, stickyPicks, reusePicks, refreshPicks]);
   const changePicks = (
     next: DraftPicks,
     resetPubkeys: readonly string[] = [],
@@ -1176,6 +1347,25 @@ function Composer({
 
   const caret = useRef<number | undefined>(undefined);
   const input = useRef<ComposerInputElement>(null);
+  // Typing continues across a release, which remounts this composer.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A hold and its release each mount their own composer.
+  useLayoutEffect(() => {
+    const key = !submission && heldSlot;
+    if (!key) return;
+    const editor = input.current;
+    // Focus that moved on while the target loaded stays where it went.
+    const resting =
+      !document.activeElement || document.activeElement === document.body;
+    if (typingThroughRelease.delete(key) && editor && resting) {
+      editor.focus();
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+    }
+    if (replyHeld)
+      return () => {
+        if (input.current?.contains(document.activeElement))
+          typingThroughRelease.add(key);
+      };
+  }, []);
   const hasFocused = useRef(false);
   const focusFromControl = useRef(
     typeof autoFocus === "object" ? autoFocus : undefined,
@@ -1699,7 +1889,13 @@ function Composer({
     session.typing?.send,
     channelId,
     threadRootId,
-    active && !editingDisabled && !editing.target && !submission && !cached,
+    // A held workspace tells no one it is typing until its target is confirmed.
+    active &&
+      !replyHeld &&
+      !editingDisabled &&
+      !editing.target &&
+      !submission &&
+      !cached,
   );
   // The editor's placeholder is text, so a channel's own placeholder is drawn
   // over it with its sidebar icon; DMs, threads and edits keep their text.
@@ -1792,13 +1988,27 @@ function Composer({
     : !!session.attachments;
   const voice = useVoiceCapture(
     attachments.store,
-    !active || editingDisabled || !!editing.target || !canAttach,
+    !active || editingDisabled || !!editing.target || !canAttach || replyHeld,
     refuseAttachment,
   );
   useEffect(() => {
     if (disabled) attachments.store.cancel();
     else attachments.store.resume();
   }, [disabled, attachments.store]);
+  // Queued uploads wait for the release too; they resume where they were.
+  // The hold starts in the commit that holds Send, before an upload settles.
+  // It ends with the passive effects, after a closing composer's store
+  // subscription ends, so only a view that stays open resumes the queue.
+  const uploadHold = useRef<() => void>(undefined);
+  useLayoutEffect(() => {
+    if (replyHeld) uploadHold.current = attachments.store.hold();
+  }, [replyHeld, attachments.store]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each hold the layout effect takes ends here.
+  useEffect(() => {
+    const release = uploadHold.current;
+    uploadHold.current = undefined;
+    return release;
+  }, [replyHeld, attachments.store]);
   useEffect(() => {
     const pending = pickerFocus.current;
     if (!pending) return;
@@ -1831,6 +2041,7 @@ function Composer({
     form,
     active &&
       canAttach &&
+      !replyHeld &&
       !editingDisabled &&
       !editing.target &&
       !voice.capturing,
@@ -1846,6 +2057,13 @@ function Composer({
       return;
     if (editing.target) {
       refuseAttachment("Finish editing before attaching new files.");
+      return;
+    }
+    // A release moves only text, so files wait for the confirmed target.
+    if (sendHeld.current) {
+      refuseAttachment(
+        "Attach files after the page confirms where replies go.",
+      );
       return;
     }
     if (!canAttach) {
@@ -3143,7 +3361,13 @@ function Composer({
     return { recipients, references };
   }
   async function send(human = false) {
-    if (!permitted.current || voice.isCapturing() || forwarded.blocked) return;
+    if (
+      !permitted.current ||
+      sendHeld.current ||
+      voice.isCapturing() ||
+      forwarded.blocked
+    )
+      return;
     if (editing.target) {
       if (editDisabled || editing.locked) return;
       if ("saveDraft" in editing.target) {
@@ -3250,6 +3474,70 @@ function Composer({
               ? `${recipientHint}.`
               : `Send again to send ${prose.length > 1 ? "them" : "it"} as text.`,
           ].join(" "),
+        );
+        return;
+      }
+    }
+    // Picks shown from a saved chat's copy wait for this mount's read. A newer
+    // version stops Send, so the user sees the new picks before they are sent.
+    // New chat never shows a copy; its rereads stay on the missing-revision guard.
+    const shownPicksVersion = committedPicks.current.revision;
+    if (
+      reusePicks &&
+      shownPicksVersion !== undefined &&
+      pendingPickRead.current
+    ) {
+      const wait = new AbortController();
+      sendAttempt.current = wait;
+      setSending(true);
+      setError(undefined);
+      // Loading a saved draft or a retirement can replace the draft meanwhile.
+      const clicked = valueRef.current;
+      const files = () =>
+        attachments.store
+          .snapshot()
+          .map((item) => item.id)
+          .join();
+      const clickedFiles = files();
+      try {
+        // A change notification replaces the read; wait for its replacement.
+        for (
+          let read: Promise<void> | undefined = pendingPickRead.current;
+          read;
+        ) {
+          await Promise.race([
+            read,
+            new Promise<void>((resolve) => {
+              wait.signal.addEventListener("abort", () => resolve(), {
+                once: true,
+              });
+            }),
+          ]);
+          if (wait.signal.aborted) break;
+          read =
+            pendingPickRead.current === read
+              ? undefined
+              : pendingPickRead.current;
+        }
+      } finally {
+        if (sendAttempt.current === wait) {
+          sendAttempt.current = null;
+          if (live.current) setSending(false);
+        }
+      }
+      if (wait.signal.aborted || !live.current || !permitted.current) return;
+      if (valueRef.current !== clicked || files() !== clickedFiles) {
+        setError(
+          "The message changed while it waited. Check it and send again.",
+        );
+        return;
+      }
+      if (
+        picksRevision.current !== undefined &&
+        picksRevision.current !== shownPicksVersion
+      ) {
+        setError(
+          "Saved model and effort choices changed. Check them and send again.",
         );
         return;
       }
@@ -4139,7 +4427,7 @@ function Composer({
             type="button"
             aria-label="Attach files"
             title="Attach files"
-            disabled={editingDisabled || !!editing.target}
+            disabled={editingDisabled || !!editing.target || replyHeld}
             onClick={() => picker.current?.click()}
             icon={<PaperclipIcon size={16} />}
           />
@@ -4178,7 +4466,7 @@ function Composer({
         <QueuedFollowUps
           session={host}
           channelId={channelId}
-          disabled={disabled || !active || !!editing.target}
+          disabled={disabled || !active || replyHeld || !!editing.target}
           onEdit={startQueuedEdit}
           focusComposer={() => input.current?.focus()}
         />
@@ -4353,6 +4641,7 @@ function Composer({
                 session={host}
                 state={forwarded}
                 scope={scope}
+                disabled={editingDisabled}
                 onRemove={() => {
                   saveDraft({ ...valueRef.current, forward: null });
                   setError(undefined);
@@ -4392,14 +4681,20 @@ function Composer({
                     setError(undefined);
                   input.current?.focus();
                 }}
-                retry={(id) => {
-                  const item = attachments.items.find(
-                    (candidate) => candidate.id === id,
-                  );
-                  attachments.store.retry(id);
-                  if (item?.status === "error" && item.error === error)
-                    setError(undefined);
-                }}
+                // An upload waits for the release, as a new file does.
+                retry={
+                  replyHeld
+                    ? undefined
+                    : (id) => {
+                        if (sendHeld.current) return;
+                        const item = attachments.items.find(
+                          (candidate) => candidate.id === id,
+                        );
+                        attachments.store.retry(id);
+                        if (item?.status === "error" && item.error === error)
+                          setError(undefined);
+                      }
+                }
               />
             )}
             <ComposerLinkMenu
@@ -4673,7 +4968,7 @@ function Composer({
                   {extensions ? (
                     <ComposerTools
                       registry={extensions.tools}
-                      {...(canAttach && !editing.target
+                      {...(canAttach && !editing.target && !replyHeld
                         ? { capture: voiceCommands.capture }
                         : {})}
                       renderLeading={renderLeadingTools}
@@ -4747,19 +5042,25 @@ function Composer({
                     : undefined
                 }
                 title={
-                  editing.target
-                    ? "Save changes"
-                    : compacting
-                      ? "Wait for compaction to finish, or interrupt it."
-                      : untagged
-                        ? recipientHint
-                        : "Send message"
+                  replyHeld
+                    ? "Checking where replies go…"
+                    : editing.target
+                      ? "Save changes"
+                      : compacting
+                        ? "Wait for compaction to finish, or interrupt it."
+                        : untagged
+                          ? recipientHint
+                          : "Send message"
                 }
                 focusableWhenDisabled={
-                  untagged || (!editing.target && compacting) || undefined
+                  replyHeld ||
+                  untagged ||
+                  (!editing.target && compacting) ||
+                  undefined
                 }
                 disabled={
                   disabled ||
+                  replyHeld ||
                   (!editing.target &&
                     stickyPicks &&
                     (pickReadPending || pickReadFailed)) ||

@@ -26,6 +26,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { RelaySession } from "../relay/session";
 import * as modelStorage from "../messages/solo-model-picks-storage";
+import { forgetSoloModelPicks } from "../messages/solo-model-picks";
 import { readView, writeView } from "../../shared/view-state";
 import { linkedDraftKey, type LinkedChat } from "./linked-chat";
 import { SoloDraft, resetNewChatProject } from "./SoloDraft";
@@ -106,6 +107,7 @@ beforeEach(() => {
     async (_profiles, _viewer, keys) => new Set(keys),
   );
   localStorage.clear();
+  forgetSoloModelPicks();
   Object.defineProperty(navigator, "locks", {
     configurable: true,
     value: { request: async (_name: string, run: () => unknown) => run() },
@@ -2024,7 +2026,7 @@ it("`#` chooses New chat's workspace without leaving text, and Send files the ch
     screen.getByRole("button", { name: "Workspace: Other" }),
   ).toBeVisible();
   expect(screen.queryByRole("option")).toBeNull();
-  await user.type(input, "it");
+  await user.type(input, "it", { skipClick: true });
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(started).toHaveBeenCalledOnce());
   expect(f.assign).toHaveBeenCalledWith(expect.any(String), "other");

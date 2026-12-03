@@ -7095,6 +7095,187 @@ it("opens a filter guide from Filters or ?, adds a filter for its picker, and cl
   }
 });
 
+it("offers People only first in the filter guide when the relay advertises buzz-search-from, applies the chip, and passes people_only to the reranker", async () => {
+  vi.useFakeTimers();
+  const relay = keypair(),
+    viewer = keypair(),
+    colleague = keypair();
+  const discovery = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey, colleague.pubkey]),
+    profile(colleague, { name: "Colleague" }),
+  ];
+  const searches: Filter[] = [];
+  const owner = createRelaySession({
+    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    searchFrom: true,
+    query(filters) {
+      const read = filters.find((filter) => filter.kinds?.includes(9));
+      if (read) {
+        searches.push(read as Filter);
+        return Promise.resolve([
+          message(colleague, "crew", "deploy notes from colleague", 1700000504),
+          message(viewer, "crew", "deploy checklist", 1700000503),
+        ]);
+      }
+      return Promise.resolve(
+        discovery.filter((event) =>
+          filters.some((filter) => matchFilter(filter as Filter, event)),
+        ),
+      );
+    },
+  });
+  const rerankStates: unknown[] = [];
+  const decisions = {
+    status: () => "ready" as const,
+    subscribe: () => () => {},
+    decide: vi.fn(async (request: DecisionRequest) => {
+      rerankStates.push(JSON.parse(request.state));
+      return {
+        outcome: "answered" as const,
+        answers: Object.fromEntries(
+          Object.keys(request.questions).map((name, index) => [
+            name,
+            { type: "yes_no" as const, probability: index === 0 ? 0.9 : 0.2 },
+          ]),
+        ),
+      };
+    }),
+  } as unknown as Decisions;
+  function Harness({ initial = "" }: { initial?: string }) {
+    const [query, setQuery] = useState(initial);
+    return (
+      <SearchResults
+        session={owner.session}
+        decisions={decisions}
+        query={query}
+        onQueryChange={setQuery}
+        input={createRef<HTMLInputElement>()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />
+    );
+  }
+  try {
+    owner.session.channels.ensureList();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const view = render(<Harness />);
+    const field = screen.getByRole("combobox", { name: "Search Buzz" });
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const guide = within(screen.getByRole("group", { name: "Filters" }));
+    const options = guide.getAllByRole("option");
+    expect(options[0]?.textContent).toBe("People onlyfrom:people");
+    expect(options[1]?.textContent).toMatch(/^Who sent it/);
+
+    // Choosing People only applies the chip and waits for search words.
+    fireEvent.click(guide.getByRole("option", { name: /^People only/ }));
+    expect(
+      screen.getByRole("button", { name: "Remove people-only filter" }),
+    ).toHaveTextContent("from:people");
+    expect(
+      screen.queryByRole("group", { name: "Filters" }),
+    ).not.toBeInTheDocument();
+
+    // Re-opening the guide and choosing People only again still dismisses it.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Filters" })).getByRole(
+        "option",
+        { name: /^People only/ },
+      ),
+    );
+    expect(
+      screen.queryByRole("group", { name: "Filters" }),
+    ).not.toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(searches).toHaveLength(0);
+    expect(
+      screen.getByText("Type words to search messages from people."),
+    ).toBeInTheDocument();
+
+    // Typing words sends `search_from: "people"` and signals `people_only` to the reranker.
+    fireEvent.change(field, { target: { value: "deploy" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(searches).toHaveLength(1);
+    expect(searches[0]).toMatchObject({
+      search: "deploy",
+      search_from: "people",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(rerankStates).toHaveLength(1);
+    expect(rerankStates[0]).toMatchObject({
+      query: "deploy",
+      people_only: true,
+    });
+
+    // A remembered `from:people deploy` restores its chip.
+    view.unmount();
+    render(<Harness initial="from:people deploy" />);
+    expect(
+      screen.getByRole("button", { name: "Remove people-only filter" }),
+    ).toHaveTextContent("from:people");
+
+    // Clicking Try `from:agents` in the People only preview applies the agents chip.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /from:agents.*Agents and workflows/i,
+      }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Remove agents-only filter" }),
+    ).toHaveTextContent("from:agents");
+
+    // Restoring singular `from:agent deploy` keeps the full visible search text.
+    cleanup();
+    render(<Harness initial="from:agent deploy" />);
+    expect(
+      screen.getByRole("button", { name: "Remove agents-only filter" }),
+    ).toHaveTextContent("from:agents");
+    expect(screen.getByRole("combobox", { name: "Search Buzz" })).toHaveValue(
+      "deploy",
+    );
+  } finally {
+    vi.useRealTimers();
+    cleanup();
+    owner.dispose();
+  }
+
+  // Without `buzz-search-from`, `from:people` does not restore as a people-only chip.
+  const legacyOwner = createRelaySession(
+    scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+  );
+  try {
+    render(
+      <SearchResults
+        session={legacyOwner.session}
+        query="from:people deploy"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Remove people-only filter" }),
+    ).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    legacyOwner.dispose();
+  }
+});
+
 it("keeps the filter guide to itself: a waiting Enter, Settings rows and a restored from:me", async () => {
   vi.useFakeTimers();
   const relay = keypair(),

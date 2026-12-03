@@ -21,7 +21,11 @@ import type { RelaySession } from "../relay/session";
 import { MatchedLabel } from "../search/MatchedLabel";
 import { linkedSoloChatName } from "../solo/labels";
 import { preparedMarkdown, recentResults } from "./markdown-preparation";
-import { placeholderPattern, protectInlineContent } from "./MessageMarkdown";
+import {
+  fitsMessageBudget,
+  placeholderPattern,
+  protectInlineContent,
+} from "./MessageMarkdown";
 import { placeholder } from "./placeholder-characters";
 import type { AgentLibrary } from "../agents/library";
 import { checkedHandle, profileMentionNames } from "./profile-mentions";
@@ -169,7 +173,8 @@ const mayName = (text: string, labels: Labels) =>
 // therefore off the table; this size cap is the one perf trade-off, and past
 // it a preview loses chips rather than risking wrong ones. The cost is about
 // one extra parse of the body, cached per preview and shared with the
-// conversation's prepared Markdown.
+// conversation's prepared Markdown. When the bound body has GFM syntax, the
+// conversation's budget adds a GFM parse; its verdict is cached by that body.
 const LONGEST_BODY = 16_384;
 
 /**
@@ -200,6 +205,8 @@ function flatParts(
     [],
     prepared.spoilerDelimiters,
   );
+  // Over its budget, the conversation shows the body as text, with no chips.
+  if (!fitsMessageBudget(protectedContent.content)) return undefined;
   const flat = spoilerText(
     protectedContent.content,
     `<${protectedContent.prefix}spoiler${placeholder.end}>`,
