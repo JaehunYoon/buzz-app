@@ -54,7 +54,6 @@ import { attachmentDraftCount } from "../../features/messages/attachment-draft";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { usageScope } from "../../features/search/usage";
 import { unreadFirstPreference } from "../../features/search/unread-first-preference";
-import { useDeviceSearchPreference } from "../../features/search/device-search-preference";
 import {
   type DeviceIndex,
   useDeviceIndex,
@@ -98,10 +97,7 @@ export function PageSearch({
 }) {
   const pagePresentation = usePagePresentation();
   // The index fills while search is closed, from what the app receives.
-  const deviceIndex = useDeviceIndex(
-    services?.communities?.relay,
-    useDeviceSearchPreference().enabled,
-  );
+  const deviceIndex = useDeviceIndex(services?.communities?.relay);
   const [open, setOpen] = useState(false);
   const [contentPresent, setContentPresent] = useState(false);
   const [query, setQuery] = useState("");

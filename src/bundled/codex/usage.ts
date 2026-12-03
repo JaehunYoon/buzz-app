@@ -2,7 +2,11 @@
 // keeps on this computer. Codex owns the files; nothing here writes them.
 // What each thread said is kept while the app runs, so a later read opens only
 // the rollouts of threads Codex updated since.
-import { promptSections } from "../../features/agents/activity-transcript";
+import { readEventBody } from "../../features/agent-harness/turn-records";
+import {
+  EVENT_TAGS,
+  promptSections,
+} from "../../features/agents/activity-transcript";
 import type {
   SessionUsage,
   UsageObservation,
@@ -62,15 +66,22 @@ function buzzStart(prompt: string) {
   // Before agents joined several communities, every thread was its home's.
   const agent = str(context?.agent) || undefined;
   const root = str(context?.session_thread);
-  let title = "";
-  for (const { body } of sections) {
-    const request = /^Request: (".*")$/m.exec(body)?.[1];
-    if (!request) continue;
-    try {
-      title = str(JSON.parse(request)).split("\n")[0]?.trim() ?? "";
-    } catch {}
-    break;
-  }
+  // Its event's request, else an older input's bare `Request:` line.
+  let request = sections
+    .map(({ tag, body }) =>
+      EVENT_TAGS.has(tag) ? readEventBody(body)?.request : undefined,
+    )
+    .find((value) => value !== undefined);
+  if (request === undefined)
+    for (const { body } of sections) {
+      const quoted = /^Request: (".*")$/m.exec(body)?.[1];
+      if (!quoted) continue;
+      try {
+        request = str(JSON.parse(quoted));
+      } catch {}
+      break;
+    }
+  const title = request?.split("\n")[0]?.trim() ?? "";
   return {
     agent,
     place: {

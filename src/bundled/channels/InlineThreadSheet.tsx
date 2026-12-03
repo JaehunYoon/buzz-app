@@ -77,8 +77,7 @@ export function InlineThreadSheet({
   const [placeholder] = useState(() => guessPlaceholder(rootId));
   // The reply box takes focus once the thread is drawn, not while hidden.
   const [focusRequest, setFocusRequest] = useState(0);
-  // The thread mounts once the open motion is under way on the
-  // compositor, not in the click's frame, and draws hidden until it's ready.
+  // Let the sheet paint before the thread mounts and positions its rows.
   const [threadMounted, setThreadMounted] = useState(false);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -127,6 +126,7 @@ export function InlineThreadSheet({
                   linkNavigation={linkNavigation}
                   focusRequest={focusRequest}
                   onResolvedRoot={onResolvedRoot}
+                  threadRootId={rootId}
                 />
                 <LayerReader channelId={confirmed.id} />
               </ComposerScopeProvider>

@@ -1,3 +1,10 @@
+import {
+  docLinkAddress,
+  LEGACY_PLUGIN_ID,
+  PAGE_ID,
+  PLUGIN_ID,
+} from "../../bundled/docs/links";
+import { workingRoute } from "../../bundled/docs/working-route";
 import { relayOrigin } from "../communities/destination";
 
 export type JsonValue =
@@ -586,6 +593,20 @@ export function parseOpenTarget(input: unknown): OpenTarget {
       }
       default:
         throw invalid();
+    }
+    // The published plugin ID also belongs to an external plugin. Remap only
+    // routes specific to bundled Docs. The unqualified page stays external.
+    if (
+      (target.kind === "page" || target.kind === "plugin") &&
+      target.pluginId === LEGACY_PLUGIN_ID &&
+      target.pageId === PAGE_ID &&
+      (target.kind === "plugin"
+        ? target.params && docLinkAddress(target.params)
+        : target.route?.version === 1 &&
+          target.route.params !== undefined &&
+          workingRoute(target.route.params))
+    ) {
+      target = { ...target, pluginId: PLUGIN_ID };
     }
     if (join !== undefined)
       target = { ...target, join: joinPresentation(join) };

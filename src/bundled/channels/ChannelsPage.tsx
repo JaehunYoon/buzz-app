@@ -51,7 +51,12 @@ import {
   setReplyTarget,
   threadDraftKey,
 } from "../../features/messages/reply-target";
-import { composesIn, type InlineHost, placeIn } from "./placement";
+import {
+  canHoldInline,
+  composesIn,
+  type InlineHost,
+  placeIn,
+} from "./placement";
 import {
   openedFromSide,
   openFromTab,
@@ -1553,6 +1558,21 @@ function ChannelWorkspace({
   }, [mediaReview, showingMediaReview]);
   // The fullscreen media viewer takes over the page.
   const fullscreenMedia = showingMediaReview;
+  // What this page can hold inline, the one input to every opening's
+  // placement. Read when something opens, so it never re-renders rows.
+  const inlineHost = useRef<InlineHost>({
+    addressed: false,
+    channelId: undefined,
+    composes: false,
+    threadsInPane: false,
+  });
+  inlineHost.current = {
+    addressed:
+      !!conversationAddress && conversationAddress.channelId === currentId,
+    channelId: currentId,
+    composes: !!composes && current?.channelType !== "solo",
+    threadsInPane: !!threadPane,
+  };
   // Panels a thread tab's links open can become dialogs on that tab's view;
   // `openInView`, below, decides.
   const inView =
@@ -1674,6 +1694,43 @@ function ChannelWorkspace({
       )
         returnFocus.current = { trigger, channelId: currentId };
       if (active && tab.channelId === currentId) highlightReturn(tab.rootId);
+    },
+    // The way back from Move to side panel: the tab's visits retire and the
+    // conversation's, with the thread inline, takes their place. The draft is
+    // keyed by thread, so it follows, with the reply it is aimed at.
+    moveThreadInline: {
+      can: (tab) =>
+        tab.channelId === currentId &&
+        canHoldInline({ kind: "thread" }, inlineHost.current, {
+          channelId: tab.channelId,
+        }),
+      run: (tab) => {
+        const current = navigator?.snapshot().entry;
+        const target = current?.target;
+        if (!navigator || target?.kind !== "conversation" || !currentId) return;
+        const pane = tabPane(tab);
+        // The sheet reads over the conversation, so the main pane shows it,
+        // whichever tab it showed before.
+        tabState.selectMain(undefined);
+        const rootId = rootOfTab(tab);
+        const inline: OpenTarget = {
+          version: 1,
+          kind: "conversation",
+          scope: target.scope,
+          channelId: currentId,
+          inline: rootId,
+          ...(tab.messageId && tab.messageId !== rootId
+            ? { inlineMessage: tab.messageId }
+            : {}),
+        };
+        const visits = threadDismissal([tab]);
+        dismissContent(visits, inline, pane);
+        // A tab selected locally is not the visit on screen, so retiring its
+        // visits leaves that visit where it is: the thread opens as a row's
+        // View thread does.
+        if (!dismissalOf([current], visits)(current))
+          void navigator.open(inline);
+      },
     },
     onRetryNavigation: () => void navigator?.retry(),
     onOpenDrawer: () => setSettings(undefined),
@@ -1797,21 +1854,6 @@ function ChannelWorkspace({
     panelTrigger,
     splitTrigger,
   } = secondary;
-  // What this page can hold inline, the one input to every opening's
-  // placement. Read when something opens, so it never re-renders rows.
-  const inlineHost = useRef<InlineHost>({
-    addressed: false,
-    channelId: undefined,
-    composes: false,
-    threadsInPane: false,
-  });
-  inlineHost.current = {
-    addressed:
-      !!conversationAddress && conversationAddress.channelId === currentId,
-    channelId: currentId,
-    composes: !!composes && current?.channelType !== "solo",
-    threadsInPane: !!threadPane,
-  };
   // The repeated opening whose thread was last reselected: once each.
   const reselected = useRef<string>(undefined);
   // Read as a visit is applied, so tab changes don't reapply it.
@@ -1826,15 +1868,14 @@ function ChannelWorkspace({
     // reads inline over this conversation as one opened from its row does,
     // unless a tab already shows it or the visit began in a side-pane tab,
     // which opens the thread's tab; Open in channel reads it inline too. The
-    // visit becomes that conversation with the thread inline; the message it
-    // named, if a reply, is not singled out in the thread. Only a known root
-    // goes inline: the timeline's, or the address's hint. A bare link to a
-    // message outside the timeline still opens its tab, which reads it or
-    // says it's gone.
+    // visit becomes that conversation with the thread inline, opened at the
+    // reply it named. The address needn't know the root: a bare link names
+    // its message as the thread until the sheet reads it and finds the root
+    // (`resolveInlineRoot`), or says it's gone. So every link follows the
+    // setting, whatever its sender knew.
     const routedTarget = navigation.target;
     if (
       routedThread &&
-      (exact?.rootId || requestedThread) &&
       routedTarget.kind === "conversation" &&
       // A visit that names an inline thread already is not asking for another.
       !routedTarget.inline &&
@@ -2027,8 +2068,6 @@ function ChannelWorkspace({
     handoff?.activityThread,
     exact?.request,
     exact?.inTimeline,
-    exact?.rootId,
-    requestedThread,
     routedThread,
     detailReply,
     detailSource,
@@ -2191,13 +2230,19 @@ function ChannelWorkspace({
     );
     if (dismissal) dismissInline(dismissal);
   };
+  // The sheet stays mounted while its address moves from the link's message
+  // to the root it read, so the thread isn't read or drawn again.
+  const resolvedInline = useRef<{ root: string; key: string }>(undefined);
   const resolveInlineRoot = (from: string, root: string) => {
     const dismissal = canonicalInline(
       navigator?.snapshot().entry.target,
       from,
       root,
+      !!currentId && hasThreadTab(currentId, root),
     );
-    if (dismissal) navigator.dismiss(dismissal.visits, dismissal.fallback);
+    if (!dismissal) return;
+    resolvedInline.current = { root, key: from };
+    navigator.dismiss(dismissal.visits, dismissal.fallback);
   };
   // Move to side panel hands the thread over: its tab opens in place of its
   // inline visits. The draft is keyed by thread, so it follows, and the reply
@@ -2222,7 +2267,7 @@ function ChannelWorkspace({
     [navigator],
   );
   /** ✕, Escape or a send: the layer's visits retire, and what was under it
-   * stays. `fallback` lands somewhere else instead, as Open as tab does.
+   * stays. `fallback` lands somewhere else instead, as Move to side panel does.
    * `only` names the layer meant, and closes nothing once another is open. */
   const dismissLayer = useCallback(
     (fallback?: OpenTarget, only?: OpenLayer) => {
@@ -2266,8 +2311,7 @@ function ChannelWorkspace({
     return true;
   };
   inView.current = openInView;
-  // Draws the addressed panel layer. Its own links stay in its view; Open as
-  // tab hands it to a tab.
+  // Draws the addressed panel layer. Its own links stay in its view.
   const renderLayer = (layer: PanelLayerAddress) => {
     const panel = panels.resolve(layer.target);
     if (!panel) return undefined;
@@ -2297,7 +2341,7 @@ function ChannelWorkspace({
       content,
       openingTrigger:
         navigation && !navigation.traversal ? panelTrigger.current : null,
-      openAsTab: () => {
+      moveToSidePanel: () => {
         const entry = navigator?.snapshot().entry;
         if (entry?.target.kind !== "conversation") return;
         const target = entry.target;
@@ -3086,7 +3130,11 @@ function ChannelWorkspace({
         )}
       {inlineThread && current && (
         <InlineThreadSheet
-          key={inlineThread}
+          key={
+            resolvedInline.current?.root === inlineThread
+              ? resolvedInline.current.key
+              : inlineThread
+          }
           session={queries}
           channel={current}
           rootId={inlineThread}
@@ -3141,6 +3189,7 @@ function ChannelWorkspace({
       )}
       <Panel
         as="article"
+        flat
         ref={conversation}
         aria-label="Conversation"
         data-overlay-boundary=""
@@ -3174,6 +3223,7 @@ function ChannelWorkspace({
             <LiveNewMessage
               intent={messageDraft?.intent}
               workspace={messageDraft?.workspace}
+              starred={messageDraft?.starred}
               host={{ relay, panels, navigation: navigator }}
               session={queries}
               scope={scope}
@@ -3198,6 +3248,7 @@ function ChannelWorkspace({
             <SoloDraft
               key={JSON.stringify([
                 draft.project,
+                draft.starred,
                 draft.agent,
                 draft.linked,
                 draft.region,
@@ -3218,6 +3269,7 @@ function ChannelWorkspace({
               }
               agent={draft.agent}
               projectId={draft.project}
+              starred={draft.starred}
               session={queries}
               scope={scope}
               extensions={extensions}
@@ -3496,44 +3548,48 @@ function ChannelWorkspace({
                 className={styles.retainedPanel}
                 hidden={!!companion && !showingChannelPanel}
               >
-                <PanelWorkspace
-                  key={currentId}
-                  actions={
-                    <IconButton
-                      hint="familiar"
-                      data-tab-pane-toggle=""
-                      data-highlight-expanded="false"
-                      variant="subtle"
-                      size="toolbar"
-                      aria-label="Toggle tab pane"
-                      title="Close tab pane"
-                      aria-expanded={true}
-                      onClick={secondary.closePane}
-                      icon={<SidebarRightIcon size="1rem" aria-hidden="true" />}
-                    />
-                  }
-                  tabMenu={tabMenu}
-                  drag={secondary.drag.side}
-                  value={selectedTab}
-                  focusOnMount={
-                    !membersOpen && (continuingVisit || !!routedThread)
-                  }
-                  select={selectPanelTab}
-                  items={[
-                    ...(settings
-                      ? [
-                          {
-                            id: "settings",
-                            label: "Channel settings",
-                            icon: <GearIcon size="1rem" />,
-                            close: closeSettings,
-                            content: settingsContent,
-                          },
-                        ]
-                      : []),
-                    ...secondary.items,
-                  ]}
-                />
+                <Panel as="div" flat joined>
+                  <PanelWorkspace
+                    key={currentId}
+                    actions={
+                      <IconButton
+                        hint="familiar"
+                        data-tab-pane-toggle=""
+                        data-highlight-expanded="false"
+                        variant="subtle"
+                        size="toolbar"
+                        aria-label="Toggle tab pane"
+                        title="Close tab pane"
+                        aria-expanded={true}
+                        onClick={secondary.closePane}
+                        icon={
+                          <SidebarRightIcon size="1rem" aria-hidden="true" />
+                        }
+                      />
+                    }
+                    tabMenu={tabMenu}
+                    drag={secondary.drag.side}
+                    value={selectedTab}
+                    focusOnMount={
+                      !membersOpen && (continuingVisit || !!routedThread)
+                    }
+                    select={selectPanelTab}
+                    items={[
+                      ...(settings
+                        ? [
+                            {
+                              id: "settings",
+                              label: "Channel settings",
+                              icon: <GearIcon size="1rem" />,
+                              close: closeSettings,
+                              content: settingsContent,
+                            },
+                          ]
+                        : []),
+                      ...secondary.items,
+                    ]}
+                  />
+                </Panel>
               </div>
             )}
             {hasChannelPanel && drawer.side && (

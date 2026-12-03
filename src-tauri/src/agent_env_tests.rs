@@ -600,8 +600,8 @@ fn bundled_harnesses_declare_exactly_their_agent_processes() {
         .collect();
     declared.sort();
     let expected: Vec<(String, String)> = [
-        ("buzz.claude-code", "claude-sh"),
-        ("buzz.codex", "codex-sh"),
+        ("buzz.claude-code", "claude"),
+        ("buzz.codex", "codex"),
         ("buzz.goose", "goose"),
         ("buzz.pi", "node"),
         ("buzz.pi", "pi-sh"),
@@ -659,4 +659,36 @@ async fn a_save_that_keeps_no_value_replaces_a_damaged_device_list() {
     stores.lock().unwrap().insert(DEVICE.into(), damaged());
     empty.set_device(Vec::new()).await.unwrap();
     assert!(empty.status(None).await.unwrap().names.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_bundled_agent_env_process_sees_the_inherited_headers() {
+    const HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
+    let (envs, _) = envs();
+    envs.set(ADA, vec![set(HEADERS, "X-Team: one")], || Ok(true))
+        .await
+        .unwrap();
+    let (_dir, host) = host_with(&[agent_row(ADA)]);
+    let (_root, manager, revision) = manager_with_claimant();
+    let app = tauri::test::mock_builder()
+        .manage(envs)
+        .manage(host)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let present = |plugin: &str, revision: &str, process: &str| {
+        let declared =
+            crate::host_process::declared_process(&manager, plugin, revision, process).unwrap();
+        let app = app.handle().clone();
+        let revision = revision.to_owned();
+        async move {
+            let command =
+                crate::host_process::spawn_environment(&app, &declared, &revision, Some(ADA))
+                    .await
+                    .unwrap();
+            crate::host_process::env_present(&command, HEADERS)
+        }
+    };
+    assert!(present("buzz.claude-code", "bundled", "claude").await);
+    assert!(!present("buzz.claude-code", "bundled", "read-protected").await);
+    assert!(!present("test.claimant", &revision, "goose").await);
 }

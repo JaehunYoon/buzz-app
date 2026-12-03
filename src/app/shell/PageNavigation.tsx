@@ -8,27 +8,17 @@ import {
   type ComponentProps,
   type ComponentType,
   type ReactElement,
-  type ReactNode,
 } from "react";
-import type { KeyBinding } from "../../features/shortcuts/bindings";
-import { KeyCombo } from "../../features/shortcuts/KeyCombo";
-import { KeyboardShortcut } from "../../shared/design-system/ui/KeyboardShortcut";
-import { DOCK_HINT_ID, type DockKeyState } from "./DockKeys";
 import type {
   PagePreviewProps,
   RegisteredPage,
 } from "../../features/pages/service";
-import type {
-  NavigationOpenOptions,
-  OpenResult,
-} from "../../features/navigation/controller";
+import type { NavigationOpenOptions } from "../../features/navigation/controller";
 import {
   ContributionBoundary,
   contributionKey,
 } from "../../features/conversation/ContributionBoundary";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
-import { Tabs } from "../../shared/design-system/ui/Tabs";
-import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { PageIcon } from "./PageIcon";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { BestieUnreadBadge, usePagePresentation } from "./BestieNavigation";
@@ -42,113 +32,19 @@ import { EmptyBestieAvatar } from "../../bundled/bestie/EmptyBestieAvatar";
 export function PageNavigation({
   pages,
   selected,
-  currentPage = selected,
   onSelect,
-  placement = "sidebar",
   previews = false,
-  dockKeys,
 }: {
   pages: readonly RegisteredPage[];
   selected: string;
-  /** The open destination when `selected` is the app that lists it. */
-  currentPage?: string;
-  onSelect(
-    key: string,
-    options?: Pick<NavigationOpenOptions, "focus" | "onAttempt">,
-    // biome-ignore lint/suspicious/noConfusingVoidType: Selectors that ignore the open result stay valid.
-  ): Promise<OpenResult> | void;
-  /** The app dock is a vertical icon tablist; the sidebar lists rows. */
-  placement?: "sidebar" | "dock";
+  onSelect(key: string, options?: Pick<NavigationOpenOptions, "focus">): void;
   /** Show inactive page previews in this navigation surface on hover-capable devices. */
   previews?: boolean;
-  /** The dock's keyboard mode: numbers, spoken keys and the shortcut hint. */
-  dockKeys?: DockKeyState | undefined;
 }) {
   const presentation = usePagePresentation();
   const hover = useHoverPointer();
   const previewed = (page: RegisteredPage) =>
     previews && hover && page.key !== selected;
-  if (placement === "dock") {
-    return (
-      <Tabs
-        label="Apps"
-        variant="dock"
-        orientation="vertical"
-        value={pages.some((page) => page.key === selected) ? selected : null}
-        onValueChange={(key) => onSelect(key, { focus: "preserve" })}
-        // The selected app returns from a page opened in its navigation.
-        onReselect={(key) => {
-          if (key !== currentPage) onSelect(key, { focus: "preserve" });
-        }}
-        items={pages.map((page, index) => {
-          const Badge = page.badge;
-          const Preview = page.preview;
-          const { icon, image, avatar, label, placeholder } =
-            presentation(page);
-          const digit = index < 9 ? String(index + 1) : undefined;
-          const numbered = dockKeys?.active ? digit : undefined;
-          const hint = dockKeys?.chord && (
-            <DockShortcut
-              chord={dockKeys.chord}
-              then={page.key === dockKeys.entry ? undefined : digit}
-              apple={dockKeys.apple}
-            />
-          );
-          return {
-            value: page.key,
-            label,
-            keyMarker: numbered,
-            keyShortcuts: numbered,
-            describedBy: numbered && DOCK_HINT_ID,
-            hint: page.key === dockKeys?.entry || digit ? hint : undefined,
-            icon: placeholder ? (
-              <EmptyBestieAvatar key={page.key} compact />
-            ) : avatar ? (
-              <Avatar
-                src={avatar.src}
-                alt=""
-                fallback={label}
-                shape={avatar.shape}
-                size="small"
-              />
-            ) : (
-              <PageIcon icon={icon} image={image} size={20} strokeWidth={2.5} />
-            ),
-            panelId: `shell-page-${page.key}`,
-            renderTab: Preview
-              ? (tab: ReactElement<ComponentProps<"button">>) => (
-                  <PagePreview
-                    page={page}
-                    preview={Preview}
-                    label={label}
-                    enabled={previewed(page)}
-                    dockHint
-                    hint={
-                      page.key === dockKeys?.entry || digit ? hint : undefined
-                    }
-                  >
-                    {tab}
-                  </PagePreview>
-                )
-              : undefined,
-            trailing: (
-              <>
-                {Badge && (
-                  <ContributionBoundary
-                    key={contributionKey(page)}
-                    fallback={null}
-                  >
-                    <Badge />
-                  </ContributionBoundary>
-                )}
-                <BestieUnreadBadge pageKey={page.key} />
-              </>
-            ),
-          };
-        })}
-      />
-    );
-  }
   return pages.map((page) => {
     const { label, icon, image, avatar, placeholder } = presentation(page);
     const Badge = page.badge;
@@ -191,9 +87,13 @@ export function PageNavigation({
         onClick={select}
         selected={selected === page.key}
         label={label}
-        title={page.preview && previewed(page) ? undefined : label}
         variant="row"
-        trailing={badge}
+        trailing={
+          <>
+            {badge}
+            <BestieUnreadBadge pageKey={page.key} />
+          </>
+        }
         icon={<span className="shell-page-icon">{pageIcon}</span>}
       />
     );
@@ -236,30 +136,28 @@ function PagePreview({
   preview: Preview,
   label,
   enabled,
-  dockHint = false,
-  hint,
   children,
 }: {
   page: RegisteredPage;
   preview: ComponentType<PagePreviewProps>;
   label: string;
   enabled: boolean;
-  /** Dock tabs show their label as an instant hint beside the dock. */
-  dockHint?: boolean;
-  /** Shown after the dock label, such as its shortcut. */
-  hint?: ReactNode;
   children: ReactElement<ComponentProps<"button">>;
 }) {
   const [open, setOpen] = useState(false);
   // Previews stay below the window header, in the workspace that holds the row.
   const [boundary, setBoundary] = useState<Element | null>(null);
-  useEffect(() => {
-    if (!enabled) setOpen(false);
-  }, [enabled]);
   const actions =
     useRef<
       NonNullable<ComponentProps<typeof PopoverRoot>["actionsRef"]>["current"]
     >(null);
+  useEffect(() => {
+    if (enabled) return;
+    if (open && actions.current) {
+      handoff.current = true;
+      actions.current.close();
+    } else setOpen(false);
+  }, [enabled, open]);
   // Content that opens something hands focus to it; Base UI would otherwise
   // return focus to this row after closing.
   const handoff = useRef(false);
@@ -269,14 +167,13 @@ function PagePreview({
     if (actions.current) actions.current.close();
     else setOpen(false);
   };
-  // Keep both trigger wrappers mounted while selection switches between a
-  // rich preview and the dock's instant label, preserving the focused tab.
   const trigger = (
-    <PreviewTrigger
+    <PopoverTrigger
       openOnHover={enabled ? "preview" : false}
       data-popup-preview={enabled ? "" : undefined}
-      tab={cloneElement(children, {
-        title: enabled || dockHint ? undefined : label,
+      render={cloneElement(children, {
+        // The row's own name is visible, so no system hint repeats it.
+        title: undefined,
         "aria-haspopup": enabled ? "dialog" : undefined,
         "aria-expanded": enabled ? open : undefined,
       })}
@@ -288,38 +185,30 @@ function PagePreview({
       open={enabled && open}
       actionsRef={actions}
       onOpenChange={(next, details) => {
-        // Hover only: pressing the row selects the page instead.
+        // Hover only: pressing the row selects the page instead, and Base UI's
+        // useClick would otherwise mark openEvent as "click" on a closed
+        // controlled popover and block subsequent hover previews. Closing
+        // through actionsRef also clears any pending hover-rest timer and
+        // blocks mousemove reopening until the pointer leaves and re-enters.
+        if (next && (!enabled || details.reason === "trigger-press")) {
+          details.cancel();
+          if (details.reason === "trigger-press") {
+            handoff.current = true;
+            actions.current?.close();
+          }
+          return;
+        }
         if (next) {
           handoff.current = false;
           setBoundary(details.trigger?.closest(".shell-workspace") ?? null);
+        } else if (details.reason === "trigger-press") {
+          handoff.current = true;
         }
-        setOpen(enabled && next && details.reason !== "trigger-press");
+        setOpen(next);
       }}
     >
       {/* Marked transient, so a conversation's default focus is not held back. */}
-      {dockHint ? (
-        <Tooltip
-          content={
-            hint ? (
-              <span className="buzz-tabs-hint">
-                {label}
-                {hint}
-              </span>
-            ) : (
-              label
-            )
-          }
-          hint="dock"
-          side="right"
-          // Keyboard focus opens only the label; the preview replaces it once
-          // a resting pointer opens it.
-          {...(enabled && open ? { open: false } : {})}
-        >
-          {trigger}
-        </Tooltip>
-      ) : (
-        trigger
-      )}
+      {trigger}
       <PopoverPopup
         size="wide"
         padding="list"
@@ -343,48 +232,5 @@ function PagePreview({
         </ContributionBoundary>
       </PopoverPopup>
     </PopoverRoot>
-  );
-}
-
-/** Base UI merges the tab's own props last, so a description the dock hint
- * gives this trigger is joined onto the tab instead of replaced by it. */
-function PreviewTrigger({
-  tab,
-  "aria-describedby": describedBy,
-  ...props
-}: ComponentProps<typeof PopoverTrigger> & {
-  tab: ReactElement<ComponentProps<"button">>;
-}) {
-  const own = tab.props["aria-describedby"];
-  return (
-    <PopoverTrigger
-      {...props}
-      render={cloneElement(tab, {
-        "aria-describedby":
-          [own, describedBy].filter(Boolean).join(" ") || undefined,
-      })}
-    />
-  );
-}
-
-/** "⌘D ⌘D" for the tab dock mode starts on, "⌘D 2" for the rest. */
-function DockShortcut({
-  chord,
-  then,
-  apple,
-}: {
-  chord: KeyBinding;
-  then: string | undefined;
-  apple: boolean;
-}) {
-  return (
-    <>
-      <KeyCombo binding={chord} apple={apple} />
-      {then ? (
-        <KeyboardShortcut text={then} label={then} />
-      ) : (
-        <KeyCombo binding={chord} apple={apple} />
-      )}
-    </>
   );
 }

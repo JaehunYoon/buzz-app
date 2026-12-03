@@ -801,7 +801,9 @@ it("hands the community roster to Channel settings and follows the republished f
   await user.click(control);
   await vi.waitFor(() => expect(control).toBeChecked());
   expect(control).not.toHaveAttribute("aria-busy");
-  expect(control.closest("dd")?.querySelector("[role=alert]")).toBeNull();
+  expect(control).toHaveAccessibleDescription(
+    "New community members are added to this channel automatically.",
+  );
 });
 
 it("selects a default channel the relay adds after the page opened", async () => {

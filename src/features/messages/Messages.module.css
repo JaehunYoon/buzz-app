@@ -59,6 +59,12 @@
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
+/* The details sheet adds room after the last row without resizing history. */
+.feed::after {
+  content: "";
+  display: block;
+  height: var(--details-sheet-overlap, 0px);
+}
 /* A docked workspace aside sits over the history's end edge, left of its
    scrollbar; WorkspaceRow marks the reader and sets --timeline-aside-width to
    its width. The rows keep to the space beside it. A docked reader is wider
@@ -473,7 +479,13 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
     .reactionItem
     button:enabled:not([aria-disabled="true"]):hover
     .reactionGlyph
-    > :not(.reactionCount) {
+    > :is(
+      .reactionNativeEmoji,
+      .reactionCustomEmoji,
+      .reactionPlaceholder,
+      [data-reaction-artwork],
+      .reactionFallbackLabel
+    ) {
     transform: translateY(calc(-1 * var(--space-half)))
       rotate(clamp(-8deg, var(--reaction-tilt, -6deg), 8deg)) scale(1.5);
     transition-duration: var(--duration-state);
@@ -483,7 +495,13 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
     .reactionItem
     button:enabled:not([aria-disabled="true"]):hover:active
     .reactionGlyph
-    > :not(.reactionCount) {
+    > :is(
+      .reactionNativeEmoji,
+      .reactionCustomEmoji,
+      .reactionPlaceholder,
+      [data-reaction-artwork],
+      .reactionFallbackLabel
+    ) {
     transform: scale(0.96);
     transition-duration: var(--duration-fast);
   }
@@ -712,11 +730,6 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 }
 .attachmentImage video {
   object-fit: contain;
-}
-/* The scale hides the blur's faded edge. */
-.attachmentImage img[data-thumbnail] {
-  filter: blur(12px);
-  transform: scale(1.1);
 }
 .mediaGridBadge {
   position: absolute;
@@ -1115,6 +1128,24 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   min-height: 0;
   margin-top: var(--space-half);
   padding-block: var(--space-half);
+}
+/* The summary is the thread's own control, so it sits above
+   the title line's button. */
+.threadTitleSummary {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  display: flex;
+  margin-block: calc(-1 * var(--space-half));
+}
+.threadTitleSummary > [data-thread-summary] {
+  min-height: 0;
+  padding: var(--space-half) var(--space-1h) var(--space-half) var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+  font-weight: var(--type-weight-regular);
+  user-select: none;
 }
 .messageBody [data-reply-connector] {
   margin-inline-start: calc(var(--space-4) + var(--space-3));
@@ -1539,6 +1570,24 @@ button.mediaPreview {
   object-fit: contain;
   pointer-events: none;
 }
+/* A still of the frame a player was handed, over its video until the video
+   shows that frame itself. */
+.mediaStill {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.mediaStill:empty {
+  display: none;
+}
+.mediaStill > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--surface-inverse);
+}
 .mediaPlay,
 .mediaExpand {
   position: absolute;
@@ -1600,10 +1649,15 @@ button.mediaPreview {
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
 }
+/* A fullscreen viewer is a modal on the dialog layer, so one opened from a
+   dialog is over it: both are portalled to the page, and the later is on
+   top. A dialog opened from a viewer is over it the same way: the viewer's
+   data-dialog-layer puts that dialog's backdrop on this layer too. Toasts,
+   menus and tooltips have their own layers above. */
 .mediaViewerBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--layer-dialog);
   display: grid;
   place-items: center;
   padding: var(--space-8);
@@ -1659,7 +1713,7 @@ button.mediaPreview {
   container: media-review / inline-size;
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--layer-dialog);
   padding: var(--space-6);
   background: var(--overlay);
 }
@@ -1924,6 +1978,11 @@ button.mediaPreview {
 .text :where(p, li),
 .plainText {
   text-wrap-style: pretty;
+}
+/* A plugin's clamped MessageBody shows its lines without the gaps between
+   blocks, so its height cap of that many lines holds as many lines of text. */
+[data-clamped] .text :where(*) {
+  margin-block: 0;
 }
 
 /* Metadata after the body's last line; on its own line after a closing block
@@ -2792,6 +2851,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 
 .mediaPreview[data-video-preview] .mediaVideo,
+.mediaPreview[data-video-preview] .mediaStill,
 .mediaPreview[data-video-preview] .mediaPoster {
   border-radius: inherit;
   clip-path: var(--media-corner-clip, none);
@@ -3262,6 +3322,10 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .messageBubble .text [data-mention-kind] {
   font-weight: var(--type-weight-medium);
   padding-inline: var(--space-1h);
+}
+/* An avatar keeps the same inset before it as above and below it. */
+.messageBubble .text [data-mention-kind][data-mention-avatar] {
+  padding-inline-start: var(--space-half);
 }
 .messageBubble .text :is(pre, .codeBlock, table) {
   border-radius: var(--message-inner-radius);
@@ -3802,18 +3866,30 @@ html[data-keyboard-navigation] .audienceEntry:has(.audienceLine:focus-visible) {
    briefly marks it. A filled bubble takes a see-through layer, chosen like its
    chips, so they stay readable on top. A row without one (membership lines,
    emoji, attachments, tables, diffs) is washed instead; the wash extends into
-   the feed's inset without changing the row's layout box. */
+   the feed's inset without changing the row's layout box. A :has() inside
+   another :has() is invalid and drops the whole rule, so a table's bubble is
+   its own case. */
 .messageHighlight {
   isolation: isolate;
 }
-.messageHighlight:not(
+.messageHighlight:is(
+  :not(
+    :has(
+      > .messageBody
+        > .messageContent
+        .messageBubble:not([data-emoji-only], [data-diff-only])
+    )
+  ),
+  :has(
+    > .messageBody > .messageContent .messageBubble > .text > table:only-child
+  ),
   :has(
     > .messageBody
       > .messageContent
-      .messageBubble:not([data-emoji-only], [data-diff-only]):not(
-        :has(> .text > table:only-child),
-        :has(> .text > table:first-child + .edited:last-child)
-      )
+      .messageBubble
+      > .text
+      > table:first-child
+      + .edited:last-child
   )
 )::after {
   content: "";
@@ -4486,12 +4562,53 @@ html[data-keyboard-navigation]
    as the chat. */
 @container messages (max-width: 30rem) {
   .relayedHeader > [data-relayed-from]:not([data-relayed-from="dm"]),
-  .relayedHeader > .relayedName:not(.relayedRunItems .relayedName) {
+  .relayedHeader
+    > .relayedName:not(.relayedRunItems .relayedName, [data-thread-title] *) {
     display: none;
   }
 }
 .relayedRun > .relayedHeader > .relayedTime {
   margin-inline-start: auto;
+}
+/* A thread title's line: its title gives up room first, so who started it,
+   its summary and the time stay readable. */
+.threadTitleIcon {
+  flex: none;
+  inline-size: var(--space-4);
+  block-size: var(--space-4);
+}
+/* Reactions and the work the title started sit under its text, inside the
+   line's fill: the entry takes the fill from its header and grows to hold
+   them. A jump highlight still shows through. */
+.threadTitleBelow {
+  padding: 0 var(--space-2) var(--space-1) var(--relayed-text-start);
+}
+.relayedRow[data-thread-title]
+  > .relayedEntry:has(> .threadTitleBelow)
+  > .relayedHeader {
+  background: none;
+}
+.relayedRow[data-thread-title]
+  > .relayedEntry:has(> .threadTitleBelow):not(.messageHighlight) {
+  background: var(--affordance-subtle);
+}
+.relayedRow[data-thread-title]
+  > .relayedEntry:has(> .threadTitleBelow):has(> .relayedHeader:hover) {
+  background: var(--affordance-subtle-hover);
+}
+/* The line is one row tall, so its hover toolbar sits above it, as a
+   continuation message's does. */
+@media (hover: hover) and (pointer: fine) {
+  .relayedRow[data-thread-title] .messageActionsSlot {
+    top: 0;
+  }
+}
+.threadTitleText {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-standard);
 }
 /* Points right while closed and down while open, as other disclosures do. */
 .relayedCaret {
@@ -4575,6 +4692,11 @@ html[data-keyboard-navigation]
   margin-inline: calc(-1 * var(--dialog-padding));
   padding-inline: var(--dialog-padding);
 }
+/* The whole message's attachments stand clear of the end of its text. A
+   row's sit closer, under a bubble that has its own padding. */
+.detailsReader > .messageAttachments {
+  margin-top: var(--space-2);
+}
 /* The details reader's sections sit below its dialog title in hierarchy. */
 .detailsReader .text :is(h1, h2) {
   font-size: var(--text-label);
@@ -4620,6 +4742,18 @@ html[data-keyboard-navigation]
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--details-lines);
+}
+/* Past a parse limit, the body is one block of text: its first lines show. */
+.detailsClip > .plainText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--details-lines);
+  max-height: calc(
+    var(--details-lines) *
+    var(--text-message) *
+    var(--text-message--line-height)
+  );
+  overflow: hidden;
 }
 .detailsPreview .detailsClip .text > :is(h1, h2, h3, h4, h5, h6) {
   margin-bottom: 0;

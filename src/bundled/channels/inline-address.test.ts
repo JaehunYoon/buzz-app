@@ -76,14 +76,16 @@ describe("inline address", () => {
   it("renames a reply's inline visits to its root, and only when they differ", () => {
     const named = { ...conversation, inline: reply };
     const dismissal = canonicalInline(named, reply, root);
-    expect(dismissal?.fallback).toEqual(inline);
-    expect(dismissal?.visits(named)).toBe(true);
     // The linked reply stays named under its verified root.
-    expect(
-      canonicalInline({ ...named, inlineMessage: reply }, reply, root)
-        ?.fallback,
-    ).toEqual({ ...inline, inlineMessage: reply });
+    expect(dismissal?.fallback).toEqual({ ...inline, inlineMessage: reply });
+    expect(dismissal?.visits(named)).toBe(true);
     expect(canonicalInline(inline, root, root)).toBeUndefined();
+    // A root a tab already shows goes to that tab, at the linked reply.
+    expect(canonicalInline(named, reply, root, true)?.fallback).toEqual({
+      ...conversation,
+      messageId: reply,
+      threadRootId: root,
+    });
   });
 
   it("hands the inline thread to the visit of its tab", () => {
@@ -108,6 +110,12 @@ describe("inline address", () => {
         root,
       ),
     ).toEqual(inline);
+    // A link with no hint names its message until the reader reads it.
+    expect(routedInline({ ...conversation, messageId: reply }, reply)).toEqual({
+      ...conversation,
+      inline: reply,
+      inlineMessage: reply,
+    });
   });
 
   it("opens a layer over the view it came from and closes it to what was under it", () => {
