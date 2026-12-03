@@ -179,8 +179,8 @@ are there.
   read the lessons before work like theirs. It never changes core or the
   instructions: a lesson broken twice becomes a proposal, which Bestie may
   raise once in your DM: it records the ask first, against your message, and
-  asks only once that record is saved, so a repeat delivery or a failed save
-  never asks again. It applies only if you approve its exact text. It
+  asks only once a fresh read shows that record, so a repeat delivery, a
+  failed save or a save it can't read back never asks. It applies only if you approve its exact text. It
   never sends a message. It never changes Nightly review's steps, edited or
   not: its section tells every turn, the review's too, to leave `mem/lessons`
   and its sections of the notes alone, and to keep lessons about how Bestie
