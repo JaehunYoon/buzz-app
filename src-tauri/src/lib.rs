@@ -26,6 +26,7 @@ use browser::{
 mod agent_state;
 mod app_agents;
 mod build_identity;
+mod conversation_window;
 mod decisions;
 mod deep_links;
 mod dock;
@@ -1083,6 +1084,16 @@ pub fn run() {
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())
         .setup(move |app| {
+            // Main is built here, not from config, so it can open pop-out
+            // conversation windows (`conversation_window`).
+            if let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main") {
+                let handle = app.handle().clone();
+                tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
+                    .on_new_window(move |url, features| {
+                        conversation_window::open(&handle, url, features)
+                    })
+                    .build()?;
+            }
             #[cfg(target_os = "linux")]
             {
                 use gtk::prelude::GtkSettingsExt;

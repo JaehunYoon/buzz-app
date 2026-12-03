@@ -23,7 +23,13 @@ import {
   MAIN_PANE,
   MAX_CONVERSATION_PANES,
   NEW_PANE,
+  type WindowPane,
 } from "./conversation-panes";
+import {
+  mirrorDocument,
+  onWindowClosed,
+  openConversationWindow,
+} from "./conversation-window";
 import type { MessageLinkOrigin } from "../../features/messages/MessageRow";
 import { useComposerWrites } from "../../features/messages/composer-writes";
 import { focusDock, useCoveredByDock } from "./useCoveredByDock";
@@ -133,7 +139,7 @@ import { UnreadOptions } from "./UnreadBadge";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
 import { placeExactOpening } from "../../features/conversation/exact-opening";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   useCallback,
   useContext,
@@ -153,6 +159,8 @@ import {
   ChatCircleIcon,
   GearIcon,
   XIcon,
+  ArrowSquareOutIcon,
+  ArrowsDiagonalMinimize2Icon,
 } from "../../shared/design-system/icons/index";
 import { channelIcon, channelText } from "../../features/channels/channel-icon";
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
@@ -424,6 +432,7 @@ function ConversationPanes({
     [scope, viewer],
   );
   const extras = panes.scope === scope ? panes.extras : [];
+  const windows = panes.scope === scope ? panes.windows : [];
   const active = extras.length ? panes.active : MAIN_PANE;
   // Back and Forward act on the focused extra pane; the main pane's history
   // is the page's own, as is Settings or a dialog opened over the panes.
@@ -491,6 +500,10 @@ function ConversationPanes({
             pane={pane.id}
             focused={active === pane.id}
             close={() => conversationPanes.close(pane.id)}
+            popOut={() => {
+              const opened = openConversationWindow();
+              if (opened) conversationPanes.popOut(pane.id, opened);
+            }}
             navigator={
               conversationPanes.navigator(pane.id, navigator) ?? navigator
             }
@@ -513,8 +526,68 @@ function ConversationPanes({
           <p className="text-caption">Drag a conversation here to open it</p>
         </div>
       )}
+      {windows.map((pane) => (
+        <WindowedPane
+          key={pane.id}
+          {...props}
+          popped={pane}
+          connection={connection}
+          canPopIn={extras.length + 1 < MAX_CONVERSATION_PANES}
+        />
+      ))}
     </div>
   );
+}
+
+/**
+ * A pane popped out into its own window: this page draws the whole
+ * conversation into that window's document, so it shares every store and
+ * session here. Closing the window closes the pane.
+ */
+function WindowedPane({
+  popped: pane,
+  connection,
+  canPopIn,
+  ...props
+}: WorkspaceProps & {
+  popped: WindowPane;
+  connection: RelaySnapshot;
+  canPopIn: boolean;
+}) {
+  const { navigator, relay } = props;
+  const [root, setRoot] = useState<HTMLElement>();
+  useLayoutEffect(() => {
+    const mirror = mirrorDocument(pane.window);
+    setRoot(mirror.root);
+    const stop = onWindowClosed(pane.window, () =>
+      conversationPanes.close(pane.id),
+    );
+    return () => {
+      stop();
+      mirror.stop();
+    };
+  }, [pane.window, pane.id]);
+  return root
+    ? createPortal(
+        <ExtraPane
+          {...props}
+          host={pane.host}
+          connection={connection}
+          pane={pane.id}
+          focused
+          close={() => conversationPanes.close(pane.id)}
+          popIn={canPopIn ? () => conversationPanes.popIn(pane.id) : undefined}
+          navigator={
+            conversationPanes.navigator(pane.id, navigator) ?? navigator
+          }
+          archive={undefined}
+          read={undefined}
+          companion={undefined}
+          relay={relay}
+        />,
+        root,
+      )
+    : null;
 }
 
 /** An extra pane presents its own navigation's visits, as the app's host
@@ -580,6 +653,8 @@ function ChannelWorkspace({
   several = false,
   focused = true,
   close,
+  popOut,
+  popIn,
 }: {
   extensions?: ConversationExtensions | undefined;
   chatMenus?: Conversation["chatMenus"] | undefined;
@@ -592,6 +667,10 @@ function ChannelWorkspace({
   focused?: boolean;
   /** Closes this pane, while several are open. */
   close?: (() => void) | undefined;
+  /** Moves this pane into a window of its own. */
+  popOut?: (() => void) | undefined;
+  /** Brings this popped-out pane back beside the others. */
+  popIn?: (() => void) | undefined;
   agents?: Agents | undefined;
   membership?: CommunityMembership | undefined;
   companion?: ReactNode;
@@ -610,16 +689,42 @@ function ChannelWorkspace({
 }) {
   // Only the routed pane saves the page's selection and takes its handoffs.
   const primary = pane === MAIN_PANE;
-  const closePane = close && (
-    <IconButton
-      hint="familiar"
-      variant="subtle"
-      size="toolbar"
-      aria-label="Close conversation"
-      title="Close conversation"
-      onClick={close}
-      icon={<XIcon size="1rem" aria-hidden="true" />}
-    />
+  const closePane = (close || popOut || popIn) && (
+    <>
+      {popOut && (
+        <IconButton
+          hint="familiar"
+          variant="subtle"
+          size="toolbar"
+          aria-label="Move to new window"
+          title="Move to new window"
+          onClick={popOut}
+          icon={<ArrowSquareOutIcon size="1rem" aria-hidden="true" />}
+        />
+      )}
+      {popIn && (
+        <IconButton
+          hint="familiar"
+          variant="subtle"
+          size="toolbar"
+          aria-label="Move back into Buzz"
+          title="Move back into Buzz"
+          onClick={popIn}
+          icon={<ArrowsDiagonalMinimize2Icon size="1rem" aria-hidden="true" />}
+        />
+      )}
+      {close && (
+        <IconButton
+          hint="familiar"
+          variant="subtle"
+          size="toolbar"
+          aria-label="Close conversation"
+          title="Close conversation"
+          onClick={close}
+          icon={<XIcon size="1rem" aria-hidden="true" />}
+        />
+      )}
+    </>
   );
   const messageDraft =
     navigation?.target.kind === "page"

@@ -7,6 +7,8 @@
   "app": {
     "windows": [
       {
+        "label": "main",
+        "create": false,
         "title": "Buzz",
         "dragDropEnabled": false,
         "width": 1200,

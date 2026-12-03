@@ -134,3 +134,67 @@ it("keeps a pane's own visits in its history and routes the rest", () => {
   expect(main.open).toHaveBeenCalledTimes(2);
   expect(panes.snapshot().active).toBe(MAIN_PANE);
 });
+
+const fakeWindow = () => {
+  const window = {
+    closed: false,
+    close: vi.fn(() => {
+      window.closed = true;
+    }),
+    focus: vi.fn(),
+  };
+  return window;
+};
+
+it("pops a pane out into its own window and back in, keeping its history", () => {
+  const panes = createConversationPanes();
+  panes.reset(scope, viewer);
+  panes.open("a");
+  const id = panes.snapshot().active;
+  panes.route(scope, "b");
+  const window = fakeWindow();
+  expect(panes.popOut(id, window as unknown as Window)).toBe(true);
+  // A popped-out pane leaves the grid and the focus.
+  expect(panes.snapshot()).toMatchObject({ extras: [], active: MAIN_PANE });
+  expect(panes.snapshot().windows.map((pane) => pane.channelId)).toEqual(["b"]);
+  // Sidebar choices stay in the main window.
+  expect(panes.route(scope, "c")).toBe(false);
+  expect(panes.popIn(id)).toBe(true);
+  expect(window.close).toHaveBeenCalled();
+  expect(panes.snapshot()).toMatchObject({ windows: [], active: id });
+  panes.back();
+  expect(panes.snapshot().extras[0]?.channelId).toBe("a");
+});
+
+it("opens a conversation in a window, raising one already there", () => {
+  const panes = createConversationPanes();
+  panes.reset(scope, viewer);
+  panes.setMain("main");
+  const first = fakeWindow();
+  expect(panes.openWindow("a", first as unknown as Window)).toBe(true);
+  const again = fakeWindow();
+  expect(panes.openWindow("a", again as unknown as Window)).toBe(false);
+  expect(again.close).toHaveBeenCalled();
+  expect(first.focus).toHaveBeenCalled();
+  // The sidebar raises the window showing a conversation, too.
+  expect(panes.route(scope, "a")).toBe(true);
+  // The main pane's conversation stays where it is.
+  const main = fakeWindow();
+  expect(panes.openWindow("main", main as unknown as Window)).toBe(false);
+  expect(main.close).toHaveBeenCalled();
+  // Closing the pane closes its window.
+  const id = panes.snapshot().windows[0]?.id ?? "";
+  panes.close(id);
+  expect(first.close).toHaveBeenCalled();
+  expect(panes.snapshot().windows).toEqual([]);
+});
+
+it("closes a window whose conversation the main pane takes", () => {
+  const panes = createConversationPanes();
+  panes.reset(scope, viewer);
+  const window = fakeWindow();
+  panes.openWindow("a", window as unknown as Window);
+  panes.setMain("a");
+  expect(window.close).toHaveBeenCalled();
+  expect(panes.snapshot().windows).toEqual([]);
+});

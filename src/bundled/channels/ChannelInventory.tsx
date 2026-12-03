@@ -115,6 +115,7 @@ import {
   BellSlashIcon,
   ChatCircleIcon,
   ColumnsIcon,
+  ArrowSquareOutIcon,
   FolderSimpleIcon,
   MinusIcon,
   PlusIcon,
@@ -181,6 +182,7 @@ import {
   MAX_CONVERSATION_PANES,
   NEW_PANE,
 } from "./conversation-panes";
+import { openConversationWindow, outsideWindow } from "./conversation-window";
 
 // Opening a DM quiets its row before read dwell; messages remain unread.
 function conversationUnread(snapshot: UnreadSnapshot) {
@@ -1407,6 +1409,25 @@ export function ChannelInventory({
           Open side by side
         </MenuItem>,
       );
+    // Any conversation but the main pane's can pop out into its own window.
+    if (
+      ownPanes &&
+      !(routed.kind === "conversation" && routed.channelId === channel.id)
+    )
+      actions.push(
+        <MenuItem
+          key="open-in-window"
+          onClick={() => {
+            const opened = openConversationWindow();
+            if (opened) conversationPanes.openWindow(channel.id, opened);
+          }}
+        >
+          <MenuIcon>
+            <ArrowSquareOutIcon size={14} />
+          </MenuIcon>
+          Open in new window
+        </MenuItem>,
+      );
     if (!surface && channel.channelType === "solo") {
       actions.push(
         <SoloChatMenuItems
@@ -2183,7 +2204,18 @@ export function ChannelInventory({
                   .find(Boolean)
               : undefined;
           if (!dropped) return conversationPanes.setDropTarget(pane);
-          if (!pane || !ownPanes) return;
+          if (!ownPanes) return;
+          // Released well outside the window, it pops out into its own.
+          if (
+            point &&
+            outsideWindow(point) &&
+            !(routed.kind === "conversation" && routed.channelId === channelId)
+          ) {
+            const opened = openConversationWindow();
+            if (opened) conversationPanes.openWindow(channelId, opened);
+            return;
+          }
+          if (!pane) return;
           if (pane === NEW_PANE) return void conversationPanes.open(channelId);
           conversationPanes.focus(pane);
           if (pane === MAIN_PANE) select(channelId);
