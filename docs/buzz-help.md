@@ -548,8 +548,8 @@ pause or delete each item there. Every wake-up costs model tokens.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 
-If Buzz closes before it can verify a reminder's delivery, it shows
-**Delivery uncertain**. Use **Check conversation** when the reminder has a
+After restart, Buzz shows **Delivery uncertain** for reminders it still
+can't verify. Use **Check conversation** when the reminder has a
 conversation. **Retry wake** is available for confirmed handoff failures.
 
 ## Smart routing

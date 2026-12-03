@@ -1229,6 +1229,8 @@ export type Delivery<Config = unknown> = Readonly<{
   /** For a saved wake: the harness's receipt, after its transport, that the
    * input went in, with any ids it names. Never call it before transport. */
   received?(receipt?: Readonly<Record<string, string>>): void;
+  /** Looks for the original operation. Must never submit new input. */
+  recoveringWake?: WakeBinding;
   /** Offers the owner Stop on this request's activity: `stop` stops the turn
    * the request is in, and resolves once the harness has asked it to. The
    * turn still settles what it handed to `workingUntil`. */
@@ -1379,6 +1381,8 @@ export type AgentType<Config = unknown> = {
   readonly wakeReceipts?: true;
   /** Reports post-transport receipts for saved standalone timers too. */
   readonly standaloneWakeReceipts?: true;
+  /** Can reconcile an addressed wake left dispatching across a restart. */
+  readonly reconcilesKeyedWake?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */

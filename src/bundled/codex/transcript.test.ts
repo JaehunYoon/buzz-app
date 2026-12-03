@@ -19,6 +19,7 @@ import {
   codexTurns,
   findConversation,
   readTranscript,
+  savedWakeAdmission,
   shellCommand,
   TURN_LIMIT,
 } from "./transcript";
@@ -26,6 +27,86 @@ import {
 const root = "c".repeat(64);
 const conversation = { channelId: "channel", root };
 const input = `<context>\n{"channel_id":"channel"}\n</context>\n<buzz-event>\n{"id":"e","pubkey":"sam"}\nRequest: "fix the \\u003ctests\\u003e"\n</buzz-event>`;
+
+it.each([
+  "matching",
+  "matching Windows path",
+  "different input",
+  "already dispatched",
+  "other pending input",
+] as const)(
+  "uses a native keyed admission as restart evidence only when it matches (%s)",
+  async (kind) => {
+    const windows = kind === "matching Windows path";
+    const home = windows ? "C:\\fixture\\codex" : "/fixture/codex";
+    const separator = windows ? "\\" : "/";
+    const threadId = "native-thread";
+    const key = "wake-key";
+    const turnId = "original-turn";
+    const itemId = "original-input";
+    const original = [{ type: "text", text: "a reminder", text_elements: [] }];
+    const admission = {
+      type: "input_admitted",
+      payload: {
+        key,
+        thread_id: threadId,
+        turn_id: turnId,
+        item_id: itemId,
+        disposition: "started",
+        input: kind === "different input" ? [] : original,
+      },
+    };
+    const lines = [JSON.stringify(admission)];
+    if (kind === "already dispatched")
+      lines.push(
+        JSON.stringify({
+          type: "dispatch_started",
+          payload: { turn_id: turnId },
+        }),
+      );
+    if (kind === "other pending input")
+      lines.push(
+        JSON.stringify({
+          ...admission,
+          payload: {
+            ...admission.payload,
+            key: "other",
+            turn_id: "other-turn",
+          },
+        }),
+      );
+    const rollout = `${lines.join("\n")}\n`;
+    const path = [home, "sessions", `rollout-${threadId}.jsonl`].join(
+      separator,
+    );
+    const { files } = server(() => ({}), [], rollout, path);
+    const rpc = {
+      async request<T>() {
+        return {
+          thread: {
+            id: threadId,
+            path,
+          },
+        } as T;
+      },
+    };
+    await expect(
+      savedWakeAdmission(
+        rpc,
+        files,
+        home,
+        threadId,
+        key,
+        JSON.stringify(original),
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual(
+      kind === "matching" || windows
+        ? { threadId, turnId, itemId, completed: false }
+        : undefined,
+    );
+  },
+);
 const turn = (patch: Record<string, unknown> = {}) => ({
   id: "turn-1",
   status: "completed",

@@ -341,6 +341,7 @@ type Job = {
     revision?: string | undefined;
   };
   sourceCurrent?: () => boolean;
+  recoveringWake?: WakeBinding;
   guardedWake?: {
     current(): boolean;
     accepted(): void;
@@ -3708,7 +3709,11 @@ export class AgentRunners {
           this.host.savedPluginAccess(
             agent,
             record.plugin,
-            entry.authorization?.revision ?? record.pluginRevision,
+            (job.recoveringWake && entry.claim?.state === "dispatching"
+              ? entry.claim.pluginRevision
+              : undefined) ??
+              entry.authorization?.revision ??
+              record.pluginRevision,
             trigger.channel,
           ) === true
         );
@@ -3994,6 +3999,11 @@ export class AgentRunners {
           entry.record.anchor.id,
           state === "cancelled",
         );
+      if (
+        state === "dispatching" &&
+        this.reconcileDispatch(runner, current, entry)
+      )
+        continue;
       if (state === "dispatching" || state === "accepted")
         await this.recoverWakeNotice(runner, entry);
       else if (
@@ -4003,6 +4013,49 @@ export class AgentRunners {
         this.redispatch(runner, current, entry);
     }
     this.host.interrupted.changed();
+  }
+  private reconcileDispatch(runner: Runner, agent: Agent, entry: WakeEntry) {
+    const { record, claim } = entry;
+    if (
+      runner.type?.reconcilesKeyedWake !== true ||
+      !record ||
+      !("plugin" in record) ||
+      record.recover !== true ||
+      record.retryOf ||
+      claim?.state !== "dispatching" ||
+      !claim.session ||
+      !record.route.channel
+    )
+      return false;
+    const { channel, root, topLevel } = record.route;
+    if (
+      this.host.savedPluginAccess(
+        agent,
+        record.plugin,
+        claim.pluginRevision ??
+          entry.authorization?.revision ??
+          record.pluginRevision,
+        channel,
+      ) !== true
+    )
+      return false;
+    return this.queueSaved(runner, {
+      trigger: {
+        type: "plugin",
+        plugin: record.plugin,
+        channel,
+        ...(root ? { root } : {}),
+        ...(topLevel ? { topLevel } : {}),
+        text: record.text,
+        id: entry.id,
+        at: record.anchor.at,
+        keyed: true,
+        occurrence: record.occurrence,
+      },
+      channelId: channel,
+      occurrence: { id: entry.id, anchor: record.anchor },
+      recoveringWake: { session: claim.session, payload: claim.payload },
+    });
   }
   private async recoverWakeNotice(runner: Runner, entry: WakeEntry) {
     const state = stateOf(entry);
@@ -5033,6 +5086,7 @@ export class AgentRunners {
       const dropWake = handoff?.drop ?? job.guardedWake?.drop;
       const delivery = Object.freeze({
         trigger: job.trigger,
+        ...(job.recoveringWake ? { recoveringWake: job.recoveringWake } : {}),
         ...(routingTrigger && routeConversation
           ? {
               routeConversation: async (
@@ -5546,6 +5600,7 @@ export class AgentRunners {
     };
     return {
       dispatching: async (binding: WakeBinding, signal = lifetime) => {
+        if (job.recoveringWake) return false;
         // A timer occurrence is sent as its timer is once a change saving
         // meanwhile settles, so a disable that is saved is never outrun.
         if (revision !== undefined) {
@@ -5621,6 +5676,10 @@ export class AgentRunners {
             }
             return;
           }
+          if (job.recoveringWake)
+            return await saveDrop("interrupted", () =>
+              wakes.interrupt(agent.key, id),
+            );
           if (dropped === "conflict")
             return await saveDrop("conflict", () =>
               wakes.conflict(agent.key, id, "The harness refused its key"),

@@ -159,7 +159,11 @@ import {
   type ToolReply,
   type Wire,
 } from "./rpc";
-import { findConversation } from "./transcript";
+import {
+  findConversation,
+  savedWakeAdmission,
+  savedWakeCompleted,
+} from "./transcript";
 import {
   bindSession,
   inferenceBundle,
@@ -220,6 +224,8 @@ type Request = {
   /** A plugin's wake, for which `event` is its local anchor. */
   wake?: ConversationWake;
   wakeText?: Delivery["wakeText"];
+  recoveringWake?: Delivery["recoveringWake"];
+  waitForRecovery?(): void;
   /** Latest request's thread, independent of session scope; absent in DMs. */
   toolRoot?: string;
   /** The agent's team sections, if it is on a team. */
@@ -793,7 +799,10 @@ export class CodexRuntime {
     private readonly target?: AgentExecution,
     private readonly inspect?: Agents["inspectExecution"],
     private readonly targetKey?: string,
-    private readonly protectionHost?: Pick<Host, "spawn" | "serveMcp">,
+    private readonly desktopHost?: Pick<
+      Host,
+      "spawn" | "serveMcp" | "stat" | "readFilePage"
+    >,
     private readonly handle: (pubkey: string) => AgentHandle | undefined = () =>
       undefined,
     private readonly resolveDirectory?: Host["resolveDirectory"],
@@ -1734,7 +1743,7 @@ export class CodexRuntime {
       // is already stopping it; the replacement starts once it has exited.
       const prior = this.ownServers.get(agent.key);
       if (prior?.protection?.key === protection.key) return prior;
-      const host = this.protectionHost;
+      const host = this.desktopHost;
       if (!host?.serveMcp)
         throw new Error("Protected Codex requires the desktop security host");
       const serveMcp = host.serveMcp.bind(host);
@@ -2931,6 +2940,7 @@ export class CodexRuntime {
       );
 
     if (await this.inspect?.(agent.key)) {
+      if (delivery.recoveringWake) return delivery.dropWake?.("interrupted");
       if (
         settings.scope !== "community" &&
         this.folder(reads.scope, agent.key, channelId, root)
@@ -2981,8 +2991,11 @@ export class CodexRuntime {
     const replied = new Promise<WorkOutcome>((resolve) => {
       finishActivity = resolve;
     });
-    const answered = (stopped?: boolean) =>
-      finishActivity(stopped ? { ok: true, stopped: true } : { ok: true });
+    let recovering = false;
+    const answered = (stopped?: boolean) => {
+      if (!recovering)
+        finishActivity(stopped ? { ok: true, stopped: true } : { ok: true });
+    };
     const failActivity = (error: string) =>
       finishActivity({ ok: false, error });
     delivery.workingUntil(replied);
@@ -2996,6 +3009,14 @@ export class CodexRuntime {
       ...(route ? { sourceRoot: route.root } : {}),
       ...(route?.turnContext ? { invocationContext: route.turnContext } : {}),
       ...(wake ? { wake } : {}),
+      ...(delivery.recoveringWake
+        ? {
+            recoveringWake: delivery.recoveringWake,
+            waitForRecovery: () => {
+              recovering = true;
+            },
+          }
+        : {}),
       ...(delivery.wakeText ? { wakeText: delivery.wakeText } : {}),
       agent,
       settings,
@@ -3035,7 +3056,16 @@ export class CodexRuntime {
       ...(delivery.accepted ? { accepted: delivery.accepted } : {}),
       ...(delivery.dropWake ? { dropWake: delivery.dropWake } : {}),
       ...(delivery.dispatching ? { dispatching: delivery.dispatching } : {}),
-      ...(delivery.received ? { received: delivery.received } : {}),
+      ...(delivery.received
+        ? {
+            received: (
+              receipt: Parameters<NonNullable<Delivery["received"]>>[0],
+            ) => {
+              recovering = false;
+              delivery.received?.(receipt);
+            },
+          }
+        : {}),
       ...(delivery.step ? { step: delivery.step } : {}),
       ...(delivery.action ? { action: delivery.action } : {}),
       ...(delivery.acknowledged ? { acknowledged: delivery.acknowledged } : {}),
@@ -3154,6 +3184,8 @@ export class CodexRuntime {
               // reverse, waits for it too. A turn the owner stopped takes
               // nothing more.
               if (
+                request.recoveringWake ||
+                active.reply.recoveringWake ||
                 active.finished ||
                 active.stopped ||
                 (!communityLane && !request.solo !== !active.reply.solo) ||
@@ -4774,6 +4806,76 @@ export class CodexRuntime {
     } else request.dropWake?.(outcome.reason);
     return undefined;
   }
+  private async matchSavedWake(
+    request: Request,
+    saved: Saved | undefined,
+    rpc: AppServer,
+    signal: AbortSignal,
+  ) {
+    const host = this.desktopHost;
+    const claim = request.recoveringWake;
+    const key = savedKey(request.wake);
+    if (
+      !host?.stat ||
+      !host.readFilePage ||
+      !claim?.session ||
+      !key ||
+      this.target ||
+      request.agent.protection ||
+      resumable(saved, undefined)?.threadId !== claim.session ||
+      !rpc.supportsKeyed("turn/start")
+    )
+      return;
+    const record = await keyedRecord(
+      this.storage,
+      keyedStoreKey(request.agent.key, key),
+    );
+    if (
+      record?.method !== "turn/start" ||
+      record.routing.threadId !== claim.session ||
+      JSON.stringify(record.payload.input) !== claim.payload ||
+      record.refused ||
+      record.interrupted ||
+      record.conflict
+    )
+      return;
+    const admission = await savedWakeAdmission(
+      rpc,
+      {
+        stat: host.stat.bind(host),
+        readFilePage: host.readFilePage.bind(host),
+      },
+      await buzzHome(this.spawn),
+      claim.session,
+      key,
+      claim.payload,
+      signal,
+    );
+    if (
+      record.receipt &&
+      (admission?.turnId !== record.receipt.turnId ||
+        admission?.itemId !== record.receipt.itemId)
+    )
+      return;
+    return admission;
+  }
+
+  private async finishRecoveredWake(
+    request: Request,
+    signal: AbortSignal,
+    receipt: Readonly<{ threadId: string; turnId: string; itemId: string }>,
+  ) {
+    if (
+      !(await savedWakeCompleted(this.spawn, signal, receipt)) ||
+      request.current?.() !== true
+    )
+      throw new WakeUndelivered(
+        "Codex did not confirm the saved wake's completion",
+      );
+    const { threadId, turnId, itemId } = receipt;
+    request.received?.({ threadId, turnId, itemId });
+  }
+
   private async claimedWakeThread(request: Request) {
     const wakeId = savedKey(request.wake);
     if (!wakeId) return undefined;
@@ -4903,6 +5005,7 @@ export class CodexRuntime {
     server: Server,
     rpc: AppServer,
     voiceInstructions?: string,
+    beforeResume?: () => void,
   ) {
     const { settings, agent } = request;
     // The process host expands ~/… and creates the directory; Codex's RPC needs
@@ -4954,6 +5057,13 @@ export class CodexRuntime {
       const same =
         existing?.workspace === workspace && (existing.tools ?? "") === tools;
       const resuming = same && this.keepsSections(existing?.sections, base);
+      if (
+        request.recoveringWake &&
+        (!resuming ||
+          claimed !== request.recoveringWake.session ||
+          existing?.threadId !== request.recoveringWake.session)
+      )
+        throw new WakeUndelivered("The saved Codex thread is unavailable");
       if (claimed && !(resuming && existing?.threadId === claimed))
         throw claimLost();
       /** The Buzz session a gateway thread runs under. */
@@ -5026,9 +5136,11 @@ export class CodexRuntime {
         };
         // A thread saved before Buzz had its own Codex home is in the user's;
         // continue a copy, or start fresh if there is none.
+        beforeResume?.();
         started = await resume(threadId)
           .catch(async (error) => {
             missing(error);
+            if (request.recoveringWake) throw error;
             await this.adopt(threadId);
             return resume(threadId);
           })
@@ -5267,9 +5379,39 @@ export class CodexRuntime {
         );
         seat = undefined;
       }
+      const recovery = request.recoveringWake
+        ? await this.matchSavedWake(request, entry.saved[key], rpc, signal)
+        : undefined;
+      if (request.recoveringWake && (!recovery || seat || !request.current?.()))
+        throw new WakeUndelivered("No matching saved Codex operation");
+      if (recovery?.completed) {
+        await this.finishRecoveredWake(request, signal, recovery);
+        request.answered();
+        active.finished = true;
+        ready();
+        return;
+      }
       const loaded =
         seat?.loaded ??
-        (await this.loadThread(request, entry, key, signal, server, rpc));
+        (await this.loadThread(
+          request,
+          entry,
+          key,
+          signal,
+          server,
+          rpc,
+          undefined,
+          recovery &&
+            (() => {
+              if (!request.current?.())
+                throw new WakeUndelivered("The saved wake is unavailable");
+              request.waitForRecovery?.();
+              active.threadId = recovery.threadId;
+              followed.identify(recovery.turnId);
+              delete active.identifying;
+              turnMayBeRunning = true;
+            }),
+        ));
       // A typed turn on a seat's thread still runs on its own picks.
       const { model, effort } =
         seat && adopted === undefined
@@ -5311,7 +5453,13 @@ export class CodexRuntime {
       active.effort = effort;
       // The seat owns its retained bridge; individual turns must not close it.
       hookBridge = seat ? undefined : bridge;
-      if (request.adopted !== undefined) {
+      if (recovery) {
+        await abortable(
+          followed.waitForStart(recovery.turnId),
+          AbortSignal.any([signal, AbortSignal.timeout(HANDOVER_MS)]),
+        );
+        ready();
+      } else if (request.adopted !== undefined) {
         ready();
       } else {
         const shown: string[] = [];
@@ -5582,6 +5730,11 @@ export class CodexRuntime {
         ? abortable(followed.completed, signal)
         : followed.completed);
       await active.steering;
+      if (recovery) {
+        if (status !== "completed")
+          throw new WakeUndelivered("The saved Codex turn did not complete");
+        await this.finishRecoveredWake(request, signal, recovery);
+      }
       // Closing the seat after Codex completed does not undo its spoken reply.
       if (adopted === undefined || !active.finished) signal.throwIfAborted();
       if (status === "interrupted" && active.stopped) {
@@ -5608,6 +5761,8 @@ export class CodexRuntime {
       }
     } catch (error) {
       turnFailed = true;
+      if (request.recoveringWake && error instanceof Refused)
+        turnMayBeRunning = false;
       if (request.wake?.keyed && !(error instanceof WakeRefused))
         this.dropKeyed(request, key, error);
       if (
@@ -5676,7 +5831,7 @@ export class CodexRuntime {
           console.error("Codex could not publish its failure", failure),
         );
       }
-      if (!signal.aborted) {
+      if (!signal.aborted && !request.recoveringWake) {
         const reset =
           error instanceof TurnFailed &&
           shouldResetCodexThread(error.turnError);

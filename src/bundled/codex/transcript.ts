@@ -533,6 +533,130 @@ async function readWindow(
   };
 }
 
+/** This experimental native format is only evidence for the exact operation
+ * in the ledger. Leave unsupported, incomplete and oversized rollouts alone. */
+export async function savedWakeAdmission(
+  rpc: Pick<AppServer, "request">,
+  files: RolloutFiles,
+  home: string,
+  threadId: string,
+  key: string,
+  input: string,
+  signal: AbortSignal,
+) {
+  const { thread } = await rpc.request<{
+    thread?: { id: string; path: string | null };
+  }>("thread/read", { threadId, includeTurns: false });
+  const path = thread?.path;
+  const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(home);
+  const normalizedHome = windows ? home.replaceAll("\\", "/") : home;
+  const normalizedPath = windows ? path?.replaceAll("\\", "/") : path;
+  const directory = `${normalizedHome.replace(/\/+$/, "")}/sessions/`;
+  if (
+    thread?.id !== threadId ||
+    !path ||
+    !normalizedPath?.startsWith(directory) ||
+    normalizedPath.split("/").some((part) => part === "." || part === "..") ||
+    !normalizedPath.endsWith(`-${threadId}.jsonl`)
+  )
+    return;
+  const file = await rolloutStat(files, path, signal);
+  if (file.size <= 0 || file.size > TAIL_BYTES) return;
+  const page = await files.readFilePage(path, 0, file.size);
+  signal.throwIfAborted();
+  if (
+    page.size !== file.size ||
+    page.bytes.length !== file.size ||
+    page.bytes.at(-1) !== 0x0a
+  )
+    return;
+  const lines = new TextDecoder("utf-8", { fatal: true })
+    .decode(page.bytes)
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Json);
+  const admissions = lines
+    .filter((line) => line.type === "input_admitted")
+    .map((line) => line.payload as Json);
+  const matches = admissions.filter((entry) => entry.key === key);
+  const [match] = matches;
+  if (
+    matches.length !== 1 ||
+    !match ||
+    match.thread_id !== threadId ||
+    match.disposition !== "started" ||
+    JSON.stringify(match.input) !== input ||
+    typeof match.turn_id !== "string" ||
+    !match.turn_id ||
+    typeof match.item_id !== "string" ||
+    !match.item_id
+  )
+    return;
+  const completed = new Set(
+    lines.flatMap((line) => {
+      const payload = line.payload as Json;
+      return line.type === "event_msg" && payload.type === "task_complete"
+        ? [payload.turn_id]
+        : [];
+    }),
+  );
+  if (
+    admissions.some((entry) => entry !== match && !completed.has(entry.turn_id))
+  )
+    return;
+  if (
+    !completed.has(match.turn_id) &&
+    lines.some((line) => {
+      const payload = line.payload as Json;
+      return (
+        (line.type === "dispatch_started" &&
+          (payload.turn_id === match.turn_id ||
+            (Array.isArray(payload.item_ids) &&
+              payload.item_ids.includes(match.item_id)))) ||
+        (line.type === "event_msg" &&
+          payload.type === "turn_aborted" &&
+          payload.turn_id === match.turn_id)
+      );
+    })
+  )
+    return;
+  return {
+    threadId,
+    turnId: match.turn_id,
+    itemId: match.item_id,
+    completed: completed.has(match.turn_id),
+  };
+}
+
+export function savedWakeCompleted(
+  spawn: Spawn,
+  signal: AbortSignal,
+  {
+    threadId,
+    turnId,
+    itemId,
+  }: Readonly<{
+    threadId: string;
+    turnId: string;
+    itemId: string;
+  }>,
+) {
+  return withServer(spawn, signal, async (rpc) => {
+    const { data } = await rpc.request<Page>("thread/turns/list", {
+      threadId,
+      limit: TURN_LIMIT,
+      sortDirection: "desc",
+      itemsView: "notLoaded",
+    });
+    if (!data.some((turn) => turn.id === turnId && turn.status === "completed"))
+      return false;
+    const [content] = await items(rpc, threadId, turnId, ITEM_PAGE, signal);
+    return content.some(
+      (item) => item.id === itemId && item.type === "userMessage",
+    );
+  });
+}
+
 /** A start in an earlier turn proves the window reaches past the shown
  * history. A completion from an earlier turn can outlive it. */
 function firstTurn(lines: Json[], shown: Set<string>) {

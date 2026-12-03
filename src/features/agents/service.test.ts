@@ -293,6 +293,7 @@ async function setup({
   invocationRouting = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   wakeReceipts = undefined as AgentType<Config>["wakeReceipts"],
+  reconcilesKeyedWake = undefined as AgentType<Config>["reconcilesKeyedWake"],
   standaloneWakeReceipts = undefined as AgentType<Config>["standaloneWakeReceipts"],
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
@@ -407,6 +408,7 @@ async function setup({
     ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
     ...(wakeReceipts ? { wakeReceipts } : {}),
+    ...(reconcilesKeyedWake ? { reconcilesKeyedWake } : {}),
     ...(standaloneWakeReceipts ? { standaloneWakeReceipts } : {}),
     id: typeId,
     title: "Echo",
@@ -30081,6 +30083,63 @@ describe("saved wakes", () => {
       ...options,
     });
   };
+
+  it.each([true, false])(
+    "reconciles a saved dispatch only on a matching receipt (%s)",
+    async (matched) => {
+      const binding = { payload: "original input", session: "original thread" };
+      const first = await start("keyed", memoryStorage(), async (delivery) => {
+        await delivery.dispatching?.(binding);
+        delivery.workingUntil(never());
+      });
+      void first.plugin.agents.wake(bot, wake, guard);
+      await vi.waitFor(() =>
+        expect(wakeStates(first.storage)).resolves.toEqual([
+          { occurrence: wake.occurrence, state: "dispatching" },
+        ]),
+      );
+      const storage = crashed(first.storage);
+      await first.ctx.fiber.dispose();
+      const second = await setup({
+        storage,
+        identities: [echo],
+        supportsGuardedWake: true,
+        wakeReceipts: true,
+        reconcilesKeyedWake: true,
+        answer: async (delivery) => {
+          expect(delivery.recoveringWake).toEqual(binding);
+          expect(await delivery.dispatching?.(binding)).toBe(false);
+          if (matched) delivery.received?.({ turnId: "original turn" });
+          else delivery.dropWake?.("refused");
+        },
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(wakeStates(storage)).resolves.toEqual([
+            {
+              occurrence: wake.occurrence,
+              state: matched ? "completed" : "interrupted",
+            },
+          ]),
+        );
+        expect(second.run).toHaveBeenCalledOnce();
+        if (!matched)
+          expect(second.service.interruptedWakes(bot)).toMatchObject([
+            { occurrence: wake.occurrence, uncertain: true },
+          ]);
+        await expect(
+          second.plugin.agents.wake(bot, wake, guard),
+        ).resolves.toEqual(
+          matched
+            ? { status: "delivered" }
+            : { status: "dropped", reason: "interrupted" },
+        );
+        expect(second.run).toHaveBeenCalledOnce();
+      } finally {
+        await second.ctx.fiber.dispose();
+      }
+    },
+  );
 
   it("rejects a non-string occurrence before saving a wake", async () => {
     const f = await start("keyed", memoryStorage());
