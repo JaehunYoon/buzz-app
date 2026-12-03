@@ -10,7 +10,11 @@ import {
   type HTMLMotionProps,
 } from "motion/react";
 import { SettingsSearchNavigation } from "./SettingsSearchNavigation";
-import { revealSetting, type SettingSearchEntry } from "./settings-search";
+import {
+  settingSearchLanding,
+  WEB_INSPECTOR_SETTING_ID,
+  type SettingSearchLanding,
+} from "./settings-search";
 import { CommunityAddress } from "./CommunityAddress";
 import type { Agents } from "../features/agents/service";
 import type {
@@ -723,6 +727,7 @@ export function Settings({
   onPluginImportClosed,
   onPluginDetailsClosed,
   navigationPane = false,
+  sidebarSearchLanding,
   onDeparturePending,
   onUnsavedChange,
 }: {
@@ -751,6 +756,7 @@ export function Settings({
   onPluginImportClosed?: (() => void) | undefined;
   onPluginDetailsClosed?: (() => void) | undefined;
   navigationPane?: boolean;
+  sidebarSearchLanding?: SettingSearchLanding | undefined;
   onDeparturePending?: (pending: boolean) => void;
   onUnsavedChange?: (unsaved: boolean) => void;
 }) {
@@ -821,7 +827,17 @@ export function Settings({
     [contributed, departureCommunity],
   );
   const [selected, setSelected] = useState(defaultSection);
-  const [searchLanding, setSearchLanding] = useState<SettingSearchEntry>();
+  const [localSearchLanding, setSearchLanding] =
+    useState<SettingSearchLanding>();
+  const searchLanding = navigationPane
+    ? sidebarSearchLanding
+    : localSearchLanding;
+  const activeSearchLanding =
+    searchLanding?.entry.section === selected ? searchLanding : undefined;
+  const inspectorLanding =
+    activeSearchLanding?.entry.id === WEB_INSPECTOR_SETTING_ID
+      ? activeSearchLanding
+      : undefined;
   // Shortcuts lists every binding with its own controls, so it is built on
   // first visit rather than with every Settings open, then kept like the rest.
   const [shortcutsVisited, setShortcutsVisited] = useState(false);
@@ -903,11 +919,8 @@ export function Settings({
       target.scrollIntoView({ block: "start" });
   }, [selected, navigationPane]);
   useLayoutEffect(() => {
-    if (searchLanding && selected === searchLanding.section) {
-      revealSetting(searchLanding);
-      setSearchLanding(undefined);
-    }
-  }, [searchLanding, selected]);
+    if (!inspectorLanding) activeSearchLanding?.reveal();
+  }, [activeSearchLanding, inspectorLanding]);
   const openSection =
     onSection &&
     ((id: string) => {
@@ -1698,7 +1711,10 @@ export function Settings({
           />
         )}
         {selected === "security" && (
-          <SecuritySettings viewer={identity ? client.viewer : undefined} />
+          <SecuritySettings
+            viewer={identity ? client.viewer : undefined}
+            revealWebInspector={inspectorLanding?.reveal}
+          />
         )}
         {developerMode && (
           <div hidden={selected !== "developer"}>
@@ -2006,7 +2022,7 @@ export function Settings({
                   else setSelected(id);
                 }}
                 onSetting={(entry) => {
-                  setSearchLanding(entry);
+                  setSearchLanding(settingSearchLanding(entry));
                   if (onSection) onSection(entry.section);
                   else setSelected(entry.section);
                 }}

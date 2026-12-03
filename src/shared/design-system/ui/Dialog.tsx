@@ -176,7 +176,12 @@ export function Dialog({
               <nav
                 aria-label={navigation.label}
                 className="buzz-dialog-navigation"
-                onClick={() => {
+                onClick={(event) => {
+                  if (
+                    !(event.target instanceof Element) ||
+                    !event.target.closest(".navigation-item")
+                  )
+                    return;
                   const content = detail.current;
                   if (!content) return;
                   const nav = content.previousElementSibling;

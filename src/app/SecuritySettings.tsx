@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
@@ -9,6 +15,7 @@ import { Button } from "../shared/design-system/ui/Button";
 import { EmptyState } from "../shared/design-system/ui/EmptyState";
 import { LockIcon } from "../shared/design-system/icons";
 import { ExternalIdentityAuthorization } from "./ExternalIdentityAuthorization";
+import { WEB_INSPECTOR_SETTING_ID } from "./settings-search";
 import {
   listPairedTools,
   onPairingEvents,
@@ -26,8 +33,13 @@ const date = (seconds: number) =>
 // Settings can remount before the native command reaches the main thread.
 let pendingInspectorWrite: Promise<boolean> | undefined;
 
-function WebInspectorSettings() {
-  const [enabled, setEnabled] = useState<boolean | null>(null);
+function WebInspectorSettings({
+  reveal,
+}: {
+  reveal?: (() => void) | undefined;
+}) {
+  // undefined while the native capability check is pending; null if unavailable.
+  const [enabled, setEnabled] = useState<boolean | null>();
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -36,9 +48,11 @@ function WebInspectorSettings() {
     const status = pendingInspectorWrite?.catch(read) ?? read();
     void status.then(
       (value) => {
-        if (active && typeof value === "boolean") setEnabled(value);
+        if (active) setEnabled(typeof value === "boolean" ? value : null);
       },
-      () => {},
+      () => {
+        if (active) setEnabled(null);
+      },
     );
     return () => {
       active = false;
@@ -62,7 +76,12 @@ function WebInspectorSettings() {
     }
   }
 
-  if (enabled === null) return null;
+  // Reveal after the switch has mounted, or land on Security if unsupported.
+  useLayoutEffect(() => {
+    if (enabled !== undefined) reveal?.();
+  }, [enabled, reveal]);
+
+  if (enabled == null) return null;
   return (
     <section
       className="mt-section-gap"
@@ -71,6 +90,7 @@ function WebInspectorSettings() {
       <InlineHeader id="security-diagnostics-title" title="Diagnostics" />
       <SettingsGroup>
         <SwitchPreferenceRow
+          id={WEB_INSPECTOR_SETTING_ID}
           label="Allow Safari Web Inspector"
           description="Safari can inspect this Buzz window, including its data. Turns off when you quit Buzz."
           checked={enabled}
@@ -91,9 +111,11 @@ function WebInspectorSettings() {
 /** Local access for paired tools, external apps, and diagnostics. */
 export function SecuritySettings({
   viewer,
+  revealWebInspector,
 }: {
   /** Available only when the host has a native identity. */
   viewer?: string | undefined;
+  revealWebInspector?: (() => void) | undefined;
 }) {
   const [tools, setTools] = useState<PairedTool[] | null>(null);
   const [error, setError] = useState("");
@@ -244,7 +266,7 @@ export function SecuritySettings({
         </AlertDialog>
       )}
       {viewer && <ExternalIdentityAuthorization key={viewer} viewer={viewer} />}
-      <WebInspectorSettings />
+      <WebInspectorSettings reveal={revealWebInspector} />
     </section>
   );
 }

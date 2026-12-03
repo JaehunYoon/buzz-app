@@ -19,7 +19,9 @@ test("settings search opens and focuses controls from the keyboard and pointer",
   const search = dialog.getByRole("searchbox", { name: "Search settings" });
   for (const viewport of [1440, 390]) {
     await page.setViewportSize({ width: viewport, height: 900 });
-    await search.fill("thread");
+    await search.click();
+    await page.keyboard.type("thread");
+    await expect(search).toHaveValue("thread");
     await search.press("Tab"); // Clear
     await page.keyboard.press("Tab"); // Result
     await expect(
@@ -45,6 +47,9 @@ test("settings search opens and focuses controls from the keyboard and pointer",
     });
     await expect(messageWidth).toBeFocused();
     await expect(messageWidth).toBeInViewport();
+    await dialog.getByRole("button", { name: "Clear search settings" }).click();
+    await expect(search).toHaveValue("");
+    await expect(search).toBeFocused();
   }
 });
 

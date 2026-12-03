@@ -13,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SecuritySettings } from "./SecuritySettings";
-import { settingSearchEntries } from "./settings-search";
+import { settingSearchEntries, settingSearchLanding } from "./settings-search";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -141,7 +141,7 @@ it("keeps the last confirmed Web Inspector state when native rejects a change", 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("shows the confirmed Web Inspector state after returning to Security during a change", async () => {
+it("a search result focuses the confirmed Web Inspector switch after returning to Security during a change", async () => {
   let finishChange!: () => void;
   const pending = new Promise<void>((resolve) => {
     finishChange = resolve;
@@ -159,19 +159,32 @@ it("shows the confirmed Web Inspector state after returning to Security during a
   });
 
   const name = "Allow Safari Web Inspector";
+  const entry = settingSearchEntries.find((entry) => entry.label === name);
+  if (!entry) throw new Error("Missing Web Inspector search result");
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   const settings = render(<SecuritySettings />);
   try {
     const control = await screen.findByRole("switch", { name });
     await userEvent.click(control);
     expect(control).toHaveAttribute("aria-busy", "true");
     settings.unmount();
-    render(<SecuritySettings />);
+    render(
+      <SecuritySettings
+        revealWebInspector={settingSearchLanding(entry).reveal}
+      />,
+    );
     await screen.findByText("No paired tools");
     expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
+    await act(async () => finishChange());
+    const revealed = await screen.findByRole("switch", { name });
+    expect(revealed).toBeChecked();
+    expect(revealed).toHaveFocus();
   } finally {
     await act(async () => finishChange());
+    if (scroll) HTMLElement.prototype.scrollIntoView = scroll;
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   }
-  expect(await screen.findByRole("switch", { name })).toBeChecked();
 });
 
 it("lists paired tools and revokes one after asking", async () => {

@@ -54,7 +54,10 @@ import { registerAppShortcuts } from "./shortcuts";
 import type { AppServices } from "./services";
 import { Settings } from "./Settings";
 import { SettingsSidebar } from "./SettingsSidebar";
-import { revealSetting } from "./settings-search";
+import {
+  settingSearchLanding,
+  type SettingSearchLanding,
+} from "./settings-search";
 import { pendingManaged } from "../plugins/managed";
 import { RecoveryScreen } from "./RecoveryScreen";
 import { PageView } from "../features/pages/PageView";
@@ -262,6 +265,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const launching = useSyncExternalStore(subscribeLaunch, launchVisible);
   // Unsaved Profile edits turn a Settings dismissal into a discard prompt.
   const [settingsUnsaved, setSettingsUnsaved] = useState(false);
+  const [searchLanding, setSearchLanding] = useState<SettingSearchLanding>();
   const [confirmSettingsDiscard, setConfirmSettingsDiscard] = useState(false);
   const [departure, setDeparture] = useState<PendingSettingsDeparture | null>(
     null,
@@ -1149,7 +1153,16 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                 onSection={openSettingsSection}
                 onSetting={(entry) => {
                   void openSettingsSection(entry.section).then((result) => {
-                    if (result.status === "opened") revealSetting(entry);
+                    const { attempt } = services.navigation.snapshot();
+                    const target = attempt.entry.target;
+                    if (
+                      result.status === "opened" &&
+                      target.kind === "settings" &&
+                      target.section === entry.section
+                    )
+                      setSearchLanding(
+                        settingSearchLanding(entry, attempt.signal),
+                      );
                   });
                 }}
               />
@@ -1226,6 +1239,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                       navigation={request}
                       installRequests={services.pluginInstallRequests}
                       navigationPane
+                      sidebarSearchLanding={searchLanding}
                       onDeparturePending={(pending) => {
                         const client = services.communities.snapshot();
                         const attempt = route.state.attempt;

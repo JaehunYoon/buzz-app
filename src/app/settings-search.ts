@@ -10,6 +10,26 @@ export type SettingSearchEntry = {
   hint?: string;
 };
 
+export const WEB_INSPECTOR_SETTING_ID = "setting-web-inspector";
+
+export type SettingSearchLanding = ReturnType<typeof settingSearchLanding>;
+
+/** A result is revealed once, and only while its Settings visit is current. */
+export function settingSearchLanding(
+  entry: SettingSearchEntry,
+  signal?: AbortSignal,
+) {
+  let revealed = false;
+  return {
+    entry,
+    reveal() {
+      if (revealed || signal?.aborted) return;
+      revealed = true;
+      revealSetting(entry);
+    },
+  };
+}
+
 // Static presentation metadata only: never index saved values, credentials, or
 // the contents of plugin components. Section visibility comes from SettingsCards.
 export const settingSearchEntries: readonly SettingSearchEntry[] = [
@@ -238,9 +258,10 @@ export const settingSearchEntries: readonly SettingSearchEntry[] = [
   },
   {
     section: "security",
-    id: "security-diagnostics-title",
+    id: WEB_INSPECTOR_SETTING_ID,
     label: "Allow Safari Web Inspector",
     keywords: "debug diagnostics webview",
+    fallback: "security-settings-title",
     hint: "Available in supported macOS builds",
   },
   {
