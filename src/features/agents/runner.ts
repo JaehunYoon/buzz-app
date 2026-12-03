@@ -2324,12 +2324,10 @@ export class AgentRunners {
       [key]: { ...this.turns[key], [id]: entry },
     });
   }
-  /** Keeps the saved turn `id` that a change of harness stopped for the owner
-   * to resume or forget, as one the app left working. */
-  private leave(key: AgentKey, id: string) {
-    const saved = this.turns[key]?.[id];
-    if (saved === undefined) return;
-    const entry = switchedEntry(saved);
+  /** Keeps a turn the change of harness stopped for the owner to resume or
+   * forget. */
+  private leave(key: AgentKey, id: string, current: InterruptedTurns[string]) {
+    const entry = switchedEntry(this.turns[key]?.[id] ?? current);
     // Saved too, so it is offered again after a reload.
     void this.mark(key, id, entry);
     this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
@@ -4482,10 +4480,11 @@ export class AgentRunners {
    * activity stays on this device. */
   private working(
     runner: Runner,
-    { trigger, channelId, nativePlacement, work }: Job,
+    job: Job,
     agent: Agent,
     lifetime: AbortSignal,
   ) {
+    const { trigger, channelId, nativePlacement, work } = job;
     work?.started();
     // A plugin wake types where it posts: its thread, a Solo chat, or the
     // channel explicitly addressed by a subscription, never its own id.
@@ -4501,10 +4500,8 @@ export class AgentRunners {
       event && (channelId ?? event.tags.find((tag) => tag[0] === "h")?.[1]);
     // Saved while it works, so a reload that stops it gives it again. A
     // plugin's wake has no event to read again.
-    const resumable =
-      trigger.type === "mention" && runner.type?.resumes
-        ? trigger.event.id
-        : undefined;
+    const mentionId = trigger.type === "mention" ? trigger.event.id : undefined;
+    const resumable = runner.type?.resumes ? mentionId : undefined;
     let savedNative: Promise<void> | undefined;
     let typing: (() => void) | undefined;
     // The turn's place, once the run has worked it out.
@@ -4565,9 +4562,9 @@ export class AgentRunners {
       runner.working--;
       this.noteWorking();
       typing?.();
-      if (!resumable) return;
-      if (switched) this.leave(runner.key, resumable);
-      else this.unmark(runner.key, [resumable]);
+      if (switched && mentionId)
+        this.leave(runner.key, mentionId, entry(!!job.nativePlacement));
+      else if (resumable) this.unmark(runner.key, [resumable]);
     };
     const abort = () => {
       work?.remove();

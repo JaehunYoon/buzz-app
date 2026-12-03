@@ -7805,10 +7805,10 @@ describe("an agent in several communities", () => {
 
   const signedMention = (text: string) =>
     eventDto(message(author, channel, text, nowSeconds(), [["p", bot]]));
-  /** Echo working on a resumable mention in each community, and Relay,
+  /** Echo working on a mention in each community, and Relay,
    * another harness that resumes, registered beside it. */
-  async function answering() {
-    const f = await joined({ resumes: true });
+  async function answering(resumes = true) {
+    const f = await joined({ resumes });
     const relay = vi.fn<NonNullable<AgentType<{ prompt: string }>["run"]>>(
       async () => {},
     );
@@ -7865,6 +7865,30 @@ describe("an agent in several communities", () => {
     await settle();
     expect(f.resumed(f.relay)).toEqual([f.here.id, f.there.id].sort());
     expect(f.run).toHaveBeenCalledTimes(2);
+    expect(f.service.snapshot().interrupted).toEqual([]);
+    expect(readInterrupted(f.storage)).toEqual({});
+  });
+
+  it("offers Resume after switching away from a harness without restart recovery", async () => {
+    const f = await answering(false);
+    expect(readInterrupted(f.storage)).toEqual({});
+
+    await f.service.retype(bot, "other/relay");
+    expect(interruptedKeys(f.service)).toEqual([bot, away].sort());
+    expect(
+      Object.fromEntries(
+        Object.values(readInterrupted(f.storage)).flatMap(Object.entries),
+      ),
+    ).toEqual({
+      [f.here.id]: expect.objectContaining({ switched: true }),
+      [f.there.id]: expect.objectContaining({ switched: true }),
+    });
+
+    f.service.resumeInterrupted();
+    f.service.resumeInterrupted();
+    await vi.waitFor(() => expect(f.relay).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(f.resumed(f.relay)).toEqual([f.here.id, f.there.id].sort());
     expect(f.service.snapshot().interrupted).toEqual([]);
     expect(readInterrupted(f.storage)).toEqual({});
   });
