@@ -104,14 +104,6 @@ it("holds the row under a resting pointer when a row is added above it at the to
     viewport.append(row);
     rows.push(row);
   }
-  Object.defineProperty(document, "elementsFromPoint", {
-    configurable: true,
-    value: (_x: number, y: number) =>
-      rows.filter((row) => {
-        const { top, bottom } = row.getBoundingClientRect();
-        return y >= top && y < bottom;
-      }),
-  });
   const adjustments: number[] = [];
   const anchor = sidebarScrollAnchor(viewport, (next) => {
     adjustments.push(next);

@@ -25,55 +25,6 @@ function rowCandidates(viewport: HTMLElement) {
 }
 
 /**
- * Sample the row under a resting mouse pointer and the row on each side of it.
- * The user is about to click there, so that row must hold its place when rows
- * change anywhere above it, including at the top of the list.
- */
-function capturePointerRows(
-  viewport: HTMLElement,
-  pointer: { x: number; y: number },
-  top: number,
-) {
-  const hit = document
-    .elementsFromPoint(pointer.x, pointer.y)
-    .map(
-      (el) =>
-        el.closest("[data-solo-destination-root]") ?? el.closest(rowSelector),
-    )
-    .find((row) => row && viewport.contains(row) && !row.closest("[inert]"));
-  if (!hit) return undefined;
-  const candidates = rowCandidates(viewport);
-  const laidOut = (step: -1 | 1) => {
-    for (
-      let i = candidates.indexOf(hit) + step;
-      i >= 0 && i < candidates.length;
-      i += step
-    ) {
-      const row = candidates[i];
-      if (row?.getBoundingClientRect().height && !row.closest("[inert]"))
-        return row;
-    }
-    return undefined;
-  };
-  const rect = hit.getBoundingClientRect();
-  return {
-    // Until the pointer leaves this band, the same row is under it.
-    band: { top: rect.top, bottom: rect.bottom },
-    anchors: [laidOut(-1), hit, laidOut(1)].flatMap((row) =>
-      row
-        ? [
-            {
-              row,
-              offset: layoutTop(row, row.getBoundingClientRect()) - top,
-              fallback: false,
-            },
-          ]
-        : [],
-    ),
-  };
-}
-
-/**
  * Find the first laid-out candidate at or after `startLo` whose bottom exceeds
  * `threshold`. Hidden/collapsed rows (height 0) or `[inert]` rows are skipped.
  */
@@ -106,6 +57,66 @@ function findFirstVisible(
     }
   }
   return found;
+}
+
+/**
+ * Sample the row under a resting mouse pointer and the row on each side of it.
+ * The user is about to click there, so that row must hold its place when rows
+ * change anywhere above it, including at the top of the list.
+ */
+function capturePointerRows(
+  viewport: HTMLElement,
+  pointer: { x: number; y: number },
+  top: number,
+) {
+  const candidates = rowCandidates(viewport);
+  let hit: Element | null | undefined;
+  if (viewport.querySelector("[data-moving]")) {
+    // Painted rows can overlap during a slide, so ask which one is on top.
+    hit = document
+      .elementsFromPoint(pointer.x, pointer.y)
+      .map(
+        (el) =>
+          el.closest("[data-solo-destination-root]") ?? el.closest(rowSelector),
+      )
+      .find((row) => row && viewport.contains(row) && !row.closest("[inert]"));
+  } else {
+    const rectOf = (el: Element | undefined) => {
+      if (!el || el.closest("[inert]")) return undefined;
+      const rect = el.getBoundingClientRect();
+      return rect.height > 0 && rect.left <= pointer.x && rect.right > pointer.x
+        ? rect
+        : undefined;
+    };
+    const row = candidates[findFirstVisible(candidates, 0, pointer.y, rectOf)];
+    if (row && row.getBoundingClientRect().top <= pointer.y) hit = row;
+  }
+  if (!hit) return undefined;
+  const from = candidates.indexOf(hit);
+  const laidOut = (step: -1 | 1) => {
+    for (let i = from + step; i >= 0 && i < candidates.length; i += step) {
+      const row = candidates[i];
+      if (row?.getBoundingClientRect().height && !row.closest("[inert]"))
+        return row;
+    }
+    return undefined;
+  };
+  const rect = hit.getBoundingClientRect();
+  return {
+    // Until the pointer leaves this band, the same row is under it.
+    band: { top: rect.top, bottom: rect.bottom },
+    anchors: [laidOut(-1), hit, laidOut(1)].flatMap((row) =>
+      row
+        ? [
+            {
+              row,
+              offset: layoutTop(row, row.getBoundingClientRect()) - top,
+              fallback: false,
+            },
+          ]
+        : [],
+    ),
+  };
 }
 
 /**
