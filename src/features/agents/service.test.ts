@@ -31303,6 +31303,33 @@ describe("saved wakes", () => {
     },
   );
 
+  it("parks a recovered plugin wake after repeated setup failures until the owner retries", async () => {
+    vi.useFakeTimers();
+    const first = await start("keyed", memoryStorage(), async (d) => {
+      d.dropWake?.("pending");
+    });
+    await first.plugin.agents.wake(bot, wake, guard);
+    const storage = crashed(first.storage);
+    await first.ctx.fiber.dispose();
+    let unavailable = true;
+    const second = await start("keyed", storage, async (d) => {
+      if (unavailable) throw new Error("Harness storage is unavailable");
+      if (await d.dispatching?.({ payload: "input" })) d.received?.();
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(second.run).toHaveBeenCalledTimes(2);
+    await expect(wakeStates(storage)).resolves.toEqual([
+      { occurrence: wake.occurrence, state: "interrupted" },
+    ]);
+    const [notice] = second.service.interruptedWakes(bot);
+    if (!notice) throw new Error("Expected a retryable wake");
+    unavailable = false;
+    await second.service.retryInterruptedWake(bot, notice.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.run).toHaveBeenCalledTimes(3);
+    await second.ctx.fiber.dispose();
+  });
+
   it("cancels a saved wake if the new provider cannot take guarded wakes", async () => {
     const first = await start("keyed", memoryStorage(), async (d) => {
       d.dropWake?.("pending");

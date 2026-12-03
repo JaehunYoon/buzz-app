@@ -918,6 +918,26 @@ it("reports a saved wake as undelivered when Stop wins during its claim", async 
   }
 });
 
+it("refuses a saved wake when prompt sections change during its claim", async () => {
+  const { pool, claudes, setSections } = sessions();
+  const refused = vi.fn();
+  try {
+    await expect(
+      pool.deliver("room", "saved wake", 9, {
+        async dispatching() {
+          setSections("plugin");
+          return true;
+        },
+        refused,
+      }),
+    ).resolves.toMatchObject({ undelivered: true });
+    expect(claudes().flatMap(({ prompts }) => prompts)).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  } finally {
+    await pool.shutdown();
+  }
+});
+
 it("never starts a saved wake over in a new session when Claude may have taken it", async () => {
   const store = memoryStore();
   store.set("c/root", { id: "lost", seen: 4, at: 1 });
