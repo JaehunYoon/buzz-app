@@ -1302,6 +1302,10 @@ async fn clear_and_reset_ask_the_main_view_to_read_again_when_they_really_end() 
     f.idle().await;
     assert_eq!(take(), vec![f.slot_invalidated()]);
     assert_eq!(f.status().await, Ok(SlotState::Missing));
+    // Clearing an already-absent row changes nothing in the vault, but a
+    // view that still shows it Saved must hear that it is gone.
+    assert_eq!(clear().await, Ok(()));
+    assert_eq!(take(), vec![f.slot_invalidated()]);
     // A Reset says so for every slot of its identity, not one slot.
     f.vault
         .save(&f.viewer, &f.namespace, PLUGIN, &f.slot, b"old")
@@ -1326,6 +1330,24 @@ async fn clear_and_reset_ask_the_main_view_to_read_again_when_they_really_end() 
     f.secrets.0.state().unwrap().paused += 1;
     assert_eq!(clear().await, Err(STOPPED.into()));
     assert_eq!(take(), vec![]);
+    // The main view reads these by their `scope` tag.
+    assert_eq!(
+        serde_json::to_value(f.slot_invalidated()).unwrap(),
+        serde_json::json!({
+            "scope": "slot",
+            "viewer": f.viewer,
+            "id": PLUGIN,
+            "revision": f.revision,
+            "slot": "api",
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(Invalidated::Viewer {
+            viewer: f.viewer.clone()
+        })
+        .unwrap(),
+        serde_json::json!({"scope": "viewer", "viewer": f.viewer})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

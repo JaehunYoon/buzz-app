@@ -1043,8 +1043,10 @@ impl HostSecrets {
             if cleared.is_ok() {
                 owner.after_commit();
             }
-            // However it ended, and whoever still waits for it.
-            if begun {
+            // However it ended once it may have changed the row, and whoever
+            // still waits for it. A success with no row to remove changed
+            // nothing, but a view may still show it saved.
+            if begun || cleared.is_ok() {
                 owner.0.invalidate(slot_invalidated(&viewer, &target));
             }
             cleared
