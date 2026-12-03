@@ -2003,15 +2003,71 @@ fn a_community_it_left_stays_in_its_history_until_the_last_key_goes() {
     remove(&agents, &agent.pubkey, OTHER, &credentials).unwrap();
     agents.forget(&agent.pubkey, OTHER).unwrap();
     assert_eq!(rows(&agents).len(), 1);
-    assert_eq!(agents.communities(&agent.pubkey).unwrap(), [RELAY, OTHER]);
+    assert_eq!(
+        agents.communities(&agent.pubkey).unwrap(),
+        (vec![RELAY.to_owned(), OTHER.to_owned()], true)
+    );
     agents.begin_delete(&agent.pubkey).unwrap();
     remove(&agents, &agent.pubkey, RELAY, &credentials).unwrap();
+    assert_eq!(
+        agents
+            .memory_journal()
+            .unwrap()
+            .communities(&agent.pubkey)
+            .unwrap(),
+        (vec![], false)
+    );
+}
+
+#[test]
+fn history_is_whole_only_for_a_generated_key_or_once_completed() {
+    const OTHER: &str = "wss://other.example";
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Memory::default();
+    let (agents, agent) = created(dir.path(), &credentials);
+    let history = |pubkey: &str| agents.communities(pubkey).unwrap();
+    assert_eq!(history(&agent.pubkey), (vec![RELAY.to_owned()], true));
+
+    // An imported key may have been in communities nothing here recorded.
+    let prepared = AppAgents::adopt(
+        "https://relay.example/",
+        &owner(),
+        "p/t",
+        Secret::generate().unwrap(),
+        "Bea",
+        None,
+        None,
+    )
+    .unwrap();
+    let auth: Vec<String> =
+        serde_json::from_str(&crate::secret::test_attestation(prepared.pubkey())).unwrap();
+    let (imported, _) = agents.commit(prepared, &auth, &credentials).unwrap();
+    assert_eq!(history(&imported.pubkey), (vec![RELAY.to_owned()], false));
+
+    // An agent from before history was kept, with a former community its
+    // dropped row no longer shows: saving it again on this build writes a
+    // history, and it is still not whole.
+    let journal = dir.path().join("agents/memory-journal");
+    std::fs::remove_dir_all(&journal).unwrap();
+    agents.rename(&agent.pubkey, "Ada 2").unwrap();
+    assert_eq!(history(&agent.pubkey), (vec![RELAY.to_owned()], false));
+    assert_eq!(history(&imported.pubkey), (vec![RELAY.to_owned()], false));
+
+    // Whole once every community it could have been in was read and recorded.
+    assert_eq!(
+        agents
+            .complete_history(&agent.pubkey, &["https://other.example".into()])
+            .unwrap(),
+        [RELAY, OTHER]
+    );
+    assert_eq!(
+        history(&agent.pubkey),
+        (vec![RELAY.to_owned(), OTHER.to_owned()], true)
+    );
+    assert!(!history(&imported.pubkey).1);
     assert!(agents
-        .memory_journal()
-        .unwrap()
-        .communities(&agent.pubkey)
-        .unwrap()
-        .is_empty());
+        .complete_history(&agent.pubkey, &["http://nope.example".into()])
+        .is_err());
 }
 
 #[test]
@@ -2033,5 +2089,8 @@ fn rows_from_before_the_history_was_kept_are_found_in_it() {
     .unwrap();
     let journal = dir.path().join("agents/memory-journal");
     std::fs::remove_dir_all(&journal).ok();
-    assert_eq!(agents.communities(&agent.pubkey).unwrap(), [RELAY, OTHER]);
+    assert_eq!(
+        agents.communities(&agent.pubkey).unwrap(),
+        (vec![RELAY.to_owned(), OTHER.to_owned()], false)
+    );
 }

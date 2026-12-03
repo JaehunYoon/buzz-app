@@ -1677,8 +1677,12 @@ async fn remember_memory(
     result
 }
 
-/// What a page must prove to write as a plugin: the secret only the host's
-/// own code holds, bound once per page before any plugin runs.
+/// What a page must prove to write as a plugin: the secret the host's own
+/// code binds once per page, before any plugin runs. This is not protection
+/// against hostile code in the same page, which is one trust domain: code that
+/// wraps `invoke`, binds first or reads the host's state can name any plugin.
+/// It keeps a writer from being named by accident or by a plugin that stays
+/// within its API.
 #[derive(Deserialize)]
 pub(crate) struct Writer {
     plugin: String,
@@ -1686,7 +1690,8 @@ pub(crate) struct Writer {
 }
 
 /// Binds the secret that lets this page's host code write memory as a
-/// plugin. Only the first call after a page loads binds one.
+/// plugin. Only the first call after a page loads binds one; see `Writer` for
+/// what that does not protect against.
 #[tauri::command]
 pub(crate) fn app_agent_bind_writers(
     state: tauri::State<'_, AppAgentHost>,
@@ -1916,14 +1921,39 @@ pub(crate) async fn app_agent_tombstone_memory(
     .await
 }
 
+/// What a device knows of the communities an agent was in.
+#[derive(Serialize)]
+pub(crate) struct MembershipHistory {
+    relays: Vec<String>,
+    /// Whether `relays` is certainly all of them.
+    complete: bool,
+}
+
 /// Every community the agent was in on this device while it had its key.
 #[tauri::command]
 pub(crate) async fn app_agent_membership_history(
     state: tauri::State<'_, AppAgentHost>,
     pubkey: String,
+) -> Result<MembershipHistory, String> {
+    let agents = state.agents.clone()?;
+    blocking(move || {
+        let (relays, complete) = agents.communities(&pubkey)?;
+        Ok(MembershipHistory { relays, complete })
+    })
+    .await
+}
+
+/// Records `communities` as ones the agent could have been in and completes
+/// its history, once the page has read each of them: an agent made before the
+/// history was kept, or imported, has no other proof it is whole.
+#[tauri::command]
+pub(crate) async fn app_agent_complete_history(
+    state: tauri::State<'_, AppAgentHost>,
+    pubkey: String,
+    communities: Vec<String>,
 ) -> Result<Vec<String>, String> {
     let agents = state.agents.clone()?;
-    blocking(move || agents.communities(&pubkey)).await
+    blocking(move || agents.complete_history(&pubkey, &communities)).await
 }
 
 /// Adds the agent's NIP-FI assertion, beside its NIP-98 `Authorization`, for

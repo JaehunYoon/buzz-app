@@ -173,33 +173,55 @@ impl MemoryJournal {
     /// Notes that the agent was in each community of `relays`, for as long as
     /// its key lasts: a community it leaves, or whose row is dropped, stays on
     /// the list, as what it wrote there can only be deleted with its key.
-    pub fn note_communities(&self, pubkey: &str, relays: &[String]) -> Result<()> {
-        if relays.is_empty() {
-            return Ok(());
-        }
-        self.edit(
-            pubkey,
-            ".communities.json",
-            |saved: &mut Vec<String>| {
-                for relay in relays {
-                    if !saved.contains(relay) {
-                        saved.push(relay.clone());
+    /// `complete` says the list is the whole of them from now on: true for an
+    /// agent first saved by a build that keeps it, or once an inventory
+    /// recorded every community it could have been in.
+    pub fn note_communities(&self, pubkey: &str, relays: &[String], complete: bool) -> Result<()> {
+        if !relays.is_empty() {
+            self.edit(
+                pubkey,
+                ".communities.json",
+                |saved: &mut Vec<String>| {
+                    for relay in relays {
+                        if !saved.contains(relay) {
+                            saved.push(relay.clone());
+                        }
                     }
-                }
-                Ok(())
-            },
-            |_| true,
-        )
+                    Ok(())
+                },
+                |_| true,
+            )?;
+        }
+        if complete {
+            self.edit(
+                pubkey,
+                ".complete.json",
+                |saved: &mut Vec<bool>| {
+                    *saved = vec![true];
+                    Ok(())
+                },
+                |_| true,
+            )?;
+        }
+        Ok(())
     }
 
-    /// Every community the agent was in, as far as this device has seen it.
-    pub fn communities(&self, pubkey: &str) -> Result<Vec<String>> {
-        self.edit(
+    /// Every community the agent was in, as far as this device has seen it,
+    /// and whether that is certainly all of them.
+    pub fn communities(&self, pubkey: &str) -> Result<(Vec<String>, bool)> {
+        let relays = self.edit(
             pubkey,
             ".communities.json",
             |saved: &mut Vec<String>| Ok(saved.clone()),
             |_| true,
-        )
+        )?;
+        let complete = self.edit(
+            pubkey,
+            ".complete.json",
+            |saved: &mut Vec<bool>| Ok(saved.first() == Some(&true)),
+            |_| true,
+        )?;
+        Ok((relays, complete))
     }
 
     /// Durably records `entry`; returns once it is on disk.
@@ -237,7 +259,7 @@ impl MemoryJournal {
     /// Drops the agent's journal once its key is gone.
     pub fn forget(&self, pubkey: &str) {
         if let Ok(stem) = file_stem(pubkey) {
-            for name in [".json", ".communities.json"] {
+            for name in [".json", ".communities.json", ".complete.json"] {
                 let _ = std::fs::remove_file(self.dir.join(format!("{stem}{name}")));
             }
         }
@@ -412,18 +434,20 @@ mod tests {
     fn every_community_an_agent_was_in_stays_listed_until_its_key_goes() {
         let dir = tempfile::tempdir().unwrap();
         let journal = MemoryJournal::new(dir.path());
-        assert!(journal.communities(&pubkey()).unwrap().is_empty());
+        assert_eq!(journal.communities(&pubkey()).unwrap(), (vec![], false));
         journal
-            .note_communities(&pubkey(), &[RELAY.into(), "wss://b.example".into()])
+            .note_communities(&pubkey(), &[RELAY.into(), "wss://b.example".into()], false)
             .unwrap();
         journal
-            .note_communities(&pubkey(), &[RELAY.into()])
+            .note_communities(&pubkey(), &[RELAY.into()], false)
             .unwrap();
         assert_eq!(
             journal.communities(&pubkey()).unwrap(),
-            [RELAY, "wss://b.example"]
+            (vec![RELAY.into(), "wss://b.example".into()], false)
         );
+        journal.note_communities(&pubkey(), &[], true).unwrap();
+        assert!(journal.communities(&pubkey()).unwrap().1);
         journal.forget(&pubkey());
-        assert!(journal.communities(&pubkey()).unwrap().is_empty());
+        assert_eq!(journal.communities(&pubkey()).unwrap(), (vec![], false));
     }
 }

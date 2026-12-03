@@ -246,8 +246,22 @@ export type AgentsNative = {
     writer?: string,
   ): Promise<RelayEvent>;
   /** Every community it was in on this device while it had its key, those
-   * it left or whose rows were dropped included. */
-  membershipHistory(pubkey: string): Promise<readonly string[]>;
+   * it left or whose rows were dropped included, and whether that is
+   * certainly all of them: only for a key made here, or once
+   * `completeHistory` ran. An imported agent's, or one made before the
+   * history was kept, is not, however often it was saved since. */
+  membershipHistory(pubkey: string): Promise<
+    Readonly<{
+      relays: readonly string[];
+      complete: boolean;
+    }>
+  >;
+  /** Records `origins`, communities it was read in, as the rest of those it
+   * could have been in, which completes its history. Returns the history. */
+  completeHistory(
+    pubkey: string,
+    origins: readonly string[],
+  ): Promise<readonly string[]>;
   /** The memory writes it has made, or may have, in one community, or in
    * every one without it: each recorded before it was sent, with what the
    * community answered. */
@@ -283,13 +297,16 @@ export type AgentsNative = {
 
 const verifyAgentRead = createEventVerifier(verifyNativeSignatures);
 
-/** What native requires to take a writer for a memory write: the secret the
- * host binds as it starts, before any plugin runs. It lives only in this
- * module, so a plugin that calls `invoke("app_agent_remember")` itself can't
- * name one. The page is a single trust domain, though: code that wraps
- * `invoke` or runs before the host binds could read the secret, so this
- * keeps a tool's writer from being named by accident or by plugin code that
- * stays within its own API, and does not confine a hostile plugin. */
+/** What native requires to take a writer for a memory write: a secret the
+ * host binds as the page starts, before any plugin runs, and keeps only in
+ * this module. A plugin that calls `invoke("app_agent_remember")` itself
+ * can't name a writer without it, and the handles plugins get carry none.
+ *
+ * This does not protect against hostile code in the same page. The page is
+ * one trust domain: code that wraps `invoke`, runs before the host binds, or
+ * reads this module's state can take the secret and name any plugin as the
+ * writer. It keeps a tool's writer from being named by accident, or by a
+ * plugin that stays within its API, and no more. */
 const writerSecret = `${crypto.randomUUID()}${crypto.randomUUID()}`;
 let writersBound: Promise<void> | undefined;
 const bindWriters = () =>
@@ -421,6 +438,8 @@ export function nativeAgents(): AgentsNative | undefined {
     },
     membershipHistory: (pubkey) =>
       invoke("app_agent_membership_history", { pubkey }),
+    completeHistory: (pubkey, origins) =>
+      invoke("app_agent_complete_history", { pubkey, communities: origins }),
     memoryJournal: async (pubkey, relay) =>
       (
         await invoke<

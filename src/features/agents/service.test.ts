@@ -7497,7 +7497,10 @@ describe("an agent in several communities", () => {
     home.write("mem/tables/h/0", "{}", 5, "accepted", "tables");
     left.write("mem/tables/t/0", "{}", 6, "accepted", "tables");
     holdMemory(native, [home, session], [left, second.session]);
-    native.membershipHistory.mockResolvedValue([home.relay, left.relay]);
+    native.membershipHistory.mockResolvedValue({
+      relays: [home.relay, left.relay],
+      complete: true,
+    });
     // Leaving doesn't delete what the agent wrote there: it keeps its key
     // for its other communities, and coming back finds it again.
     await service.leave(agent.key);
@@ -7536,7 +7539,10 @@ describe("an agent in several communities", () => {
     const home = fakeMemoryRelay();
     const left = fakeMemoryRelay({ relay: "wss://other.example.test" });
     holdMemory(native, [home, session], [left, second.session]);
-    native.membershipHistory.mockResolvedValue([home.relay, left.relay]);
+    native.membershipHistory.mockResolvedValue({
+      relays: [home.relay, left.relay],
+      complete: true,
+    });
     await service.leave(agent.key);
     // A row it had there before anything was journaled.
     left.heads.set("mem/tables/old", { id: "L", at: 3, body: "{}" });
@@ -7549,6 +7555,99 @@ describe("an agent in several communities", () => {
     await service.remove(bot);
     expect(native.beginDelete).toHaveBeenCalledOnce();
     expect(service.find(bot)).toBeUndefined();
+  });
+
+  /** An agent saved again on this build whose history still can't be taken
+   * as whole, as one made before it was kept, or imported: its home, and a
+   * community it left that nothing recorded. */
+  async function upgraded() {
+    const f = await joined();
+    await f.ctx
+      .extend({ pluginOwner: Object.freeze({ id: "tables", revision: "one" }) })
+      .agents.claimMemoryNamespace();
+    const home = fakeMemoryRelay();
+    const left = fakeMemoryRelay({ relay: "wss://other.example.test" });
+    holdMemory(f.native, [home, f.session], [left, f.second.session]);
+    await f.service.leave(f.agent.key);
+    let relays = [home.relay];
+    f.native.membershipHistory.mockImplementation(async () => ({
+      relays,
+      complete: false,
+    }));
+    f.native.completeHistory.mockImplementation(async (_, origins) => {
+      relays = [
+        ...new Set([
+          ...relays,
+          ...origins.map((origin) => origin.replace("https:", "wss:")),
+        ]),
+      ];
+      f.native.membershipHistory.mockImplementation(async () => ({
+        relays,
+        complete: true,
+      }));
+      return relays;
+    });
+    return { ...f, home, left };
+  }
+
+  it("keeps the last credential for an upgraded agent until an inventory of every community records the one it left", async () => {
+    const { service, native, second, left } = await upgraded();
+    left.write("mem/tables/t/0", "{}", 6, "accepted", "tables");
+    const removed = native.remove.mock.calls.length;
+    const stays = () => {
+      expect(native.beginDelete).not.toHaveBeenCalled();
+      expect(native.remove).toHaveBeenCalledTimes(removed);
+    };
+
+    // A community that can't be read means the history can't be proven whole.
+    second.connect(false);
+    await expect(service.remove(bot)).rejects.toThrow(
+      "Couldn't tell which communities Echo's plugin data is in, as other.example.test couldn't be read.",
+    );
+    expect(native.completeHistory).not.toHaveBeenCalled();
+    stays();
+
+    // Read, it is recorded, and what it holds still stops the Delete.
+    second.connect(true);
+    await expect(service.remove(bot)).rejects.toThrow(
+      "Echo left other.example.test with plugin data in it that only its key can delete.",
+    );
+    expect(native.completeHistory).toHaveBeenCalledOnce();
+    expect(native.completeHistory).toHaveBeenCalledWith(bot, [
+      "https://relay.example.test",
+      "https://other.example.test",
+    ]);
+    stays();
+
+    left.deleteAt("mem/tables/t/0", 7);
+    await service.remove(bot);
+    expect(native.completeHistory).toHaveBeenCalledOnce();
+    expect(service.find(bot)).toBeUndefined();
+  });
+
+  it("only reads for Forget, which records no history and keeps the key while a community may hold plugin data", async () => {
+    const { service, native, archives, left } = await upgraded();
+    // Delete starts, and stops after its data step.
+    archives.request.mockRejectedValueOnce(new Error("refused"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(service.remove(bot)).rejects.toThrow(UNFINISHED);
+    warn.mockRestore();
+    native.completeHistory.mockClear();
+    native.membershipHistory.mockImplementation(async () => ({
+      relays: ["wss://relay.example.test"],
+      complete: false,
+    }));
+    const removed = native.remove.mock.calls.length;
+
+    left.write("mem/tables/t/0", "{}", 6, "accepted", "tables");
+    await expect(service.forget(bot)).rejects.toThrow(
+      "Echo left other.example.test with plugin data in it",
+    );
+    left.deleteAt("mem/tables/t/0", 7);
+    await service.forget(bot);
+    expect(native.completeHistory).not.toHaveBeenCalled();
+    expect(native.tombstoneMemory).not.toHaveBeenCalled();
+    expect(native.remove).toHaveBeenCalledTimes(removed + 1);
   });
 
   it("leaves one community and stays in its others, never its last, and comes back with its key", async () => {

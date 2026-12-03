@@ -1031,6 +1031,15 @@ impl AppAgents {
             }
             return Err(error);
         }
+        // A key made here has no earlier community, so its history starts
+        // whole. An imported one may have, and upgrading doesn't change that:
+        // only `complete_history` completes those. A failure here leaves it
+        // incomplete, which Delete treats as unknown.
+        if !prepared.adopted {
+            let _ = self
+                .memory_journal()
+                .and_then(|journal| journal.note_communities(&agent.pubkey, &[], true));
+        }
         Ok((agent, prepared.key))
     }
     /// Adds the agent, as it is in the community at `from`, to the community at
@@ -1339,15 +1348,16 @@ impl AppAgents {
                 .filter(|row| row.pubkey == pubkey && (deleted || !row.deleted))
                 .map(|row| row.relay.clone())
                 .collect();
-            journal.note_communities(pubkey, &relays)?;
+            journal.note_communities(pubkey, &relays, false)?;
         }
         Ok(())
     }
     /// Every community the agent was in on this device while it had its key,
-    /// from each row saved since, those left or dropped included. Rows from
-    /// before this was kept are listed as they are, so it is complete only
-    /// for what this device has seen.
-    pub fn communities(&self, pubkey: &str) -> Result<Vec<String>> {
+    /// from each row saved since, those left or dropped included, and whether
+    /// that is certainly all of them. Rows still on disk from before this was
+    /// kept are added as they are, which makes it no more complete: only a
+    /// generated key's first save, or `complete_history`, does.
+    pub fn communities(&self, pubkey: &str) -> Result<(Vec<String>, bool)> {
         let rows: Vec<AppAgent> = self
             .list()?
             .into_iter()
@@ -1355,6 +1365,20 @@ impl AppAgents {
             .collect();
         self.note_communities(&rows, true)?;
         self.memory_journal()?.communities(pubkey)
+    }
+    /// Records `communities`, each one the agent could have been in, as every
+    /// community it was in besides those it is listed in, and so completes its
+    /// history. For a caller that has read each one: see the Agents service.
+    /// Returns the history.
+    pub fn complete_history(&self, pubkey: &str, communities: &[String]) -> Result<Vec<String>> {
+        let relays = communities
+            .iter()
+            .map(|relay| canonical_relay(relay))
+            .collect::<Result<Vec<_>>>()?;
+        self.communities(pubkey)?;
+        let journal = self.memory_journal()?;
+        journal.note_communities(pubkey, &relays, true)?;
+        Ok(journal.communities(pubkey)?.0)
     }
     /// The agent's journaled memory writes, in the community at `relay` only
     /// when given.

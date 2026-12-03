@@ -2,8 +2,9 @@
 // app's own dispatch of an added tool passes a writer, the plugin that
 // registered the tool as the app recorded it, and only through here: the
 // handles plugins get to act as an agent carry none, so no plugin can name
-// another. This is attribution inside one trust domain: see `native.ts`
-// `bindWriters` for what native checks and what it can't.
+// another. This is attribution inside one trust domain, not protection
+// against hostile code in the same page: see `native.ts` for what native
+// checks and what it can't.
 import type { AgentKey } from "./membership";
 import type { RelayEvent } from "../relay/events";
 

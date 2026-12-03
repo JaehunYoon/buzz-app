@@ -160,6 +160,7 @@ import {
 import { pluginSection } from "../agent-harness/sections";
 import type { SectionChoices } from "../agent-harness/sections/choices";
 import { replacedBy } from "../agent-harness/sections/compose";
+import type { MemoryListing } from "./memory";
 import { writeMemoryAs } from "./memory-writer";
 import { ownerChoices } from "./prompt-sections";
 // Agents: agents that are plugins from the start. A plugin registers an agent
@@ -7764,7 +7765,12 @@ export class AgentsService extends Service implements Agents {
         console.warn(`Agents list was not refreshed`, error),
       );
     // Before anything changes, as it can't sign for a community it left.
-    await this.refuseLeftPluginMemory(native, identity, this.liveRows(pubkey));
+    await this.refuseLeftPluginMemory(
+      native,
+      identity,
+      this.liveRows(pubkey),
+      true,
+    );
     // Saved first, so neither a relaunch nor another copy runs it again.
     await native.beginDelete(pubkey);
     await refresh();
@@ -7983,21 +7989,60 @@ export class AgentsService extends Service implements Agents {
    * the agent wrote there, but the Delete that removes the last key can no
    * longer sign for it. The communities come from the history native keeps,
    * left ones included, and each is read, whatever the journal holds, so a
-   * row it never wrote still stops it. `staying` are the memberships that go
-   * with this Delete. */
+   * row it never wrote still stops it. Where that history may be missing
+   * communities, as for an imported agent or one made before it was kept,
+   * every community the owner is in is read first, so none it could have
+   * been in goes unseen, and Delete then records them as its history; a
+   * community that can't be read stops it. `record` is false for Forget,
+   * which only reads. `staying` are the memberships that go with this
+   * Delete. */
   private async refuseLeftPluginMemory(
     native: AgentsNative,
     member: Member,
     staying: readonly Member[],
+    record: boolean,
   ) {
     const claims = await registeredClaims(this.storage);
     if (!claims.length) return;
     const here = new Set(staying.map(({ relay }) => relay));
-    const former = (await native.membershipHistory(member.pubkey)).filter(
-      (relay) => !here.has(relay),
-    );
+    const read = (binding: Binding) =>
+      binding.session.agentMemories.read(
+        member.pubkey,
+        AbortSignal.any([
+          binding.controller.signal,
+          AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+        ]),
+      );
+    const history = await native.membershipHistory(member.pubkey);
+    let former = history.relays;
+    if (!history.complete) {
+      const origins = this.communities
+        .snapshot()
+        .memberships.map((community) => community.id);
+      for (const origin of origins) {
+        const host = hostOf({ relay: origin });
+        const binding = this.bindingOf({ relay: origin, owner: member.owner });
+        let listing: MemoryListing | undefined;
+        try {
+          listing = binding && (await read(binding));
+        } catch (error) {
+          console.warn(`Agent ${member.name} data in ${host} unread`, error);
+        }
+        if (!listing || listing.partial)
+          throw new Error(
+            `Couldn't tell which communities ${member.name}'s plugin data is in, as ${host} couldn't be read. Connect to ${host}, then Delete it again.`,
+          );
+      }
+      former = record
+        ? await native.completeHistory(member.pubkey, origins)
+        : [
+            ...former,
+            ...origins.map((origin) => origin.replace(/^https?:/, "wss:")),
+          ];
+    }
     const journal = await native.memoryJournal(member.pubkey);
-    for (const relay of former) {
+    for (const relay of new Set(former)) {
+      if (here.has(relay)) continue;
       const host = hostOf({ relay });
       const binding = this.bindingOf({ relay, owner: member.owner });
       let left = 1;
@@ -8006,13 +8051,7 @@ export class AgentsService extends Service implements Agents {
           left = pluginMemoryUnresolved(
             claims,
             journal.filter((write) => write.relay === relay),
-            await binding.session.agentMemories.read(
-              member.pubkey,
-              AbortSignal.any([
-                binding.controller.signal,
-                AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
-              ]),
-            ),
+            await read(binding),
           );
         } catch (error) {
           console.warn(`Agent ${member.name} data in ${host} unread`, error);
@@ -8070,7 +8109,7 @@ export class AgentsService extends Service implements Agents {
       // deletes nothing, so it keeps the key unless none is left.
       await this.refuseWithPluginMemory(native, member);
       if (this.liveRows(member.pubkey).every((row) => row.key === key))
-        await this.refuseLeftPluginMemory(native, member, [member]);
+        await this.refuseLeftPluginMemory(native, member, [member], false);
       await native.remove(member);
       this.setArchiveUnchecked(key, false);
       this.unlist(originOf(member.relay) ?? "", member.pubkey);

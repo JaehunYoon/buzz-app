@@ -265,6 +265,7 @@ fn main() {
             "app_agent_memory_journal",
             "app_agent_bind_writers",
             "app_agent_membership_history",
+            "app_agent_complete_history",
             "app_agent_tombstone_memory",
             "app_agent_claim",
             "app_agent_release",

@@ -601,7 +601,11 @@ export function fakeNative(identities: AgentIdentity[] = []) {
       event(`m${++published}`, { pubkey }),
     ),
     memoryJournal: vi.fn<AgentsNative["memoryJournal"]>(async () => []),
-    membershipHistory: vi.fn<AgentsNative["membershipHistory"]>(async () => []),
+    membershipHistory: vi.fn<AgentsNative["membershipHistory"]>(async () => ({
+      relays: [],
+      complete: true,
+    })),
+    completeHistory: vi.fn<AgentsNative["completeHistory"]>(async () => []),
     tombstoneMemory: vi.fn<AgentsNative["tombstoneMemory"]>(
       async ({ pubkey }) => event(`t${++published}`, { pubkey }),
     ),
