@@ -30767,13 +30767,24 @@ describe("saved wakes", () => {
       );
       const parent = second.service.interruptedWakes(bot)[0];
       if (!parent) throw new Error("Expected the interrupted reminder");
-      if (failure === "claim failure") {
-        vi.spyOn(console, "warn").mockImplementation(() => {});
+      const claimWarning =
+        failure === "claim failure"
+          ? vi.spyOn(console, "warn").mockImplementation(() => {})
+          : undefined;
+      if (claimWarning) {
         when((key) => {
           if (key.endsWith(".claim")) throw new Error("Disk full");
         });
       }
       await second.service.retryInterruptedWake(bot, parent.id);
+      if (claimWarning) {
+        await vi.waitFor(() =>
+          expect(claimWarning).toHaveBeenCalledWith(
+            expect.stringContaining("was not marked as handing over"),
+            new Error("Disk full"),
+          ),
+        );
+      }
       await vi.waitFor(() =>
         expect(wakeStates(store)).resolves.toContainEqual({
           occurrence: `retry:${wake.occurrence}`,
