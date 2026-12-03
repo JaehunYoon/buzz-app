@@ -241,6 +241,7 @@ const SEEN_CHANNELS = 128;
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
 const WAKE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const WAKE_DISCOVERY_INTERVAL_MS = 30_000;
 /** How long catch-up waits for room in a full queue before it looks again. */
 const CATCH_UP_WAIT_MS = 1_000;
 /** Missed events one catch-up turn holds at most, and their most JSON
@@ -514,6 +515,7 @@ type Runner = {
   readonly delivered: Set<string>;
   /** Its saved wakes were read and settled since this copy first held it. */
   wakesRead?: true;
+  nextWakeDiscovery?: number;
   nextWakePrune?: number;
   pruningWakes?: boolean;
   /** Saved wakes not yet queued, as while attention is off or the lanes
@@ -3956,14 +3958,22 @@ export class AgentRunners {
   /** Settles `runner`'s saved wakes once this copy holds it: one a crash
    * left handing over is interrupted, one it left delivered but its turn
    * unfinished is shown as such, and one never handed over is sent. */
-  private async recoverWakes(runner: Runner) {
+  private async recoverWakes(runner: Runner, discover: boolean) {
     const { wakes } = this.host;
-    await this.host.refreshTimerRecord(runner.key);
-    const entries = await wakes.load(runner.key);
+    if (!discover) await this.host.refreshTimerRecord(runner.key);
+    const entries = await (discover
+      ? wakes.discover(runner.key)
+      : wakes.load(runner.key));
+    if (!entries.length && discover) return;
     for (const entry of entries) {
       await this.host.changed(runner.key);
       const current = this.host.agent(runner.key);
-      if (!current || this.runners.get(runner.key) !== runner) return;
+      if (
+        !current ||
+        this.runners.get(runner.key) !== runner ||
+        !this.runs(runner.key)
+      )
+        return;
       // One this copy saved is its own to send.
       if (!entry.record || this.inflight.has(entry.id)) continue;
       const state = stateOf(entry);
@@ -4484,10 +4494,16 @@ export class AgentRunners {
       if (this.host.ready(runner.key) !== agent || runner.type !== type)
         continue;
       runner.activityClaimed = true;
-      if (!runner.wakesRead && !wakesTried) {
+      if (
+        !wakesTried &&
+        (!runner.wakesRead ||
+          (this.host.wakes.shared &&
+            Date.now() >= (runner.nextWakeDiscovery ?? 0)))
+      ) {
         wakesTried = true;
+        runner.nextWakeDiscovery = Date.now() + WAKE_DISCOVERY_INTERVAL_MS;
         try {
-          await this.recoverWakes(runner);
+          await this.recoverWakes(runner, runner.wakesRead === true);
           if (this.runs(runner.key)) runner.wakesRead = true;
         } catch (error) {
           console.warn(

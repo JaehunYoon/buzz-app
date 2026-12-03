@@ -69,7 +69,7 @@ function fakeHarness(
     /** Rejects this many prompts first, as a harness signed out does. */
     rejectPrompts?: number;
     /** Every prompt is answered with this error. */
-    promptError?: { code: number; message: string };
+    promptError?: { code: number; message: string; data?: unknown };
     /** Why a turn that ran ends. */
     stopReason?: string;
     /** The option state sessions open, resume and load with. */
@@ -891,6 +891,37 @@ describe("a session without hooks", () => {
       refused,
     });
     expect(harness.sent("session/prompt")).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  });
+
+  it("reports a saved wake refused when Stop interrupts the held-prompt retry delay", async () => {
+    vi.useFakeTimers();
+    const harness = fakeHarness({
+      promptError: {
+        code: -32602,
+        message: "Invalid params",
+        data: "session already has an active Live run",
+      },
+    });
+    const acp = await start(
+      harness,
+      {},
+      { ...HOOKS, heldByOther: (error) => GOOSE.heldByOther?.(error) === true },
+    );
+    const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+    const refused = vi.fn();
+    const delivered = vi.fn();
+    const sent = session.send("saved wake", {
+      dispatching: async () => true,
+      refused,
+      delivered,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.sent("session/prompt")).toHaveLength(1);
+    session.interrupt();
+    await sent;
+    expect(harness.sent("session/prompt")).toHaveLength(1);
+    expect(delivered).not.toHaveBeenCalled();
     expect(refused).toHaveBeenCalledOnce();
   });
 

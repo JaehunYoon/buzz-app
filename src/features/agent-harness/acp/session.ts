@@ -22,6 +22,7 @@ import {
 const WRITTEN_LIMIT = 20_000;
 /** How long a prompt the harness refused as `heldByOther` is sent again. */
 export const HELD_RETRY_MS = 20_000;
+const HELD_PROMPT_CANCELLED = Symbol("held prompt cancelled");
 
 type Waiter = (settled: Settled) => void;
 
@@ -703,7 +704,11 @@ export class AcpSession {
           // Only its own request fails: queued ones still run.
           if (parityRefusal) {
             if (waiter)
-              this.discard(waiter, { ok: false, error: parityRefusal, undelivered: true });
+              this.discard(waiter, {
+                ok: false,
+                error: parityRefusal,
+                undelivered: true,
+              });
             else this.lastFailure = { error: parityRefusal };
             continue;
           }
@@ -725,18 +730,24 @@ export class AcpSession {
             }
           }
           accepted?.();
-          this.confirmPrompt = () => {
+          const confirm = () => {
             this.confirmPrompt = undefined;
             delivered?.();
           };
+          this.confirmPrompt = confirm;
           prompted = true;
           if (waiter) this.sent(waiter);
           const lead = this.preamble;
-          const { stopReason } = (await this.prompt(
+          const result = await this.prompt(
             lead ? `${lead}\n\n${prompt}` : prompt,
-          )) as { stopReason?: string };
+          );
+          if (result === HELD_PROMPT_CANCELLED) {
+            if (this.confirmPrompt === confirm) refused?.();
+            this.cancelEnded();
+            continue;
+          }
+          const { stopReason } = result as { stopReason?: string };
           this.confirmPrompt?.();
-          // A rejected prompt never reached the model: the next one leads.
           this.preamble = "";
           if (stopReason === "cancelled") this.cancelEnded();
           if (stopReason === "refusal")
@@ -766,7 +777,11 @@ export class AcpSession {
             });
             continue;
           }
-          if (prompted && this.confirmPrompt && this.acp.hooks.heldByOther?.(error))
+          if (
+            prompted &&
+            this.confirmPrompt &&
+            this.acp.hooks.heldByOther?.(error)
+          )
             refused?.();
           const code = codeOf(error);
           signedOut = code === AUTH_REQUIRED;
@@ -809,6 +824,7 @@ export class AcpSession {
         )
           throw error;
       }
+      if (signal?.aborted || this.closed) return HELD_PROMPT_CANCELLED;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, wait);
         signal?.addEventListener(
@@ -822,8 +838,7 @@ export class AcpSession {
       });
       // Stopped or closed while it waited: the harness never took it.
       if (signal?.aborted || this.closed) {
-        this.confirmPrompt = undefined;
-        return { stopReason: "cancelled" };
+        return HELD_PROMPT_CANCELLED;
       }
     }
   }

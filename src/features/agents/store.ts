@@ -25,6 +25,8 @@ import { bytesToHex } from "nostr-tools/utils";
  * It rejects when the write was not saved, and the copy then holds the saved
  * value again. A caller that must know a value is saved awaits the write. */
 export type AgentStore = Readonly<{
+  /** Separate processes can publish entries without updating this copy. */
+  shared?: true;
   /** Compact completed wakes on quota-limited stores or timer files on disk. */
   compactCompletedWakes?: true | "timers";
   keys(): readonly string[];

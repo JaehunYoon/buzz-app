@@ -30457,6 +30457,54 @@ describe("saved wakes", () => {
     await first.ctx.fiber.dispose();
   });
 
+  it("discovers a wake published after the new holder's first scan", async () => {
+    vi.useFakeTimers();
+    const files = sharedFiles();
+    const { store, when } = gated(files.open());
+    const first = await start("keyed", store);
+    const writing = runnerGate();
+    const finished = runnerGate();
+    when((key) => {
+      if (!key.startsWith(WAKE_PREFIX)) return;
+      writing.resolve();
+      return finished.promise;
+    });
+    const submitted = first.plugin.agents.wake(bot, wake, guard);
+    await writing.promise;
+    first.native.claim.mockResolvedValue(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    const scanned = runnerGate();
+    const reader = files.open();
+    const second = await start("keyed", {
+      ...reader,
+      async scan(prefix) {
+        const saved = await reader.scan(prefix);
+        if (prefix.startsWith(WAKE_PREFIX)) scanned.resolve();
+        return saved;
+      },
+    });
+    await scanned.promise;
+    expect(second.run).not.toHaveBeenCalled();
+    when(undefined);
+    finished.resolve();
+    await submitted;
+    await expect(wakeStates(reader)).resolves.toEqual([
+      { occurrence: wake.occurrence, state: "prepared" },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(first.run).not.toHaveBeenCalled();
+    expect(second.run).toHaveBeenCalledOnce();
+    await expect(wakeStates(reader)).resolves.toEqual([
+      { occurrence: wake.occurrence, state: "completed" },
+    ]);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(second.run).toHaveBeenCalledOnce();
+    await second.ctx.fiber.dispose();
+    await first.ctx.fiber.dispose();
+  });
+
   it("updates a saved wake notice when custody changes", async () => {
     vi.useFakeTimers();
     const f = await start("keyed", sharedFiles().open(), async (d) => {

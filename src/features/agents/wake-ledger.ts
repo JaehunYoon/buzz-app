@@ -359,6 +359,10 @@ export class WakeLedger {
   private readonly locks = new Map<string, Promise<unknown>>();
   constructor(private readonly storage: AgentStore) {}
 
+  get shared() {
+    return this.storage.shared === true;
+  }
+
   private put(agent: AgentKey, entry: WakeEntry) {
     const known = this.entries.get(agent) ?? new Map<string, WakeEntry>();
     this.entries.set(agent, known);
@@ -403,6 +407,20 @@ export class WakeLedger {
       if (!this.entries.get(agent)?.has(id)) known.delete(id);
     this.entries.set(agent, known);
     return [...known.values()];
+  }
+  /** Finds wakes published by another program after custody passed to us. */
+  async discover(agent: AgentKey) {
+    const saved = this.readEntries(
+      agent,
+      Object.entries(await this.storage.scan(agentPrefix(agent))),
+    );
+    const discovered: WakeEntry[] = [];
+    for (const entry of saved.values()) {
+      const current = this.entry(agent, entry.id);
+      if (entry.record && !current?.record && !current?.tombstone)
+        discovered.push(this.put(agent, entry));
+    }
+    return discovered;
   }
   private readEntries(
     agent: AgentKey,
