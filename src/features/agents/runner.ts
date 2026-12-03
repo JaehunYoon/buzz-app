@@ -1092,12 +1092,14 @@ export class AgentRunners {
   interrupted(): ReadonlySet<string> {
     return new Set([
       ...Object.keys(this.left).filter((key) => !this.resuming.has(key)),
-      ...[...this.runners.keys()].filter(
-        (key) =>
-          this.host.wakes.interrupted(key).length +
-          this.host.wakes.unfinished(key).length,
-      ),
+      ...[...this.runners.keys()].filter((key) => this.hasWakeNotice(key)),
     ]);
+  }
+  private hasWakeNotice(key: AgentKey) {
+    return (
+      this.host.wakes.interrupted(key).length > 0 ||
+      this.host.wakes.unfinished(key).length > 0
+    );
   }
   /** The saved wakes a crash interrupted for `key`, until the owner retries
    * or forgets them. */
@@ -1481,10 +1483,19 @@ export class AgentRunners {
           runner.cancelling.has(prepared.id)
         )
           return dropped("pending");
-        return this.guarded(runner, trigger, options, available, lifetime, {
-          id: prepared.id,
-          anchor: prepared.entry.record?.anchor ?? record.anchor,
-        });
+        return this.guarded(
+          runner,
+          this.host.wakes.mine(runner.key, prepared.id)
+            ? trigger
+            : { ...trigger, recoveredPrepared: true },
+          options,
+          available,
+          lifetime,
+          {
+            id: prepared.id,
+            anchor: prepared.entry.record?.anchor ?? record.anchor,
+          },
+        );
       default:
         return dropped("pending");
     }
@@ -3834,6 +3845,7 @@ export class AgentRunners {
     agent: Agent,
     { progress, due }: Reservation & { due: NonNullable<Reservation["due"]> },
   ) {
+    const epoch = runner.epoch;
     let prepared: Awaited<ReturnType<WakeLedger["prepare"]>>;
     try {
       prepared = await this.host.wakes.prepare(due.record);
@@ -3857,19 +3869,18 @@ export class AgentRunners {
         attentionEnabled: true,
         timers: this.host.timers(agent.key),
       });
-    if (!current || !fence?.current) {
+    if (!current || !fence?.current || epoch !== runner.epoch) {
       const { [timer.slug]: _, ...others } = progress;
       if (Object.keys(others).length) this.host.progress(agent.key, others);
       if (saved && stateOf(saved) === "prepared")
-        await this.host.wakes
-          .cancel(
-            agent.key,
-            saved.id,
-            fence?.current === false ? fence.reason : "voided",
-          )
-          .catch((error) => console.warn("A voided wake was kept", error));
-      return true;
+        await this.cancelSavedWake(
+          runner,
+          saved.id,
+          fence?.current === false ? fence.reason : "voided",
+        );
+      return false;
     }
+    if (saved && runner.cancelling.has(saved.id)) return false;
     if (
       saved &&
       record &&
@@ -6020,8 +6031,11 @@ export class AgentRunners {
     }
     runner.mayHold = held;
     runner.asked = true;
-    this.heldChanged(runner, before);
-    if (before !== this.runs(runner.key)) this.host.ownershipChanged?.();
+    if (before !== this.runs(runner.key)) {
+      if (this.left[runner.key] || this.hasWakeNotice(runner.key))
+        this.host.interrupted.changed();
+      this.host.ownershipChanged?.();
+    }
     return held;
   }
   private claim(runner: Runner) {
@@ -6057,12 +6071,6 @@ export class AgentRunners {
       if (this.custody.get(pubkey) === settled) this.custody.delete(pubkey);
     });
     return done;
-  }
-  /** The notice lists an agent's saved turns only while this copy holds it,
-   * so a change in holding lists it again. */
-  private heldChanged(runner: Runner, held: boolean) {
-    if (this.left[runner.key] && this.runs(runner.key) !== held)
-      this.host.interrupted.changed();
   }
   /** Claims exclusively for a provider migration. Unlike turn execution,
    * uncertainty is unsafe here because changing native type is destructive. */

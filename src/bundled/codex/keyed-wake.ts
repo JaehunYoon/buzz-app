@@ -18,6 +18,7 @@ export type KeyedSend = Readonly<{
     input: unknown;
     settings: Readonly<Record<string, unknown>>;
   }>;
+  notes?: readonly string[];
 }>;
 
 /** Saved under the key before the first dispatch, first writer winning, so
@@ -171,7 +172,8 @@ export async function sendKeyed<T>(options: {
   store: KeyedStore;
   storeKey: string;
   current?: () => boolean;
-  beforeSend?: () => Promise<boolean>;
+  beforeSend?: (input: unknown) => Promise<boolean>;
+  onSend?: (record: KeyedRecord) => void;
   replacePreparedThread?: boolean;
   isRefused?: (error: unknown) => boolean;
 }): Promise<{ outcome: KeyedOutcome; response?: T }> {
@@ -181,7 +183,8 @@ export async function sendKeyed<T>(options: {
     options.replacePreparedThread && options.beforeSend
       ? async () => {
           if (options.current?.() === false) return false;
-          replacedClaim = (await options.beforeSend?.()) === true;
+          replacedClaim =
+            (await options.beforeSend?.(options.send.payload.input)) === true;
           return replacedClaim;
         }
       : undefined;
@@ -208,7 +211,9 @@ export async function sendKeyed<T>(options: {
   };
   if (
     options.current?.() === false ||
-    (!replacedClaim && options.beforeSend && !(await options.beforeSend())) ||
+    (!replacedClaim &&
+      options.beforeSend &&
+      !(await options.beforeSend(record.payload.input))) ||
     options.current?.() === false
   )
     return {
@@ -218,6 +223,7 @@ export async function sendKeyed<T>(options: {
       },
     };
   let response: T;
+  options.onSend?.(record);
   try {
     response = await rpc.request<T>(record.method, {
       ...record.payload.settings,

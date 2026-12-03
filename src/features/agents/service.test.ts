@@ -30070,6 +30070,39 @@ describe("saved wakes", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("marks a saved wake resubmitted after restart by a plugin using a fresh guard", async () => {
+    const storage = gated();
+    storage.when((key) => {
+      if (key.endsWith(".claim")) throw new Error("Disk full");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = await start("keyed", storage.store);
+    const options = { current: () => true };
+    await expect(first.plugin.agents.wake(bot, wake, options)).resolves.toEqual(
+      {
+        status: "dropped",
+        reason: "pending",
+      },
+    );
+    expect(first.run.mock.calls[0]?.[0].trigger).not.toHaveProperty(
+      "recoveredPrepared",
+    );
+    const secondStore = crashed(storage.base);
+    await first.ctx.fiber.dispose();
+    const second = await start("keyed", secondStore);
+    await settle();
+    expect(second.run).not.toHaveBeenCalled();
+    await expect(
+      second.plugin.agents.wake(bot, wake, options),
+    ).resolves.toEqual({
+      status: "delivered",
+    });
+    expect(second.run.mock.calls[0]?.[0].trigger).toMatchObject({
+      recoveredPrepared: true,
+    });
+    await second.ctx.fiber.dispose();
+  });
+
   describe.each(Object.keys(tiers) as (keyof typeof tiers)[])(
     "with a %s harness",
     (tier) => {
@@ -30329,6 +30362,23 @@ describe("saved wakes", () => {
       { occurrence: wake.occurrence, state: "completed" },
     ]);
     await first.ctx.fiber.dispose();
+  });
+
+  it("updates a saved wake notice when custody changes", async () => {
+    vi.useFakeTimers();
+    const f = await start("keyed", sharedFiles().open(), async (d) => {
+      if (await d.dispatching?.({ payload: "input" })) d.dropWake?.("refused");
+    });
+    await f.plugin.agents.wake(bot, wake, guard);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.service.snapshot().interrupted).toHaveLength(1);
+    f.native.claim.mockResolvedValue(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.service.snapshot().interrupted).toEqual([]);
+    f.native.claim.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.service.snapshot().interrupted).toHaveLength(1);
+    await f.ctx.fiber.dispose();
   });
 
   it("keeps a queued admission visible as delivered but unfinished", async () => {
@@ -31559,6 +31609,59 @@ describe("saved timer occurrences", () => {
       used: 1,
       nextDue: 1_250,
     });
+    await f.ctx.fiber.dispose();
+  });
+
+  it("cancels a saved timer reserved before Attention was hidden and shown", async () => {
+    const { store, when } = gated();
+    const f = await armed(store);
+    const saving = runnerGate();
+    when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await f.watching?.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    await showAttention(f.ctx, "two");
+    when(undefined);
+    saving.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(states(store)).resolves.toEqual(["cancelled"]);
+    expect(f.run).not.toHaveBeenCalled();
+    await f.ctx.fiber.dispose();
+  });
+
+  it("retries cancellation of a saved timer when its Interest is paused during reservation", async () => {
+    const { store, when } = gated();
+    const f = await armed(store);
+    const saving = runnerGate();
+    const pause = (paused: boolean) =>
+      f.service.save(bot, {
+        attention: {
+          "interest/default": {
+            type: "interest",
+            instructions: "Check in",
+            paused,
+          },
+        },
+      });
+    when((key) => (key.startsWith(WAKE_PREFIX) ? saving.promise : undefined));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await pause(true);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cancel = vi.fn(() => {
+      throw new Error("Disk full");
+    });
+    when((key) => {
+      if (key.endsWith(".claim")) cancel();
+    });
+    saving.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancel).toHaveBeenCalledOnce();
+    await expect(states(store)).resolves.toEqual(["prepared"]);
+    await pause(false);
+    when(undefined);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(states(store)).resolves.toEqual(["cancelled"]);
+    expect(f.run).not.toHaveBeenCalled();
     await f.ctx.fiber.dispose();
   });
 

@@ -4981,6 +4981,85 @@ describe("keyed plugin wakes", () => {
   });
 
   it.each([
+    ["start", false],
+    ["start", true],
+    ["steer", false],
+    ["steer", true],
+  ] as const)(
+    "restores notes when a %s claim is declined (keyed: %s)",
+    async (method, supportsKeyed) => {
+      peer = supportsKeyed
+        ? keyedPeer()
+        : keyedPeer({ version: 1, methods: [] });
+      const f = fixture();
+      if (method === "steer") {
+        await f.runtime.run(f.delivery("@Codex start work"));
+        await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      }
+      const wake = keyed(f);
+      const restoreNotes = vi.fn();
+      await f.runtime.run({
+        ...wake.delivery,
+        agent: {
+          ...wake.delivery.agent,
+          notes: () => ["Remember me"],
+          restoreNotes,
+        },
+        dispatching: async () => false,
+      });
+      await vi.waitFor(() => expect(restoreNotes).toHaveBeenCalledOnce());
+      expect(restoreNotes).toHaveBeenCalledWith(
+        "channel",
+        ["Remember me"],
+        root,
+      );
+      expect(wakes(f)).toHaveLength(method === "steer" ? 1 : 0);
+      f.runtime.dispose();
+    },
+  );
+
+  it("claims the saved steer input and restores only the notes it does not send", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const first = keyed(f);
+    const originalClaim = vi.fn(async () => false);
+    await f.runtime.run({
+      ...first.delivery,
+      agent: { ...first.delivery.agent, notes: () => ["old note"] },
+      dispatching: originalClaim,
+    });
+    await vi.waitFor(() =>
+      expect(first.dropWake).toHaveBeenCalledWith("unavailable"),
+    );
+
+    const retry = keyed(f);
+    const restoreNotes = vi.fn();
+    await f.runtime.run({
+      ...retry.delivery,
+      agent: {
+        ...retry.delivery.agent,
+        notes: () => ["old note", "fresh note"],
+        restoreNotes,
+      },
+    });
+    await vi.waitFor(() => expect(retry.received).toHaveBeenCalledOnce());
+    const sent = JSON.stringify(wakes(f).at(-1)?.input);
+    expect(sent).toContain("old note");
+    expect(sent).not.toContain("fresh note");
+    expect(retry.dispatching).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: sent }),
+    );
+    expect(restoreNotes).toHaveBeenCalledExactlyOnceWith(
+      "channel",
+      ["fresh note"],
+      root,
+    );
+    f.runtime.dispose();
+  });
+
+  it.each([
     ["start", "keyed plugin"],
     ["steer", "keyed plugin"],
     ["start", "unkeyed plugin"],
@@ -5373,11 +5452,20 @@ describe("keyed plugin wakes", () => {
     peer.disposition = "pending";
     const f = fixture();
     const wake = keyed(f);
-    await f.runtime.run(wake.delivery);
+    const restoreNotes = vi.fn();
+    await f.runtime.run({
+      ...wake.delivery,
+      agent: {
+        ...wake.delivery.agent,
+        notes: () => ["Already queued"],
+        restoreNotes,
+      },
+    });
     await vi.waitFor(() =>
       expect(wake.dropWake).toHaveBeenCalledWith("pending"),
     );
     expect(wake.accepted).not.toHaveBeenCalled();
+    expect(restoreNotes).not.toHaveBeenCalled();
     const bindings = JSON.parse(
       f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
     );
