@@ -1164,7 +1164,6 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     agent: Agent<Config>;
     conversation: Readonly<{ channelId: string; root?: string }>;
     resumeOnClose?(): boolean;
-    speakText?(text: string): void;
     signal: AbortSignal;
     /** Final lines only: h-tag-only agent posts; own events never trigger this agent. */
     transcript(speaker: "owner" | "agent", text: string): Promise<void>;
