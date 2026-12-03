@@ -190,9 +190,11 @@ export function soloAskMessage(
  * not have arrived. The last three leave the question in the outbox, where
  * Retry resends the same signed event, so it can't arrive twice. `dismissed`:
  * it was discarded from the outbox before the relay took it, so it is gone and
- * was never delivered. */
+ * was never delivered. `held`: a send gate kept it, and owns what becomes of
+ * it. */
 export type QuestionOutcome =
   | { status: "delivered" }
+  | { status: "held" }
   | { status: "dismissed" }
   | { status: "refused" | "not-sent" | "unconfirmed"; reason: string };
 
@@ -215,9 +217,18 @@ export function questionOutcome(
   return new Promise((resolve) => {
     let stop: (() => void) | undefined;
     let settled = false;
+    let rechecked = false;
     const inspect = () => {
       if (settled) return;
       const found = outbox.snapshot().find((entry) => entry.event.id === id);
+      // The outbox tells its listeners an entry is gone before it says the
+      // user removed it. Look once more after that has been said, so a
+      // discarded question is not read as delivered.
+      if (!found && dismissed && !dismissed() && !rechecked) {
+        rechecked = true;
+        void Promise.resolve().then(inspect);
+        return;
+      }
       // Gone from the outbox is confirmed delivery only if the user didn't
       // remove it; a removed entry counts by what was known when it went.
       const gone = found ? undefined : dismissed?.();
@@ -255,6 +266,16 @@ export type AskQueue = (
   onSend: (id: string) => void,
 ) => string | undefined;
 
+/** The question of a new chat was never sent, though the chat was made: a send
+ * gate refused it, or the send failed. Nothing of it reached the relay, so the
+ * draft it came from can take it back. `message` says why. */
+export class QuestionNotSent extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "QuestionNotSent";
+  }
+}
+
 /** What a send gate answers for a message: it keeps it, refuses it, or lets it
  * through (see `SendGate`). */
 export type AskGate = (
@@ -264,20 +285,25 @@ export type AskGate = (
 /**
  * Asks `ask.agent` in your Solo chat with it for this channel: the one an
  * earlier ask from here started, or a new one when that chat is gone,
- * archived, or no longer private to you and the agent. Each chat is one conversation, so
- * later asks from the same channel continue it. Returns the chat's id and
- * `ready`, which rejects with `ChatNotStarted` when the relay never made the
- * chat: then the chat and the question are withdrawn (see
- * `channelWrites.start`). The chat existing says nothing of the question, so
- * `delivery()` settles with the question's own outcome once the chat is ready
- * (rejecting as `ready` does). Throws, without creating or sending, when
- * nothing can be asked.
+ * archived, or no longer private to you and the agent. Each chat is one
+ * conversation, so later asks from the same channel continue it. Returns the
+ * chat's id and `ready`, which rejects with `ChatNotStarted` when the relay
+ * never made the chat. Throws, without creating or sending, when nothing can
+ * be asked.
+ *
+ * For a chat that exists the question is sent (or queued) at once. For a new
+ * chat nothing is asked or sent until the relay has made it: `delivery()`
+ * then settles with the question's own outcome, and rejects with
+ * `ChatNotStarted` when the chat was refused, or `QuestionNotSent` when the
+ * gate refused the question or it could not be sent, in which case the
+ * confirmed chat stays, empty, for the next ask to continue. Either way the
+ * gate was never shown a question for a chat that does not exist.
  *
  * `gate` sees the question as it would go out: addressed to the Solo chat it
  * is asked in (the chat's id is known before it exists), never to the source
- * channel, where nothing here may publish it. A refusal throws, creating
- * nothing. When it keeps the question (`held`), the chat is still made, so a
- * message the gate publishes later has somewhere to land, but nothing is sent.
+ * channel, where nothing here may publish it. A refusal sends nothing. When it
+ * keeps the question, nothing is sent from here; the chat is there for a
+ * message the gate publishes later to land in.
  */
 export function askInSolo(
   session: Pick<
@@ -293,7 +319,6 @@ export function askInSolo(
 ): {
   channelId: string;
   reused: boolean;
-  held: boolean;
   /** The queue holds the question behind earlier work in the chat: it is not
    * sent yet. */
   queued: boolean;
@@ -328,15 +353,12 @@ export function askInSolo(
     // and holds its first message until that is done.
     ...(ask.agent.own ? { admins: [ask.agent.pubkey] } : {}),
   };
-  // A gate that keeps the question owns it for good: there is no taking it
-  // back. So everything that can stop the chat from starting (a full outbox,
-  // a closed connection, a name the relay won't take) is checked before the
-  // gate is asked, and a failure throws with nothing handed over and the
-  // draft kept.
-  // The question goes out right behind the chat's create, so both are
-  // admitted together or the ask stops here: with room for only one, the chat
-  // would be made and the question refused, leaving an empty chat beside an
-  // error and a kept draft.
+  // Everything that can stop the chat from starting (a full outbox, a closed
+  // connection, a name the relay won't take) is checked before anything is
+  // made or the gate is asked, so a failure throws with nothing handed over
+  // and the draft kept. The question's admission is checked with it: with
+  // room for the chat's create but not for the question, the chat would be
+  // made and the question refused, leaving an empty chat beside an error.
   if (!existing)
     session.channelWrites.canStart(
       channelId,
@@ -363,7 +385,7 @@ export function askInSolo(
     throw new Error(
       "This chat couldn’t be saved on this device. Your draft is kept.",
     );
-  const answer = gate?.({
+  const message: OutgoingMessage = {
     channelId,
     text,
     recipients: [ask.agent.pubkey],
@@ -371,22 +393,52 @@ export function askInSolo(
     attachments: [],
     picks,
     ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
-  });
-  if (answer && answer !== true) {
-    if (!existing && !label) writeView(session.scope, key, null);
-    throw new Error(answer.refuse);
-  }
-  // A gate that keeps the question does not stop the chat: the private Solo
-  // chat is still created (below) while the plugin holds the question, so a
-  // message the gate publishes later has somewhere to land. Nothing is sent
-  // from here. If the relay then refuses the chat, the chat is withdrawn and
-  // the composer gives the question back to its draft (or keeps it beside
-  // the draft), exactly as for an ordinary ask; a retry asks again.
-  const held = answer === true;
-  let ready = Promise.resolve();
+  };
+  const consult = () => {
+    try {
+      return gate?.(message);
+    } catch (error) {
+      return {
+        refuse: error instanceof Error ? error.message : "Not sent.",
+      };
+    }
+  };
+  // Watched from the moment the question exists: a question the outbox no
+  // longer holds would otherwise read as delivered.
+  const follow = (question: string) => {
+    let discarded: OutgoingEvent | undefined;
+    const stop = session.outbox?.observeDismiss((item) => {
+      if (item.event.id !== question) return;
+      discarded = item;
+      stop?.();
+    });
+    return () =>
+      questionOutcome(session.outbox, question, () => discarded).finally(() =>
+        stop?.(),
+      );
+  };
+  const sendNow = () =>
+    signMessageTokens(ask.tokens ?? [], () =>
+      ask.pick
+        ? session.messages.send(
+            channelId,
+            text,
+            [ask.agent.pubkey],
+            [],
+            undefined,
+            [],
+            picks,
+          )
+        : session.messages.send(channelId, text, [ask.agent.pubkey]),
+    );
   if (!existing) {
-    // The chat lists at once and the question goes out behind its create.
-    ({ ready } = session.channelWrites.start(
+    // The chat lists at once. Only once the relay has made it is the gate
+    // shown the question, so a plugin that keeps it is never left holding a
+    // message for a chat that was refused, and a chat that was never made
+    // costs nothing but the question going back to its draft. If the gate
+    // then refuses, the confirmed chat stays, empty and private to the agent
+    // and you: the next ask from this channel continues it.
+    const { ready } = session.channelWrites.start(
       channelId,
       chatName,
       [ask.agent.pubkey],
@@ -395,89 +447,77 @@ export function askInSolo(
       true,
       undefined,
       chatOptions,
-    ));
-  }
-  if (held)
+    );
+    const delivered = ready.then(async (): Promise<QuestionOutcome> => {
+      try {
+        const answer = consult();
+        if (answer && answer !== true) throw new Error(answer.refuse);
+        // A gate that keeps the question owns it, and publishes it into the
+        // confirmed chat itself.
+        if (answer === true) return { status: "held" };
+        return await follow(sendNow())();
+      } catch (error) {
+        throw new QuestionNotSent(
+          error instanceof Error ? error.message : "The question wasn’t sent.",
+        );
+      }
+    });
+    // The caller reads the outcome from `delivery()`.
+    void delivered.catch(() => {});
     return {
       channelId,
-      reused: !!existing,
-      held,
+      reused: false,
       queued: false,
       ready,
-      delivery: () =>
-        ready.then(() => ({ status: "delivered" }) as QuestionOutcome),
+      delivery: () => delivered,
     };
-  // Watched from the moment the question exists, not from when the chat is
-  // ready: a question that fails while its chat is still starting can be
-  // discarded before then, and a question the outbox no longer holds would
-  // otherwise read as delivered.
-  const follow = (question: string) => {
-    let discarded: OutgoingEvent | undefined;
-    const stop = session.outbox?.observeDismiss((item) => {
-      if (item.event.id !== question) return;
-      discarded = item;
-      stop?.();
-    });
-    void ready.catch(() => stop?.());
+  }
+  // A chat that already exists was confirmed by an earlier ask, so the gate
+  // sees the question now: a refusal throws, creating and sending nothing.
+  const answer = consult();
+  if (answer && answer !== true) throw new Error(answer.refuse);
+  if (answer === true)
     return {
-      outcome: () =>
-        ready
-          .then(() =>
-            questionOutcome(session.outbox, question, () => discarded),
-          )
-          .finally(() => stop?.()),
+      channelId,
+      reused: true,
+      queued: false,
+      ready: Promise.resolve(),
+      delivery: () => Promise.resolve({ status: "held" }),
     };
-  };
-  // A chat that already exists may have follow-ups queued, or an agent still
-  // working: the question joins that queue, behind them, as any send to the
-  // chat does.
+  // The chat may have follow-ups queued, or an agent still working: the
+  // question joins that queue, behind them, as any send to the chat does.
   let sentLater: ((id: string) => void) | undefined;
   const later = new Promise<string>((resolve) => (sentLater = resolve));
-  const question =
-    existing && queue
-      ? queue(
-          {
-            channelId,
-            text,
-            recipients: [ask.agent.pubkey],
-            attachments: [],
-            references: [],
-            picks,
-            ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
-          },
-          (id) => sentLater?.(id),
-        )
-      : signMessageTokens(ask.tokens ?? [], () =>
-          ask.pick
-            ? session.messages.send(
-                channelId,
-                text,
-                [ask.agent.pubkey],
-                [],
-                undefined,
-                [],
-                picks,
-              )
-            : session.messages.send(channelId, text, [ask.agent.pubkey]),
-        );
+  const question = queue
+    ? queue(
+        {
+          channelId,
+          text,
+          recipients: [ask.agent.pubkey],
+          attachments: [],
+          references: [],
+          picks,
+          ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
+        },
+        (id) => sentLater?.(id),
+      )
+    : sendNow();
   if (question === undefined)
     return {
       channelId,
       reused: true,
-      held,
       queued: true,
-      ready,
+      ready: Promise.resolve(),
       // Settles once the queue has published the question and the relay has
       // answered it; never, when it is removed from the queue first.
-      delivery: () => later.then((id) => follow(id).outcome()),
+      delivery: () => later.then((id) => follow(id)()),
     };
-  const watching = follow(question);
+  const outcome = follow(question);
   return {
     channelId,
-    reused: !!existing,
-    held,
+    reused: true,
     queued: false,
-    ready,
-    delivery: () => watching.outcome(),
+    ready: Promise.resolve(),
+    delivery: () => outcome(),
   };
 }

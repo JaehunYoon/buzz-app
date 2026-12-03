@@ -237,7 +237,7 @@ import {
   type UnheardAgent,
 } from "./useGuestAgentMentions";
 import { guestKeys, useChannelRoles } from "../channel-members/guests";
-import { askInSolo } from "./solo-ask";
+import { askInSolo, QuestionNotSent } from "./solo-ask";
 import { ChatNotStarted } from "../relay/channel-writes";
 import {
   carryHeldDraft,
@@ -4214,7 +4214,7 @@ function Composer({
               void asked.delivery().then(
                 (outcome) => {
                   // A gate that kept it owns what becomes of it.
-                  if (asked.held) return;
+                  if (outcome.status === "held") return;
                   // Discarded from the outbox by the user before the relay took
                   // it: nothing was delivered, so nothing is confirmed, and
                   // there is nothing left to retry.
@@ -4237,8 +4237,20 @@ function Composer({
                     );
                 },
                 (reason: unknown) => {
-                  if (!(reason instanceof ChatNotStarted)) return;
-                  const failed = `Couldn’t start your Solo chat with ${agent.name}, so the question wasn’t sent.`;
+                  // The relay never made the chat, or it did and the gate
+                  // refused the question or it could not be sent: either way
+                  // nothing of it was sent, and it goes back to the draft.
+                  if (
+                    !(
+                      reason instanceof ChatNotStarted ||
+                      reason instanceof QuestionNotSent
+                    )
+                  )
+                    return;
+                  const failed =
+                    reason instanceof QuestionNotSent
+                      ? `Your question to ${agent.name} wasn’t sent: ${reason.message}`
+                      : `Couldn’t start your Solo chat with ${agent.name}, so the question wasn’t sent.`;
                   // The community was left while this was pending: its draft,
                   // files and kept questions are gone, and what was asked in
                   // it is not brought back, here or beside a draft.

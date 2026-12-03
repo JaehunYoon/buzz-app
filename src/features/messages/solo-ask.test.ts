@@ -8,6 +8,7 @@ import type { ComposerToken } from "./composer-token";
 import {
   type AskGate,
   askInSolo,
+  QuestionNotSent,
   soloAskMessage,
   soloAskName,
   type SoloAsk,
@@ -123,10 +124,14 @@ it("names the chat <channel>-ask-<agent>, lowercase and hyphenated", () => {
   );
 });
 
-it("starts one Solo chat for the first ask from a channel, and continues it for the next", () => {
+it("starts one Solo chat for the first ask from a channel, and continues it for the next", async () => {
   const f = fakeSession();
   const first = askInSolo(f.session, ask());
   expect(first.reused).toBe(false);
+  // The question follows once the relay has made the chat.
+  expect(f.send).not.toHaveBeenCalled();
+  await first.ready;
+  expect(f.send).toHaveBeenCalledOnce();
   expect(f.start).toHaveBeenCalledExactlyOnceWith(
     first.channelId,
     "buzz-team-ask-bestie",
@@ -272,6 +277,8 @@ it("waits on a chat this device is still starting, then continues it", async () 
     ready: () => new Promise<void>((resolve) => (release = resolve)),
   });
   const first = askInSolo(f.session, ask());
+  // Nothing is sent until the relay has made the chat.
+  expect(f.send).not.toHaveBeenCalled();
   // Listed before the relay confirms it: pending, no visibility yet.
   const { visibility: _visibility, ...listed } = f
     .channels[0] as ChannelSummary;
@@ -281,13 +288,14 @@ it("waits on a chat this device is still starting, then continues it", async () 
   expect(() => askInSolo(f.session, ask({ question: "And Friday?" }))).toThrow(
     "Your Solo chat with Bestie is still starting. Ask again once it’s ready. Your draft is kept.",
   );
-  expect(f.send).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
   f.channels.splice(0, 1, {
     ...listed,
     visibility: "private",
   } as ChannelSummary);
   release();
   await first.ready;
+  expect(f.send).toHaveBeenCalledOnce();
   // Once started, the next ask continues it.
   const second = askInSolo(f.session, ask({ question: "And Friday?" }));
   expect(second).toMatchObject({ channelId: first.channelId, reused: true });
@@ -295,43 +303,48 @@ it("waits on a chat this device is still starting, then continues it", async () 
   expect(f.send).toHaveBeenCalledTimes(2);
 });
 
-it("reports a chat the relay never made, and sends nothing behind it", async () => {
+it("reports a chat the relay never made, and shows a gate and sends nothing", async () => {
   let refuse = (): void => {};
   const refused = new ChatNotStarted("refused");
   const f = fakeSession({
     ready: () =>
       new Promise<void>((_, reject) => (refuse = () => reject(refused))),
   });
-  const first = askInSolo(f.session, ask());
+  const gate = vi.fn<AskGate>(() => false);
+  const first = askInSolo(f.session, ask(), gate);
   expect(() => askInSolo(f.session, ask())).toThrow("still starting");
   refuse();
   await expect(first.ready).rejects.toBe(refused);
-  expect(f.send).toHaveBeenCalledOnce();
+  await expect(first.delivery()).rejects.toBe(refused);
+  // The gate was never shown a question for a chat that was never made.
+  expect(gate).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
 });
 
-it("signs the question's chips, as an ordinary send does", () => {
+it("signs the question's chips, as an ordinary send does", async () => {
   const f = fakeSession();
   const tokens: ComposerToken[] = [
     { kind: "skill", id: "review", label: "review", target: agent },
     { kind: "folder", id: "/work/launch", label: "launch" },
   ];
-  askInSolo(f.session, ask({ tokens }));
+  await askInSolo(f.session, ask({ tokens })).ready;
   const [tag] = (f.send.mock.results[0]?.value ?? []) as string[][];
   expect(tag?.[0]).toBe("buzz-tokens-v1");
   expect(JSON.parse(tag?.[1] ?? "[]")).toEqual(tokens);
   // A question without chips signs none.
-  askInSolo(f.session, ask());
+  await askInSolo(f.session, ask()).ready;
   expect(f.send.mock.results[1]?.value).toEqual([]);
 });
 
-it("sends the model and effort chosen for the agent, as an ordinary send does", () => {
+it("sends the model and effort chosen for the agent, as an ordinary send does", async () => {
   const f = fakeSession();
-  askInSolo(f.session, ask({ pick: { model: "opus", effort: "high" } }));
+  await askInSolo(f.session, ask({ pick: { model: "opus", effort: "high" } }))
+    .ready;
   expect(f.send.mock.lastCall?.[6]).toEqual({
     [agent]: { model: "opus", effort: "high" },
   });
   // Without a choice the agent runs with its defaults.
-  askInSolo(f.session, ask());
+  await askInSolo(f.session, ask()).ready;
   expect(f.send.mock.lastCall).toHaveLength(3);
 });
 
@@ -392,11 +405,13 @@ it("makes an agent the viewer owns an Admin of the chat, as any Solo chat they s
   expect(f.start.mock.lastCall?.[6]).not.toHaveProperty("admins");
 });
 
-it("shows a gate the question addressed to the chat it is asked in, and sends nothing for one that keeps it", () => {
+it("shows a gate the question addressed to the chat once the relay has made it, and sends nothing for one that keeps it", async () => {
   const f = fakeSession();
   const hold = vi.fn<AskGate>(() => true);
   const kept = askInSolo(f.session, ask({ threadRootId: root }), hold);
-  expect(kept.held).toBe(true);
+  // Not before the chat exists.
+  expect(hold).not.toHaveBeenCalled();
+  await expect(kept.delivery()).resolves.toEqual({ status: "held" });
   expect(hold).toHaveBeenCalledOnce();
   expect(hold.mock.calls[0]?.[0]).toMatchObject({
     channelId: kept.channelId,
@@ -415,19 +430,35 @@ it("shows a gate the question addressed to the chat it is asked in, and sends no
   expect(askInSolo(f.session, ask()).channelId).toBe(kept.channelId);
 });
 
-it("creates and sends nothing when a gate refuses the question, and forgets a chat it saved only on this device", () => {
+it("sends nothing when a gate refuses a question for a new chat, and keeps the empty chat for the next ask", async () => {
   const f = fakeSession();
-  expect(() =>
-    askInSolo(f.session, ask({ channelId: "Legacy Room" }), () => ({
+  const refused = askInSolo(
+    f.session,
+    ask({ channelId: "Legacy Room" }),
+    () => ({
       refuse: "No secrets.",
-    })),
-  ).toThrow("No secrets.");
-  expect(f.start).not.toHaveBeenCalled();
-  expect(f.send).not.toHaveBeenCalled();
-  expect(askInSolo(f.session, ask({ channelId: "Legacy Room" })).reused).toBe(
-    false,
+    }),
   );
+  // The chat is made first; the gate refuses only once it exists.
   expect(f.start).toHaveBeenCalledOnce();
+  await expect(refused.delivery()).rejects.toThrow(QuestionNotSent);
+  await expect(refused.delivery()).rejects.toThrow("No secrets.");
+  expect(f.send).not.toHaveBeenCalled();
+  // The confirmed chat stays, empty and private, and the next ask continues it.
+  const next = askInSolo(f.session, ask({ channelId: "Legacy Room" }));
+  expect(next).toMatchObject({ reused: true, channelId: refused.channelId });
+  expect(f.start).toHaveBeenCalledOnce();
+});
+
+it("throws at once when a gate refuses a question for a chat that already exists, creating and sending nothing", async () => {
+  const f = fakeSession();
+  await askInSolo(f.session, ask()).ready;
+  f.send.mockClear();
+  expect(() =>
+    askInSolo(f.session, ask(), () => ({ refuse: "No secrets." })),
+  ).toThrow("No secrets.");
+  expect(f.start).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
 });
 
 it.each(["saving", "unconfirmed"] as const)(
@@ -455,7 +486,7 @@ it.each(["saving", "unconfirmed"] as const)(
   },
 );
 
-it("asks a gate for nothing when the chat can't be started, so no question is stranded with it", () => {
+it("asks a gate for nothing when the chat can't be started, so no question is stranded with it", async () => {
   const f = fakeSession();
   // A full outbox: starting the chat would throw after a gate had kept the
   // question, leaving it addressed to a chat that was never made.
@@ -475,7 +506,8 @@ it("asks a gate for nothing when the chat can't be started, so no question is st
   // one chat and the gate keeps the question once.
   f.canStart.mockImplementation(() => {});
   const kept = askInSolo(f.session, ask({ channelId: "Legacy Room" }), gate);
-  expect(kept).toMatchObject({ held: true, reused: false });
+  expect(kept.reused).toBe(false);
+  await expect(kept.delivery()).resolves.toEqual({ status: "held" });
   expect(gate).toHaveBeenCalledOnce();
   expect(f.start).toHaveBeenCalledOnce();
 });
@@ -542,7 +574,7 @@ it("settles a question's delivery only once the relay took it, not when its chat
   await vi.waitFor(() => expect(outcome).toEqual({ status: "delivered" }));
 });
 
-it("doesn't call a question discarded before its chat was ready delivered", async () => {
+it("doesn't call a question discarded after it was sent to a new chat delivered", async () => {
   let release = (): void => {};
   const f = fakeSession({
     ready: () => new Promise<void>((resolve) => (release = resolve)),
@@ -551,10 +583,14 @@ it("doesn't call a question discarded before its chat was ready delivered", asyn
   Object.assign(f.session, { outbox: wire.outbox });
   f.send.mockImplementation(() => "question" as unknown as string[][]);
   const asked = askInSolo(f.session, ask());
-  // It fails to sign while the chat is still starting, and is discarded.
-  wire.set([queuedQuestion("failed", { error: "The signer is unavailable." })]);
-  wire.dismiss("question");
+  // The question is on the wire only once the chat is ready; it fails to
+  // sign there, and is discarded.
+  wire.set([queuedQuestion("sending")]);
   release();
+  await asked.ready;
+  // The user discards it while it is still waiting; the outbox tells its
+  // listeners the entry is gone before it says who removed it.
+  wire.dismiss("question");
   await expect(asked.delivery()).resolves.toEqual({ status: "dismissed" });
   // A question delivered and then removed was still delivered.
   const g = fakeSession();
@@ -563,6 +599,7 @@ it("doesn't call a question discarded before its chat was ready delivered", asyn
   g.send.mockImplementation(() => "question" as unknown as string[][]);
   other.set([queuedQuestion("accepted")]);
   const sent = askInSolo(g.session, ask());
+  await sent.ready;
   other.dismiss("question");
   await expect(sent.delivery()).resolves.toEqual({ status: "delivered" });
 });

@@ -3762,14 +3762,9 @@ it("adds nobody to the channel for a draft another window replaced while the dia
   expect(w.h.publish.mock.calls.map(([event]) => event.kind)).not.toContain(9);
 });
 
-it("confirms no 'Asked' for a question discarded before its chat was ready", async () => {
-  const create = deferred<void>();
-  const w = await mountViewingOnlyHoney({
-    publish: async (event) => {
-      if (event.kind === 9007) await create.promise;
-    },
-  });
-  // The question can't be signed while its chat is still being made.
+it("confirms no 'Asked' for a question discarded from the outbox before the relay took it", async () => {
+  const w = await mountViewingOnlyHoney();
+  // The question can't be signed.
   const sign = w.h.sign.getMockImplementation();
   w.h.sign.mockImplementation(async (template) => {
     if (template.kind === 9) throw new Error("The signer is unavailable.");
@@ -3782,8 +3777,7 @@ it("confirms no 'Asked' for a question discarded before its chat was ready", asy
     w.h.owner.session.outbox?.dismiss(w.question()?.event.id as string),
   );
   expect(w.question()).toBeUndefined();
-  // The chat is made; nothing ever reached the relay.
-  await act(async () => create.resolve());
+  // The chat was made; nothing ever reached the relay.
   await act(async () => {});
   expect(screen.queryByText(/^Asked Honey/)).toBeNull();
   expect(w.h.publish.mock.calls.some(([e]) => e.kind === 9)).toBe(false);
@@ -3973,22 +3967,27 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(posted[0]?.content).toContain("are we still on for Thursday?");
   });
 
-  it("keeps the draft, with the reason, when a gate refuses it: no chat, no question", async () => {
+  it("makes the chat before asking a gate, and gives the question back to the draft when the gate refuses it", async () => {
     const hold = vi.fn<SendGate["hold"]>(() => ({
       refuse: "Messages with secrets can’t be sent.",
     }));
     const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
     await w.ask("are we still on for Thursday?");
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Messages with secrets can’t be sent.",
+    // The chat is made first; only then does the gate see the question.
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    await waitFor(() => expect(created(w)).toBe(1));
+    expect(
+      (await screen.findAllByText(/Messages with secrets can’t be sent\./))[0],
+    ).toBeVisible();
+    // The question is recoverable: back in the draft, and sent nowhere.
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
     );
-    expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
     expect(localStorage.getItem(w.draftStorageKey)).toContain(
       "are we still on for Thursday?",
     );
-    await act(async () => {});
-    expect(created(w)).toBe(0);
     expect(questions(w)).toEqual([]);
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
   });
 
   it("asks once, in one new chat, when the gates let it through", async () => {
@@ -4004,10 +4003,15 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(questions(w)).toHaveLength(1);
   });
 
-  it("makes the private Solo chat while a plugin holds the question; if the relay refuses the chat the question comes back to the draft, and a retry sends it once", async () => {
-    // The first ask is kept by the plugin; the retry is let through.
-    let asks = 0;
-    const hold = vi.fn<SendGate["hold"]>(() => ++asks === 1);
+  it("asks a gate only once the relay has made the chat: a refused chat gives it nothing, and a retry's held question lands once in the confirmed chat", async () => {
+    // The plugin keeps every question it is shown, and publishes it later.
+    const kept: OutgoingMessage[] = [];
+    let from: RelaySession | undefined;
+    const hold = vi.fn<SendGate["hold"]>((message, session) => {
+      kept.push(message);
+      from = session;
+      return true;
+    });
     const refusal = deferred<void>();
     let creates = 0;
     const w = await mountViewingOnlyHoney({
@@ -4019,35 +4023,50 @@ describe("a Solo ask and the composer's send gates", () => {
       },
     });
     await w.ask("are we still on for Thursday?");
-    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
-    // Held, yet the private chat is still being made, so what the plugin
-    // publishes later has somewhere to land. Nothing is sent from here.
     await waitFor(() => expect(created(w)).toBe(1));
+    // The chat is not confirmed: the plugin has been shown nothing, and
+    // nothing is sent.
+    await act(async () => {});
+    expect(hold).not.toHaveBeenCalled();
     expect(questions(w)).toEqual([]);
     await act(async () => refusal.resolve());
-    // The chat was refused and withdrawn: the question is not lost.
+    // The chat was refused and withdrawn: the question is not lost, and the
+    // plugin never saw a copy of it.
     await screen.findAllByText(/so the question wasn’t sent\./);
     await waitFor(() =>
       expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
     );
+    expect(hold).not.toHaveBeenCalled();
     expect(screen.queryByText(/^Asked Honey/)).toBeNull();
-    // Asking again starts a new chat and sends the question exactly once.
+    // Asking again starts a new chat; once the relay has it, the plugin is
+    // shown the question and keeps it.
     fireEvent.click(w.h.send());
     await w.choose();
-    await waitFor(() => expect(questions(w)).toHaveLength(1));
-    expect(
-      await screen.findByText("Asked Honey in your Solo chat from #General."),
-    ).toBeVisible();
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
     expect(created(w)).toBe(2);
-    const published = w.h.publish.mock.calls
+    const [message] = kept;
+    const confirmed = w.h.sign.mock.calls
       .map(([event]) => event)
-      .filter(
-        (event) =>
-          event.kind === 9 &&
-          !event.tags.some(([t, v]) => t === "h" && v === "channel"),
-      );
-    expect(published).toHaveLength(1);
-    expect(published[0]?.content).toContain("are we still on for Thursday?");
+      .filter((event) => event.kind === 9007)
+      .at(-1)
+      ?.tags.find(([name]) => name === "h")?.[1];
+    expect(message?.channelId).toBe(confirmed);
+    expect(questions(w)).toEqual([]);
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    // The plugin publishes what it kept: exactly one question reaches the
+    // confirmed chat, and none the refused one.
+    await publishOutgoing(from as RelaySession, message as OutgoingMessage);
+    const published = () =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter(
+          (event) =>
+            event.kind === 9 &&
+            !event.tags.some(([t, v]) => t === "h" && v === "channel"),
+        );
+    await waitFor(() => expect(published()).toHaveLength(1));
+    expect(published()[0]?.tags).toContainEqual(["h", confirmed]);
+    expect(published()[0]?.content).toContain("are we still on for Thursday?");
   });
 
   it("hands a gate the question as sent: with its video time and thread link, but no thread of its own", async () => {
@@ -4323,10 +4342,10 @@ describe("a Solo question the relay refused to start a chat for", () => {
       );
     await w.ask("are we still on for Thursday?");
     await waitFor(() => expect(w.h.input()).toHaveValue(""));
-    // Its chat is still pending: a refusal would withdraw the question, and
-    // an agent that already acted on it could not be taken back.
+    // Its chat is still pending: nothing is signed or sent until the relay
+    // has made it, so an agent that acted on it could never be taken back.
     await act(async () => {});
-    expect(w.question()).toBeDefined();
+    expect(w.question()).toBeUndefined();
     expect(hearsQuestion()).toBe(false);
     await act(async () => relay.refuse());
     await screen.findAllByText(/so the question wasn’t sent\./);
@@ -4547,7 +4566,7 @@ describe("a Solo question the relay refused to start a chat for", () => {
       );
       fireEvent.click(w.h.send());
       await w.choose();
-      await waitFor(() => expect(w.question()).toBeDefined());
+      await waitFor(() => expect(w.h.sign).toHaveBeenCalled());
       await act(async () => relay.refuse());
       await screen.findAllByText(/so the question wasn’t sent\./);
       // Storage still holds the older draft, which never had the question: it
