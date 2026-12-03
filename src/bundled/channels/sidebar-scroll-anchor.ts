@@ -182,6 +182,7 @@ function capturePointerRows(
               offset: layoutTop(row, row.getBoundingClientRect()) - top,
               fallback: false,
               hovered: row === hit,
+              ...(row === hit ? { painted: rect.top - top } : {}),
             },
           ]
         : [],
@@ -268,7 +269,10 @@ export function sidebarScrollAnchor(
     offset: number;
     fallback: boolean;
     hovered?: boolean;
+    /** Where the hovered row is painted, which differs from its slot in a slide. */
+    painted?: number;
   }[] = [];
+  let slideFrame = 0;
   let inputFrame = 0;
   let pointerDown = false;
   let pointer: { x: number; y: number } | undefined;
@@ -451,6 +455,13 @@ export function sidebarScrollAnchor(
     }
   }
 
+  function followSlide() {
+    slideFrame ||= requestAnimationFrame(() => {
+      slideFrame = 0;
+      refresh();
+    });
+  }
+
   function refresh(slideSettled = false) {
     const current = viewport.scrollTop;
     // A browser can move the scrollport during the DOM commit. Treat that
@@ -460,7 +471,7 @@ export function sidebarScrollAnchor(
       const top = viewport.getBoundingClientRect().top;
       const bottom = top + viewport.clientHeight;
       const positions = anchors.flatMap(
-        ({ row, offset, fallback, hovered }) => {
+        ({ row, offset, fallback, hovered, painted }) => {
           // Motion can retain a removed row as an inert element during its exit.
           if (!viewport.contains(row) || row.closest("[inert]")) return [];
           const rect = row.getBoundingClientRect();
@@ -469,6 +480,10 @@ export function sidebarScrollAnchor(
             ? [
                 {
                   shift: rowTop - top - offset,
+                  // A sliding row is painted away from its slot.
+                  paintedShift:
+                    painted === undefined ? 0 : rect.top - top - painted,
+                  sliding: rect.top !== rowTop,
                   offset,
                   rowTop,
                   height: rect.height,
@@ -490,10 +505,15 @@ export function sidebarScrollAnchor(
       if (
         current === scrollTop &&
         positions.length === anchors.length &&
-        positions.every(({ shift }) => Math.abs(shift) < 0.5)
+        positions.every(
+          ({ shift, paintedShift }) =>
+            Math.abs(shift) < 0.5 && Math.abs(paintedShift) < 0.5,
+        )
       ) {
         // Painted rows can overlap during a slide and hide other candidates.
-        if (slideSettled) capture();
+        if (positions.some(({ hovered, sliding }) => hovered && sliding))
+          followSlide();
+        else if (slideSettled) capture();
         return;
       }
       // A change above the pointer can push its lower neighbor out of view.
@@ -528,9 +548,11 @@ export function sidebarScrollAnchor(
           const gap = Math.abs(other.offset - held.offset) - upper.height;
           return Math.abs(held.shift) <= other.height + gap + 0.5;
         });
+      // Team paints a moved row at its old place and slides it to its new
+      // slot. Follow the painted row, so the pointer stays on it all the way.
       const shift =
         held && follow
-          ? held.shift
+          ? held.paintedShift
           : shifts.length === 3
             ? shifts.sort((a, b) => a - b)[1]
             : shifts.sort(
@@ -539,6 +561,16 @@ export function sidebarScrollAnchor(
               )[0];
       if (shift && Math.abs(shift + browserShift) >= 0.5)
         adjust(current + shift);
+      if (held && follow && held.sliding) {
+        // Rows cross each other in a slide, so a new hit test could find the
+        // other row. Keep the samples and follow the slide frame by frame.
+        scrollTop = viewport.scrollTop;
+        for (const anchor of anchors)
+          anchor.offset =
+            layoutTop(anchor.row, anchor.row.getBoundingClientRect()) - top;
+        followSlide();
+        return;
+      }
     }
     capture();
   }
@@ -546,6 +578,7 @@ export function sidebarScrollAnchor(
   function dispose() {
     cancelAnimationFrame(inputFrame);
     cancelAnimationFrame(pointerFrame);
+    cancelAnimationFrame(slideFrame);
     events.abort();
   }
 

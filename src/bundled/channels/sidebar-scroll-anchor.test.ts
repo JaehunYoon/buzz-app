@@ -417,6 +417,109 @@ it("follows a hovered last row that changes places with the row above it", () =>
   anchor.dispose();
 });
 
+it("keeps the painted hovered row under the pointer while it slides to its new slot", () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  let scrollTop = 200;
+  Object.defineProperties(viewport, {
+    scrollTop: {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    },
+    clientHeight: { get: () => 400 },
+    getBoundingClientRect: { value: () => rect(0, 400) },
+  });
+  // Team rows: 28 px at a 30 px pitch. After the swap, each of the two rows
+  // is painted `slide` px from its new slot, back at its old place.
+  let swapped = false;
+  let slide = 0;
+  const rows: HTMLElement[] = [];
+  for (let i = 0; i < 20; i++) {
+    const row = document.createElement("button");
+    row.dataset.variant = "row";
+    Object.defineProperty(row, "getBoundingClientRect", {
+      value: () => {
+        const slot = !swapped || i < 18 ? i : i === 18 ? 19 : 18;
+        const painted = i === 19 ? slide : i === 18 ? -slide : 0;
+        return rect(slot * 30 - scrollTop + painted, 28);
+      },
+    });
+    viewport.append(row);
+    rows.push(row);
+  }
+  const hovered = rows[19] as HTMLElement;
+  const other = rows[18] as HTMLElement;
+  vi.stubGlobal(
+    "DOMMatrixReadOnly",
+    class {
+      m42: number;
+      constructor(transform: string) {
+        this.m42 = Number(
+          /translateY\((-?[\d.]+)px\)/.exec(transform)?.[1] ?? 0,
+        );
+      }
+    },
+  );
+  const computed = vi
+    .spyOn(window, "getComputedStyle")
+    .mockImplementation(
+      (el) =>
+        ({
+          transform: (el as HTMLElement).style.transform,
+        }) as CSSStyleDeclaration,
+    );
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+    frames.push(frame),
+  );
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const frame = () => {
+    for (const run of frames.splice(0)) run(0);
+  };
+  const adjustments: number[] = [];
+  const anchor = sidebarScrollAnchor(viewport, (next) => {
+    adjustments.push(next);
+    scrollTop = next;
+  });
+  viewport.dispatchEvent(
+    Object.assign(
+      new MouseEvent("pointermove", { clientX: 120, clientY: 380 }),
+      { pointerType: "mouse" },
+    ),
+  );
+  anchor.capture();
+  frame();
+  const paint = (px: number) => {
+    slide = px;
+    for (const [row, by] of [
+      [hovered, px],
+      [other, -px],
+    ] as const) {
+      if (px) row.dataset.moving = "";
+      else delete row.dataset.moving;
+      row.style.transform = px ? `translateY(${by}px)` : "";
+    }
+  };
+  swapped = true;
+  viewport.insertBefore(hovered, other);
+  paint(30);
+  anchor.refresh();
+  expect(hovered.getBoundingClientRect().top).toBe(370);
+  paint(15);
+  frame();
+  expect(hovered.getBoundingClientRect().top).toBe(370);
+  paint(0);
+  frame();
+  expect(hovered.getBoundingClientRect().top).toBe(370);
+  anchor.refresh(true);
+  expect(adjustments).toEqual([185, 170]);
+  anchor.dispose();
+  computed.mockRestore();
+  vi.unstubAllGlobals();
+});
+
 it("holds a subtask inside an expanded task, not the task around it", () => {
   const viewport = document.createElement("div");
   document.body.append(viewport);

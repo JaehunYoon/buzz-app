@@ -439,6 +439,73 @@ test("a wheel scroll during a row slide stays put through the next reorder", asy
   );
 });
 
+test("a resting pointer stays on its Team row while the row slides to a new slot", async ({
+  page,
+}) => {
+  await open(page);
+  await update(page, { mounted: true, anchored: true, animated: true });
+  const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
+  const held = sidebar.locator('[data-row="6"]');
+  await expect(held).toBeAttached();
+  await sidebar.evaluate((viewport) => {
+    viewport.scrollTop = 160;
+  });
+  await settle(page);
+  const box = await held.boundingBox();
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(point.x, point.y);
+  await settle(page);
+  const under = () =>
+    page.evaluate(
+      ({ x, y }) =>
+        document
+          .elementFromPoint(x, y)
+          ?.closest("[data-row]")
+          ?.getAttribute("data-row"),
+      point,
+    );
+  const top = () => held.evaluate((row) => row.getBoundingClientRect().top);
+  expect(await under()).toBe("6");
+
+  // The row changes places with the row above it. Hold both slides halfway.
+  await sidebar.evaluate((viewport) => {
+    const observer = new MutationObserver(() => {
+      const moving = [...viewport.querySelectorAll("[data-moving]")];
+      if (!moving.length) return;
+      observer.disconnect();
+      for (const row of moving) {
+        for (const slide of row.getAnimations()) {
+          slide.pause();
+          slide.currentTime = 70;
+        }
+      }
+    });
+    observer.observe(viewport, {
+      subtree: true,
+      attributeFilter: ["data-moving"],
+    });
+    const rows = window.sidebar.rows(50);
+    rows.splice(5, 2, 6, 5);
+    window.sidebar.update({ rows });
+  });
+  const moving = sidebar.locator("[data-moving]");
+  await expect(moving).toHaveCount(2);
+  await settle(page);
+  expect(await under()).toBe("6");
+  expect(Math.abs((await top()) - box.y)).toBeLessThan(1);
+
+  await sidebar.evaluate((viewport) => {
+    for (const row of viewport.querySelectorAll("[data-moving]")) {
+      for (const slide of row.getAnimations()) slide.finish();
+    }
+  });
+  await expect(moving).toHaveCount(0);
+  await settle(page);
+  await expect(sidebar.locator("[data-row]").nth(5)).toHaveText("Row 6");
+  expect(await under()).toBe("6");
+  expect(Math.abs((await top()) - box.y)).toBeLessThan(1);
+});
+
 test("a user scroll before contributed rows arrive cancels their reveal", async ({
   page,
 }) => {
