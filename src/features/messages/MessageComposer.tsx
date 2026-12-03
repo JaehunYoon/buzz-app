@@ -329,6 +329,35 @@ function notifyRecovered(
   for (const listener of recoveryListeners.get(session)?.get(key) ?? [])
     listener(recovered);
 }
+/** A question a refused Solo chat could not give back to its draft, because
+ * the draft holds something newer. It stays with that draft's key for this
+ * session, so leaving and coming back finds it, until it is put back, copied
+ * or discarded. */
+type KeptQuestion = { id: string; agent: string; draft: MentionDraft };
+const noKept: readonly KeptQuestion[] = [];
+const keptQuestions = new WeakMap<
+  ComposerSession,
+  { byKey: Map<string, readonly KeptQuestion[]>; listeners: Set<() => void> }
+>();
+function keptFor(session: ComposerSession) {
+  let kept = keptQuestions.get(session);
+  if (!kept) {
+    kept = { byKey: new Map(), listeners: new Set() };
+    keptQuestions.set(session, kept);
+  }
+  return kept;
+}
+function keepQuestions(
+  session: ComposerSession,
+  key: string,
+  change: (kept: readonly KeptQuestion[]) => readonly KeptQuestion[],
+) {
+  const kept = keptFor(session);
+  const next = change(kept.byKey.get(key) ?? noKept);
+  if (next.length) kept.byKey.set(key, next);
+  else kept.byKey.delete(key);
+  for (const listener of kept.listeners) listener();
+}
 /** A saved draft with nothing in it, like the one a send leaves. */
 export function blankDraft(raw: string) {
   try {
@@ -3397,6 +3426,51 @@ function Composer({
     }
     return { recipients, references };
   }
+  // The question as it would have been sent, with its chat cards, GIFs and
+  // formatting, as typed.
+  async function copyQuestion(draft: MentionDraft) {
+    try {
+      await writeClipboardText(composerMarkdown(draft, { authored: true }));
+      notify("Question copied", "success");
+    } catch {
+      notify("Couldn’t copy the question", "error", {
+        label: "Try again",
+        onClick: () => void copyQuestion(draft),
+        timeout: Infinity,
+      });
+    }
+  }
+  const keptQuestion = useSyncExternalStore(
+    (listener) => {
+      const { listeners } = keptFor(session);
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => keptFor(session).byKey.get(recoveryKey) ?? noKept,
+  );
+  const dropQuestion = (id: string) =>
+    keepQuestions(session, recoveryKey, (kept) =>
+      kept.filter((item) => item.id !== id),
+    );
+  // Only into a draft with nothing in it: whatever is there is never replaced.
+  function restoreQuestion(item: KeptQuestion) {
+    if (
+      !blankDraft(JSON.stringify(valueRef.current)) ||
+      attachments.items.length
+    ) {
+      setError(
+        "This draft has something in it. Clear it to put the question back, or copy the question.",
+      );
+      return;
+    }
+    cancelDraftSave();
+    saveDraft(item.draft);
+    input.current?.reset(item.draft);
+    completion.invalidate();
+    input.current?.focus();
+    setError(undefined);
+    dropQuestion(item.id);
+  }
   async function send(human = false) {
     if (
       !permitted.current ||
@@ -3767,6 +3841,21 @@ function Composer({
       }
       let references: readonly string[] = [];
       let recipients = capturedRecipients.map((item) => item.pubkey);
+      // What goes out, with the video time a thread comment carries, whether
+      // it is posted here or asked in a Solo chat.
+      const content =
+        threadRootId && mediaTimeSeconds !== undefined
+          ? mediaTimeReply(mediaTimeSeconds, composerMarkdown(captured))
+          : composerMarkdown(captured);
+      // Only agents a message still addresses are asked for a model or effort.
+      const picksFor = (to: readonly string[]): MentionPicks => {
+        const addressed = sessionTargets(to);
+        return Object.fromEntries(
+          Object.entries(capturedRunPicks).filter(([key]) =>
+            addressed.includes(key),
+          ),
+        );
+      };
       // Outside agents already decided in the can't-reply dialog.
       let decided: readonly string[] = [];
       let declinedImports: readonly string[] = [];
@@ -3778,6 +3867,27 @@ function Composer({
           fromPill,
         ));
       } else if (recipients.length) {
+        // An agent only an earlier Buzz runs would not answer; offer it here
+        // first, before anything that would reach it, a Solo chat included.
+        const lookup = oldAgents.find(captured.recipients);
+        const old = lookup instanceof Promise ? await lookup : lookup;
+        if (old.length) {
+          setSending(true);
+          setError(undefined);
+          const decision = await oldAgents.ask(
+            old,
+            attempt.signal,
+            () =>
+              valueRef.current === captured &&
+              sameAttachmentSelection(
+                attachments.store.snapshot(),
+                capturedAttachments,
+              ) &&
+              permitted.current,
+          );
+          if (decision === null) return;
+          declinedImports = decision;
+        }
         // An agent that can't reply here (Viewing only, or not in the channel)
         // can be asked in your Solo chat with it instead of posting here.
         const here = session.channels
@@ -3895,20 +4005,50 @@ function Composer({
                 reportConflict();
                 return;
               }
-              const asked = askInSolo(relaySession, {
-                agent: { pubkey: agent.pubkey, name: agent.name },
-                question: composerMarkdown(captured),
-                channelId,
-                channelName: here.name,
-                ...(threadRootId ? { threadRootId } : {}),
-                ...(replyParentId ? { replyParentId } : {}),
-                ...(tokens.length ? { tokens } : {}),
-                // The model and effort chosen for this agent go with it.
-                ...(capturedRunPicks[agent.pubkey]
-                  ? { pick: capturedRunPicks[agent.pubkey] }
-                  : {}),
-              });
-              // The question moved to the Solo chat; clear it like a send.
+              // The ordinary send's gates see the message as it would have gone
+              // to this channel or thread, before any chat exists: one that
+              // keeps it owns it from here, and a refusal sends nothing and
+              // leaves the draft as it is.
+              const gate = heldBySendGate(
+                extensions?.sendGates,
+                {
+                  channelId,
+                  ...(threadRootId
+                    ? { threadRootId: sourceRootId ?? threadRootId }
+                    : {}),
+                  ...(threadRootId && replyParentId
+                    ? { parentId: replyParentId }
+                    : {}),
+                  text: content,
+                  recipients,
+                  references,
+                  attachments: [],
+                  picks: picksFor(recipients),
+                  ...(threadRootId && mediaTargetUrl
+                    ? { mediaTarget: mediaTargetUrl }
+                    : {}),
+                  ...(tokens.length ? { tokens } : {}),
+                },
+                relaySession,
+              );
+              if (gate && gate !== true) throw new Error(gate.refuse);
+              const asked = gate
+                ? undefined
+                : askInSolo(relaySession, {
+                    agent: { pubkey: agent.pubkey, name: agent.name },
+                    question: content,
+                    channelId,
+                    channelName: here.name,
+                    ...(threadRootId ? { threadRootId } : {}),
+                    ...(replyParentId ? { replyParentId } : {}),
+                    ...(tokens.length ? { tokens } : {}),
+                    // The model and effort chosen for this agent go with it.
+                    ...(capturedRunPicks[agent.pubkey]
+                      ? { pick: capturedRunPicks[agent.pubkey] }
+                      : {}),
+                  });
+              // The question moved to the Solo chat, or to the gate that kept
+              // it; clear it like a send.
               const handed = {
                 next: mentionDraft(""),
                 revision: savedRevision,
@@ -3923,6 +4063,11 @@ function Composer({
               input.current?.reset(handed.next);
               setError(undefined);
               finishDraft(handed);
+              // As for a send, the video time ends with the comment.
+              clearMediaTime?.();
+              // A gate that kept it publishes it later, to this thread, where
+              // the reply it answers is retired as it lands.
+              if (!asked) return;
               // The question names the reply it was aimed at, so, as for a
               // send, the draft no longer aims at it.
               const aimedAt =
@@ -3967,6 +4112,11 @@ function Composer({
                 (reason: unknown) => {
                   if (!(reason instanceof ChatNotStarted)) return;
                   const failed = `Couldn’t start your Solo chat with ${agent.name}, so the question wasn’t sent.`;
+                  // A composer mounted since this send holds typing its timer
+                  // has not saved yet. It is saved first, so the draft read
+                  // below is what is there, never what the question may
+                  // replace; a save that can't be confirmed counts as newer.
+                  const settled = flushPendingDraft(scope, draftKey);
                   const current = viewRevision(scope, draftKey);
                   const question = JSON.stringify(captured);
                   // Still the question: clearing it after the ask failed.
@@ -3979,6 +4129,7 @@ function Composer({
                   // draft's attachment store, as background-send recovery
                   // does.
                   const recoverable =
+                    settled &&
                     current !== undefined &&
                     (unchanged || current === null || blankDraft(current)) &&
                     (!live.current ||
@@ -4024,27 +4175,20 @@ function Composer({
                     );
                     return;
                   }
-                  // The draft holds something newer, so the question can't
-                  // go back there: it stays on offer until it is copied.
-                  const copy = async () => {
-                    try {
-                      // The question as it would have been sent, with its
-                      // chat cards, GIFs and formatting, as typed.
-                      await writeClipboardText(
-                        composerMarkdown(captured, { authored: true }),
-                      );
-                      notify("Question copied", "success");
-                    } catch {
-                      notify("Couldn’t copy the question", "error", {
-                        label: "Try again",
-                        onClick: () => void copy(),
-                        timeout: Infinity,
-                      });
-                    }
-                  };
+                  // The draft holds something newer, so the question can't go
+                  // back there. It is kept beside that draft, not only in this
+                  // notice, until it is put back, copied or discarded.
+                  keepQuestions(session, recoveryKey, (kept) => [
+                    ...kept,
+                    {
+                      id: crypto.randomUUID(),
+                      agent: agent.name,
+                      draft: captured,
+                    },
+                  ]);
                   notify(failed, "error", {
                     label: "Copy question",
-                    onClick: () => void copy(),
+                    onClick: () => void copyQuestion(captured),
                     timeout: Infinity,
                   });
                 },
@@ -4052,26 +4196,6 @@ function Composer({
               return;
             }
           }
-        }
-        // An agent only an earlier Buzz runs would not answer; offer it here first.
-        const lookup = oldAgents.find(captured.recipients);
-        const old = lookup instanceof Promise ? await lookup : lookup;
-        if (old.length) {
-          setSending(true);
-          setError(undefined);
-          const decision = await oldAgents.ask(
-            old,
-            attempt.signal,
-            () =>
-              valueRef.current === captured &&
-              sameAttachmentSelection(
-                attachments.store.snapshot(),
-                capturedAttachments,
-              ) &&
-              permitted.current,
-          );
-          if (decision === null) return;
-          declinedImports = decision;
         }
         const channel = session.channels
           .list()
@@ -4150,10 +4274,6 @@ function Composer({
         reportConflict();
         return;
       }
-      const content =
-        threadRootId && mediaTimeSeconds !== undefined
-          ? mediaTimeReply(mediaTimeSeconds, composerMarkdown(captured))
-          : composerMarkdown(captured);
       const explicitRecipientIds = explicit?.filter((id) =>
         recipients.includes(id),
       );
@@ -4161,13 +4281,7 @@ function Composer({
       const next = routing
         ? mentionDraft("")
         : rememberedMentions(session, captured, recipients);
-      // Only agents this message still addresses are asked for a model or effort.
-      const addressedNow = sessionTargets(recipients);
-      const sentPicks: MentionPicks = Object.fromEntries(
-        Object.entries(capturedRunPicks).filter(([key]) =>
-          addressedNow.includes(key),
-        ),
-      );
+      const sentPicks = picksFor(recipients);
       const tuned = Object.keys(sentPicks).length > 0;
       const linkedChats = chatLinkIds(content, channels());
       if (linkedChats.length) {
@@ -5491,6 +5605,28 @@ function Composer({
                 )}
               </div>
             )}
+          {!editing.target &&
+            !submission &&
+            keptQuestion.map((item) => (
+              <div key={item.id}>
+                <p role="status">
+                  Your question to {item.agent} wasn’t sent, and isn’t in this
+                  draft: “{composerMarkdown(item.draft, { authored: true })}”
+                </p>
+                <Button type="button" onClick={() => restoreQuestion(item)}>
+                  Put back in draft
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void copyQuestion(item.draft)}
+                >
+                  Copy question
+                </Button>
+                <Button type="button" onClick={() => dropQuestion(item.id)}>
+                  Discard question
+                </Button>
+              </div>
+            ))}
           {editing.retryable && (
             <>
               <p role="status">Your edit is still in the outbox.</p>

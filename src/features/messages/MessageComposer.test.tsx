@@ -65,6 +65,7 @@ import type {
   ComposerAnnotator,
   ComposerAnnotatorProps,
   InlineRenderer,
+  SendGate,
 } from "../conversation/contracts";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../conversation/completion";
 import { bundledContribution } from "../../plugins/provenance";
@@ -654,7 +655,7 @@ function mount(
      * `seeking` mounts it while the reader still looks for the target. */
     remount(seeking = false) {
       known = !seeking;
-      view.rerender(<></>);
+      view.rerender(<div />);
       view.rerender(tree());
     },
     setRows(next: readonly ChannelMessage[]) {
@@ -2058,6 +2059,7 @@ async function mountUploadComposer(
     sourcePrivacy?: "private" | "dm" | "solo" | "public";
     destination?: string;
     mediaTimeSeconds?: number;
+    clearMediaTime?: () => void;
     mediaTargetUrl?: string;
     replyParentId?: string;
     onSend?: MessageComposerProps["onSend"];
@@ -2308,6 +2310,9 @@ async function mountUploadComposer(
         {...(options.mediaTimeSeconds !== undefined
           ? { mediaTimeSeconds: options.mediaTimeSeconds }
           : {})}
+        {...(options.clearMediaTime
+          ? { clearMediaTime: options.clearMediaTime }
+          : {})}
         mediaTargetUrl={options.mediaTargetUrl}
         defaultMention={options.defaultMention}
         requireMention={options.requireMention}
@@ -2361,6 +2366,12 @@ async function mountUploadComposer(
     },
     present: (presented: boolean, shown = true) =>
       view.rerender(composer(presented, shown)),
+    /** Closes the composer and mounts a new one for the same draft, as
+     * leaving the conversation and coming back does. */
+    remount: () => {
+      view.rerender(<div />);
+      view.rerender(composer());
+    },
     hold: (next: boolean, during?: () => (() => void) | undefined) => {
       held = next;
       onHeld = during;
@@ -3391,21 +3402,28 @@ it("asks your Viewing-only agent in a Solo chat with the model and effort chosen
  * with the Solo chat the relay makes on request. `ask` mentions Honey, sends
  * and chooses "Ask in a Solo chat". */
 async function mountViewingOnlyHoney(
-  options: Parameters<typeof mountUploadComposer>[0] = {},
+  options: NonNullable<Parameters<typeof mountUploadComposer>[0]> & {
+    /** Send gates, asked as an ordinary send asks them. */
+    gates?: readonly Contribution<SendGate>[];
+    /** Honey is run only by an earlier Buzz on this machine until imported. */
+    legacy?: { port(...args: unknown[]): void };
+  } = {},
 ) {
+  const { gates, legacy, ...mount } = options;
   const honey = keypair();
+  const here = {
+    key: honey.pubkey,
+    pubkey: honey.pubkey,
+    name: "Honey",
+    type: "test/agent",
+  };
   const snapshot = {
     status: "ready",
-    agents: [
-      {
-        key: honey.pubkey,
-        pubkey: honey.pubkey,
-        name: "Honey",
-        type: "test/agent",
-      },
-    ],
+    agents: legacy ? ([] as (typeof here)[]) : [here],
   };
-  const types: readonly unknown[] = [];
+  const types: readonly unknown[] = legacy
+    ? [{ key: "test/agent", title: "Test agent" }]
+    : [];
   const agents = {
     find: (pubkey: string) =>
       snapshot.agents.find((agent) => agent.pubkey === pubkey),
@@ -3414,6 +3432,23 @@ async function mountViewingOnlyHoney(
     subscribe: () => () => {},
     snapshot: () => snapshot,
     types: () => types,
+    ...(legacy
+      ? {
+          portable: async () => ({
+            agents: [
+              { ...here, source: "installed", relay: "wss://old.example.test" },
+            ],
+            teams: [],
+            warnings: [],
+            here: [],
+          }),
+          port: async (...args: unknown[]) => {
+            legacy.port(...args);
+            snapshot.agents.push(here);
+            return { agent: {} as never, notes: [] };
+          },
+        }
+      : {}),
   } as unknown as Agents;
   const tools: readonly Contribution<ComposerTool>[] = [
     {
@@ -3435,7 +3470,7 @@ async function mountViewingOnlyHoney(
     },
   ];
   const h = await mountUploadComposer({
-    ...options,
+    ...mount,
     agents,
     members: [honey.pubkey],
     guests: [honey.pubkey],
@@ -3469,6 +3504,9 @@ async function mountViewingOnlyHoney(
     extensions: {
       tools: { snapshot: () => tools, subscribe: () => () => {} },
       inline: { snapshot: () => [], subscribe: () => () => {} },
+      ...(gates
+        ? { sendGates: { snapshot: () => gates, subscribe: () => () => {} } }
+        : {}),
     },
   });
   await act(() =>
@@ -3698,6 +3736,217 @@ describe("from a thread while replying to a message", () => {
     expect(
       w.h.sign.mock.calls.find(([e]) => e.kind === 9)?.[0].content,
     ).toContain(`buzz://message?channel=channel&id=${root}&thread=${root}`);
+  });
+});
+
+describe("a Solo ask and the composer's send gates", () => {
+  const root = "a".repeat(64),
+    parent = "b".repeat(64);
+  const gate = (hold: SendGate["hold"]): Contribution<SendGate> => ({
+    id: "g",
+    key: "t/g",
+    pluginId: "t",
+    revision: "1",
+    hold,
+  });
+  const created = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
+    w.h.sign.mock.calls.filter(([event]) => event.kind === 9007).length;
+  const questions = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
+    w.h.sign.mock.calls.filter(
+      ([event]) =>
+        event.kind === 9 &&
+        !event.tags.some(
+          ([name, value]) => name === "h" && value === "channel",
+        ),
+    );
+
+  it("leaves a message a gate holds to that gate: no chat, no question", async () => {
+    const hold = vi.fn<SendGate["hold"]>(() => true);
+    const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    // The plugin owns the message now, so the draft is cleared as sent.
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    expect(hold.mock.calls[0]?.[0]).toMatchObject({
+      channelId: "channel",
+      text: expect.stringContaining("are we still on for Thursday?"),
+      recipients: [w.honey.pubkey],
+      references: [],
+      attachments: [],
+    });
+    await act(async () => {});
+    expect(created(w)).toBe(0);
+    expect(questions(w)).toEqual([]);
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+  });
+
+  it("keeps the draft, with the reason, when a gate refuses it: no chat, no question", async () => {
+    const hold = vi.fn<SendGate["hold"]>(() => ({
+      refuse: "Messages with secrets can’t be sent.",
+    }));
+    const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
+    await w.ask("are we still on for Thursday?");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Messages with secrets can’t be sent.",
+    );
+    expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
+    expect(localStorage.getItem(w.draftStorageKey)).toContain(
+      "are we still on for Thursday?",
+    );
+    await act(async () => {});
+    expect(created(w)).toBe(0);
+    expect(questions(w)).toEqual([]);
+  });
+
+  it("asks once, in one new chat, when the gates let it through", async () => {
+    const hold = vi.fn<SendGate["hold"]>(() => false);
+    const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+    expect(hold).toHaveBeenCalledOnce();
+    expect(created(w)).toBe(1);
+    expect(
+      await screen.findByText("Asked Honey in your Solo chat from #General."),
+    ).toBeVisible();
+    expect(questions(w)).toHaveLength(1);
+  });
+
+  it("hands a gate the thread, reply, video time and chips of the message, as an ordinary send does", async () => {
+    const url = `https://relay.example.test/media/${"c".repeat(64)}.mp4`;
+    const hold = vi.fn<SendGate["hold"]>(() => true);
+    const w = await mountViewingOnlyHoney({
+      gates: [gate(hold)],
+      threadRootId: root,
+      replyParentId: parent,
+      mediaTimeSeconds: 83,
+      mediaTargetUrl: url,
+    });
+    await w.ask("what happens here?");
+    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    expect(hold.mock.calls[0]?.[0]).toMatchObject({
+      channelId: "channel",
+      threadRootId: root,
+      parentId: parent,
+      mediaTarget: url,
+      text: expect.stringMatching(/^⏱ 1:23 — what happens here\?/),
+      recipients: [w.honey.pubkey],
+    });
+    expect(created(w)).toBe(0);
+  });
+});
+
+it("keeps the selected video time in a Solo question, and ends it as a send does", async () => {
+  const clearMediaTime = vi.fn();
+  const w = await mountViewingOnlyHoney({
+    threadRootId: "a".repeat(64),
+    mediaTimeSeconds: 83,
+    clearMediaTime,
+  });
+  await w.ask("what happens here?");
+  await waitFor(() =>
+    expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9)).toBe(true),
+  );
+  const asked = w.h.sign.mock.calls.find(([e]) => e.kind === 9)?.[0];
+  expect(asked?.content).toMatch(/^⏱ 1:23 — what happens here\?/);
+  expect(clearMediaTime).toHaveBeenCalledOnce();
+});
+
+it("imports an agent an earlier Buzz runs before offering a Solo ask for it", async () => {
+  const port = vi.fn();
+  const w = await mountViewingOnlyHoney({ legacy: { port } });
+  await userEvent.type(w.h.input(), "are we still on for Thursday?");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  fireEvent.click(w.h.send());
+  // Nothing here runs it yet, so a Solo chat with it would go unanswered.
+  await screen.findByRole("dialog", { name: "Import Honey?" });
+  expect(
+    screen.queryByRole("dialog", { name: "Honey can’t reply here" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Import and send" }));
+  await screen.findByRole("dialog", { name: "Honey can’t reply here" });
+  expect(port).toHaveBeenCalledOnce();
+  expect(w.h.sign.mock.calls.some(([e]) => e.kind === 9007)).toBe(false);
+});
+
+describe("a Solo question the relay refused to start a chat for", () => {
+  const refusing = () => {
+    const refusal = deferred<void>();
+    return {
+      refuse: () => refusal.resolve(),
+      publish: async (event: RelayEvent) => {
+        if (event.kind !== 9007) return;
+        await refusal.promise;
+        throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    };
+  };
+
+  it("flushes typing in a composer mounted since, so the question never goes over it", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The user leaves and comes back, and types before the draft is saved.
+    w.h.remount();
+    fireEvent.change(w.h.input(), {
+      target: { value: "typed since coming back" },
+    });
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    expect(screen.queryByText(/It’s back in your draft/)).toBeNull();
+    expect(w.h.input()).toHaveValue("typed since coming back");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "typed since coming back",
+      ),
+    );
+    expect(localStorage.getItem(w.draftStorageKey)).not.toContain("Thursday");
+  });
+
+  it("keeps a question that can't go back to newer text, through a remount, until it is used or dropped", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    await act(async () => relay.refuse());
+    await screen.findAllByText(/so the question wasn’t sent\./);
+    // The newer text is untouched; the question is kept beside it.
+    expect(w.h.input()).toHaveValue("second question");
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    // It is not a toast: leaving and coming back finds it again.
+    w.h.remount();
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    expect(w.h.input()).toHaveValue("second question");
+    // It never goes over text that is there.
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    expect(w.h.input()).toHaveValue("second question");
+    expect(screen.getByText(/first question/)).toBeVisible();
+    // With the draft cleared, it goes back.
+    fireEvent.change(w.h.input(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    expect(screen.queryByText(/Put back in draft/)).toBeNull();
+  });
+
+  it("lets the kept question be dropped", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await act(async () => relay.refuse());
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Discard question" }));
+    expect(screen.queryByText(/first question/)).toBeNull();
+    expect(w.h.input()).toHaveValue("second question");
   });
 });
 
