@@ -5,6 +5,16 @@
     z-index: var(--layer-dialog-backdrop);
     background: var(--bg-scrim);
   }
+  @media (prefers-reduced-motion: no-preference) {
+    .buzz-dialog-backdrop[data-placement="topbar"][data-motion="default"] {
+      animation: buzz-topbar-scrim-in 120ms ease-out;
+    }
+  }
+  @keyframes buzz-topbar-scrim-in {
+    from {
+      opacity: 0;
+    }
+  }
   .buzz-dialog {
     @apply interaction-floating;
     --dialog-padding: var(--space-8);
@@ -841,6 +851,31 @@ html[data-keyboard-navigation]
 }
 
 @layer components {
+  .buzz-dialog[data-placement="topbar"] {
+    --dialog-top: calc(var(--size-topbar) - var(--space-1));
+    transform-origin: top center;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .buzz-dialog[data-reveal-on-open] {
+      animation: buzz-dialog-reveal 220ms var(--easing-enter);
+    }
+  }
+  @keyframes buzz-dialog-reveal {
+    from {
+      clip-path: inset(
+        0 0 max(0px, calc(100% - 3.5rem)) round var(--radius-panel)
+      );
+    }
+    to {
+      clip-path: inset(0 round var(--radius-panel));
+    }
+  }
+  .buzz-dialog[data-placement="topbar"][data-motion="default"]:is(
+    [data-starting-style],
+    [data-ending-style]
+  ) {
+    transform: translateY(calc(-1 * var(--space-2)));
+  }
   .buzz-dialog[data-presentation="search"] {
     --dialog-padding: var(--space-3);
     --search-palette-radius: calc(var(--radius-panel) + var(--space-1));
@@ -852,6 +887,15 @@ html[data-keyboard-navigation]
   .buzz-dialog[data-presentation="search"] > .buzz-dialog-body {
     /* Keep the focus perimeter inside the body scrollport. */
     padding-top: var(--dialog-padding);
+  }
+  .buzz-dialog[data-placement="topbar"][data-presentation="search"]:has(
+    [data-ask-chat-prompt]
+  ),
+  .buzz-dialog[data-placement="topbar"][data-presentation="search"]:has(
+      [data-ask-chat-prompt]
+    )
+    > .buzz-dialog-body {
+    padding-block-end: 0;
   }
 }
 

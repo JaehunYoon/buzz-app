@@ -1,3 +1,4 @@
+import { motion } from "motion/react";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
 import messageStyles from "./Messages.module.css";
@@ -302,11 +303,13 @@ export function TypingIndicator({
   openActivity,
   previousAuthor,
   inFlow = false,
+  animateEntrance = false,
   audience = "all",
 }: {
   audience?: "all" | "humans" | "agents";
   previousAuthor?: string | undefined;
   inFlow?: boolean;
+  animateEntrance?: boolean;
   session: ComposerSession & Partial<Pick<RelaySession, "agentActivity">>;
   channelId: string;
   threadRootId?: string | undefined;
@@ -541,7 +544,11 @@ export function TypingIndicator({
         </span>
       )}
       {(agents.length > 0 || humans.length > 0) && (
-        <div
+        <motion.div
+          layout={animateEntrance ? "position" : false}
+          initial={animateEntrance ? { opacity: 0, y: 6 } : false}
+          animate={animateEntrance ? { opacity: 1, y: 0 } : {}}
+          transition={{ duration: 0.18, ease: "easeOut" }}
           className={styles.typing}
           data-audience={audience}
           data-in-flow={inFlow || undefined}
@@ -660,7 +667,7 @@ export function TypingIndicator({
               <span className={styles.label}>{typingText}</span>
             </span>
           )}
-        </div>
+        </motion.div>
       )}
     </>
   );

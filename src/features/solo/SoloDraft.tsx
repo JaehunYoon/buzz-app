@@ -23,7 +23,13 @@ import {
   parseChatSetup,
   type ChatSetup,
 } from "./workspace";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { RelaySession } from "../relay/session";
 import { ownedSoloAgents } from "../relay/solo-admins";
 import {
@@ -32,7 +38,10 @@ import {
   subscribeView,
   viewRevision,
 } from "../../shared/view-state";
-import { MessageComposer } from "../messages/MessageComposer";
+import {
+  MessageComposer,
+  type MessageComposerProps,
+} from "../messages/MessageComposer";
 import {
   parseSoloModelPicks,
   soloModelPicksKey,
@@ -209,7 +218,17 @@ export function SoloDraft({
   visit,
   region,
   draft: regionDraft,
+  compact,
 }: {
+  /** A composer embedded in a picker that owns its recipient and placement. */
+  compact?: {
+    promptAccessory?: ReactNode;
+    droppedLink?: MessageComposerProps["droppedLink"];
+    draftKey: string;
+    recipient: MentionRecipient;
+    onBusyChange: (busy: boolean) => void;
+    onConfirmed: (channelId: string) => void;
+  };
   draft?: SoloDraftStart["draft"];
   /** The Solo region whose source opened this draft; its chat gets that label. */
   region?: string | undefined;
@@ -235,15 +254,17 @@ export function SoloDraft({
   /** File the started chat in Favorites. */
   starred?: boolean | undefined;
 }) {
-  const draftKey = region
-    ? regionDraftKey(region, projectId, regionDraft?.key)
-    : linkedId
-      ? linkedDraftKey(linkedId)
-      : projectId
-        ? `solo:project:${projectId}`
-        : starred
-          ? "solo:starred"
-          : "solo";
+  const draftKey =
+    compact?.draftKey ??
+    (region
+      ? regionDraftKey(region, projectId, regionDraft?.key)
+      : linkedId
+        ? linkedDraftKey(linkedId)
+        : projectId
+          ? `solo:project:${projectId}`
+          : starred
+            ? "solo:starred"
+            : "solo");
   const notify = useToastNotification();
   // Reconcile explicit route intent before the composer restores its pick.
   useState(() => prepareNamedAgentDraft(scope, `${draftKey}:new-draft`, agent));
@@ -264,7 +285,11 @@ export function SoloDraft({
   const [settingsLifetime, setSettingsLifetime] = useState<number>();
   // New chats tag their agent in the draft: the one the route names, else the
   // default.
-  const defaultAgent = useDefaultAgent(session, scope, agent);
+  const defaultAgent = useDefaultAgent(
+    session,
+    scope,
+    compact?.recipient.pubkey ?? agent,
+  );
   const [selectedProject, setSelectedProject] = useState(() => {
     const saved = readView<unknown>(
       scope,
@@ -338,10 +363,13 @@ export function SoloDraft({
     : undefined;
   const draftAgent = owner?.source.draftAgent;
   const ownerBinding = owner?.binding;
+  const fixedRecipient = compact?.recipient.pubkey;
   const agentFilter = useCallback(
     (pubkey: string) =>
-      !draftAgent || !ownerBinding || draftAgent(ownerBinding, pubkey),
-    [draftAgent, ownerBinding],
+      fixedRecipient
+        ? pubkey === fixedRecipient
+        : !draftAgent || !ownerBinding || draftAgent(ownerBinding, pubkey),
+    [draftAgent, fixedRecipient, ownerBinding],
   );
   const available = session.channelWrites.available && (!region || !!owner);
   const [channelId] = useState(() => crypto.randomUUID());
@@ -394,6 +422,7 @@ export function SoloDraft({
     if (submitting.current || !text.trim() || !available) return;
     submitting.current = true;
     setBusy(true);
+    compact?.onBusyChange(true);
     setError(undefined);
     const tagged = [
       ...new Set(
@@ -409,7 +438,9 @@ export function SoloDraft({
       typeof draftSettings.name === "string"
         ? canonicalDetailsName(draftSettings.name) || startingChatTitle(draft)
         : draftSettings.name;
-    const ttlSeconds = draftLifetime(scope, draftSettings);
+    const ttlSeconds = compact
+      ? undefined
+      : draftLifetime(scope, draftSettings);
     const project = selectedProject;
     const canvas = draftCanvas;
     const draftModelPicksKey = soloModelPicksKey(`${draftKey}:new-draft`);
@@ -423,6 +454,11 @@ export function SoloDraft({
       null,
     );
     try {
+      if (
+        fixedRecipient &&
+        (tagged.length !== 1 || tagged[0] !== fixedRecipient)
+      )
+        throw new Error("Address this chat to the selected agent.");
       if (typeof name !== "string")
         throw new Error("The chat name could not be verified.");
       const errors = detailsDraftErrors({
@@ -613,6 +649,11 @@ export function SoloDraft({
       const { ready } = starting;
       // Observe admission immediately, even while local persistence awaits ownership.
       void ready.catch(() => {});
+      if (compact)
+        void ready.then(
+          () => compact.onConfirmed(channelId),
+          () => {},
+        );
       const firstPicks: MentionPicks = Object.fromEntries(
         Object.entries(picks ?? {}).filter(([pubkey]) =>
           recipients.includes(pubkey),
@@ -887,6 +928,7 @@ export function SoloDraft({
         setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       submitting.current = false;
+      compact?.onBusyChange(false);
       if (mounted.current) setBusy(false);
     }
   }
@@ -907,7 +949,7 @@ export function SoloDraft({
     writeView(scope, `${draftKey}:settings`, next);
   };
   const composer = (
-    <div id="new-chat-prompt" ref={prompt}>
+    <div id={compact ? undefined : "new-chat-prompt"} ref={prompt}>
       <MessageComposer
         evidenceOwner={hostComposerProvenance}
         key={restored.count}
@@ -919,13 +961,22 @@ export function SoloDraft({
         scope={scope}
         channelId={channelId}
         channelName="this chat"
-        label="Message your agents"
+        label={
+          compact ? `Message ${compact.recipient.name}` : "Message your agents"
+        }
+        placeholder={
+          compact ? `Ask ${compact.recipient.name} anything…` : undefined
+        }
         inviteAgents
-        agentFilter={draftAgent ? agentFilter : undefined}
-        defaultMention={defaultAgent}
+        queryPresentation={!!compact}
+        promptAccessory={compact?.promptAccessory}
+        droppedLink={compact?.droppedLink}
+        externalAudiencePicker={!!compact}
+        agentFilter={fixedRecipient || draftAgent ? agentFilter : undefined}
+        defaultMention={compact?.recipient ?? defaultAgent}
         requireMention
         trailingTool={
-          session.sidebarPreferences ? (
+          !compact && session.sidebarPreferences ? (
             <WorkspaceControl
               session={session}
               value={selectedProject}
@@ -935,7 +986,7 @@ export function SoloDraft({
           ) : undefined
         }
         workspace={
-          session.sidebarPreferences && !busy
+          !compact && session.sidebarPreferences && !busy
             ? { preferences: session.sidebarPreferences, choose: chooseProject }
             : undefined
         }
@@ -982,6 +1033,7 @@ export function SoloDraft({
       {error && <p role="alert">{error}</p>}
     </div>
   );
+  if (compact) return <div data-attachment-drop-zone="">{composer}</div>;
   const header = readSoloDraftHeader(owner, {
     ...(selectedProject ? { workspace: selectedProject } : {}),
     ...(regionDraft ? { draft: regionDraft } : {}),

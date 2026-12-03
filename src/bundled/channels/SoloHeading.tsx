@@ -1,3 +1,8 @@
+import {
+  isAskWorkspace,
+  openAskChatEvent,
+  type OpenAskChatDetail,
+} from "../../features/solo/ask-workspace";
 import type { Conversation } from "../../features/conversation/service";
 import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
@@ -31,6 +36,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import {
   ArrowSquareOutIcon,
+  ArrowUpRightIcon,
   DotsThreeIcon,
 } from "../../shared/design-system/icons";
 import {
@@ -67,6 +73,12 @@ type SoloToolbarProps = {
 /** The header of a conversation shown with the Solo treatment. */
 export function SoloHeading(props: SoloToolbarProps) {
   const owner = useSoloOwner(props.session, props.channel);
+  const preferences = props.session.sidebarPreferences;
+  const sidebar = useSyncExternalStore(
+    preferences.subscribe,
+    preferences.snapshot,
+  );
+  const workspaceId = sidebar.data?.assignments[props.channel.id];
   return props.channel.archived ? (
     <SoloTitle channel={props.channel}>
       <SoloToolbar {...props} />
@@ -84,7 +96,38 @@ export function SoloHeading(props: SoloToolbarProps) {
             signal={props.signal}
           />
         }
-        actions={<SoloToolbar {...props} membershipInHeader />}
+        actions={
+          <>
+            {workspaceId && isAskWorkspace(workspaceId) && (
+              <IconButton
+                aria-label="Open in Ask"
+                title="Open in Ask"
+                variant="glass"
+                shape="round"
+                size="sm"
+                icon={
+                  <ArrowUpRightIcon
+                    className="rotate-180"
+                    size={16}
+                    aria-hidden="true"
+                  />
+                }
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent<OpenAskChatDetail>(openAskChatEvent, {
+                      detail: {
+                        scope: props.scope,
+                        channelId: props.channel.id,
+                        workspaceId,
+                      },
+                    }),
+                  )
+                }
+              />
+            )}
+            <SoloToolbar {...props} membershipInHeader />
+          </>
+        }
       />
     </div>
   );
