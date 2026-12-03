@@ -49,7 +49,9 @@ mod host_forward;
 mod host_mcp;
 mod host_process;
 mod host_request;
+mod managed;
 mod mesh_compute;
+mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
 mod native_mcp;
@@ -74,6 +76,7 @@ mod legacy_cli_shortcut;
 mod legacy_communities;
 mod local_skills;
 mod loopback;
+mod managed_unpack;
 #[cfg(target_os = "macos")]
 mod media_context_menu;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -889,6 +892,26 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_delete_managed_file,
         plugin_host_upload,
         plugin_host_process_spawn,
+        managed::plugin_host_managed_install,
+        managed::plugin_host_managed_current,
+        managed::plugin_host_managed_use,
+        managed::plugin_host_managed_lock,
+        managed::plugin_host_managed_unlock,
+        host_files::transcripts::plugin_host_list_files,
+        host_files::transcripts::plugin_host_stat,
+        host_files::writes::plugin_host_write_file,
+        host_files::writes::plugin_host_copy_file,
+        host_files::writes::plugin_host_remove_file,
+        host_files::writes::plugin_host_delete_private,
+        host_files::writes::plugin_host_link,
+        host_files::plugin_host_read_link,
+        host_files::plugin_host_list_entries,
+        host_files::transcripts::plugin_host_read_file_page,
+        private_folder::plugin_host_platform,
+        private_folder::plugin_host_private_folder,
+        host_process::plugin_host_env_present,
+        host_process::plugin_host_env_folder,
+        host_process::plugin_host_proxy_environment,
         plugin_host_process_bind_agent,
         plugin_host_process_tool_credential,
         plugin_host_process_write,
@@ -1335,6 +1358,7 @@ pub fn run() {
         .manage(Terminals::default())
         .manage(HostCalls::default())
         .manage(HostProcesses::default())
+        .manage(managed::ManagedLocks::default())
         .manage(host_files::ManagedFiles::default())
         .manage(HostMcpServers::default())
         .manage(HostForward::default())
@@ -1389,6 +1413,7 @@ pub fn run() {
                 webview.state::<federated_identity::socket::Sockets>().clear();
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
+                webview.state::<managed::ManagedLocks>().page_load();
                 webview.state::<agent_env::AgentEnvs>().page_load();
                 webview.state::<HostMcpServers>().stop_all();
                 webview.state::<HostForward>().stop_all();

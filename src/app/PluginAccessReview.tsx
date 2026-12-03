@@ -192,7 +192,7 @@ function hostDeclarations(
     ),
     ...(manifest.host?.processes ?? []).map((process) => ({
       key: `process:${process.id}`,
-      signature: `Process ${process.id}: ${JSON.stringify([process.program, ...(process.args ?? [])])}${process.bundled ? " (bundled with Buzz)" : ""} · artifact: ${JSON.stringify(process.artifact ?? null)} and any further arguments · stdin, full user access`,
+      signature: `Process ${process.id}: ${JSON.stringify([process.program, ...(process.args ?? [])])}${process.bundled ? " (bundled with Buzz)" : ""} · artifact: ${JSON.stringify(process.artifact ?? null)} · managed: ${JSON.stringify(process.managed ? { ...process.managed, origins: manifest.host?.networkOrigins ?? [] } : null)} and any further arguments · stdin, full user access`,
       title: `Process ${process.id}:`,
       label: `Start ${process.program}`,
       hint: "Can start a background process with additional arguments, using your account’s full access.",
@@ -215,6 +215,40 @@ function hostDeclarations(
                   <code>{sibling.sha256}</code>
                 </p>
               ))}
+            </div>
+          )}
+          {process.managed && (
+            <div className="mt-2 break-all">
+              <p className="m-0">
+                Copy Buzz installs per version:{" "}
+                <code>
+                  {process.managed.dir}/&lt;version&gt;/
+                  {process.managed.entry ?? process.program}
+                </code>
+              </p>
+              <p className="m-0">
+                Downloaded only from:{" "}
+                {manifest.host?.networkOrigins?.length
+                  ? manifest.host.networkOrigins.map((origin, index) => (
+                      <span key={origin}>
+                        {index > 0 && ", "}
+                        <code>{origin}</code>
+                      </span>
+                    ))
+                  : "none"}
+              </p>
+              {!!process.managed.envFolders?.length && (
+                <p className="m-0">
+                  May read the folder these variables name:{" "}
+                  <code>{process.managed.envFolders.join(", ")}</code>
+                </p>
+              )}
+              {!!process.managed.envPresence?.length && (
+                <p className="m-0">
+                  May check whether these variables are set:{" "}
+                  <code>{process.managed.envPresence.join(", ")}</code>
+                </p>
+              )}
             </div>
           )}
           <p className="mb-0 mt-2">
@@ -280,6 +314,33 @@ function hostDeclarations(
                 Reads files and resolves folders with your account’s full
                 access.
               </p>
+            ),
+          },
+        ]
+      : []),
+    ...(manifest.host?.fileWrites
+      ? [
+          {
+            key: "fileWrites",
+            signature: `File writes: write, copy, link and remove any file · private folders: ${JSON.stringify(manifest.host.privateFolders ?? [])} · full user access`,
+            title: "File writes:",
+            label: "Change your files",
+            hint: "Can write, copy, link and remove any file your account can, never through a link.",
+            icon: FolderOpenIcon,
+            details: (
+              <>
+                <p className="m-0">
+                  Writes, copies, links and removes files with your account’s
+                  full access. It never writes through a link.
+                </p>
+                {!!manifest.host.privateFolders?.length && (
+                  <p className="m-0">
+                    Fully manages, and may delete anything in, Buzz’s private
+                    folders{" "}
+                    <code>{manifest.host.privateFolders.join(", ")}</code>.
+                  </p>
+                )}
+              </>
             ),
           },
         ]

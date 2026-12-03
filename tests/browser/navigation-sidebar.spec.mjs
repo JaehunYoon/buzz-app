@@ -145,6 +145,7 @@ test.describe("workspace heading resize", () => {
     const workspace = page.locator('[data-sidebar-section="group:planning"]');
     const heading = workspace.locator(".navigation-section-heading");
     const disclosure = heading.locator("details");
+    const actions = heading.locator(".navigation-section-heading-actions");
     const caret = disclosure.locator("summary > [data-navigation-reveal]");
     const arrow = workspace.getByRole("button", {
       name: `New options in ${title}`,
@@ -163,13 +164,15 @@ test.describe("workspace heading resize", () => {
       for (const width of ["Home", "End"]) {
         await handle.press(width);
         const label = heading.getByText(title, { exact: true });
-        // The Plugins card above can push this workspace below the fold, and
-        // hovering would scroll it into view; measure it where it will stay.
-        await heading.scrollIntoViewIfNeeded();
-        const resting = await label.boundingBox();
+        // Locator hover may scroll and retry even after scrollIntoViewIfNeeded,
+        // so let it finish before either measurement. It also picks a point
+        // that reaches the heading: the floating New button can cover the
+        // start of a label resting at the bottom of the sidebar.
         await heading.hover();
+        await expect(actions).toHaveCSS("opacity", "1");
         await expect(arrow).toBeVisible();
-        expect(await label.boundingBox()).toEqual(resting);
+        const revealed = await label.boundingBox();
+        expect(revealed).not.toBeNull();
         await expect
           .poll(async () =>
             heading.evaluate((row) => {
@@ -184,6 +187,11 @@ test.describe("workspace heading resize", () => {
             }),
           )
           .toBe(true);
+        // Leaving with a raw pointer move cannot scroll, so the resting label
+        // is comparable with the revealed one.
+        await page.mouse.move(800, 600);
+        await expect(actions).toHaveCSS("opacity", "0");
+        expect(await label.boundingBox()).toEqual(revealed);
       }
     }
     await handle.press("Home");

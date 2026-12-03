@@ -64,6 +64,7 @@ import {
 import { attestedOwner } from "../features/agents/owner-attestation";
 import type { AgentSettingsProposal } from "../features/agents/settings-proposal";
 import { type BuzzToolName, TOOL_TITLES } from "./tool-titles";
+import { checkCodeBlocks } from "./code-blocks";
 import type {
   BuzzClient,
   BuzzEvent,
@@ -318,6 +319,11 @@ export const TOOLS: readonly Tool[] = [
     {
       q: str,
       from: { type: "string", description: "me, a name, npub or hex pubkey." },
+      people_only: {
+        type: "boolean",
+        description:
+          "With q: only messages people wrote, leaving out agents and workflows.",
+      },
       in: {
         type: "string",
         description:
@@ -838,6 +844,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const channel = tag(target, "h");
     if (!channel) throw new Error(`${id} is not a channel message.`);
     const content = required(args, "text");
+    await checkCodeBlocks(content);
     if (!tools.client.effectiveEdit)
       throw new Error("This host cannot obtain effective edit state.");
     const effective = await tools.client.effectiveEdit(id, channel);
@@ -1109,6 +1116,20 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const sort = text(args.sort) ?? "relevance";
     if (sort !== "relevance" && sort !== "newest")
       throw new Error("sort must be relevance or newest.");
+    if (args.people_only !== undefined && typeof args.people_only !== "boolean")
+      throw new Error("people_only must be true or false.");
+    const peopleOnly = args.people_only === true;
+    if (peopleOnly && !q) throw new Error("people_only requires q.");
+    if (peopleOnly) {
+      const supported =
+        client.searchFrom !== undefined
+          ? client.searchFrom
+          : client.searchFromLookup
+            ? await client.searchFromLookup(client.signal)
+            : false;
+      if (!supported)
+        throw new Error("This community does not support people_only search.");
+    }
     const since = searchTime(args, "after");
     const before = searchTime(args, "before");
     // `before` excludes its time; the relay's `until` includes it.
@@ -1129,8 +1150,9 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         kinds: q ? SEARCH : MESSAGES,
         limit,
         ...(q ? { search: q } : {}),
-        // Bridge extensions: a newest-first search, and a later page.
+        // Bridge extensions: a newest-first search, people-only filter, and a later page.
         ...(q && newest ? { search_sort: "newest" } : {}),
+        ...(q && peopleOnly ? { search_from: "people" } : {}),
         ...(page > 1 ? { page } : {}),
         ...(from ? { authors: [from] } : {}),
         ...(place ? { "#h": [place.id] } : {}),
@@ -1176,6 +1198,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     };
     const asked = [
       q && JSON.stringify(q),
+      peopleOnly && "from people",
       from && `from ${who(from)}`,
       place && `in ${place.label}`,
       text(args.after) && `after ${text(args.after)}`,
@@ -1213,6 +1236,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     });
     const more = {
       ...(q ? { q } : {}),
+      ...(peopleOnly ? { people_only: true } : {}),
       ...(from ? { from } : {}),
       ...(place ? { in: place.id } : {}),
       // Resolved, so a span like 7d does not move between pages.
@@ -1529,7 +1553,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       );
     // A write must be dated after the entry it replaces, so it waits for a
     // read that finds the entry or confirms there is none.
-    const { entries, deleted, partial } = await tools.client.memories(key);
+    const { entries, deleted, partial } = await tools.client.memories(
+      key,
+      true,
+    );
     const current = entries.find((entry) => entry.slug === key);
     if (!current && partial)
       throw new Error(`Memory ${key} could not be read; try again.`);
@@ -1555,6 +1582,24 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       body,
       current?.createdAt ?? tombstone?.createdAt ?? 0,
     );
+    // The relay keeps the newest write without checking the version, so only
+    // a read shows whether another session's write replaced this one. The
+    // read is from the writer, so any head other than this text, even one
+    // that restores the text this write replaced, is newer. A read that fails
+    // cannot tell.
+    const readBack = await tools.client
+      .memories(key, true)
+      .catch(() => undefined);
+    const now = readBack?.entries.find((entry) => entry.slug === key);
+    if (now && now.body !== body)
+      throw new Error(
+        `conflict: ${key} was saved, but another session's write replaced it. Read it again with mem_get, merge your change into it, and pass the new version as expected.`,
+      );
+    const removed = readBack?.deleted?.find((entry) => entry.slug === key);
+    if (removed && removed.createdAt !== tombstone?.createdAt)
+      throw new Error(
+        `conflict: ${key} was saved, but another session deleted it. Check with mem_get whether it should exist before you write it again.`,
+      );
     const saved = `saved; version ${await memoryVersion(body)}`;
     if (key !== "core") return saved;
     const size = new TextEncoder().encode(body).length;
@@ -1571,7 +1616,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     // NIP-AE has no tombstone for core; only a write replaces it.
     if (key === "core")
       throw new Error("core cannot be deleted; replace it with mem_set.");
-    const { entries, partial } = await tools.client.memories(key);
+    const { entries, partial } = await tools.client.memories(key, true);
     const current = entries.find((entry) => entry.slug === key);
     if (!current && partial)
       throw new Error(`Memory ${key} could not be read; try again.`);
@@ -1659,6 +1704,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const name = noteSlug(args.name);
     const body = (await tools.body(args, true)) as string;
     if (!body.trim()) throw new Error("A note needs text.");
+    await checkCodeBlocks(body);
     const given = (key: string) => {
       const value = args[key];
       if (value !== undefined && typeof value !== "string")
@@ -1765,6 +1811,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const channel = text(args.channel) ?? context.channel;
     if (!channel) throw new Error("channel is required here.");
     const content = (await tools.body(args, true, "content")) as string;
+    await checkCodeBlocks(content);
     const expected = text(args.expected);
     // A copied canvas_get reply would save its header into the canvas.
     if (/^version: [0-9a-f]{64}\n/.test(content))
@@ -1819,11 +1866,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         `saved as version ${saved.id}, but the canvas could not be read back to confirm it is current: ${reason(error)}. Read canvas_get before you write again.`,
       );
     });
-    if (selected?.id !== saved.id)
-      throw new Error(
-        `conflict: the canvas was saved as version ${saved.id}, but another (${selected?.id ?? "none"}) is now current. Read canvas_get, merge your change into it, and pass its version as expected.`,
-      );
-    return `saved; version ${saved.id}`;
+    if (selected?.id === saved.id) return `saved; version ${saved.id}`;
+    if (selected && builtOn(selected, saved.id))
+      return `saved as version ${saved.id}; it has since been edited as version ${selected.id}. Read canvas_get before you write again.`;
+    throw new Error(
+      `conflict: the canvas was saved as version ${saved.id}, but another (${selected?.id ?? "none"}) is now current. Read canvas_get, merge your change into it, and pass its version as expected.`,
+    );
   },
 
   async canvas_history(tools, args) {
@@ -1922,11 +1970,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         `restored ${id} as ${saved.id}, but the canvas could not be read back to confirm it is current: ${reason(error)}. Read canvas_history before you retry.`,
       );
     });
-    if (selected?.id !== saved.id)
-      throw new Error(
-        `conflict: the restore was received, but another canvas (${selected?.id}) is now current. Read canvas_history again before you retry.`,
-      );
-    return `restored ${id} as ${saved.id}`;
+    if (selected?.id === saved.id) return `restored ${id} as ${saved.id}`;
+    if (selected && builtOn(selected, saved.id))
+      return `restored ${id} as ${saved.id}; it has since been edited as version ${selected.id}. Read canvas_history before you write again.`;
+    throw new Error(
+      `conflict: the restore was received, but another canvas (${selected?.id}) is now current. Read canvas_history again before you retry.`,
+    );
   },
 
   async repo(tools, args) {
@@ -2094,8 +2143,9 @@ async function post(
 ) {
   const paths = list(args.files);
   const body = (await tools.body(args, !paths.length)) ?? "";
-  // Refuse an overlong message before uploading its files.
+  // Refuse an overlong message or invalid code block before uploading its files.
   checkLength(args.audience as "everyone" | "details" | "agents", body);
+  await checkCodeBlocks(body);
   // Uploads come after every refusal; their links name no one.
   // One deadline bounds every relay read the recipients need, so a stalled
   // relay delays a send once, not once per read.
@@ -3578,6 +3628,10 @@ const tag = (event: BuzzEvent, name: string) =>
 const has = (event: BuzzEvent, name: string) =>
   event.tags.some((t) => t[0] === name);
 type Member = Readonly<{ pubkey: string; role: string }>;
+// A canvas written against version `id` kept that version's change.
+const builtOn = (canvas: BuzzEvent, id: string) =>
+  canvas.tags.some((t) => t[0] === "expected-revision" && t[1] === id);
+
 const reason = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 

@@ -54,6 +54,7 @@ import type {
 import type { ChannelMessage } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
 import type { RelaySession } from "../relay/session";
+import { ClaimMainDraft, MainComposer } from "./reply-hold";
 import {
   threadFailure,
   type ThreadRetarget,
@@ -62,7 +63,7 @@ import {
 } from "../relay/threads";
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
-import { plainText } from "../notifications/content";
+import { plainText } from "../markdown/plain-text";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
@@ -172,12 +173,11 @@ export type ThreadPanelProps = {
 const THREAD_FAILED = "This thread didn’t load.";
 
 /** Whether replies new to this snapshot can be counted as live arrivals. A
- * strict window holds the newest replies from its first read, and still holds
- * them while an older page loads or has failed. A refresh may replace the
- * rows, and a view over its memory limit or missing its root has dropped them. */
+ * window holds the newest replies from its first read, and still holds them
+ * while an older page loads or has failed. A refresh may replace the rows,
+ * and a view over its memory limit or missing its root has dropped them. */
 function countsArrivals(snapshot: ThreadSnapshot) {
-  if (snapshot.direction !== "older")
-    return snapshot.status === "ready" && !snapshot.canLoadMore;
+  if (!snapshot.direction) return snapshot.status === "ready";
   if (snapshot.resumed) return false;
   return (
     snapshot.status === "ready" ||
@@ -212,49 +212,51 @@ export function ThreadPanel(props: ThreadPanelProps) {
     props.retainThread ? undefined : props.messageId,
   );
   return (
-    <aside
-      className={
-        close ? styles.thread : `${styles.thread} ${styles.embeddedThread}`
-      }
-      data-attachment-drop-zone=""
-      data-reading-surface=""
-      aria-label="Thread"
-      onKeyDown={(event) => {
-        // Portalled viewers bubble here through React but own their Escape.
-        if (
-          event.key === "Escape" &&
-          !event.shiftKey &&
-          !event.defaultPrevented &&
-          !tabbed &&
-          close &&
-          event.currentTarget.contains(event.target as Node)
-        ) {
-          event.stopPropagation();
-          close();
+    <ClaimMainDraft>
+      <aside
+        className={
+          close ? styles.thread : `${styles.thread} ${styles.embeddedThread}`
         }
-      }}
-    >
-      {!tabbed && close && (
-        <ThreadHeader
-          key={`header:${viewKey}`}
-          close={close}
-          actions={props.headerActions}
-        />
-      )}
-      {props.parent && (
-        <p className={styles.threadParent}>
-          In{" "}
-          <Button variant="link" size="inline" onClick={props.parent.open}>
-            {props.parent.label}
-          </Button>
-        </p>
-      )}
-      {props.retainThread && !props.subthreadId ? (
-        <RetainedThreadPanel key={viewKey} {...props} />
-      ) : (
-        <OwnedThreadPanel key={viewKey} {...props} />
-      )}
-    </aside>
+        data-attachment-drop-zone=""
+        data-reading-surface=""
+        aria-label="Thread"
+        onKeyDown={(event) => {
+          // Portalled viewers bubble here through React but own their Escape.
+          if (
+            event.key === "Escape" &&
+            !event.shiftKey &&
+            !event.defaultPrevented &&
+            !tabbed &&
+            close &&
+            event.currentTarget.contains(event.target as Node)
+          ) {
+            event.stopPropagation();
+            close();
+          }
+        }}
+      >
+        {!tabbed && close && (
+          <ThreadHeader
+            key={`header:${viewKey}`}
+            close={close}
+            actions={props.headerActions}
+          />
+        )}
+        {props.parent && (
+          <p className={styles.threadParent}>
+            In{" "}
+            <Button variant="link" size="inline" onClick={props.parent.open}>
+              {props.parent.label}
+            </Button>
+          </p>
+        )}
+        {props.retainThread && !props.subthreadId ? (
+          <RetainedThreadPanel key={viewKey} {...props} />
+        ) : (
+          <OwnedThreadPanel key={viewKey} {...props} />
+        )}
+      </aside>
+    </ClaimMainDraft>
   );
 }
 function ThreadHeader({
@@ -1346,9 +1348,7 @@ function ThreadMessages({
     // decision asked for is in flight.
     if (
       snapshot.readKind === "older" ||
-      (!(snapshot.root && snapshot.direction) &&
-        (snapshot.status !== "ready" ||
-          (snapshot.direction !== "older" && snapshot.canLoadMore)))
+      (!(snapshot.root && snapshot.direction) && snapshot.status !== "ready")
     )
       return;
     // An inactive reader reads nothing. Shown, it is a preview and gets no
@@ -1388,8 +1388,7 @@ function ThreadMessages({
     if (known && snapshot.resumed) return;
     // With unread known in the thread, only a thread-wide read reaching the
     // oldest loaded reply shows that older replies are read: one read alone,
-    // or the viewer's own, does not. A legacy walk reads forward from the
-    // oldest reply.
+    // or the viewer's own, does not.
     const oldest = snapshot.replies[0];
     // A reply marked unread is unread whatever the frontier says; one the
     // store knows of outside the loaded rows is older than them.
@@ -1401,7 +1400,6 @@ function ThreadMessages({
       since ?? session.unread.threadReadThrough(channelId, messageId);
     if (
       known &&
-      snapshot.direction === "older" &&
       (snapshot.canLoadMore || snapshot.limited) &&
       oldest &&
       (unreadOlder || oldest.createdAt > readThrough)
@@ -1690,15 +1688,6 @@ function ThreadMessages({
     },
     [videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
   );
-  // Only legacy traversal is eager. Strict windows open at the newest page.
-  useEffect(() => {
-    if (
-      snapshot.direction !== "older" &&
-      snapshot.status === "ready" &&
-      snapshot.canLoadMore
-    )
-      void view.loadMore();
-  }, [view, snapshot]);
   useLayoutEffect(() => {
     const previous = previousReplies.current;
     const complete = countsArrivals(snapshot);
@@ -1765,8 +1754,7 @@ function ThreadMessages({
       // first page lands. Later pages and repairs keep presented rows showing.
       (!positioned.current &&
         !(snapshot.root && snapshot.direction) &&
-        (snapshot.status !== "ready" ||
-          (snapshot.direction !== "older" && snapshot.canLoadMore))) ||
+        snapshot.status !== "ready") ||
       (!positioned.current && unreadBoundary === undefined && !openLatest)
     )
       return;
@@ -1940,8 +1928,8 @@ function ThreadMessages({
       if (snapshot.status !== "loading" && !snapshot.canLoadMore)
         targetAnchor.current = undefined;
     }
-    // Initial positioning waits for one strict page or the legacy bounded walk.
-    // subsequent live changes follow only while the reader is at the bottom.
+    // Initial positioning waits for the first page; subsequent live changes
+    // follow only while the reader is at the bottom.
     // Each opening's line is placed once, when decided.
     const placing = unreadBoundary !== undefined && placed.current !== boundary;
     if (placing) placed.current = boundary;
@@ -2068,10 +2056,7 @@ function ThreadMessages({
       (navigation && !rootTarget && revealed.current !== navigation.signal)
     )
       return;
-    if (
-      snapshot.status === "ready" &&
-      (snapshot.direction === "older" || !snapshot.canLoadMore)
-    ) {
+    if (snapshot.status === "ready") {
       readingSettled.current = true;
       readingPositioned(scroller.current);
     }
@@ -2509,12 +2494,14 @@ function ThreadMessages({
   };
   // A page read for a missing parent lands with no gesture: hold the reader's
   // place through it as through a page scrolled for, still following. Every
-  // commit may have used the anchor or moved its row.
+  // commit may have used the anchor or moved its row. An exact reveal still
+  // underway holds its own target, and positioning waits for it to finish.
   useLayoutEffect(() => {
     if (
       snapshot.seeking &&
       !olderAnchor.current &&
       positioned.current &&
+      !(revealSignal && revealed.current !== revealSignal) &&
       scroller.current
     )
       captureOlderAnchor(scroller.current, true);
@@ -2524,7 +2511,6 @@ function ThreadMessages({
     if (
       !element ||
       !olderDemand.current ||
-      snapshot.direction !== "older" ||
       snapshot.status !== "ready" ||
       !snapshot.canLoadMore ||
       element.scrollTop >
@@ -2618,7 +2604,6 @@ function ThreadMessages({
     const eligible =
       !revealSelected &&
       !snapshot.seeking &&
-      snapshot.direction === "older" &&
       snapshot.status === "ready" &&
       snapshot.canLoadMore;
     fillAfterResize.current = eligible ? fill : undefined;
@@ -2978,92 +2963,94 @@ function ThreadMessages({
         />
       )}
       {composerRoot && (
-        <MessageComposer
-          evidenceOwner={hostComposerProvenance}
-          onFocusedRemoval={focusArchivedHistory}
-          key={`${scope}:${channelId}:${composerRoot.id}`}
-          extensions={extensions}
-          session={session}
-          scope={scope}
-          channelId={channelId}
-          channelName={channelName}
-          placeholder={replyPlaceholder(composerRoot)}
-          threadRootId={composerRoot.id}
-          sourceRootId={sourceRootId}
-          shown={composerShown}
-          threadSeed={threadSeed}
-          replyParentId={
-            replyParent ?? (sourceRootId ? composerRoot.id : undefined)
-          }
-          disabled={
-            disabled ||
-            (requireReadyRoot &&
-              (snapshot.status !== "ready" || !!snapshot.error)) ||
-            (!!replyParent && !selectedParent)
-          }
-          replyContext={
-            targetMissing ? (
-              <div className={styles.replyContext}>
-                <span>Reply target is no longer available.</span>
-                <Button size="sm" onClick={focusReply}>
-                  Cancel reply target
-                </Button>
-              </div>
-            ) : (
-              selectedParent && (
+        <MainComposer>
+          <MessageComposer
+            evidenceOwner={hostComposerProvenance}
+            onFocusedRemoval={focusArchivedHistory}
+            key={`${scope}:${channelId}:${composerRoot.id}`}
+            extensions={extensions}
+            session={session}
+            scope={scope}
+            channelId={channelId}
+            channelName={channelName}
+            placeholder={replyPlaceholder(composerRoot)}
+            threadRootId={composerRoot.id}
+            sourceRootId={sourceRootId}
+            shown={composerShown}
+            threadSeed={threadSeed}
+            replyParentId={
+              replyParent ?? (sourceRootId ? composerRoot.id : undefined)
+            }
+            disabled={
+              disabled ||
+              (requireReadyRoot &&
+                (snapshot.status !== "ready" || !!snapshot.error)) ||
+              (!!replyParent && !selectedParent)
+            }
+            replyContext={
+              targetMissing ? (
                 <div className={styles.replyContext}>
-                  <Avatar
-                    src={avatarMedia(
-                      profiles.get(selectedParent.authorId)?.picture,
-                      session.media,
-                    )}
-                    alt=""
-                    fallback={senderName(selectedParent)}
-                    size="default"
-                  />
-                  <div>
-                    <span>Replying to {senderName(selectedParent)}</span>
-                    {selectedParentText && <p>{selectedParentText}</p>}
-                  </div>
-                  <IconButton
-                    size="sm"
-                    aria-label="Cancel reply target"
-                    onClick={focusReply}
-                    icon={<XIcon size={16} aria-hidden="true" />}
-                  />
+                  <span>Reply target is no longer available.</span>
+                  <Button size="sm" onClick={focusReply}>
+                    Cancel reply target
+                  </Button>
                 </div>
+              ) : (
+                selectedParent && (
+                  <div className={styles.replyContext}>
+                    <Avatar
+                      src={avatarMedia(
+                        profiles.get(selectedParent.authorId)?.picture,
+                        session.media,
+                      )}
+                      alt=""
+                      fallback={senderName(selectedParent)}
+                      size="default"
+                    />
+                    <div>
+                      <span>Replying to {senderName(selectedParent)}</span>
+                      {selectedParentText && <p>{selectedParentText}</p>}
+                    </div>
+                    <IconButton
+                      size="sm"
+                      aria-label="Cancel reply target"
+                      onClick={focusReply}
+                      icon={<XIcon size={16} aria-hidden="true" />}
+                    />
+                  </div>
+                )
               )
-            )
-          }
-          editMessages={rows}
-          focusRequest={pendingReplyFocus ?? 0}
-          autoFocus={autoFocus ?? false}
-          onOpenLink={onOpenLink}
-          canOpenLink={canOpenLink}
-          onDraftSaved={onDraftSaved}
-          onSend={(id) => {
-            onSend?.(id);
-            restSheet();
-            targetAnchor.current = undefined;
-            positioned.current = true;
-            follow.current = !selectedParent;
-            // Never count this composer's own send as a new arrival.
-            previousReplies.current.ids.add(id);
-            if (selectedParent)
-              setExpanded(
-                (current) =>
-                  new Set([
-                    ...current,
-                    selectedParent.id,
-                    ...tree.ancestors(selectedParent.id),
-                  ]),
-              );
-            // A background send may publish after the user picked a new target.
-            if (targetKey)
-              retireReplyTarget(session, scope, targetKey, replyParent);
-            setSent(id);
-          }}
-        />
+            }
+            editMessages={rows}
+            focusRequest={pendingReplyFocus ?? 0}
+            autoFocus={autoFocus ?? false}
+            onOpenLink={onOpenLink}
+            canOpenLink={canOpenLink}
+            onDraftSaved={onDraftSaved}
+            onSend={(id) => {
+              onSend?.(id);
+              restSheet();
+              targetAnchor.current = undefined;
+              positioned.current = true;
+              follow.current = !selectedParent;
+              // Never count this composer's own send as a new arrival.
+              previousReplies.current.ids.add(id);
+              if (selectedParent)
+                setExpanded(
+                  (current) =>
+                    new Set([
+                      ...current,
+                      selectedParent.id,
+                      ...tree.ancestors(selectedParent.id),
+                    ]),
+                );
+              // A background send may publish after the user picked a new target.
+              if (targetKey)
+                retireReplyTarget(session, scope, targetKey, replyParent);
+              setSent(id);
+            }}
+          />
+        </MainComposer>
       )}
     </MessageEditScope>
   );

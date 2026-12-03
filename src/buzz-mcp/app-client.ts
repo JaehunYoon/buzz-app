@@ -40,7 +40,9 @@ export function appClient(
     relayAuthor?: string | undefined;
     /** As `BuzzClient.signingAuthority`; undefined when unknown. */
     signingAuthority?: string | null | undefined;
-    memories(slug?: string): Promise<Memories>;
+    /** Whether the relay advertises `buzz-search-from`; undefined when unknown. */
+    searchFrom?: boolean | undefined;
+    memories(slug?: string, strong?: boolean): Promise<Memories>;
     /** Forget a read that may have started before a successful memory write. */
     remembered?(): void;
     /** Reject operations after the owning turn or community has ended. */
@@ -87,6 +89,7 @@ export function appClient(
   const plugins = agent.plugins;
   const { settings, workspaces } = agent;
   const signal = options.callSignal ?? options.signal;
+  const readArtifactSummaries = agent.artifactSummaries;
   const client: BuzzClient = {
     ...(signal ? { signal } : {}),
     ...(options.contextTokens ? { contextTokens: options.contextTokens } : {}),
@@ -197,6 +200,9 @@ export function appClient(
     ...(options.signingAuthority !== undefined
       ? { signingAuthority: options.signingAuthority }
       : {}),
+    ...(options.searchFrom !== undefined
+      ? { searchFrom: options.searchFrom }
+      : {}),
     attention: agent.attention && {
       enabled: () => {
         check();
@@ -227,6 +233,20 @@ export function appClient(
         return result;
       },
     },
+    ...(readArtifactSummaries
+      ? {
+          artifactSummaries: async (filter, signal, priority) => {
+            check();
+            const summaries = await readArtifactSummaries(
+              filter,
+              signal,
+              priority,
+            );
+            check();
+            return summaries;
+          },
+        }
+      : {}),
     query: async (filters) => {
       check();
       const events = await agent.query(filters);
@@ -302,9 +322,9 @@ export function appClient(
       agent.protection?.assertAvailable();
       return bytes;
     },
-    memories: async (slug) => {
+    memories: async (slug, strong) => {
       check();
-      const result = await options.memories(slug);
+      const result = await options.memories(slug, strong);
       check();
       return result;
     },

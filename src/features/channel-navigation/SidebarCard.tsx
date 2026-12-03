@@ -8,12 +8,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { SpringLoadedNavigationItem } from "./SpringLoadedNavigationItem";
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import styles from "../../bundled/channels/Channels.module.css";
+import { SidebarCardFrame } from "../../bundled/channels/SidebarCardFrame";
 import type { Navigation } from "../navigation/controller";
 import { targetKey, type OpenTarget } from "../navigation/targets";
 import type {
@@ -21,7 +23,10 @@ import type {
   SidebarCardRowProps,
   SidebarSections,
 } from "./sidebar-sections-service";
-import { DroppableSidebarSection } from "./ChannelSidebarDnd";
+import {
+  DroppableSidebarSection,
+  useSidebarCardDnd,
+} from "./ChannelSidebarDnd";
 import { sidebarTarget } from "./routes";
 
 function isSelectedDestination(destination: OpenTarget, target: OpenTarget) {
@@ -95,13 +100,11 @@ export function SidebarCard({
       )
     )?.focus({ preventScroll: true });
   }, [attempt, sectionKey]);
-  const frame = {
-    groupDomain: "contributions",
-    disabled: false,
-    reorderable,
-    groupIndex,
-    sectionKey,
-    title: entry.title,
+  const place = { sectionKey, title: entry.title, reorderable, groupIndex };
+  // Cards move among Buzz's own sections, but no conversation drops on one.
+  const titled = {
+    ...place,
+    accepts: [],
     open,
     onToggle,
     move,
@@ -113,7 +116,9 @@ export function SidebarCard({
       registry={registry}
       resetIdentity={attempt}
       fallback={
-        <DroppableSidebarSection {...frame}>
+        // Even a card without a header fails into a titled frame: its Retry
+        // needs the card's name beside it.
+        <DroppableSidebarSection {...titled}>
           <p role="alert">
             {entry.title} is unavailable. Other sidebar sections remain
             available.
@@ -134,7 +139,8 @@ export function SidebarCard({
           active={active}
           navigator={navigator}
           target={target}
-          frame={frame}
+          place={place}
+          titled={titled}
           onRowsCommitted={onRowsCommitted}
         />
       )}
@@ -154,14 +160,16 @@ function CardContents({
   active,
   navigator,
   target,
-  frame,
+  place,
+  titled,
   onRowsCommitted,
 }: {
   entry: RegisteredSidebarCard;
   active: () => boolean;
   navigator: Navigation;
   target: OpenTarget;
-  frame: Omit<
+  place: CardPlace;
+  titled: Omit<
     Parameters<typeof DroppableSidebarSection>[0],
     "children" | "icon"
   >;
@@ -211,6 +219,35 @@ function CardContents({
     () => ({ current, open: openDestination, rowCommitted }),
     [current, openDestination, rowCommitted],
   );
+  const notice = actionError && (
+    <p className={styles.contributionFeedback} role="alert">
+      This sidebar action couldn’t finish.
+    </p>
+  );
+  const Body = entry.component;
+  const body = (
+    <Card value={state}>
+      {/* A tall body scrolls inside its card instead of pushing the cards
+          below it away. */}
+      <div className={styles.contributionCardBody} data-contribution-body="">
+        {/* A body that suspends waits in its own card, not the sidebar's. */}
+        <Suspense fallback={null}>
+          <Body
+            target={current}
+            open={openDestination}
+            active={active}
+            Row={SidebarCardRow}
+          />
+        </Suspense>
+      </div>
+    </Card>
+  );
+  if (entry.header === false)
+    return (
+      <HeaderlessCard {...place} notice={notice}>
+        {body}
+      </HeaderlessCard>
+    );
   const actions = (entry.actions ?? []).map((action) => (
     <IconButton
       key={action.id}
@@ -221,36 +258,58 @@ function CardContents({
       onClick={() => run(() => action.onSelect())}
     />
   ));
-  const Body = entry.component;
   return (
     <DroppableSidebarSection
-      {...frame}
+      {...titled}
       icon={entry.icon}
       headerActions={actions}
-      headerNotice={
-        actionError && (
-          <p className={styles.contributionFeedback} role="alert">
-            This sidebar action couldn’t finish.
-          </p>
-        )
-      }
+      headerNotice={notice}
     >
-      <Card value={state}>
-        {/* A tall body scrolls inside its card instead of pushing the cards
-            below it away. */}
-        <div className={styles.contributionCardBody} data-contribution-body="">
-          {/* A body that suspends waits in its own card, not the sidebar's. */}
-          <Suspense fallback={null}>
-            <Body
-              target={current}
-              open={openDestination}
-              active={active}
-              Row={SidebarCardRow}
-            />
-          </Suspense>
-        </div>
-      </Card>
+      {body}
     </DroppableSidebarSection>
+  );
+}
+
+type CardPlace = {
+  sectionKey: string;
+  title: string;
+  reorderable: boolean;
+  groupIndex: number;
+};
+
+/**
+ * A card registered without a header: its body is the whole card. It is
+ * named by its title, always shown, and moved by its body.
+ */
+function HeaderlessCard({
+  sectionKey,
+  title,
+  reorderable,
+  groupIndex,
+  notice,
+  children,
+}: CardPlace & { notice: ReactNode; children: ReactNode }) {
+  const { frame, handle } = useSidebarCardDnd({
+    sectionKey,
+    reorderable,
+    groupIndex,
+    accepts: [],
+    headerless: true,
+  });
+  return (
+    <SidebarCardFrame {...frame} headerless>
+      {notice}
+      {/* biome-ignore lint/a11y/useSemanticElements: a card body holds any content, not a form's fields. */}
+      <div
+        ref={handle?.ref}
+        {...handle?.listeners}
+        role="group"
+        aria-label={title}
+        className={styles.sectionContent}
+      >
+        {children}
+      </div>
+    </SidebarCardFrame>
   );
 }
 

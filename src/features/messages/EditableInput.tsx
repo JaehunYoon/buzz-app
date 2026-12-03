@@ -98,6 +98,7 @@ import {
   documentEditorMarkdown,
   limitDocumentImageAtoms,
 } from "./document-editor-markdown";
+import { documentTaskControls } from "./document-task-item";
 import {
   DOCUMENT_PROFILE,
   fitsDocumentRenderBudget,
@@ -1019,7 +1020,14 @@ export function EditableInput({
       return EditorState.create({
         doc,
         ...(selection ? { selection } : {}),
-        plugins: [history(), normalize, annotations],
+        plugins: [
+          history(),
+          normalize,
+          annotations,
+          ...(current.current.markdownMode === "document"
+            ? [documentTaskControls]
+            : []),
+        ],
       });
     };
     const setRange = (start: number, end: number, direction?: string) => {
@@ -1974,6 +1982,8 @@ export function EditableInput({
       if (!accept) return;
       const { tokens, draft } = projection();
       const tr = editor.state.tr;
+      let from = -1;
+      let last = -1;
       let count = draft.recipients.length;
       // Later tokens first: earlier positions stay valid, and each boundary
       // check sees the text that now follows the token.
@@ -2006,9 +2016,21 @@ export function EditableInput({
             token.node.marks,
           ),
         );
+        from = token.from;
+        if (last < 0) last = token.to;
         count++;
       }
-      if (tr.docChanged) editor.dispatch(tr);
+      if (from < 0) return;
+      // Redo puts the caret at the end of the event's last step, so promote
+      // in one step that reaches the caret, as a plain paste's step does.
+      const to = Math.max(last, editor.state.selection.to);
+      editor.dispatch(
+        editor.state.tr.replace(
+          from,
+          to,
+          tr.doc.slice(from, tr.mapping.map(to)),
+        ),
+      );
     };
     const historyCommand = (forward: boolean) => {
       if (!editable() || composing.current || editor.composing) return;
@@ -2267,6 +2289,18 @@ export function EditableInput({
       );
       return arrow;
     };
+    let outerScroller: HTMLElement | null | undefined;
+    const findOuterScroller = (dom: HTMLElement): HTMLElement | null => {
+      for (let node = dom.parentElement; node; node = node.parentElement) {
+        const overflow = getComputedStyle(node);
+        if (
+          /auto|scroll|overlay/.test(overflow.overflowY) ||
+          /auto|scroll|overlay/.test(overflow.overflowX)
+        )
+          return node;
+      }
+      return null;
+    };
     editor = new EditorView(
       { mount: mount.current },
       {
@@ -2279,7 +2313,63 @@ export function EditableInput({
             // ProseMirror scrolls directly and does not use CSS scroll padding.
             onScrollCaret(view.coordsAtPos(head).bottom);
           }
-          return false;
+          if (onScrollCaret || view.state.selection instanceof NodeSelection) {
+            return false;
+          }
+          // ProseMirror's default scrollRectIntoView walks every ancestor up to
+          // document.body calling getBoundingClientRect + getComputedStyle on
+          // every keystroke. The docked composer scrolls inside view.dom itself;
+          // resolve any outer scrollable ancestor once and handle self-scrolling
+          // directly so ordinary typing avoids ~28 ancestor style/layout walks.
+          const scroller = view.dom;
+          if (!scroller.isConnected) return false;
+          if (
+            outerScroller === undefined ||
+            (outerScroller !== null && !outerScroller.isConnected)
+          ) {
+            outerScroller = findOuterScroller(scroller);
+          }
+          const selfOverflowsY = scroller.scrollHeight > scroller.clientHeight;
+          const selfOverflowsX = scroller.scrollWidth > scroller.clientWidth;
+          let box: DOMRect | undefined;
+          if (selfOverflowsY || selfOverflowsX) {
+            const rect = view.coordsAtPos(head, 1);
+            const nonZero = rect.top < rect.bottom || rect.left < rect.right;
+            if (nonZero || rect.left !== 0) {
+              box = scroller.getBoundingClientRect();
+              const margin = 5;
+              if (selfOverflowsY) {
+                const top = box.top + scroller.clientTop;
+                const bottom = top + scroller.clientHeight;
+                if (rect.top < top) {
+                  scroller.scrollTop -= top - rect.top + margin;
+                } else if (rect.bottom > bottom) {
+                  scroller.scrollTop +=
+                    rect.bottom - rect.top > bottom - top
+                      ? rect.top - top + margin
+                      : rect.bottom - bottom + margin;
+                }
+              }
+              if (selfOverflowsX) {
+                const left = box.left + scroller.clientLeft;
+                const right = left + scroller.clientWidth;
+                if (rect.left < left) {
+                  scroller.scrollLeft -= left - rect.left + margin;
+                } else if (rect.right > right) {
+                  scroller.scrollLeft += rect.right - right + margin;
+                }
+              }
+            }
+          }
+          if (!outerScroller) return true;
+          box ??= scroller.getBoundingClientRect();
+          const outerBox = outerScroller.getBoundingClientRect();
+          return (
+            box.top >= outerBox.top &&
+            box.bottom <= outerBox.bottom &&
+            box.top >= 0 &&
+            box.bottom <= window.innerHeight
+          );
         },
         attributes: () => ({
           role: "textbox",
@@ -2360,6 +2450,10 @@ export function EditableInput({
               dom,
               ignoreMutation: (mutation) => mutation.type !== "selection",
               stopEvent(event) {
+                // ProseMirror's own pointer selection would select the whole
+                // table. Leave presses to the browser, so a drag selects cell
+                // text for copy and cut, and a click still selects the table.
+                if (event.type === "mousedown") return true;
                 if (
                   !(event instanceof KeyboardEvent) ||
                   event.type !== "keydown" ||

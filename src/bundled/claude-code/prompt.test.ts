@@ -270,11 +270,9 @@ it("frames a new top-level mention as the root of its thread", () => {
   );
   expect(prompt).not.toContain("<thread-context");
   expect(prompt).toMatch(/^<context>\n/);
-  // The event is an exact record, then its request.
+  // The event is an exact record, whose content is its request.
   expect(
-    prompt.endsWith(
-      `\n<buzz-event>\n${quoted(shown(mention))}\nRequest: ${quoted(mention.content)}\n</buzz-event>`,
-    ),
+    prompt.endsWith(`\n<buzz-event>\n${quoted(shown(mention))}\n</buzz-event>`),
   ).toBe(true);
 });
 

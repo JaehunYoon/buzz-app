@@ -224,6 +224,17 @@ it("keeps a relay with no key apart from a key it can't tell", () => {
   expect(relayKeyOf(undefined)).toBeUndefined();
   expect(relayKeyOf({ workflowAuthority: () => undefined })).toBeNull();
   expect(relayKeyOf({ workflowAuthority: () => "relay" })).toBe("relay");
+  expect(appClient(agent, { ...options, searchFrom: true })).toHaveProperty(
+    "searchFrom",
+    true,
+  );
+  expect(appClient(agent, { ...options, searchFrom: false })).toHaveProperty(
+    "searchFrom",
+    false,
+  );
+  expect(
+    "searchFrom" in appClient(agent, { ...options, searchFrom: undefined }),
+  ).toBe(false);
 });
 
 it("withholds a query result when the owning turn ends during the read", async () => {

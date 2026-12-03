@@ -173,6 +173,19 @@ html[data-keyboard-navigation] .input:focus-visible:not([aria-disabled]) {
 .input ol {
   list-style: decimal;
 }
+.input .taskItem {
+  position: relative;
+  list-style: none;
+}
+.taskItem > input {
+  position: absolute;
+  inset-inline-end: calc(100% + var(--space-1h));
+  inset-block-start: calc((1lh - 1em) / 2);
+  inline-size: 1em;
+  block-size: 1em;
+  margin: 0;
+  accent-color: var(--affordance-prominent);
+}
 .annotation {
   text-decoration: underline wavy var(--text-danger);
   text-decoration-skip-ink: none;

@@ -1,3 +1,8 @@
+import {
+  parseArtifactSummaries,
+  type ArtifactSummary,
+  type ArtifactSummaryFilter,
+} from "../relay/artifact-summaries";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import type {
   ProtectionBinding,
@@ -199,6 +204,10 @@ export type AgentsNative = {
   ): Promise<RelayEvent>;
   /** Reads the membership's community as the agent: one to eight filters. */
   query(member: Membership, filters: readonly object[]): Promise<RelayEvent[]>;
+  artifactSummaries?(
+    member: Membership,
+    filter: ArtifactSummaryFilter,
+  ): Promise<readonly ArtifactSummary[]>;
   effectiveEdit(
     member: Membership,
     id: string,
@@ -330,6 +339,15 @@ export const nativeAgents = (): AgentsNative | undefined =>
           parseEvents(
             await invoke("app_agent_query", { pubkey, relay, filters }),
             verifyAgentRead,
+          ),
+        artifactSummaries: async ({ pubkey, relay }, filter) =>
+          parseArtifactSummaries(
+            await invoke("app_agent_query", {
+              pubkey,
+              relay,
+              filters: [filter],
+            }),
+            filter,
           ),
         effectiveEdit: async ({ pubkey, relay }, id, channel) =>
           effectiveEditDto(

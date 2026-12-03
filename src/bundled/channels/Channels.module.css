@@ -379,6 +379,10 @@
   margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2));
   cursor: grabbing;
 }
+/* A card grabbed by its body shows a header as tall as its own content. */
+.cardDragOverlay[data-fit] {
+  block-size: auto;
+}
 .cardDragHeader {
   padding: var(--space-1) var(--space-2);
 }
@@ -1172,6 +1176,11 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
    pointer exactly. */
 .cardRows:not([data-resizing]) {
   transition: max-height var(--duration-fast) var(--easing-enter);
+}
+/* The tour's tidy trims every card slowly, as a show. */
+.cardRows[data-card-showcase]:not([data-resizing]) {
+  transition-duration: var(--card-trim-duration, var(--duration-showcase));
+  transition-timing-function: var(--easing-settle);
 }
 /* The grip sits in the card's bottom edge and appears on hover. */
 .cardResize {

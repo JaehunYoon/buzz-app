@@ -1,3 +1,4 @@
+import { cachedRoster } from "../../features/relay/testing";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render } from "@testing-library/react";
@@ -171,13 +172,7 @@ async function channelsPage({ root = true, cached = false } = {}) {
       prepared: true,
       cachedOnly: true,
       persistence: {
-        readStartup: async () => ({
-          discovery: {
-            savedAt: Date.now(),
-            relayAuthor: authority.pubkey,
-            events: channels,
-          },
-        }),
+        roster: cachedRoster(authority.pubkey, channels),
         read: async () => [
           {
             channelId: "alpha",
