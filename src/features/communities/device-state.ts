@@ -1,3 +1,4 @@
+import { forgetLegacyReceipts } from "../../bundled/bestie/receipts-store";
 import { forgetTabVisits } from "../messages/tab-visit-lifetime";
 import { forgetCoreMemory } from "../agents/core-memory-cache";
 import { forgetChannelSetups } from "../channel-templates/setup";
@@ -55,6 +56,8 @@ export async function purgeCommunityDeviceState(
     saveRepositoriesFolder(origin, viewer, "");
   });
   await attempt("view state", () => clearViewScope(scope));
+  // What an earlier build kept outside the view scope, and couldn't move in.
+  await attempt("Bestie update records", () => forgetLegacyReceipts(scope));
   await attempt("channel setups", () => forgetChannelSetups(scope));
   await attempt("quick reactions", () => forgetQuickReactions(scope));
   await attempt("thread follows", () => forgetThreadFollows(scope));

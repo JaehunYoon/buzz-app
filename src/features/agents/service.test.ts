@@ -174,6 +174,8 @@ import {
   SOURCE_MS,
 } from "./recommended";
 import { projectTemplateId, workspaceCanvas } from "../solo/workspace";
+import { relayPartition } from "../relay/partition";
+import { Receipts } from "../../bundled/bestie/updates";
 
 /** The tag that the echo type's default watch matches. */
 const DEPLOY = ["t", "deploy"];
@@ -7512,6 +7514,45 @@ describe("an agent in several communities", () => {
       expect.any(AbortSignal),
     );
     expect(service.find(bot)?.attention).toEqual({});
+  });
+
+  it("forgets Bestie's update records in each community it leaves, and keeps other agents'", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      get length() {
+        return saved.size;
+      },
+      key: (index: number) => [...saved.keys()][index] ?? null,
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => void saved.set(key, value),
+      removeItem: (key: string) => void saved.delete(key),
+    });
+    const { service, select } = await joined();
+    select("https://relay.example.test");
+    const here = relayPartition("https://relay.example.test", viewer);
+    const there = relayPartition("https://other.example.test", viewer);
+    const record = (scope: string, key: string) => {
+      new Receipts(scope, key).hide("dream.nightly", 3, false);
+      return () => new Receipts(scope, key).hidden("dream.nightly", 3);
+    };
+    const bothHere = record(here, bot);
+    const away1 = record(there, away);
+    const others = record(there, "d".repeat(64));
+    // Removing it from one community forgets only that one's.
+    await service.leave(away);
+    expect(away1()).toBe(false);
+    expect(bothHere()).toBe(true);
+    // Delete, while another community is shown, leaves every membership.
+    select("https://other.example.test");
+    await service.join(bot);
+    record(there, away);
+    await vi.waitFor(() => expect(service.memberships(bot)).toHaveLength(2));
+    await service.remove(away);
+    expect(service.memberships(bot)).toEqual([]);
+    expect(bothHere()).toBe(false);
+    expect(new Receipts(there, away).hidden("dream.nightly", 3)).toBe(false);
+    expect(others()).toBe(true);
+    vi.unstubAllGlobals();
   });
 
   it("deletes from every community, the one shown last, and forgets one it could not reach", async () => {

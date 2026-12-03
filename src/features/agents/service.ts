@@ -218,6 +218,7 @@ import {
   type RelayEvent,
 } from "../relay/events";
 import { relayPartition } from "../relay/partition";
+import { forgetAgentReceipts } from "../../bundled/bestie/receipts-store";
 import { threadReference } from "../relay/thread-reference";
 import { compareMessages, eventMs } from "../relay/message-order";
 import {
@@ -7869,6 +7870,7 @@ export class AgentsService extends Service implements Agents {
       this.setArchiveUnchecked(member.key, false);
       this.unlist(binding.origin, pubkey);
       await native.forget(member);
+      forgetMembershipReceipts(binding.scope, member.key);
       // Left, its conversations stay here, and so do their instructions.
       if (deleting) {
         await forgetConversationInstructions(this.storage, member.key);
@@ -7902,6 +7904,11 @@ export class AgentsService extends Service implements Agents {
       this.setArchiveUnchecked(key, false);
       this.unlist(originOf(member.relay) ?? "", member.pubkey);
       await native.forget(member);
+      forgetMembershipReceipts(
+        this.bindingOf(member)?.scope ??
+          relayPartition(originOf(member.relay) ?? member.relay, member.owner),
+        member.key,
+      );
       await forgetConversationInstructions(this.storage, member.key);
       await forgetConversationSections(this.storage, member.key);
     } finally {
@@ -9548,6 +9555,7 @@ export class AgentsService extends Service implements Agents {
       );
       this.unlist(originOf(relay) ?? "", pubkey);
       await this.native?.forget(member);
+      forgetMembershipReceipts(binding.scope, member.key);
       await forgetConversationInstructions(this.storage, member.key);
       await forgetConversationSections(this.storage, member.key);
       await this.refresh();
@@ -10254,4 +10262,15 @@ function sameTeam(copy: Team, local: Team) {
     copy.members.length === local.members.length &&
     local.members.every((pubkey) => copy.members.includes(pubkey))
   );
+}
+
+/** Forgets the Dreaming update receipts this device kept for a membership
+ * it removed: they hold whole Interests, steps and all. The membership is
+ * already gone, so a failure is only logged. */
+function forgetMembershipReceipts(scope: string, key: AgentKey) {
+  try {
+    forgetAgentReceipts(scope, key);
+  } catch (error) {
+    console.warn("A Bestie update record wasn't cleared", error);
+  }
 }

@@ -17,6 +17,11 @@ import {
 } from "./features";
 import type { FeatureAgents } from "./save";
 import { readView, writeView } from "../../shared/view-state";
+import {
+  LEGACY_RECEIPTS,
+  legacyReceiptsOf,
+  receiptsKey,
+} from "./receipts-store";
 
 /** The most an Interest's instructions can be, as Attention checks them. */
 export const INTEREST_LIMIT = 16_384;
@@ -65,7 +70,7 @@ export class Receipts {
     readonly scope: string,
     agent: string,
   ) {
-    this.key = `bestie.updates.v1:${agent}`;
+    this.key = receiptsKey(agent);
   }
   private read(): Stored {
     const stored = readView<Partial<Stored> | null>(this.scope, this.key, null);
@@ -180,9 +185,6 @@ export class Receipts {
   }
 }
 
-/** Where builds before the view scope kept receipts:
- * `buzz.bestie.updates.v1:<scope>:<agent>`. */
-const LEGACY_KEY = "buzz.bestie.updates.v1:";
 /** Moves receipts an earlier build kept outside the view scope into it, each
  * under its own scope and agent, so removing its community from this device
  * clears them too. Nothing of another viewer or community is dropped. */
@@ -191,21 +193,21 @@ export function adoptLegacyReceipts() {
   try {
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index);
-      if (key?.startsWith(LEGACY_KEY)) keys.push(key);
+      if (key?.startsWith(LEGACY_RECEIPTS)) keys.push(key);
     }
   } catch {
     return;
   }
   for (const key of keys) {
-    const rest = key.slice(LEGACY_KEY.length);
-    // Scopes may hold ":"; agent keys never do.
-    const at = rest.lastIndexOf(":");
-    if (at < 0) continue;
+    const legacy = legacyReceiptsOf(key);
+    if (!legacy) continue;
     let stored: unknown = null;
     try {
       stored = JSON.parse(localStorage.getItem(key) ?? "null");
     } catch {}
-    if (new Receipts(rest.slice(0, at), rest.slice(at + 1)).adopt(stored))
+    // One that can't be moved stays where it is, and removing its
+    // community from this device removes it there.
+    if (new Receipts(legacy.scope, legacy.agent).adopt(stored))
       localStorage.removeItem(key);
   }
 }
