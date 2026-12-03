@@ -4136,6 +4136,28 @@ function Composer({
                 },
                 (message) =>
                   heldBySendGate(extensions?.sendGates, message, relaySession),
+                // A chat an earlier ask started is an own Solo chat with the
+                // agent: with the Queue preference on, a question for it waits
+                // behind an agent still working there and follow-ups queued
+                // earlier, as any send to that chat does.
+                followUpBehaviorPreference() === "queue"
+                  ? (message, onSend) => {
+                      const send = followUpMessage(relaySession, message);
+                      return followUpQueue(relaySession).submit(
+                        {
+                          ...message,
+                          message,
+                          beforeRelease: send.beforeRelease,
+                          ready: send.ready,
+                          publish: send.publish,
+                          onSend,
+                        },
+                        // The roster that chose this chat was just read; the queue
+                        // checks it again if the question has to wait.
+                        true,
+                      );
+                    }
+                  : undefined,
               );
               // The question moved on, so, as after any send, an import the
               // owner declined with "Just send" isn't offered again. A
@@ -4181,6 +4203,14 @@ function Composer({
                   // only panel targets.
                   { label: "Open", onClick: () => void onOpenLink(link) }
                 : undefined;
+              // Held in the chat's follow-up queue, nothing is sent yet: say so,
+              // and leave "Asked" for when the relay has the question.
+              if (asked.queued)
+                notify(
+                  `Queued your question for ${agent.name} in your Solo chat from #${here.name}. It’s sent when ${agent.name} is free.`,
+                  "info",
+                  open,
+                );
               void asked.delivery().then(
                 (outcome) => {
                   // A gate that kept it owns what becomes of it.

@@ -85,6 +85,8 @@ import {
   type OutgoingEvent,
 } from "../relay/outbox";
 import { replyTarget, setReplyTarget, threadDraftKey } from "./reply-target";
+import { followUpQueue } from "./follow-up-queue";
+import { followUpMessage } from "./follow-up-message";
 import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
@@ -2391,6 +2393,14 @@ async function mountUploadComposer(
       view.rerender(<div />);
       view.rerender(composer());
     },
+    /** Mounts the composer on a copy of the session with parts replaced, as
+     * a connection whose agent is busy would show them; returns the copy. */
+    withSession: (override: Partial<typeof owner.session>) => {
+      view.rerender(<div />);
+      given = { ...owner.session, ...override };
+      view.rerender(composer());
+      return given;
+    },
     /** Closes the composer and mounts one for the same draft on a new
      * session object, as a replaced connection gives it. */
     replaceSession: () => {
@@ -4179,6 +4189,109 @@ it("asks in a Solo chat only when the outbox has room for the chat and its quest
   await waitFor(() => expect(w.question()).toBeDefined());
   expect(chats()).toHaveLength(1);
   expect(soloChatsCreated(w)).toBe(1);
+});
+
+it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says Asked only once the relay has that question", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const confirm = deferred<void>();
+  const w = await mountViewingOnlyHoney({
+    // The relay answers the second question only when the test lets it.
+    publish: async (event) => {
+      if (event.kind === 9 && event.content.startsWith("Q2"))
+        await confirm.promise;
+    },
+  });
+  const asked = () => screen.queryAllByText(/^Asked Honey/).length;
+  await w.ask("Q1 first question");
+  await screen.findByText("Asked Honey in your Solo chat from #General.");
+  const chat = w.question()?.event.tags.find(([t]) => t === "h")?.[1] ?? "";
+  // Honey is still working in that chat, and a follow-up is queued already.
+  const listeners = new Set<() => void>();
+  let activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: w.honey.pubkey,
+        channelId: chat,
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const choices = w.h.owner.session.agentChoices;
+  const selectable = {
+    ...choices.snapshot(),
+    complete: true,
+    selectable: [{ pubkey: w.honey.pubkey, name: "Honey" }],
+  };
+  const session = w.h.withSession({
+    // Honey is one of the viewer's agents the queue may send to.
+    agentChoices: Object.create(choices, {
+      snapshot: { value: () => selectable },
+    }),
+    agentActivity: {
+      activate: () => () => {},
+      snapshot: () => activity,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  } as unknown as Partial<RelaySession>);
+  const earlier = {
+    channelId: chat,
+    text: "earlier follow-up",
+    recipients: [w.honey.pubkey],
+    attachments: [],
+    references: [],
+    picks: {},
+  };
+  followUpQueue(session).submit({
+    ...earlier,
+    message: earlier,
+    ...followUpMessage(session, earlier),
+  });
+  const posted = () =>
+    w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter(
+        (event) =>
+          event.kind === 9 &&
+          event.tags.some(([t, v]) => t === "h" && v === chat),
+      )
+      .map((event) => /^(Q\d|earlier)/.exec(event.content)?.[0]);
+  const before = asked();
+  await w.ask("Q2 second question");
+  await act(async () => {});
+  // Nothing overtook the queued follow-up, and nothing is confirmed.
+  expect(posted()).toEqual(["Q1"]);
+  expect(asked()).toBe(before);
+  expect(await screen.findByText(/Queued your question/)).toBeVisible();
+  // Honey finishes: the earlier follow-up goes first, and the ask waits for it.
+  const done = (messageId: string) => {
+    activity = {
+      ...activity,
+      local: [{ ...activity.local[0], messageId, state: "done" }] as never,
+    };
+    for (const listener of listeners) listener();
+  };
+  await act(async () => done("previous"));
+  await waitFor(() => expect(posted()).toEqual(["Q1", "earlier"]));
+  const first = session.outbox
+    ?.snapshot()
+    .find((item) => item.event.content === "earlier follow-up")?.event.id;
+  await act(async () => done(first ?? ""));
+  await waitFor(() => expect(posted()).toEqual(["Q1", "earlier", "Q2"]));
+  // The relay has not answered the question: still not Asked.
+  expect(asked()).toBe(before);
+  await act(async () => confirm.resolve());
+  await waitFor(() => expect(asked()).toBe(before + 1));
 });
 
 describe("a Solo question the relay refused to start a chat for", () => {

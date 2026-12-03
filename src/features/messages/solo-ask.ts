@@ -11,6 +11,7 @@ import type { ComposerToken } from "./composer-token";
 import type { RunPick } from "../relay/messages";
 import { signMessageTokens } from "./message-tokens";
 import type { OutgoingMessage } from "./outgoing-message";
+import type { FollowUpMessage } from "./follow-up-storage";
 
 /** A question for an agent that can't reply where it was written (Viewing
  * only, or not in the channel), asked in your Solo chat with it instead. */
@@ -244,6 +245,16 @@ export function questionOutcome(
   });
 }
 
+/** Hands a question for a Solo chat that already exists to that chat's
+ * follow-up queue, as an ordinary send to it goes. It returns the id of the
+ * question it published at once, or nothing when the queue holds it behind an
+ * agent still working there or follow-ups queued earlier; `onSend` then hears
+ * its id once the queue publishes it. */
+export type AskQueue = (
+  message: FollowUpMessage,
+  onSend: (id: string) => void,
+) => string | undefined;
+
 /** What a send gate answers for a message: it keeps it, refuses it, or lets it
  * through (see `SendGate`). */
 export type AskGate = (
@@ -276,10 +287,16 @@ export function askInSolo(
     Partial<Pick<RelaySession, "channelDetails">>,
   ask: SoloAsk,
   gate?: AskGate,
+  /** An ask in a chat that already exists goes through this when given, so it
+   * keeps its place among the follow-ups queued there. */
+  queue?: AskQueue,
 ): {
   channelId: string;
   reused: boolean;
   held: boolean;
+  /** The queue holds the question behind earlier work in the chat: it is not
+   * sent yet. */
+  queued: boolean;
   ready: Promise<void>;
   delivery: () => Promise<QuestionOutcome>;
 } {
@@ -385,41 +402,82 @@ export function askInSolo(
       channelId,
       reused: !!existing,
       held,
+      queued: false,
       ready,
       delivery: () =>
         ready.then(() => ({ status: "delivered" }) as QuestionOutcome),
     };
-  const question = signMessageTokens(ask.tokens ?? [], () =>
-    ask.pick
-      ? session.messages.send(
-          channelId,
-          text,
-          [ask.agent.pubkey],
-          [],
-          undefined,
-          [],
-          picks,
+  // Watched from the moment the question exists, not from when the chat is
+  // ready: a question that fails while its chat is still starting can be
+  // discarded before then, and a question the outbox no longer holds would
+  // otherwise read as delivered.
+  const follow = (question: string) => {
+    let discarded: OutgoingEvent | undefined;
+    const stop = session.outbox?.observeDismiss((item) => {
+      if (item.event.id !== question) return;
+      discarded = item;
+      stop?.();
+    });
+    void ready.catch(() => stop?.());
+    return {
+      outcome: () =>
+        ready
+          .then(() =>
+            questionOutcome(session.outbox, question, () => discarded),
+          )
+          .finally(() => stop?.()),
+    };
+  };
+  // A chat that already exists may have follow-ups queued, or an agent still
+  // working: the question joins that queue, behind them, as any send to the
+  // chat does.
+  let sentLater: ((id: string) => void) | undefined;
+  const later = new Promise<string>((resolve) => (sentLater = resolve));
+  const question =
+    existing && queue
+      ? queue(
+          {
+            channelId,
+            text,
+            recipients: [ask.agent.pubkey],
+            attachments: [],
+            references: [],
+            picks,
+            ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
+          },
+          (id) => sentLater?.(id),
         )
-      : session.messages.send(channelId, text, [ask.agent.pubkey]),
-  );
-  // Watched from now, not from when the chat is ready: a question that fails
-  // while its chat is still starting can be discarded before then, and a
-  // question the outbox no longer holds would otherwise read as delivered.
-  let discarded: OutgoingEvent | undefined;
-  const stopWatching = session.outbox?.observeDismiss((item) => {
-    if (item.event.id !== question) return;
-    discarded = item;
-    stopWatching?.();
-  });
-  void ready.catch(() => stopWatching?.());
+      : signMessageTokens(ask.tokens ?? [], () =>
+          ask.pick
+            ? session.messages.send(
+                channelId,
+                text,
+                [ask.agent.pubkey],
+                [],
+                undefined,
+                [],
+                picks,
+              )
+            : session.messages.send(channelId, text, [ask.agent.pubkey]),
+        );
+  if (question === undefined)
+    return {
+      channelId,
+      reused: true,
+      held,
+      queued: true,
+      ready,
+      // Settles once the queue has published the question and the relay has
+      // answered it; never, when it is removed from the queue first.
+      delivery: () => later.then((id) => follow(id).outcome()),
+    };
+  const watching = follow(question);
   return {
     channelId,
     reused: !!existing,
     held,
+    queued: false,
     ready,
-    delivery: () =>
-      ready
-        .then(() => questionOutcome(session.outbox, question, () => discarded))
-        .finally(() => stopWatching?.()),
+    delivery: () => watching.outcome(),
   };
 }
