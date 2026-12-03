@@ -1,20 +1,14 @@
 import { REQUEST_TIMEOUT_MS, type GooseHost } from "./goose";
 import script from "./goose-home.sh?raw";
 
-let home: Promise<string> | undefined;
-
 /** The environment that puts a goose in Buzz's own goose home, which
- * `goose-home.sh` makes once, or again after it fails. */
+ * `goose-home.sh` makes, or remakes, for each goose. */
 export async function homeEnv(
   host: GooseHost,
 ): Promise<Record<string, string>> {
   // Windows keeps the user's goose home: stock Windows lacks `bash`.
   if (!/Mac|Linux/i.test(navigator.platform)) return {};
-  home ??= make(host).catch((error) => {
-    home = undefined;
-    throw error;
-  });
-  return { GOOSE_PATH_ROOT: await home };
+  return { GOOSE_PATH_ROOT: await make(host) };
 }
 
 async function make({ spawn }: GooseHost) {

@@ -641,7 +641,7 @@ describe("AgentSessions", () => {
         compactAt: () => limit,
         wrap: (spawn) => async (id, options) => {
           const process = await spawn(id, options);
-          if (fake.geese.length === 1) await gate;
+          if (id === "goose" && fake.geese.length === 1) await gate;
           return process;
         },
       });
