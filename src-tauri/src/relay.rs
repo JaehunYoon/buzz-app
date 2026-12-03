@@ -449,7 +449,19 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
             && body
                 .as_ref()
                 .and_then(|body| body.as_object())
-                .is_some_and(|body| body.len() == 1);
+                .is_some_and(|body| {
+                    body.keys().all(|key| match key.as_str() {
+                        "ephemeral_channel_id" => true,
+                        "transcripts_in_origin" => body[key].as_bool() == Some(true),
+                        "card_id" => {
+                            body.get("transcripts_in_origin")
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                                && body[key].as_str().is_some_and(hex_key)
+                        }
+                        _ => false,
+                    })
+                });
         if !valid {
             return Err("Invalid Huddle ending".into());
         }
