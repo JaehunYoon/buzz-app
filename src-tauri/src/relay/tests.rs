@@ -5207,10 +5207,12 @@ fn huddle_end_requires_one_parent_and_a_distinct_room() {
     event.tags.pop();
     for content in [
         serde_json::json!({"ephemeral_channel_id": room, "unexpected": true}).to_string(),
-        serde_json::json!({"ephemeral_channel_id": room, "transcripts_in_origin": "true"}).to_string(),
+        serde_json::json!({"ephemeral_channel_id": room, "transcripts_in_origin": "true"})
+            .to_string(),
         serde_json::json!({
             "ephemeral_channel_id": room, "transcripts_in_origin": true, "card_id": "bad"
-        }).to_string(),
+        })
+        .to_string(),
         serde_json::json!({"ephemeral_channel_id": room, "card_id": "a".repeat(64)}).to_string(),
         "{}".to_string(),
         "bad".into(),
