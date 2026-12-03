@@ -463,7 +463,7 @@ it("pins each shipped version's text, so a change ships only as a new version", 
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
     "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
-    "dream.nightly interest v3 0a3b88bce50879de9fe22b7297b5d8c560fd852fe1e10f1e0e2b14712cb5cad0",
+    "dream.nightly interest v3 eaa4a05d5979973186b2d7f34d5a0733505dba7eaa4482b535323651c060dc30",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",
   ]);
 });
@@ -526,7 +526,10 @@ it("has Nightly review 3 keep its markers, check its evidence and bound each rew
   for (const rule of [
     '0. FORGET. Do this before you read any other slug. mem_get mem/heartbeat: its "forget_cursor: <event id>" line names the last owner message you finished.',
     "Call read with this channel and the owner's pubkey as author, and follow each continue line until you reach that event, or a message more than 7 days old if there is no cursor or you don't find it, or the relay returns no older messages.",
-    "Use only lines from the owner's pubkey that come after the cursor's event. read lists messages newest first; take them oldest first.",
+    // read pages newest first but lists each page oldest first, so a newer
+    // request can sit below the cursor on its page.
+    "Each page lists messages oldest first, and each continue line gives an older page. Use only lines from the owner's pubkey newer than the cursor's event: those below it on its page and all those on the pages you read before that one.",
+    "Take them oldest first: the page you read last, from the top, then each page you read before it.",
     "unless a later message of the owner's asks you to keep or save it again",
     // read shows each message to the minute, so their order within one is
     // not the owner's to infer: a conflict there waits for the owner.
@@ -540,6 +543,7 @@ it("has Nightly review 3 keep its markers, check its evidence and bound each rew
   ])
     expect(steps).toContain(rule);
   expect(steps).not.toContain("created_at and event id");
+  expect(steps).not.toContain("read lists messages newest first");
   expect(steps.indexOf("0. FORGET.")).toBeLessThan(steps.indexOf("1. READ."));
   // A quiet night still reviews the lessons it marked.
   expect(steps).toContain(
