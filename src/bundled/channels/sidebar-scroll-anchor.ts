@@ -88,27 +88,37 @@ function capturePointerRows(
       const rect = el.getBoundingClientRect();
       return rect.height > 0 ? rect : undefined;
     };
-    const under = (rect: DOMRect | undefined) =>
-      rect && rect.top <= pointer.y && rect.bottom > pointer.y;
     const found = findFirstVisible(candidates, 0, pointer.y, rectOf);
-    if (under(rectOf(candidates[found]))) hit = candidates[found];
-    // A control laid over a row follows it in the document and can end above
-    // the row's bottom edge. The search can then pass the row, so look back.
-    let before = 0;
-    for (
-      let i = (found < 0 ? candidates.length : found) - 1;
-      i >= 0 && before < 2;
-      i--
-    ) {
-      const rect = rectOf(candidates[i]);
-      if (!rect) continue;
-      before++;
-      if (under(rect)) hit = candidates[i];
-    }
+    // A control can sit beside a row or over it, and one laid over a row can
+    // end above the row's bottom edge. So the search can land next to the
+    // pointer's row. Take the first of the few candidates around the result
+    // that contains the pointer.
+    const start = found < 0 ? candidates.length : found;
+    const around = (step: -1 | 1) => {
+      let seen = 0;
+      for (
+        let i = step < 0 ? start - 1 : start;
+        i >= 0 && i < candidates.length && seen < 3;
+        i += step
+      ) {
+        const rect = rectOf(candidates[i]);
+        if (!rect) continue;
+        seen++;
+        if (
+          rect.top <= pointer.y &&
+          rect.bottom > pointer.y &&
+          rect.left <= pointer.x &&
+          rect.right > pointer.x &&
+          (!hit || step < 0)
+        )
+          hit = candidates[i];
+      }
+    };
+    around(1);
+    around(-1);
   }
   if (!hit) return undefined;
   const rect = hit.getBoundingClientRect();
-  if (rect.left > pointer.x || rect.right <= pointer.x) return undefined;
   const from = candidates.indexOf(hit);
   const neighbor = (step: -1 | 1) => {
     for (let i = from + step; i >= 0 && i < candidates.length; i += step) {
@@ -246,7 +256,8 @@ export function sidebarScrollAnchor(
     viewport.addEventListener(
       event,
       () => {
-        if (keyboard && pointer) samplePointer();
+        // A change can arrive before the next frame, so sample now.
+        if (keyboard && pointer) capture();
       },
       inputOptions,
     );
@@ -257,7 +268,8 @@ export function sidebarScrollAnchor(
       onInput();
       if (keyboard) return;
       keyboard = true;
-      if (pointer) samplePointer();
+      // The key can change the list before the next frame, so sample now.
+      if (pointerBand) capture();
     },
     { ...inputOptions, capture: true },
   );
@@ -276,6 +288,7 @@ export function sidebarScrollAnchor(
       () => {
         if (!pointerDown) return;
         pointerDown = false;
+        keyboard = false;
         // The press sampled without the pointer; it rests on a row again.
         if (pointer) samplePointer();
       },
@@ -293,7 +306,9 @@ export function sidebarScrollAnchor(
         : !next && !pointerBand;
     const wasKeyboard = keyboard;
     keyboard = false;
-    if (!sameRow || wasKeyboard) samplePointer();
+    // The samples of a row the pointer left must not outlive this event.
+    if (!sameRow && pointerBand) capture();
+    else if (!sameRow || wasKeyboard) samplePointer();
   }
   function samplePointer() {
     if (pointerDown || pointerFrame) return;
@@ -412,6 +427,8 @@ export function sidebarScrollAnchor(
             ? [
                 {
                   shift: rowTop - top - offset,
+                  offset,
+                  rowTop,
                   outside: rowTop + rect.height <= top || rowTop >= bottom,
                   fallback,
                   hovered,
@@ -452,13 +469,24 @@ export function sidebarScrollAnchor(
       // With two, follow the hovered row, else the row that moved less in the
       // content.
       const browserShift = current - scrollTop;
+      const held = positions.find(({ hovered }) => hovered);
+      // A hovered row that moved past its neighbor was reordered. Following
+      // it would pull the whole list.
+      const reordered = positions.some(
+        (other) =>
+          held &&
+          other !== held &&
+          other.offset < held.offset !== other.rowTop < held.rowTop,
+      );
       const shift =
         shifts.length === 3
           ? shifts.sort((a, b) => a - b)[1]
-          : (positions.find(({ hovered }) => hovered)?.shift ??
-            shifts.sort(
-              (a, b) => Math.abs(a + browserShift) - Math.abs(b + browserShift),
-            )[0]);
+          : held && !reordered
+            ? held.shift
+            : shifts.sort(
+                (a, b) =>
+                  Math.abs(a + browserShift) - Math.abs(b + browserShift),
+              )[0];
       if (shift && Math.abs(shift + browserShift) >= 0.5)
         adjust(current + shift);
     }

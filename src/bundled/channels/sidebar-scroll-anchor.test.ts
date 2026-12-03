@@ -182,7 +182,13 @@ function pointerList(options: { at: number; controls?: boolean }) {
     );
     anchor.capture();
   };
-  return { viewport, state, rows, adjustments, anchor, point };
+  const move = (clientX: number, clientY: number) =>
+    viewport.dispatchEvent(
+      Object.assign(new MouseEvent("pointermove", { clientX, clientY }), {
+        pointerType: "mouse",
+      }),
+    );
+  return { viewport, state, rows, adjustments, anchor, point, move };
 }
 
 it("holds the hovered row when a row added above it pushes its lower neighbor out of view", () => {
@@ -213,7 +219,8 @@ it("finds the hovered row below a control that ends above the row's bottom edge"
 it("lets the top of the list stay in view once the pointer is beside the rows or pressed", () => {
   const beside = pointerList({ at: 2 });
   beside.point(120, 220);
-  beside.point(300, 220);
+  // No frame runs between this move and the change.
+  beside.move(300, 220);
   beside.state.added = 40;
   beside.anchor.refresh();
   expect(beside.adjustments).toEqual([]);
@@ -232,8 +239,8 @@ it("keeps a keyboard-focused row in view while the pointer is parked below it", 
   const { state, rows, adjustments, anchor, point } = pointerList({ at: 2 });
   point(120, 220);
   rows[1]?.focus();
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
-  anchor.capture();
+  // No frame runs between the key and the change.
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
   state.added = 40;
   anchor.refresh();
   expect(adjustments).toEqual([]);
@@ -244,4 +251,120 @@ it("keeps a keyboard-focused row in view while the pointer is parked below it", 
   anchor.refresh();
   expect(adjustments).toEqual([40]);
   anchor.dispose();
+});
+
+it("gives the list back to the mouse after a click at the same place", () => {
+  const { viewport, state, rows, adjustments, anchor, point } = pointerList({
+    at: 2,
+  });
+  point(120, 220);
+  rows[1]?.focus();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  viewport.dispatchEvent(new MouseEvent("pointerdown"));
+  window.dispatchEvent(new MouseEvent("pointerup"));
+  anchor.capture();
+  state.added = 40;
+  anchor.refresh();
+  expect(adjustments).toEqual([40]);
+  anchor.dispose();
+});
+
+it("does not follow a hovered last row that is promoted above its neighbor", () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  let scrollTop = 400;
+  Object.defineProperties(viewport, {
+    scrollTop: {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    },
+    clientHeight: { get: () => 400 },
+    getBoundingClientRect: { value: () => rect(0, 400) },
+  });
+  // 20 rows. A promotion moves the last row to the front of the list.
+  let promoted = false;
+  const rows: HTMLElement[] = [];
+  for (let i = 0; i < 20; i++) {
+    const row = document.createElement("button");
+    row.dataset.variant = "row";
+    Object.defineProperty(row, "getBoundingClientRect", {
+      value: () => {
+        const slot = !promoted ? i : i === 19 ? 0 : i + 1;
+        return rect(slot * 40 - scrollTop, 40);
+      },
+    });
+    viewport.append(row);
+    rows.push(row);
+  }
+  const adjustments: number[] = [];
+  const anchor = sidebarScrollAnchor(viewport, (next) => {
+    adjustments.push(next);
+    scrollTop = next;
+  });
+  viewport.dispatchEvent(
+    Object.assign(
+      new MouseEvent("pointermove", { clientX: 120, clientY: 380 }),
+      { pointerType: "mouse" },
+    ),
+  );
+  anchor.capture();
+  promoted = true;
+  viewport.prepend(rows[19] as HTMLElement);
+  anchor.refresh();
+  expect(adjustments.every((top) => top >= 400)).toBe(true);
+  anchor.dispose();
+});
+
+it("finds a heading title that shares its line with a control", () => {
+  const viewport = document.createElement("div");
+  document.body.append(viewport);
+  let scrollTop = 0;
+  Object.defineProperties(viewport, {
+    scrollTop: {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    },
+    clientHeight: { get: () => 400 },
+    getBoundingClientRect: { value: () => rect(0, 400) },
+  });
+  // Each line holds a 24 px control and then a title. Height is added before line 2.
+  let added = 0;
+  for (let i = 0; i < 20; i++) {
+    const top = () => i * 40 - scrollTop + (i >= 2 ? added : 0);
+    const control = document.createElement("button");
+    control.dataset.soloDisclosure = "";
+    Object.defineProperty(control, "getBoundingClientRect", {
+      value: () => rect(top(), 40, 0, 24),
+    });
+    const title = document.createElement("button");
+    title.dataset.variant = "row";
+    Object.defineProperty(title, "getBoundingClientRect", {
+      value: () => rect(top(), 40, 24, 216),
+    });
+    viewport.append(control, title);
+  }
+  for (const y of [100, 140, 180, 220, 260]) {
+    scrollTop = 0;
+    added = 0;
+    const adjustments: number[] = [];
+    const anchor = sidebarScrollAnchor(viewport, (next) => {
+      adjustments.push(next);
+      scrollTop = next;
+    });
+    viewport.dispatchEvent(
+      Object.assign(
+        new MouseEvent("pointermove", { clientX: 120, clientY: y }),
+        { pointerType: "mouse" },
+      ),
+    );
+    anchor.capture();
+    added = 40;
+    anchor.refresh();
+    expect(adjustments, `y ${y}`).toEqual([40]);
+    anchor.dispose();
+  }
 });
