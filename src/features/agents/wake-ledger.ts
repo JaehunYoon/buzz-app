@@ -25,7 +25,7 @@ import type { AgentStore } from "./store";
 
 export const WAKE_PREFIX = "buzz.agents.wake.v1:";
 const VERSION = 1;
-/** Terminal occurrences older than this are forgotten. */
+/** Terminal payloads older than this are pruned. */
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type WakeRoute = Readonly<{
@@ -88,10 +88,21 @@ export type WakeState =
   | "conflict"
   | "cancelled"
   | "unreadable";
+type TerminalState = Exclude<
+  WakeState,
+  "prepared" | "dispatching" | "unreadable"
+>;
+type WakeTombstone = Readonly<{
+  v: typeof VERSION;
+  request: string;
+  terminal: TerminalState;
+  retryOf?: string;
+}>;
 export type WakeEntry = Readonly<{
   id: string;
-  /** Undefined when its record is corrupt or from a newer app. */
+  /** Undefined for archived or unreadable occurrences. */
   record?: WakeRecord;
+  tombstone?: WakeTombstone;
   claim?: Claim;
   outcome?: Outcome;
   done?: true;
@@ -195,6 +206,7 @@ const keyOf = (agent: AgentKey, id: string, part?: Part) =>
   `${agentPrefix(agent)}${id}${part ? `.${part}` : ""}`;
 
 export function stateOf(entry: WakeEntry): WakeState {
+  if (entry.tombstone) return entry.tombstone.terminal;
   if (!entry.record) return "unreadable";
   if (entry.outcome?.state === "accepted")
     return entry.done ? "completed" : "accepted";
@@ -225,9 +237,20 @@ function readRecord(text: string | null | undefined) {
     ? record
     : undefined;
 }
-const sameRequest = (a: WakeRecord, b: WakeRecord) =>
-  JSON.stringify([a.route, "text" in a ? a.text : undefined]) ===
-  JSON.stringify([b.route, "text" in b ? b.text : undefined]);
+const requestOf = (record: WakeRecord) => [
+  record.route,
+  "text" in record ? record.text : undefined,
+];
+function readTombstone(text: string | null | undefined) {
+  const tombstone = parse<WakeTombstone>(text);
+  return tombstone?.v === VERSION &&
+    typeof tombstone.request === "string" &&
+    ["accepted", "completed", "conflict", "cancelled", "interrupted"].includes(
+      tombstone.terminal,
+    )
+    ? tombstone
+    : undefined;
+}
 
 export type Prepared =
   | Readonly<{ id: string; entry: WakeEntry }>
@@ -237,8 +260,8 @@ export type Prepared =
  * and kept up to date with its own writes. */
 export class WakeLedger {
   private readonly entries = new Map<AgentKey, Map<string, WakeEntry>>();
-  /** Occurrences this program saved or answered from storage. */
-  private readonly own = new Set<string>();
+  /** Occurrences this program saved during its current custody. */
+  private readonly own = new Map<AgentKey, Set<string>>();
   /** Edits and claims of one occurrence, one after another. */
   private readonly locks = new Map<string, Promise<unknown>>();
   constructor(private readonly storage: AgentStore) {}
@@ -249,9 +272,12 @@ export class WakeLedger {
     known.set(entry.id, entry);
     return entry;
   }
-  /** Whether this program saved the occurrence, or asked for it. */
-  mine(id: string) {
-    return this.own.has(id);
+  /** Whether this program prepared the occurrence during its current custody. */
+  mine(agent: AgentKey, id: string) {
+    return this.own.get(agent)?.has(id) ?? false;
+  }
+  release(agent: AgentKey) {
+    this.own.delete(agent);
   }
   entry(agent: AgentKey, id: string) {
     return this.entries.get(agent)?.get(id);
@@ -270,56 +296,100 @@ export class WakeLedger {
   }
   /** Reads every saved occurrence of `agent`, as any program saved it. */
   async load(agent: AgentKey) {
-    const saved = await this.storage.scan(agentPrefix(agent));
+    const before = new Map(this.entries.get(agent));
+    const known = await this.read(agent, agentPrefix(agent));
+    // A scan can overlap handoff writes. Keep writes that finished while it
+    // was reading, while replacing entries cached by a previous custody.
+    for (const [id, entry] of this.entries.get(agent) ?? [])
+      if (before.get(id) !== entry) known.set(id, entry);
+    for (const id of before.keys())
+      if (!this.entries.get(agent)?.has(id)) known.delete(id);
+    this.entries.set(agent, known);
+    return [...known.values()];
+  }
+  private async read(agent: AgentKey, prefix: string) {
+    const saved = await this.storage.scan(prefix);
     const known = new Map<string, WakeEntry>();
     for (const [key, text] of Object.entries(saved)) {
       const [id, part] = key.slice(agentPrefix(agent).length).split(".");
       if (!id || (part && !PARTS.includes(part as Part))) continue;
       const entry: WakeEntry = known.get(id) ?? { id };
       const record = part ? undefined : readRecord(text);
+      const tombstone = part || record ? undefined : readTombstone(text);
       const value = part && part !== "done" ? parse<object>(text) : undefined;
       known.set(id, {
         ...entry,
         ...(record ? { record } : {}),
+        ...(tombstone ? { tombstone } : {}),
         ...(part === "done" ? { done: true as const } : {}),
         ...(value ? { [part as Part]: value } : {}),
       });
     }
-    this.entries.set(agent, known);
-    return [...known.values()];
+    return known;
   }
   /** Saves the occurrence unless one is saved: an identical request finds
    * the saved one, a changed one is a conflict. Rejects when it isn't saved. */
   async prepare(record: WakeRecord): Promise<Prepared> {
     const id = recordId(record);
-    this.own.add(id);
-    const text = JSON.stringify(record);
-    const held = await this.storage.add(keyOf(record.agent, id), text);
-    if (held !== text) {
+    return this.locked(id, async () => {
+      const own = this.own.get(record.agent) ?? new Set<string>();
+      this.own.set(record.agent, own);
+      const alreadyOwned = own.has(id);
+      own.add(id);
+      const text = JSON.stringify({
+        ...record,
+        preparedBy: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
+      });
+      let held: string;
+      try {
+        held = await this.storage.add(keyOf(record.agent, id), text);
+      } catch (error) {
+        if (!alreadyOwned) own.delete(id);
+        throw error;
+      }
+      if (held === text)
+        return { id, entry: this.put(record.agent, { id, record }) };
+      if (!alreadyOwned) own.delete(id);
       const saved = readRecord(held);
-      if (!saved) throw new Error("The saved wake can't be read");
-      if (!sameRequest(saved, record))
+      const tombstone = saved ? undefined : readTombstone(held);
+      if (!saved && !tombstone) throw new Error("The saved wake can't be read");
+      const request = hash(requestOf(record));
+      if ((saved ? hash(requestOf(saved)) : tombstone?.request) !== request)
         return {
           conflict:
             "The occurrence was already sent with other text or to another conversation",
         };
-      const entry = (await this.load(record.agent)).find((e) => e.id === id);
+      const entry = (
+        await this.read(record.agent, keyOf(record.agent, id))
+      ).get(id);
       return {
         id,
-        entry: entry ?? this.put(record.agent, { id, record: saved }),
+        entry: this.put(
+          record.agent,
+          entry ?? {
+            id,
+            ...(saved ? { record: saved } : {}),
+            ...(tombstone ? { tombstone } : {}),
+          },
+        ),
       };
-    }
-    return { id, entry: this.put(record.agent, { id, record }) };
+    });
   }
-  private async add(agent: AgentKey, id: string, part: Part, value: object) {
-    // Nothing is added to an occurrence this program doesn't know, as one
-    // deleted with its agent.
+  private add(agent: AgentKey, id: string, part: Part, value: object) {
+    return this.locked(id, () => this.writePart(agent, id, part, value));
+  }
+  private async writePart(
+    agent: AgentKey,
+    id: string,
+    part: Part,
+    value: object,
+  ) {
     const entry = this.entry(agent, id);
-    if (!entry) return false;
+    if (!entry?.record || entry.tombstone) return false;
     const text = JSON.stringify(value);
     const held = await this.storage.add(keyOf(agent, id, part), text);
     this.put(agent, {
-      ...(this.entry(agent, id) ?? entry),
+      ...entry,
       ...(part === "done" ? { done: true } : { [part]: parse(held) }),
     });
     return held === text;
@@ -337,13 +407,14 @@ export class WakeLedger {
   ) {
     return this.locked(id, async () => {
       const entry = this.entry(agent, id);
-      const held = entry?.claim;
+      if (!entry || entry.tombstone) return false;
+      const held = entry.claim;
       if (held) return held.state === "dispatching" && held.nonce === nonce;
-      if (!entry || stateOf(entry) !== "prepared") return false;
+      if (stateOf(entry) !== "prepared") return false;
       const record = entry.record;
       if (record && "timer" in record && record.timer.revision !== revision)
         return false;
-      return this.add(agent, id, "claim", {
+      return this.writePart(agent, id, "claim", {
         state: "dispatching",
         nonce,
         at: Date.now(),
@@ -357,7 +428,7 @@ export class WakeLedger {
     return this.locked(id, async () => {
       const held = this.entry(agent, id)?.claim;
       if (held) return held.state === "cancelled";
-      return this.add(agent, id, "claim", {
+      return this.writePart(agent, id, "claim", {
         state: "cancelled",
         reason,
         at: Date.now(),
@@ -416,22 +487,26 @@ export class WakeLedger {
     return this.add(agent, id, "left", { at: Date.now() });
   }
   /** The owner chose not to retry an interrupted occurrence. */
-  async dismiss(agent: AgentKey, id: string) {
-    const entry = this.entry(agent, id);
-    if (entry?.left && !entry.done) {
-      const left = { ...entry.left, dismissed: true as const };
-      await this.storage.set(keyOf(agent, id, "left"), JSON.stringify(left));
-      this.put(agent, { ...entry, left });
-      return;
-    }
-    if (entry?.outcome?.state !== "interrupted") return;
-    const outcome = { ...entry.outcome, dismissed: true as const };
-    await this.storage.set(
-      keyOf(agent, id, "outcome"),
-      JSON.stringify(outcome),
-    );
-    this.put(agent, { ...entry, outcome });
+  dismiss(agent: AgentKey, id: string) {
+    return this.locked(id, async () => {
+      const entry = this.entry(agent, id);
+      if (!entry?.record || entry.tombstone) return;
+      if (entry.left && !entry.done) {
+        const left = { ...entry.left, dismissed: true as const };
+        await this.storage.set(keyOf(agent, id, "left"), JSON.stringify(left));
+        this.put(agent, { ...entry, left });
+        return;
+      }
+      if (entry.outcome?.state !== "interrupted") return;
+      const outcome = { ...entry.outcome, dismissed: true as const };
+      await this.storage.set(
+        keyOf(agent, id, "outcome"),
+        JSON.stringify(outcome),
+      );
+      this.put(agent, { ...entry, outcome });
+    });
   }
+
   /** Interrupted occurrences the owner has neither retried nor dismissed. */
   interrupted(agent: AgentKey): readonly WakeEntry[] {
     return this.unsettled(
@@ -454,37 +529,82 @@ export class WakeLedger {
   }
   private unsettled(agent: AgentKey, shown: (entry: WakeEntry) => boolean) {
     const entries = this.list(agent);
-    const retried = new Set(entries.map((entry) => entry.record?.retryOf));
+    const retried = this.retryParents(entries);
     return entries.filter(
-      (entry) => entry.record && !retried.has(entry.id) && shown(entry),
+      (entry) =>
+        entry.record &&
+        !entry.tombstone &&
+        !retried.has(entry.id) &&
+        shown(entry),
     );
   }
-  /** Forgets terminal occurrences older than a week. */
+  private retryParents(entries: readonly WakeEntry[]) {
+    return new Set(
+      entries.map((entry) => entry.record?.retryOf ?? entry.tombstone?.retryOf),
+    );
+  }
+  /** Removes old payloads while preserving plugin outcomes and retry links. */
   async prune(agent: AgentKey, now = Date.now()) {
-    for (const entry of this.list(agent)) {
-      const state = stateOf(entry);
-      const old = (entry.record?.at ?? 0) < now - KEEP_MS;
-      const terminal =
-        state === "completed" ||
-        state === "accepted" ||
-        state === "cancelled" ||
-        state === "conflict" ||
-        (state === "interrupted" &&
-          entry.outcome?.state === "interrupted" &&
-          entry.outcome.dismissed);
-      if (old && terminal) await this.forget(agent, entry.id);
+    const entries = this.list(agent);
+    const retried = this.retryParents(entries);
+    for (const { id, record, tombstone, claim, outcome, done, left } of entries)
+      if (
+        tombstone
+          ? claim || outcome || done || left
+          : record && record.at < now - KEEP_MS
+      )
+        await this.locked(id, () =>
+          this.pruneEntry(agent, id, retried.has(id)),
+        );
+  }
+  private async pruneEntry(agent: AgentKey, id: string, retried: boolean) {
+    const entry = this.entry(agent, id);
+    if (!entry) return;
+    const { record } = entry;
+    let { tombstone } = entry;
+    if (!tombstone) {
+      if (!record) return;
+      const terminal = stateOf(entry);
+      if (
+        terminal === "prepared" ||
+        terminal === "dispatching" ||
+        terminal === "unreadable" ||
+        (terminal === "accepted" && !retried && !entry.left?.dismissed) ||
+        (terminal === "interrupted" &&
+          !retried &&
+          !(entry.outcome?.state === "interrupted" && entry.outcome.dismissed))
+      )
+        return;
+      if (!("plugin" in record) && !record.retryOf)
+        return this.forget(agent, id);
+      tombstone = {
+        v: VERSION,
+        request: hash(requestOf(record)),
+        terminal,
+        ...(record.retryOf ? { retryOf: record.retryOf } : {}),
+      };
+      // The replacement keeps the outcome even if deleting the parts stops.
+      await this.storage.set(keyOf(agent, id), JSON.stringify(tombstone));
+      const { record: _, ...parts } = entry;
+      this.put(agent, { ...parts, tombstone });
     }
+    for (const part of PARTS)
+      await this.storage.set(keyOf(agent, id, part), null);
+    this.put(agent, { id, tombstone });
+    this.own.get(agent)?.delete(id);
   }
   private async forget(agent: AgentKey, id: string) {
     for (const part of [undefined, ...PARTS])
       await this.storage.set(keyOf(agent, id, part), null);
     this.entries.get(agent)?.delete(id);
+    this.own.get(agent)?.delete(id);
   }
   /** Deletes every occurrence of `agent`, with the agent. */
   async remove(agent: AgentKey) {
     for (const key of Object.keys(await this.storage.scan(agentPrefix(agent))))
       await this.storage.set(key, null);
     this.entries.delete(agent);
+    this.release(agent);
   }
 }
 
@@ -506,6 +626,7 @@ export async function settleRestored(
   );
   for (const pair of restored) {
     const [agent, id] = pair.split("\0") as [AgentKey, string];
+    if (readTombstone(storage.get(keyOf(agent, id)))) continue;
     const outcome = storage.get(keyOf(agent, id, "outcome"));
     if (outcome !== null) continue;
     if (

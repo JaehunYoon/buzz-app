@@ -238,6 +238,7 @@ const SEEN_CHANNELS = 128;
  * each other. */
 const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
+const WAKE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 /** How long catch-up waits for room in a full queue before it looks again. */
 const CATCH_UP_WAIT_MS = 1_000;
 /** Missed events one catch-up turn holds at most, and their most JSON
@@ -501,6 +502,7 @@ type Runner = {
   readonly delivered: Set<string>;
   /** Its saved wakes were read and settled since this copy first held it. */
   wakesRead?: true;
+  nextWakePrune?: number;
   /** Saved wakes not yet queued, as while attention is off or the lanes
    * are full, sent again as the agent drains. */
   readonly parked: Set<string>;
@@ -3406,15 +3408,19 @@ export class AgentRunners {
     // keeps its schedule changes what it says and where, not whether.
     if (trigger.type === "timer" && job.occurrence) {
       const object = agent.attention[trigger.slug];
-      return object &&
-        object !== job.matched?.object &&
-        object.value.type === "timer"
-        ? {
-            ...job,
-            trigger: { ...trigger, timer: object.value },
-            matched: { object, epoch: runner.epoch },
-          }
-        : job;
+      if (object?.value.type !== "timer") return job;
+      const timer = object.value;
+      const interest = agent.attention[`interest/${timer.interest_id}`]?.value;
+      const { interest: _, ...rest } = trigger;
+      return {
+        ...job,
+        trigger: {
+          ...rest,
+          timer,
+          ...(interest?.type === "interest" ? { interest } : {}),
+        },
+        matched: { object, epoch: job.matched?.epoch ?? runner.epoch },
+      };
     }
     if (trigger.type !== "watch" && trigger.type !== "catch-up") return job;
     if (!agent.attentionEnabled) return undefined;
@@ -3680,13 +3686,13 @@ export class AgentRunners {
     const entries = await wakes.load(runner.key);
     for (const entry of entries) {
       // One this copy saved is its own to send.
-      if (this.inflight.has(entry.id) || wakes.mine(entry.id)) continue;
+      if (!entry.record || this.inflight.has(entry.id)) continue;
       const state = stateOf(entry);
       if (state === "dispatching") await wakes.interrupt(runner.key, entry.id);
       else if (state === "accepted") await wakes.leave(runner.key, entry.id);
-      else if (state === "prepared") this.redispatch(runner, agent, entry);
+      else if (state === "prepared" && !wakes.mine(runner.key, entry.id))
+        this.redispatch(runner, agent, entry);
     }
-    await wakes.prune(runner.key);
     this.host.interrupted.changed();
   }
   /** Sends a saved wake that was never handed over, on its saved route. A
@@ -4003,6 +4009,18 @@ export class AgentRunners {
         // Custody is asked again after the wait.
         continue;
       }
+      if (runner.wakesRead && Date.now() >= (runner.nextWakePrune ?? 0)) {
+        runner.nextWakePrune = Date.now() + WAKE_PRUNE_INTERVAL_MS;
+        await this.host.wakes
+          .prune(runner.key)
+          .catch((error) =>
+            console.warn(
+              `Agent ${agent.name}'s archived wakes were not pruned`,
+              error,
+            ),
+          );
+        continue;
+      }
       if (runner.parked.size) {
         const parked = [...runner.parked];
         runner.parked.clear();
@@ -4047,7 +4065,16 @@ export class AgentRunners {
       };
     const attention = runner.busy.size - (runner.busy.has("mention") ? 1 : 0);
     if (attention >= INTEREST_LANES) return undefined;
-    const lane = (job: Job) => `interest/${interestOf(job.trigger)}`;
+    const queuedInterest = ({ trigger, occurrence }: Job) => {
+      const current =
+        trigger.type === "timer" && occurrence
+          ? agent.attention[trigger.slug]?.value
+          : undefined;
+      return current?.type === "timer"
+        ? current.interest_id
+        : interestOf(trigger);
+    };
+    const lane = (job: Job) => `interest/${queuedInterest(job)}`;
     const index = watch.findIndex((job) => !runner.busy.has(lane(job)));
     if (index >= 0) {
       const [queued] = watch.splice(index, 1) as [Job];
@@ -4060,7 +4087,7 @@ export class AgentRunners {
       agent,
       (interest) =>
         !runner.busy.has(`interest/${interest}`) &&
-        !watch.some((job) => interestOf(job.trigger) === interest),
+        !watch.some((job) => queuedInterest(job) === interest),
     );
     if (!reserve?.due) {
       if (reserve && Object.keys(reserve.progress).length)
@@ -4413,6 +4440,7 @@ export class AgentRunners {
           : routing;
       const routingTrigger = addressed(job.trigger) ? job.trigger : anchor;
       const routeConversation = this.host.routeConversation;
+      const dropWake = handoff?.drop ?? job.guardedWake?.drop;
       const delivery = Object.freeze({
         trigger: job.trigger,
         ...(routingTrigger && routeConversation
@@ -4462,9 +4490,7 @@ export class AgentRunners {
         ...(team ? { team } : {}),
         signal,
         ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
-        ...(handoff || job.guardedWake
-          ? { dropWake: handoff?.drop ?? job.guardedWake?.drop }
-          : {}),
+        ...(dropWake ? { dropWake } : {}),
         ...(handoff && receipts
           ? { dispatching: handoff.dispatching, received: handoff.received }
           : {}),
@@ -5293,6 +5319,11 @@ export class AgentRunners {
 
   private claimed(runner: Runner, held: boolean) {
     const before = this.runs(runner.key);
+    if (!held && runner.mayHold) {
+      delete runner.wakesRead;
+      delete runner.nextWakePrune;
+      this.host.wakes.release(runner.key);
+    }
     runner.mayHold = held;
     runner.asked = true;
     this.heldChanged(runner, before);
