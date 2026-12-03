@@ -136,10 +136,26 @@ const lifecycleEvent = (kind: number, at: number) => ({
   sig: "",
 });
 const legacyRoom = new URLSearchParams(location.search).has("legacyRoom");
+const roomTranscript = new URLSearchParams(location.search).has(
+  "roomTranscript",
+);
+const roomCard = {
+  id: "9".repeat(64),
+  pubkey: viewer,
+  kind: 9,
+  created_at: startedAt,
+  content: "Huddle started",
+  tags: [
+    ["h", destination.channelId],
+    ["buzz:huddle-card", roomId],
+  ],
+  sig: "",
+};
 const room = {
   id: roomId,
   name: "Huddle",
   huddle: legacyRoom ? undefined : (true as const),
+  ...(roomTranscript && { huddleTranscription: "room" as const }),
   visibility: "private" as const,
   channelType: "stream" as const,
   get parentChannelId() {
@@ -758,7 +774,7 @@ function Fixture() {
         }}
       >
         {foldMessages(destination.channelId, lifecycleCreator, [
-          lifecycleEvent(48100, startedAt),
+          roomTranscript ? roomCard : lifecycleEvent(48100, startedAt),
           ...(endedAt ? [lifecycleEvent(48103, endedAt)] : []),
         ]).map((message) => (
           <TargetOpenerProvider

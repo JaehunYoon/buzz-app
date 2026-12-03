@@ -990,6 +990,24 @@ test("lifecycle read errors preserve Join and later View for active calls", asyn
   ).toBeVisible();
 });
 
+test("the originating card opens a dedicated Huddle channel without joining audio", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?chrome&roomTranscript`,
+  );
+  await page
+    .getByRole("region", { name: "Conversation", exact: true })
+    .getByRole("button", { name: "View", exact: true })
+    .click();
+  await expect(
+    page
+      .getByRole("complementary", { name: "Saved Huddle conversation" })
+      .getByText("Let’s keep our notes here while we talk."),
+  ).toBeVisible();
+  expect(await page.evaluate(() => window.huddleFixture.stats.opens)).toBe(0);
+});
+
 // The chat opens beside the call and shares its messages with the saved panel.
 test("Huddle chat opens directly beside the call", async ({ page }) => {
   await page.goto(`${origin}/tests/fixtures/huddles.html?chrome&legacyRoom`);

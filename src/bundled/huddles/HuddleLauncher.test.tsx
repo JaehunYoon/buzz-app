@@ -293,7 +293,9 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     await userEvent.click(
       screen.getByRole("combobox", { name: "Post transcript to" }),
     );
-    await userEvent.click(screen.getByRole("option", { name: "Huddle only" }));
+    await userEvent.click(
+      screen.getByRole("option", { name: "Temporary channel" }),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenCalledWith({
       ...props.context,

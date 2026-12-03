@@ -55,6 +55,27 @@ export function HuddleCard({
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   const room = message.huddle?.room ?? "";
+  const channels = connection.session.channels;
+  const roomMetadata = () => {
+    const channel = channels.get?.(room);
+    return channel?.parentChannelId === message.channelId && !channel.cached
+      ? (channel.huddleTranscription ?? "origin")
+      : undefined;
+  };
+  const transcription = useSyncExternalStore(
+    channels.subscribeList,
+    roomMetadata,
+    roomMetadata,
+  );
+  const canOpenDiscussion = !!open;
+  useEffect(() => {
+    if (!room || !canOpenDiscussion || transcription) return;
+    const controller = new AbortController();
+    void channels
+      .resolve?.([room], { signal: controller.signal })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [channels, room, canOpenDiscussion, transcription]);
   const current =
     call.room === room &&
     call.destination?.scope === connection.scope &&
@@ -181,15 +202,17 @@ export function HuddleCard({
             {current ? "Open" : "Join"}
           </Button>
         )}
-        {finished && open && !message.huddle?.threaded && (
-          <Button
-            size="sm"
-            variant="subtle"
-            onClick={() => open(huddleTarget(message.channelId, room))}
-          >
-            View
-          </Button>
-        )}
+        {open &&
+          (transcription === "room" ||
+            (finished && !message.huddle?.threaded)) && (
+            <Button
+              size="sm"
+              variant="subtle"
+              onClick={() => open(huddleTarget(message.channelId, room))}
+            >
+              View
+            </Button>
+          )}
       </div>
     </section>
   );

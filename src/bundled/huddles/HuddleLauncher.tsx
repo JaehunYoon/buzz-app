@@ -222,7 +222,7 @@ export function HuddleLauncher(props: Props) {
           {
             label: "",
             options: [
-              { value: "room", label: "Huddle only" },
+              { value: "room", label: "Temporary channel" },
               { value: "origin", label: "Original conversation" },
             ],
           },
