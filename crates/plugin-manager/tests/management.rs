@@ -1435,7 +1435,7 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
                 | "buzz.workflows"
                 | "buzz.mesh-compute"
                 | "buzz.focus"
-                | "buzz.finder"
+                | "buzz.community-marketplace"
                 | "buzz.drafts-and-sent"
                 | "buzz.changesets"
                 | "buzz.charts"

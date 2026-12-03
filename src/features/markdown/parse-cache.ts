@@ -32,6 +32,7 @@ export type GfmParse = Readonly<{
   tree: Root;
   tooDeep: boolean;
   tableCells: number;
+  imageCount: number;
 }>;
 
 const TOO_DEEP = Symbol("tooDeep");
@@ -167,6 +168,7 @@ export function parseGfm(content: string): GfmParse {
         tree: EMPTY_ROOT,
         tooDeep: true,
         tableCells: 0,
+        imageCount: 0,
       });
       const weight = 100 + content.length;
       if (weight <= MAX_CACHE_ENTRY_BYTES) gfmCache.set(content, deep, weight);
@@ -175,6 +177,7 @@ export function parseGfm(content: string): GfmParse {
     throw error;
   }
   let tableCells = 0;
+  let imageCount = 0;
   let nodes = 0;
   const pending: { node: MarkdownNode; depth: number }[] = [
     { node: tree as unknown as MarkdownNode, depth: 0 },
@@ -194,6 +197,7 @@ export function parseGfm(content: string): GfmParse {
         (node.children?.[0]?.children?.length ?? 0) *
         (node.children?.length ?? 0);
     }
+    if (node.type === "image" || node.type === "imageReference") imageCount++;
     for (let index = (node.children?.length ?? 0) - 1; index >= 0; index--) {
       const child = node.children?.[index];
       if (child) pending.push({ node: child, depth: depth + 1 });
@@ -204,6 +208,7 @@ export function parseGfm(content: string): GfmParse {
       tree: EMPTY_ROOT,
       tooDeep: true,
       tableCells: 0,
+      imageCount: 0,
     });
     const weight = 100 + content.length;
     if (weight <= MAX_CACHE_ENTRY_BYTES) gfmCache.set(content, deep, weight);
@@ -213,6 +218,7 @@ export function parseGfm(content: string): GfmParse {
     tree,
     tooDeep: false,
     tableCells,
+    imageCount,
   });
   const weight = astWeight(content.length, nodes);
   if (weight <= MAX_CACHE_ENTRY_BYTES) gfmCache.set(content, parsed, weight);

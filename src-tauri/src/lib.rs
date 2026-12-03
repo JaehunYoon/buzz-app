@@ -1154,7 +1154,10 @@ pub fn run() {
                 app.path()
                     .app_cache_dir()
                     .map(|path| path.join("upload-spools"))
-                    .map_err(|_| "Media preparation could not access temporary storage".to_owned()),
+                    .map_err(|error| {
+                        eprintln!("Media preparation could not access temporary storage: {error}");
+                        "Media preparation could not access temporary storage".to_owned()
+                    }),
             ));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {

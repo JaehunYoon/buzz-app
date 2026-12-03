@@ -18,6 +18,10 @@ import {
   type GitHubCli,
 } from "./gh";
 import { GitHubPanel, REFRESH_MS } from "./index";
+
+// The conversation reads GitHub on its own, beside the store these tests
+// count reads of; PullConversation.test.tsx covers it.
+vi.mock("./PullConversation", () => ({ PullConversation: () => null }));
 import { createPanelMemory } from "./panel-memory";
 import { createPullStates } from "./pull-states";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";

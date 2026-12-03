@@ -210,8 +210,8 @@ build lists for the same host or id takes precedence.
 
 **Adding servers.** Set `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG` to one descriptor
 or a list. They come before the built-in server, and the first becomes the
-build's Builderlab (used for backup, known communities, hosted communities,
-Apps and Decisions). No two servers may share an id or a community host. For
+build's Builderlab (used for backup, known communities, Apps and
+Decisions). No two servers may share an id or a community host. For
 `just desktop`, single-quote the JSON in `.env.local`.
 
 ```json
@@ -235,8 +235,8 @@ Apps and Decisions). No two servers may share an id or a community host. For
 Changing either keeps saved sessions. The welcome screen's **Sign in with
 email** is this sign-in.
 
-Hosted agents follow the selected community: in a community another server
-covers, their calls use that server's session.
+Hosted agents and hosted communities follow the selected community: in a
+community another server covers, their calls use that server's session.
 
 The development broker (`tauri dev` with `BUZZ_DEV_VIEWER` pinned) compiles no
 sign-in servers unless you add some. Packaged builds always keep them.

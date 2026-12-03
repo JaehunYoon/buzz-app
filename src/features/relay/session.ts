@@ -121,7 +121,12 @@ import {
 import { PRODUCT_FEEDBACK_KIND } from "./product-feedback";
 import { attemptEnded } from "./withdraw";
 import type { ReadTransport } from "./transport";
-import type { LiveGlobal, LiveSnapshot, LiveSubscription } from "./live";
+import type {
+  LiveGlobal,
+  LiveProvenance,
+  LiveSnapshot,
+  LiveSubscription,
+} from "./live";
 import {
   hasTag,
   type ReadFilter,
@@ -172,6 +177,7 @@ import {
   projectEvents,
   type VisibleEvent,
 } from "./projection";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type EventViewSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -966,9 +972,10 @@ export function createRelaySession(
       raw: readonly RelayEvent[],
     ) => void,
     signal?: AbortSignal,
-    incomingPhase?: "replay" | "live",
+    provenance?: LiveProvenance,
   ): readonly RelayEvent[] {
     if (closed) return [];
+    const incomingPhase = provenance?.channelId ? provenance.phase : undefined;
     // Authority precedes every projection, even in a batch containing both a
     // membership removal and message content. Store reads apply discovery at
     // their own completeness boundary instead.
@@ -1035,7 +1042,8 @@ export function createRelaySession(
         if (epoch !== accessEpoch) return;
         statuses.accept(visible);
         if (epoch !== accessEpoch) return;
-        if (channelTraffic) channels.accept(visible);
+        if (channelTraffic)
+          channels.accept(visible, provenance?.phase === "live");
         for (const listener of observations) {
           if (closed || epoch !== accessEpoch) return;
           listener(visible);
@@ -1320,6 +1328,7 @@ export function createRelaySession(
   let activityChannelList: ChannelList = Object.freeze({
     ...sourceChannelList,
     activityStatus: channelActivity.status(),
+    ...(channelActivity.transient() && { activityTransient: true as const }),
   });
   let channelActivityRevision = channelActivity.revision();
   const projectedChannels = new WeakMap<ChannelSummary, ChannelSummary>();
@@ -1368,11 +1377,14 @@ export function createRelaySession(
       activityChannelList = Object.freeze({
         ...snapshot,
         activityStatus: channelActivity.status(),
+        ...(channelActivity.transient() && {
+          activityTransient: true as const,
+        }),
         channels: projected.every(
           (channel, index) => channel === snapshot.channels[index],
         )
           ? snapshot.channels
-          : Object.freeze(projected),
+          : freezeArray(projected),
       });
       return activityChannelList;
     },
@@ -1621,7 +1633,7 @@ export function createRelaySession(
   const liveListeners = new Set<() => void>();
   let liveSnapshot: LiveSnapshot = Object.freeze({
     status: transport?.subscribe ? "connecting" : "unavailable",
-    routes: Object.freeze([]),
+    routes: freezeArray([]),
   });
   type Catchup = {
     generation: number;
@@ -1650,7 +1662,7 @@ export function createRelaySession(
   let liveView: LiveView = Object.freeze({
     ...liveSnapshot,
     roster: channels.roster(),
-    heads: Object.freeze([]),
+    heads: freezeArray([]),
   });
   const publishLive = () => {
     if (closed) return;
@@ -1663,7 +1675,7 @@ export function createRelaySession(
           }
         : {}),
       roster: channels.roster(),
-      heads: Object.freeze(
+      heads: freezeArray(
         [...catchups].map(([channelId, { state, error, transient }]) =>
           Object.freeze({
             channelId,
@@ -1700,7 +1712,7 @@ export function createRelaySession(
    * later echo of the same event. */
   function hearStarting(event: RelayEvent, channelId: string) {
     if (closed) return;
-    const batch = Object.freeze({ events: Object.freeze([event]), channelId });
+    const batch = Object.freeze({ events: freezeArray([event]), channelId });
     for (const listener of [...liveEventListeners, ...replayListeners]) {
       try {
         listener(batch);
@@ -2540,7 +2552,7 @@ export function createRelaySession(
             }
             if (setup.starred && !sidebarPreferences.queries.starWritable)
               throw new Error(
-                "Starred placement is unavailable; refresh your sidebar before creating the channel",
+                "Favorites placement is unavailable; refresh your sidebar before creating the channel",
               );
             if (setup.groupId) {
               const state = sidebarPreferences.queries.snapshot();
@@ -2557,7 +2569,7 @@ export function createRelaySession(
             await settledPreferences();
             if (!sidebarPreferences.queries.starWritable)
               throw new Error(
-                "Starred placement is unavailable; keep the partial channel and star it separately",
+                "Favorites placement is unavailable; keep the partial channel and add it to Favorites separately",
               );
             if (
               sidebarPreferences.queries.snapshot().data?.starred.includes(id)
@@ -2650,7 +2662,7 @@ export function createRelaySession(
           ? { ttlSeconds: input.ttlSeconds }
           : {}),
         ...(input.labels?.length
-          ? { labels: Object.freeze([...new Set(input.labels)]) }
+          ? { labels: freezeArray([...new Set(input.labels)]) }
           : {}),
         ...(input.system ? { system: true as const } : {}),
         migration: input.migration,
@@ -2783,6 +2795,19 @@ export function createRelaySession(
           sidebarPreferences.queries.subscribe,
           () => loadState(sidebarPreferences.queries.snapshot()),
           () => void sidebarPreferences.queries.refresh(),
+        ),
+        // Recent sorting's activity read.
+        recoverable(
+          channelActivity.subscribe,
+          () =>
+            loadState({
+              status: channelActivity.status(),
+              transient: channelActivity.transient() || undefined,
+            }),
+          () => {
+            activityRosterKey = undefined;
+            refreshChannelActivity();
+          },
         ),
         // Threads a person reads; see createThreadView's `recover`.
         recoverable(
@@ -3362,7 +3387,7 @@ export function createRelaySession(
     agentActivity: activity.queries,
     agentMemories: memories.capability,
     archives: archives.queries,
-    media: (url: string, size?: "small", channel?: string) =>
+    media: (url: string, size?: "small", channel?: string | null) =>
       transport?.media(url, size, channel),
     /** A plugin may request writes from this same interface when the host supports them. */
     outbox: writes?.outbox,
@@ -4161,13 +4186,7 @@ export function createRelaySession(
             if (name === "h" && id) channels.granted(id);
       const epoch = accessEpoch;
       const generation = liveGeneration;
-      const visible = accept(
-        events,
-        true,
-        undefined,
-        undefined,
-        provenance?.channelId ? provenance.phase : undefined,
-      );
+      const visible = accept(events, true, undefined, undefined, provenance);
       // Completion subscribers can synchronously clear, revoke or retire this
       // live delivery. Do not admit its remaining pulses into the new lifetime.
       if (
@@ -4208,7 +4227,7 @@ export function createRelaySession(
         generation === liveGeneration
       ) {
         const batch = Object.freeze({
-          events: Object.freeze([...visible]),
+          events: freezeArray([...visible]),
           ...(provenance?.channelId ? { channelId: provenance.channelId } : {}),
           ...(replay ? { replay: true as const } : {}),
         });
@@ -4231,7 +4250,7 @@ export function createRelaySession(
       )
         return;
       const delivered = new Set<string>();
-      const incoming: readonly IncomingMessage[] = Object.freeze(
+      const incoming: readonly IncomingMessage[] = freezeArray(
         visible.flatMap((event) => {
           if (!candidates.has(event.id) || delivered.has(event.id)) return [];
           delivered.add(event.id);

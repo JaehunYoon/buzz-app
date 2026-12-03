@@ -46,6 +46,7 @@ const starred = "4".repeat(64);
 const ann = "5".repeat(64);
 const annLee = "6".repeat(64);
 const jo = "7".repeat(64);
+const ash = "8".repeat(64);
 const list = { channels: [] };
 const profiles = new Map<string, Profile>([
   [tomb, { name: "tomb" } as Profile],
@@ -59,6 +60,17 @@ const profiles = new Map<string, Profile>([
   [ann, { name: "Ann" } as Profile],
   [annLee, { name: "Ann Lee" } as Profile],
   [jo, { name: "Jo  Doe" } as Profile],
+  [
+    ash,
+    {
+      name: "Alice Canonical",
+      verified: {
+        displayName: "Alice Canonical",
+        username: "asmith",
+        status: "checked",
+      },
+    } as unknown as Profile,
+  ],
   [
     riley,
     {
@@ -132,6 +144,12 @@ it("binds verified names and two-field mention references as messages do", () =>
     mentionReferences: [tomb],
   });
   expect(chips(view)).toHaveLength(3);
+});
+
+it("binds a verified handle written in another case, as messages do", () => {
+  const view = preview("@ASmith please look", { mentions: [ash] });
+  expect(chips(view)).toEqual(["ASmith"]);
+  expect(targets(view)).toEqual([profileTarget(ash)]);
 });
 
 it("does not chip a name the message does not mention, or an edited body", () => {
@@ -676,4 +694,37 @@ it("waits for a preview to near its scroll pane, not the window", () => {
     rect.mockRestore();
     vi.unstubAllGlobals();
   }
+});
+
+it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon otherwise", () => {
+  const pictured = new Map<string, Profile>([
+    [
+      tomb,
+      { name: "tomb", picture: "https://example.org/tomb.png" } as Profile,
+    ],
+    [mic, { name: "Mic", picture: "http://example.org/mic.png" } as Profile],
+  ]);
+  const media = vi.fn((url: string) => `${url}?small`);
+  const view = render(
+    <PreviewText
+      text="ping @tomb and @Mic"
+      mentions={{ mentions: [tomb, mic], content: "ping @tomb and @Mic" }}
+      session={
+        {
+          ...session,
+          media,
+          profiles: { subscribe: () => () => {}, snapshot: () => pictured },
+        } as unknown as RelaySession
+      }
+      channelId="room"
+    />,
+  ).container;
+  const [withPicture, unsafe] = view.querySelectorAll("[data-mention-kind]");
+  expect(withPicture?.querySelector("img")).toHaveAttribute(
+    "src",
+    "https://example.org/tomb.png?small",
+  );
+  expect(unsafe?.querySelector("img")).toBeNull();
+  expect(unsafe?.querySelector("svg")).not.toBeNull();
+  expect(media).toHaveBeenCalledWith("https://example.org/tomb.png", "small");
 });

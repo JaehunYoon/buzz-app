@@ -22,44 +22,57 @@ const ghMs = Number(params.get("ghMs") ?? 500);
 const url = "https://github.com/block/buzz-app/pull/3984";
 const head = "36fb56d0237d1917d682a9e72028eff4c1893718";
 
-const gh = (async () => ({
-  r0: {
-    viewerDefaultMergeMethod: "SQUASH",
-    squashMergeAllowed: true,
-    mergeCommitAllowed: false,
-    rebaseMergeAllowed: false,
-    autoMergeAllowed: false,
+// The conversation's own read: nothing said yet.
+const emptyTimeline = {
+  repository: {
+    isArchived: false,
     pullRequest: {
-      id: "PR_3984",
-      title: "Label migration writes in the plugin host",
-      state: "OPEN",
-      isDraft: false,
-      body: "",
-      author: { login: "me" },
-      baseRefName: "main",
-      headRefName: "label-migration-writes",
-      headRefOid: head,
-      headRepository: { nameWithOwner: "block/buzz-app" },
-      headRepositoryOwner: { login: "block" },
-      baseRepository: { nameWithOwner: "block/buzz-app" },
-      additions: 1247,
-      deletions: 177,
-      changedFiles: 24,
-      mergeStateStatus: "CLEAN",
-      reviewDecision: null,
-      viewerCanUpdate: true,
-      viewerCanUpdateBranch: true,
-      viewerCanMergeAsAdmin: false,
-      viewerCanEnableAutoMerge: false,
-      viewerCanDisableAutoMerge: false,
-      autoMergeRequest: null,
-      reviewRequests: { nodes: [] },
-      latestOpinionatedReviews: { nodes: [] },
-      reviewThreads: { nodes: [] },
-      commits: { nodes: [] },
+      locked: false,
+      timelineItems: { pageInfo: { hasPreviousPage: false }, nodes: [] },
     },
   },
-})) as unknown as GitHubCli;
+};
+const gh = (async (query: string) =>
+  query.includes("timelineItems")
+    ? emptyTimeline
+    : {
+        r0: {
+          viewerDefaultMergeMethod: "SQUASH",
+          squashMergeAllowed: true,
+          mergeCommitAllowed: false,
+          rebaseMergeAllowed: false,
+          autoMergeAllowed: false,
+          pullRequest: {
+            id: "PR_3984",
+            title: "Label migration writes in the plugin host",
+            state: "OPEN",
+            isDraft: false,
+            body: "",
+            author: { login: "me" },
+            baseRefName: "main",
+            headRefName: "label-migration-writes",
+            headRefOid: head,
+            headRepository: { nameWithOwner: "block/buzz-app" },
+            headRepositoryOwner: { login: "block" },
+            baseRepository: { nameWithOwner: "block/buzz-app" },
+            additions: 1247,
+            deletions: 177,
+            changedFiles: 24,
+            mergeStateStatus: "CLEAN",
+            reviewDecision: null,
+            viewerCanUpdate: true,
+            viewerCanUpdateBranch: true,
+            viewerCanMergeAsAdmin: false,
+            viewerCanEnableAutoMerge: false,
+            viewerCanDisableAutoMerge: false,
+            autoMergeRequest: null,
+            reviewRequests: { nodes: [] },
+            latestOpinionatedReviews: { nodes: [] },
+            reviewThreads: { nodes: [] },
+            commits: { nodes: [] },
+          },
+        },
+      }) as unknown as GitHubCli;
 
 const reads = { count: 0 };
 const PIECE = 64 * 1024;

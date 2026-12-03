@@ -67,6 +67,11 @@ export type ArtifactCollection = {
     partition: string;
   }>;
   get(id: string): Promise<ArtifactEntry | undefined>;
+  /**
+   * Read up to 1000 IDs in one transaction, with get() results in input order.
+   * A missing ID is undefined in its place. Optional on older hosts.
+   */
+  getMany?(ids: readonly string[]): Promise<(ArtifactEntry | undefined)[]>;
   refreshError(): Promise<string | null>;
   page(query: ArtifactPageQuery): Promise<ArtifactPage>;
   /**
@@ -121,6 +126,7 @@ export type ArtifactBatch = Readonly<{
 }>;
 /** Host-only writes. Plugins submit shared changes through the delivery service. */
 export type HostArtifactCollection = ArtifactCollection & {
+  getMany: NonNullable<ArtifactCollection["getMany"]>;
   pageMatching: NonNullable<ArtifactCollection["pageMatching"]>;
   subscribeChanges: NonNullable<ArtifactCollection["subscribeChanges"]>;
   applyBatch(batch: ArtifactBatch, signal?: AbortSignal): Promise<void>;

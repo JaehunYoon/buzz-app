@@ -175,8 +175,16 @@ export function WorkingDocsCommunity({
     [destination],
   );
   const searchRef = useRef<HTMLElement>(null);
-  const { collection, loading, error, showRefresh, load, changed, remove } =
-    useDocsCollection(workspace);
+  const {
+    collection,
+    loaded,
+    loading,
+    error,
+    showRefresh,
+    load,
+    changed,
+    remove,
+  } = useDocsCollection(workspace);
   const [query, setQuery] = useState(destination?.query ?? "");
   const [trash, setTrash] = useState(destination?.trash ?? false);
   const trashTitles = useTrashTitles(workspace, collection.docs, trash);
@@ -315,6 +323,7 @@ export function WorkingDocsCommunity({
         query,
         trash,
         searchRef,
+        loaded,
         loading,
         showRefresh,
         more: collection.more,

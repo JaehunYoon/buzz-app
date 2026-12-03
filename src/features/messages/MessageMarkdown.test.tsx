@@ -118,6 +118,26 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("copies a chat link around an image as its destination", () => {
+  const url = "https://example.com/report";
+  renderDom(
+    <MessageMarkdown
+      {...props(`[![Logo](https://example.com/logo.png)](${url})`)}
+    />,
+  );
+  const link = screen.getByRole("link", { name: "Logo" });
+  const selection = document.getSelection() as Selection;
+  const range = document.createRange();
+  range.selectNodeContents(link);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  try {
+    expect(serializeSelection(selection, "text")).toBe(url);
+  } finally {
+    selection.removeAllRanges();
+  }
+});
+
 it("admits registered panel links from cached Markdown and rechecks activation", () => {
   const target = "example-plugin://task/123";
   let installed = false;
@@ -610,6 +630,27 @@ describe("Markdown profile mentions", () => {
       />,
     );
     expect(bound()).toEqual(["Reader Updated"]);
+    // A handle's check completing rebinds it ahead of a namesake.
+    const holder = (status: "cached" | "checked") =>
+      new Map([
+        [
+          mic,
+          {
+            name: "Mic",
+            verified: { displayName: "Mic", username: "asmith", status },
+          } as Profile,
+        ],
+        [smith, { name: "asmith" } as Profile],
+      ]);
+    const handle = props("@asmith please look", {
+      participantProfiles: holder("cached"),
+    });
+    view.rerender(<MessageMarkdown {...handle} />);
+    expect(bound()).toEqual([]);
+    view.rerender(
+      <MessageMarkdown {...handle} participantProfiles={holder("checked")} />,
+    );
+    expect(bound()).toEqual(["asmith"]);
   });
 
   it("binds exact signed names longest-first through surrounding emphasis", () => {
@@ -850,6 +891,172 @@ describe("Markdown profile mentions", () => {
     mounted.unmount();
     names.dispose();
     owned.dispose();
+  });
+
+  it("shows a tagged verified handle as written and opens its holder's profile", () => {
+    const owned = createRelaySession(null);
+    const session = owned.session;
+    const names = bindNames(
+      {
+        profiles: session.profiles,
+        agentLibrary: {
+          snapshot: () => ({
+            status: "ready",
+            definitions: [],
+            identities: [
+              { id: "alice", pubkey: smith, name: "Alice Canonical" },
+            ],
+          }),
+          subscribe: () => () => {},
+          refresh: async () => {},
+          retain: () => () => {},
+        },
+      },
+      { snapshot: () => [createAgentDirectory()], subscribe: () => () => {} },
+    );
+    const open = vi.fn(() => true);
+    const mounted = renderDom(
+      <MessageMarkdown
+        {...props("@asmith please look", {
+          session: { ...session, names },
+          onOpenLink: open,
+          patch: { mentions: [smith] },
+          participantProfiles: new Map([
+            [
+              smith,
+              {
+                name: "Alice Canonical",
+                verified: {
+                  displayName: "Alice Canonical",
+                  username: "asmith",
+                  status: "checked",
+                },
+              } as Profile,
+            ],
+            // Untagged, so its display name claims nothing.
+            [mic, { name: "asmith" }],
+          ]),
+        })}
+      />,
+    );
+    const button = mounted.getByRole("button", { name: "View asmith profile" });
+    expect(mounted.getAllByRole("button")).toHaveLength(1);
+    expect(button.textContent).toBe("asmith");
+    fireEvent.click(button);
+    expect(open).toHaveBeenCalledWith(profileTarget(smith));
+    // A link or a qualified span keeps the name that tells people apart.
+    mounted.rerender(
+      <MessageMarkdown
+        {...props(`[@asmith](${profileTarget(smith)}) and @asmith (${smith})`, {
+          session: { ...session, names },
+          onOpenLink: open,
+          patch: { mentions: [smith] },
+          participantProfiles: new Map([
+            [
+              smith,
+              {
+                name: "Alice Canonical",
+                verified: {
+                  displayName: "Alice Canonical",
+                  username: "asmith",
+                  status: "checked",
+                },
+              } as Profile,
+            ],
+          ]),
+        })}
+      />,
+    );
+    expect(
+      mounted.getAllByRole("button").map((control) => control.textContent),
+    ).toEqual(["Alice Canonical", "Alice Canonical"]);
+    // A handle someone else known also holds reads as the resolved name.
+    mounted.rerender(
+      <MessageMarkdown
+        {...props("@asmith please look", {
+          session: { ...session, names },
+          onOpenLink: open,
+          patch: { mentions: [smith] },
+          participantProfiles: new Map([
+            [
+              smith,
+              {
+                name: "Alice Canonical",
+                verified: {
+                  displayName: "Alice Canonical",
+                  username: "asmith",
+                  status: "checked",
+                },
+              } as Profile,
+            ],
+            [
+              mic,
+              {
+                name: "Another Smith",
+                verified: {
+                  displayName: "Another Smith",
+                  username: "asmith",
+                  status: "checked",
+                },
+              } as Profile,
+            ],
+          ]),
+        })}
+      />,
+    );
+    expect(
+      mounted.getAllByRole("button").map((control) => control.textContent),
+    ).toEqual(["Alice Canonical"]);
+    // A forwarded copy's handle is the forwarder's claim: the key's own
+    // resolved name labels it, with or without a profile here.
+    const forwarded = (participantProfiles: Map<string, Profile>) =>
+      mounted.rerender(
+        <MessageMarkdown
+          {...props("@asmith please look", {
+            session: { ...session, names },
+            onOpenLink: open,
+            patch: {
+              mentions: [],
+              mentionReferences: [smith],
+              mentionLabels: [
+                { id: smith, names: ["asmith"], handle: "asmith" },
+              ],
+            },
+            participantProfiles,
+          })}
+        />,
+      );
+    const chips = () =>
+      mounted.getAllByRole("button").map((control) => control.textContent);
+    forwarded(new Map());
+    expect(chips()).toEqual(["Alice Canonical"]);
+    forwarded(new Map([[smith, { name: "Alice Canonical" } as Profile]]));
+    expect(chips()).toEqual(["Alice Canonical"]);
+    fireEvent.click(mounted.getByRole("button"));
+    expect(open).toHaveBeenLastCalledWith(profileTarget(smith));
+    mounted.unmount();
+    names.dispose();
+    owned.dispose();
+  });
+
+  it("labels a handle only cached here by the person's name, not the handle", () => {
+    const html = render("@asmith please look", {
+      patch: { mentions: [smith] },
+      participantProfiles: new Map([
+        [
+          smith,
+          {
+            name: "Alice Canonical",
+            verified: {
+              displayName: "Alice Canonical",
+              username: "asmith",
+              status: "cached",
+            },
+          } as Profile,
+        ],
+      ]),
+    });
+    expect(html).toContain('data-mention-name="Alice Canonical"');
   });
 
   it("preserves authored punctuation markers without creating extra profile controls", () => {
@@ -1151,6 +1358,117 @@ it.each(["@Mic", `[@Mic](${profileTarget(mic)})`])(
     expect(chip?.textContent).toBe("Mic");
   },
 );
+
+it.each(["@Mic", `[@Mic](${profileTarget(mic)})`])(
+  "shows the %s identity's avatar in place of its chip icon",
+  (mention) => {
+    const media = vi.fn((url: string) => `${url}?small`);
+    const view = renderDom(
+      <MessageMarkdown
+        {...props(`Hello ${mention}`, {
+          media,
+          participantProfiles: new Map([
+            [mic, { name: "Mic", picture: "https://example.org/mic.png" }],
+          ]),
+        })}
+      />,
+    );
+    const lead = view.container.querySelector(
+      "[data-mention-kind]",
+    )?.firstElementChild;
+    expect(lead?.querySelector("svg")).toBeNull();
+    expect(lead?.querySelector("img")).toHaveAttribute(
+      "src",
+      "https://example.org/mic.png?small",
+    );
+    expect(lead?.querySelector("[data-avatar-shape]")).toHaveAttribute(
+      "data-avatar-shape",
+      "circle",
+    );
+    expect(lead?.textContent).toBe("M");
+    expect(media).toHaveBeenCalledWith("https://example.org/mic.png", "small");
+  },
+);
+
+it.each([
+  ["an http picture", "http://example.org/mic.png", (url: string) => url],
+  ["an SVG data picture", "data:image/svg+xml,<svg/>", (url: string) => url],
+  [
+    "a picture with credentials",
+    "https://user:pass@example.org/mic.png",
+    (url: string) => url,
+  ],
+  ["no media path", "https://example.org/mic.png", () => undefined],
+])("keeps the chip icon for %s", (_, picture, media) => {
+  const view = renderDom(
+    <MessageMarkdown
+      {...props("Hello @Mic", {
+        media,
+        participantProfiles: new Map([[mic, { name: "Mic", picture }]]),
+      })}
+    />,
+  );
+  const lead = view.container.querySelector(
+    "[data-mention-kind]",
+  )?.firstElementChild;
+  expect(lead?.querySelector("img")).toBeNull();
+  expect(lead?.querySelector("svg")).not.toBeNull();
+});
+
+it("shows the chip icon, not a letter, while a mention's avatar fails", () => {
+  const view = renderDom(
+    <MessageMarkdown
+      {...props("Hello @Mic", {
+        media: (url) => url,
+        participantProfiles: new Map([
+          [mic, { name: "Mic", picture: "https://example.org/missing.png" }],
+        ]),
+      })}
+    />,
+  );
+  const chip = view.container.querySelector("[data-mention-kind]");
+  const image = chip?.querySelector("img");
+  if (!image) throw new Error("No avatar image");
+  act(() => {
+    image.dispatchEvent(new Event("error"));
+  });
+  const fallback = chip?.querySelector("[data-avatar-fallback]");
+  expect(fallback?.querySelector("svg")).not.toBeNull();
+  expect(chip?.textContent).toBe("Mic");
+});
+
+it("draws an agent mention's avatar as a squircle", () => {
+  const directory = {
+    profiles: new Map([
+      [
+        mic,
+        {
+          name: "Fizz",
+          isAgent: true as const,
+          picture: "https://example.org/fizz.png",
+        },
+      ],
+    ]),
+    channels: [],
+    named: [],
+    agents: [],
+  };
+  const view = renderDom(
+    <MessageMarkdown
+      {...props("@Fizz can you join", {
+        directory,
+        participantProfiles: directory.profiles,
+        media: (url) => url,
+        patch: { mentions: [mic] },
+      })}
+    />,
+  );
+  const chip = view.container.querySelector('[data-mention-kind="agent"]');
+  expect(chip?.querySelector("[data-avatar-shape]")).toHaveAttribute(
+    "data-avatar-shape",
+    "squircle",
+  );
+});
 
 it.each<[string, RenderOptions]>([
   ["a refusing opener", { canOpenLink: () => false }],
@@ -1744,6 +2062,18 @@ it("renders frozen forwarded mention labels without source profiles or notificat
   expect(html).not.toContain("<em>");
   expect(html).not.toContain(`(${other})`);
   expect(html).toContain("data-mention-kind");
+  // A handle the forward claims for a key nobody here verified reads as the
+  // key, not as the claim.
+  const claimed = render("@victim", {
+    participantProfiles: new Map(),
+    patch: {
+      mentions: [],
+      mentionReferences: [other],
+      mentionLabels: [{ id: other, names: ["victim"], handle: "victim" }],
+    },
+  });
+  expect(claimed).toContain(`data-mention-name="${other.slice(0, 10)}"`);
+  expect(claimed).not.toContain("victim");
 });
 
 it("falls back to plain text without styles.text wrapper when GFM depth exceeds MAX_MARKDOWN_DEPTH", () => {

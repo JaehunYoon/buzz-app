@@ -75,10 +75,10 @@ async function check(index: number) {
   return pending;
 }
 
-it("downloads a background update, offers restart, then installs and relaunches", async () => {
+it("downloads a background update, offers restart, then installs the newest release and relaunches", async () => {
   const updates = start();
   expect(state()).toBe("idle");
-  const { update, download, install } = handle();
+  const { update, download } = handle();
   (await check(0)).resolve(update);
   await vi.waitFor(() => expect(state()).toBe("downloading"));
   // The native download carries its own deadline; the check's does not apply.
@@ -88,12 +88,44 @@ it("downloads a background update, offers restart, then installs and relaunches"
   download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
 
+  // A newer release shipped while the ready one waited for a restart.
   const installing = updates.installAndRelaunch();
   expect(state()).toBe("installing");
   void updates.installAndRelaunch();
-  expect(update.install).toHaveBeenCalledOnce();
-  install.resolve();
+  const newer = handle("1.2.4");
+  (await check(1)).resolve(newer.update);
+  newer.download.resolve();
+  newer.install.resolve();
   await installing;
+  expect(update.close).toHaveBeenCalledOnce();
+  expect(update.install).not.toHaveBeenCalled();
+  expect(newer.update.install).toHaveBeenCalledOnce();
+  expect(platform.relaunch).toHaveBeenCalledOnce();
+});
+
+it("installs the ready download unless the refresh downloads a newer release", async () => {
+  const updates = start();
+  const { update, download, install } = handle();
+  (await check(0)).resolve(update);
+  download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  // A stale feed can still offer a release older than the ready download.
+  const older = handle("1.2.3-beta.4");
+  const newer = handle("1.2.4");
+  newer.download.reject(new Error("download interrupted"));
+  platform.check
+    .mockRejectedValueOnce(new Error("network down"))
+    .mockResolvedValueOnce(older.update)
+    .mockResolvedValueOnce(newer.update);
+  install.reject(new Error("signature mismatch"));
+  await updates.installAndRelaunch();
+  await updates.installAndRelaunch();
+  update.install.mockResolvedValueOnce(undefined);
+  await updates.installAndRelaunch();
+  expect(older.update.download).not.toHaveBeenCalled();
+  expect(older.update.close).toHaveBeenCalledOnce();
+  expect(newer.update.close).toHaveBeenCalledOnce();
+  expect(update.install).toHaveBeenCalledTimes(3);
   expect(platform.relaunch).toHaveBeenCalledOnce();
 });
 
@@ -106,6 +138,7 @@ it("reports a refused restart and stays running", async () => {
   (await check(0)).resolve(update);
   download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
+  platform.check.mockResolvedValueOnce(null);
   install.resolve();
   await updates.installAndRelaunch();
   expect(updates.snapshot()).toEqual({
@@ -232,6 +265,7 @@ it("reports download and install failures and retires a retry when the channel c
   second.download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
 
+  platform.check.mockResolvedValueOnce(null);
   const installing = updater.installAndRelaunch();
   second.install.reject(new Error("signature mismatch"));
   await installing;
@@ -243,7 +277,7 @@ it("reports download and install failures and retires a retry when the channel c
 
   // A failed install keeps the handle; errors do not block the next background check.
   await vi.advanceTimersByTimeAsync(BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
-  expect(platform.check).toHaveBeenCalledTimes(3);
+  expect(platform.check).toHaveBeenCalledTimes(4);
   expect(second.update.close).toHaveBeenCalledOnce();
 });
 
@@ -340,6 +374,7 @@ it("keeps the channel fixed while downloading or installing", async () => {
     updates.selectChannel("beta");
     expect(updates.channelSnapshot().selected).toBe("stable");
     expect(storage.setItem).not.toHaveBeenCalled();
+    (await check(1)).resolve(null);
     pending.install.resolve();
     await install;
   } finally {

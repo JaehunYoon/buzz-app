@@ -73,6 +73,7 @@ import { presentPull } from "./attention";
 import { SubmitReview } from "./SubmitReview";
 import { createPanelMemory, type PanelMemory } from "./panel-memory";
 import { PullFiles } from "./PullFiles";
+import { PullConversation } from "./PullConversation";
 import { GitHubSettings } from "./GitHubSettings";
 import { openGitHubLinksInBuzz } from "./link-preference";
 
@@ -100,6 +101,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.panels.register({
     id: "object",
     title: "GitHub",
+    linkMenu: {
+      label: "Open in GitHub",
+      icon: () => <GithubLogoIcon size={16} />,
+    },
     channelLauncher: (props) => (
       <SoloPullLauncher {...props} relay={ctx.relay} pullsFor={pullsFor} />
     ),
@@ -466,9 +471,24 @@ function ObjectPanel({
   // Files changed stays mounted once shown, so going back to it doesn't read
   // the diff again.
   const [changesShown, setChangesShown] = useState(view === "changes");
+  // The conversation likewise, so going back to Summary doesn't read it again.
+  const [summaryShown, setSummaryShown] = useState(view === "summary");
   const other = useGitHubObject(reference, gh, !isPull);
   const loaded = isPull ? pull.loaded : other.loaded;
-  const load = isPull ? pull.load : other.load;
+  // A change made here reads the conversation again too, even within the
+  // second GitHub's last-updated time counts in.
+  const [changed, setChanged] = useState(0);
+  const pullLoad = pull.load;
+  const load = useMemo(
+    () =>
+      isPull
+        ? async () => {
+            await pullLoad();
+            setChanged((count) => count + 1);
+          }
+        : other.load,
+    [isPull, pullLoad, other.load],
+  );
   const link = reference.url;
   const result = typeof loaded === "object" ? loaded.details : loaded;
   // The number leads, so tabs of several pull requests stay apart when narrow.
@@ -509,6 +529,9 @@ function ObjectPanel({
           )
       : undefined;
   const showChanges = !!files && view === "changes";
+  // Summary shows, too, for a remembered Changes view with no diff to show.
+  if (!showChanges && typeof loaded === "object" && !summaryShown)
+    setSummaryShown(true);
   const title = (
     <h2
       className={
@@ -831,9 +854,23 @@ function ObjectPanel({
                         body={result.body}
                         bodyHtml={result.bodyHtml}
                         url={reference.url}
-                        refresh={load}
+                        refresh={pull.load}
                       />
                     </div>
+                  )}
+                  {!(gh && typeof loaded === "object" && loaded.checklist) && (
+                    <p className={styles.conversationNote}>
+                      This conversation isn't shown here.{" "}
+                      <a
+                        className={inlineStyles.link}
+                        href={link}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open it on GitHub
+                      </a>
+                      .
+                    </p>
                   )}
                 </>
               ) : (
@@ -850,6 +887,26 @@ function ObjectPanel({
           )}
         </>
       )}
+      {isPull &&
+        summaryShown &&
+        gh &&
+        typeof loaded === "object" &&
+        loaded.checklist && (
+          <div hidden={showChanges}>
+            <PullConversation
+              gh={gh}
+              url={reference.url}
+              pull={{
+                owner: owner ?? "",
+                name: repositoryName ?? "",
+                number: Number(reference.label.slice(1)),
+              }}
+              subjectId={loaded.checklist.id}
+              version={`${result && typeof result === "object" ? result.updatedAt : ""} ${loaded.checklist.head} ${loaded.checklist.state} ${changed}`}
+              memory={memory}
+            />
+          </div>
+        )}
       {typeof loaded === "object" && (
         <p className={styles.note}>
           {loaded.signedIn

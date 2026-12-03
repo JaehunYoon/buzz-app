@@ -149,9 +149,19 @@ fn spawn_conversion(cmd: &mut Command) -> Result<tokio::process::Child, Preparat
         if err.kind() == std::io::ErrorKind::NotFound {
             PreparationError::Ffmpeg
         } else {
-            PreparationError::Io
+            conversion_error("ffmpeg spawn", err)
         }
     })
+}
+
+fn conversion_error(stage: &str, error: std::io::Error) -> PreparationError {
+    eprintln!("Media preparation I/O error ({stage}): {error}");
+    PreparationError::Io
+}
+
+fn io_error(error: std::io::Error) -> PreparationError {
+    eprintln!("Media preparation could not access temporary storage: {error}");
+    PreparationError::Io
 }
 
 async fn wait_for_conversion(
@@ -167,7 +177,7 @@ async fn wait_for_conversion(
     let mut monitor = tokio::time::interval(Duration::from_millis(250));
     let status = loop {
         tokio::select! {
-            status = child.wait() => break status.map_err(|_| PreparationError::Io),
+            status = child.wait() => break status.map_err(|err| conversion_error("ffmpeg wait", err)),
             _ = &mut *cancelled => { child.kill().await.ok(); return Err(PreparationError::Cancelled); },
             _ = &mut deadline => { child.kill().await.ok(); return Err(if image { PreparationError::Image } else { PreparationError::Video }); },
             _ = monitor.tick() => if output_size(output, limit).is_err() { child.kill().await.ok(); return Err(PreparationError::Size); },
@@ -223,9 +233,9 @@ async fn prepare_with_program(
     cancelled: &mut oneshot::Receiver<()>,
     program: &Path,
 ) -> Result<(Vec<u8>, &'static str), PreparationError> {
-    let directory = private_tempdir_in(&std::env::temp_dir()).map_err(|_| PreparationError::Io)?;
+    let directory = private_tempdir_in(&std::env::temp_dir()).map_err(io_error)?;
     let source = directory.path().join("source");
-    std::fs::write(&source, &body).map_err(|_| PreparationError::Io)?;
+    std::fs::write(&source, &body).map_err(io_error)?;
     let (output, kind) = prepare_file_with_program(
         &source,
         body.len(),
@@ -235,10 +245,7 @@ async fn prepare_with_program(
         Some(program),
     )
     .await?;
-    Ok((
-        std::fs::read(output).map_err(|_| PreparationError::Io)?,
-        kind,
-    ))
+    Ok((std::fs::read(output).map_err(io_error)?, kind))
 }
 
 async fn prepare_file_with_program(
@@ -365,7 +372,7 @@ async fn prepare_file_with_program(
         limit,
     )
     .await?;
-    let size = output.metadata().map_err(|_| PreparationError::Io)?.len();
+    let size = output.metadata().map_err(io_error)?.len();
     if size == 0 || size > limit {
         return Err(PreparationError::Size);
     }

@@ -12,7 +12,7 @@ Find and mention people, agents, and teams while you write.
 
 # Mention rules
 
-`version 4` · `client contract` · `uses existing tags`
+`version 5` · `client contract` · `uses existing tags`
 
 ## Abstract
 
@@ -225,9 +225,11 @@ Remove choices that do not match. Sort the rest by the first rule that differs:
 8. On an equal block label: a person before an agent block. Two agent blocks
    are ordered by normalized name, and two people by key.
 9. Inside a block:
-   1. more recent explicit choice in this channel first;
-   2. managed agents first;
-   3. presence: online, then away, then unknown.
+   1. the viewer's own agents before agents that are the viewer's only by a
+      verified owner claim (often an old copy);
+   2. more recent explicit choice in this channel first;
+   3. managed agents first;
+   4. presence: online, then away, then unknown.
 10. Normalized label, by UTF-16 code unit order.
 11. Key.
 
@@ -472,7 +474,7 @@ each choice supplies its own label.
 | `tags.read` | Section 8 reader. `expected` is `{mentions, references}`. |
 
 Choice defaults: `label` is `name`, `aliases` is `[name]`, and `agent`, `owned`,
-and `managed` are false. `elsewhere` (the host of another community) is absent. `history` maps a key to recency (higher is newer).
+`attested` (owned only by a verified owner claim) and `managed` are false. `elsewhere` (the host of another community) is absent. `history` maps a key to recency (higher is newer).
 `presence` maps a key to `online` or `away`; a missing key is unknown.
 
 Section 6 and the prompt in section 7 are interaction rules. Test them with

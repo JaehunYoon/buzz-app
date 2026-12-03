@@ -66,6 +66,35 @@ const tauriPlatform: UpdatePlatform = {
   relaunch: () => invoke("update_restart"),
 };
 
+/** SemVer precedence, ignoring build metadata; positive when `a` is newer. */
+function compareVersions(a: string, b: string) {
+  const parse = (version: string) => {
+    const [core = "", pre] = (version.split("+")[0] ?? "").split(/-(.*)/);
+    return [core.split("."), pre ? pre.split(".") : []] as const;
+  };
+  const [coreA, preA] = parse(a);
+  const [coreB, preB] = parse(b);
+  for (let i = 0; i < 3; i++) {
+    const difference = Number(coreA[i] ?? 0) - Number(coreB[i] ?? 0);
+    if (difference) return difference;
+  }
+  // A release outranks its prereleases.
+  if (!preA.length || !preB.length) return preB.length - preA.length;
+  for (let i = 0; i < Math.max(preA.length, preB.length); i++) {
+    const x = preA[i];
+    const y = preB[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    if (x === y) continue;
+    const numericX = /^\d+$/.test(x);
+    const numericY = /^\d+$/.test(y);
+    if (numericX && numericY) return Number(x) - Number(y);
+    if (numericX !== numericY) return numericX ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
 const toErrorMessage = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 
@@ -131,11 +160,29 @@ export function createUpdates(
   };
 
   const installAndRelaunch = async () => {
-    const current = update;
+    let current = update;
     if (installInFlight || !current) return;
     installInFlight = true;
     try {
       setStatus({ state: "installing" });
+      // Background checks pause while an update is ready, so a newer release
+      // may have shipped since this one downloaded. If the feed offers nothing
+      // newer than the download, or its check or download fails, install the
+      // download already on disk.
+      const latest = await platform
+        .check(channelState.selected || undefined)
+        .catch(() => null);
+      const newer =
+        latest &&
+        compareVersions(latest.version, current.version) > 0 &&
+        (await latest
+          .download(undefined, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS })
+          .then(
+            () => true,
+            () => false,
+          ));
+      await (newer ? current : latest)?.close();
+      if (newer) update = current = latest;
       await current.install();
       update = null;
       await platform.relaunch();

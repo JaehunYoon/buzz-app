@@ -101,6 +101,10 @@ export class ArtifactStorageService extends Service implements ArtifactStorage {
         valid();
         return checked(collection.get(id));
       },
+      getMany(ids) {
+        valid();
+        return checked(collection.getMany(ids));
+      },
       page(query) {
         valid();
         return checked(collection.page(query));

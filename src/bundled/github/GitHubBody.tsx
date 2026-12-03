@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Components, ExtraProps } from "react-markdown";
+import { DOCUMENT_RENDER_CELLS } from "../../features/markdown/document-profile";
 import { guardDocument } from "../../features/markdown/guard";
 import {
   MarkdownDocument,
@@ -378,7 +379,11 @@ export const GitHubBody = memo(function GitHubBody({
   refresh?: (() => Promise<unknown>) | undefined;
 }) {
   const bounded = useMemo(
-    () => guardDocument(body, PROFILE, { chars: MAX_MARKDOWN_LENGTH }),
+    () =>
+      guardDocument(body, PROFILE, {
+        chars: MAX_MARKDOWN_LENGTH,
+        cells: DOCUMENT_RENDER_CELLS,
+      }),
     [body],
   );
   const urlTransform = useMemo(

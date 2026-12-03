@@ -150,27 +150,15 @@ export function plainText(content: string, options: PreviewOptions = {}) {
     const original = scan ?? scanMarkdown(prepared.content);
     if (original.tooDeep) {
       normalized = "";
-    } else if (!prepared.content.includes("||")) {
+    } else if (!prepared.spoilerDelimiters.length) {
       normalized = normalizeText(prose(original.tree));
     } else {
-      // Protect only authored spoiler delimiters, using the renderer's source
-      // rules. A collision-free text token survives Markdown decoding without
-      // turning escaped pipes, code or table grammar into hidden content.
-      // Preserve the renderer's punctuation flanking around emphasis delimiters.
-      let delimiter = "<\uE000>";
-      const decoded = JSON.stringify(original.tree);
-      while (
-        prepared.content.includes(delimiter) ||
-        decoded.includes(delimiter)
-      )
-        delimiter = `<${delimiter}>`;
-      let source = prepared.content;
-      for (const offset of [...prepared.spoilerDelimiters].reverse())
-        source = source.slice(0, offset) + delimiter + source.slice(offset + 2);
-      normalized = spoilerText(source, delimiter, {
+      normalized = redactSpoilers(
+        prepared.content,
+        original.tree,
+        prepared.spoilerDelimiters,
         truncated,
-        limit: Number.POSITIVE_INFINITY,
-      });
+      );
     }
   }
   plainTextCache.set(
@@ -179,6 +167,39 @@ export function plainText(content: string, options: PreviewOptions = {}) {
     100 + cacheKey.length + normalized.length,
   );
   return truncatePoints(normalized, limit);
+}
+
+function redactSpoilers(
+  content: string,
+  tree: TextNode,
+  offsets: readonly number[],
+  truncated: boolean,
+) {
+  // Protect only authored spoiler delimiters, using the renderer's source
+  // rules. A collision-free text token survives Markdown decoding without
+  // turning escaped pipes, code or table grammar into hidden content.
+  // The fixed-width nonce keeps expansion bounded, and angle brackets
+  // preserve punctuation flanking around emphasis delimiters.
+  const used = new Set<number>();
+  for (const input of [content, JSON.stringify(tree)]) {
+    for (const [, digits] of input.matchAll(/<\uE000([0-9a-f]{4})>/g))
+      used.add(Number.parseInt(digits ?? "", 16));
+  }
+  // The bounded input cannot contain all 65,536 markers.
+  let nonce = 0;
+  while (used.has(nonce)) nonce++;
+  const delimiter = `<\uE000${nonce.toString(16).padStart(4, "0")}>`;
+  let at = 0;
+  const pieces: string[] = [];
+  for (const offset of offsets) {
+    pieces.push(content.slice(at, offset), delimiter);
+    at = offset + 2;
+  }
+  pieces.push(content.slice(at));
+  return spoilerText(pieces.join(""), delimiter, {
+    truncated,
+    limit: Number.POSITIVE_INFINITY,
+  });
 }
 
 /** Flattened, bounded prose of `source`, where `delimiter` stands for each

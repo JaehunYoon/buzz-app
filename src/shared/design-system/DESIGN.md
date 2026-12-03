@@ -37,6 +37,7 @@ and token in both themes.
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |
+| An introduction that opens on its own, such as a tour | Ask the `tours` service for a turn; see [Introductions](#introductions) |
 | A settled empty or setup state | `EmptyState` with the next action |
 | Content that's loading | `LoadingRegion`: it stays quiet for the first second, so fast loads don't flicker |
 | A transient result | The shared Toast; a copy button shows its own result, see [Copy feedback](#copy-feedback) |
@@ -80,6 +81,22 @@ The host owns the outer surface and the sheet's fixed header, including
   and the panel's own tests.
 
 External plugins use the [panel API in the authoring guide](../../../docs/plugin-authoring-guide.md#ui).
+
+## Introductions
+
+Anything that opens without the person asking, such as a welcome or "what's
+new" tour, is declared to the `tours` service when its plugin starts, then
+waits for a turn ([`useTourTurn`](../../features/tours/react.ts) in React). It
+shows one a day, the most important first. A welcome tour reaches only someone
+new to Buzz, and a "what's new" tour only people who used Buzz before it
+shipped. It never opens over a modal, so a tour is never a modal itself. Call
+`end` when the person finishes or closes it, and Seen remembers it. A replay
+the person asks for, such as from search, calls `end` too, and takes over an
+automatic copy that's already open rather than opening a second one.
+
+Hints that appear only when someone points at or focuses a control don't take
+a turn. Neither does anything the person opened, such as replaying a tour from
+search.
 
 ## Colour structure
 
