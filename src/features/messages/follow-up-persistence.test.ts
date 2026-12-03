@@ -5746,4 +5746,105 @@ describe("with both release switches off", () => {
     await releasesSettled(scope);
     expect(first.send).not.toHaveBeenCalled();
   });
+
+  it("queues an ordinary Solo row without creating a pause record", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    expect(followUpStorage(scope).has(id)).toBe(true);
+    expect(
+      localStorage.getItem(
+        `buzz-view.v1:${JSON.stringify([scope, "follow-up-pause:chat"])}`,
+      ),
+    ).toBeNull();
+  });
+
+  it("queues when storage can save the row but cannot write a new pause record", async () => {
+    const h = fixture();
+    const write = Storage.prototype.setItem;
+    const pauseKey = `buzz-view.v1:${JSON.stringify([scope, "follow-up-pause:chat"])}`;
+    const outage = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (
+        this: Storage,
+        name: string,
+        value: string,
+      ) {
+        if (name === pauseKey)
+          throw new DOMException("Storage quota", "QuotaExceededError");
+        return write.call(this, name, value);
+      });
+    try {
+      const id = h.enqueue();
+      await admitted();
+      expect(followUpStorage(scope).has(id)).toBe(true);
+    } finally {
+      outage.mockRestore();
+    }
+  });
+
+  it("keeps a newer window's pending Remove when this window can't read the row", async () => {
+    const h = fixture();
+    const id = h.enqueue();
+    await admitted();
+    const storage = followUpStorage(scope);
+    storage.requestRemoval(id);
+    const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const read = Storage.prototype.getItem;
+    let failed = false;
+    const outage = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name: string) {
+        if (name === key && !failed) {
+          failed = true;
+          throw new Error("temporary queue read error");
+        }
+        return read.call(this, name);
+      });
+    try {
+      h.queue.remove(id);
+      await vi.waitFor(() =>
+        expect(h.queue.snapshot()[0]?.error).toContain(
+          "storage is unavailable",
+        ),
+      );
+    } finally {
+      outage.mockRestore();
+    }
+    expect(failed).toBe(true);
+    h.queue.sendNow(id);
+    await releasesSettled(scope);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(storage.has(id)).toBe(false);
+  });
+
+  it("keeps a newer build's carried handoff when the current handoff is abandoned", async () => {
+    const latest = "e".repeat(64);
+    const earlier = "f".repeat(64);
+    const storage = followUpStorage(scope);
+    storage.claim("chat", {
+      id: "latest",
+      message: latest,
+      recipients: [agent],
+      after: [
+        {
+          id: "earlier",
+          message: earlier,
+          owner: await storage.owner(),
+          recipients: [agent],
+        },
+      ],
+    });
+    const recovering = fixture();
+    recovering.queue.pauseAfter(agent, { [latest]: "chat" });
+    await storage.lockChat("chat", async () => {});
+    const next = fixture();
+    next.enqueue();
+    await admitted();
+    next.finish();
+    await releasesSettled(scope);
+    expect(next.send).not.toHaveBeenCalled();
+    next.work(earlier, "done");
+    await vi.waitFor(() => expect(next.send).toHaveBeenCalledOnce());
+  });
 });

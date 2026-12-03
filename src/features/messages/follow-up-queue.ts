@@ -9,6 +9,7 @@ import {
   type FollowUpMessage,
   type FollowUpHandoff,
   type FollowUpPauseState,
+  pauseUnsaved,
 } from "./follow-up-storage";
 
 type Activity = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
@@ -1163,6 +1164,18 @@ function createQueue(session: RelaySession) {
       approval.seq >= state.lastStopSeq
     );
   }
+  /** Under the chat lock. Until saved pauses ship, this build keeps a
+   * newer build's pause record up to date but never creates one, so a chat
+   * without a record needs no extra write. */
+  function writePause(
+    channelId: string,
+    read: FollowUpPauseState,
+    next: FollowUpPauseState,
+  ) {
+    if (!storage) return;
+    if (!followUpRelease.durableIntents && pauseUnsaved(read)) return;
+    storage.savePauseState(channelId, next);
+  }
   /**
    * Save this window's current pause intent under the chat lock, where it
    * takes the record's next `seq`; lock order decides between windows.
@@ -1191,7 +1204,7 @@ function createQueue(session: RelaySession) {
             emit();
             return;
           }
-          storage.savePauseState(channelId, {
+          writePause(channelId, state, {
             ...state,
             seq: state.seq + 1,
             paused: false,
@@ -1204,7 +1217,7 @@ function createQueue(session: RelaySession) {
         // before it in any window, even if a Resume here already followed.
         const seq = state.seq + 1;
         const paused = pauses.has(channelId);
-        storage.savePauseState(channelId, {
+        writePause(channelId, state, {
           ...state,
           seq,
           paused,
@@ -1392,7 +1405,7 @@ function createQueue(session: RelaySession) {
         // A new generation: a row queued into the old pause that this
         // check missed re-pauses the chat when it takes its `seq`.
         const state = storage.pauseState(channelId);
-        storage.savePauseState(channelId, {
+        writePause(channelId, state, {
           ...state,
           seq: state.seq + 1,
           paused: false,
@@ -1545,6 +1558,10 @@ function createQueue(session: RelaySession) {
         // in this window that is already past its awaits from publishing it
         // meanwhile; the saved request does the same for another window's.
         removing.add(id);
+        // Until saved Remove requests ship, this window saves none, so the
+        // request and its honored record it finds belong to a newer build's
+        // Remove and stay for that window to settle.
+        const ownsRequest = followUpRelease.durableIntents;
         try {
           // Best effort: with storage full the request cannot be saved, but
           // Remove only frees space, so it still waits for the lock and drops
@@ -1552,7 +1569,7 @@ function createQueue(session: RelaySession) {
           try {
             // Until saved Remove requests ship, only the lock below settles
             // the row.
-            if (followUpRelease.durableIntents) storage.requestRemoval(id);
+            if (ownsRequest) storage.requestRemoval(id);
           } catch {
             // Nothing saved; the lock below still settles the row.
           }
@@ -1594,8 +1611,10 @@ function createQueue(session: RelaySession) {
           // A row that outlived the request no longer has one pending, and
           // the record of an honored Remove has been read.
           try {
-            storage.clearRemoval(id);
-            storage.clearHonored(id);
+            if (ownsRequest) {
+              storage.clearRemoval(id);
+              storage.clearHonored(id);
+            }
           } catch {
             // Nothing saved to clear.
           }
@@ -1832,7 +1851,7 @@ function createQueue(session: RelaySession) {
           // The `seq` first: a failed row save then leaves only a gap in it.
           if (state)
             try {
-              storage.savePauseState(entry.channelId, {
+              writePause(entry.channelId, state, {
                 ...state,
                 seq: state.seq + 1,
               });
@@ -1963,6 +1982,11 @@ function createQueue(session: RelaySession) {
               );
               if (recipients.length)
                 storage.claim(channelId, { ...marker, recipients });
+              // Earlier hand-offs a Send now went past still hold later rows:
+              // the abandoned one settles, as a finished one does, and they
+              // stay.
+              else if (marker.after?.length)
+                storage.claim(channelId, { ...marker, complete: true });
               else storage.retire(channelId);
             }
           })

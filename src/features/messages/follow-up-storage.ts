@@ -64,6 +64,8 @@ const NO_PAUSE: FollowUpPauseState = {
   lastStopSeq: 0,
   generation: 0,
 };
+/** `pauseState` found no saved record for the chat. */
+export const pauseUnsaved = (state: FollowUpPauseState) => state === NO_PAUSE;
 const prefix = "follow-up:";
 /** The agents a queued row waits on: its mentions, plus a DM's agent. The
  * viewer never answers a turn, so a self-mention is never a target. */
