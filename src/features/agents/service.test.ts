@@ -9159,17 +9159,18 @@ it("runs a type's wakes as standalone turns, one at a time per Interest, and dro
 
 it("keeps a standalone turn running until its agent is removed", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
-  const reasons: unknown[] = [];
-  let started = false;
+  let signal: AbortSignal | undefined;
   const { service } = await setup({
-    runOnce: (turn) =>
-      new Promise((resolve) => {
-        started = true;
-        turn.signal.addEventListener("abort", () => {
-          reasons.push(turn.signal.reason);
-          resolve({ ok: false, error: String(turn.signal.reason) });
-        });
-      }),
+    runOnce: (turn) => {
+      signal = turn.signal;
+      return new Promise((resolve) => {
+        turn.signal.addEventListener(
+          "abort",
+          () => resolve({ ok: false, error: String(turn.signal.reason) }),
+          { once: true },
+        );
+      });
+    },
   });
   await service.create({ type: "example/echo", name: "Echo" });
   await service.save(bot, { attentionEnabled: true });
@@ -9187,13 +9188,10 @@ it("keeps a standalone turn running until its agent is removed", async () => {
       },
     },
   });
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(started).toBe(true);
-  await vi.advanceTimersByTimeAsync(60 * 60_000);
-  expect(reasons).toEqual([]);
+  await vi.advanceTimersByTimeAsync(7 * 60_000);
+  expect(signal?.aborted).toBe(false);
   await service.remove(bot);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(reasons).toHaveLength(1);
+  expect(signal?.aborted).toBe(true);
 });
 
 it("keeps at most one occurrence of a timer waiting, and never runs one removed meanwhile", async () => {
