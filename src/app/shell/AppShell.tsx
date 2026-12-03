@@ -175,17 +175,23 @@ function AppShellContent({
         parseFloat(style.paddingLeft) -
         parseFloat(style.paddingRight);
       const searchStyle = getComputedStyle(search);
-      const controls =
-        history.offsetWidth +
-        actions.offsetWidth +
-        2 * parseFloat(style.columnGap);
+      // Clear the compact override before measuring the regular column gap.
+      element.style.removeProperty("--shell-header-column-gap");
+      const gap = parseFloat(getComputedStyle(element).columnGap);
+      const controls = history.offsetWidth + actions.offsetWidth;
+      const gapBudget =
+        (available - controls - parseFloat(searchStyle.minWidth)) / 2;
+      if (gapBudget >= 0 && gapBudget < gap) {
+        element.style.setProperty(
+          "--shell-header-column-gap",
+          `${gapBudget}px`,
+        );
+      }
       element.dataset.searchFluid = String(
-        available < controls + parseFloat(searchStyle.maxWidth),
+        available < controls + 2 * gap + parseFloat(searchStyle.maxWidth),
       );
       element.style.setProperty("--shell-header-wing", `${wing}px`);
-      element.dataset.searchWrapped = String(
-        available < controls + parseFloat(searchStyle.minWidth),
-      );
+      element.dataset.searchWrapped = String(gapBudget < 0);
     };
     // Header wrapping resizes the workspace below it. Apply it outside resize
     // delivery so timeline observers do not receive a second layout mid-cycle.
