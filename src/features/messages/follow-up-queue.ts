@@ -1036,21 +1036,12 @@ function createQueue(session: RelaySession) {
     if (id) entry.onSend?.(id);
   }
   /**
-   * Remove the saved copy of a row a gate took. If that fails, a saved hold
-   * keeps other windows and a restart from sending it on their own.
+   * Remove the saved copy of a row a gate took. Until that succeeds, the row
+   * stays marked as handed off, so no window sends it.
    */
   function dropGateOwned(id: string) {
     if (!storage) return;
-    try {
-      storage.remove(id);
-    } catch (error) {
-      try {
-        storage.hold(id);
-      } catch {
-        // This window still never sends it; the error below asks for a retry.
-      }
-      throw error;
-    }
+    storage.remove(id);
     gateOwned.delete(id);
   }
   /** Unfinished hand-offs the chat's marker says a Send now went past. */
@@ -1992,17 +1983,46 @@ function createQueue(session: RelaySession) {
               throw new Error(
                 "This message changed in another window. Your edit has been kept.",
               );
-            // A gate's answer covers the text it saw; changed text asks again.
-            const verdict = text !== originalText && decide?.(text);
-            if (verdict && verdict !== true) throw new Error(verdict.refuse);
-            if (verdict) {
-              // The gate owns it now, whatever happens to the saved row.
-              gateOwned.add(id);
+            // A Remove another window saved wins over this edit: nothing is
+            // sent, and no gate sees it.
+            if (storage.removalRequested(id)) {
+              storage.removeRequested(id);
               requested.delete(id);
               approvals.delete(id);
               entries = entries.filter((item) => item !== entry);
               emit();
-              return dropGateOwned(id);
+              throw new Error(
+                "This message was removed in another window. Your edit has been kept.",
+              );
+            }
+            // A gate's answer covers the text it saw; changed text asks again.
+            if (text !== originalText && decide) {
+              // Before a gate can take it, the saved row is marked as handed
+              // off, which every window and older builds already refuse to
+              // send, on their own or by Send now. Without that mark nothing
+              // is handed off, and the edit stays open.
+              storage.sending(id, true);
+              let verdict: ReturnType<typeof decide>;
+              try {
+                verdict = decide(text);
+              } catch (error) {
+                storage.save(saved);
+                throw error;
+              }
+              if (verdict === true) {
+                // The gate owns it now, whatever happens to the saved row.
+                gateOwned.add(id);
+                requested.delete(id);
+                approvals.delete(id);
+                entries = entries.filter((item) => item !== entry);
+                emit();
+                return dropGateOwned(id);
+              }
+              // Not taken: the row is queued again, changed only if allowed.
+              if (verdict) {
+                storage.save(saved);
+                throw new Error(verdict.refuse);
+              }
             }
             storage.save({ ...saved, text });
             entry.text = text;

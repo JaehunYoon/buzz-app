@@ -4784,3 +4784,141 @@ it("never publishes a queued row after its edited content was accepted by a gate
   else if (submitted.length) expect(submitted).toEqual([message.text]);
   else expect(storage.has(id)).toBe(true);
 });
+
+it("does not offer a gate-owned row to Send now after reopening", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const remove = Storage.prototype.removeItem;
+  const fault = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (key === rowKey) throw new Error("queue storage unavailable");
+      return remove.call(this, key);
+    });
+  const gate = vi.fn((text: string) => {
+    h.session.messages.send("chat", text, [agent], []);
+    return true;
+  });
+  try {
+    await edit.save("Edited version", gate).catch(() => {});
+  } finally {
+    fault.mockRestore();
+  }
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual(["Edited version"]);
+  edit.cancel();
+  const reopened = fixture();
+  await reopened.owner.ready;
+  reopened.finish();
+  reopened.queue.sendNow(id);
+  await releasesSettled(scope);
+  expect(reopened.send.mock.calls.map((call) => call[1])).toEqual([]);
+});
+
+it.each(["cleanup failure", "cleanup and hold write failure"])(
+  "keeps a gate-owned original from publishing in another window after %s",
+  async (failure) => {
+    const other = fixture(scope, [], true);
+    const id = other.enqueue();
+    await admitted();
+    const editor = fixture(scope, [], true);
+    await Promise.all([editor.owner.ready, other.owner.ready]);
+    const edit = editor.queue.edit(id);
+    const storage = followUpStorage(scope);
+    const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const remove = Storage.prototype.removeItem;
+    const fault = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (key === rowKey) throw new Error("queue storage unavailable");
+        return remove.call(this, key);
+      });
+    const full =
+      failure === "cleanup and hold write failure"
+        ? failNewKeys("follow-up-held")
+        : undefined;
+    try {
+      await edit
+        .save("Edited version", (text) => {
+          editor.session.messages.send("chat", text, [agent], []);
+          return true;
+        })
+        .catch(() => {});
+    } finally {
+      fault.mockRestore();
+      full?.mockRestore();
+    }
+    edit.cancel();
+    if (failure === "cleanup failure") {
+      window.dispatchEvent(new StorageEvent("storage"));
+      if (storage.has(id)) other.queue.sendNow(id);
+    } else {
+      other.finish();
+    }
+    await releasesSettled(scope);
+    const submitted = [editor, other].flatMap(({ send }) =>
+      send.mock.calls.map((call) => call[1]),
+    );
+    if (submitted.includes("Edited version"))
+      expect(submitted).toEqual(["Edited version"]);
+    else if (submitted.length) expect(submitted).toEqual([message.text]);
+    else expect(storage.has(id)).toBe(true);
+  },
+);
+
+it("honors a pending Remove before a queued edit can transfer delivery to a gate", async () => {
+  const other = fixture(scope, [], true);
+  const id = other.enqueue();
+  await admitted();
+  const editor = fixture(scope, [], true);
+  await Promise.all([editor.owner.ready, other.owner.ready]);
+  const edit = editor.queue.edit(id);
+  const storage = followUpStorage(scope);
+  const open = deferredVoid();
+  const busy = storage.lock(id, () => open.promise);
+  const save = edit.save("Edited version", (text) => {
+    editor.session.messages.send("chat", text, [agent], []);
+    return true;
+  });
+  other.queue.remove(id);
+  expect(storage.removalRequested(id)).toBe(true);
+  open.resolve();
+  await busy;
+  await save.catch(() => {});
+  await vi.waitFor(() => expect(storage.has(id)).toBe(false));
+  expect(editor.send).not.toHaveBeenCalled();
+  expect(other.send).not.toHaveBeenCalled();
+});
+
+it("hands nothing to a gate when the row can't first be marked as handed off", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const edit = h.queue.edit(id);
+  const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const set = Storage.prototype.setItem;
+  const fault = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === rowKey) throw new Error("queue storage full");
+      return set.call(this, key, value);
+    });
+  const gate = vi.fn((_text: string) => true);
+  let error: unknown;
+  try {
+    await edit.save("Edited version", gate).catch((reason) => {
+      error = reason;
+    });
+  } finally {
+    fault.mockRestore();
+  }
+  // The edit is still open, and the gate never saw it.
+  expect(error).toBeInstanceOf(Error);
+  expect(gate).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  // It can be saved once storage works again.
+  await edit.save("Edited version", (_text) => false);
+  expect(followUpStorage(scope).load()[0]?.text).toBe("Edited version");
+});
