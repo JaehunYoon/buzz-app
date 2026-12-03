@@ -642,7 +642,10 @@ it("waits for a recovered unknown receipt before releasing the next resumed row"
 it("serializes competing releases from two windows", async () => {
   const h = fixture();
   const id = h.enqueue();
+  await admitted();
   const second = fixture();
+  // Both windows hold the row, so the two Sends below do race.
+  expect(second.queue.snapshot().map((row) => row.id)).toEqual([id]);
   h.queue.sendNow(id);
   second.queue.sendNow(id);
   await vi.waitFor(() => {
@@ -808,6 +811,7 @@ it("waits for every resumed agent in a chat before releasing its first saved mes
 it("refuses Remove in either window while the Outbox handoff is pending", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   const second = fixture();
   cleanup.push(second.queue.subscribe(() => {}));
   await first.owner.ready;
@@ -981,6 +985,7 @@ it("refuses removal while another window owns the row before setting its sending
 it("pauses a later row when another window removes its handed-off predecessor", async () => {
   const first = fixture();
   const id = first.enqueue();
+  await admitted();
   const second = fixture();
   cleanup.push(second.queue.subscribe(() => {}));
   second.enqueue({ ...message, text: "Second" });
@@ -1109,6 +1114,7 @@ it("retains a manual Send through partial discovery even while another turn work
 
 it("cancels a deferred manual Send when its row is removed", async () => {
   const id = fixture().enqueue();
+  await admitted();
   const restarted = fixture();
   restarted.choices(false, []);
   restarted.queue.sendNow(id);
@@ -2011,6 +2017,7 @@ it.each(["liveness", "owner"])(
   async (check) => {
     const other = "d".repeat(64);
     fixture().enqueue({ ...message, recipients: [agent, other] });
+    await admitted();
     const h = fixture();
     await h.owner.ready;
     h.choices(true, [agent, other]);
@@ -2070,6 +2077,7 @@ it.each(["completion", "activity"])(
   async (evidence) => {
     const first = fixture();
     const id = first.enqueue();
+    await admitted();
     const second = fixture();
     cleanup.push(second.queue.subscribe(() => {}));
     second.enqueue({ ...message, text: "Second" });
@@ -2212,6 +2220,7 @@ it("keeps cross-window Remove fenced by a receipt absent from the observer snaps
   const first = fixture();
   await first.owner.ready;
   const id = first.enqueue();
+  await admitted();
   const second = fixture();
   await second.owner.ready;
   cleanup.push(second.queue.subscribe(() => {}));
@@ -3059,6 +3068,7 @@ describe("Stop pause review round", () => {
     await sending.owner.ready;
     sending.enqueue({ ...dmMessage, text: "First" });
     sending.enqueue({ ...dmMessage, text: "Second" });
+    await admitted();
     const stopping = fixture(scope, [], true, true);
     await stopping.owner.ready;
     const gate = deferredVoid();
@@ -3095,6 +3105,7 @@ describe("Stop pause review round", () => {
     await sending.owner.ready;
     sending.enqueue({ ...dmMessage, text: "First" });
     sending.enqueue({ ...dmMessage, text: "Second" });
+    await admitted();
     const stopping = fixture(scope, [], true, true);
     await stopping.owner.ready;
     const gate = deferredVoid();
@@ -3123,6 +3134,7 @@ describe("Stop pause review round", () => {
     await sending.owner.ready;
     sending.enqueue({ ...dmMessage, text: "First" });
     sending.enqueue({ ...dmMessage, text: "Second" });
+    await admitted();
     const stopping = fixture(scope, [], true, true);
     await stopping.owner.ready;
     const gate = deferredVoid();
@@ -3346,6 +3358,7 @@ describe("Stop pause review round", () => {
     await a.owner.ready;
     a.enqueue({ ...dmMessage, text: "First" });
     const correction = a.enqueue({ ...dmMessage, text: "Correction" });
+    await admitted();
     const b = fixture(scope, [], false, true);
     await b.owner.ready;
     const gate = deferredVoid();
@@ -3380,6 +3393,7 @@ describe("Stop pause review round", () => {
     await a.owner.ready;
     a.enqueue({ ...dmMessage, text: "First" });
     const correction = a.enqueue({ ...dmMessage, text: "Correction" });
+    await admitted();
     const b = fixture(scope, [], false, true);
     await b.owner.ready;
     await b.queue.pause("chat");
