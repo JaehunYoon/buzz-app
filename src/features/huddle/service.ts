@@ -158,7 +158,7 @@ export function createHuddles(
     previous?.abort.abort();
     previous?.stopAudioSettings?.();
     void previous?.inputMute?.then((token) => {
-      if (token !== null) void bridge.inputMute?.stop(token);
+      if (token !== null) void bridge.inputMute?.stop(token).catch(() => {});
     });
     previous?.audio?.close();
     clearInterval(previous?.heartbeat);

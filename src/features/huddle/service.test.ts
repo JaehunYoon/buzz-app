@@ -3,7 +3,7 @@ vi.mock("../channel-members/members", () => ({
   addChannelMember: vi.fn(async () => {}),
 }));
 import { Context } from "@deepseek-ai/cordis";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { keypair, signed } from "../relay/testing";
@@ -267,6 +267,31 @@ describe("Huddle lifetime", () => {
     expect(h.bridge.inputMute?.stop).toHaveBeenCalledWith(7);
     h.headset(true);
     expect(h.service.snapshot().muted).toBe(false);
+    await h.dispose();
+  });
+  it("leaves cleanly when releasing the system input mute fails", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    onTestFinished(() => void process.off("unhandledRejection", unhandled));
+    const h = harness();
+    // A plain function, since a vi.fn observes its own rejections.
+    const stop = deferred<void>();
+    Object.assign(h.bridge.inputMute ?? {}, {
+      stop: () => {
+        stop.resolve();
+        return Promise.reject(new Error("ipc"));
+      },
+    });
+    await h.service.join(destination);
+    h.receive({ type: "connected", room: "room", participants: [] });
+    await vi.waitFor(() =>
+      expect(h.bridge.inputMute?.start).toHaveBeenCalledTimes(1),
+    );
+    await h.service.leave();
+    await stop.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(h.service.snapshot().phase).toBe("idle");
     await h.dispose();
   });
   it("cancels an outstanding permission prompt and allows another attempt", async () => {
