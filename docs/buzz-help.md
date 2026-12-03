@@ -423,6 +423,12 @@ Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
 Formatted Editing previews inline image syntax and keeps reference-style images
 as editable Markdown. Images that fail to load show their alt text or “Image
 unavailable”. Docs displays up to 50 previews per document.
+External images are hidden by default. Each placeholder shows the image's host.
+Choose **Show images** to load external images while viewing the doc or revision.
+Then choose **Always show images** to load them across Docs on this device.
+Choose **Open settings** in the confirmation toast or go to **Settings →
+Plugins → Docs** to switch off **Load external images automatically**. Buzz-hosted
+images load automatically.
 Use Markdown source to edit image URLs, alt text, and table cells.
 Agents can call `doc_help`, create and verify a Doc,
 post its returned reference, then update the same document on follow-ups. The execution

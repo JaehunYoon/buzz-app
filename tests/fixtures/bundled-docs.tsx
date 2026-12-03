@@ -15,6 +15,7 @@ import { ConversationService } from "../../src/features/conversation/service";
 import { provideNavigation } from "../../src/features/navigation/service";
 import { PagesService } from "../../src/features/pages/service";
 import { PanelsService } from "../../src/features/panels/service";
+import { SettingsCardsService } from "../../src/features/settings/service";
 import { docsFixture } from "../../src/bundled/docs/testing";
 import {
   docMarkdownLink,
@@ -25,12 +26,14 @@ import type {
   RelayData,
   RelaySnapshot,
 } from "../../src/features/relay/service";
+import { mediaUrl } from "../../src/features/relay/transport";
 import { message } from "../../src/features/relay/testing";
 import type { AddedTool } from "../../src/buzz-mcp/session-tools";
 import type { PageNavigation } from "../../src/features/navigation/service";
 import type { PageProps } from "../../src/features/pages/service";
 import type { ComponentType } from "react";
 import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
+import { Dialog } from "../../src/shared/design-system/ui/Dialog";
 import { ChannelWorkspaceFixture } from "./channel-workspace";
 import "../../src/shared/styles/globals.css";
 
@@ -96,6 +99,8 @@ const snapshot: RelaySnapshot = {
   origin: f.origin,
   session: {
     ...f.session,
+    media: (url, size, channel) =>
+      mediaUrl(url, undefined, f.origin, size, channel),
     configArtifactWriter: {
       ...artifactWriter,
       async publish(...args) {
@@ -124,6 +129,7 @@ const conversation = new ConversationService(ctx);
 const host = provideNavigation(ctx, undefined);
 const pages = new PagesService(ctx),
   panels = new PanelsService(ctx);
+const settings = new SettingsCardsService(ctx);
 ctx.provide("relay", relay);
 const tools = new Map<string, AddedTool>();
 ctx.provide("agents", {
@@ -153,6 +159,7 @@ const tool = (name: string) => {
 Object.assign(window, {
   docsFixture: {
     plan,
+    research,
     agentDoc,
     holdSaveReceipt() {
       pendingReceipt = new Promise((resolve) => {
@@ -240,6 +247,21 @@ function Fixture() {
   }, []);
   const entries = useSyncExternalStore(pages.subscribe, pages.snapshot);
   const Entry = entries.find((entry) => entry.id === "docs")?.component;
+  const target = navigation.entry.target;
+  const cards = useSyncExternalStore(settings.subscribe, settings.snapshot);
+  const SettingsCard =
+    target.kind === "settings"
+      ? cards.find((card) => card.key === target.section)?.component
+      : undefined;
+  useLayoutEffect(() => {
+    if (!SettingsCard) return;
+    const binding = host.request(navigation.attempt, {
+      valid: () => true,
+      subscribe: () => () => {},
+    });
+    binding.request.complete({ status: "opened" });
+    return binding.dispose;
+  }, [navigation.attempt, SettingsCard]);
   return (
     <ToastProvider>
       <div
@@ -276,7 +298,31 @@ function Fixture() {
           >
             Conversation
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              void host.navigation.open({
+                version: 1,
+                kind: "settings",
+                section: "buzz.docs/settings",
+              });
+            }}
+          >
+            Docs settings
+          </button>
         </nav>
+        {SettingsCard && (
+          <Dialog
+            open
+            title="Settings"
+            closeLabel="Close Settings"
+            onOpenChange={(open) => {
+              if (!open) host.navigation.back();
+            }}
+          >
+            <SettingsCard active={() => true} />
+          </Dialog>
+        )}
         <main style={{ flex: 1, minHeight: 0 }}>
           <div hidden={selected !== "docs"} style={{ height: "100%" }}>
             {Entry && <RoutedDocs Entry={Entry} />}
