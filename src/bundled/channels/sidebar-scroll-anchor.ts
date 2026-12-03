@@ -278,6 +278,8 @@ export function sidebarScrollAnchor(
     painted?: number;
   }[] = [];
   let slideFrame = 0;
+  // The sliding row that Team keeps above the rows that cross it.
+  let raised: Element | undefined;
   let inputFrame = 0;
   let pointerDown = false;
   let pointer: { x: number; y: number } | undefined;
@@ -342,6 +344,7 @@ export function sidebarScrollAnchor(
         keyboard = false;
         // The press sampled without the pointer; it rests on a row again.
         if (pointer) samplePointer();
+        else release();
       },
       inputOptions,
     );
@@ -400,6 +403,7 @@ export function sidebarScrollAnchor(
     scrollTop = viewport.scrollTop;
     anchors = [];
     pointerBand = undefined;
+    release();
     const { left, top, width } = viewport.getBoundingClientRect();
     // A drag owns the pointer, and its rows move on purpose. A row that holds
     // keyboard focus must not scroll away to keep the pointer's row in place.
@@ -478,15 +482,26 @@ export function sidebarScrollAnchor(
 
   function followSlide() {
     // The row that changes places with the held row can pass over it and
-    // take the click. Team resets the stacking order when the slide ends.
-    const moving = anchors
-      .find(({ hovered }) => hovered)
-      ?.row.closest<HTMLElement>("[data-moving]");
-    if (moving && moving.style.zIndex !== "3") moving.style.zIndex = "3";
+    // take the click. Team keeps a marked row on top for the slide.
+    const moving =
+      anchors.find(({ hovered }) => hovered)?.row.closest("[data-moving]") ??
+      undefined;
+    if (moving !== raised) {
+      release();
+      raised = moving;
+      raised?.setAttribute("data-pointer-held", "");
+    }
     slideFrame ||= requestAnimationFrame(() => {
       slideFrame = 0;
       refresh();
     });
+  }
+
+  function release() {
+    // A press that began on the held row must end on it.
+    if (pointerDown) return;
+    raised?.removeAttribute("data-pointer-held");
+    raised = undefined;
   }
 
   function refresh(slideSettled = false) {
@@ -542,7 +557,10 @@ export function sidebarScrollAnchor(
         // Painted rows can overlap during a slide and hide other candidates.
         if (positions.some(({ hovered, sliding }) => hovered && sliding))
           followSlide();
-        else if (slideSettled) capture();
+        else {
+          release();
+          if (slideSettled) capture();
+        }
         return;
       }
       // A change above the pointer can push its lower neighbor out of view.
@@ -608,6 +626,8 @@ export function sidebarScrollAnchor(
     cancelAnimationFrame(inputFrame);
     cancelAnimationFrame(pointerFrame);
     cancelAnimationFrame(slideFrame);
+    pointerDown = false;
+    release();
     events.abort();
   }
 

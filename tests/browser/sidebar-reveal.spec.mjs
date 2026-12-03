@@ -446,7 +446,13 @@ for (const row of ["6", "5"])
     await heldThroughSlide(page, row);
   });
 
-async function heldThroughSlide(page, row) {
+test("a press on the held Team row during a slide keeps that row on top", async ({
+  page,
+}) => {
+  await heldThroughSlide(page, "5", true);
+});
+
+async function heldThroughSlide(page, row, press = false) {
   await open(page);
   await update(page, { mounted: true, anchored: true, animated: true });
   const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
@@ -509,6 +515,17 @@ async function heldThroughSlide(page, row) {
   expect(await under()).toBe(row);
   expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
 
+  if (press) {
+    // A press owns the pointer, so the anchor stops the hold. The row that
+    // the press began on still stays above the row that crosses it.
+    await page.mouse.down();
+    await settle(page);
+    await expect(sidebar.locator("[data-pointer-held]")).toHaveCount(1);
+    expect(await under()).toBe(row);
+    await page.mouse.up();
+    return;
+  }
+
   await sidebar.evaluate((viewport) => {
     for (const row of viewport.querySelectorAll("[data-moving]")) {
       for (const slide of row.getAnimations()) slide.finish();
@@ -521,6 +538,86 @@ async function heldThroughSlide(page, row) {
   expect(await under()).toBe(row);
   expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
 }
+
+test("a pointer that moves to the crossing row during a slide gets that row", async ({
+  page,
+}) => {
+  await open(page);
+  await update(page, { mounted: true, anchored: true, animated: true });
+  const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
+  const held = sidebar.locator('[data-row="5"]');
+  const other = sidebar.locator('[data-row="6"]');
+  await expect(held).toBeAttached();
+  await sidebar.evaluate((viewport) => {
+    viewport.scrollTop = 120;
+  });
+  await settle(page);
+  const box = await held.boundingBox();
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, box.y + box.height / 2);
+  await settle(page);
+  const under = (y) =>
+    page.evaluate(
+      ([px, py]) =>
+        document
+          .elementFromPoint(px, py)
+          ?.closest("[data-row]")
+          ?.getAttribute("data-row"),
+      [x, y],
+    );
+  const pause = (time) =>
+    sidebar.evaluate((viewport, at) => {
+      for (const row of viewport.querySelectorAll("[data-moving]")) {
+        for (const slide of row.getAnimations()) {
+          slide.pause();
+          slide.currentTime = at;
+        }
+      }
+    }, time);
+
+  // The held row moves down in a swap. Hold both slides at their start.
+  await sidebar.evaluate((viewport) => {
+    const observer = new MutationObserver(() => {
+      const moving = [...viewport.querySelectorAll("[data-moving]")];
+      if (!moving.length) return;
+      observer.disconnect();
+      for (const row of moving) {
+        for (const slide of row.getAnimations()) {
+          slide.pause();
+          slide.currentTime = 5;
+        }
+      }
+    });
+    observer.observe(viewport, {
+      subtree: true,
+      attributeFilter: ["data-moving"],
+    });
+    const rows = window.sidebar.rows(50);
+    rows.splice(5, 2, 6, 5);
+    window.sidebar.update({ rows });
+  });
+  await expect(sidebar.locator("[data-moving]")).toHaveCount(2);
+  await settle(page);
+  const marked = sidebar.locator("[data-pointer-held]");
+  await expect(marked).toHaveCount(1);
+
+  // The pointer moves to the part of the rising row that the held row
+  // does not cover yet. That row keeps the hit when the two rows overlap.
+  const rising = await other.boundingBox();
+  const y = rising.y + 6;
+  expect(await under(y)).toBe("6");
+  await page.mouse.move(x, y);
+  await settle(page);
+  await expect(marked).toHaveCount(0);
+  await pause(50);
+  await settle(page);
+  const [top, bottom] = await held.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return [rect.top, rect.bottom];
+  });
+  expect(top <= y && bottom > y).toBe(true);
+  expect(await under(y)).toBe("6");
+});
 
 test("a user scroll before contributed rows arrive cancels their reveal", async ({
   page,

@@ -7,8 +7,16 @@
 }
 
 .row[data-moving] {
+  z-index: var(--slide-layer, auto);
   border-radius: var(--radius-row);
   background: var(--surface-panel);
+}
+
+/* The sidebar scroll anchor marks the sliding row that it holds under a
+   resting pointer. That row stays above a row that crosses it, so the other
+   row cannot take the click. */
+.row[data-moving][data-pointer-held] {
+  z-index: 3;
 }
 
 /* Inside a card shown as icons, rows are tiles that wrap onto as many

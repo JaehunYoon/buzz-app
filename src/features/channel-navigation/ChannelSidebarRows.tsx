@@ -49,7 +49,7 @@ function clearSlide(node: HTMLElement) {
   if (node.style.transform && node.style.transform !== "none")
     node.style.transform = "none";
   if (node.hasAttribute("data-moving")) delete node.dataset.moving;
-  if (node.style.zIndex) node.style.zIndex = "";
+  node.style.removeProperty("--slide-layer");
 }
 
 type Props = Record<string, unknown>;
@@ -278,7 +278,10 @@ const ChannelRow = memo(
         if (dx === 0 && dy === 0) return;
         node.dataset.moving = "";
         // The tile moving forward passes over the ones making room.
-        node.style.zIndex = previous.index > index ? "2" : "1";
+        node.style.setProperty(
+          "--slide-layer",
+          previous.index > index ? "2" : "1",
+        );
         const glide = node.animate(
           [
             { transform: `translate(${dx}px, ${dy}px)` },
@@ -295,7 +298,7 @@ const ChannelRow = memo(
           if (tilePlayback.current !== glide) return;
           tilePlayback.current = null;
           delete node.dataset.moving;
-          node.style.zIndex = "";
+          node.style.removeProperty("--slide-layer");
         };
         return;
       }
@@ -316,7 +319,7 @@ const ChannelRow = memo(
       // Nearby crossings retain an opaque backing. Distant rows never sweep
       // through their neighbors; their opacity transition owns the hidden swap.
       node.dataset.moving = "";
-      node.style.zIndex = delta > 0 ? "2" : "1";
+      node.style.setProperty("--slide-layer", delta > 0 ? "2" : "1");
       node.style.transform = `translateY(${delta}px)`;
       const animation = animate(
         node,
@@ -327,7 +330,7 @@ const ChannelRow = memo(
       void animation.then(() => {
         if (playback.current !== animation) return;
         delete node.dataset.moving;
-        node.style.zIndex = "";
+        node.style.removeProperty("--slide-layer");
       });
     }, [slide, index, present, positions]);
     return (
