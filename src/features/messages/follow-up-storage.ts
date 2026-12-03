@@ -159,20 +159,22 @@ export function followUpStorage(scope: string) {
       )
         throw new Error("Could not save queued message delivery. Try again.");
     },
-    /** Where a row stands, from a single read of its record. */
-    state(id: string): "absent" | "queued" | "sending" {
+    /** Where a row stands, from a single read of its record. Only a missing
+     * record is absent: one this build can't decode is still there. */
+    state(id: string): "absent" | "queued" | "sending" | "unreadable" {
       // One read: a failed read throws instead of looking like no row.
       const revision = viewRevision(scope, key(id));
       if (revision === undefined)
         throw new Error("Queued message storage is unavailable. Try again.");
-      let saved: SavedFollowUp | null = null;
+      if (revision === null) return "absent";
+      let saved: unknown;
       try {
-        saved = revision === null ? null : JSON.parse(revision);
+        saved = JSON.parse(revision);
       } catch {
-        // An unreadable record is no queued row, as before.
+        return "unreadable";
       }
-      if (saved) return saved.sending === true ? "sending" : "queued";
-      return "absent";
+      if (!valid(saved) || saved.id !== id) return "unreadable";
+      return saved.sending === true ? "sending" : "queued";
     },
     isSending(id: string) {
       return (

@@ -5482,6 +5482,74 @@ it("recovers a refused edit after a transient read error while cancelling", asyn
   expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
 });
 
+it("keeps a cancelled edit's recovery when its row reads back undecodable during the cancel", async () => {
+  const h = fixture(scope, [], true);
+  const id = h.enqueue();
+  await admitted();
+  const storage = followUpStorage(scope);
+  const edit = h.queue.edit(id);
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  const write = Storage.prototype.setItem;
+  let failRollback = false;
+  const outage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === key && failRollback)
+        throw new Error("queue write unavailable");
+      return write.call(this, name, value);
+    });
+  try {
+    await expect(
+      edit.save("An edit", () => {
+        failRollback = true;
+        return { refuse: "Refused." };
+      }),
+    ).rejects.toThrow();
+  } finally {
+    outage.mockRestore();
+  }
+  expect(storage.isSending(id)).toBe(true);
+  // The row is still saved, but one read during the cancel gets a value
+  // this build can't decode: that is no sign the row is gone.
+  const read = Storage.prototype.getItem;
+  let garbled = false;
+  const undecodable = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, name: string) {
+      if (name === key && !garbled) {
+        garbled = true;
+        return "{not a queued message";
+      }
+      return read.call(this, name);
+    });
+  try {
+    edit.cancel();
+    await storage.lock(id, async () => {});
+  } finally {
+    undecodable.mockRestore();
+  }
+  expect(garbled).toBe(true);
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls.map((call) => call[1])).toEqual([message.text]);
+  expect(h.queue.notices().get("chat")).toBeUndefined();
+});
+
+it("removes a row whose saved record can't be decoded without saying it was gone or sent", async () => {
+  const h = fixture();
+  const id = h.enqueue();
+  await admitted();
+  const key = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+  localStorage.setItem(key, JSON.stringify({ id, text: 42 }));
+  h.queue.remove(id);
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  expect(h.queue.notices().get("chat")).toBeUndefined();
+  expect(localStorage.getItem(key)).toBeNull();
+  h.finish();
+  await releasesSettled(scope);
+  expect(h.send).not.toHaveBeenCalled();
+});
+
 describe("with both release switches off", () => {
   // As this build ships: it reads every record, and writes none that the
   // current Stable build can't read.

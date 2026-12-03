@@ -122,10 +122,13 @@ function createQueue(session: RelaySession) {
   const ownMarks = new Set<string>();
   /** Clears this window's leftover edit mark; call under the row's lock.
    * It is forgotten only once storage is read and shows no mark: a failed
-   * read or write keeps it for the next try. */
+   * read or write, or a record that can't be decoded, keeps it for the next
+   * try. */
   function clearOwnMark(id: string) {
     if (!storage || !ownMarks.has(id) || gateOwned.has(id)) return;
-    if (storage.state(id) === "sending") storage.sending(id, false);
+    const seen = storage.state(id);
+    if (seen === "unreadable") return;
+    if (seen === "sending") storage.sending(id, false);
     ownMarks.delete(id);
   }
   /** The saved row is marked handed off by something other than this
@@ -1559,7 +1562,8 @@ function createQueue(session: RelaySession) {
           // the row, and the note says the Remove came too late. A row still
           // marked sending after the wait is judged below. A row already
           // absent was sent and cleaned up, or removed, in another window
-          // before the change reached this one. A row still queued may yet
+          // before the change reached this one; a record this build can't
+          // decode is not absent. A row still queued may yet
           // be claimed by a window that passed its last check before the
           // request; the lock below settles which way it left.
           const seen = storage.state(id);
