@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { ReadFilter, RelayEvent } from "../relay/events";
+import type { LiveCallbacks } from "../relay/live";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { createRelaySession } from "../relay/session";
 import { keypair, message, metadata, roster, signed } from "../relay/testing";
@@ -79,6 +80,7 @@ async function fixture(events: RelayEvent[], privateLab = false, cap?: number) {
   ];
   // Message reads; the index must make none of its own.
   let reads = 0;
+  let live: LiveCallbacks | undefined;
   const open = async () => {
     const owner = createRelaySession({
       viewer: viewer.pubkey,
@@ -87,6 +89,10 @@ async function fixture(events: RelayEvent[], privateLab = false, cap?: number) {
       async query(filters) {
         if (filters.some((filter) => filter.kinds?.includes(9))) reads++;
         return queryEvents(all, filters);
+      },
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
       },
     });
     dispose.push(owner.dispose);
@@ -126,6 +132,7 @@ async function fixture(events: RelayEvent[], privateLab = false, cap?: number) {
     index,
     found,
     readsOf: () => reads - before,
+    live: () => live,
     open,
     publish(next: Partial<RelaySnapshot>) {
       snapshot = { ...snapshot, ...next };
@@ -254,4 +261,84 @@ test("a new session empties the index and fills it from its own traffic; signing
   expect(found()).toEqual(["Later quartz"]);
   publish({ status: "disconnected" });
   expect(found()).toEqual([]);
+});
+
+test("a live disconnect keeps continuous channels, evicts gapped channels until reread, and withholds unestablished channels", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const crewOlder = message(author, "crew", "Crew older quartz", now - 10_000);
+  const labOlder = message(author, "lab", "Lab older quartz", now - 10_000);
+  const opsOlder = message(author, "ops", "Ops older quartz", now - 10_000);
+  const { all, owner, index, found, live } = await fixture([
+    metadata(relay, "ops", "ops"),
+    roster(relay, "ops", [viewer.pubkey, author.pubkey]),
+    crewOlder,
+    labOlder,
+    opsOlder,
+  ]);
+  await owner.session.read([
+    { ids: [crewOlder.id, labOlder.id, opsOlder.id], limit: 3 },
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(found()).toEqual([
+    "Crew older quartz",
+    "Lab older quartz",
+    "Ops older quartz",
+  ]);
+
+  // Transient live drop: pre-drop rows are withheld until continuity is proved.
+  const callbacks = live();
+  expect(callbacks).toBeDefined();
+  callbacks?.state({ status: "connected", routes: [] });
+  callbacks?.state({ status: "retrying", routes: [] });
+  expect(found()).toEqual([]);
+  expect(index.has(crewOlder.id)).toBe(false);
+
+  // Reconnect: crew resumes continuously, lab has a gap, ops never establishes.
+  callbacks?.state({ status: "connected", routes: [] });
+  callbacks?.established(["crew", "lab"], undefined, ["crew"]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(found()).toEqual(["Crew older quartz"]);
+  expect(index.has(crewOlder.id)).toBe(true);
+  expect(index.has(labOlder.id)).toBe(false);
+  expect(index.has(opsOlder.id)).toBe(false);
+
+  // A new message in crew does not re-index lab's evicted pre-drop message.
+  const freshCrew = message(author, "crew", "Crew fresh note", now);
+  all.push(freshCrew);
+  await owner.session.read([{ ids: [freshCrew.id], limit: 1 }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(found()).toEqual(["Crew older quartz"]);
+
+  // A second drop before `ops` ever established discards its older parked rows
+  // so a flapping connection cannot accumulate unbounded parked entries.
+  callbacks?.state({ status: "retrying", routes: [] });
+  callbacks?.state({ status: "connected", routes: [] });
+  callbacks?.established(["crew", "ops"], undefined, ["crew", "ops"]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(found()).toEqual(["Crew older quartz"]);
+
+  // Re-reading lab or ops from the relay restores them.
+  await owner.session.read([{ ids: [labOlder.id, opsOlder.id], limit: 2 }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(found()).toEqual([
+    "Crew older quartz",
+    "Lab older quartz",
+    "Ops older quartz",
+  ]);
+
+  // A deletion arriving after reconnect still removes the kept message.
+  const deletion = signed(author, {
+    kind: 5,
+    content: "",
+    created_at: now + 1,
+    tags: [
+      ["h", "crew"],
+      ["e", crewOlder.id],
+      ["k", "9"],
+    ],
+  });
+  all.push(deletion);
+  await owner.session.read([{ ids: [deletion.id], limit: 1 }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(found()).toEqual(["Lab older quartz", "Ops older quartz"]);
 });

@@ -1637,6 +1637,7 @@ export function createRelaySession(
   type Catchup = {
     generation: number;
     state: "pending" | "verified" | "deferred" | "error";
+    continuous?: boolean;
     error?: string | undefined;
     transient?: boolean;
     retryAt?: number;
@@ -1651,6 +1652,7 @@ export function createRelaySession(
       heads: readonly Readonly<{
         channelId: string;
         state: "pending" | "verified" | "deferred" | "error";
+        continuous?: true;
         error?: string;
         transient?: true;
       }>[];
@@ -1675,13 +1677,15 @@ export function createRelaySession(
         : {}),
       roster: channels.roster(),
       heads: Object.freeze(
-        [...catchups].map(([channelId, { state, error, transient }]) =>
-          Object.freeze({
-            channelId,
-            state,
-            ...(error ? { error } : {}),
-            ...(error && transient ? { transient: true as const } : {}),
-          }),
+        [...catchups].map(
+          ([channelId, { state, continuous, error, transient }]) =>
+            Object.freeze({
+              channelId,
+              state,
+              ...(continuous ? { continuous: true as const } : {}),
+              ...(error ? { error } : {}),
+              ...(error && transient ? { transient: true as const } : {}),
+            }),
         ),
       ),
       ...(suspended
@@ -3650,7 +3654,13 @@ export function createRelaySession(
         remote = clear ? [] : remote.filter(visible);
         update({ status: "idle", error: undefined });
       });
-      const view = {
+      const view: {
+        snapshot: () => EventViewSnapshot;
+        subscribe(listener: () => void): () => void;
+        refresh(): Promise<void>;
+        drop?(remove: (event: EventData) => boolean): void;
+        dispose(): void;
+      } = {
         snapshot: () => snapshot,
         subscribe(listener: () => void) {
           listeners.add(listener);
@@ -3678,6 +3688,15 @@ export function createRelaySession(
           } finally {
             if (controller === owned) controller = undefined;
           }
+        },
+        /** Removes matching retained remote events from this view; a later
+         * read or live arrival adds them back cleanly. */
+        drop(remove: (event: EventData) => boolean) {
+          if (disposed) return;
+          const kept = remote.filter((event) => !remove(event));
+          if (kept.length === remote.length) return;
+          remote = kept;
+          update();
         },
         dispose,
       };
@@ -4414,10 +4433,11 @@ export function createRelaySession(
         const resumed = !!continuous?.includes(id);
         for (const thread of threads)
           if (thread.channelId === id) void thread.established(resumed);
-        const job = {
+        const job: Catchup = {
           generation: liveGeneration,
-          state: "pending" as "pending" | "verified" | "deferred" | "error",
-          error: undefined as string | undefined,
+          state: "pending",
+          ...(resumed ? { continuous: true } : {}),
+          error: undefined,
         };
         catchups.set(id, job);
         if (resumed && channels.resume(id)) job.state = "verified";

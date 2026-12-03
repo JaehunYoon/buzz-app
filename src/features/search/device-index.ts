@@ -86,9 +86,10 @@ function docOf(session: RelaySession, message: SearchMessage): FinderDoc {
  * Messages this device already received, searchable on every key. It is fed
  * only by what the session receives anyway: live traffic in channels you're
  * in, and the history of channels and threads you open. It reads nothing
- * from the relay. A dropped connection or a new session empties it, since
- * deletions made meanwhile may never arrive; so do signing out, a refusal,
- * or another account or community.
+ * from the relay. Channels whose live replay resumes continuously after a
+ * brief drop keep their indexed messages; channels with a replay gap are
+ * evicted on reconnect so missed deletions cannot linger. Signing out, a
+ * refusal, a new session, or another account or community empties it.
  */
 export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
   // ⌘K shows rows built from the event, so the corpus needn't keep the text.
@@ -119,23 +120,60 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     /** The names rows were indexed with, by author and by channel. */
     const authors = new Map<string, string>();
     const places = new Map<string, string>();
+    /** Pre-drop messages parked out of `indexed`/`corpus` while awaiting
+     * reconnect continuity proof, keyed by channel ID then message ID. */
+    const parked = new Map<string, Map<string, IndexedMessage>>();
     const deleted = (event: EventData) =>
       !!tombstones
         .get(event.id)
         ?.some((deletion) =>
           deletionApplies(deletion, event, session.relayAuthor),
         );
-    // Passive: connecting doesn't read the view from the relay.
-    const view = session.observe(
-      [{ kinds: [...SEARCH_KINDS, 5, 9005], limit: 500 }],
+    // Passive: connecting doesn't read either view from the relay. Separate
+    // views give deletions their own retention budget so message bursts cannot
+    // crowd them out.
+    const messagesView = session.observe(
+      [{ kinds: [...SEARCH_KINDS], limit: 500 }],
       { passive: true },
     );
+    const deletionsView = session.observe([{ kinds: [5, 9005], limit: 500 }], {
+      passive: true,
+    });
+    const trimToCap = () => {
+      // Past the cap, the oldest leave, down to 90% so a sort runs once per
+      // tenth of the cap rather than on every message.
+      if (indexed.size <= cap) return;
+      const oldest = new Set(
+        [...indexed.values()]
+          .sort((a, b) => a.event.created_at - b.event.created_at)
+          .slice(0, indexed.size - Math.floor(cap * 0.9))
+          .map(({ event }) => event.id),
+      );
+      for (const id of oldest) indexed.delete(id);
+      corpus.remove((doc) => oldest.has(doc.id));
+    };
+    const indexEvents = (events: readonly EventData[]) => {
+      const added: FinderDoc[] = [];
+      for (const event of events) {
+        if (indexed.has(event.id) || deleted(event)) continue;
+        const message = searchMessageFromEvent(session, event);
+        if (!message || !deviceSearchable(session, message.channelId)) continue;
+        indexed.set(message.id, { event, channelId: message.channelId });
+        authors.set(message.authorId, authorOf(session, message.authorId));
+        places.set(message.channelId, placeOf(session, message.channelId));
+        added.push(docOf(session, message));
+      }
+      if (added.length) {
+        corpus.add(added);
+        trimToCap();
+      }
+      return added.length > 0;
+    };
     // Deletions are applied before the messages beside them are taken, and
     // kept, so a message that arrives again later stays out.
     const observed = () => {
-      const { events } = view.snapshot();
       const gone = new Set<string>();
-      for (const event of events) {
+      for (const event of deletionsView.snapshot().events) {
         if (event.kind !== 5 && event.kind !== 9005) continue;
         for (const [name, id] of event.tags) {
           if (name !== "e" || !id) continue;
@@ -148,48 +186,34 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
       }
       for (const id of gone) indexed.delete(id);
       if (gone.size) corpus.remove((doc) => gone.has(doc.id));
-      const added: FinderDoc[] = [];
-      for (const event of events) {
-        if (indexed.has(event.id) || deleted(event)) continue;
-        const message = searchMessageFromEvent(session, event);
-        if (!message || !deviceSearchable(session, message.channelId)) continue;
-        indexed.set(message.id, { event, channelId: message.channelId });
-        authors.set(message.authorId, authorOf(session, message.authorId));
-        places.set(message.channelId, placeOf(session, message.channelId));
-        added.push(docOf(session, message));
-      }
-      if (added.length) corpus.add(added);
-      // Past the cap, the oldest leave, down to 90% so a sort runs once per
-      // tenth of the cap rather than on every message.
-      if (indexed.size > cap) {
-        const oldest = new Set(
-          [...indexed.values()]
-            .sort((a, b) => a.event.created_at - b.event.created_at)
-            .slice(0, indexed.size - Math.floor(cap * 0.9))
-            .map(({ event }) => event.id),
-        );
-        for (const id of oldest) indexed.delete(id);
-        corpus.remove((doc) => oldest.has(doc.id));
-      }
-      if (gone.size || added.length) changed();
+      const added = indexEvents(messagesView.snapshot().events);
+      if (gone.size || added) changed();
     };
     // Lost access drops the channel's messages at once, so nothing from it
     // can be shown or opened.
     const evict = () => {
       if (session.channels.list().status !== "ready") return;
-      const channels = new Set(
-        [...indexed.values()].map(({ channelId }) => channelId),
-      );
+      const channels = new Set([
+        ...[...indexed.values()].map(({ channelId }) => channelId),
+        ...parked.keys(),
+      ]);
       const gone = new Set(
         [...channels].filter(
           (id) => !deviceSearchable(session, id) && lost(session, id),
         ),
       );
       if (!gone.size) return;
+      let removed = false;
+      for (const id of gone) parked.delete(id);
       for (const [id, { channelId }] of indexed)
-        if (gone.has(channelId)) indexed.delete(id);
-      corpus.remove((doc) => gone.has(doc.channelId));
-      changed();
+        if (gone.has(channelId)) {
+          indexed.delete(id);
+          removed = true;
+        }
+      if (removed) {
+        corpus.remove((doc) => gone.has(doc.channelId));
+        changed();
+      }
     };
     // Names arriving relabel rows within a second, for author and place
     // matches. Only rows whose author or place name changed are redone.
@@ -222,33 +246,75 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         changed();
       }, 1000);
     };
-    const stopView = view.subscribe(observed);
+    // On a live drop, park pre-drop rows out of `indexed`/`corpus` and drop
+    // them from `messagesView` so unestablished channels cannot crowd search or
+    // block fresh reads. Continuous reconnects restore their parked rows;
+    // non-continuous or errored channels discard them so missed deletions
+    // cannot linger.
+    let connected = session.live.snapshot().status === "connected";
+    const stopLive = session.live.subscribe(() => {
+      const live = session.live.snapshot();
+      const now = live.status === "connected";
+      let updated = false;
+      if (connected && !now) {
+        // Discard rows still parked from an earlier drop whose channels never
+        // established, keeping parked memory bounded to at most `cap`.
+        parked.clear();
+        if (indexed.size) {
+          const parkedIds = new Set<string>();
+          for (const [id, entry] of indexed) {
+            let rows = parked.get(entry.channelId);
+            if (!rows) {
+              rows = new Map();
+              parked.set(entry.channelId, rows);
+            }
+            rows.set(id, entry);
+            parkedIds.add(id);
+          }
+          indexed.clear();
+          corpus.clear();
+          messagesView.drop?.((event) => parkedIds.has(event.id));
+          updated = true;
+        }
+      }
+      connected = now;
+      if (!now || !parked.size) {
+        if (updated) changed();
+        return;
+      }
+      const restored: EventData[] = [];
+      for (const head of live.heads ?? []) {
+        const rows = parked.get(head.channelId);
+        if (!rows) continue;
+        parked.delete(head.channelId);
+        if (head.continuous)
+          for (const { event } of rows.values()) restored.push(event);
+      }
+      for (const route of live.routes) {
+        if (!route.channelId || route.status !== "error") continue;
+        parked.delete(route.channelId);
+      }
+      if (restored.length && indexEvents(restored)) updated = true;
+      if (updated) changed();
+    });
+    const stopMessages = messagesView.subscribe(observed);
+    const stopDeletions = deletionsView.subscribe(observed);
     const stopList = session.channels.subscribeList(() => {
       evict();
       relabel();
     });
     const stopProfiles = session.profiles.subscribe(relabel);
-    // Deletions made while the live connection was down may never arrive,
-    // so a drop keeps only what the view still holds, as the session does.
-    let connected = session.live.snapshot().status === "connected";
-    const stopLive = session.live.subscribe(() => {
-      const now = session.live.snapshot().status === "connected";
-      if (connected && !now) {
-        corpus.clear();
-        indexed.clear();
-        observed();
-        changed();
-      }
-      connected = now;
-    });
     attachedSession = session;
     observed();
     return () => {
       attachedSession = undefined;
+      parked.clear();
       clearTimeout(pending);
       stopLive();
-      stopView();
-      view.dispose();
+      stopMessages();
+      stopDeletions();
+      messagesView.dispose();
+      deletionsView.dispose();
       stopList();
       stopProfiles();
     };
