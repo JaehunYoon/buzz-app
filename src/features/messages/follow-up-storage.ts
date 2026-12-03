@@ -41,6 +41,11 @@ export type FollowUpHandoff = {
   recipients: readonly string[];
   complete?: true;
   owner?: string;
+  /**
+   * Earlier hand-offs, still in live windows, that a Send now went past.
+   * Later automatic rows wait for them too. Older readers ignore this.
+   */
+  after?: readonly FollowUpHandoff[];
 };
 /**
  * A chat's saved pause. `seq` counts every intent saved under the chat lock;
@@ -229,19 +234,16 @@ export function followUpStorage(scope: string) {
       const value = readView<unknown>(scope, name, null);
       if (
         revision === undefined ||
-        !value ||
-        typeof value !== "object" ||
-        typeof (value as FollowUpHandoff).id !== "string" ||
-        !strings((value as FollowUpHandoff).recipients) ||
-        ((value as FollowUpHandoff).message !== undefined &&
-          typeof (value as FollowUpHandoff).message !== "string") ||
-        ((value as FollowUpHandoff).owner !== undefined &&
-          typeof (value as FollowUpHandoff).owner !== "string") ||
-        ((value as FollowUpHandoff).complete !== undefined &&
-          (value as FollowUpHandoff).complete !== true)
+        !handoffRecord(value) ||
+        (value.after !== undefined &&
+          (!Array.isArray(value.after) ||
+            !value.after.every(
+              (earlier: unknown) =>
+                handoffRecord(earlier) && earlier.after === undefined,
+            )))
       )
         throw new Error("Queued message ordering is unavailable. Try again.");
-      return value as FollowUpHandoff;
+      return value;
     },
     /**
      * The chat's pause record. Every change is written under the chat lock
@@ -296,6 +298,18 @@ function pauseState(value: unknown): value is FollowUpPauseState {
     v.lastStopSeq <= v.seq
   );
 }
+function handoffRecord(value: unknown): value is FollowUpHandoff {
+  if (!value || typeof value !== "object") return false;
+  const v = value as FollowUpHandoff;
+  return (
+    typeof v.id === "string" &&
+    strings(v.recipients) &&
+    (v.message === undefined || typeof v.message === "string") &&
+    (v.owner === undefined || typeof v.owner === "string") &&
+    (v.complete === undefined || v.complete === true)
+  );
+}
+
 function strings(value: unknown): value is string[] {
   return (
     Array.isArray(value) && value.every((item) => typeof item === "string")

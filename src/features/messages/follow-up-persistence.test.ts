@@ -4696,3 +4696,56 @@ it("sends an attachment from a confirmed view of an idle held chat once admissio
   await releasesSettled(scope);
   expect(h.publish).toHaveBeenCalledOnce();
 });
+
+it("holds later automatic rows while a live owner's earlier send is unfinished, then lets them follow", async () => {
+  const storage = followUpStorage(scope);
+  const firstWindow = fixture(scope, [], true, true);
+  await firstWindow.owner.ready;
+  const relay = deferredVoid();
+  const accepted: string[] = [];
+  firstWindow.publish.mockImplementationOnce(async () => {
+    await relay.promise;
+    accepted.push("first");
+  });
+  const first = firstWindow.enqueue({ ...dmMessage, text: "first" });
+  await admitted();
+  firstWindow.finish();
+  await vi.waitFor(() => expect(firstWindow.publish).toHaveBeenCalledOnce());
+  await releasesSettled(scope);
+  expect(storage.has(first)).toBe(false);
+  expect(accepted).toEqual([]);
+
+  const secondWindow = fixture(scope, [], true, true);
+  await secondWindow.owner.ready;
+  const second = secondWindow.enqueue({ ...dmMessage, text: "second" });
+  const third = secondWindow.enqueue({ ...dmMessage, text: "third" });
+  await admitted();
+  secondWindow.finish();
+  await releasesSettled(scope);
+  expect(secondWindow.send).not.toHaveBeenCalled();
+
+  secondWindow.queue.sendNow(second);
+  await vi.waitFor(() => expect(secondWindow.publish).toHaveBeenCalledOnce());
+  const sent = secondWindow.send.mock.results[0]?.value as string;
+  secondWindow.work(sent, "working");
+  secondWindow.work(sent, "done");
+  await releasesSettled(scope);
+  expect(accepted).toEqual([]);
+  expect(secondWindow.publish).toHaveBeenCalledOnce();
+  expect(storage.has(third)).toBe(true);
+
+  relay.resolve();
+  await vi.waitFor(() => expect(accepted).toEqual(["first"]));
+  // Once that earlier work finishes, the row behind it follows on its own.
+  firstWindow.work(firstWindow.send.mock.results[0]?.value as string, "done");
+  await releasesSettled(scope);
+  // The browser tells the second window about the first one's write.
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() => expect(storage.has(third)).toBe(false));
+  expect(secondWindow.publish).toHaveBeenCalledTimes(2);
+  expect(secondWindow.send.mock.calls.map((call) => call[1])).toEqual([
+    "second",
+    "third",
+  ]);
+  expect(storage.held(third)).toBe(false);
+});

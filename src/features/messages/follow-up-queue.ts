@@ -362,6 +362,9 @@ function createQueue(session: RelaySession) {
     else window.removeEventListener("storage", onStorage);
   }
   const publishing = new Set<string>();
+  // Owners of earlier hand-offs this window watches, and those that closed.
+  const watchedOwners = new Set<string>();
+  const exited = new Set<string>();
   // Rows the user removed, until the removal holds the row's lock. A release
   // already past its awaits honors this before it publishes.
   const removing = new Set<string>();
@@ -432,6 +435,13 @@ function createQueue(session: RelaySession) {
     ];
     if (current.length) waits.set(channelId, current);
     else waits.delete(channelId);
+    // A Send now went past these hand-offs; later rows still follow them
+    // while their windows are open.
+    const earlier = earlierHandoffs(channelId).filter(
+      (handoff) => handoff.owner && !exited.has(handoff.owner),
+    );
+    for (const handoff of earlier) if (handoff.owner) watchExit(handoff.owner);
+    if (earlier.length) return true;
     return (
       current.length > 0 ||
       (session.typing?.snapshot() ?? []).some(
@@ -754,6 +764,8 @@ function createQueue(session: RelaySession) {
     let id: string | undefined;
     let awaitingChoices = false;
     let claimed = false;
+    // Earlier hand-offs this send leaves unfinished: later rows wait for them.
+    let after: FollowUpHandoff[] = [];
     try {
       if (entry.dismissedDelivery && !(await clearDismissed(entry))) return;
       if (storage && entry.message) {
@@ -781,12 +793,14 @@ function createQueue(session: RelaySession) {
             throw new Error(
               "This message is owned by another window. Reload to recover its delivery.",
             );
-          if (storage.handoff(entry.channelId)?.id === entry.id) {
+          const current = storage.handoff(entry.channelId);
+          if (current?.id === entry.id) {
             const handoff = {
               id: entry.id,
               message: previous.event.id,
               recipients: entry.recipients,
               owner: await storage.owner(),
+              ...(current.after ? { after: current.after } : {}),
             };
             storage.claim(entry.channelId, handoff);
             handoffs.set(entry.channelId, handoff);
@@ -833,13 +847,28 @@ function createQueue(session: RelaySession) {
       // window's exit proves nothing about delivery, so a row restored from
       // storage waits for completion evidence or its own Send.
       const predecessorLive = replaces && (await storage.isLive(predecessor));
-      const heldBy = !unresolved
-        ? undefined
-        : predecessorLive
-          ? "live"
-          : entry.recovered
-            ? "unresolved"
-            : undefined;
+      // An earlier hand-off a Send now went past, whose window closed with no
+      // completion evidence, leaves this row to its own Send.
+      const earlierLost =
+        !!storage &&
+        !!entry.message &&
+        !requested.has(entry.id) &&
+        (
+          await Promise.all(
+            earlierHandoffs(entry.channelId).map((handoff) =>
+              storage.isLive(handoff),
+            ),
+          )
+        ).some((live) => !live);
+      const heldBy = earlierLost
+        ? "unresolved"
+        : !unresolved
+          ? undefined
+          : predecessorLive
+            ? "live"
+            : entry.recovered
+              ? "unresolved"
+              : undefined;
       const livePredecessor = !!heldBy;
       // Ownership queries can yield to pauses, removals, and new activity.
       // Keep the final publication guards and claim in one synchronous step.
@@ -907,12 +936,30 @@ function createQueue(session: RelaySession) {
         // marker with no owner evidence looks like a closed window's.
         if (replaces && !(predecessorLive && predecessor?.owner))
           holdSuccessors(entry.channelId, entry.id);
+        // The replaced hand-off's evidence, and any it carried, stay with
+        // this one, so later rows still wait for that earlier work.
+        after = [
+          ...earlierHandoffs(entry.channelId),
+          ...(replaces && predecessorLive && predecessor?.owner
+            ? [
+                {
+                  id: predecessor.id,
+                  recipients: predecessor.recipients,
+                  owner: predecessor.owner,
+                  ...(predecessor.message
+                    ? { message: predecessor.message }
+                    : {}),
+                },
+              ]
+            : []),
+        ];
         // Retain the claim after removing the row: storage events and agent
         // activity in another window may both arrive after this handoff.
         storage.claim(entry.channelId, {
           id: entry.id,
           recipients: entry.recipients,
           ...(owner ? { owner } : {}),
+          ...(after.length ? { after } : {}),
         });
         claimed = true;
         storage.sending(entry.id, true);
@@ -932,6 +979,7 @@ function createQueue(session: RelaySession) {
             message: id,
             recipients: entry.recipients,
             ...(owner ? { owner } : {}),
+            ...(after.length ? { after } : {}),
           };
           handoffs.set(entry.channelId, handoff);
           storage.claim(entry.channelId, handoff);
@@ -954,6 +1002,7 @@ function createQueue(session: RelaySession) {
           id: entry.id,
           recipients: entry.recipients,
           complete: true,
+          ...(after.length ? { after } : {}),
         });
       entries = entries.map((item) =>
         item === entry
@@ -978,6 +1027,30 @@ function createQueue(session: RelaySession) {
     }
     // Presentation failures cannot put an already accepted message back in queue.
     if (id) entry.onSend?.(id);
+  }
+  /** Unfinished hand-offs the chat's marker says a Send now went past. */
+  function earlierHandoffs(channelId: string): FollowUpHandoff[] {
+    let handoff: FollowUpHandoff | null | undefined;
+    try {
+      handoff = storage?.handoff(channelId);
+    } catch {
+      return [];
+    }
+    return (handoff?.after ?? []).filter(
+      (earlier) => !earlier.complete && !handoffFinished(earlier),
+    );
+  }
+  /** Pump again once a window owning an earlier hand-off closes. */
+  function watchExit(owner: string) {
+    if (watchedOwners.has(owner) || typeof navigator === "undefined") return;
+    watchedOwners.add(owner);
+    // The owner holds its liveness lock until its document closes.
+    void navigator.locks
+      ?.request(owner, async () => {
+        exited.add(owner);
+      })
+      .then(() => pump())
+      .catch(() => {});
   }
   function handoffFinished(handoff: FollowUpHandoff) {
     const activity = session.agentActivity?.snapshot();
@@ -1287,8 +1360,34 @@ function createQueue(session: RelaySession) {
           if (
             current?.id === handoff.id &&
             (!current.message || current.message === handoff.message)
-          )
-            storage.claim(channelId, { ...handoff, complete: true });
+          ) {
+            // The saved marker's earlier evidence is current; another window
+            // may have settled some of it since this one claimed.
+            const { after: _, ...settled } = handoff;
+            storage.claim(channelId, {
+              ...settled,
+              ...(current.after ? { after: current.after } : {}),
+              complete: true,
+            });
+          } else if (
+            handoff.message &&
+            current?.after?.some(
+              (earlier) =>
+                earlier.id === handoff.id &&
+                earlier.message === handoff.message,
+            )
+          ) {
+            // A Send now in another window went past this hand-off, and it
+            // has now finished: rows waiting behind it may follow.
+            const after = current.after.filter(
+              (earlier) => earlier.id !== handoff.id,
+            );
+            const { after: _, ...rest } = current;
+            storage.claim(channelId, {
+              ...rest,
+              ...(after.length ? { after } : {}),
+            });
+          }
           if (handoffs.get(channelId) === handoff) handoffs.delete(channelId);
         })
         .catch((error) => {
