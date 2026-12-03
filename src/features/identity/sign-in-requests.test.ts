@@ -134,3 +134,33 @@ it("an earlier build's note, the bare time, still signs in, expecting no key", a
   expect(next.takeSignInRequest()).toBe(true);
   expect(next.takeExpectedKey()).toBeUndefined();
 });
+
+it("a restart's note says a new identity was chosen, once, and only while the note is fresh", async () => {
+  const launch = async () => {
+    vi.resetModules();
+    return import("./sign-in-requests");
+  };
+  const first = await launch();
+  first.requestSignInAfterRestart(undefined, undefined, true);
+  const next = await launch();
+  expect(next.takeSignInRequest()).toBe(true);
+  expect(next.takeNewIdentity()).toBe(true);
+  expect(next.takeNewIdentity()).toBe(false);
+
+  first.requestSignInAfterRestart(undefined, Date.now() - 10 * 60_000, true);
+  const stale = await launch();
+  expect(stale.takeSignInRequest()).toBe(false);
+  expect(stale.takeNewIdentity()).toBe(false);
+
+  const withdraw = first.requestSignInAfterRestart(undefined, undefined, true);
+  withdraw();
+  const withdrawn = await launch();
+  expect(withdrawn.takeSignInRequest()).toBe(false);
+  expect(withdrawn.takeNewIdentity()).toBe(false);
+
+  // Replace's note makes no new identity.
+  first.requestSignInAfterRestart("aa");
+  const replace = await launch();
+  expect(replace.takeSignInRequest()).toBe(true);
+  expect(replace.takeNewIdentity()).toBe(false);
+});

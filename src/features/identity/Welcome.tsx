@@ -113,6 +113,7 @@ import {
   onSignInRequest,
   requestSignInAfterRestart,
   takeExpectedKey,
+  takeNewIdentity,
   takeSignInRequest,
 } from "./sign-in-requests";
 import { WelcomeBack } from "./WelcomeBack";
@@ -374,6 +375,8 @@ export function Welcome({
       // the one it expects.
       const key = takeExpectedKey();
       if (key) expectedKey.current = key;
+      // A restart for Create a new identity: no second question about it.
+      if (takeNewIdentity()) intent.current = "new";
       run();
     };
     handle();
@@ -463,13 +466,17 @@ export function Welcome({
   /**
    * Signs this device's key out, which restarts Buzz; the next launch signs in
    * again by itself and, with no key here, takes the lane of the account
-   * linked to `linked`, or stops if it signs in to another. Setup stays on its
-   * progress page until the restart, or fails if none comes.
+   * linked to `linked`, or stops if it signs in to another. With `create`,
+   * the account has no key and the sign-in makes a new one without asking.
+   * Setup stays on its progress page until the restart, or fails if none comes.
    */
-  const replaceKey = (linked: string | undefined): SetupStep => ({
+  const replaceKey = (
+    linked: string | undefined,
+    create = false,
+  ): SetupStep => ({
     label: "Signing in…",
     run: async () => {
-      const withdraw = requestSignInAfterRestart(linked);
+      const withdraw = requestSignInAfterRestart(linked, undefined, create);
       try {
         await identity.signOut({ wipe: false, removeAgents: false });
       } catch (reason) {
@@ -1036,6 +1043,7 @@ export function Welcome({
     requestedSignIn.current = () => {};
     takeSignInRequest();
     takeExpectedKey();
+    takeNewIdentity();
     setLegacyError(undefined);
     try {
       await importLegacyKey(identity, linked);
@@ -1162,29 +1170,74 @@ export function Welcome({
           />
         );
       case "replace-key":
-        // Without the account's own key, Builderlab refused this device's key
-        // as another account's: Switch would remove it with nothing to switch
-        // to, so the only way on is another account, keeping the key here.
+        // Without the account's own key, Builderlab refused this device's key:
+        // another account's, or one retired by unpairing it on the website,
+        // which it reports the same way. Switch would remove it with nothing to
+        // switch to, so the ways on are another account, keeping the key here,
+        // or a new identity, which removes this key as Switch does and waits
+        // the same way.
         if (!linked)
           return (
             <>
               <SetupProgress label="Signing in…" />
               <AlertDialog
-                title="This identity belongs to another account"
-                description="This computer’s Buzz identity is connected to a different Builderlab account. Sign in with that account to use it here. Your identity stays on this computer."
+                title="This identity can’t be linked to this account"
+                description="This computer’s Buzz identity is linked to a different Builderlab account, or it was unpaired on the Builderlab website, which retires it for good. Sign in with the other account to keep using it, or create a new identity."
                 onClose={switchAccount}
                 initialFocus={keepIdentity}
                 width="onboarding"
                 actions={
-                  <Button
-                    ref={keepIdentity}
-                    variant="prominent"
-                    onClick={switchAccount}
-                  >
-                    Use a different account
-                  </Button>
+                  <>
+                    <Button
+                      ref={keepIdentity}
+                      variant="prominent"
+                      onClick={switchAccount}
+                    >
+                      Use a different account
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      disabled={
+                        !replacingBackedUp &&
+                        !(replacingKeyKept && replacingHaveKey)
+                      }
+                      onClick={() =>
+                        void setup.start([replaceKey(undefined, true)])
+                      }
+                    >
+                      Create a new identity
+                    </Button>
+                  </>
                 }
-              />
+              >
+                <div className="flex flex-col gap-3 text-body text-subtle">
+                  <p className="m-0">
+                    A new identity replaces this computer’s and restarts Buzz.
+                    Communities tied to the current identity stop showing.{" "}
+                    {replacingBackedUp
+                      ? "It’s backed up, so you can bring it back later by signing in to the account it’s backed up to."
+                      : "You can only come back to it if you’ve saved its private key."}
+                  </p>
+                  {!replacingBackedUp && (
+                    <>
+                      <p className="m-0">
+                        Buzz can’t confirm a backup of this identity. Copy its
+                        private key first and keep it somewhere safe.
+                      </p>
+                      <PrivateKey
+                        identity={identity}
+                        onInteraction={() => setReplacingKeyKept(true)}
+                      />
+                      <Checkbox
+                        label="I have my key"
+                        checked={replacingHaveKey}
+                        disabled={!replacingKeyKept}
+                        onCheckedChange={setReplacingHaveKey}
+                      />
+                    </>
+                  )}
+                </div>
+              </AlertDialog>
             </>
           );
         // Keep leaves this device as it was, signed out of the new account.

@@ -9376,19 +9376,24 @@ async function relaunchToUnlinkedAccount(
   await waitFor(() => expect(bind).toHaveBeenCalledWith(viewer));
 }
 
+const unlinkableDialog = () =>
+  screen.findByRole("alertdialog", {
+    name: "This identity can’t be linked to this account",
+  });
+const createIdentityButton = () =>
+  screen.getByRole("button", { name: "Create a new identity" });
+
 it.each([
   ["pubkey_already_bound", false],
   ["identity_already_bound", true],
 ] as const)(
-  "a device key kgoose refuses with %s, for an account with no key, offers only another account and keeps the key (backed up: %s)",
+  "a device key kgoose refuses with %s, for an account with no key, says it is another account's or was unpaired, and offers another account while keeping the key (backed up: %s)",
   async (code, backedUp) => {
     anotherKeyOnDevice(backedUp);
     const identity = createIdentity();
     const user = userEvent.setup();
     await relaunchToUnlinkedAccount(user, identity, code);
-    const dialog = await screen.findByRole("alertdialog", {
-      name: "This identity belongs to another account",
-    });
+    const dialog = await unlinkableDialog();
     expect(screen.queryByText("Couldn’t finish setup")).toBeNull();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     // Nothing to switch to: the account has no identity of its own.
@@ -9411,6 +9416,111 @@ it.each([
     identity.dispose();
   },
 );
+
+it("Create a new identity for a backed-up retired key signs the key out to restart, asking the next sign-in for a new identity, and never touches the account", async () => {
+  anotherKeyOnDevice(true);
+  const identity = createIdentity();
+  const user = userEvent.setup();
+  await relaunchToUnlinkedAccount(user, identity);
+  const dialog = await unlinkableDialog();
+  // A backup receipt leaves nothing to copy first.
+  expect(
+    within(dialog).queryByRole("button", { name: "Copy private key" }),
+  ).toBeNull();
+  expect(
+    within(dialog).queryByRole("checkbox", { name: "I have my key" }),
+  ).toBeNull();
+  expect(createIdentityButton()).toBeEnabled();
+  expect(signOuts()).toEqual([]);
+  await user.click(createIdentityButton());
+  await waitFor(() =>
+    expect(signOuts()).toEqual([
+      ["sign_out", { wipe: false, removeAgents: false }],
+    ]),
+  );
+  expect(JSON.parse(localStorage.getItem(AFTER_RESTART) ?? "null")).toEqual({
+    at: expect.any(Number),
+    create: true,
+  });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("Signing in…");
+  // Only the key setup made before it left.
+  expect(commands().filter((c) => c === "identity_create")).toHaveLength(1);
+  identity.dispose();
+});
+
+it("Create a new identity for a retired key with no confirmed backup waits for its private key to be copied and confirmed, and Use a different account stays available", async () => {
+  anotherKeyOnDevice(false);
+  const identity = createIdentity();
+  const user = userEvent.setup();
+  await relaunchToUnlinkedAccount(user, identity);
+  const dialog = await unlinkableDialog();
+  expect(
+    within(dialog).getByRole("button", { name: "Copy private key" }),
+  ).toBeVisible();
+  expect(createIdentityButton()).toBeDisabled();
+  expect(
+    within(dialog).getByRole("button", { name: "Use a different account" }),
+  ).toBeEnabled();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Copy private key" }),
+  );
+  await waitFor(() =>
+    expect(haveKeyBox()).not.toHaveAttribute("aria-disabled"),
+  );
+  // A copy alone is not enough: the user also says they have the key.
+  expect(createIdentityButton()).toBeDisabled();
+  await user.click(haveKeyBox());
+  expect(createIdentityButton()).toBeEnabled();
+  expect(signOuts()).toEqual([]);
+  await user.click(createIdentityButton());
+  await waitFor(() => expect(signOuts()).toHaveLength(1));
+  identity.dispose();
+});
+
+it("the launch after Create a new identity signs in to an account with no key and makes and links a new one without asking again, where a plain restart would ask", async () => {
+  const launch = async (note: object) => {
+    vi.mocked(invoke).mockImplementation(noKeyYet);
+    localStorage.setItem(AFTER_RESTART, JSON.stringify(note));
+    const bind = vi.fn((_pubkey: string) => Promise.resolve());
+    const identity = createIdentity();
+    render(
+      <Welcome
+        identity={identity}
+        communities={noJoin}
+        invites={invites}
+        account={unlinkedWith(bind)}
+        connect={vi.fn().mockResolvedValue(credential)}
+      >
+        <p>Signed in</p>
+      </Welcome>,
+    );
+    return { bind, identity };
+  };
+  const created = await launch({ at: Date.now(), create: true });
+  expect(
+    await screen.findByRole("heading", { name: "Connect to a community" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", {
+      name: "No Buzz identity on this account yet",
+    }),
+  ).toBeNull();
+  expect(commands().filter((c) => c === "identity_create")).toHaveLength(1);
+  expect(created.bind.mock.calls).toEqual([[viewer]]);
+  created.identity.dispose();
+  cleanup();
+  vi.mocked(invoke).mockReset();
+
+  const plain = await launch({ at: Date.now() });
+  expect(
+    await screen.findByRole("heading", {
+      name: "No Buzz identity on this account yet",
+    }),
+  ).toBeVisible();
+  expect(plain.bind).not.toHaveBeenCalled();
+  plain.identity.dispose();
+});
 
 it("a sign-in from the landing a failed setup left, whose account has no key, links and backs up the key kept here instead of making a new one", async () => {
   keyOnDevice(viewer, false);

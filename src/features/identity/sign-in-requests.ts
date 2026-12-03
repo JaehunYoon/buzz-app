@@ -9,8 +9,9 @@ const FRESH_MS = 2 * 60_000;
 
 // A restart Buzz starts itself (first-run sign-in replacing this device's key)
 // asks the next launch to sign in the same way, through this note, and names
-// the key the account it replaced the key for is linked to. Both live in one
-// item, written in one step, so the note can't be saved without its key.
+// the key the account it replaced the key for is linked to, or says the
+// person chose a new identity. All live in one item, written in one step, so
+// the note can't be saved without them.
 const AFTER_RESTART = "buzz.sign-in-after-restart.v1";
 // Signing out may wait on paired tools and agents before the restart.
 const RESTART_MS = 5 * 60_000;
@@ -18,6 +19,8 @@ const RESTART_MS = 5 * 60_000;
 let requested: number | undefined;
 // The linked key the restart note just taken expects, until taken itself.
 let expected: string | undefined;
+// Whether the restart note just taken says the person chose a new identity.
+let newIdentity = false;
 const listeners = new Set<() => void>();
 
 /** Whether `url` is the sign-in link, and only that: no path, query or fragment. */
@@ -49,18 +52,35 @@ export function takeExpectedKey(): string | undefined {
 }
 
 /**
+ * Whether the restart note just taken says the person asked for a new
+ * identity, so the sign-in that follows makes one without asking again. Taken
+ * once.
+ */
+export function takeNewIdentity(): boolean {
+  const chosen = newIdentity;
+  newIdentity = false;
+  return chosen;
+}
+
+/**
  * Asks the launch after this restart to sign in again, to the account linked
- * to `linked`. The returned function withdraws the request, for a restart
- * that didn't happen.
+ * to `linked`, or, with `create`, to make the new identity the person chose.
+ * The returned function withdraws the request, for a restart that didn't
+ * happen.
  */
 export function requestSignInAfterRestart(
   linked?: string,
   now = Date.now(),
+  create = false,
 ): () => void {
   try {
     localStorage.setItem(
       AFTER_RESTART,
-      JSON.stringify(linked ? { at: now, expected: linked } : { at: now }),
+      JSON.stringify({
+        at: now,
+        ...(linked ? { expected: linked } : {}),
+        ...(create ? { create } : {}),
+      }),
     );
   } catch {
     // Storage refused: the landing shows Sign in instead.
@@ -80,29 +100,37 @@ export function requestSignInAfterRestart(
  */
 function takeRestartNote(now: number): boolean {
   expected = undefined;
+  newIdentity = false;
   try {
     const note = readNote(localStorage.getItem(AFTER_RESTART));
     localStorage.removeItem(AFTER_RESTART);
     const fresh = note.at > 0 && now - note.at <= RESTART_MS;
     if (fresh && note.expected) expected = note.expected;
+    if (fresh && note.create) newIdentity = true;
     return fresh;
   } catch {
     return false;
   }
 }
 
-/** A note's time and key; an earlier build's note is the bare time. */
-function readNote(saved: string | null): { at: number; expected?: string } {
+/** A note's time, key and choice; an earlier build's note is the bare time. */
+function readNote(saved: string | null): {
+  at: number;
+  expected?: string;
+  create?: true;
+} {
   if (saved === null) return { at: 0 };
   try {
     const note: unknown = JSON.parse(saved);
     if (typeof note === "number") return { at: note };
     if (typeof note === "object" && note !== null) {
-      const { at, expected } = note as Record<string, unknown>;
+      const { at, expected, create } = note as Record<string, unknown>;
       const time = typeof at === "number" ? at : 0;
-      return typeof expected === "string"
-        ? { at: time, expected }
-        : { at: time };
+      return {
+        at: time,
+        ...(typeof expected === "string" ? { expected } : {}),
+        ...(create === true ? { create } : {}),
+      };
     }
   } catch {
     // Not a note this build wrote.
