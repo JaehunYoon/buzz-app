@@ -468,6 +468,7 @@ function ConversationPanes({
     <div
       className={styles.panes}
       data-panes={extras.length ? "several" : undefined}
+      data-panel-cards={extras.length ? "" : undefined}
       data-pane-layout={extras.length >= 2 ? "grid" : undefined}
     >
       <div {...frame(MAIN_PANE, 0)}>

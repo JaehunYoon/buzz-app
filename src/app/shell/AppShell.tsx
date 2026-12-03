@@ -21,6 +21,7 @@ import {
 import { isApplePlatform } from "../../features/shortcuts/format";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { SidebarIcon } from "../../shared/design-system/icons";
+import { Panel } from "../../shared/design-system/ui/Panel";
 import { isTauri } from "@tauri-apps/api/core";
 import type { SettingsCards } from "../../features/settings/service";
 import type { RegisteredPage } from "../../features/pages/service";
@@ -451,28 +452,32 @@ function AppShellContent({
                 tabIndex={-1}
                 className="min-h-0 min-w-0 flex-1"
               >
-                <PanelFrame scope={connection.scope} companion={companion}>
-                  <div
-                    id={`shell-page-${owner}`}
-                    className={
-                      fillsWorkspace
-                        ? "buzz-tabs-panel h-full min-h-0"
-                        : "buzz-tabs-panel h-full min-h-0 overflow-y-auto px-2 pt-10 pb-8 sm:px-4 sm:pt-14 sm:pb-10"
-                    }
-                  >
+                {/* The page and its side panels share one card; only the
+                    navigation floats apart from it. */}
+                <Panel as="div" flat joined>
+                  <PanelFrame scope={connection.scope} companion={companion}>
                     <div
+                      id={`shell-page-${owner}`}
                       className={
                         fillsWorkspace
-                          ? "h-full min-h-0"
-                          : "mx-auto w-full max-w-4xl"
+                          ? "buzz-tabs-panel h-full min-h-0"
+                          : "buzz-tabs-panel h-full min-h-0 overflow-y-auto px-2 pt-10 pb-8 sm:px-4 sm:pt-14 sm:pb-10"
                       }
                     >
-                      <OpenCommunitySwitcher value={openSwitcher}>
-                        {children}
-                      </OpenCommunitySwitcher>
+                      <div
+                        className={
+                          fillsWorkspace
+                            ? "h-full min-h-0"
+                            : "mx-auto w-full max-w-4xl"
+                        }
+                      >
+                        <OpenCommunitySwitcher value={openSwitcher}>
+                          {children}
+                        </OpenCommunitySwitcher>
+                      </div>
                     </div>
-                  </div>
-                </PanelFrame>
+                  </PanelFrame>
+                </Panel>
               </main>
             </div>
           </div>

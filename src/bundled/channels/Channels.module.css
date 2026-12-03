@@ -515,13 +515,17 @@ details:not([open]) > summary .sectionChevron {
     )
   );
   position: relative;
+  border-inline-start: 1px solid var(--border-standard);
   grid-column: 2;
   min-width: 0;
   min-height: 0;
   display: grid;
   grid-auto-rows: minmax(0, 1fr);
-  /* Stacked panels are separate cards too. */
-  row-gap: var(--space-1);
+}
+.panelStack
+  > :not([inert], [hidden], [data-panel-resize])
+  ~ :not([inert], [hidden], [data-panel-resize]) {
+  border-block-start: 1px solid var(--border-standard);
 }
 .retainedPanel[hidden] {
   display: none;
@@ -622,7 +626,6 @@ details:not([open]) > summary .sectionChevron {
     inset: 0 0 0 auto;
     width: min(26.25rem, 100%);
     z-index: 2;
-    border-radius: var(--radius-container);
     box-shadow: var(--elevation-dock);
   }
 }
@@ -646,7 +649,6 @@ details:not([open]) > summary .sectionChevron {
     inset: 0 0 0 auto;
     width: min(26.25rem, 100%);
     z-index: 2;
-    border-radius: var(--radius-container);
     box-shadow: var(--elevation-dock);
   }
 }
@@ -660,6 +662,7 @@ details:not([open]) > summary .sectionChevron {
   .panelStack {
     grid-column: 1 / -1;
     width: 100%;
+    border-inline-start: 0;
   }
   .roster {
     font-size: var(--text-caption);
@@ -1238,12 +1241,13 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   }
 }
 
-/* Conversations side by side are more panes on the workspace sheet, divided
-   by hairlines as a docked panel is; gray cards are the sidebar's. Each pane
-   is a whole board whose container queries read its own width, so a panel it
-   docks floats over it when it's narrow. Two sit in a row; three or four make
-   a two-by-two grid placed by slot (`data-pane-layout="grid"`), and with
-   three the last cell is a quiet drop zone. */
+/* Conversations side by side float apart as cards, the sidebar cards' small
+   gap apart, so the shell's joined card steps back (`data-panel-cards`).
+   Each pane is a whole board: its context panels open inside its own card,
+   and the board's container queries read the card's width, so a panel it
+   docks floats over it when it's narrow. Two sit in a row; three or four
+   make a two-by-two grid placed by slot (`data-pane-layout="grid"`), and
+   with three the last cell is a drop zone. */
 .panes {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1259,9 +1263,13 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   overflow: clip;
   container-type: inline-size;
 }
+.panes[data-panel-cards] > .pane {
+  border-radius: var(--radius-container);
+}
 @media (min-width: 651px) {
   .panes[data-panes] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1);
   }
   .panes[data-pane-layout="grid"] {
     grid-template-rows: repeat(2, minmax(0, 1fr));
@@ -1278,20 +1286,13 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   .panes[data-pane-layout="grid"] > [data-pane-slot="3"] {
     grid-area: 2 / 2;
   }
-  /* The right column's hairline, and in a grid the row's: a cross for four. */
-  .panes[data-panes] > :is([data-pane-slot="1"], [data-pane-slot="3"]) {
-    border-inline-start: 1px solid var(--border-standard);
-  }
-  .panes[data-pane-layout="grid"]
-    > :is([data-pane-slot="2"], [data-pane-slot="3"]) {
-    border-block-start: 1px solid var(--border-standard);
-  }
 }
 /* The empty place in a grid of three, for a fourth conversation. */
 .paneDropZone {
   display: grid;
   place-items: center;
   padding: var(--space-4);
+  border: 1px dashed var(--border-standard);
   color: var(--text-metadata);
   text-align: center;
 }

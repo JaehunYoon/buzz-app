@@ -1144,8 +1144,7 @@
   }
 
   /* A flat panel has no edge; its fill separates it from the tint. Sidebar
-     cards are always flat; the regions of a layout that floats them apart
-     each pass `flat`. */
+     cards are always flat. */
   .panel[data-flat],
   :where([data-sidebar-cards] [data-sidebar-card]) {
     border-color: transparent;
@@ -1157,28 +1156,15 @@
     --surface-sidebar: var(--surface-panel);
   }
 
-  /* A layout marked `data-panel-cards` draws each of its regions as its own
-     Panel, so a panel around it steps back to bare layout: no fill, edge,
-     shadow or clip, and the window's tint and backdrop show between the
-     cards. Hidden layouts, such as a retained page, don't count. */
+  /* A layout marked `data-panel-cards` floats its regions apart as their own
+     cards, so a panel around it steps back to bare layout: no fill, edge,
+     shadow or clip, and the window's tint shows between the cards. Hidden
+     layouts, such as a retained page, don't count. */
   .panel:has([data-panel-cards]:not([hidden], [hidden] *)) {
     border-color: transparent;
     background: transparent;
     box-shadow: none;
     overflow: visible;
-  }
-
-  /* Every split marked `data-panel-cards` (built-in `usePanelSplit` marks
-     its container) floats its regions the same way: while its side region
-     shows (`data-side`, or an open panel dock), the cards sit the sidebar's
-     small gap apart, with no divider. The split's grip centres itself in that
-     gap (Panels.module.css). Pages own only their column widths and
-     narrow-window behavior. */
-  [data-panel-cards]:is(
-    [data-side],
-    :has(> [data-panel-dock]:not([hidden], [data-closing]))
-  ) {
-    column-gap: var(--space-1);
   }
 
   /* A joined surface keeps one outer edge; nested panels retain opaque
