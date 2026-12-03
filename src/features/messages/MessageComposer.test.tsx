@@ -2309,11 +2309,13 @@ async function mountUploadComposer(
   let twin: boolean | undefined;
   // Work that runs in the commit that holds the composer.
   let onHeld: (() => (() => void) | undefined) | undefined;
+  // The session the composer is given: replaced when the connection is.
+  let given: typeof owner.session = owner.session;
   const one = (active: boolean, shown: boolean, probe = false) => (
     <StillHeld active={active}>
       <MessageComposer
         shown={shown}
-        session={owner.session}
+        session={given}
         scope={scope}
         channelId={destination}
         channelName={destination === "channel" ? "General" : "Random"}
@@ -2381,6 +2383,13 @@ async function mountUploadComposer(
      * leaving the conversation and coming back does. */
     remount: () => {
       view.rerender(<div />);
+      view.rerender(composer());
+    },
+    /** Closes the composer and mounts one for the same draft on a new
+     * session object, as a replaced connection gives it. */
+    replaceSession: () => {
+      view.rerender(<div />);
+      given = { ...owner.session };
       view.rerender(composer());
     },
     hold: (next: boolean, during?: () => (() => void) | undefined) => {
@@ -3418,9 +3427,11 @@ async function mountViewingOnlyHoney(
     gates?: readonly Contribution<SendGate>[];
     /** Honey is run only by an earlier Buzz on this machine until imported. */
     legacy?: { port(...args: unknown[]): void };
+    /** Honey offers a model and effort to choose for its next run. */
+    tuned?: boolean;
   } = {},
 ) {
-  const { gates, legacy, ...mount } = options;
+  const { gates, legacy, tuned, ...mount } = options;
   const honey = keypair();
   const here = {
     key: honey.pubkey,
@@ -3432,9 +3443,24 @@ async function mountViewingOnlyHoney(
     status: "ready",
     agents: legacy ? ([] as (typeof here)[]) : [here],
   };
+  const models = {
+    current: "fast",
+    models: [
+      {
+        id: "fast",
+        label: "Fast",
+        efforts: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High" },
+        ],
+      },
+    ],
+  };
   const types: readonly unknown[] = legacy
     ? [{ key: "test/agent", title: "Test agent" }]
-    : [];
+    : tuned
+      ? [{ key: "test/agent", models: () => models }]
+      : [];
   const agents = {
     find: (pubkey: string) =>
       snapshot.agents.find((agent) => agent.pubkey === pubkey),
@@ -3579,6 +3605,26 @@ async function mountViewingOnlyHoney(
         ),
   };
 }
+
+it("offers a Solo ask for one agent tagged twice, and asks it once", async () => {
+  const w = await mountViewingOnlyHoney();
+  await userEvent.type(w.h.input(), "are we on Thursday?");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  fireEvent.click(w.h.send());
+  // One agent, so the choice is offered for it, not for "these agents".
+  await w.choose();
+  await waitFor(() =>
+    expect(
+      w.h.sign.mock.calls.filter(([event]) => event.kind === 9),
+    ).toHaveLength(1),
+  );
+  const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags.filter(([name]) => name === "p")).toEqual([
+    ["p", w.honey.pubkey],
+  ]);
+  expect(asked?.content).toContain("are we on Thursday?");
+});
 
 it("shows no 'Asked' until the Solo chat's question itself is delivered", async () => {
   const delivery = deferred<void>();
@@ -4001,6 +4047,143 @@ describe("a Solo question the relay refused to start a chat for", () => {
     await waitFor(() =>
       expect(w.h.input()).toHaveValue("first question@Honey "),
     );
+    expect(screen.queryByText(/Put back in draft/)).toBeNull();
+  });
+
+  it("keeps the question when the connection is replaced or the page restarts", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    await act(async () => relay.refuse());
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    // The relay withdrew its outbox copy, so this is the only one: it is on
+    // this device, not only in this page's memory.
+    const saved = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+    expect(localStorage.getItem(saved)).toContain("first question");
+    // A new connection hands the composer a new session object.
+    w.h.replaceSession();
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    expect(w.h.input()).toHaveValue("second question");
+    fireEvent.change(w.h.input(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    expect(localStorage.getItem(saved)).toBeNull();
+  });
+
+  it("puts a kept question back with the model and effort chosen for it", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({
+      publish: relay.publish,
+      tuned: true,
+    });
+    await userEvent.type(w.h.input(), "first question");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Mention Honey" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Model.*effort/ }),
+    );
+    const slider = await screen.findByLabelText("Effort for Honey's next run");
+    slider.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(slider).toHaveAttribute("aria-valuetext", "High");
+    await userEvent.keyboard("{Escape}");
+    fireEvent.click(w.h.send());
+    await w.choose();
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    await act(async () => relay.refuse());
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    fireEvent.change(w.h.input(), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    // As for a draft recovered after a failed send, the pick comes back too,
+    // not the agent's default run.
+    const button = await screen.findByRole("button", {
+      name: /Model.*effort/,
+    });
+    expect(button).toHaveAttribute("data-selected");
+    await userEvent.hover(button);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "next run: High",
+    );
+  });
+
+  it("won't put a question back while the draft's cleanup after another ask is unsettled", async () => {
+    // Only the first chat is refused; a later ask starts a chat that stands.
+    const refusal = deferred<void>();
+    let creates = 0;
+    const w = await mountViewingOnlyHoney({
+      publish: async (event) => {
+        if (event.kind !== 9007 || creates++) return;
+        await refusal.promise;
+        throw new PublishRejected("restricted: Solo chats are paused.");
+      },
+    });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    await waitFor(() =>
+      expect(localStorage.getItem(w.draftStorageKey)).toContain(
+        "second question",
+      ),
+    );
+    await act(async () => refusal.resolve());
+    expect(await screen.findByText(/first question/)).toBeVisible();
+    // The next ask clears the draft, but the cleanup can't be saved.
+    const setItem = Storage.prototype.setItem;
+    const fail = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === w.draftStorageKey) throw Error("no space");
+        setItem.call(this, key, value);
+      });
+    try {
+      await userEvent.click(
+        screen.getByRole("button", { name: "Mention Honey" }),
+      );
+      fireEvent.click(w.h.send());
+      await w.choose();
+      expect(
+        await screen.findByRole("button", { name: "Retry draft cleanup" }),
+      ).toBeVisible();
+      // Putting it back now would be written over by that cleanup.
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeDisabled();
+      expect(screen.getByText(/first question/)).toBeVisible();
+    } finally {
+      fail.mockRestore();
+    }
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry draft cleanup" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("first question@Honey "),
+    );
+    expect(localStorage.getItem(w.draftStorageKey)).toContain("first question");
     expect(screen.queryByText(/Put back in draft/)).toBeNull();
   });
 

@@ -157,6 +157,7 @@ import {
   parseDraftView,
   readView,
   writeView,
+  clearView,
   viewRevision,
   viewScopePurgeToken,
   replaceView,
@@ -330,33 +331,84 @@ function notifyRecovered(
     listener(recovered);
 }
 /** A question a refused Solo chat could not give back to its draft, because
- * the draft holds something newer. It stays with that draft's key for this
- * session, so leaving and coming back finds it, until it is put back, copied
- * or discarded. */
-type KeptQuestion = { id: string; agent: string; draft: MentionDraft };
+ * the draft holds something newer. It is kept on this device under that
+ * draft's key, so leaving, coming back, a new connection or a restart finds
+ * it, until it is put back, copied or discarded. Its model and effort picks
+ * stay with it. */
+type KeptQuestion = {
+  id: string;
+  agent: string;
+  draft: MentionDraft;
+  picks?: DraftPicks | undefined;
+};
 const noKept: readonly KeptQuestion[] = [];
-const keptQuestions = new WeakMap<
-  ComposerSession,
-  { byKey: Map<string, readonly KeptQuestion[]>; listeners: Set<() => void> }
+const keptViewKey = (draftKey: string) => `kept-questions:${draftKey}`;
+const keptListeners = new Set<() => void>();
+/** Questions that could not be saved on this device, kept for this page only. */
+const keptUnsaved = new Map<string, readonly KeptQuestion[]>();
+/** The last parse of each saved list, so a snapshot is stable until it changes. */
+const keptParsed = new Map<
+  string,
+  { revision: string | null | undefined; kept: readonly KeptQuestion[] }
 >();
-function keptFor(session: ComposerSession) {
-  let kept = keptQuestions.get(session);
-  if (!kept) {
-    kept = { byKey: new Map(), listeners: new Set() };
-    keptQuestions.set(session, kept);
+function parseKept(revision: string | null | undefined) {
+  if (!revision) return noKept;
+  try {
+    const list: unknown = JSON.parse(revision);
+    if (!Array.isArray(list)) return noKept;
+    const kept = list.flatMap((item: unknown): KeptQuestion[] => {
+      if (!item || typeof item !== "object") return [];
+      const { id, agent, draft, picks } = item as Record<string, unknown>;
+      if (typeof id !== "string" || typeof agent !== "string") return [];
+      return [
+        {
+          id,
+          agent,
+          draft: mentionDraft(draft),
+          ...(picks && typeof picks === "object"
+            ? { picks: picks as DraftPicks }
+            : {}),
+        },
+      ];
+    });
+    return kept.length ? kept : noKept;
+  } catch {
+    return noKept;
   }
+}
+function keptAt(scope: string, draftKey: string) {
+  const id = `${scope}\n${draftKey}`;
+  const unsaved = keptUnsaved.get(id);
+  if (unsaved) return unsaved;
+  const revision = viewRevision(scope, keptViewKey(draftKey));
+  const parsed = keptParsed.get(id);
+  if (parsed && parsed.revision === revision) return parsed.kept;
+  const kept = parseKept(revision);
+  keptParsed.set(id, { revision, kept });
   return kept;
 }
+function forgetKept(scope: string, draftKey: string) {
+  try {
+    clearView(scope, keptViewKey(draftKey));
+    return true;
+  } catch {
+    return false;
+  }
+}
 function keepQuestions(
-  session: ComposerSession,
-  key: string,
+  scope: string,
+  draftKey: string,
   change: (kept: readonly KeptQuestion[]) => readonly KeptQuestion[],
 ) {
-  const kept = keptFor(session);
-  const next = change(kept.byKey.get(key) ?? noKept);
-  if (next.length) kept.byKey.set(key, next);
-  else kept.byKey.delete(key);
-  for (const listener of kept.listeners) listener();
+  const next = change(keptAt(scope, draftKey));
+  const id = `${scope}\n${draftKey}`;
+  const saved = next.length
+    ? writeView(scope, keptViewKey(draftKey), next)
+    : forgetKept(scope, draftKey);
+  // What storage refused stays here, over whatever it still holds.
+  if (saved) keptUnsaved.delete(id);
+  else keptUnsaved.set(id, next);
+  for (const listener of keptListeners) listener();
 }
 /** A saved draft with nothing in it, like the one a send leaves. */
 export function blankDraft(raw: string) {
@@ -3442,18 +3494,31 @@ function Composer({
   }
   const keptQuestion = useSyncExternalStore(
     (listener) => {
-      const { listeners } = keptFor(session);
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+      keptListeners.add(listener);
+      const stop = subscribeView(scope, listener, keptViewKey(draftKey));
+      return () => {
+        keptListeners.delete(listener);
+        stop();
+      };
     },
-    () => keptFor(session).byKey.get(recoveryKey) ?? noKept,
+    () => keptAt(scope, draftKey),
   );
   const dropQuestion = (id: string) =>
-    keepQuestions(session, recoveryKey, (kept) =>
+    keepQuestions(scope, draftKey, (kept) =>
       kept.filter((item) => item.id !== id),
     );
+  // Only once the draft has settled: while a send's cleanup, a save or a
+  // conflict is unresolved, the draft is not this composer's to rewrite.
+  const restoreBlocked =
+    editingDisabled || conflict || storageFailed || sendPending;
   // Only into a draft with nothing in it: whatever is there is never replaced.
   function restoreQuestion(item: KeptQuestion) {
+    if (restoreBlocked) {
+      setError(
+        "Wait for this draft to finish saving, then put the question back.",
+      );
+      return;
+    }
     if (
       !blankDraft(JSON.stringify(valueRef.current)) ||
       attachments.items.length
@@ -3468,8 +3533,16 @@ function Composer({
     input.current?.reset(item.draft);
     completion.invalidate();
     input.current?.focus();
-    setError(undefined);
-    dropQuestion(item.id);
+    // The model and effort chosen for it come back with it.
+    if (!stickyPicks) setPicks(item.picks ?? {});
+    // It leaves the kept list only once the draft holds it on this device.
+    if (viewRevision(scope, draftKey) === JSON.stringify(valueRef.current)) {
+      setError(undefined);
+      dropQuestion(item.id);
+    } else
+      setError(
+        "Couldn’t save the draft on this device. The question stays kept below.",
+      );
   }
   async function send(human = false) {
     if (
@@ -3901,40 +3974,43 @@ function Composer({
         ) {
           const guests = guestKeys(here);
           const known = session.profiles.snapshot();
-          const agentsHere = captured.recipients.flatMap(
-            (person): UnheardAgent[] => {
-              const profile = known.get(person.pubkey);
-              if (!profile?.isAgent) return [];
-              const reason = guests.has(person.pubkey)
-                ? "viewing-only"
-                : here.members?.includes(person.pubkey)
-                  ? undefined
-                  : "not-in-channel";
-              return reason
-                ? [
-                    {
-                      pubkey: person.pubkey,
-                      name: person.name,
-                      reason,
-                      // The signature-checked owner: `ownerPubkey` is only
-                      // what the profile claims.
-                      own:
-                        !!session.viewer &&
-                        session.profiles.owner?.(person.pubkey) ===
-                          session.viewer,
-                    },
-                  ]
-                : [];
-            },
-          );
+          // One entry per person, however often the text tags them.
+          const people = [
+            ...new Map(
+              captured.recipients.map((person) => [person.pubkey, person]),
+            ).values(),
+          ];
+          const agentsHere = people.flatMap((person): UnheardAgent[] => {
+            const profile = known.get(person.pubkey);
+            if (!profile?.isAgent) return [];
+            const reason = guests.has(person.pubkey)
+              ? "viewing-only"
+              : here.members?.includes(person.pubkey)
+                ? undefined
+                : "not-in-channel";
+            return reason
+              ? [
+                  {
+                    pubkey: person.pubkey,
+                    name: person.name,
+                    reason,
+                    // The signature-checked owner: `ownerPubkey` is only
+                    // what the profile claims.
+                    own:
+                      !!session.viewer &&
+                      session.profiles.owner?.(person.pubkey) ===
+                        session.viewer,
+                  },
+                ]
+              : [];
+          });
           // A draft addressed only to your own such agent can make it a
           // member first, when you may, or ask it in a Solo chat; that offer
           // also adds it from outside, in place of §7's Invite. Someone
           // else's agent is its owner's call: it keeps today's flow (the
           // chooser label, then §7 for outside people).
           const [agent] = agentsHere;
-          const single =
-            agentsHere.length === 1 && captured.recipients.length === 1;
+          const single = agentsHere.length === 1 && people.length === 1;
           // Your agent from another community joins through §7's bring
           // prompt instead, which also sets it up here; until then no Solo
           // chat here could reach it.
@@ -4162,12 +4238,13 @@ function Composer({
                   // The draft holds something newer, so the question can't go
                   // back there. It is kept beside that draft, not only in this
                   // notice, until it is put back, copied or discarded.
-                  keepQuestions(session, recoveryKey, (kept) => [
+                  keepQuestions(scope, draftKey, (kept) => [
                     ...kept,
                     {
                       id: crypto.randomUUID(),
                       agent: agent.name,
                       draft: captured,
+                      picks: capturedPicks,
                     },
                   ]);
                   notify(failed, "error", {
@@ -5597,7 +5674,11 @@ function Composer({
                   Your question to {item.agent} wasn’t sent, and isn’t in this
                   draft: “{composerMarkdown(item.draft, { authored: true })}”
                 </p>
-                <Button type="button" onClick={() => restoreQuestion(item)}>
+                <Button
+                  type="button"
+                  disabled={restoreBlocked}
+                  onClick={() => restoreQuestion(item)}
+                >
                   Put back in draft
                 </Button>
                 <Button
