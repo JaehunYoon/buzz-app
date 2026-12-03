@@ -30,6 +30,7 @@ import {
   useDetailsDisplayPreference,
 } from "../features/messages/details-preference";
 import {
+  followUpBehaviorDescription,
   useFollowUpBehaviorPreference,
   setFollowUpBehaviorPreference,
 } from "../features/messages/follow-up-preference";
@@ -466,7 +467,7 @@ export function AppearanceSettings({
             />
             <PreferenceRow
               title="Follow-up behavior"
-              subtitle="In Solo and your agent DMs, send follow-ups immediately or queue them until the agent finishes its previous response."
+              subtitle={followUpBehaviorDescription()}
               trailing={
                 <Select
                   variant="compact"

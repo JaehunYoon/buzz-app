@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { DeviceSetting } from "../../shared/device-settings";
+import { followUpRelease } from "./follow-up-release";
 
 export type FollowUpBehavior = "immediate" | "queue";
 const preferenceKey = "buzz-follow-up-behavior.v1";
@@ -50,11 +51,20 @@ export function setFollowUpBehaviorPreference(value: FollowUpBehavior): void {
   window.dispatchEvent(new Event(changedEvent));
 }
 
+/** Where Follow-up behavior applies in this build: Solo chats, and your own
+ * agents' DMs only once queued DMs ship. */
+export function followUpBehaviorDescription() {
+  return followUpRelease.agentDmQueue
+    ? "In Solo and your agent DMs, send follow-ups immediately or queue them until the agent finishes its previous response."
+    : "In Solo chats, send follow-ups immediately or queue them until the agent finishes its previous response.";
+}
+
 /** Solo follow-up behavior as a device setting. */
 export const followUpBehaviorSetting: DeviceSetting = {
   key: "conversations.follow_up_behavior",
-  description:
-    "In Solo and your agent DMs, send follow-ups immediately or queue them until the agent finishes its previous response.",
+  get description() {
+    return followUpBehaviorDescription();
+  },
   schema: { type: "string", enum: ["immediate", "queue"] },
   read: () => ({
     value: followUpBehaviorPreference(),

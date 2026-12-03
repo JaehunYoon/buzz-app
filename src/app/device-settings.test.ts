@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { createAppearance } from "../shared/theme/service";
+import { followUpRelease } from "../features/messages/follow-up-release";
 import { deviceSettings } from "./device-settings";
 
 afterEach(() => {
@@ -191,5 +192,25 @@ it("changes the message and agent preferences through their own setters", () => 
   ])
     expect(set(settings, key, settings.get(key).value).saved).toBe(true);
   for (const event of events) window.removeEventListener(event, changed);
+  appearance.dispose();
+});
+
+it("describes Follow-up behavior only where this build queues follow-ups", () => {
+  const appearance = createAppearance(window);
+  const settings = deviceSettings(appearance);
+  const described = () =>
+    settings.get("conversations.follow_up_behavior").description;
+  // As this build ships, an agent's DM sends at once even with Queue chosen.
+  expect(described()).toBe(
+    "In Solo chats, send follow-ups immediately or queue them until the agent finishes its previous response.",
+  );
+  followUpRelease.agentDmQueue = true;
+  try {
+    expect(described()).toBe(
+      "In Solo and your agent DMs, send follow-ups immediately or queue them until the agent finishes its previous response.",
+    );
+  } finally {
+    followUpRelease.agentDmQueue = false;
+  }
   appearance.dispose();
 });
