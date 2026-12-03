@@ -32,7 +32,7 @@ export function useBestieConversation(session: RelaySession | undefined) {
 }
 
 /**
- * A one-shot ask, from the dock, to put the cursor in the Bestie conversation
+ * A one-shot ask, from Go to Plugins, to put the cursor in the Bestie conversation
  * composer once this exact open lands. Bestie consumes it only while every
  * check still holds, and the composer checks again right before focusing.
  */

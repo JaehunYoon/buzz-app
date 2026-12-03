@@ -179,6 +179,11 @@ function armCancellation(expected: (target: Element) => boolean) {
     /** The person acted after the press; running out of time is not acting. */
     moved: () => moved,
     dispose,
+    /** The view that made the press is gone: it never takes focus. */
+    retire() {
+      cancel();
+      dispose();
+    },
   };
 }
 
@@ -236,6 +241,35 @@ export function usePluginKeys({
   const latest = useRef({ pages, onSelect, navigation, reveal });
   latest.current = { pages, onSelect, navigation, reveal };
 
+  // Presses still waiting on a frame, an open or Bestie. When the shell goes,
+  // each lets go of its listeners and timer and never takes focus.
+  const mounted = useRef(true);
+  const live = useRef(new Set<() => void>());
+  const track = (retire: () => void) => {
+    live.current.add(retire);
+    return () => live.current.delete(retire);
+  };
+  const arm = (expected: (target: Element) => boolean) => {
+    const press = armCancellation(expected);
+    const untrack = track(press.retire);
+    return {
+      ...press,
+      dispose() {
+        untrack();
+        press.dispose();
+      },
+    };
+  };
+  useEffect(() => {
+    mounted.current = true;
+    const presses = live.current;
+    return () => {
+      mounted.current = false;
+      for (const retire of [...presses]) retire();
+      presses.clear();
+    };
+  }, []);
+
   // The shell's Bestie DM, read at the press for the composer handoff.
   const conversation = useContext(BestieConversationContext);
   const bestieConversation = useRef(conversation);
@@ -260,20 +294,30 @@ export function usePluginKeys({
     ) {
       const list = pluginList();
       const pending = shown.pending;
-      if (pending?.stale() || (!list && frames <= 0)) {
+      if (!mounted.current || pending?.stale() || (!list && frames <= 0)) {
         pending?.dispose();
         return;
       }
       if (!list) {
         // A hidden sidebar is shown first, then a collapsed Plugins card is
         // expanded; the rows arrive a frame or two after each.
-        shown.pending ??= armPending(communities, (event) => {
-          // The drawer this press opened goes, and the field keeps the
-          // release.
-          held.current = event.code;
-          shown.restore?.();
-          shown.restore = undefined;
-        });
+        if (!shown.pending) {
+          const armed = armPending(communities, (event) => {
+            // The drawer this press opened goes, and the field keeps the
+            // release.
+            held.current = event.code;
+            shown.restore?.();
+            shown.restore = undefined;
+          });
+          const untrack = track(armed.dispose);
+          shown.pending = {
+            ...armed,
+            dispose() {
+              untrack();
+              armed.dispose();
+            },
+          };
+        }
         const control = collapsedControl();
         if (control) {
           if (!shown.expanded) {
@@ -329,7 +373,7 @@ export function usePluginKeys({
         const composer = (target: Element) =>
           target === mainContent() ||
           (target.matches("textarea") && !!mainContent()?.contains(target));
-        const press = armCancellation(composer);
+        const press = arm(composer);
         const expires = performance.now() + PRESS_LIFETIME_MS;
         const result = onSelect(BESTIE_PAGE, {
           focus: "preserve",
@@ -362,11 +406,19 @@ export function usePluginKeys({
                 cancelled: press.cancelled,
                 expires,
               };
-              const stop = bestieFocusRequests.subscribe(() => {
+              const unsubscribe = bestieFocusRequests.subscribe(() => {
                 if (bestieFocusRequests.snapshot() === request) return;
                 stop();
                 fallback();
               });
+              const untrack = track(() => {
+                unsubscribe();
+                press.retire();
+              });
+              const stop = () => {
+                untrack();
+                unsubscribe();
+              };
               bestieFocusRequests.post(request);
             });
           },
@@ -374,9 +426,7 @@ export function usePluginKeys({
         if (!result) press.dispose();
         return;
       }
-      const press = armCancellation(
-        (target) => !!mainContent()?.contains(target),
-      );
+      const press = arm((target) => !!mainContent()?.contains(target));
       const result = onSelect(key, {
         focus: "content",
         onAttempt: ({ attempt, result }) => {
@@ -455,8 +505,9 @@ export function usePluginKeys({
           actions.current?.enter(document.activeElement);
         },
       },
-      // Ctrl+D is new in this version: off macOS, a shortcut someone already
-      // saved on it keeps it, and Go to Plugins is unbound until given a key.
+      // ⌘D (Ctrl+D off macOS) is new in this version: a shortcut someone
+      // already saved on it keeps it, and Go to Plugins is unbound until given
+      // a key.
       { yields: true },
     );
   }, [shortcuts, desktop, platform]);

@@ -614,7 +614,7 @@ export function BestieConversation({
     window.addEventListener("buzz:close-all-tabs", close);
     return () => window.removeEventListener("buzz:close-all-tabs", close);
   });
-  // The dock's ⌘D ⌘D puts the cursor in this conversation's composer, only for
+  // Go to Plugins' ⌘D ⌘D puts the cursor in this conversation's composer, only for
   // the exact open it made and while nothing has moved since the press.
   const focusRequest = useSyncExternalStore(
     bestieFocusRequests.subscribe,

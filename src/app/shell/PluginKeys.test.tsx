@@ -210,7 +210,7 @@ function setup({
       </>
     );
   }
-  render(
+  const { unmount } = render(
     <BestieConversationContext value={conversation}>
       <Harness />
     </BestieConversationContext>,
@@ -227,6 +227,7 @@ function setup({
     allPlugins,
     row,
     draft,
+    unmount,
     main: () => document.getElementById("main-content"),
     composer: () => screen.getByRole("textbox", { name: "Bestie composer" }),
     supersede: () => {
@@ -850,8 +851,16 @@ it("browser builds register nothing", () => {
   expect(onSelect).not.toHaveBeenCalled();
 });
 
-it("off Apple, a shortcut saved on Ctrl+D before this version keeps it", () => {
-  const { shortcuts, bindings, draft } = setup();
+it.each([
+  ["off Apple, a shortcut saved on Ctrl+D", "Linux x86_64", { ctrlKey: true }],
+  [
+    "on a Mac, a shortcut saved on ⌘D",
+    "MacIntel",
+    { ctrlKey: false, metaKey: true },
+  ],
+])("%s before this version keeps it", (_, platform, chord) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  const { shortcuts, bindings, draft } = setup({ platform });
   const focusComposer = vi.fn();
   act(() => {
     shortcuts.registerHost({
@@ -865,7 +874,7 @@ it("off Apple, a shortcut saved on Ctrl+D before this version keeps it", () => {
     bindings.set("focus-composer", { key: "d", mod: true });
   });
   draft.focus();
-  ctrlD();
+  ctrlD(chord);
   expect(focusComposer).toHaveBeenCalledTimes(1);
   expect(draft).toHaveFocus();
   expect(shortcuts.resolved().get(GO_TO_PLUGINS)?.effective).toEqual([]);
@@ -882,4 +891,66 @@ it("off Apple, a terminal keeps Ctrl+D", () => {
   field.focus();
   expect(ctrlD().defaultPrevented).toBe(false);
   expect(field).toHaveFocus();
+});
+
+/** Window and document listeners added since the call and not removed. */
+const watchListeners = () => {
+  const live = new Set<string>();
+  const ids = new Map<unknown, number>();
+  const id = (listener: unknown) => {
+    if (!ids.has(listener)) ids.set(listener, ids.size);
+    return ids.get(listener);
+  };
+  const capture = (options: unknown) =>
+    typeof options === "boolean"
+      ? options
+      : !!(options as { capture?: boolean })?.capture;
+  for (const target of [window, document]) {
+    const name = target === window ? "window" : "document";
+    const add = target.addEventListener.bind(target);
+    const remove = target.removeEventListener.bind(target);
+    vi.spyOn(target, "addEventListener").mockImplementation(
+      (type, listener, options) => {
+        live.add(`${name} ${type} ${id(listener)} ${capture(options)}`);
+        add(type, listener, options);
+      },
+    );
+    vi.spyOn(target, "removeEventListener").mockImplementation(
+      (type, listener, options) => {
+        live.delete(`${name} ${type} ${id(listener)} ${capture(options)}`);
+        remove(type, listener, options);
+      },
+    );
+  }
+  return () => [...live];
+};
+
+it("a press waiting on its open lets go when the shell unmounts, and focus stays where the new view leaves it", async () => {
+  vi.useFakeTimers();
+  const env = setup();
+  env.draft.focus();
+  ctrlD();
+  const leaked = watchListeners();
+  press("2");
+  expect(leaked()).not.toEqual([]);
+  env.unmount();
+  expect(leaked()).toEqual([]);
+  // The new view puts focus nowhere in particular.
+  render(<main id="main-content" tabIndex={-1} />);
+  await env.opens[0]?.settle({ status: "opened" });
+  await act(async () => vi.advanceTimersByTime(5000));
+  expect(document.body).toHaveFocus();
+});
+
+it("a press waiting for a collapsed card lets go when the shell unmounts and shows nothing after", async () => {
+  const env = setup({ collapsed: true });
+  env.draft.focus();
+  const leaked = watchListeners();
+  ctrlD();
+  expect(leaked()).not.toEqual([]);
+  env.unmount();
+  expect(leaked()).toEqual([]);
+  await frames(4);
+  expect(env.reveal).not.toHaveBeenCalled();
+  expect(env.onSelect).not.toHaveBeenCalled();
 });
