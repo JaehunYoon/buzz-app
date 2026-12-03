@@ -139,6 +139,9 @@ const legacyRoom = new URLSearchParams(location.search).has("legacyRoom");
 const roomTranscript = new URLSearchParams(location.search).has(
   "roomTranscript",
 );
+let roomMetadataReady = !new URLSearchParams(location.search).has("coldRoom");
+let finishRoomLookup: (() => void) | undefined;
+const channelListeners = new Set<() => void>();
 const roomCard = {
   id: "9".repeat(64),
   pubkey: viewer,
@@ -251,10 +254,28 @@ const session = {
   channels: {
     ...store.session.channels,
     list: () => channelList,
+    subscribeList(listener: () => void) {
+      const stop = store.session.channels.subscribeList(listener);
+      channelListeners.add(listener);
+      return () => {
+        stop();
+        channelListeners.delete(listener);
+      };
+    },
     get: (id: string) =>
-      id === roomId
+      id === roomId && roomMetadataReady
         ? { ...room, ...(endedAt ? { archived: true as const } : {}) }
         : channelList.channels.find((c) => c.id === id),
+    refer(id: string) {
+      if (id === roomId && !roomMetadataReady)
+        finishRoomLookup = () => {
+          roomMetadataReady = true;
+          for (const listener of channelListeners) listener();
+        };
+      return () => {
+        finishRoomLookup = undefined;
+      };
+    },
     resolve: async () => {},
     ensure: () => {},
     window: (id: string) =>
@@ -574,6 +595,7 @@ declare global {
     huddleFixture: {
       stats: typeof stats;
       connect(): void;
+      recoverRoomLookup(): void;
       request(room?: string): void;
       holdUpload(): void;
       releaseUpload(): void;
@@ -599,6 +621,7 @@ window.huddleFixture = {
   },
   stats,
   connect: () => connect(),
+  recoverRoomLookup: () => finishRoomLookup?.(),
   request: (room = roomId) => {
     lifecycleRoom = room;
     // A newly simulated call starts now, after the request watcher activated.

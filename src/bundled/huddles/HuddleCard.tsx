@@ -67,15 +67,6 @@ export function HuddleCard({
     roomMetadata,
     roomMetadata,
   );
-  const canOpenDiscussion = !!open;
-  useEffect(() => {
-    if (!room || !canOpenDiscussion || transcription) return;
-    const controller = new AbortController();
-    void channels
-      .resolve?.([room], { signal: controller.signal })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [channels, room, canOpenDiscussion, transcription]);
   const current =
     call.room === room &&
     call.destination?.scope === connection.scope &&
@@ -116,6 +107,13 @@ export function HuddleCard({
   const active =
     !ended && start <= now && (current || (loaded && now - start < 3600));
   const finished = ended || (loaded && !active);
+  const lookupRoom =
+    !!open &&
+    !transcription &&
+    (active || (finished && message.huddle?.threaded === true));
+  useEffect(() => {
+    if (room && lookupRoom) return channels.refer?.(room);
+  }, [channels, room, lookupRoom]);
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(

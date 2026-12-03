@@ -994,12 +994,13 @@ test("the originating card opens a dedicated Huddle channel without joining audi
   page,
 }) => {
   await page.goto(
-    `${origin}/tests/fixtures/huddles.html?chrome&roomTranscript`,
+    `${origin}/tests/fixtures/huddles.html?chrome&roomTranscript&coldRoom`,
   );
-  await page
-    .getByRole("region", { name: "Conversation", exact: true })
-    .getByRole("button", { name: "View chat", exact: true })
-    .click();
+  const card = page.getByRole("region", { name: "Huddle", exact: true });
+  await expect(card.getByRole("button", { name: "Join" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "View chat" })).toHaveCount(0);
+  await page.evaluate(() => window.huddleFixture.recoverRoomLookup());
+  await card.getByRole("button", { name: "View chat", exact: true }).click();
   await expect(
     page
       .getByRole("complementary", { name: "Saved Huddle conversation" })
