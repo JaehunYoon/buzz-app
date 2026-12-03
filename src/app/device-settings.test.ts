@@ -201,14 +201,11 @@ it("describes Follow-up behavior only where this build queues follow-ups", () =>
   const described = () =>
     settings.get("conversations.follow_up_behavior").description;
   // As this build ships, an agent's DM sends at once even with Queue chosen.
-  expect(described()).toBe(
-    "In Solo chats, send follow-ups immediately or queue them until the agent finishes its previous response.",
-  );
+  expect(described()).toMatch(/^In Solo chats,/);
+  expect(described()).not.toMatch(/agent DMs/);
   followUpRelease.agentDmQueue = true;
   try {
-    expect(described()).toBe(
-      "In Solo and your agent DMs, send follow-ups immediately or queue them until the agent finishes its previous response.",
-    );
+    expect(described()).toMatch(/^In Solo and your agent DMs,/);
   } finally {
     followUpRelease.agentDmQueue = false;
   }

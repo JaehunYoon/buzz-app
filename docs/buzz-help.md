@@ -180,8 +180,9 @@ if that desktop app is up and running.
   set to **Queue**, a message you send in a Solo chat while its agent is
   working waits in line and goes out when the agent finishes. **Send now**
   sends one queued message at once, and **Remove** cancels it. **Stop** ends
-  the agent's current response but leaves queued messages in line, so the next
-  one goes out when that response ends: remove any you no longer want sent.
+  the agent's current response but leaves queued messages in line, and the
+  next one goes out as soon as that response ends. Remove any you no longer
+  want sent before you press **Stop**.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
