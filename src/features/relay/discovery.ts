@@ -29,6 +29,7 @@ const noMembers: readonly string[] = Object.freeze([]);
 
 /** Distinct valid member keys of a signed roster, optionally with one role. */
 function rosterKeys(roster: RelayEvent, role?: string): readonly string[] {
+  // biome-ignore lint/plugin: signed roster members stay frozen in production; frozen arrays count as stable
   return Object.freeze(
     [
       ...new Set(

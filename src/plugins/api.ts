@@ -67,6 +67,14 @@ export type PluginManifest = Readonly<{
         sha256: string;
         siblings?: readonly Readonly<{ name: string; sha256: string }>[];
       }>;
+      /** Run a copy Buzz installs per version, as `<dir>/<version>/<entry>`,
+       * downloaded only from `networkOrigins`. Honored only in a bundled
+       * plugin. */
+      managed?: Readonly<{
+        dir: string;
+        entry?: string;
+        envPresence?: readonly string[];
+      }>;
     }>[];
     /** The plugin may serve MCP with `host.serveMcp`, including tools for
      * commands bound to an Attention source run. */

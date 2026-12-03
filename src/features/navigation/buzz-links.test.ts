@@ -393,6 +393,18 @@ it("parses plugin page links into a plugin target bound to the receiving communi
     scope,
   });
 });
+it("sends a link to a retired plugin id to the bundled plugin that replaced it", () => {
+  expect(
+    parseBuzzLink(
+      "buzz://plugin?id=xyz.block.community-marketplace&page=marketplace&route.slug=counter",
+    ),
+  ).toEqual({
+    format: "plugin",
+    pluginId: "buzz.community-marketplace",
+    pageId: "marketplace",
+    params: { slug: "counter" },
+  });
+});
 it("treats a plugin link that only overflows once scoped as unopenable", () => {
   const params = (last: number) =>
     [...Array(7)].map((_, i) => `&route.p${i}=${"a".repeat(1024)}`).join("") +

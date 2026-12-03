@@ -1974,6 +1974,8 @@ export function EditableInput({
       if (!accept) return;
       const { tokens, draft } = projection();
       const tr = editor.state.tr;
+      let from = -1;
+      let last = -1;
       let count = draft.recipients.length;
       // Later tokens first: earlier positions stay valid, and each boundary
       // check sees the text that now follows the token.
@@ -2006,9 +2008,21 @@ export function EditableInput({
             token.node.marks,
           ),
         );
+        from = token.from;
+        if (last < 0) last = token.to;
         count++;
       }
-      if (tr.docChanged) editor.dispatch(tr);
+      if (from < 0) return;
+      // Redo puts the caret at the end of the event's last step, so promote
+      // in one step that reaches the caret, as a plain paste's step does.
+      const to = Math.max(last, editor.state.selection.to);
+      editor.dispatch(
+        editor.state.tr.replace(
+          from,
+          to,
+          tr.doc.slice(from, tr.mapping.map(to)),
+        ),
+      );
     };
     const historyCommand = (forward: boolean) => {
       if (!editable() || composing.current || editor.composing) return;
@@ -2360,6 +2374,10 @@ export function EditableInput({
               dom,
               ignoreMutation: (mutation) => mutation.type !== "selection",
               stopEvent(event) {
+                // ProseMirror's own pointer selection would select the whole
+                // table. Leave presses to the browser, so a drag selects cell
+                // text for copy and cut, and a click still selects the table.
+                if (event.type === "mousedown") return true;
                 if (
                   !(event instanceof KeyboardEvent) ||
                   event.type !== "keydown" ||

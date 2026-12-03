@@ -319,6 +319,12 @@ import TablerPlayIcon from "@tabler/icons-react/dist/esm/icons/IconPlayerPlay.mj
 export const PlayIcon = defineIcon("tabler", TablerPlayIcon);
 import TablerPlugIcon from "@tabler/icons-react/dist/esm/icons/IconPlug.mjs";
 export const PlugIcon = defineIcon("tabler", TablerPlugIcon);
+import TablerPuzzleIcon from "@tabler/icons-react/dist/esm/icons/IconPuzzle.mjs";
+export const PuzzleIcon = defineIcon("tabler", TablerPuzzleIcon);
+import TablerGripVerticalIcon from "@tabler/icons-react/dist/esm/icons/IconGripVertical.mjs";
+export const GripVerticalIcon = defineIcon("tabler", TablerGripVerticalIcon);
+import TablerPinFilledIcon from "@tabler/icons-react/dist/esm/icons/IconPinnedFilled.mjs";
+export const PinFilledIcon = defineIcon("tabler", TablerPinFilledIcon);
 import TablerPlusIcon from "@tabler/icons-react/dist/esm/icons/IconPlus.mjs";
 export const PlusIcon = defineIcon("tabler", TablerPlusIcon);
 import TablerPresentationIcon from "@tabler/icons-react/dist/esm/icons/IconPresentation.mjs";
@@ -343,6 +349,8 @@ import TablerSidebarIcon from "@tabler/icons-react/dist/esm/icons/IconLayoutSide
 export const SidebarIcon = defineIcon("tabler", TablerSidebarIcon);
 import TablerSidebarRightIcon from "@tabler/icons-react/dist/esm/icons/IconLayoutSidebarRight.mjs";
 export const SidebarRightIcon = defineIcon("tabler", TablerSidebarRightIcon);
+import TablerSidebarBottomIcon from "@tabler/icons-react/dist/esm/icons/IconLayoutBottombar.mjs";
+export const SidebarBottomIcon = defineIcon("tabler", TablerSidebarBottomIcon);
 import TablerSlackLogoIcon from "@tabler/icons-react/dist/esm/icons/IconBrandSlack.mjs";
 export const SlackLogoIcon = defineIcon("tabler", TablerSlackLogoIcon);
 import TablerSmileyIcon from "@tabler/icons-react/dist/esm/icons/IconMoodSmile.mjs";

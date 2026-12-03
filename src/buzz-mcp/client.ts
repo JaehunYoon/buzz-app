@@ -164,6 +164,13 @@ export interface BuzzClient {
   /** The relay's NIP-11 self key as the app host knows it: `null` when the
    * relay advertises none; absent when the host can't tell. */
   readonly signingAuthority?: string | null;
+  /** Whether the relay advertises `buzz-search-from` (supporting `search_from`
+   * on search queries): `false` when known not supported, `true` when
+   * supported, `undefined` when unknown. */
+  readonly searchFrom?: boolean | undefined;
+  /** Without `searchFrom`: learns whether the relay advertises
+   * `buzz-search-from` from NIP-11 when a people-only search first needs it. */
+  readonly searchFromLookup?: (signal?: AbortSignal) => Promise<boolean>;
   /** The posting session's context size: the tokens of its last model call;
    * undefined when unknown. Each message it posts carries it. */
   contextTokens?(): number | undefined;
@@ -198,8 +205,9 @@ export interface BuzzClient {
   gitAuth?(owner: string, repo: string): Promise<GitAuth>;
   /** A local file's bytes, for tools that take a `path`. */
   read(path: string): Promise<Uint8Array>;
-  /** The agent's memory entries, decrypted; only entry `slug` when given. */
-  memories(slug?: string): Promise<Memories>;
+  /** The agent's memory entries, decrypted; only entry `slug` when given.
+   * `strong` reads from the writer, for a check before or after a write. */
+  memories(slug?: string, strong?: boolean): Promise<Memories>;
   /** Writes entry `slug`, newer than the one it replaces (`after`, or 0);
    * a `null` body deletes it. */
   remember(slug: string, body: string | null, after: number): Promise<void>;

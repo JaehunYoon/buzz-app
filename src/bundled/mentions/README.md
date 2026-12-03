@@ -96,6 +96,9 @@ same rule before its chat is listed: its reserved id stands for a Solo chat
 holding only the viewer. The Solo toolbar's agent menu picks agents only and
 MUST NOT search the directory. Other Solo chat composers, such as media
 comments and edits, do not invite agents and offer the members only.
+A New message's composer follows the DM rule before its DM is listed: its
+reserved id stands for a DM whose members are the chosen recipients, so it
+offers them and item 4, and anyone else named is a reference.
 Archived or read-only channels have
 no choices. Clients MUST exclude invalid keys and identities known to be
 archived, except the viewer's own key: a user always sees themself. Unknown

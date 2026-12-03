@@ -42,6 +42,7 @@ import {
   type ReadShortcut,
 } from "./ChannelsPage";
 import { SoloWorkspaces } from "./SoloWorkspaces";
+import { forgetSoloModelPicks } from "../../features/messages/solo-model-picks";
 import type { RelaySession } from "../../features/relay/session";
 import type { RegisteredSidebarRows } from "../../features/channel-navigation/sidebar-rows-service";
 import type { ReadTarget } from "../../features/relay/read-state-model";
@@ -64,6 +65,7 @@ const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  forgetSoloModelPicks();
   for (const owner of owners.splice(0)) owner.dispose();
   vi.unstubAllGlobals();
 });
@@ -1859,7 +1861,11 @@ it("names the owner in the header and marks the sidebar row Shared", async () =>
     name: "Share access to Planning, Teammate’s chat",
   });
   expect(header).toHaveTextContent("Planning");
-  expect(header).toHaveAttribute("title", "Teammate’s chat");
+  await user.hover(header);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Teammate’s chat",
+  );
+  await user.unhover(header);
   // The mark is not a control; sharing opens from the header or row menu.
   expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Shared" })).toBeNull();

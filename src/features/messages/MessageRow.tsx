@@ -112,7 +112,8 @@ import {
 } from "../relay/message-content";
 import styles from "./Messages.module.css";
 import { LinkPreviews } from "./LinkPreviews";
-import { previewLinks } from "./preview-links";
+import { LinkDismissalScope } from "./LinkDismissalScope";
+import { previewCards } from "./preview-links";
 import { usesLargeEmojiPresentation } from "./emoji-size";
 import { MessageReactionControls, MessageReactions } from "./MessageReactions";
 
@@ -122,6 +123,7 @@ import {
 } from "./MessageManagement";
 import { MessageActionBar } from "./MessageActionBar";
 import { useForwardMessage } from "./ForwardMessage";
+import { useReplyHold } from "./reply-hold";
 import {
   FlagIcon,
   ListBulletsIcon,
@@ -645,32 +647,26 @@ function MessageRowContent({
   }, []);
   const active = useConversationPresentation();
   const forward = useForwardMessage();
+  const replyHeld = useReplyHold().held;
   const [reporting, setReporting] = useState<"open" | "sent">();
-  const registeredActions = useSyncExternalStore(
-    extensions?.actions?.subscribe ?? noSubscribe,
-    extensions?.actions?.snapshot ?? noActions,
-    extensions?.actions?.snapshot ?? noActions,
-  );
-  const actions = session
-    ? registeredActions.filter((action) => {
-        try {
-          return action.matches(row, session);
-        } catch {
-          return false; // A broken optional action leaves the menu usable.
-        }
-      })
-    : [];
   // The instance, not its key: a reinstalled plugin must not reopen a dialog.
   const [openAction, setOpenAction] = useState<{
-    action: (typeof actions)[number];
+    action: RowAction;
     session: RelaySession;
     messageId: string;
   }>();
+  const openedAction = openAction?.action;
+  const [stillOpen] = useRowActions(
+    openedAction && extensions?.actions,
+    row,
+    session,
+    (action) => action === openedAction,
+  );
   const opened =
     openAction &&
     openAction.session === session &&
     openAction.messageId === row.id &&
-    actions.includes(openAction.action)
+    stillOpen === openAction.action
       ? openAction.action
       : undefined;
   useEffect(() => {
@@ -744,7 +740,7 @@ function MessageRowContent({
       </MenuItem>
     </>
   );
-  const activateAction = (action: (typeof actions)[number]) => {
+  const activateAction = (action: RowAction) => {
     if (
       !session ||
       !active ||
@@ -758,10 +754,15 @@ function MessageRowContent({
       // A failed matcher makes this action unavailable.
     }
   };
-  const actionItems = (contextMenu: boolean) =>
-    actions
-      .filter((action) => action.placement !== "toolbar" || contextMenu)
-      .map((action) =>
+  // Each part that shows actions reads them itself, so a plugin that
+  // re-registers an action renders only the parts that show it.
+  const actionItems = (contextMenu: boolean) => (
+    <RowActions
+      registry={extensions?.actions}
+      row={row}
+      session={session}
+      select={(action) => action.placement !== "toolbar" || contextMenu}
+      render={(action) =>
         action.placement === "menu" && session && extensions?.actions ? (
           <ContributionBoundary key={contributionKey(action)} fallback={null}>
             {/* A list's shared menu renders this outside the row's provider. */}
@@ -792,8 +793,10 @@ function MessageRowContent({
             )}
             {action.title}
           </MenuItem>
-        ),
-      );
+        )
+      }
+    />
+  );
   // A message renderer may draw some attachments itself. Its claims count only
   // while its card is mounted, and they return to the host list while its
   // fallback shows. A remounted card starts healthy and claims again.
@@ -814,10 +817,10 @@ function MessageRowContent({
     (!messageRenderer || messageRenderer === failedRenderer);
   const editedInBody = markdownBody && !row.forward;
   const linkPreviewRegistry = extensions?.linkPreviews;
-  const previewUrls = useMemo(
+  const previewed = useMemo(
     () =>
       linkPreviewRegistry && markdownBody && !row.agentEnvelope
-        ? previewLinks(
+        ? previewCards(
             displayRow.content,
             row.attachments.map((attachment) => attachment.url),
           )
@@ -983,19 +986,21 @@ function MessageRowContent({
         }
       />
     ) : (
-      <MessageMarkdown
-        directory={directory}
-        session={references}
-        scope={scope}
-        row={displayRow}
-        extensions={extensions}
-        media={media}
-        onOpenLink={openLink}
-        canOpenLink={canOpenLink}
-        participantProfiles={participantProfiles}
-        largeEmoji={emojiOnly}
-        edited={editedInBody && displayRow.edited}
-      />
+      <LinkDismissalScope row={shown} session={session}>
+        <MessageMarkdown
+          directory={directory}
+          session={references}
+          scope={scope}
+          row={displayRow}
+          extensions={extensions}
+          media={media}
+          onOpenLink={openLink}
+          canOpenLink={canOpenLink}
+          participantProfiles={participantProfiles}
+          largeEmoji={emojiOnly}
+          edited={editedInBody && displayRow.edited}
+        />
+      </LinkDismissalScope>
     ));
   const avatarSize = compactAvatar && !flat ? "small" : "default";
   const authorName = (
@@ -1094,6 +1099,7 @@ function MessageRowContent({
       }
       onSendToChannel={
         session &&
+        !replyHeld &&
         listed &&
         !archived &&
         !readOnly &&
@@ -1112,33 +1118,39 @@ function MessageRowContent({
       copyText={() =>
         messageCopyText(row, directory.profiles, directory.agents)
       }
-      toolbarItems={actions
-        .filter((action) => action.placement === "toolbar")
-        .map((action) => (
-          <IconButton
-            key={contributionKey(action)}
-            hint="helpful"
-            title={action.title}
-            aria-label={action.title}
-            size="sm"
-            icon={
-              action.icon ? (
-                <ContributionBoundary
-                  key={contributionKey(action)}
-                  fallback={null}
-                >
-                  <action.icon />
-                </ContributionBoundary>
-              ) : (
-                <DotsThreeIcon />
-              )
-            }
-            onClick={(event) => {
-              event.currentTarget.focus({ preventScroll: true });
-              activateAction(action);
-            }}
-          />
-        ))}
+      toolbarItems={
+        <RowActions
+          registry={extensions?.actions}
+          row={row}
+          session={session}
+          select={(action) => action.placement === "toolbar"}
+          render={(action) => (
+            <IconButton
+              key={contributionKey(action)}
+              hint="helpful"
+              title={action.title}
+              aria-label={action.title}
+              size="sm"
+              icon={
+                action.icon ? (
+                  <ContributionBoundary
+                    key={contributionKey(action)}
+                    fallback={null}
+                  >
+                    <action.icon />
+                  </ContributionBoundary>
+                ) : (
+                  <DotsThreeIcon />
+                )
+              }
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                activateAction(action);
+              }}
+            />
+          )}
+        />
+      }
       quickControls={
         <>
           {stackPrevious && showTime && !flat && (
@@ -1611,9 +1623,13 @@ function MessageRowContent({
                     </button>
                   </span>
                 )}
-                {session &&
-                  actions.map(
-                    (action) =>
+                {session && (
+                  <RowActions
+                    registry={extensions?.actions}
+                    row={row}
+                    session={session}
+                    select={(action) => !!action.marker}
+                    render={(action) =>
                       action.marker && (
                         <ContributionBoundary
                           key={contributionKey(action)}
@@ -1621,8 +1637,10 @@ function MessageRowContent({
                         >
                           <action.marker message={row} session={session} />
                         </ContributionBoundary>
-                      ),
-                  )}
+                      )
+                    }
+                  />
+                )}
               </div>
             </div>
             {session?.relayAuthor && !row.membership && !row.huddle && (
@@ -1708,14 +1726,16 @@ function MessageRowContent({
                   {reactionsInBubble && !withoutReactions && reactionContent}
                 </div>
               )}
-              {previewUrls.length > 0 && (
-                <LinkPreviews
-                  urls={previewUrls}
-                  messageId={row.id}
-                  registry={linkPreviewRegistry}
-                  onOpenLink={openLink}
-                  settings={extensions?.settings}
-                />
+              {previewed.length > 0 && (
+                <LinkDismissalScope row={shown} session={session}>
+                  <LinkPreviews
+                    links={previewed}
+                    messageId={row.id}
+                    registry={linkPreviewRegistry}
+                    onOpenLink={openLink}
+                    settings={extensions?.settings}
+                  />
+                </LinkDismissalScope>
               )}
               {attachmentContent()}
               {!editedInBody && !editedInBubble && shown.edited && (
@@ -2481,7 +2501,65 @@ function useThreadUnread(
 }
 const noSubscribe = () => () => {};
 const none: readonly never[] = [];
-const noActions = () => none;
+
+type RowAction = ReturnType<
+  NonNullable<ConversationExtensions["actions"]>["snapshot"]
+>[number];
+/** The registered actions that `select` keeps and that match the row, read on
+ * every render as before. A registry change that leaves them as they were
+ * returns the same array, so it renders nothing. */
+function useRowActions(
+  registry: ConversationExtensions["actions"] | undefined,
+  row: ChannelMessage,
+  session: RelaySession | undefined,
+  select: (action: RowAction) => boolean,
+) {
+  const shown = useRef<readonly RowAction[]>(none);
+  // React reads the snapshot during render and again after commit. Reads of
+  // one registry snapshot by this render's closure share one matcher pass;
+  // the next render matches again with its own row and session.
+  let matched: readonly RowAction[] | undefined;
+  const read = () => {
+    const all = registry && session ? registry.snapshot() : none;
+    if (all === matched) return shown.current;
+    matched = all;
+    const next =
+      all !== none && session
+        ? all.filter((action) => {
+            if (!select(action)) return false;
+            try {
+              return action.matches(row, session);
+            } catch {
+              return false; // A broken optional action leaves the menu usable.
+            }
+          })
+        : none;
+    const last = shown.current;
+    if (
+      next.length === last.length &&
+      next.every((action, index) => action === last[index])
+    )
+      return last;
+    shown.current = next;
+    return next;
+  };
+  return useSyncExternalStore(registry?.subscribe ?? noSubscribe, read, read);
+}
+function RowActions({
+  registry,
+  row,
+  session,
+  select,
+  render,
+}: {
+  registry: ConversationExtensions["actions"] | undefined;
+  row: ChannelMessage;
+  session: RelaySession | undefined;
+  select: (action: RowAction) => boolean;
+  render: (action: RowAction) => ReactNode;
+}) {
+  return useRowActions(registry, row, session, select).map(render);
+}
 const noLibrary = () => undefined;
 // A failed player can still report paused false.
 const playingIn = (list: Element) =>

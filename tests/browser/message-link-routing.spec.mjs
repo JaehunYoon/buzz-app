@@ -316,7 +316,7 @@ test("an explicit root link waits for fresh proof when a closed thread has a res
   await expect(row(page, reply.id)).toHaveCount(0);
 
   await page.clock.pauseAt(base + 30_000);
-  const read = await holdRead(page, (filter) => filter.depth_limit);
+  const read = await holdRead(page, (filter) => filter.ids?.includes(root.id));
   try {
     await activate(3);
     await read.started;
@@ -423,12 +423,12 @@ withCompanion(
   },
 );
 
-test("a verified reply still reveals while a legacy thread read withholds its root", async ({
+test("a verified reply still reveals while its thread root is pending", async ({
   page,
   app,
 }) => {
-  const { reply, activate } = await links(page, app);
-  const read = await holdRead(page, (filter) => filter.depth_limit);
+  const { root, reply, activate } = await links(page, app);
+  const read = await holdRead(page, (filter) => filter.ids?.includes(root.id));
   try {
     await activate(0);
     await read.started;

@@ -89,6 +89,7 @@ import {
   FilterGuidePreview,
   FilterSyntax,
   guideFilters,
+  operatorOf,
   syntaxOf,
 } from "./SearchFilterGuide";
 import { MatchRank, matchName, matchRank } from "../../features/search/match";
@@ -124,9 +125,9 @@ import {
   useMessageRerank,
 } from "./message-rerank";
 import {
-  MESSAGE_SEARCH_MIN_CHARS,
+  PREFIX_SEARCH_MIN_CHARS,
   SEARCH_MIN_CHARS,
-  messageSearchable,
+  prefixSearchable,
   searchDebounce,
   searchable,
 } from "../../shared/search-debounce";
@@ -150,6 +151,7 @@ import {
   isViewerHandle,
   normalizeFromHandle,
   normalizeInChannel,
+  parseAuthorKindFilter,
   operatorMatches,
   parseSearchOperators,
   searchTextSyntax,
@@ -359,7 +361,23 @@ export function SearchResults({
           edit: operand,
           label: "Remove author me",
         });
-      else if (person) {
+      else if (
+        kind === "from" &&
+        session.searchFrom &&
+        parseAuthorKindFilter(value)
+      ) {
+        const authorKind = parseAuthorKindFilter(value);
+        const canonical = `from:${authorKind}`;
+        restored.push({
+          operand,
+          text: canonical,
+          edit: canonical,
+          label:
+            authorKind === "agents"
+              ? "Remove agents-only filter"
+              : "Remove people-only filter",
+        });
+      } else if (person) {
         const name = resolveName(
           pubkey,
           profiles.get(pubkey)?.name ?? pubkey.slice(0, 10),
@@ -434,11 +452,16 @@ export function SearchResults({
   const authorPrompt = asking
     ? undefined
     : operatorMatches(query, /(?:^|\s)(from:@?|in:@)([^\s]*)$/gi).at(-1);
-  // `me` is the viewer, never a name to pick.
+  // `me` is the viewer and `people`/`agents` are author-kind filters, never names to pick.
   const pickerPrompt =
     !!authorPrompt &&
     !isHexPubkey(authorPrompt[2] ?? "") &&
-    !isViewerHandle(authorPrompt[2] ?? "");
+    !isViewerHandle(authorPrompt[2] ?? "") &&
+    !(
+      authorPrompt[1]?.toLowerCase() === "from:" &&
+      session.searchFrom &&
+      parseAuthorKindFilter(authorPrompt[2] ?? "")
+    );
   const channels = useMemo(
     () =>
       list.channels.filter(
@@ -833,7 +856,7 @@ export function SearchResults({
     parsed.since === null &&
     parsed.until === null &&
     (parsed.in === null || !!effectiveChannelId) &&
-    messageSearchable(parsed.text) &&
+    prefixSearchable(parsed.text) &&
     !searchTextSyntax(parsed.text).fullText
       ? parsed.text
       : "";
@@ -2104,10 +2127,15 @@ export function SearchResults({
       : name;
   };
   const terms = useMemo(() => searchTerms(parsed.text), [parsed.text]);
+  const authorKind =
+    parsed.from && session.searchFrom
+      ? parseAuthorKindFilter(parsed.from)
+      : undefined;
   const rerank = useMessageRerank({
     decisions,
     community,
     query: parsed.text,
+    authorKind,
     messages: messageHits,
     enabled:
       rerankable && !!parsed.text && !search.newestFirst && !search.loading,
@@ -2279,23 +2307,9 @@ export function SearchResults({
         ask: !!openAsk && !offline,
         agent: askAgent?.name,
         scoped: !!scopedChannelId,
+        people: session.searchFrom,
       })
     : [];
-  const guideGroup: SearchGroup = {
-    label: "Filters",
-    why: "Type one, or press ↵ to add it",
-    destinations: filters.map((filter) => ({
-      key: `guide:${filter.key}`,
-      label: filter.label,
-      // A filter with no example here has no second line.
-      ...(filter.examples.length
-        ? { detail: filter.examples.map(([example]) => example).join(" · ") }
-        : {}),
-      icon: filter.icon,
-      trailing: <FilterSyntax operator={filter.key} text={syntaxOf(filter)} />,
-      run: () => addFilter(filter.syntax),
-    })),
-  };
   /** A guide example as the chip choosing it would make, when it is one. */
   const exampleChip = (example: string): SearchChip | undefined => {
     const restored = restoreChips(example).chips[0];
@@ -2314,12 +2328,41 @@ export function SearchResults({
         }
       : undefined;
   };
+  const guideGroup: SearchGroup = {
+    label: "Filters",
+    why: "Type one, or press ↵ to add it",
+    destinations: filters.map((filter) => {
+      const examples =
+        filter.key === "people"
+          ? []
+          : filter.examples.filter(([example]) => example !== filter.syntax);
+      return {
+        key: `guide:${filter.key}`,
+        label: filter.label,
+        // A filter with no distinct example here has no second line.
+        ...(examples.length
+          ? { detail: examples.map(([example]) => example).join(" · ") }
+          : {}),
+        icon: filter.icon,
+        trailing: (
+          <FilterSyntax operator={operatorOf(filter)} text={syntaxOf(filter)} />
+        ),
+        run: () => {
+          setGuideQuery(undefined);
+          const chip = exampleChip(filter.syntax);
+          if (chip) selectChip(query.length, query.length, chip);
+          else addFilter(filter.syntax);
+        },
+      };
+    }),
+  };
   const guidePreview = (row: SearchDestination | undefined) => {
     const filter = filters.find(({ key }) => `guide:${key}` === row?.key);
     return filter ? (
       <FilterGuidePreview
         filter={filter}
         onTry={(example) => {
+          setGuideQuery(undefined);
           const chip = exampleChip(example);
           // As a picker would: it replaces a typed filter of its kind.
           if (chip) selectChip(query.length, query.length, chip);
@@ -2393,10 +2436,14 @@ export function SearchResults({
               : search.tooShort
                 ? // Only the last word is matched as a prefix, so name it
                   // once earlier words make the whole query long enough.
-                  `Type at least ${MESSAGE_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages.`
+                  `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages.`
                 : search.onlyExclusions
                   ? "Add a word or “phrase” to search for alongside -exclusions."
-                  : "No matching messages in accessible conversations."
+                  : search.needsText
+                    ? authorKind === "agents"
+                      ? "Type words to search messages from agents."
+                      : "Type words to search messages from people."
+                    : "No matching messages in accessible conversations."
             : scopedChannelId
               ? "Type to search messages in this conversation."
               : "Type to search messages in this community.";
@@ -2912,7 +2959,8 @@ export function SearchResults({
             (messagesPending || directoryPending),
           onMove: () => setMovedFor(searchKey),
           unsearched:
-            !guideOpen && (search.tooShort || search.onlyExclusions)
+            !guideOpen &&
+            (search.tooShort || search.onlyExclusions || search.needsText)
               ? { Messages: messageEmpty }
               : undefined,
           preview: guideOpen
