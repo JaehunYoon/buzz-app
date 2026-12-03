@@ -6321,3 +6321,107 @@ describe("keeping an earlier build's order when forwarding its recovered queue",
       },
     );
 });
+
+it.each(["readable", "one failed read"] as const)(
+  "restores an already accepted row with a %s hold record without reporting non-delivery",
+  async (mode) => {
+    followUpRelease.durableIntents = false;
+    followUpRelease.agentDmQueue = false;
+    const writer = fixture(scope, [], true);
+    await writer.owner.ready;
+    const id = writer.enqueue({
+      ...message,
+      text: "The relay already accepted this message.",
+    });
+    await admitted();
+    const rowKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up:${id}`])}`;
+    const holdKey = `buzz-view.v1:${JSON.stringify([scope, `follow-up-held:${id}`])}`;
+    const removeItem = Storage.prototype.removeItem;
+    const cleanupFailure = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, key) {
+        if (key === rowKey) throw new Error("Queue cleanup interrupted");
+        return removeItem.call(this, key);
+      });
+    try {
+      writer.queue.sendNow(id);
+      await vi.waitFor(() =>
+        expect(writer.queue.snapshot()[0]?.error).toBe(
+          "Queue cleanup interrupted",
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(
+          writer.saved().find((item) => item.recovery?.value === id)?.delivery,
+        ).toBe("accepted"),
+      );
+      expect(writer.publish).toHaveBeenCalledOnce();
+    } finally {
+      cleanupFailure.mockRestore();
+    }
+    const persistedReceipt = writer
+      .saved()
+      .find((item) => item.recovery?.value === id);
+    if (!persistedReceipt) throw new Error("The accepted row left no receipt");
+    expect(persistedReceipt.delivery).toBe("accepted");
+    const getItem = Storage.prototype.getItem;
+    let failed = false;
+    const fault = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, name) {
+        if (mode === "one failed read" && name === holdKey && !failed) {
+          failed = true;
+          throw new Error("Transient hold read error");
+        }
+        return getItem.call(this, name);
+      });
+    try {
+      const restarted = fixture(scope, writer.saved(), true);
+      await restarted.owner.ready;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      render(
+        createElement(QueuedFollowUps, {
+          session: restarted.session,
+          channelId: "chat",
+          disabled: false,
+          focusComposer() {},
+        }),
+      );
+      await releasesSettled(scope);
+      expect(failed).toBe(mode === "one failed read");
+      const alerts = screen.queryAllByRole("alert").map((p) => p.textContent);
+      const saved = persistedReceipt;
+      const retry = screen.getByRole("button", {
+        name: "Send now",
+      }) as HTMLButtonElement;
+      const recovered = restarted.owner.outbox
+        .snapshot()
+        .find((item) => item.event.id === saved.event.id);
+      expect(recovered?.recovery?.value).toBe(id);
+      fireEvent.click(retry);
+      await vi.waitFor(() =>
+        expect(followUpStorage(scope).has(id)).toBe(false),
+      );
+      await releasesSettled(scope);
+      const events = (
+        writer.publish.mock.calls as unknown as [{ content: string }][]
+      ).map(([event]) => event.content);
+      // The relay took it once; Send now clears the row without a second send.
+      expect(events).toEqual(["The relay already accepted this message."]);
+      expect(restarted.publish).not.toHaveBeenCalled();
+      expect(alerts.join(" ")).not.toMatch(/did not send it/i);
+      if (failed)
+        expect(alerts.join(" ")).toContain(
+          "Check the conversation before choosing Send now.",
+        );
+    } finally {
+      fault.mockRestore();
+    }
+  },
+);

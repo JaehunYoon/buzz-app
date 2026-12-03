@@ -100,7 +100,7 @@ const UNRESOLVED_HANDOFF =
   "An earlier queued message may not have finished sending. Check the conversation, then Send when ready.";
 // A failed read of a saved hold blocks the send, but says nothing about earlier messages.
 const UNREADABLE_HOLD =
-  "Buzz could not read this queued message's saved state, so it did not send it. Send when ready.";
+  "Buzz could not read this queued message's saved state. Check the conversation before choosing Send now.";
 
 type HandoffMark = { id: string; message: string | undefined };
 
