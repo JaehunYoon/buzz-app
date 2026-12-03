@@ -12263,27 +12263,32 @@ it("releases cancelled Codex community wakes before earlier work finishes", asyn
   }
 });
 
-it.each(["call room", "originating chat"])(
-  "steers a community DM into an active Huddle voice turn from the %s",
+it.each(["the Huddle room", "the originating DM", "an unrelated DM"])(
+  "routes a typed follow-up from %s during an active community Huddle turn",
   async (source) => {
     vi.stubGlobal("RTCPeerConnection", class {});
     const f = fixture();
     const d = f.delivery("@Codex change that");
     const { config } = scoped(d);
+    const room = source === "the Huddle room";
+    const inConversation = source !== "an unrelated DM";
     const acknowledged = vi.fn();
-    f.snapshot.session.channels.list = () => ({
-      status: "ready",
-      channels: [{ id: "channel", name: "DM", channelType: "dm" }],
-    });
+    if (room) f.huddleChannels.add("channel");
+    else {
+      f.snapshot.session.channels.list = () => ({
+        status: "ready",
+        channels: [{ id: "channel", name: "DM", channelType: "dm" }],
+      });
+    }
     if (d.trigger.type !== "mention") throw new Error("Expected a mention");
     d.trigger.event.tags = [["h", "channel"]];
     const connection = await join(
       f,
       d,
-      source === "originating chat"
+      inConversation
         ? {
             conversation: { channelId: "channel" },
-            resumeOnClose: () => true,
+            ...(room ? {} : { resumeOnClose: () => true }),
           }
         : {},
     );
@@ -12299,11 +12304,17 @@ it.each(["call room", "originating chat"])(
         effort: "low",
         acknowledged,
       });
-      expect(
-        f.sent.find((wire) => wire.method === "turn/steer")?.params,
-      ).toMatchObject({ threadId: "thread-1", expectedTurnId: "spoken" });
+      const steer = f.sent.find((wire) => wire.method === "turn/steer");
+      if (inConversation) {
+        expect(steer?.params).toMatchObject({
+          threadId: "thread-1",
+          expectedTurnId: "spoken",
+        });
+        expect(acknowledged).toHaveBeenCalledWith({ steering: true });
+      } else {
+        expect(steer).toBeUndefined();
+      }
       expect(f.starts()).toHaveLength(0);
-      expect(acknowledged).toHaveBeenCalledWith({ steering: true });
       f.emit({
         method: "turn/completed",
         params: {
@@ -12311,15 +12322,25 @@ it.each(["call room", "originating chat"])(
           turn: { id: "spoken", status: "completed" },
         },
       });
-      await vi.waitFor(() =>
-        expect(
-          f.sent.find((wire) => wire.method === "thread/inject_items")?.params,
-        ).toMatchObject({ threadId: "thread-1" }),
-      );
-      expect(f.starts()).toHaveLength(0);
+      if (inConversation) {
+        await vi.waitFor(() =>
+          expect(
+            f.sent.find((wire) => wire.method === "thread/inject_items")
+              ?.params,
+          ).toMatchObject({ threadId: "thread-1" }),
+        );
+        expect(f.starts()).toHaveLength(0);
+      } else {
+        await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+        await f.complete();
+        expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+          content: "DONE",
+          tags: expect.arrayContaining([["h", "channel"]]),
+        });
+      }
     } finally {
-      f.runtime.dispose();
       await connection.close();
+      f.runtime.dispose();
     }
   },
 );
