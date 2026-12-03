@@ -1539,6 +1539,7 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
       community,
       agent: agent.pubkey,
       slug: null,
+      strong: false,
       id: expect.any(String),
       onPage: null,
     });
@@ -1548,6 +1549,18 @@ it("exposes purpose-bound agent readers and fences obsolete observer decoding", 
     entries: [],
     partial: true,
   });
+  // A check around a write asks for a read from the writer.
+  dispatch.mockImplementationOnce(async (_, args) => {
+    expect(args).toMatchObject({ slug: "mem/notes", strong: true });
+    return { entries: [], partial: false };
+  });
+  await transport.readAgentMemories?.(
+    agent.pubkey,
+    signal,
+    "mem/notes",
+    undefined,
+    true,
+  );
   await expect(
     transport.readAgentMemories?.(viewer.pubkey, signal),
   ).rejects.toThrow("Invalid memory target");
@@ -1599,6 +1612,9 @@ it("routes relay media through the authenticated native scheme only", async () =
   const media = `${community}/media/${hash}.png`;
   expect(transport.media(media)).toBe(
     `buzz-media://localhost/${encodeURIComponent(media)}`,
+  );
+  expect(transport.media(media, undefined, null)).toBe(
+    `buzz-media://localhost/${encodeURIComponent(media)}?cache=no-store`,
   );
   expect(transport.media(media, "small")).toBe(
     `buzz-media://localhost/${encodeURIComponent(`${community}/media/${hash}.thumb.webp`)}`,

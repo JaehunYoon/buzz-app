@@ -466,6 +466,20 @@ it("keeps full bare URLs and bare host paths intact when HTML links only the hos
   ).toBe("Check [example.com](https://example.com/docs)");
 });
 
+it("pastes text past the parse limits without external links", () => {
+  // The scan has no tree to find the code block in.
+  const deep = `${"- ".repeat(51)}x`;
+  const code =
+    '<pre><code><a href="https://example.com/">guide</a></code></pre>';
+  expect(externalLinkMarkdown(code, "```\nguide\n```")).toBeUndefined();
+  expect(
+    externalLinkMarkdown(
+      `<p>${deep}</p>${code}`,
+      `${deep}\n\n\`\`\`\nguide\n\`\`\``,
+    ),
+  ).toBeUndefined();
+});
+
 it("skips external links whose labels align ambiguously across extra UI text", () => {
   // Extra linked UI chrome before matching prose with the same label.
   expect(

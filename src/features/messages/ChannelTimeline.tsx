@@ -46,9 +46,11 @@ import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
   continuesMessageGroup,
+  newestRow,
   publicMessageNeighbor,
 } from "./message-grouping";
 import { calendarDay } from "../../shared/datetime";
+import { renderedOncePerRender } from "./rendered-once-per-render";
 import type {
   Attachment,
   ChannelMessage,
@@ -866,13 +868,16 @@ function Timeline({
     [presentation.groups, chronologicalRows, newMessageBoundaryId],
   );
   const stableActivity = useStableRowActivity(chronologicalRows);
-  const rowsById = useMemo(
-    () => new Map(chronologicalRows.map((row) => [row.id, row])),
-    [chronologicalRows],
-  );
+  const rowById = useMemo(() => {
+    let byId: Map<string, ChannelMessage> | undefined;
+    return (id: string) => {
+      byId ??= new Map(chronologicalRows.map((row) => [row.id, row]));
+      return byId.get(id);
+    };
+  }, [chronologicalRows]);
   const stoppedRequest = (id: string) => {
     const request = presentation.replyRequests.get(id);
-    return request ? rowsById.get(request) : undefined;
+    return request ? rowById(request) : undefined;
   };
   const liveAgents = useLiveConversationAgents(
     queries,
@@ -972,7 +977,13 @@ function Timeline({
   const signature = () =>
     `${geometrySignature(visibleRows, profiles, resolveName)}:${JSON.stringify([...foldedActivity].sort())}`;
   // Mount the saved boundary before restoration measures its divider inset.
-  const keptIndices = rows.flatMap((row, index) =>
+  const nothingKept =
+    !focusedMessageId &&
+    !focusedActivityId &&
+    !pinnedIds.size &&
+    !disclosures.size &&
+    !newMessageBoundaryId;
+  const keptIndices = (nothingKept ? [] : rows).flatMap((row, index) =>
     row.id === focusedMessageId ||
     row.id === focusedActivityId ||
     (disclosures.get(row.id)?.ids[0] === focusedActivityId &&
@@ -1321,9 +1332,12 @@ function Timeline({
     restSpaceHeight,
   ]);
   const inlineSignal = inlineTarget?.signal;
-  const targetIndex = rows.findIndex(
-    (row) => row.id === (containedOwners.get(targetId ?? "") ?? targetId),
-  );
+  const targetIndex =
+    targetId === undefined
+      ? -1
+      : rows.findIndex(
+          (row) => row.id === (containedOwners.get(targetId) ?? targetId),
+        );
   // The reveal keeps its row in place through late measurement until any newer
   // intent: reader input, a send or Jump to latest.
   const targetIntent = useRef<number | undefined>(undefined);
@@ -1555,20 +1569,20 @@ function Timeline({
     scroller,
     settled,
     restoring,
-    latestMessageId: window.rows
-      .filter((row) => !row.membership && !row.huddle)
-      .at(-1)?.id,
+    latestMessageId: newestRow(
+      window.rows,
+      (row) => !row.membership && !row.huddle,
+    )?.id,
     // The channel's read mark stops at its newest top-level post: an "Also
     // send to channel" reply at the bottom is not one.
-    catchUpMessageId: window.rows
-      .filter(
-        (row) =>
-          !row.membership &&
-          !row.huddle &&
-          !row.threadRootId &&
-          !row.replyParentId,
-      )
-      .at(-1)?.id,
+    catchUpMessageId: newestRow(
+      window.rows,
+      (row) =>
+        !row.membership &&
+        !row.huddle &&
+        !row.threadRootId &&
+        !row.replyParentId,
+    )?.id,
     // Reading before the entry boundary settles would erase the evidence it
     // waits for: catch-up reads every loaded row and observe the unread ones,
     // and either advances the read revision that settles it with no line.
@@ -1601,9 +1615,10 @@ function Timeline({
   const heldId = retained?.id ?? savedPosition.current?.anchor?.id;
   // Nested activity is measured by its disclosure, in both snapshots. Keep
   // the inner ID/Y for the exact reading anchor, but compare owner offsets.
-  const held = previous.indexOf(
-    edges.current.containedOwners.get(heldId ?? "") ?? heldId ?? "",
-  );
+  const held =
+    heldId === undefined
+      ? -1
+      : previous.indexOf(edges.current.containedOwners.get(heldId) ?? heldId);
   // Measured before commit: this render's rows can change the row's top. A
   // follower is never held, unless a reveal or return takes it off the end.
   const readerRow =
@@ -2717,10 +2732,11 @@ function Timeline({
           }}
           as="ol"
           item="li"
+          data={rows}
           startMargin={size.edgeHeight}
           {...(initialCache.current ? { cache: initialCache.current } : {})}
         >
-          {rows.map((row, index) => {
+          {renderedOncePerRender((row, index) => {
             const disclosure = disclosures.get(row.id);
             const hidden = foldedActivity.has(row.id);
             const previousRow =

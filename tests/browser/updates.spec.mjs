@@ -318,6 +318,11 @@ test("update checks recover from failure, download, and restart from the top bar
   await expect(button(page, READY)).toHaveText("Update");
   await expect(notices.getByRole("dialog")).toHaveCount(0);
   await button(page, READY).click();
+  // Installing first checks for a newer release; none is found.
+  await expect
+    .poll(() => page.evaluate(() => typeof window.finishCheck))
+    .toBe("function");
+  await page.evaluate(() => window.finishCheck());
   await expect
     .poll(() => commands(page))
     .toEqual([
@@ -326,6 +331,7 @@ test("update checks recover from failure, download, and restart from the top bar
       "plugin:updater|check",
       "plugin:updater|check",
       "plugin:updater|download",
+      "plugin:updater|check",
       "plugin:updater|install",
       "update_restart",
     ]);
@@ -340,7 +346,7 @@ test("retry after a failed install releases native update resources before check
   app,
 }) => {
   await nativeUpdater(page, {
-    checkResults: [true, true],
+    checkResults: [true, null, true],
     installErrors: ["read-only location"],
     restartErrors: ["shutdown refused"],
   });
@@ -357,7 +363,7 @@ test("retry after a failed install releases native update resources before check
   await notices.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(notices.getByText("Downloading update...")).toBeVisible();
   const calls = await page.evaluate(() => window.updaterCalls);
-  expect(calls.slice(3).map(({ command, args }) => [command, args])).toEqual([
+  expect(calls.slice(4).map(({ command, args }) => [command, args])).toEqual([
     ["plugin:resources|close", { rid: 102 }],
     ["plugin:resources|close", { rid: 101 }],
     [
@@ -407,6 +413,7 @@ test("the top-bar update action fits narrow windows and restarts from the keyboa
     .toEqual([
       "plugin:updater|check",
       "plugin:updater|download",
+      "plugin:updater|check",
       "plugin:updater|install",
       "update_restart",
     ]);

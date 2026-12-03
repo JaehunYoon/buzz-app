@@ -532,3 +532,58 @@ it("shows a changed slot's previous and new scope side by side", async () => {
     /Previously.*https:\/\/b\.example\.com.*Methods: any.*Bearer <credential>.*After this update.*GET.*X-API-Key.*the credential alone/,
   );
 });
+
+const copy = (
+  managed?: NonNullable<
+    NonNullable<
+      NonNullable<PluginManifest["host"]>["processes"]
+    >[number]["managed"]
+  >,
+  origins = ["https://downloads.example"],
+): PluginManifest => ({
+  ...manifest(false),
+  host: {
+    networkOrigins: origins,
+    processes: [{ id: "tool", program: "tool", ...(managed && { managed }) }],
+  },
+});
+it("shows a managed copy's folder, entry and download origins", async () => {
+  render(
+    <PluginAccessReview
+      manifest={copy({ dir: "tool", entry: "bin/tool", envPresence: ["KEY"] })}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Start tool/ }));
+  await waitFor(() =>
+    expect(screen.getByText("tool/<version>/bin/tool")).toBeVisible(),
+  );
+  expect(
+    screen.getAllByText("https://downloads.example")[0],
+  ).toBeInTheDocument();
+  expect(screen.getByText("KEY")).toBeVisible();
+});
+it.each([
+  ["adding", undefined, { dir: "tool" }, undefined],
+  ["changing", { dir: "tool" }, { dir: "tool", entry: "other" }, undefined],
+  [
+    "widening the origins of",
+    { dir: "tool" },
+    { dir: "tool" },
+    ["https://other.example"],
+  ],
+] as const)(
+  "counts %s a managed copy as changed access",
+  (_, before, after, origins) => {
+    render(
+      <PluginAccessReview
+        manifest={copy(after, origins && [...origins])}
+        previousManifest={copy(before)}
+      />,
+    );
+    expect(
+      within(
+        screen.getByRole("region", { name: "Changed declarations" }),
+      ).getByRole("button", { name: /Start tool/ }),
+    ).toBeVisible();
+  },
+);

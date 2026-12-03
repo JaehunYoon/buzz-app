@@ -2518,6 +2518,7 @@ export function teamPrompt(
 }
 export { fromOwner, mentionAuthority } from "./owner-attestation";
 import type { MentionRefusal } from "./owner-attestation";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** What Agents needs of the communities: the viewer, the selected one, and
  * a connection to any joined one without selecting it. */
@@ -2614,7 +2615,7 @@ function listingsOf(events: readonly EventData[], viewer: string) {
       }),
     );
   }
-  return Object.freeze(listings);
+  return freezeArray(listings);
 }
 /** A picture as a record carries it: an HTTPS image URL, never inline data. */
 const recordPicture = (value: unknown) => {
@@ -2962,9 +2963,9 @@ export class AgentsService extends Service implements Agents {
     this.records = readRecords(storage);
     void splitLegacyRecords(storage, this.records);
     void splitLegacyCheckpoints(storage);
-    this.unfinished = Object.freeze(readUnfinished(storage));
+    this.unfinished = freezeArray(readUnfinished(storage));
     this.unarchiving = readArchiveUnchecked(storage);
-    this.teamList = Object.freeze(readTeams(storage));
+    this.teamList = freezeArray(readTeams(storage));
     this.syncedTeams = new SyncedTeams(storage);
     this.teamMoves = new TeamMoves(storage);
     this.state = Object.freeze({
@@ -2973,7 +2974,7 @@ export class AgentsService extends Service implements Agents {
       agents: [],
       running: [],
       interrupted: [],
-      watchReadFailures: Object.freeze([]),
+      watchReadFailures: freezeArray([]),
       teams: this.teamList,
     });
     this.protection = new AgentProtectionService(
@@ -3940,9 +3941,9 @@ export class AgentsService extends Service implements Agents {
         // Clear what is shown without reconciling, which would make new runners.
         this.state = Object.freeze({
           ...this.state,
-          agents: Object.freeze([]),
-          running: Object.freeze([]),
-          interrupted: Object.freeze([]),
+          agents: freezeArray([]),
+          running: freezeArray([]),
+          interrupted: freezeArray([]),
           syncsTeams: false,
         });
         this.notify();
@@ -3979,7 +3980,7 @@ export class AgentsService extends Service implements Agents {
     )
       throw new Error("Agent type skillFolders must be up to 8 folders");
     const skillFolders = folders
-      ? Object.freeze(folders.map((folder) => folder.trim()).filter(Boolean))
+      ? freezeArray(folders.map((folder) => folder.trim()).filter(Boolean))
       : undefined;
     const { remote } = type;
     if (
@@ -4166,13 +4167,13 @@ export class AgentsService extends Service implements Agents {
         !names.every((name) => typeof name === "string" && HARNESS.test(name))
       )
         throw new Error("it is not a list of harness names");
-      return Object.freeze([...new Set<string>(names)]);
+      return freezeArray([...new Set<string>(names)]);
     } catch (error) {
       console.warn(
         `Plugin ${given.plugin}'s gateway harnesses were not used, so none are enabled`,
         error instanceof Error ? error.message : error,
       );
-      return Object.freeze([]);
+      return freezeArray([]);
     } finally {
       clearTimeout(timer);
       disposed.signal.removeEventListener("abort", end);
@@ -4867,7 +4868,8 @@ export class AgentsService extends Service implements Agents {
                 options.cwd === undefined ? undefined : { cwd: options.cwd },
               );
             },
-            memories: (slug) => reads().memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              reads().memoryListing(signal, slug, strong),
           });
           return (message) =>
             respond(
@@ -5435,7 +5437,8 @@ export class AgentsService extends Service implements Agents {
                 );
               return bytes;
             },
-            memories: (slug) => source.memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              source.memoryListing(signal, slug, strong),
           });
           return (message) => {
             check();
@@ -5590,7 +5593,7 @@ export class AgentsService extends Service implements Agents {
     }
     const value: LocalAgentsSnapshot = Object.freeze({
       status: state.status,
-      agents: Object.freeze(
+      agents: freezeArray(
         identities
           .filter((identity) => !identity.deleted)
           .map(({ key, pubkey, name, relay, owner, picture, type, deleting }) =>
@@ -5608,7 +5611,7 @@ export class AgentsService extends Service implements Agents {
       ),
       ...(hosted.length
         ? {
-            hosted: Object.freeze(
+            hosted: freezeArray(
               hosted.map(({ pubkey, name, relay, owner, picture, type }) =>
                 Object.freeze({
                   pubkey,
@@ -8208,7 +8211,7 @@ export class AgentsService extends Service implements Agents {
         id: teamId,
         name: name.trim(),
         instructions,
-        members: Object.freeze([...new Set(members)]),
+        members: freezeArray([...new Set(members)]),
       });
       await this.changeSyncedTeam(home, team, {
         ...(opened?.revision
@@ -8227,7 +8230,7 @@ export class AgentsService extends Service implements Agents {
       id: id ?? crypto.randomUUID(),
       name: name.trim(),
       instructions,
-      members: Object.freeze([...new Set(members)]),
+      members: freezeArray([...new Set(members)]),
     });
     await this.writeTeams(
       id
@@ -8285,7 +8288,7 @@ export class AgentsService extends Service implements Agents {
       id,
       name: saved?.name ?? team.name,
       instructions: saved?.instructions ?? team.instructions,
-      members: Object.freeze([...new Set(members)]),
+      members: freezeArray([...new Set(members)]),
     });
     await this.writeTeams(
       saved
@@ -8618,7 +8621,7 @@ export class AgentsService extends Service implements Agents {
     });
   }
   private showTeams(teams: readonly Team[]) {
-    this.teamList = Object.freeze(teams);
+    this.teamList = freezeArray(teams);
     this.teamsChanged();
     return this.teamList;
   }
@@ -8649,7 +8652,7 @@ export class AgentsService extends Service implements Agents {
     });
   }
   private showUnfinished(unfinished: readonly Unfinished[]) {
-    this.unfinished = Object.freeze(unfinished);
+    this.unfinished = freezeArray(unfinished);
     this.update();
     return this.unfinished;
   }
@@ -8674,7 +8677,7 @@ export class AgentsService extends Service implements Agents {
         (row) => !edits?.has(row.pubkey),
       );
       const written = [...(edits?.values() ?? [])].filter((row) => !!row);
-      this.listings.set(origin, Object.freeze([...read, ...written]));
+      this.listings.set(origin, freezeArray([...read, ...written]));
       this.edits.delete(origin);
       // Listings read, config up and reconnect each start a run; `moving`
       // makes their overlap safe, on purpose.
@@ -8787,7 +8790,7 @@ export class AgentsService extends Service implements Agents {
     }
     const rest = listings.filter((entry) => entry.pubkey !== pubkey);
     if (row || rest.length !== listings.length)
-      this.listings.set(origin, Object.freeze(row ? [...rest, row] : rest));
+      this.listings.set(origin, freezeArray(row ? [...rest, row] : rest));
   }
   /** The selected community's agents that are not here: hosted ones, set up
    * or not, and ones on the viewer's other devices. */
@@ -9868,9 +9871,9 @@ export class AgentsService extends Service implements Agents {
     ) {
       this.state = Object.freeze({
         ...this.state,
-        agents: Object.freeze(agents),
-        running: Object.freeze(running),
-        interrupted: Object.freeze(interrupted),
+        agents: freezeArray(agents),
+        running: freezeArray(running),
+        interrupted: freezeArray(interrupted),
         syncsTeams,
       });
       this.notify();
@@ -10045,7 +10048,7 @@ export class AgentsService extends Service implements Agents {
     )
       this.state = Object.freeze({
         ...this.state,
-        watchReadFailures: Object.freeze(failures),
+        watchReadFailures: freezeArray(failures),
       });
     for (const listener of this.listeners) listener();
   }

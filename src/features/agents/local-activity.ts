@@ -1,6 +1,7 @@
 import { toolTitle } from "../../buzz-mcp/tool-titles";
 import type { AgentSessionAssociation } from "./session-admission";
 import type { MentionRefusal } from "./owner-attestation";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export const REPLY_CORRELATION_MS = 120_000;
 
@@ -160,8 +161,8 @@ export function createLocalAgentActivity() {
         visible.delete(id);
         omissions.delete(id);
       }
-    work = Object.freeze([...entries.values()]);
-    declined = Object.freeze([...declines.values()]);
+    work = freezeArray([...entries.values()]);
+    declined = freezeArray([...declines.values()]);
     for (const listener of workListeners) listener();
   };
   const subscribe = (listeners: Set<() => void>, listener: () => void) => {
@@ -305,7 +306,7 @@ export function createLocalAgentActivity() {
             omitted.characters += first.text.length;
           }
         }
-        visible.set(id, Object.freeze(messages));
+        visible.set(id, freezeArray(messages));
         omissions.set(id, omitted);
       };
       const capture = (
@@ -352,7 +353,7 @@ export function createLocalAgentActivity() {
                 phase,
                 observedAt: Date.now(),
               }),
-              messages: Object.freeze(all),
+              messages: freezeArray(all),
               omitted: Object.freeze({
                 messages: omittedMessages,
                 characters: omittedCharacters,
@@ -570,7 +571,7 @@ export function createLocalAgentActivity() {
             if (messages)
               visible.set(
                 id,
-                Object.freeze(
+                freezeArray(
                   messages.map((message) =>
                     message.id === messageId
                       ? Object.freeze({
@@ -617,7 +618,7 @@ export function createLocalAgentActivity() {
             ),
             Object.freeze({ id: messageId, acknowledgedAt: now }),
           ];
-          const publishedMessageIds = Object.freeze(
+          const publishedMessageIds = freezeArray(
             [
               ...new Set([...(current.publishedMessageIds ?? []), messageId]),
             ].slice(-512),

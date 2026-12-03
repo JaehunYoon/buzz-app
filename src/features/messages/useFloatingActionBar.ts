@@ -295,6 +295,10 @@ export function useFloatingActionBar(
     let frame = 0;
     // Overlay state changes only through the attributes and nodes observed below.
     let blocked: boolean | undefined;
+    // Positioning hides the bar while its message is scrolled past the edge.
+    // Overlay changes fire on unrelated page edits, such as composer typing,
+    // so they must not reveal a row that positioning hid.
+    let placed = false;
     // Returns whether the row shows as revealed. Positioning defers that row
     // write until the bar is placed, so an offscreen frame writes nothing.
     const updateVisibility = (reveal = true) => {
@@ -311,11 +315,13 @@ export function useFloatingActionBar(
       blocked ??= behindActiveOverlay(row, menu);
       // The toolbar yields, but its popup must still identify the target message.
       const revealed = !blocked || ownsPopup;
-      if (reveal) row.toggleAttribute("data-actions-revealed", revealed);
+      if (reveal)
+        row.toggleAttribute("data-actions-revealed", revealed && placed);
       bar.style.visibility = blocked ? "hidden" : "";
       return revealed;
     };
     const hide = () => {
+      placed = false;
       row.removeAttribute("data-actions-revealed");
       contentBounds.current = null;
       if (bar.hasAttribute("popover")) bar.hidePopover?.();
@@ -465,6 +471,7 @@ export function useFloatingActionBar(
             : "right bottom";
       // The row's siblings observer would reschedule on every row write; an
       // unchanged toggle records no mutation.
+      placed = true;
       row.toggleAttribute("data-actions-revealed", rowRevealed);
       // Keep the pane header clickable as actions scroll beneath its edge.
       const hidden = viewport ? viewport.top - paintedTop : 0;

@@ -285,6 +285,8 @@ export function NewDocDocument({
         <div ref={body} className={source ? styles.sourceBody : styles.stack}>
           <DocEditor
             ref={editor}
+            session={workspace.session}
+            channel={accepted?.doc.channel}
             value={markdown}
             editing
             disabled={false}

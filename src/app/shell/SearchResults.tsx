@@ -124,9 +124,9 @@ import {
   useMessageRerank,
 } from "./message-rerank";
 import {
-  MESSAGE_SEARCH_MIN_CHARS,
+  PREFIX_SEARCH_MIN_CHARS,
   SEARCH_MIN_CHARS,
-  messageSearchable,
+  prefixSearchable,
   searchDebounce,
   searchable,
 } from "../../shared/search-debounce";
@@ -833,7 +833,7 @@ export function SearchResults({
     parsed.since === null &&
     parsed.until === null &&
     (parsed.in === null || !!effectiveChannelId) &&
-    messageSearchable(parsed.text) &&
+    prefixSearchable(parsed.text) &&
     !searchTextSyntax(parsed.text).fullText
       ? parsed.text
       : "";
@@ -2393,7 +2393,7 @@ export function SearchResults({
               : search.tooShort
                 ? // Only the last word is matched as a prefix, so name it
                   // once earlier words make the whole query long enough.
-                  `Type at least ${MESSAGE_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages.`
+                  `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages.`
                 : search.onlyExclusions
                   ? "Add a word or “phrase” to search for alongside -exclusions."
                   : "No matching messages in accessible conversations."

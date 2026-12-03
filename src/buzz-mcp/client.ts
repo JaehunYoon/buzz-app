@@ -167,8 +167,12 @@ export interface BuzzClient {
   /** The posting session's context size: the tokens of its last model call;
    * undefined when unknown. Each message it posts carries it. */
   contextTokens?(): number | undefined;
-  /** Reads the community as the agent. Every filter names its kinds. */
-  query(filters: readonly Filter[]): Promise<readonly BuzzEvent[]>;
+  /** Reads the community as the agent. Every filter names its kinds. A host
+   * may stop the read when `signal` aborts. */
+  query(
+    filters: readonly Filter[],
+    options?: { signal?: AbortSignal | undefined },
+  ): Promise<readonly BuzzEvent[]>;
   /** Latest live attachment state, read as this agent from a primary snapshot. */
   effectiveEdit?(id: string, channel: string): Promise<BuzzEvent>;
   /** Finds profiles whose `name` or `display_name` matches `query`, best
@@ -194,8 +198,9 @@ export interface BuzzClient {
   gitAuth?(owner: string, repo: string): Promise<GitAuth>;
   /** A local file's bytes, for tools that take a `path`. */
   read(path: string): Promise<Uint8Array>;
-  /** The agent's memory entries, decrypted; only entry `slug` when given. */
-  memories(slug?: string): Promise<Memories>;
+  /** The agent's memory entries, decrypted; only entry `slug` when given.
+   * `strong` reads from the writer, for a check before or after a write. */
+  memories(slug?: string, strong?: boolean): Promise<Memories>;
   /** Writes entry `slug`, newer than the one it replaces (`after`, or 0);
    * a `null` body deletes it. */
   remember(slug: string, body: string | null, after: number): Promise<void>;
