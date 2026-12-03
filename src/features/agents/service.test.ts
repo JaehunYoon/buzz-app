@@ -31700,6 +31700,55 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("runs mentions and a separate Interest while a saved timer reservation is pending", async () => {
+    const base = memoryStorage();
+    const saving = runnerGate();
+    const started = vi.fn();
+    const f = await armed({
+      ...base,
+      async add(key, value) {
+        if (
+          key.startsWith(WAKE_PREFIX) &&
+          value.includes('"slug":"watch/tick"')
+        ) {
+          started();
+          await saving.promise;
+        }
+        return base.add(key, value);
+      },
+    });
+    await f.service.save(bot, {
+      attention: {
+        "interest/other": { type: "interest", instructions: "Other" },
+        "watch/other": timer({
+          interest_id: "other",
+          interval_secs: 61,
+          expires_at: 1_066,
+        }),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(started).toHaveBeenCalledOnce();
+    const mention = event("while-saving", {
+      tags: [
+        ["h", channel],
+        ["p", bot],
+      ],
+    });
+    f.emit({ events: [mention] });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const runs = () =>
+      f.run.mock.calls.map(([{ trigger }]) =>
+        trigger.type === "timer" ? trigger.slug : trigger.type,
+      );
+    expect(runs()).toEqual(["mention", "watch/other"]);
+    expect(started).toHaveBeenCalledOnce();
+    saving.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs()).toEqual(["mention", "watch/other", "watch/tick"]);
+    await f.ctx.fiber.dispose();
+  });
+
   it("settles a saved timer claim found on retry after a lost acknowledgement and read", async () => {
     const base = memoryStorage();
     let loseRead = false;

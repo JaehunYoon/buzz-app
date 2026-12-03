@@ -237,6 +237,7 @@ export async function sendKeyed<T>(options: {
     if (PERMANENT.test(reason)) return refuse(reason);
     if (
       record.method === "turn/steer" &&
+      options.send.method === "turn/steer" &&
       !record.receipt &&
       reason === "no active turn to steer" &&
       options.isRefused?.(error)

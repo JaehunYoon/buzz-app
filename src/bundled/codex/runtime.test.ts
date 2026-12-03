@@ -5513,7 +5513,7 @@ describe("keyed plugin wakes", () => {
     await f.complete(0, "");
   });
 
-  it("keeps a pending receipt retryable", async () => {
+  it("keeps a pending keyed start attached until its native turn runs", async () => {
     peer = keyedPeer();
     peer.disposition = "pending";
     const f = fixture();
@@ -5527,9 +5527,7 @@ describe("keyed plugin wakes", () => {
         restoreNotes,
       },
     });
-    await vi.waitFor(() =>
-      expect(wake.dropWake).toHaveBeenCalledWith("pending"),
-    );
+    await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
     expect(wake.accepted).not.toHaveBeenCalled();
     expect(restoreNotes).not.toHaveBeenCalled();
     const bindings = JSON.parse(
@@ -5539,6 +5537,60 @@ describe("keyed plugin wakes", () => {
       pending: true,
       protection: null,
     });
+    const threadId = wakes(f)[0]?.threadId;
+    f.emit({
+      method: "turn/started",
+      params: { threadId, turn: { id: "other-turn" } },
+    });
+    expect(wake.accepted).not.toHaveBeenCalled();
+    f.emit({
+      method: "turn/started",
+      params: { threadId, turn: { id: "turn-1" } },
+    });
+    await vi.waitFor(() => expect(wake.accepted).toHaveBeenCalledOnce());
+    await f.complete(0, "Recovered wake reply");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+      content: "Recovered wake reply",
+    });
+    expect(wake.dropWake).not.toHaveBeenCalled();
+  });
+
+  it("confirms refusal when a saved steer is replayed after its turn ends", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    const first = keyed(f);
+    await f.runtime.run({ ...first.delivery, dispatching: async () => false });
+    await vi.waitFor(() =>
+      expect(first.dropWake).toHaveBeenCalledWith("unavailable"),
+    );
+    await f.complete(0);
+    await vi.waitFor(() =>
+      expect(f.sent.some((wire) => wire.method === "thread/unsubscribe")).toBe(
+        true,
+      ),
+    );
+
+    peer.refuse = "no active turn to steer";
+    const replay = keyed(f);
+    await f.runtime.run(replay.delivery);
+    await vi.waitFor(() =>
+      expect(replay.dropWake).toHaveBeenCalledWith("refused"),
+    );
+    expect(replay.received).not.toHaveBeenCalled();
+    expect(
+      f.sent.filter(({ method }) => method === "turn/steer"),
+    ).toMatchObject([
+      {
+        params: {
+          idempotencyKey: `buzz-wake:${WAKE_ID}`,
+          expectedTurnId: "turn-1",
+        },
+      },
+    ]);
+    f.runtime.dispose();
   });
 
   it.each([true, false])(
@@ -5609,9 +5661,8 @@ describe("keyed plugin wakes", () => {
         agent: handle,
         config: f.agent.config,
       });
-      await vi.waitFor(() =>
-        expect(wake.dropWake).toHaveBeenCalledWith("pending"),
-      );
+      await vi.waitFor(() => expect(wake.received).toHaveBeenCalledOnce());
+      expect(wake.accepted).not.toHaveBeenCalled();
       const bindings = JSON.parse(
         f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
       );

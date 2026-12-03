@@ -4702,10 +4702,19 @@ export class CodexRuntime {
     if (outcome.status === "delivered") {
       request.accepted?.();
       request.received?.(ids);
-      return response;
+      return { response };
     }
     // Admitted to its thread's queue: the input went in.
-    if (outcome.reason === "pending" && receipt) request.received?.(ids);
+    if (outcome.reason === "pending" && receipt) {
+      request.received?.(ids);
+      if (
+        send.method === "turn/start" &&
+        receipt.admittedDisposition === "started" &&
+        typeof receipt.turnId === "string" &&
+        receipt.turnId
+      )
+        return { pendingTurnId: receipt.turnId };
+    }
     if (outcome.reason === "refused") throw new WakeRefused(outcome.detail);
     if (outcome.reason === "conflict")
       this.dropKeyed(
@@ -5413,13 +5422,15 @@ export class CodexRuntime {
                 turnMayBeRunning = true;
               },
             )
-          : rpc.request<StartReply>("turn/start", turnParams).then((reply) => {
-              request.received?.({
-                threadId,
-                ...(reply.turn?.id ? { turnId: reply.turn.id } : {}),
+          : rpc
+              .request<StartReply>("turn/start", turnParams)
+              .then((response) => {
+                request.received?.({
+                  threadId,
+                  ...(response.turn?.id ? { turnId: response.turn.id } : {}),
+                });
+                return { response };
               });
-              return reply;
-            });
         const turn = await starting.catch(async (error: unknown) => {
           const refused =
             error instanceof WakeRefused ||
@@ -5451,9 +5462,17 @@ export class CodexRuntime {
             request.solo ? request.canvas : NO_PROJECT,
           );
         // A key first sent as a steer answers with the turn that holds it.
-        const startedTurn = turn.turn?.id ?? turn.receipt?.executionTurnId;
+        const pending =
+          "pendingTurnId" in turn ? turn.pendingTurnId : undefined;
+        const reply = "response" in turn ? turn.response : undefined;
+        const startedTurn =
+          pending ?? reply?.receipt?.executionTurnId ?? reply?.turn?.id;
         if (!startedTurn) throw new Error("Codex did not name the turn");
         active.turnId = startedTurn;
+        if (pending) {
+          await followed.waitForStart(pending);
+          request.accepted?.();
+        }
         this.keepShown(threadId, request, [
           ...shown,
           ...(request.wake ? [] : [request.event.id]),
@@ -5720,6 +5739,9 @@ function follow(
   let finish!: (status: string) => void;
   let fail!: (error: Error) => void;
   let sawCompletion = false;
+  let startedId: string | undefined;
+  let completedId: string | undefined;
+  let notifyStarted: ((id: string) => void) | undefined;
   const completed = new Promise<string>((resolve, reject) => {
     finish = resolve;
     fail = reject;
@@ -5748,9 +5770,13 @@ function follow(
     // Local failure can settle the caller before Codex settles the turn.
     if (terminalTurn) sawCompletion = true;
     if (turn.finished) return;
-    if (wire.method === "turn/started" && p.turn) turn.turnId = p.turn.id;
+    if (wire.method === "turn/started" && p.turn) {
+      turn.turnId = startedId = p.turn.id;
+      notifyStarted?.(p.turn.id);
+    }
     if (p.item && wire.method) onItem?.(wire.method, p.item, p.turnId);
     if (terminalTurn) {
+      completedId = terminalTurn.id;
       turn.finished = true;
       if (terminalTurn.status === "failed")
         fail(new TurnFailed(terminalTurn.error ?? {}));
@@ -5759,6 +5785,20 @@ function follow(
   });
   return {
     completed,
+    waitForStart(id: string) {
+      if (startedId === id) return Promise.resolve();
+      return Promise.race([
+        new Promise<void>((resolve) => {
+          notifyStarted = (started) => {
+            if (started === id) resolve();
+          };
+        }),
+        completed.then(() => {
+          if (completedId !== id)
+            throw new Error("Codex completed another turn");
+        }),
+      ]);
+    },
     get sawCompletion() {
       return sawCompletion;
     },
