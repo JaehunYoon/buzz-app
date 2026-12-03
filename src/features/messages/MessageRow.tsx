@@ -142,7 +142,7 @@ import {
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { ReportMessageDialog } from "./ReportMessageDialog";
 import { messageCopyLink, messageCopyText } from "./message-copy";
-import { avatarMedia } from "../../shared/avatar-source";
+import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 
@@ -1324,7 +1324,13 @@ function MessageRowContent({
                         return (
                           <Avatar
                             key={agent.pubkey}
-                            src={avatarMedia(agent.avatar, media)}
+                            src={avatarMedia(
+                              identityPicture(
+                                participantProfiles?.get(agent.pubkey),
+                                agent.avatar,
+                              ),
+                              media,
+                            )}
                             alt=""
                             fallback={name}
                             size="compact"

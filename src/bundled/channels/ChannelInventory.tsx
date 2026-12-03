@@ -1728,6 +1728,14 @@ export function ChannelInventory({
       pendingCreate.current = undefined;
     }
   }, []);
+  const rowFocusState = useRef({
+    channelSectionKey,
+    collapsed: sidebar.collapsed,
+  });
+  rowFocusState.current = {
+    channelSectionKey,
+    collapsed: sidebar.collapsed,
+  };
   const rowFocusTarget = useCallback(
     (channelId: string) => {
       const list = sidebar.list.current;
@@ -1735,13 +1743,15 @@ export function ChannelInventory({
         (candidate) => candidate.dataset.channelId === channelId,
       );
       if (row) return row;
-      const sectionKey = channelSectionKey(channelId);
-      if (!sidebar.collapsed.includes(sectionKey)) return;
+      const { channelSectionKey: sectionFor, collapsed } =
+        rowFocusState.current;
+      const sectionKey = sectionFor(channelId);
+      if (!collapsed.includes(sectionKey)) return;
       return list?.querySelector<HTMLElement>(
         `[data-sidebar-section="${CSS.escape(sectionKey)}"] :is(details > summary, button[aria-expanded]:not([aria-haspopup]))`,
       );
     },
-    [channelSectionKey, sidebar.collapsed, sidebar.list],
+    [sidebar.list],
   );
   const rowMenuFinalFocus = useCallback(
     (channelId: string) =>

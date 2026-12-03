@@ -246,6 +246,39 @@ html[data-keyboard-navigation] .document pre code:focus-visible {
   border-radius: var(--radius-row);
   vertical-align: middle;
 }
+.imagePlaceholder {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  inline-size: min(100%, 36ch);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-row);
+  color: var(--text-subtle);
+  text-align: center;
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+.imagePlaceholder::before {
+  /* Reserve a wide shape while allowing wrapped content to set a taller row. */
+  content: "";
+  grid-area: 1 / 1;
+  aspect-ratio: 2 / 1;
+}
+.imagePlaceholderContent {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 0;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+.imagePlaceholderDetails {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-half);
+  max-inline-size: 100%;
+}
 .imageAlt {
   color: var(--text-subtle);
   font-style: italic;
