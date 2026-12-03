@@ -479,7 +479,13 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
     .reactionItem
     button:enabled:not([aria-disabled="true"]):hover
     .reactionGlyph
-    > :not(.reactionCount) {
+    > :is(
+      .reactionNativeEmoji,
+      .reactionCustomEmoji,
+      .reactionPlaceholder,
+      [data-reaction-artwork],
+      .reactionFallbackLabel
+    ) {
     transform: translateY(calc(-1 * var(--space-half)))
       rotate(clamp(-8deg, var(--reaction-tilt, -6deg), 8deg)) scale(1.5);
     transition-duration: var(--duration-state);
@@ -489,7 +495,13 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
     .reactionItem
     button:enabled:not([aria-disabled="true"]):hover:active
     .reactionGlyph
-    > :not(.reactionCount) {
+    > :is(
+      .reactionNativeEmoji,
+      .reactionCustomEmoji,
+      .reactionPlaceholder,
+      [data-reaction-artwork],
+      .reactionFallbackLabel
+    ) {
     transform: scale(0.96);
     transition-duration: var(--duration-fast);
   }

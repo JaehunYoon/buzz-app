@@ -106,7 +106,11 @@
   * {
     box-sizing: border-box;
   }
-  html[data-sidebar-resizing] * {
+  html[data-sidebar-resizing="dragging"]::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
     cursor: ew-resize;
   }
   :where(strong, b) {
@@ -632,8 +636,20 @@
   }
 
   /* Text inputs may match :focus-visible after a pointer click too. Apply the
-     host modality rule to legacy controls as well as design-system controls. */
-  html:not([data-keyboard-navigation]) :focus-visible {
+     host modality rule to legacy controls as well as design-system controls.
+     Scope to focusable subjects so toggling data-keyboard-navigation does not
+     trigger whole-document style invalidation. */
+  html:not([data-keyboard-navigation])
+  :where(
+    a,
+    button,
+    input,
+    textarea,
+    select,
+    summary,
+    [tabindex],
+    [contenteditable]
+  ):focus-visible {
     outline: none;
   }
 }

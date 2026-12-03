@@ -223,8 +223,7 @@ if that desktop app is up and running.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list. `ask:`
-  sends the query to your default agent as a new chat. With **Settings →
-  Appearance → Search this device as you type** on, search also finds
+  sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
   results arrive. Sorting a conversation's results by **Most recent** shows
@@ -420,6 +419,8 @@ Doc references open beside the conversation, with normal Back/Forward and tab
 close behavior. Choose **Open in Docs** from the tab’s context menu or Doc
 actions to see the same doc in the main Docs view. Tables display as grids in
 Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
+Markdown task lists show their checkbox state in both modes. Click a checkbox
+in formatted Editing to update the task.
 Formatted Editing previews inline image syntax and keeps reference-style images
 as editable Markdown. Images that fail to load show their alt text or “Image
 unavailable”. Docs displays up to 50 previews per document.

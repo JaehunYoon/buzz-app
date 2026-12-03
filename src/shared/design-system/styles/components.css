@@ -996,6 +996,14 @@
     color: var(--text-categorical-amber);
   }
 
+  /* Cutout artwork may reveal its host surface; loading and error fallbacks
+     keep the normal avatar fill so initials remain legible. */
+  .buzz-avatar[data-artwork-surface="transparent"]:not(
+    :has([data-avatar-fallback])
+  ) {
+    background: transparent;
+  }
+
   /* Matches reply-stack artwork inside its 24px slot and 1.5px ring. */
   .buzz-avatar[data-size="compact"] {
     @apply text-caption;
@@ -2117,7 +2125,14 @@
           overflow: visible;
         }
 
-        &.navigation-section-heading-actions > *,
+        &.navigation-section-heading-actions
+          > :is(
+            button,
+            a,
+            .buzz-button,
+            .buzz-split-button,
+            .navigation-section-heading-buttons
+          ),
         &.navigation-section-heading-buttons {
           pointer-events: auto;
         }
@@ -2349,7 +2364,7 @@
   }
   /* Let pointer travel settle before restoring the selected task's surface. */
   @media (prefers-reduced-motion: no-preference) {
-    :where(html:not([data-keyboard-navigation]) .buzz-sidebar-navigation)
+    :where(.buzz-sidebar-navigation)
       .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
         :has(> .navigation-card-row [aria-current="page"])
       ) {
@@ -2369,6 +2384,13 @@
         :has(> .navigation-card-row [aria-current="page"])
       ) {
       transition-delay: 0ms;
+    }
+    html[data-keyboard-navigation]
+      .buzz-sidebar-navigation
+      .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
+        :has(> .navigation-card-row [aria-current="page"])
+      ) {
+      transition: none;
     }
     .buzz-sidebar-navigation
       .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
