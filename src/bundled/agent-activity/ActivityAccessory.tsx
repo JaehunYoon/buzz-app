@@ -84,7 +84,8 @@ const settledOutcome = ({
   state === "stopped" ||
   ((state === "done" || state === "superseded") && !!notice);
 /** Activity belongs to the exact triggering message, not the composer. Once an
- * agent has publicly replied, its outcome follows that reply instead. */
+ * agent has publicly replied, its live work and outcome follow its latest reply
+ * instead, so they show after the messages it has posted so far. */
 export function ActivityAccessory(props: ActivityProps) {
   if (
     props.message?.notice === "execution-failure" &&
@@ -92,7 +93,7 @@ export function ActivityAccessory(props: ActivityProps) {
     !props.message.attachments.length
   )
     return null;
-  const request = props.stoppedRequest;
+  const request = props.repliedRequest;
   const author = props.message?.authorId;
   return (
     <>
@@ -101,11 +102,10 @@ export function ActivityAccessory(props: ActivityProps) {
         <MessageActivity
           {...props}
           message={request}
-          threadRootId={request.threadRootId}
           representedAgents={undefined}
           repliedAgents={undefined}
-          stoppedRequest={undefined}
-          stoppedAgent={author}
+          repliedRequest={undefined}
+          replyAuthor={author}
           // Visibility follows the request's scope, not the reply row's layout.
           threadScoped={
             props.messageLayout === "thread" || !!props.message?.threadRootId
@@ -116,10 +116,10 @@ export function ActivityAccessory(props: ActivityProps) {
   );
 }
 type MessageActivityProps = ActivityProps & {
-  stoppedAgent?: string;
+  replyAuthor?: string;
   threadScoped?: boolean;
 };
-/** With `stoppedAgent`, only that agent's outcome for `message`. */
+/** With `replyAuthor`, only that agent's work and outcome for `message`. */
 function MessageActivity(props: MessageActivityProps) {
   const { session, channelId, message } = props;
   const messageId = message?.id;
@@ -159,7 +159,7 @@ function MessageWork(
     onIdle: () => void;
   },
 ) {
-  const { session, channelId, message, canOpen, stoppedAgent } = props;
+  const { session, channelId, message, canOpen, replyAuthor } = props;
   const { hasWork, subscribe, onIdle } = props;
   const messageId = message?.id;
   const recorded = useRecordedActivityAgents(session, channelId, messageId);
@@ -174,12 +174,11 @@ function MessageWork(
         : { live: noWork, stopped: noWork },
     [snapshot, channelId, messageId],
   );
-  const entries = [...work.live, ...work.stopped].filter((entry) => {
-    const outcome = settledOutcome(entry);
-    return stoppedAgent
-      ? outcome && entry.agent === stoppedAgent
-      : !outcome || !props.repliedAgents?.includes(entry.agent);
-  });
+  const entries = [...work.live, ...work.stopped].filter((entry) =>
+    replyAuthor
+      ? entry.agent === replyAuthor
+      : !props.repliedAgents?.includes(entry.agent),
+  );
   const profiles = useSyncExternalStore(
     hasWork ? session.profiles.subscribe : noSubscribe,
     session.profiles.snapshot,

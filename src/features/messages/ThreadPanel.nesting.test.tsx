@@ -39,14 +39,14 @@ vi.mock("./MessageRow", () => ({
     stackNext,
     day,
     repliedAgents,
-    stoppedRequest,
+    repliedRequest,
     recordedActivity,
   }: MessageRowProps) => (
     <article
       data-message-id={row.id}
       data-request={recordedActivity?.requestId}
       data-replied-agents={repliedAgents?.join(",")}
-      data-stopped-request={stoppedRequest?.id}
+      data-stopped-request={repliedRequest?.id}
       data-layout={layout}
       data-stack-previous={stackPrevious || undefined}
       data-stack-next={stackNext || undefined}

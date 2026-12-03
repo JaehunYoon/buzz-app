@@ -142,7 +142,7 @@ it("keeps automatic failure explanations in the incoming agent frame for every r
   const request = { ...row, id: "request", authorId: "viewer" };
   const props = {
     row: { ...row, notice: "execution-failure" as const },
-    stoppedRequest: request,
+    repliedRequest: request,
     viewer: "viewer",
     profile: { name: "Spongebob", isAgent: true as const },
     media: () => undefined,
@@ -165,11 +165,11 @@ it("keeps automatic failure explanations in the incoming agent frame for every r
     view.rerender(
       <MessageRow
         {...props}
-        stoppedRequest={{ ...request, authorId: "another-human" }}
+        repliedRequest={{ ...request, authorId: "another-human" }}
       />,
     );
     expect(caption()).not.toHaveAttribute("data-viewer-message");
-    view.rerender(<MessageRow {...props} stoppedRequest={undefined} />);
+    view.rerender(<MessageRow {...props} repliedRequest={undefined} />);
     expect(caption()).not.toHaveAttribute("data-viewer-message");
   } finally {
     cleanup();
@@ -2384,7 +2384,7 @@ it("forwards replied agents and the stopped request to response accessories", ()
       component: (
         props: import("../conversation/contracts").ComposerAccessoryProps,
       ) => {
-        seen(props.repliedAgents, props.stoppedRequest);
+        seen(props.repliedAgents, props.repliedRequest);
         return null;
       },
     },
@@ -2396,7 +2396,7 @@ it("forwards replied agents and the stopped request to response accessories", ()
     session,
     scope: "test",
     repliedAgents,
-    stoppedRequest: request,
+    repliedRequest: request,
     extensions: {
       inline: empty,
       links: empty,

@@ -875,7 +875,7 @@ function Timeline({
       return byId.get(id);
     };
   }, [chronologicalRows]);
-  const stoppedRequest = (id: string) => {
+  const repliedRequest = (id: string) => {
     const request = presentation.replyRequests.get(id);
     return request ? rowById(request) : undefined;
   };
@@ -2776,7 +2776,7 @@ function Timeline({
                     `replied:${row.id}`,
                     presentation.repliedAgents.get(row.id),
                   )}
-                  stoppedRequest={stoppedRequest(row.id)}
+                  repliedRequest={repliedRequest(row.id)}
                   recordedActivity={stableActivity.activity(
                     row.id,
                     presentation.byRow.get(row.id),

@@ -106,19 +106,19 @@ vi.mock("./MessageRow", () => ({
     stackNext,
     keepMounted,
     repliedAgents,
-    stoppedRequest,
+    repliedRequest,
   }: {
     row: ChannelMessage;
     stackPrevious: boolean;
     stackNext: boolean;
     keepMounted: (id: string) => () => void;
     repliedAgents?: readonly string[];
-    stoppedRequest?: ChannelMessage;
+    repliedRequest?: ChannelMessage;
   }) => (
     <li
       data-message-id={row.id}
       data-replied-agents={repliedAgents?.join(",")}
-      data-stopped-request={stoppedRequest?.id}
+      data-stopped-request={repliedRequest?.id}
       data-stacked={stackPrevious}
       data-stack-next={stackNext}
     >

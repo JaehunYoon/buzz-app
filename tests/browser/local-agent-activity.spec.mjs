@@ -489,6 +489,128 @@ test("Stop in a top-level mention's thread activity stops its work", async ({
   expect(noted.x + noted.width).toBeLessThanOrEqual(bounds.x + bounds.width);
 });
 
+// Real thread composition: a request's live work moves to the agent's latest
+// reply, and the thread's end cue must not show a second one.
+test("a working agent's activity follows its latest reply in the thread", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  await expect
+    .poll(() => page.evaluate(() => !!window.localAgentFixture))
+    .toBe(true);
+  const key = new Uint8Array(32);
+  key[31] = 1;
+  const request = app.sign({
+    kind: 9,
+    content: "Bump those deps",
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ["h", "alpha"],
+      ["p", localAgentKey],
+    ],
+  });
+  app.histories.get("primary/alpha").push(request);
+  app.relay.publish("primary", request);
+  await expect
+    .poll(() => page.evaluate(() => window.localAgentFixture.pending().length))
+    .toBe(1);
+  await page.evaluate(
+    (id) => window.localAgentFixture.handover(id),
+    request.id,
+  );
+  await page
+    .locator(`[data-channel-timeline] [data-message-id="${request.id}"]`)
+    .getByRole("button", { name: /^View thread:.*Local tester/ })
+    .click();
+  const thread = page.getByRole("complementary", {
+    name: "Thread",
+    exact: true,
+  });
+  const row = (id) => thread.locator(`[data-message-id="${id}"]`);
+  const activity = thread.locator("[data-message-activity]");
+  const endCue = thread
+    .locator("[data-conversation-activity]")
+    .getByRole("img", { name: "Local tester", exact: true });
+  // Agent replies are flat thread replies that name their request, as a
+  // local agent's Buzz tools sign them.
+  const reply = (content, requestId, offset) => {
+    const event = finalizeEvent(
+      {
+        kind: 9,
+        content,
+        created_at: request.created_at + offset,
+        tags: [
+          ["h", "alpha"],
+          ["e", request.id, "", "root"],
+          ["e", request.id, "", "reply"],
+          ["buzz:request", requestId],
+        ],
+      },
+      key,
+    );
+    app.histories.get("primary/alpha").push(event);
+    app.relay.publish("primary", event);
+    return event.id;
+  };
+  // Before the agent replies, its work shows on the request.
+  await expect(
+    row(request.id).locator("[data-message-activity]"),
+  ).toBeVisible();
+  await expect(activity).toHaveCount(1);
+  const first = reply("On it. I'll post progress here.", request.id, 1);
+  await expect(row(first).locator("[data-message-activity]")).toBeVisible();
+  await expect(activity).toHaveCount(1);
+  await expect(endCue).toHaveCount(0);
+  await page.evaluate(
+    (id) => window.localAgentFixture.finish(id, true),
+    request.id,
+  );
+  await expect(activity).toHaveCount(0);
+  // A follow-up request inside the thread behaves the same way.
+  const followUp = app.sign({
+    kind: 9,
+    content: "Could you also fix the tests?",
+    created_at: request.created_at + 2,
+    tags: [
+      ["h", "alpha"],
+      ["e", request.id, "", "root"],
+      ["e", request.id, "", "reply"],
+      ["p", localAgentKey],
+    ],
+  });
+  app.histories.get("primary/alpha").push(followUp);
+  app.relay.publish("primary", followUp);
+  await expect
+    .poll(() => page.evaluate(() => window.localAgentFixture.pending().length))
+    .toBe(2);
+  await page.evaluate(
+    (id) => window.localAgentFixture.handover(id),
+    followUp.id,
+  );
+  await expect(
+    row(followUp.id).locator("[data-message-activity]"),
+  ).toBeVisible();
+  const second = reply("Fixing them now.", followUp.id, 3);
+  const third = reply("Two tests left.", followUp.id, 4);
+  await expect(row(second)).toBeVisible();
+  await expect(row(third).locator("[data-message-activity]")).toBeVisible();
+  await expect(activity).toHaveCount(1);
+  await expect(endCue).toHaveCount(0);
+  // Stop moves with the activity.
+  await row(third)
+    .getByRole("button", { name: /^View agent activity:/ })
+    .locator("..")
+    .hover();
+  await row(third)
+    .getByRole("button", { name: "Stop Local tester", exact: true })
+    .click();
+  await expect
+    .poll(() => page.evaluate(() => window.localAgentFixture.stopped()))
+    .toEqual([followUp.id]);
+  await expect(row(third).getByText("Stopped", { exact: true })).toBeVisible();
+});
+
 // Real host composition: one summary combines replies and exact-message work.
 test("one thread summary retains reply navigation and work on another reply", async ({
   page,

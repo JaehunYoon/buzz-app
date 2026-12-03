@@ -2276,7 +2276,7 @@ function ThreadMessages({
               `replied:${row.id}`,
               presentation.repliedAgents.get(row.id),
             )}
-            stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
+            repliedRequest={requestId ? requestRows.get(requestId) : undefined}
             recordedActivity={stableActivity.activity(
               row.id,
               recordedActivity,

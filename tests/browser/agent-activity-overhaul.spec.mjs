@@ -535,13 +535,23 @@ test("message activity opens a grouped preview and the agent's profile without l
   await row.getByRole("button", { name: /^View thread:/ }).click();
   telemetryTime = await page.evaluate(() => new Date().toISOString());
   send(0, "turn_completed", ++livenessSeq);
-  // Public replies do not complete work: both the thread and channel retain
-  // the remaining agent's request activity until its lifecycle finishes.
-  await expect(region.locator(".buzz-avatar")).toHaveCount(1);
+  // Public replies do not complete work: the channel keeps the remaining
+  // agent's request activity, and the thread shows it after that agent's
+  // latest reply, until its lifecycle finishes.
+  const repliedActivity = thread
+    .locator("[data-message-id]")
+    .filter({ has: page.getByText("Second agent reply", { exact: true }) })
+    .getByRole("region", {
+      name: "Agent activity on this message",
+      exact: true,
+    });
+  await expect(region).toHaveCount(0);
+  await expect(repliedActivity.locator(".buzz-avatar")).toHaveCount(1);
   await expect(channelActivity.locator(".buzz-avatar")).toHaveCount(1);
   await expect(threadIndicator).toHaveCount(1);
   send(1, "turn_completed", ++livenessSeq);
   await expect(channelActivity).toHaveCount(0);
+  await expect(repliedActivity).toHaveCount(0);
   await expect(region).toHaveCount(0);
   await expect(threadIndicator).toHaveCount(0);
   await expect(reply).toHaveText("Keep this draft while inspecting activity");
