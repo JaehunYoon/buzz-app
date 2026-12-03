@@ -5,16 +5,18 @@ import type { Updates } from "./updates";
 
 /** Top-bar restart action, shown while a downloaded update is ready or installing. */
 export function UpdateAction({ updates }: { updates: Updates }) {
-  const { state } = useSyncExternalStore(
+  const status = useSyncExternalStore(
     updates.subscribe,
     updates.snapshot,
     updates.snapshot,
   );
+  const { state } = status;
   if (state !== "ready" && state !== "installing") return null;
+  const action = status.isOlder
+    ? `Install older version ${status.version}`
+    : `Update to ${status.version}`;
   const label =
-    state === "ready"
-      ? "Update ready. Restart Buzz to install"
-      : "Updating Buzz";
+    state === "ready" ? `${action}. Buzz will restart.` : "Updating Buzz";
   return (
     <Button
       type="button"
@@ -23,10 +25,10 @@ export function UpdateAction({ updates }: { updates: Updates }) {
       aria-label={label}
       title={label}
       loading={state === "installing"}
-      onClick={() => void updates.installAndRelaunch()}
+      onClick={() => void updates.installAndRelaunch(status)}
     >
       <DownloadIcon size={16} />
-      Update
+      {action}
     </Button>
   );
 }

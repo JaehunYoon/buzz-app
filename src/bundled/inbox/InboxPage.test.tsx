@@ -45,6 +45,7 @@ import {
   profile,
   roster,
   signed,
+  threadWindowPage,
 } from "../../features/relay/testing";
 import { mediaUrl } from "../../features/relay/transport";
 import {
@@ -1005,20 +1006,14 @@ function fixture(
   let auxGate: Promise<void> | undefined;
   let releaseAux = () => {};
   const historyFailures = new Set<string>();
-  const answer = (filter: ReadFilter): RelayEvent[] => {
+  const answer = async (filter: ReadFilter): Promise<RelayEvent[]> => {
+    if (filter.thread_window)
+      return threadWindowPage(
+        { relay: relayKey, scope: "https://relay.test", viewer: viewer.pubkey },
+        filter,
+        events,
+      );
     const result = events.filter((event) => matchesEvent(event, filter));
-    if (filter.depth_limit) {
-      return result
-        .filter(
-          (event) =>
-            filter.thread_cursor === undefined ||
-            event.created_at > filter.thread_cursor ||
-            (event.created_at === filter.thread_cursor &&
-              event.id > (filter.thread_cursor_id ?? "")),
-        )
-        .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id))
-        .slice(0, filter.limit);
-    }
     if (filter.top_level && filter["#h"]?.[0]) {
       return [
         ...result,
@@ -1161,6 +1156,7 @@ function fixture(
     {
       viewer: viewer.pubkey,
       relayAuthor: relayKey.pubkey,
+      scope: "https://relay.test",
       ...(options.withMutes
         ? {
             decodeSidebarPreferences: async () => ({
@@ -1205,10 +1201,10 @@ function fixture(
         for (const filter of filters) {
           const channelId = filter["#h"]?.[0];
           if (filter.top_level && channelId) historyRequests.push(channelId);
-          if (filter.depth_limit && channelId) threadRequests.push(channelId);
+          if (filter.thread_window && channelId) threadRequests.push(channelId);
           if (filter.ids && channelId) exactRequests.push(...filter.ids);
           if (
-            (filter.top_level || filter.depth_limit || filter.ids) &&
+            (filter.top_level || filter.thread_window || filter.ids) &&
             channelId
           ) {
             await historyGates.get(channelId);
@@ -1216,7 +1212,7 @@ function fixture(
               throw new Error("history offline");
           }
         }
-        return unheld(filters.flatMap(answer));
+        return unheld((await Promise.all(filters.map(answer))).flat());
       },
       // The real sizing rewrite behind a pass-through proxy, so rows resolve
       // relay-hosted pictures to the variant they actually requested.
@@ -3433,15 +3429,21 @@ it("cache clear shows explicit refresh instead of a spinner with no pending work
   // a spinner with nothing pending.
   await screen.findByText("Please review this");
   expect(h.owner.session.inboxFeed.snapshot().status).toBe("idle");
-  expect(screen.getByText("Check recent activity.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Refresh" })).toBeVisible();
   expect(
     screen.queryByText("Checking recent activity…"),
   ).not.toBeInTheDocument();
   expect(screen.queryByRole("button", reaction)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  // Refresh leaves while its read runs; focus returns to the toolbar.
+  const refresh = screen.getByRole("button", { name: "Refresh" });
+  refresh.focus();
+  fireEvent.click(refresh);
   await screen.findByRole("button", reaction);
   expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready");
   expect(h.retrySync).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /^From / })).toHaveFocus(),
+  );
 });
 
 it("does not accept a second row selection while its explicit read is pending", async () => {
@@ -4914,7 +4916,7 @@ it("a DM row opened as its thread reads only up to a top-level message it never 
 });
 
 it.each([false, true])(
-  "opening a conversation's tab preserves channel forced-unread intent (left channel: %s)",
+  "opening a conversation's tab preserves a message marked unread elsewhere (left channel: %s)",
   async (leftChannel) => {
     const h = fixture();
     render(h.view);
@@ -4927,11 +4929,15 @@ it.each([false, true])(
     );
     await act(async () => {
       await h.owner.session.unread.enterChannel("room");
-      await h.owner.session.unread.markMessageUnread("room", h.mention.id);
+      await h.owner.session.unread.markUnreadLocal({
+        kind: "message",
+        channelId: "room",
+        messageId: h.mention.id,
+      });
     });
     if (leftChannel) act(() => h.owner.session.unread.leaveChannel("room"));
-    const force = h.journal()?.localUnread["message-force:room"];
-    expect(force).toBeDefined();
+    const mark = h.journal()?.localUnread[`msg:${h.mention.id}`];
+    expect(mark).toBeDefined();
     const thread = rows().find((row) =>
       row.textContent?.includes("A thread update"),
     );
@@ -4949,11 +4955,10 @@ it.each([false, true])(
         "false",
       ),
     );
-    expect(h.journal()?.localUnread["message-force:room"]).toBe(force);
-    if (!leftChannel)
-      expect(
-        h.owner.session.unread.attention("room", h.mention.id).forced,
-      ).toBe(true);
+    expect(h.journal()?.localUnread[`msg:${h.mention.id}`]).toBe(mark);
+    expect(h.owner.session.unread.attention("room", h.mention.id).unread).toBe(
+      true,
+    );
   },
 );
 
@@ -5127,7 +5132,7 @@ it("shows All caught up only while the unread list is complete", async () => {
   stale = true;
   await chooseFilter("All", "Attention");
   await chooseFilter("Unread only", "Attention");
-  await screen.findByText("Showing retained activity.");
+  await screen.findByRole("button", { name: "Refresh" });
   expect(screen.queryByText("All caught up")).not.toBeInTheDocument();
 });
 
@@ -5354,6 +5359,12 @@ it("names all three reactors instead of saying one others", async () => {
   fireEvent.click(solo);
   expect(solo).toHaveAttribute("aria-current", "page");
   expect(row).not.toHaveAttribute("aria-current");
+  const detail = await findReader();
+  await waitFor(() =>
+    expect(
+      detail.querySelector(`[data-message-id="${h.root?.id}"]`),
+    ).toHaveFocus(),
+  );
   await chooseFilter("Agents", "Sender");
   expect(
     await screen.findByRole("button", { name: /Bob reacted with heart/ }),

@@ -1,6 +1,7 @@
 import { byteSize } from "./budget";
 import type { EventData, ReadFilter, RelayEvent } from "./events";
 import type { Delivery, OutgoingEvent } from "./outbox";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type VisibleEvent = EventData &
   Readonly<{ delivery?: Delivery; error?: string | undefined }>;
@@ -82,7 +83,7 @@ export function projectEvents(
   return next.length === previous.length &&
     next.every((event, index) => event === previous[index])
     ? previous
-    : Object.freeze(next);
+    : freezeArray(next);
 }
 
 /** Bounded retained evidence for owned views; eviction is chronological, not response-arrival order. */

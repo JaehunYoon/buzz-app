@@ -6,6 +6,7 @@ import type { Attachment, ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "../messages/composer-session";
 import type { OutgoingMessage } from "../messages/outgoing-message";
+import type { Panels } from "../panels/service";
 
 /**
  * Opens a target, such as a plugin panel URL, where the conversation host
@@ -146,6 +147,9 @@ export type InlineRenderer = Readonly<{
     }
   >;
 }>;
+/** How a link appeared in the message source. */
+export type LinkWritten = "bare" | "angle" | "labeled";
+
 /** Link presentation only. The host retains the anchor, destination and activation. */
 export type LinkRenderer = Readonly<{
   id: string;
@@ -154,7 +158,19 @@ export type LinkRenderer = Readonly<{
   /** Claim strength when several renderers match a URL; see `MatchOrder`. */
   order?: MatchOrder | undefined;
   className?: string | undefined;
-  component: ComponentType<{ url: string }>;
+  /** `written` is how the author wrote the link: bare, in angle brackets, or
+   * with a label. Angle brackets mean no preview was asked for, so draw the link
+   * inline with no card. `messageId` names the message holding the link, absent
+   * outside one. `interactive` is false for a composer decoration or preview.
+   * `dismiss` is present only when the viewer may edit that message and the
+   * link can be rewritten to angle brackets; it publishes that single edit. */
+  component: ComponentType<{
+    url: string;
+    written: LinkWritten;
+    messageId?: string | undefined;
+    interactive: boolean;
+    dismiss?: (() => Promise<void>) | undefined;
+  }>;
 }>;
 export type LinkPreviewProps = Readonly<{
   url: string;
@@ -166,6 +182,12 @@ export type LinkPreviewProps = Readonly<{
   /** The message's `TargetOpener`, for targets other than `url`, such as the
    * plugin's own panel. Absent on hosts that predate it. */
   opener?: TargetOpener | undefined;
+  /** Present only when the viewer may edit the message and the link that
+   * earned this card can be rewritten without losing anything the author wrote.
+   * Publishes one edit that rewrites that link to `<url>`, which asks for no
+   * preview, and rejects with an `Error` if the message has changed so that the
+   * link is no longer there as drawn. */
+  dismiss?: (() => Promise<void>) | undefined;
 }>;
 /** Whether a link preview renderer can draw its cards. */
 export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
@@ -192,6 +214,10 @@ export type LinkPreviewRenderer = Readonly<{
 }>;
 /** Presentation for a fenced code block, chosen by its info-string language.
  * The host retains the frame and copy action; failure or removal restores the code. */
+/** Renders a language-tagged fenced code block in conversations. To also reject
+ * invalid blocks before `buzz-mcp` publishes them, pair with a
+ * `CodeBlockValidator` (`src/features/markdown/code-fences.ts`) and register it
+ * in `src/buzz-mcp/code-blocks.ts`. */
 export type CodeBlockRenderer = Readonly<{
   id: string;
   title: string;
@@ -324,6 +350,7 @@ export type ConversationExtensions = Readonly<{
   inline: ContributionReader<InlineRenderer>;
   completions?: ContributionReader<ComposerCompletion>;
   links?: ContributionReader<LinkRenderer>;
+  linkPanels?: Pick<Panels, "resolve" | "subscribe"> | undefined;
   linkPreviews?: ContributionReader<LinkPreviewRenderer>;
   /** Plugin Settings cards by `plugin/card` key, for a link preview's setup card. */
   settings?: LinkPreviewSettings | undefined;
@@ -535,6 +562,7 @@ export type WorkspaceSlots = Readonly<{
   headerActions?: true;
   trailing?: true;
   aside?: true;
+  replyHold?: true;
 }>;
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
@@ -588,6 +616,16 @@ export type ConversationWorkspaceProps = {
   actions?: readonly { label: string; run(): void }[];
   /** Select this panel on entry. Closing it keeps the main conversation. */
   detail?: { target: string; rootId?: string };
+  /** While true, the workspace shows as usual and its composers take typing,
+   * but nothing in it sends: Send is disabled, and Enter, commands, edits and
+   * queued follow-ups wait. Its messages offer no Send to channel, and its
+   * composers publish no typing and take no files or voice notes. Set it while the page confirms `target`; set the
+   * confirmed `target` in the same render that clears it. The main composer
+   * keeps text typed while held for this `id` only, apart from any target's
+   * draft. Clearing the hold adds that text to the confirmed target's draft,
+   * after any saved text. Until then, no other `id` or conversation shows it.
+   * Keep `id` the same through a hold and its release. */
+  replyHold?: boolean;
 };
 /** `keep` opens a tab beside the others instead of in place of the last.
  * `markRead: false` keeps a conversation tab from marking what it shows read,
