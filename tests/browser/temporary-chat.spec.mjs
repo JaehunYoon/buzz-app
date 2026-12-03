@@ -293,3 +293,47 @@ test("a temporary chat stacks on the inline thread it opens from, and its detail
     "Drill needs a staging snapshot and 15 minutes with on-call.",
   );
 });
+
+test("a private source names the agent and waits for consent before sharing", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.origin);
+  const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
+  await sidebar.getByRole("button", { name: "Planning", exact: true }).click();
+  const sourceMessage = app.append(
+    "primary",
+    solo,
+    "Private planning decision",
+    true,
+    false,
+  );
+  const row = page.locator(`[data-message-id="${sourceMessage.id}"]`);
+  const menu = async () => {
+    await hoverMessage(row);
+    await row
+      .getByRole("button", { name: "More message actions", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Temporary chat", exact: true })
+      .click();
+  };
+  await menu();
+  const share = page.getByRole("menuitem", { name: "Share a copy with Honey" });
+  await expect(share).toHaveAccessibleDescription(
+    /Honey will be able to read this message/,
+  );
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  expect(app.report.soloStarts ?? []).toHaveLength(0);
+  await menu();
+  await share.click();
+  const chat = page.getByRole("dialog", {
+    name: "Temporary chat",
+    exact: true,
+  });
+  await expect(
+    chat.getByText("Private planning decision", { exact: true }),
+  ).toBeVisible();
+  expect(app.report.soloStarts).toHaveLength(1);
+});

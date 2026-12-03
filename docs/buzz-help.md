@@ -195,7 +195,8 @@ if that desktop app is up and running.
   chat. Sharing a chat with a channel shares its whole history.
 - **Temporary chat from a message.** Choose **Temporary chat** from any
   message's More menu to open a private chat with an agent right over that
-  conversation (or over an open inline thread). Only you can see it, it stays
+  conversation (or over an open inline thread). For a private message, choose
+  **Share a copy with** the named agent to start the chat. The chat stays
   out of the sidebar (using your **New Solo chats** temporary lifetime, or 7
   days by default), and a **Your temporary chat** marker on the source message
   and search both reopen it — even read-only after it archives, where you can

@@ -1,11 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { useChannelReference } from "../../features/conversation/channel-reference";
 import { ConfirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import {
   ConversationChannel,
@@ -21,6 +23,8 @@ import {
   useComposerScope,
 } from "../../features/messages/composer-overlay";
 import { ComposerSheet } from "../../features/messages/ComposerSheet";
+import { ForwardDisclosure } from "../../features/messages/ForwardDisclosure";
+import { isPrivateForwardSource } from "../../features/messages/is-private-forward-source";
 import type { ForwardReference } from "../../features/messages/forward-clipboard";
 import { flushPendingDraft } from "../../features/messages/MessageComposer";
 import { mentionDraft } from "../../features/messages/mention-draft";
@@ -43,7 +47,13 @@ import {
 } from "../../features/solo/temporary-chat";
 import { ArrowUpIcon, ChatCircleIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
-import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
+import {
+  MenuIcon,
+  MenuItem,
+  MenuSubmenu,
+  MenuSubmenuPopup,
+  MenuSubmenuTrigger,
+} from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import referenceStyles from "../../shared/InlineReference.module.css";
 import { readView, replaceView, viewRevision } from "../../shared/view-state";
@@ -79,6 +89,8 @@ export function TemporaryChatMenuItem({
   close(): void;
 }) {
   const existing = useTemporaryChat(session, message.id);
+  const reference = useChannelReference(session.channels, message.channelId);
+  const disclosure = useId();
   const choices = useAgentChoices(session, true, true);
   const byAgent = choices.selectable.some(
     (choice) => choice.pubkey === message.authorId,
@@ -121,11 +133,31 @@ export function TemporaryChatMenuItem({
       setBusy(false);
     }
   };
+  const icon = (
+    <MenuIcon>
+      <ChatCircleIcon size={16} aria-hidden="true" />
+    </MenuIcon>
+  );
+  if (!existing && agent && isPrivateForwardSource(reference)) {
+    return (
+      <MenuSubmenu>
+        <MenuSubmenuTrigger>{icon}Temporary chat</MenuSubmenuTrigger>
+        <MenuSubmenuPopup>
+          <ForwardDisclosure id={disclosure} audience={agent.name} />
+          <MenuItem
+            disabled={busy}
+            aria-describedby={disclosure}
+            onClick={() => void open()}
+          >
+            Share a copy with {agent.name}
+          </MenuItem>
+        </MenuSubmenuPopup>
+      </MenuSubmenu>
+    );
+  }
   return (
     <MenuItem disabled={busy} onClick={() => void open()}>
-      <MenuIcon>
-        <ChatCircleIcon size={16} aria-hidden="true" />
-      </MenuIcon>
+      {icon}
       {existing ? "Open temporary chat" : "Temporary chat"}
     </MenuItem>
   );
