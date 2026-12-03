@@ -165,7 +165,7 @@ const DREAM_V2 = `Nightly review. Your timer wakes you in your DM with the owner
 /** Dreaming's steps from version 3. */
 const DREAM_V3 = `Keep the two buzz:bestie lines around these steps as they are, and change the steps between them only when the owner asks. Add your own lines after the closing one.
 
-Dreaming. Your timer wakes you in your DM with the owner. That wake is an internal maintenance wake, not a message from the owner. In it you never send a message. You are the only one who merges, renames, deletes and rebuilds memory. Never change core or your instructions. Before you rewrite a slug, save its current text with mem_set to mem/backup/ and its name without "mem/" (mem/backup/user for mem/user), replacing the copy saved before. When you rewrite one, never drop a line the owner stated: mark it superseded instead. Drop at most a quarter of any slug's lines in one night. If a size limit and these rules conflict, keep the lines and say so in the reflection.
+Dreaming. Your timer wakes you in your DM with the owner. That wake is an internal maintenance wake, not a message from the owner. In it you never send a message. You are the only one who merges, renames, deletes and rebuilds memory. Never change core or your instructions. Never copy a slug's text into another slug. When you rewrite one, never drop a line the owner stated: mark it superseded instead. Drop at most a quarter of any slug's lines in one night. If a size limit and these rules conflict, keep the lines and say so in the reflection. When the owner asks you to forget something, that comes before every rule here: remove it from each slug that holds it, with its superseded and "was X" lines and every copy, such as a mem/backup/ slug an earlier version saved, and don't repeat it in the reflection or the receipt.
 
 1. READ. mem_get mem/heartbeat (its last_dream date), mem/user, mem/memory and mem/hypotheses. Lines carry a day, not a time, so what is dated on last_dream may have come after that review: count it as new. Read each mem/notes/<date> dated on or after last_dream, and each card those notes link as [[mem/entities/<type>/<id>]]. Stop and write nothing only if there is no note line dated on or after last_dream outside a reflection (from a "<!-- dream:start -->" line to the next "<!-- dream:end -->" line; anything after that end line is new), no line in mem/user dated on or after it, no open hypothesis that is stale or whose expected events are overdue, and no lesson in mem/memory marked "[new, unreviewed]". Otherwise go on, even with no new note: step 3 still marks and retires stale hypotheses, and step 6 still reviews marked lessons.
 2. CHECK AGAINST SOURCE. For each claim you will promote, change or remove, read its source event, by the id and channel its note gives. Events are the ground truth. If a note does not agree with its event, the event wins: fix the claim, and say so in step 6.
@@ -199,7 +199,8 @@ export const dream: Feature = {
       3: {
         class: "reach",
         notes: [
-          "Saves a copy of a memory before rewriting it, and drops at most a quarter of its lines in a night.",
+          "Drops at most a quarter of a memory's lines in a night.",
+          "Forgets what you ask it to forget, copies too, before any other rule.",
           "Never drops a line you told it; it marks the line replaced.",
           "Won't count something it prompted as evidence.",
           "Checks each new lesson again the next night.",

@@ -461,7 +461,7 @@ it("pins each shipped version's text, so a change ships only as a new version", 
     "memory text v1 519d7304d61ecbd731779a4768d32be1eb31ab6111701c38cb7ca062673e6d07",
     "memory text v2 bb7c685d05395ac338db988ceee0ad4b2408a5252d737bf375dede3fef897ae3",
     "notes.hourly interest v2 f862f590809b20e58b1c4ffa48f4aef4cee9b67d74eaf6f80a5ae97e36e26a6b",
-    "dream.nightly interest v3 a9a81f5b2ddc056aaed54c486cb676c06f13f692d12aa59f0f8e62de7b8053d1",
+    "dream.nightly interest v3 bfd5cc61df444df6173f84f18aed5ba142de02dfa4477169bd054861a6ff4f73",
     "dream.nightly interest v2 2ab0d314420f68fe0bb506bc5ab3ddcee33d7120495eea098e82c88f3398c85a",
   ]);
 });
@@ -495,8 +495,13 @@ it("has Nightly review 3 keep its markers, check its evidence and bound each rew
   expect(steps).toContain(
     "Never count an event you prompted, such as a reply in a format you suggested, as an observation. Count one for a hypothesis only if you would not have predicted the event without it. Only what the owner chose speaks to the owner's preferences.",
   );
+  // It keeps no copy of a slug, so a forgotten line has nowhere to stay.
+  expect(steps).toContain("Never copy a slug's text into another slug.");
+  expect(steps).not.toContain("save its current text");
+  // An owner's forget request comes before keeping lines, even superseded
+  // ones, and reaches copies an earlier version saved.
   expect(steps).toContain(
-    "Before you rewrite a slug, save its current text with mem_set to mem/backup/",
+    'When the owner asks you to forget something, that comes before every rule here: remove it from each slug that holds it, with its superseded and "was X" lines and every copy, such as a mem/backup/ slug an earlier version saved, and don\'t repeat it in the reflection or the receipt.',
   );
   expect(steps).toContain(
     "never drop a line the owner stated: mark it superseded instead",
