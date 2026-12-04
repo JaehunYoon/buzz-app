@@ -2100,6 +2100,52 @@ async fn each_ending_says_only_what_is_known_about_it() {
     assert_eq!(reasons(&restarted), [endings::Reason::AlreadyEnded]);
 }
 
+/// A saved sign-in that runs out of time while the server is asked about
+/// it has expired; the server's answer doesn't make it ended by the server.
+#[tokio::test]
+async fn a_sign_in_that_expires_during_its_check_has_expired() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let expires = protocol::now().unwrap() + 2;
+    let mut session = record();
+    let fixture = Arc::get_mut(&mut session).unwrap();
+    fixture.record.expires_at = chrono::DateTime::from_timestamp(expires, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    fixture.raw = Zeroizing::new(serde_json::to_vec(&fixture.record).unwrap());
+    let store = Arc::new(Memory::default());
+    *store.raw.lock().unwrap() = Some(session.raw.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/mount", listener.local_addr().unwrap());
+    // Answers the check only once the session's lifetime is over.
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(socket.read_u8().await.unwrap());
+        }
+        while protocol::now().unwrap() <= expires {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let body = r#"{"error":"session_expired"}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let owner = at_adapter(store, base);
+    assert!(owner.restore().await.status == Status::ReauthenticationRequired);
+    server.await.unwrap();
+    let ending = owner.snapshot().endings.pop().unwrap();
+    assert_eq!(ending.reason, endings::Reason::Expired);
+    assert_eq!(ending.failure, None);
+}
+
 /// A saved sign-in that still can't be checked, for the same reason, is
 /// one entry, however often it is checked again; once it is restored, the
 /// next time it can't be checked is a new entry.

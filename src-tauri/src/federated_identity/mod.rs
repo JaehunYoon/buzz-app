@@ -1104,7 +1104,6 @@ impl FederatedIdentity {
                 }
                 return Ok(None);
             }
-            reason = Some(denial_reason(&session.record));
             let checked = self.verify(&session.record).await;
             match checked {
                 Ok(email) => {
@@ -1118,6 +1117,10 @@ impl FederatedIdentity {
                     })))
                 }
                 Err(failure) if failure.session_denied => {
+                    // After the check, as `recheck` and a refused assertion
+                    // take it: a session that expired while the server was
+                    // asked has expired, not been ended by the server.
+                    reason = Some(denial_reason(&session.record));
                     cleanup = self
                         .remove_ended(session)
                         .await
