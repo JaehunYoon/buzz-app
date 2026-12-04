@@ -89,17 +89,20 @@ function InterruptedDetails({
   }, []);
   const start = useEffectEvent(() => {
     for (const { agent, key } of groups) {
-      if (!key) continue;
       const settled = read[agent.key];
       const active = reading.current.get(agent.key);
+      if (active && active.key !== key) {
+        reading.current.delete(agent.key);
+        active.controller.abort();
+      }
       if (
+        !key ||
         (settled?.key === key && settled.result !== "failed") ||
         active?.key === key
       )
         continue;
       if (settled?.result === "failed")
         setRead(({ [agent.key]: _, ...rest }) => rest);
-      active?.controller.abort();
       const controller = new AbortController();
       reading.current.set(agent.key, { key, controller });
       const settle = (result: readonly RelayEvent[] | "failed") => {

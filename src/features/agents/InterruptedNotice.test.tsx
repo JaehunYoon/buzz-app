@@ -216,6 +216,33 @@ it("loads details for a new interruption on the same agent", async () => {
   expect(screen.getByText("In channel · “First switch”")).toBeVisible();
 });
 
+it("keeps cached details when a larger read finishes after its mention was removed", async () => {
+  const turns = { Echo: [{ id: id(5), channelId: "c1" }] };
+  const first = mention(5, "First switch");
+  let finish!: (events: RelayEvent[]) => void;
+  const agents = fake(["Echo"], turns, async () =>
+    turns.Echo.length === 1
+      ? [first]
+      : new Promise((resolve) => {
+          finish = resolve;
+        }),
+  );
+  const trigger = await screen.findByRole("button", { name: "1 mention" });
+  act(() => fireEvent.click(trigger));
+  expect(await screen.findByText("In channel · “First switch”")).toBeVisible();
+
+  turns.Echo.push({ id: id(6), channelId: "c1" });
+  act(() => agents.rebuild());
+  await screen.findAllByText("Checking…");
+  await waitFor(() => expect(finish).toBeDefined());
+  turns.Echo.pop();
+  act(() => agents.rebuild());
+  expect(screen.getByText("In channel · “First switch”")).toBeVisible();
+  await act(async () => finish([first, mention(6, "Second switch")]));
+  expect(screen.getByText("In channel · “First switch”")).toBeVisible();
+  expect(screen.queryByText("Checking…")).not.toBeInTheDocument();
+});
+
 it("reads a failed preview again when reopened, keeping one that worked", async () => {
   let fail = true;
   const agents = fake(
