@@ -158,7 +158,10 @@ function HuddleCapsuleContent({
                     current.destination?.scope === destination.scope
                   );
                 },
-                () => focus.cancel.current?.focus({ preventScroll: true }),
+                {
+                  onJoin: () =>
+                    focus.cancel.current?.focus({ preventScroll: true }),
+                },
               );
             }}
           >

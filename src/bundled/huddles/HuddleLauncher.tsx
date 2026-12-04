@@ -3,7 +3,13 @@ import { useAgentsSnapshot } from "../../features/agents/react";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import { dmVoiceAgent } from "../../features/huddle/dm-agent";
 import type { ChatMenuProps } from "../../features/conversation/service";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ChannelLauncherProps } from "../../features/panels/service";
 import type {
   HuddleDestination,
@@ -43,24 +49,75 @@ type Props = Pick<ChannelLauncherProps, "available" | "openMembers"> & {
   relay: RelayData;
   huddles: Huddles;
   showWindow(): Promise<void>;
-  menu?: boolean;
+  menu?: HuddleMenuPrompts["open"];
+  prompt?: { room?: string; close(): void };
   agents?: Agents;
-  onActivate?: () => void;
 };
 const focusPlayer = () => document.getElementById("huddle-capsule")?.focus();
+
+type MenuSelection = Pick<Props, "context" | "available"> & { room?: string };
+
+export function createHuddleMenuPrompts() {
+  let current: (MenuSelection & { id: number }) | undefined;
+  let sequence = 0;
+  const listeners = new Set<() => void>();
+  return {
+    snapshot: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    open(selection: MenuSelection) {
+      current = { ...selection, id: ++sequence };
+      for (const listener of listeners) listener();
+    },
+    close(id: number) {
+      if (current?.id !== id) return;
+      current = undefined;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+type HuddleMenuPrompts = ReturnType<typeof createHuddleMenuPrompts>;
+
+/** Keeps the selected action alive after its menu closes. */
+export function HuddleMenuPrompt({
+  prompts,
+  ...props
+}: Pick<Props, "relay" | "huddles" | "showWindow" | "agents"> & {
+  prompts: HuddleMenuPrompts;
+}) {
+  const selection = useSyncExternalStore(prompts.subscribe, prompts.snapshot);
+  if (!selection) return null;
+  return (
+    <HuddleLauncher
+      {...props}
+      key={selection.id}
+      context={selection.context}
+      available={selection.available}
+      prompt={{
+        ...(selection.room && { room: selection.room }),
+        close: () => prompts.close(selection.id),
+      }}
+    />
+  );
+}
 
 /** The same call action, contributed to Solo's existing action menus. */
 export function SoloHuddleMenu({
   session,
   channelId,
   root,
-  onActivate,
+  prompts,
   agents,
   relay,
   huddles,
   showWindow,
 }: ChatMenuProps &
-  Pick<Props, "relay" | "huddles" | "showWindow" | "onActivate" | "agents"> & {
+  Pick<Props, "relay" | "huddles" | "showWindow" | "agents"> & {
+    prompts: HuddleMenuPrompts;
     root?: string;
   }) {
   const connection = useRelayConnection(relay);
@@ -93,25 +150,40 @@ export function SoloHuddleMenu({
   };
   return (
     <HuddleLauncher
-      menu
+      menu={prompts.open}
       {...(agents && { agents })}
       context={context}
       relay={relay}
       huddles={huddles}
       showWindow={showWindow}
-      {...(onActivate && { onActivate })}
-      available={() => relay.snapshot() === connection}
+      available={() => {
+        const current = relay.snapshot();
+        const target = current.session.channels
+          .list()
+          .channels.find((item) => item.id === channelId);
+        return (
+          current.session === session &&
+          current.scope === connection.scope &&
+          current.viewer === connection.viewer &&
+          !!target &&
+          !target.cached &&
+          !target.archived &&
+          !target.readOnly
+        );
+      }}
     />
   );
 }
 
 export function HuddleLauncher(props: Props) {
-  const { context, available, huddles } = props;
+  const { context, available, huddles, prompt } = props;
   const agents = useAgentsSnapshot(props.agents);
   const call = useSyncExternalStore(huddles.subscribe, huddles.snapshot);
   const connection = useRelayConnection(props.relay);
   const incoming = useIncomingHuddle(
-    connection.scope === context.scope && connection.viewer === context.viewer
+    !prompt &&
+      connection.scope === context.scope &&
+      connection.viewer === context.viewer
       ? connection.session
       : undefined,
     context.channelId,
@@ -132,7 +204,9 @@ export function HuddleLauncher(props: Props) {
     context.root,
   ].join("\n");
   const join = useHuddleJoin(huddles, target);
-  const [confirming, setConfirming] = useState<string>();
+  const [confirming, setConfirming] = useState(() =>
+    prompt && !prompt.room ? target : undefined,
+  );
   if (confirming && confirming !== target) setConfirming(undefined);
   const proceed = useRef<HTMLButtonElement>(null);
   const [transcribe, setTranscribe] = useState(true);
@@ -157,13 +231,24 @@ export function HuddleLauncher(props: Props) {
     (key) =>
       agents?.running.find((agent) => agent.pubkey === key)?.name ?? "An agent",
   );
+  const readJoinPolicy = useEffectEvent((room: string) =>
+    join.ask(context, room, available, { onClose: () => prompt?.close() }),
+  );
+  const promptedRoom = prompt?.room;
+  useEffect(() => {
+    if (promptedRoom) readJoinPolicy(promptedRoom);
+  }, [promptedRoom]);
+  const dismissActivePrompt = useEffectEvent(() => prompt?.close());
+  useEffect(() => {
+    if (active) dismissActivePrompt();
+  }, [active]);
   if (parent?.archived) return null;
   if (props.menu && active)
     return sameDestination &&
       (call.phase === "connected" || call.phase === "connecting") ? (
       <MenuItem onClick={() => void huddles.leave()}>Leave huddle</MenuItem>
     ) : null;
-  if (here && call.id)
+  if (!prompt && here && call.id)
     return <ActiveHuddle key={call.id} {...props} callId={call.id} />;
   const joinable =
     !active && incoming && huddles.canJoin(context.scope, incoming.id);
@@ -181,21 +266,19 @@ export function HuddleLauncher(props: Props) {
             : parent?.channelType === "solo"
               ? "Start a huddle"
               : "Start or join a huddle";
-  const activate = (transcription?: HuddleTranscription) => {
+  const activate = () => {
     if (!available()) return;
     if (call.phase === "connecting") void huddles.leave();
     else if (active) {
       if (document.getElementById("huddle-capsule")) focusPlayer();
       else void props.showWindow().catch(() => {});
-    } else if (transcription) {
-      const destination = { ...context, transcription };
-      if (soloInvitees) void huddles.start(destination, soloInvitees);
-      else void huddles.start(destination);
-    } else if (joinable)
-      join.ask(context, incoming.id, available, props.onActivate);
+    } else if (joinable) join.ask(context, incoming.id, available);
     else setConfirming(target);
   };
-  const close = () => setConfirming(undefined);
+  const close = () => {
+    setConfirming(undefined);
+    prompt?.close();
+  };
   const confirmation = confirming === target && (
     <AlertDialog
       title="Start a huddle?"
@@ -216,8 +299,13 @@ export function HuddleLauncher(props: Props) {
             variant="primary"
             onClick={() => {
               close();
-              activate(transcribe ? transcriptTarget : "off");
-              props.onActivate?.();
+              if (!available() || active) return;
+              const destination = {
+                ...context,
+                transcription: transcribe ? transcriptTarget : "off",
+              } as const;
+              if (soloInvitees) void huddles.start(destination, soloInvitees);
+              else void huddles.start(destination);
             }}
           >
             Start huddle
@@ -250,15 +338,29 @@ export function HuddleLauncher(props: Props) {
       />
     </AlertDialog>
   );
-  if (props.menu)
+  if (props.menu) {
+    const select = props.menu;
     return (
+      <MenuItem
+        onClick={() => {
+          if (available())
+            select({
+              context,
+              available,
+              ...(joinable && { room: incoming.id }),
+            });
+        }}
+      >
+        <MenuIcon>
+          <HeadphonesIcon size={16} />
+        </MenuIcon>
+        {context.root && !joinable ? "Start huddle in thread" : label}
+      </MenuItem>
+    );
+  }
+  if (prompt)
+    return active ? null : (
       <>
-        <MenuItem closeOnClick={false} onClick={() => activate()}>
-          <MenuIcon>
-            <HeadphonesIcon size={16} />
-          </MenuIcon>
-          {context.root && !joinable ? "Start huddle in thread" : label}
-        </MenuItem>
         {confirmation}
         {join.dialog}
       </>
