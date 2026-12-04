@@ -5867,12 +5867,15 @@ it("Try again on Couldn't sign out, back on Let's find your account with a held 
   }
 });
 
-it("Use a different account after a failed setup for an invite this build's Builderlab does not host returns to the landing with the key, whose Continue without signing in opens the invite in the join dialog", async () => {
+it("Use a different account after a failed setup for an invite this build's Builderlab does not host returns to the landing with the key, which keeps the invite past a failed sign-in's Back, and whose Continue without signing in opens it in the join dialog", async () => {
   const relay = landingRelay();
   relay.info.resolve();
   const { links } = firstRunWithLinks({
     launch: [osInvite("https://relay.example.com:8443")],
-    connect: vi.fn().mockResolvedValue(credential),
+    connect: vi
+      .fn()
+      .mockResolvedValueOnce(credential)
+      .mockRejectedValue(new Error("Browser could not open.")),
     account: afterRefusedLink(unlinked),
   });
   const user = userEvent.setup();
@@ -5893,6 +5896,13 @@ it("Use a different account after a failed setup for an invite this build's Buil
   expect(
     screen.queryByRole("heading", { name: "Join a community" }),
   ).not.toBeInTheDocument();
+  // A sign-in from that landing fails; its Back still keeps the invite.
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByRole("heading", { name: "Couldn’t sign in" });
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(
+    await screen.findByRole("button", { name: "Continue without signing in" }),
+  ).toBeVisible();
   await user.click(continueWithoutSigningIn());
   expect(await screen.findByText("Signed in")).toBeVisible();
   expect(links.requests.snapshot()).toEqual({

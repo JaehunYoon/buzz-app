@@ -1085,7 +1085,9 @@ export function Welcome({
       link && !toInvited && keyKept && identity.snapshot().status === "ready";
     const entry = link && !toInvited && !forApp ? link : undefined;
     heldEntry.current = entry;
-    appLink.current = forApp ? link : undefined;
+    // A way back with no link of its own, as from a sign-in started on the
+    // key landing, keeps the one already waiting for the app.
+    if (!holdLink || link) appLink.current = forApp ? link : undefined;
     lookups.current++;
     expectedKey.current = undefined;
     setOtherOptions(!!entry);

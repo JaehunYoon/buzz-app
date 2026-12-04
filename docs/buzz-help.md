@@ -156,12 +156,12 @@ if that desktop app is up and running.
 - **Invited before signing in.** An invite link opened before you have an
   identity opens Buzz on that community when your Builderlab hosts it, and on
   **Connect to your community** when it doesn't. The invite asks **I’m new to
-  Buzz** or **I’ve used Buzz before** on a computer that never signed in, and
-  **Sign in** or **Create account** on one that did; **Not now** leaves it. The
-  link never joins by itself; you join after signing in. **Use a different
-  account** and **Back** after a sign-in that didn't work keep the invite. With
-  a key already on this computer, **Continue without signing in** opens Buzz
-  and the invite's join dialog.
+  Buzz** or **I’ve used Buzz before**, or **Sign in** or **Create account** when
+  Buzz still has your Builderlab sign-in saved; **Not now** leaves it. The link
+  never joins by itself; you join after signing in. **Use a different account**
+  and **Back** after a sign-in that didn't work keep the invite. If a sign-in
+  saved a key here before setup stopped, **Continue without signing in** opens
+  Buzz and the invite's join dialog.
 - **While the browser is open.** Buzz shows **Continue in your browser** and
   carries on by itself when you finish there; **Let’s find your account** waits
   on its own page instead. **Open browser** opens the page again, and the back
