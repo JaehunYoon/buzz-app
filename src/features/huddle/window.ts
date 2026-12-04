@@ -127,9 +127,12 @@ export function createHuddleWindow(
   let ensuring = "";
   let discussion: ReturnType<typeof createHuddleDiscussion> | undefined;
   let composer: ReturnType<typeof createHuddleComposerOwner> | undefined;
-  const closeDiscussion = () => {
+  const disposeComposer = () => {
     composer?.dispose();
     composer = undefined;
+  };
+  const closeDiscussion = () => {
+    disposeComposer();
     discussion?.dispose();
     discussion = undefined;
   };
@@ -382,22 +385,29 @@ export function createHuddleWindow(
                   opened === id &&
                   relay.snapshot().session === session &&
                   huddles.snapshot().id === id;
+                let composerConversation: HuddleDiscussion["conversation"];
                 const roomDiscussion = createHuddleDiscussion(
                   session,
                   room,
                   destination.channelId,
                   () => {
                     if (!current() || discussion !== roomDiscussion) return;
+                    const conversation = roomDiscussion.conversation();
+                    if (composer && composerConversation !== conversation)
+                      disposeComposer();
                     if (!composer && roomDiscussion.available()) {
+                      composerConversation = conversation;
                       composer = createHuddleComposerOwner(
                         session,
                         room,
                         destination.channelId,
                         extensions,
-                        current,
+                        () =>
+                          current() &&
+                          roomDiscussion.conversation() === conversation,
                         roomDiscussion.writable,
                         agents,
-                        roomDiscussion.snapshot().conversation,
+                        conversation,
                       );
                     }
                     composer?.refresh();

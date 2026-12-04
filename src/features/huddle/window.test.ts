@@ -8,6 +8,7 @@ import {
 } from "./window";
 import type { Huddles, HuddleSnapshot } from "./service";
 import type { RelayData } from "../relay/service";
+import type { ChannelSummary } from "../relay/contracts";
 import { createRelaySession } from "../relay/session";
 function harness() {
   const store = createRelaySession(null);
@@ -699,6 +700,48 @@ it("reads unchanged participants again after an access purge", async () => {
   h.set({ ...h.call.snapshot() });
   await vi.waitFor(() => expect(ensure).toHaveBeenCalledTimes(2));
   await h.dispose();
+});
+
+it("replaces the companion composer when the verified discussion destination changes", async () => {
+  const h = harness();
+  const subscriptions = new Set<() => void>();
+  let metadata: ChannelSummary = {
+    id: "room",
+    name: "Huddle",
+    huddle: true,
+    parentChannelId: "channel",
+  };
+  h.connection.session.channels.resolve = async () => {};
+  h.connection.session.channels.get = (id) =>
+    id === "room" ? metadata : { id, name: "Design", members: ["viewer"] };
+  h.connection.session.viewer = "viewer";
+  h.connection.session.channels.subscribeList = (fn) => {
+    subscriptions.add(fn);
+    return () => {
+      subscriptions.delete(fn);
+    };
+  };
+  const discussion = () =>
+    vi.mocked(h.bridge.update).mock.lastCall?.[1]?.discussion;
+  try {
+    h.release();
+    h.set({ ...h.call.snapshot(), room: "room" });
+    await h.companion.open();
+    h.action(h.call.snapshot().id ?? "", "thread");
+    await vi.waitFor(() =>
+      expect(discussion()?.composer).toEqual(expect.any(String)),
+    );
+    const originalComposer = discussion()?.composer;
+    metadata = { ...metadata, huddleTranscript: { channelId: "channel" } };
+    for (const listener of subscriptions) listener();
+    await vi.waitFor(() => {
+      expect(discussion()?.conversation).toEqual({ channelId: "channel" });
+      expect(discussion()?.composer).toEqual(expect.any(String));
+      expect(discussion()?.composer).not.toBe(originalComposer);
+    });
+  } finally {
+    await h.dispose();
+  }
 });
 
 it("releases discussion subscriptions when reopening the companion fails", async () => {
