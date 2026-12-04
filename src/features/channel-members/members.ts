@@ -383,6 +383,37 @@ async function addOneMember(
     check();
     intent.confirmed = true;
   };
+  // A guarded invitation that failed was never delivered (an unconfirmed one
+  // stays "unknown"): its draft was abandoned, replaced or refused. A fresh
+  // explicit Add is the person's own request, so it replaces that invitation
+  // under the current eligibility checks instead of inheriting the draft's
+  // restriction. A live or unconfirmed guarded invitation keeps its guard.
+  if (
+    pending?.guarded &&
+    pending.delivery === "failed" &&
+    !pending.acknowledged &&
+    !intent.admit &&
+    !intent.retry &&
+    !channel()?.members?.includes(pubkey)
+  ) {
+    await outbox.dismiss(pending.event.id);
+    check();
+    if (journal.snapshot().some((item) => item.event.id === pending.event.id))
+      throw new Error(
+        "This addition is still in progress. Try again when it finishes.",
+      );
+    intent.dismissed = true;
+    return addOneMember(
+      session,
+      channelId,
+      pubkey,
+      signal,
+      intent,
+      receipts,
+      soloParticipant,
+      sharedJournal,
+    );
+  }
   // A caller with its own live condition retries its own invitation: the
   // condition is checked again right before it publishes.
   if (

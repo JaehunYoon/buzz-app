@@ -1003,6 +1003,69 @@ it("does not bypass profile eligibility when recovering a guarded invitation aft
 });
 
 it.each([false, true])(
+  "a fresh explicit Add replaces a draft invitation cancelled while it signed (restart: %s)",
+  async (restart) => {
+    const t = setup();
+    await t.ready();
+    const signing = t.holdSigning();
+    let current = true;
+    const draft = t.session.memberAdditions.add(t.id, t.person.pubkey, {
+      admit: () => {
+        if (!current) throw new Error("The draft changed.");
+      },
+    });
+    const outcome = draft.then(
+      () => "added",
+      (error: Error) => error.message,
+    );
+    await signing.started;
+    current = false;
+    signing.release();
+    expect(await outcome).not.toBe("added");
+    expect(t.publish).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(t.records()[0]?.delivery).toBe("failed"));
+    const cancelled = t.records()[0];
+    expect(cancelled).toMatchObject({ guarded: true });
+    if (restart) {
+      t.restart();
+      await t.ready();
+    }
+    // The Members panel supplies no `admit`: it is the person's own request.
+    await t.managedAdd();
+    expect(t.publish).toHaveBeenCalledOnce();
+    expect(t.session.channels.list().channels[0]?.members).toContain(
+      t.person.pubkey,
+    );
+  },
+);
+
+it.each([false, true])(
+  "a fresh explicit Add replaces a draft invitation refused before it published (restart: %s)",
+  async (restart) => {
+    const t = setup();
+    await t.ready();
+    // The draft is current through every check the addition makes itself and
+    // is abandoned only once the Outbox re-checks it before publishing.
+    await expect(
+      t.session.memberAdditions.add(t.id, t.person.pubkey, {
+        admit: () => {
+          if (t.session.outbox?.snapshot()[0])
+            throw new Error("The draft changed.");
+        },
+      }),
+    ).rejects.toThrow("The draft changed.");
+    expect(t.publish).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(t.records()[0]?.delivery).toBe("failed"));
+    if (restart) {
+      t.restart();
+      await t.ready();
+    }
+    await t.managedAdd();
+    expect(t.publish).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([false, true])(
   "profile re-add skips a Members-acknowledged receipt (restart: %s)",
   async (restart) => {
     const t = setup();
