@@ -58,6 +58,8 @@ export type ListenOptions = Readonly<{
   continuous?: Readonly<{
     track: MediaStreamTrack;
     onItem(id: string, update: { delta: string } | { final: string }): void;
+    /** The connection closed with audio still awaiting a final transcript. */
+    onIncomplete?(): void;
   }>;
   /** The transcript so far, each time it changes. */
   onText(text: string): void;
@@ -233,6 +235,8 @@ export function listenHosted(
     channel?.close();
     peer?.close();
     stopMicrophone();
+    if (report && continuous && (unanswered > 0 || pending.size))
+      continuous.onIncomplete?.();
     options.onState?.("idle");
     if (report && text.trim()) options.onEnd(text.trim());
   };

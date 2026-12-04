@@ -89,6 +89,12 @@ export function startHostedHuddleTranscript(
       },
       continuous: {
         track: inputTrack,
+        onIncomplete() {
+          if (!signal.aborted && active())
+            report(
+              "Some microphone audio could not be transcribed before the speech connection closed.",
+            );
+        },
         onItem(id, update) {
           if (signal.aborted || !active() || !healthy) return;
           let line = utterances.get(id);
