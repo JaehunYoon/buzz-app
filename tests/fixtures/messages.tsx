@@ -464,7 +464,7 @@ Object.assign(window, {
           ? signed(agent, {
               kind,
               content: JSON.stringify({ content }),
-              created_at: 2_000,
+              created_at: 2_001,
               tags: [
                 ["h", channelOne],
                 ["e", roots[0].id, "", "reply"],
@@ -475,6 +475,7 @@ Object.assign(window, {
             ]);
       events.push(event);
       incoming([event]);
+      return event.id;
     },
     live() {
       const event = message(viewer, channelOne, "Live reply", 1000, [

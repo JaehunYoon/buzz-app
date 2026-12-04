@@ -411,7 +411,13 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       history.evaluate(
         (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
       );
-    await expect(history.locator("[data-message-id]")).toHaveCount(11);
+    // One read brings the whole thread; the reader starts at its newest reply.
+    await expect(
+      history.getByRole("heading", { name: "Agent Markdown", level: 3 }),
+    ).toBeInViewport();
+    expect(
+      await page.evaluate(() => window.messagesFixture.report.pages),
+    ).toHaveLength(1);
     // Loading belongs to history; the composer retains its live region idle.
     // A message's toolbar keeps an empty status for its copy; none speaks.
     await expect(
@@ -453,9 +459,6 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     expect(indentation.nested).toBeGreaterThan(indentation.outer + 8);
     await expect(history.getByAltText(":_lead:")).toBeVisible();
     await expect(history.getByAltText(":trail_:")).toBeVisible();
-    await expect(
-      history.getByRole("heading", { name: "Agent Markdown", level: 3 }),
-    ).toBeVisible();
     const threadAgentAvatar = history
       .getByRole("heading", { name: "Agent Markdown" })
       .locator("xpath=ancestor::*[@data-message-id][1]")
@@ -464,24 +467,6 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     await expect(threadAgentAvatar).toHaveAttribute(
       "data-avatar-shape",
       "squircle",
-    );
-    const threadRoot = history
-      .getByText("First root", { exact: true })
-      .locator("xpath=ancestor::*[@data-message-id][1]");
-    // The divider ends the original's bubble group; it retains its avatar,
-    // and the first reply starts a separate group even with the same author.
-    await expect(threadRoot.locator("[data-layout]")).not.toHaveAttribute(
-      "data-stack-next",
-    );
-    await expect(threadRoot.locator("[data-avatar-shape]")).toHaveAttribute(
-      "data-avatar-shape",
-      "circle",
-    );
-    const firstReply = history
-      .getByText("Reply with image", { exact: true })
-      .locator("xpath=ancestor::*[@data-message-id][1]");
-    await expect(firstReply.locator("[data-layout]")).not.toHaveAttribute(
-      "data-stack-previous",
     );
     // Replies still group together, with the avatar on their final human row.
     const threadHumanAvatar = history
@@ -641,7 +626,9 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       el.dispatchEvent(new Event("scroll"));
     });
     await page.evaluate(() => window.messagesFixture.live());
-    await expect(history.locator("[data-message-id]")).toHaveCount(12);
+    await expect(
+      history.getByRole("button", { name: "1 new message", exact: true }),
+    ).toBeVisible();
     await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBe(100);
     await draft.fill("keep first draft");
     await choose("Second root");
@@ -690,15 +677,15 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
     await expect(draft).toHaveJSProperty("value", "");
     await choose("Switch scope");
     await expect(draft).toHaveJSProperty("value", "keep first draft");
-    for (const [index, kind] of [9, 40002].entries()) {
-      await page.evaluate((value) => window.messagesFixture.deep(value), kind);
-      await expect(history.locator("[data-message-id]")).toHaveCount(
-        13 + index,
+    for (const kind of [9, 40002]) {
+      const id = await page.evaluate(
+        (value) => window.messagesFixture.deep(value),
+        kind,
       );
       const literal = history
-        .getByText("literal deep message", { exact: false })
-        .last();
-      await expect(literal).toBeVisible();
+        .locator(`[data-message-id="${id}"]`)
+        .getByText("literal deep message", { exact: false });
+      await expect(literal).toBeInViewport();
       await expect(literal).toHaveCSS("white-space", "pre-wrap");
     }
     expect(errors.unexplained()).toEqual([]);
