@@ -4,7 +4,7 @@ import type { MentionPicks } from "../relay/messages";
 import type { RelaySession } from "../relay/session";
 import { composerToken } from "./composer-token";
 import { signMessageTokens } from "./message-tokens";
-import { soloAskBlocked } from "./solo-ask";
+import { soloAskBlocked, soloAskHeld } from "./solo-ask";
 
 /** A message the composer is about to publish, after its prompts and uploads.
  * Plain JSON, so a send gate can save it and hand it to `publish` later.
@@ -90,6 +90,10 @@ export async function publishOutgoing(
     if (!valid) throw new Error("This message has an invalid chip.");
     return valid;
   });
+  // Held, every delivery of the question rechecks its chat, Retry included.
+  const held = message.soloAsk
+    ? soloAskHeld(session, message.channelId, message.soloAsk.agent)
+    : undefined;
   const publish = () =>
     message.threadRootId
       ? session.messages.reply(
@@ -111,6 +115,7 @@ export async function publishOutgoing(
           undefined,
           message.references,
           message.picks,
+          ...(held ? [held] : []),
         );
   return tokens.length ? signMessageTokens(tokens, publish) : publish();
 }

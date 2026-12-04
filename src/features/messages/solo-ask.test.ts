@@ -149,6 +149,12 @@ it("starts one Solo chat for the first ask from a channel, and continues it for 
     first.channelId,
     `Is launch still Thursday?\n\n(Asked from buzz://channel/${foo}, where you can’t reply.)`,
     [agent],
+    [],
+    undefined,
+    [],
+    {},
+    // Every delivery of it checks the chat is still private.
+    { hold: expect.any(Function), active: expect.any(Function) },
   );
   const second = askInSolo(f.session, ask({ question: "And the venue?" }));
   expect(second).toMatchObject({ channelId: first.channelId, reused: true });
@@ -445,7 +451,7 @@ it("sends the model and effort chosen for the agent, as an ordinary send does", 
   });
   // Without a choice the agent runs with its defaults.
   await askInSolo(f.session, ask()).ready;
-  expect(f.send.mock.lastCall).toHaveLength(3);
+  expect(f.send.mock.lastCall?.[6]).toEqual({});
 });
 
 it("starts a new chat while a command that changes who can read the old one is still queued", () => {

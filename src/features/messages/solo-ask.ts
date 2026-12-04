@@ -150,6 +150,38 @@ function detailsUnsettled(
   return !!details?.snapshot(chat);
 }
 
+/** What every delivery of a Solo ask waits for, given to `messages.send`: the
+ * chat's roster and visibility are read from the relay, and the question goes
+ * only if it is still private to the viewer and `agent`, whenever it is
+ * dispatched: after signing, on reconnect, on Retry. The synchronous `active`
+ * check repeats it from what this device holds right before the transport,
+ * which catches a change that arrives while a delivery waits for a slot.
+ * Restored after a reload, the entry has neither, and Retry refuses it. */
+export function soloAskHeld(
+  session: Pick<RelaySession, "channels" | "channelWrites" | "viewer"> &
+    Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
+  channelId: string,
+  agent: string,
+) {
+  const blocked = (chat: ChannelSummary | undefined) =>
+    chat
+      ? soloAskBlocked(session, chat, agent)
+      : "This Solo chat is no longer available, so the question wasn’t sent.";
+  return {
+    async hold() {
+      const chat = await session.channelWrites.refreshMembership(channelId, {
+        metadata: true,
+      });
+      const reason = blocked(chat);
+      if (reason) throw new Error(reason);
+    },
+    active: () =>
+      !blocked(
+        session.channels.list().channels.find((item) => item.id === channelId),
+      ),
+  };
+}
+
 /** Your Solo chat with `agent` for asks from `channelId`: one you started,
  * still open and private to the two of you, that records this source
  * channel. */
@@ -516,19 +548,21 @@ export function askInSolo(
         stop?.(),
       );
   };
+  // Every delivery of the question, its retries included, rechecks that the
+  // chat is still private to you and the agent.
+  const held = soloAskHeld(session, channelId, ask.agent.pubkey);
   const sendNow = () =>
     signMessageTokens(ask.tokens ?? [], () =>
-      ask.pick
-        ? session.messages.send(
-            channelId,
-            text,
-            [ask.agent.pubkey],
-            [],
-            undefined,
-            [],
-            picks,
-          )
-        : session.messages.send(channelId, text, [ask.agent.pubkey]),
+      session.messages.send(
+        channelId,
+        text,
+        [ask.agent.pubkey],
+        [],
+        undefined,
+        [],
+        picks,
+        held,
+      ),
     );
   if (!existing) {
     // The chat lists at once. Only once the relay has made it is the gate

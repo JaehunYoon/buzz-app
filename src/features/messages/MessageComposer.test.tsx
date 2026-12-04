@@ -2091,10 +2091,10 @@ async function mountUploadComposer(
     huddle?: boolean;
     /** People the relay's roster shows in the Solo chats it made, besides the
      * viewer and the agents, as of each read. */
-    soloReaders?: () => readonly string[];
+    soloReaders?: (chat: string) => readonly string[];
     /** Whether the relay has opened the Solo chats it made to everyone, as of
      * each read: their signed metadata then drops `private`. */
-    soloOpened?: () => boolean;
+    soloOpened?: (chat: string) => boolean;
   } = {},
 ) {
   vi.stubGlobal(
@@ -2172,14 +2172,14 @@ async function mountUploadComposer(
                   kind: 39000,
                   content: "",
                   // Metadata that changed is a newer one.
-                  created_at: 1700000001 + (options.soloOpened?.() ? 1 : 0),
+                  created_at: 1700000001 + (options.soloOpened?.(id) ? 1 : 0),
                   tags: [
                     ["d", id],
                     [
                       "name",
                       create.tags.find(([t]) => t === "name")?.[1] ?? "",
                     ],
-                    ...(options.soloOpened?.() ? [] : [["private"]]),
+                    ...(options.soloOpened?.(id) ? [] : [["private"]]),
                     ["t", "stream"],
                     ...create.tags.filter(([tag]) => tag === "t"),
                     ["P", create.pubkey],
@@ -2190,14 +2190,14 @@ async function mountUploadComposer(
                   content: "",
                   // A roster that changed is a newer one.
                   created_at:
-                    1700000001 + (options.soloReaders?.().length ?? 0),
+                    1700000001 + (options.soloReaders?.(id).length ?? 0),
                   tags: [
                     ["d", id],
                     ["p", create.pubkey, "", "owner"],
                     ...create.tags
                       .filter(([tag]) => tag === "p")
                       .map(([, key]) => ["p", key ?? "", "", "bot"]),
-                    ...(options.soloReaders?.() ?? []).map((key) => [
+                    ...(options.soloReaders?.(id) ?? []).map((key) => [
                       "p",
                       key,
                       "",
@@ -4391,9 +4391,15 @@ it.each([
   async ({ reader }) => {
     const readers: string[] = [];
     let opened = false;
+    // Only the first chat changes; the one a later ask starts is new.
+    let first: string | undefined;
+    const isFirst = (chat: string) => {
+      first ??= chat;
+      return first === chat;
+    };
     const w = await mountViewingOnlyHoney({
-      soloReaders: () => readers,
-      soloOpened: () => opened,
+      soloReaders: (chat) => (isFirst(chat) ? readers : []),
+      soloOpened: (chat) => opened && isFirst(chat),
     });
     await w.ask("Q1 first question");
     await screen.findByText("Asked Honey in your Solo chat from #General.");

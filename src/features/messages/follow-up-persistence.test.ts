@@ -20,6 +20,11 @@ import {
   type FollowUpMessage,
 } from "./follow-up-storage";
 import { messageTokenTags } from "./message-tokens";
+import {
+  STABLE_HELD_RETRY_REFUSED,
+  stableRetry,
+  stableShowsRetry,
+} from "../relay/outbox-stable-reader-testing";
 
 const secret = new Uint8Array(32).fill(7);
 const viewer = getPublicKey(secret);
@@ -281,6 +286,11 @@ function fixture(
     open() {
       opened = true;
     },
+    /** The chat is private to the two of them again. */
+    close() {
+      opened = false;
+      channel = { ...channel, visibility: "private" };
+    },
     enqueue(value = message, saved = true) {
       queue.submit({
         ...value,
@@ -474,6 +484,103 @@ it("sends a queued Solo ask, once, when its chat is still private to the two of 
   const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
   h.queue.sendNow(id);
   await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+});
+
+/** The id of the question the queue handed to the outbox. */
+const outboxed = (h: ReturnType<typeof fixture>) =>
+  h.owner.outbox.snapshot().at(-1);
+const published = (h: ReturnType<typeof fixture>) =>
+  h.publish.mock.calls as unknown as [{ id: string; sig: string }][];
+
+it("won't publish a queued Solo ask whose chat opens after the release check, and Retry sends the same signed event once the chat is private again", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  // The release check reads the chat private; the relay opens it a moment
+  // later, before the question is dispatched.
+  const read = h.refresh.getMockImplementation();
+  h.refresh.mockImplementationOnce(async (...args) => {
+    const chat = await read?.(...args);
+    h.open();
+    return chat as Record<string, unknown>;
+  });
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(outboxed(h)?.delivery).toBe("failed"));
+  expect(outboxed(h)?.error).toContain("no longer private");
+  // Nothing reached the transport, and the question is held for good: an
+  // older Buzz that restores this entry may not retry it unchecked.
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(outboxed(h)).toMatchObject({ held: true, guarded: true });
+  expect(h.saved().at(-1)).toMatchObject({ held: true, guarded: true });
+  // The chat is private again: Retry delivers the event it already signed.
+  const signed = outboxed(h)?.signed;
+  expect(signed?.sig).toBeTruthy();
+  const eventId = outboxed(h)?.event.id ?? "missing";
+  h.close();
+  h.owner.outbox.retry(eventId);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(published(h)[0]?.[0]).toMatchObject({
+    id: eventId,
+    sig: signed?.sig,
+  });
+});
+
+it("won't publish a queued Solo ask when the chat gains a reader after the hold read it, and keeps the question in the outbox", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  // Every relay read still shows the chat private; only what this device
+  // holds changes, while the signature is pending.
+  const privateChat = h.session.channels.list().channels[0];
+  h.refresh.mockImplementation(async () => privateChat as never);
+  let release = () => {};
+  h.holdSigning(new Promise<void>((resolve) => (release = resolve)));
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(outboxed(h)).toBeDefined());
+  h.change({ members: [viewer, agent, "e".repeat(64)] });
+  release();
+  await vi.waitFor(() => expect(outboxed(h)?.delivery).toBe("failed"));
+  expect(h.publish).not.toHaveBeenCalled();
+  // Still there, with its text, for the user to see and discard.
+  expect(outboxed(h)?.event.content).toContain(message.text);
+});
+
+it("keeps a held Solo ask out of an older Buzz's reach: its saved entry takes no plain retry, though an ordinary message's does", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
+  const read = h.refresh.getMockImplementation();
+  h.refresh.mockImplementationOnce(async (...args) => {
+    const chat = await read?.(...args);
+    h.open();
+    return chat as Record<string, unknown>;
+  });
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(outboxed(h)?.delivery).toBe("failed"));
+  // An ordinary message whose delivery is left unconfirmed, saved beside it.
+  h.publish.mockRejectedValueOnce(new Error("offline"));
+  h.session.messages.send("chat", "Hello", [agent]);
+  await vi.waitFor(() =>
+    expect(h.owner.outbox.snapshot().map((item) => item.delivery)).toEqual([
+      "failed",
+      "unknown",
+    ]),
+  );
+  const [ask, ordinary] = h.saved();
+  expect(ask).toMatchObject({ held: true, guarded: true });
+  expect(ordinary?.held).toBeUndefined();
+  expect(ordinary?.guarded).toBeUndefined();
+  // Stable's reader: no Retry button and no plain retry for the ask, even
+  // with a live eligibility check; the ordinary message retries as always.
+  expect(stableShowsRetry(ask as never)).toBe(false);
+  expect(stableRetry(ask as never, { active: () => true })).toEqual({
+    result: "refused",
+    reason: STABLE_HELD_RETRY_REFUSED,
+  });
+  expect(stableShowsRetry(ordinary as never)).toBe(true);
+  expect(stableRetry(ordinary as never)).toEqual({ result: "sent" });
+  // This build, restored the same way, refuses it as well.
+  const restarted = fixture(scope, structuredClone(h.saved()));
+  await restarted.owner.ready;
+  expect(() => restarted.owner.outbox.retry(ask?.event.id ?? "")).toThrow();
+  expect(restarted.publish).not.toHaveBeenCalled();
 });
 
 it("checks compaction again after fresh membership validation", async () => {

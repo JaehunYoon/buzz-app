@@ -517,19 +517,38 @@ export function createMessages(
       recovery?: OutboxRecovery,
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      /** Makes every delivery of this message conditional: `hold` runs
+       * after it is signed and before it is published, in every attempt,
+       * and a rejection stops that attempt; `active` is the synchronous
+       * check made right before the transport. Both are kept for Retry in
+       * this window. A restored copy is refused a retry without a new hold,
+       * so an older Buzz can't send it unchecked either. */
+      held?: Readonly<{
+        hold: (id: string) => Promise<void>;
+        active?: () => boolean;
+      }>,
     ) {
       if (!channelId) throw new Error("A channel is required");
-      return writer(9, channelId).send(
-        messageInput(
-          channelId,
-          content,
-          mentions,
-          attachments,
-          references,
-          picks,
-        ),
-        ...(recovery ? [recovery] : []),
+      // The writer is resolved first, as before: its refusal comes before
+      // the mentions' own.
+      const target = writer(9, channelId);
+      const input = messageInput(
+        channelId,
+        content,
+        mentions,
+        attachments,
+        references,
+        picks,
       );
+      if (held) {
+        // Never falls back to an unconditional send.
+        if (!target.sendHeld)
+          throw new Error(
+            "This connection can’t hold a message until it is checked.",
+          );
+        return target.sendHeld(input, held.hold, recovery, held.active);
+      }
+      return target.send(input, ...(recovery ? [recovery] : []));
     },
     /** The command `send` would queue for this message, without asking
      * whether the chat exists yet or lists its recipients, so a chat that is

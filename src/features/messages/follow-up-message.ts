@@ -6,7 +6,7 @@ import { archivedMention } from "./mention-admission";
 import type { FollowUpMessage } from "./follow-up-storage";
 import { signMessageTokens } from "./message-tokens";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
-import { soloAskBlocked } from "./solo-ask";
+import { soloAskBlocked, soloAskHeld } from "./solo-ask";
 
 /** Recreated after restart; no composer closures or old membership authority. */
 export function followUpMessage(
@@ -101,8 +101,13 @@ export function followUpMessage(
               ? signMessageTokens(message.tokens, send)
               : send();
           }
-          if (message.tokens?.length)
-            return signMessageTokens(message.tokens, () =>
+          // A Solo ask is dispatched only while its chat stays private to
+          // the viewer and the agent, in every attempt after this one too.
+          const held = message.soloAsk
+            ? soloAskHeld(session, message.channelId, message.soloAsk.agent)
+            : undefined;
+          if (message.tokens?.length || held)
+            return signMessageTokens(message.tokens ?? [], () =>
               session.messages.send(
                 message.channelId,
                 message.text,
@@ -111,6 +116,7 @@ export function followUpMessage(
                 recovery,
                 message.references,
                 message.picks,
+                held,
               ),
             );
           if (
