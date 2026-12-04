@@ -240,7 +240,7 @@ function refilteredActions(
       notify();
     });
     watch();
-    current = entries.snapshot();
+    current = Object.freeze([...entries.snapshot()]);
     return () => {
       stopEntries();
       release(watching);

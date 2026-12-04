@@ -138,6 +138,21 @@ it("restores the live listener when reacquired during the initial read", async (
   membership.dispose();
 });
 
+it("recovers a verified roster after an initial read fails while demand remains", async () => {
+  const { membership, read } = setup("admin");
+  vi.useFakeTimers();
+  read.mockRejectedValueOnce(new Error("Timed out"));
+  const release = membership.ensure();
+  try {
+    await vi.runAllTimersAsync();
+    expect(canManageMembership(membership.snapshot())).toBe(true);
+  } finally {
+    release();
+    membership.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it("applies authoritative live rosters without refetching", async () => {
   const { membership, live, read } = setup("member");
   const release = membership.ensure();
