@@ -64,8 +64,12 @@ function createQueue(session: RelaySession) {
     try {
       const saved = storage.load();
       sequence = Math.max(sequence, ...saved.map((entry) => entry.createdAt));
+      // An entry with no message was never saved (a queued Solo ask): it is
+      // not in storage to be read back, nor removed from it, so a restore
+      // leaves it where it is.
+      const unsaved = entries.filter((entry) => !entry.message);
       const removed = entries.filter(
-        (entry) => !saved.some((row) => row.id === entry.id),
+        (entry) => entry.message && !saved.some((row) => row.id === entry.id),
       );
       const predecessors = new Map(
         saved.map((row) => [
@@ -80,7 +84,7 @@ function createQueue(session: RelaySession) {
           ),
         ]),
       );
-      entries = saved.map((saved) => {
+      const restored: Entry[] = saved.map((saved) => {
         const existing = entries.find((entry) => entry.id === saved.id);
         if (existing) {
           // Keep the message object captured by the original publish guards.
@@ -96,7 +100,13 @@ function createQueue(session: RelaySession) {
           ...followUpMessage(session, saved),
         };
       });
+      entries = [...restored, ...unsaved].sort(
+        (a, b) =>
+          (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id),
+      );
       for (const entry of entries) {
+        // What storage says of a send says nothing of one it never held.
+        if (!entry.message) continue;
         const removed = predecessors.get(entry.id) ?? [];
         const predecessor = removed.length
           ? storage.handoff(entry.channelId)

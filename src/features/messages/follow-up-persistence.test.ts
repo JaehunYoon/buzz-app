@@ -583,6 +583,23 @@ it("keeps a held Solo ask out of an older Buzz's reach: its saved entry takes no
   expect(restarted.publish).not.toHaveBeenCalled();
 });
 
+it("keeps a queued Solo ask, which is never saved, when another message is queued behind it or storage changes", async () => {
+  const h = fixture();
+  const ask = h.enqueue({ ...message, text: "Ask", soloAsk: { agent } }, false);
+  // A saved follow-up reads the saved queue back first, which has no ask.
+  h.enqueue({ ...message, text: "Second" });
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(h.queue.snapshot().map((row) => row.text)).toEqual(["Ask", "Second"]);
+  expect(h.queue.snapshot()[0]?.id).toBe(ask);
+  // Behind work with a saved follow-up after it, it is not marked as a
+  // message another window removed.
+  expect(h.queue.snapshot()[1]?.restored).toBeFalsy();
+  // Still there to send.
+  h.queue.sendNow(ask);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls[0]?.[1]).toBe("Ask");
+});
+
 it("checks compaction again after fresh membership validation", async () => {
   const h = fixture();
   const id = h.enqueue();
