@@ -4640,6 +4640,23 @@ it("gives a waiting question back to its draft when the connection it waits in i
   expect(q.posted()).toEqual(["Q1"]);
 });
 
+it("doesn't publish a waiting question that another window put back in a draft or discarded", async () => {
+  const q = await waitingAsk();
+  expect(localStorage.getItem(q.keptList)).toContain("Q2 second question");
+  // Another window takes it out of keeping, as putting it back in its draft
+  // or discarding it does.
+  localStorage.removeItem(q.keptList);
+  const queue = followUpQueue(q.session);
+  await q.finish();
+  await vi.waitFor(() => expect(queue.snapshot()[0]?.error).toBeTruthy());
+  expect(queue.snapshot()[0]?.error).toBe(
+    "This question was put back in a draft or discarded, so it wasn’t sent.",
+  );
+  // Nothing reached the relay, and nothing says it was asked.
+  expect(q.posted()).toEqual(["Q1"]);
+  expect(screen.queryAllByText(/^Asked Honey/)).toHaveLength(1);
+});
+
 it("forgets a waiting question when Remove takes it out of the queue", async () => {
   const q = await waitingAsk();
   expect(localStorage.getItem(q.keptList)).toContain("Q2 second question");
