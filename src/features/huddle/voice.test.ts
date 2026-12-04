@@ -681,6 +681,21 @@ it.each(["off", "origin"] as const)(
   },
 );
 
+it("keeps a verified older Huddle in its parent Codex session without publishing transcripts", async () => {
+  const f = setup();
+  const root = "bc".repeat(32);
+  f.registerCodex();
+  f.call({ launchConversation: { channelId: "parent", root } });
+  f.room({ huddle: true, parentChannelId: "parent" });
+  f.start();
+  await vi.waitFor(() => expect(f.connections.size).toBe(2));
+  const seat = required(f.seatArgs.get("a"));
+  expect(seat.conversation).toEqual({ channelId: "parent", root });
+  expect(seat.transcriptDisabled).toBe(true);
+  f.call({ cleanHangup: true });
+  expect(seat.resumeOnClose?.()).toBe(true);
+});
+
 it("forwards only typed messages in the active Huddle conversation", async () => {
   const h = setup(typedSender.pubkey);
   const root = "ab".repeat(32);
