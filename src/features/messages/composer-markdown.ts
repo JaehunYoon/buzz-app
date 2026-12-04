@@ -48,6 +48,9 @@ strike.peek = () => "~";
 
 export type ComposerMarkdownMode = "chat" | "document";
 
+// GFM task markers need content. Use an invisible label for an empty task.
+export const EMPTY_TASK_LABEL = "&nbsp;";
+
 /** Plain portions are authored Markdown, not rich-editor literal text. Keeping
  * their source verbatim avoids normalizing formats this slice does not edit.
  * Marked content uses CommonMark/GFM delimiter escaping and flanking rules.
@@ -280,8 +283,14 @@ function blocksMarkdown(
               ? "* "
               : "- ";
         const lines = blocksMarkdown(item, mode, exits).split("\n");
+        const task =
+          mode === "document" && item.attrs.checked !== null
+            ? `[${item.attrs.checked ? "x" : " "}] `
+            : "";
+        if (task && !lines[0]?.trim()) lines[0] = EMPTY_TASK_LABEL;
         items.push(
           prefix +
+            task +
             lines
               .map((line, index) =>
                 index ? " ".repeat(prefix.length) + line : line,

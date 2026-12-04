@@ -3,7 +3,7 @@ import type { PluginModule } from "../../plugins/api";
 import type { RelaySession } from "../../features/relay/session";
 import type { Reminder, Reminders } from "../../features/relay/reminders";
 import type { OpenTarget } from "../../features/navigation/targets";
-import { plainText } from "../../features/notifications/content";
+import { plainText } from "../../features/markdown/plain-text";
 import { CountBadge } from "../../shared/design-system/ui/CountBadge";
 import { AlarmIcon } from "../../shared/design-system/icons/index";
 import {

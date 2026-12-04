@@ -1,4 +1,8 @@
 import { fixtureRelayUrl, fixtureAliases } from "../relay-config.ts";
+import {
+  gripTipKey,
+  sidebarTourKey,
+} from "../../src/bundled/channels/seen-keys.ts";
 import { test as base, expect, stopRoutes } from "./playwright-test.mjs";
 import { preview } from "./vite-server.mjs";
 import {
@@ -54,6 +58,7 @@ export const test = base.extend({
   threadPlacement: ["side", { option: true }],
   // Whether the first inline thread introduces itself; journeys skip it.
   threadIntro: [false, { option: true }],
+  sidebarTour: [false, { option: true }],
   profilePicture: ["", { option: true }],
   // The viewer profile's `tz`. The empty opt-out keeps launch from sharing the
   // browser's zone into it; null leaves the key out so launch shares one.
@@ -167,6 +172,7 @@ export const test = base.extend({
       agentMessageDeletion,
       threadPlacement,
       threadIntro,
+      sidebarTour,
       profilePicture,
       profileTimeZone,
       readState,
@@ -2775,6 +2781,17 @@ export const test = base.extend({
             "1",
           );
         }, viewer);
+      // The sidebar tour and grip tip stay away unless a journey opts in, so
+      // test viewers see the new sidebar as a new account does. Only the
+      // fixture's page: journeys that open their own check untouched storage.
+      if (!sidebarTour)
+        await page.addInitScript(
+          ({ viewer, keys }) => {
+            for (const key of keys)
+              localStorage.setItem(`buzz.seen.v1:${viewer}:${key}`, "1");
+          },
+          { viewer, keys: [sidebarTourKey, gripTipKey] },
+        );
       await page.addInitScript(
         ({
           viewer,

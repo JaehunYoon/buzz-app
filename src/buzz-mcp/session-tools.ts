@@ -103,6 +103,8 @@ const SEARCHED = new Set([
   "team_update",
   "pin",
   "workspace_list",
+  "workspace_conversations",
+  "conversation_workspace",
   "channel_create",
   "channel_move",
   "channel_update",
