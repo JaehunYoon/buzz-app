@@ -360,11 +360,17 @@ export type QuestionOutcome =
  * without an answer. While the outbox is still delivering it, nothing is
  * known. An event the outbox no longer holds was confirmed, unless it was
  * discarded: `dismissed()` returns the entry as it was when the user removed
- * it, which may have happened before this was called. */
+ * it, which may have happened before this was called. When `closed` aborts
+ * (the connection that holds the outbox is closed or replaced) with no answer
+ * yet, the question is `unconfirmed`: the closed outbox tells no one more, so
+ * waiting on it would never end, and "delivered" would be a guess. Its entry
+ * stays in the Outbox, where the next connection restores it and Retry sends
+ * the same event. */
 export function questionOutcome(
   outbox: Pick<Outbox, "snapshot" | "subscribe"> | undefined,
   id: string,
   dismissed?: () => OutgoingEvent | undefined,
+  closed?: AbortSignal,
 ): Promise<QuestionOutcome> {
   if (!outbox)
     return Promise.resolve({
@@ -375,6 +381,24 @@ export function questionOutcome(
     let stop: (() => void) | undefined;
     let settled = false;
     let rechecked = false;
+    const finish = (outcome: QuestionOutcome) => {
+      settled = true;
+      stop?.();
+      closed?.removeEventListener("abort", close);
+      resolve(outcome);
+    };
+    const close = () => {
+      if (settled) return;
+      // What the outbox held when it closed still counts: a question it had
+      // already settled is read as it was.
+      inspect();
+      if (!settled)
+        finish({
+          status: "unconfirmed",
+          reason:
+            "The connection closed before the relay confirmed the question. It’s still in the Outbox of your Solo chat, where Retry sends the same one.",
+        });
+    };
     const inspect = () => {
       if (settled) return;
       const found = outbox.snapshot().find((entry) => entry.event.id === id);
@@ -404,12 +428,13 @@ export function questionOutcome(
                   ? { status: item.refused ? "refused" : "not-sent", reason }
                   : undefined;
       if (!outcome) return;
-      settled = true;
-      stop?.();
-      resolve(outcome);
+      finish(outcome);
     };
     stop = outbox.subscribe(inspect);
     inspect();
+    if (settled) return;
+    if (closed?.aborted) close();
+    else closed?.addEventListener("abort", close, { once: true });
   });
 }
 
@@ -666,9 +691,12 @@ export function askInSolo(
       stop?.();
     });
     return () =>
-      questionOutcome(session.outbox, question, () => discarded).finally(() =>
-        stop?.(),
-      );
+      questionOutcome(
+        session.outbox,
+        question,
+        () => discarded,
+        session.lifetimeSignal,
+      ).finally(() => stop?.());
   };
   // Every delivery of the question, its retries included, rechecks that the
   // chat is still private to you and the agent.

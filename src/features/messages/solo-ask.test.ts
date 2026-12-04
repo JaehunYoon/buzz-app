@@ -1465,6 +1465,8 @@ function questionOutbox() {
         return () => dismissals.delete(listener);
       },
     },
+    /** How many things still watch this outbox. */
+    watchers: () => listeners.size + dismissals.size,
     set(next: typeof items) {
       items = next;
       for (const listener of [...listeners]) listener();
@@ -1500,6 +1502,72 @@ it("settles a question's delivery only once the relay took it, not when its chat
   expect(outcome).toBeUndefined();
   wire.set([queuedQuestion("accepted")]);
   await vi.waitFor(() => expect(outcome).toEqual({ status: "delivered" }));
+});
+
+it("settles a sent question as unconfirmed when its connection closes first, and stops watching", async () => {
+  const f = fakeSession();
+  const wire = questionOutbox();
+  const lifetime = new AbortController();
+  Object.assign(f.session, {
+    outbox: wire.outbox,
+    lifetimeSignal: lifetime.signal,
+  });
+  f.send.mockImplementation(() => "question" as unknown as string[][]);
+  wire.set([queuedQuestion("sending")]);
+  const asked = askInSolo(f.session, ask());
+  await asked.ready;
+  let outcome: unknown;
+  void asked.delivery().then((value) => (outcome = value));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(outcome).toBeUndefined();
+  // The outbox of a closed connection tells no one more: the question is
+  // neither delivered nor lost, and the answer says where it is.
+  lifetime.abort();
+  await vi.waitFor(() =>
+    expect(outcome).toEqual({
+      status: "unconfirmed",
+      reason: expect.stringContaining("still in the Outbox"),
+    }),
+  );
+  expect(wire.watchers()).toBe(0);
+});
+
+it("reads a question the closing connection had already settled as it was, and one asked on a closed connection as unconfirmed", async () => {
+  const f = fakeSession();
+  const wire = questionOutbox();
+  const lifetime = new AbortController();
+  Object.assign(f.session, {
+    outbox: wire.outbox,
+    lifetimeSignal: lifetime.signal,
+  });
+  f.send.mockImplementation(() => "question" as unknown as string[][]);
+  wire.set([queuedQuestion("sending")]);
+  const asked = askInSolo(f.session, ask());
+  await asked.ready;
+  // Accepted in the same moment the connection closes, before any listener ran.
+  const settled = asked.delivery();
+  const items = [queuedQuestion("accepted")];
+  (wire.outbox as { snapshot: () => unknown }).snapshot = () => items;
+  lifetime.abort();
+  await expect(settled).resolves.toEqual({ status: "delivered" });
+  // Closed already: nothing waits for an outbox that will never answer.
+  const g = fakeSession();
+  const other = questionOutbox();
+  const closed = new AbortController();
+  closed.abort();
+  Object.assign(g.session, {
+    outbox: other.outbox,
+    lifetimeSignal: closed.signal,
+  });
+  g.send.mockImplementation(() => "question" as unknown as string[][]);
+  other.set([queuedQuestion("sending")]);
+  const late = askInSolo(g.session, ask());
+  await late.ready;
+  await expect(late.delivery()).resolves.toMatchObject({
+    status: "unconfirmed",
+  });
+  expect(other.watchers()).toBe(0);
 });
 
 it("doesn't call a question discarded after it was sent to a new chat delivered", async () => {
