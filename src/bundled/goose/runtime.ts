@@ -234,6 +234,10 @@ export function sessionTitle(
   return `${title}${suffix}`;
 }
 
+type ForwardedSession = Readonly<
+  { sessionId?: string; at: number } & Pick<AgentHandle, "workspaces">
+>;
+
 type Entry = {
   project: ProjectSource;
   lifetime: AbortController;
@@ -253,7 +257,7 @@ type Entry = {
   retiring: Set<Owned>;
   /** Forwarded turns running, by conversation, for its status view: their
    * sessions run outside `sessions`. */
-  forwarding: Map<string, Readonly<{ sessionId?: string; at: number }>>;
+  forwarding: Map<string, ForwardedSession>;
   config: Config;
   /** The team sections of the latest run; a change reopens idle sessions. */
   team: string;
@@ -262,7 +266,7 @@ type Entry = {
   /** The latest admitted delivery's handle, used by its running tools. */
   handle?: AgentHandle;
   /** Where each conversation's tools default to: its latest turn's thread. */
-  contexts: Map<string, Context>;
+  contexts: Map<string, { context: Context } & Pick<AgentHandle, "workspaces">>;
   /** The folder each conversation's latest session started in, when a
    * plugin gave it one: its file reads use it while Buzz reconnects. */
   folders: Map<string, string>;
@@ -273,6 +277,7 @@ type Entry = {
     string,
     {
       solo: boolean;
+      workspaceAccess?: boolean;
       steerable?(model?: string, effort?: string): boolean;
       /** The running turn's effective model and effort picks. */
       picks?: Readonly<{
@@ -526,7 +531,9 @@ export class GooseRuntime {
         "Goose did not update its instructions in time",
       );
       signal.throwIfAborted();
-      entry.contexts.set(channelId, { channel: channelId, topLevel: true });
+      entry.contexts.set(channelId, {
+        context: { channel: channelId, topLevel: true },
+      });
       installing = held.process.request(
         "_goose/unstable/session/system-prompt/set",
         {
@@ -1089,11 +1096,13 @@ export class GooseRuntime {
     // A turn keeps the posting policy it was admitted with: a request in a
     // Solo chat shared since, or the reverse, waits for its turns to settle
     // rather than steering into them and changing their tools' context.
+    const workspaceAccess = !!agent.workspaces;
     const same =
-      key === COMMUNITY_SESSION
+      !!prior?.workspaceAccess === workspaceAccess &&
+      (key === COMMUNITY_SESSION
         ? entry.config.scope === "community" &&
           prior?.steerable?.(model, effort) === true
-        : prior?.solo === solo;
+        : prior?.solo === solo);
     const wait =
       key === COMMUNITY_SESSION || entry.policies.has(COMMUNITY_SESSION)
         ? Promise.all(
@@ -1171,7 +1180,10 @@ export class GooseRuntime {
           delivered: () => acceptProject?.(),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
-            entry.contexts.set(key, context);
+            entry.contexts.set(key, {
+              context,
+              ...(agent.workspaces && { workspaces: agent.workspaces }),
+            });
             accepted?.();
           },
           ...(superseded ? { superseded } : {}),
@@ -1199,6 +1211,7 @@ export class GooseRuntime {
           }
           delivered = this.forwarded(entry, agent.key, key, gateway, {
             ...options,
+            ...(agent.workspaces && { workspaces: agent.workspaces }),
             ...chosen,
             activity: { ...activity, current: valid },
             prompt: async (fresh) => {
@@ -1280,6 +1293,7 @@ export class GooseRuntime {
       : { model, effort };
     const policy = {
       solo,
+      workspaceAccess,
       steerable: (nextModel?: string, nextEffort?: string) =>
         !interrupted &&
         !foregroundDone &&
@@ -1397,7 +1411,7 @@ export class GooseRuntime {
               signal.throwIfAborted();
               entry.handle = agent;
               entry.team = team ?? "";
-              entry.contexts.set(COMMUNITY_SESSION, {});
+              entry.contexts.set(COMMUNITY_SESSION, { context: {} });
               let stopping: Promise<void> | undefined;
               const stop = () => {
                 const process =
@@ -1636,9 +1650,13 @@ export class GooseRuntime {
     // Working until it settles, on the session it resumes or opens. The
     // conversation's next turn may start once this one's process exits,
     // before it settles, so it clears only its own row.
-    let row: Readonly<{ sessionId?: string; at: number }> | undefined;
+    let row: ForwardedSession | undefined;
     const running = (sessionId = held?.saved) => {
-      row = { ...(sessionId ? { sessionId } : {}), at: Date.now() };
+      row = {
+        ...(sessionId ? { sessionId } : {}),
+        ...(turn.workspaces && { workspaces: turn.workspaces }),
+        at: Date.now(),
+      };
       entry.forwarding.set(key, row);
       this.notify();
     };
@@ -2047,13 +2065,17 @@ export class GooseRuntime {
       contextTokens,
     ) => {
       const handle = entry.handle;
+      const toolContext = conversation
+        ? entry.contexts.get(conversation)
+        : undefined;
       // A call in a conversation answers only while its turn runs unstopped.
       // A forwarded turn's session runs in its own goose, outside `sessions`;
       // its work signal alone ends its calls.
+      const forwarded = conversation
+        ? entry.forwarding.get(conversation)
+        : undefined;
       const current =
-        conversation &&
-        !entry.forwarding.has(conversation) &&
-        entry.sessions.current(conversation);
+        conversation && !forwarded && entry.sessions.current(conversation);
       const turn =
         current &&
         (() => {
@@ -2066,6 +2088,7 @@ export class GooseRuntime {
       const client = () =>
         handle &&
         appClient(handle, {
+          workspaceTurn: forwarded ?? (current ? toolContext : undefined) ?? {},
           signal,
           callSignal: signal,
           // Operation-backed tools need a native call. A forwarded turn's
@@ -2114,8 +2137,7 @@ export class GooseRuntime {
           memories: (slug, strong) => this.memories(agent, slug, strong),
           remembered: () => this.forget(agent),
         });
-      const context = (conversation && entry.contexts.get(conversation)) || {};
-      return respond(client, context, message, this.added());
+      return respond(client, toolContext?.context ?? {}, message, this.added());
     };
     entry.tools = tools;
     const get = (
@@ -2307,6 +2329,7 @@ type ForwardingSettings = Readonly<{
 type ForwardRoute = Gateway & Readonly<{ settings: ForwardingSettings }>;
 /** What a forwarded turn runs, past what the gateway and its hold give it. */
 type ForwardTurn = Readonly<{
+  workspaces?: NonNullable<AgentHandle["workspaces"]>;
   /** The turn's text, and the created_at of the newest event it shows. */
   prompt(
     fresh: boolean,

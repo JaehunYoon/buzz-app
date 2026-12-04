@@ -871,7 +871,8 @@ export type AgentHandle = Readonly<{
   /** The owner's thread tabs on this device in the agent's community;
    * undefined while it is not connected. */
   tabs(): ReturnType<typeof channelTabs> | undefined;
-  /** On a run's handle only: the owner's sidebar workspaces. */
+  workspaceOwnerRequired?: boolean;
+  /** On an owner-requested turn only: the owner’s sidebar workspaces. */
   workspaces?: Readonly<{
     list(
       signal?: AbortSignal,
@@ -5694,7 +5695,7 @@ export class AgentsService extends Service implements Agents {
     if (!run)
       throw new Error("This agent is not running in this copy of Buzz.");
     // Workspace filing is for local turns, not an external app's run authority.
-    const { workspaces: _, ...external } = run;
+    const { workspaces: _, workspaceOwnerRequired: _owner, ...external } = run;
     const { handoff } = external;
     const handle: AgentHandle = {
       ...external,

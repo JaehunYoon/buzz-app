@@ -3106,6 +3106,8 @@ export class CodexRuntime {
               if (
                 active.finished ||
                 active.stopped ||
+                !!request.agent.workspaces !==
+                  !!active.reply.agent.workspaces ||
                 (!communityLane && !request.solo !== !active.reply.solo) ||
                 (request.model && request.model !== active.model) ||
                 (request.effort && request.effort !== active.effort) ||

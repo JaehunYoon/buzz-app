@@ -610,6 +610,14 @@ type Handler = (tools: Tools, args: Args) => Promise<Reply>;
 
 /** Runs tool `name` for an agent working in `context`. A throw is a tool
  * error for the agent to correct. */
+function workspaceUnavailable(client: BuzzClient): Error {
+  return new Error(
+    client.workspaceOwnerRequired
+      ? "Workspace tools require a direct request from the agent’s owner"
+      : "Workspaces are unavailable on this host",
+  );
+}
+
 export function callTool(
   client: BuzzClient,
   context: Context,
@@ -1363,13 +1371,11 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
 
   channel_get: (tools, args) => tools.details(target(tools, args)),
   workspace_list: async ({ client }) => {
-    if (!client.workspaces)
-      throw new Error("Workspaces are unavailable on this host");
+    if (!client.workspaces) throw workspaceUnavailable(client);
     return JSON.stringify(await client.workspaces.list());
   },
   workspace_conversations: async ({ client }, args) => {
-    if (!client.workspaces)
-      throw new Error("Workspaces are unavailable on this host");
+    if (!client.workspaces) throw workspaceUnavailable(client);
     const { workspace, complete, conversations } =
       await client.workspaces.conversations(
         required(args, "workspace"),
@@ -1392,7 +1398,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   },
   conversation_workspace: async (tools, args) => {
     const { workspaces } = tools.client;
-    if (!workspaces) throw new Error("Workspaces are unavailable on this host");
+    if (!workspaces) throw workspaceUnavailable(tools.client);
     return JSON.stringify(await workspaces.locate(target(tools, args)));
   },
   channel_create: (tools, args) => tools.create(args),
@@ -1401,8 +1407,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     if (typeof args.workspace !== "string")
       throw new Error("workspace must be a workspace ID, or empty to unfile.");
     const workspace = args.workspace.trim() || undefined;
-    if (!tools.client.workspaces)
-      throw new Error("Workspaces are unavailable on this host");
+    if (!tools.client.workspaces) throw workspaceUnavailable(tools.client);
     const placement = await tools.client.workspaces.move(channel, workspace);
     if (placement.status === "filed")
       return workspace
@@ -2586,7 +2591,7 @@ class Tools {
       args.workspace === undefined ? undefined : required(args, "workspace");
     const workspaces = this.client.workspaces;
     if (workspace !== undefined && !workspaces)
-      throw new Error("Workspaces are unavailable on this host");
+      throw workspaceUnavailable(this.client);
     // A private one is filed only with the owner in `members`; the host
     // checks that before anything is created.
     // As New channel or New chat in a workspace: its defaults, unless a

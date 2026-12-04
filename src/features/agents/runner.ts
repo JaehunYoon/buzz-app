@@ -4406,6 +4406,7 @@ export class AgentRunners {
             );
           },
         }),
+        ...(workspaces ? {} : run && { workspaceOwnerRequired: true }),
         ...(workspaces && {
           workspaces: {
             list: (signal?: AbortSignal) =>

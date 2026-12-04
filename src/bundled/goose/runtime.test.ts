@@ -984,6 +984,78 @@ it.each(["retire", "dispose"] as const)(
 );
 
 describe("GooseRuntime", () => {
+  it.each(["owner", "timer"] as const)(
+    "keeps workspace tools with their turn when the %s starts first",
+    async (first) => {
+      const f = setup({ hold: true });
+      const owner = {
+        ...f.agent,
+        workspaces: {
+          list: async () => [{ id: "work", name: "Work" }],
+          conversations: vi.fn(),
+          locate: vi.fn(),
+          defaults: vi.fn(),
+          prepare: vi.fn(),
+          move: vi.fn(),
+        },
+      } as unknown as Delivery["agent"];
+      const stop = new AbortController();
+      const startTimer = () =>
+        f.runtime.runOnce({
+          delivery: {
+            agent: { ...f.agent, workspaceOwnerRequired: true },
+            channelId: channel,
+            config: DEFAULT_CONFIG,
+          },
+          key: "timer/daily",
+          signal: stop.signal,
+          prompt: async () => "Check daily notes.",
+        } as unknown as Parameters<GooseRuntime["runOnce"]>[0]);
+      const startOwner = () =>
+        f.deliver(message("1", "Find my workspace"), { agent: owner });
+      const waitForTurn = (text: string) =>
+        vi.waitFor(() => {
+          for (const process of f.fake.geese) {
+            const turn = process.turns.find((turn) => turn.text.includes(text));
+            if (turn) return { process, turn };
+          }
+          throw new Error("Goose turn did not start");
+        });
+      let timer: ReturnType<typeof startTimer> | undefined;
+      try {
+        if (first === "owner") {
+          await startOwner();
+          await waitForTurn("Find my workspace");
+          timer = startTimer();
+        } else {
+          timer = startTimer();
+          await waitForTurn("Check daily notes.");
+          await startOwner();
+        }
+        const request = await waitForTurn("Find my workspace");
+        const wake = await waitForTurn("Check daily notes.");
+        const list = ({ process, turn }: typeof request) =>
+          process.mcp(turn.sessionId, "tools/call", {
+            name: "workspace_list",
+            arguments: {},
+          });
+        expect((await list(request)).result).toEqual({
+          content: [{ type: "text", text: '[{"id":"work","name":"Work"}]' }],
+        });
+        expect((await list(wake)).result).toMatchObject({
+          isError: true,
+          content: [
+            { type: "text", text: expect.stringContaining("direct request") },
+          ],
+        });
+      } finally {
+        stop.abort();
+        f.runtime.dispose();
+        await timer;
+      }
+    },
+  );
+
   it("reads a file a tool names from the agent's workspace through the host", async () => {
     const { deliver, goose, published, readFile } = setup({ hold: true });
     readFile.mockResolvedValueOnce(new TextEncoder().encode("From a file"));

@@ -986,6 +986,7 @@ export class AcpRuntime {
       const client = () =>
         handle && {
           ...appClient(handle, {
+            workspaceTurn: place?.handle ?? {},
             // The serving work's lifetime: nothing acts after it ends.
             ...(signal && { signal, callSignal: signal }),
             // Each message it posts carries its session's context size.

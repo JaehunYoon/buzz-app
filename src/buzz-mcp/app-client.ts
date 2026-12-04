@@ -37,6 +37,8 @@ export function appClient(
     /** The file at `path`, absolute, `~/…` or relative to the agent's working
      * directory. */
     read(path: string): Promise<Uint8Array>;
+    /** Set by runtimes that resolve workspace access separately from the agent handle. */
+    workspaceTurn?: Pick<AgentHandle, "workspaces">;
     relayAuthor?: string | undefined;
     /** As `BuzzClient.signingAuthority`; undefined when unknown. */
     signingAuthority?: string | null | undefined;
@@ -100,10 +102,15 @@ export function appClient(
   const threadsApart = agent.threadsApart;
   const isTaskThread = agent.isTaskThread;
   const plugins = agent.plugins;
-  const { settings, workspaces } = agent;
+  const { settings } = agent;
+  const { workspaces } = options.workspaceTurn ?? agent;
   const signal = options.callSignal ?? options.signal;
   const readArtifactSummaries = agent.artifactSummaries;
   const client: BuzzClient = {
+    ...(!workspaces &&
+      (agent.workspaceOwnerRequired || agent.workspaces) && {
+        workspaceOwnerRequired: true,
+      }),
     ...(signal ? { signal } : {}),
     ...(options.contextTokens ? { contextTokens: options.contextTokens } : {}),
     ...(agent.settle
