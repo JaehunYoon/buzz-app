@@ -324,10 +324,15 @@ export function withRemoteDmVoiceCalls(
   remote: ReturnType<typeof remoteDmVoiceCalls>,
 ) {
   return {
-    snapshot: () =>
-      ["connecting", "connected", "leaving"].includes(huddles.snapshot().phase)
-        ? huddles.snapshot()
-        : remote.snapshot(),
+    snapshot: () => {
+      const local = huddles.snapshot();
+      return ["connecting", "connected", "leaving"].includes(local.phase)
+        ? local
+        : {
+            ...remote.snapshot(),
+            ...(local.routing && { routing: local.routing }),
+          };
+    },
     subscribe(listener: () => void) {
       const local = huddles.subscribe(listener),
         other = remote.subscribe(listener);

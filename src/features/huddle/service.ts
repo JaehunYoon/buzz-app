@@ -103,7 +103,7 @@ export function createHuddles(
       // A call can still run when browser storage is unavailable.
     }
   }
-  let snapshot = idle;
+  let snapshot: HuddleSnapshot = { ...idle, routing: { ...routing } };
   let requests: ReturnType<typeof createHuddleRequests> | undefined;
   let current: Attempt | undefined;
   let disposed = false;
