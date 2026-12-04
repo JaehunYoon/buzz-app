@@ -695,7 +695,7 @@ it("doesn't count a relay-signed reply in your name as someone else's", () => {
       tags: inThread,
     }),
   ]);
-  h.replies([
+  const context = [
     event({
       id: root,
       pubkey: friend,
@@ -704,13 +704,21 @@ it("doesn't count a relay-signed reply in your name as someone else's", () => {
       tags: [team],
     }),
     event({
+      id: "4".repeat(64),
+      pubkey: friend,
+      created_at: t - 200,
+      content: "Question",
+      tags: inThread,
+    }),
+    event({
       id: "9".repeat(64),
       pubkey: relay,
       created_at: t - 100,
       content: "Via relay",
       tags: [...inThread, ["actor", viewer]],
     }),
-  ]);
+  ];
+  h.replies(context);
   render(<Page />);
   fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
   expect(
@@ -718,18 +726,70 @@ it("doesn't count a relay-signed reply in your name as someone else's", () => {
       "You’re last",
     ),
   ).toBeInTheDocument();
+  const relayReply = "9".repeat(64);
+  act(() =>
+    h.replies([
+      ...context,
+      event({
+        id: "6".repeat(64),
+        kind: 9005,
+        pubkey: friend,
+        tags: [team, ["e", relayReply]],
+      }),
+    ]),
+  );
+  expect(
+    within(screen.getByRole("button", { name: /Thread reply/ })).queryByText(
+      "You’re last",
+    ),
+  ).toBeNull();
+});
+
+it("keeps the listed Sent window bounded after a moderation removal", () => {
+  const h = harness();
+  const Page = h.page.component;
+  const t = NOW / 1000;
+  const retained = Array.from({ length: 101 }, (_, index) =>
+    event({
+      id: index.toString(16).padStart(64, "0"),
+      created_at: t - index,
+      content: `Sent message ${index}`,
+    }),
+  );
+  const [mine] = retained;
+  if (!mine) throw new Error("expected a retained message");
+  h.emit(retained);
+  render(<Page />);
+  fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
+  expect(screen.getByText("Sent message 0")).toBeInTheDocument();
+  expect(screen.queryByText("Sent message 100")).toBeNull();
+  act(() =>
+    h.replies([
+      event({ kind: 9005, pubkey: friend, tags: [team, ["e", mine.id]] }),
+    ]),
+  );
+  expect(screen.queryByText("Sent message 0")).toBeNull();
+  expect(screen.queryByText("Sent message 100")).toBeNull();
 });
 
 it("removes a sent message when a moderator deletes it in its channel", () => {
   const h = harness();
   const Page = h.page.component;
   const mine = event({ content: "Removed by a moderator" });
-  h.emit([mine]);
+  h.emit([
+    mine,
+    event({
+      id: "2".repeat(64),
+      content: "Public preview message",
+      tags: [["h", "not-in-roster"]],
+    }),
+  ]);
   render(<Page />);
   fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
   const row = () =>
     screen.queryByRole("button", { name: /Removed by a moderator/ });
   expect(row()).toBeInTheDocument();
+  expect(screen.queryByText("Public preview message")).toBeNull();
 
   const removal = event({
     id: "7".repeat(64),

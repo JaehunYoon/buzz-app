@@ -83,6 +83,7 @@ export function sentEntries(
   removals: readonly ReadEvent[] = [],
 ): Entry[] {
   const entries = new Map<string, Entry>();
+  const removed = new Set<string>();
   const now = current(events, viewer);
   const byTarget = new Map<string, ReadEvent[]>();
   for (const removal of removals) {
@@ -97,12 +98,15 @@ export function sentEntries(
     if (
       original.kind !== 9 ||
       original.pubkey !== viewer ||
-      !accepted(original) ||
+      !accepted(original)
+    )
+      continue;
+    if (
       byTarget
         .get(original.id)
         ?.some((removal) => deletionApplies(removal, original, undefined))
     )
-      continue;
+      removed.add(original.id);
     const event = now(original);
     if (!event) continue;
     const channelId = event.tags.find((tag) => tag[0] === "h")?.[1];
@@ -123,7 +127,8 @@ export function sentEntries(
       (a, b) =>
         (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0) || b.id.localeCompare(a.id),
     )
-    .slice(0, SENT_LIMIT);
+    .slice(0, SENT_LIMIT)
+    .filter(({ id }) => !removed.has(id));
 }
 
 /** One readable line: spoilers hidden, Markdown and media reduced to their words. */

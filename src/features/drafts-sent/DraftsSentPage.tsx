@@ -18,7 +18,6 @@ import {
   useChannelRoster,
   useRelayConnection,
 } from "../../features/relay/react";
-import { messageAuthor } from "../../features/relay/fold";
 import type { Navigation } from "../../features/navigation/controller";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import { useIdentityNames } from "../../features/identity-names/react";
@@ -355,16 +354,14 @@ function ScopedPage({
       ...new Set([
         ...sentCandidates.map(({ id }) => id),
         ...context.events
-          .filter(
-            (event) => messageAuthor(event, session.relayAuthor) !== viewer,
-          )
+          .slice()
           .sort(
             (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
           )
           .map(({ id }) => id),
       ]),
     ],
-    [context.events, sentCandidates, viewer, session],
+    [context.events, sentCandidates],
   );
   const { deletions, refresh: refreshDeletions } = useDeletions(
     session,
@@ -372,8 +369,9 @@ function ScopedPage({
   );
   const sentList = useMemo(
     () =>
-      sentEntries(sent.events, viewer, deletions).filter((entry) =>
-        listed(byId.get(entry.channelId)),
+      sentEntries(sent.events, viewer, deletions).filter(
+        (entry) =>
+          byId.has(entry.channelId) && listed(byId.get(entry.channelId)),
       ),
     [sent.events, viewer, deletions, byId],
   );
