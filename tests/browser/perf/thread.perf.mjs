@@ -38,17 +38,19 @@ function populate(app) {
     const variants = [
       "Plain text from the review conversation.",
       "**Release notes** with _emphasis_, ~~removed text~~ and `inlineCode()`.",
+      "Image attachment from the review.",
+      "Video attachment from the review.",
       "Follow-ups:\n- [x] check the image\n- [ ] review the clip\n\n| Build | Style | Result |\n| --- | ---: | --- |\n| before | 120 ms | ready |\n| after | 80 ms | ready |",
       "```typescript\nconst results = await loadMessages({ limit: 80 });\nconsole.log(results.length);\n```",
       "> Review feedback\n\nA second paragraph explains the decision.",
       "@Perf Agent 0: [Design notes](https://example.com/design) and https://example.com/review",
-      "Image attachment from the review.",
-      "Video attachment from the review.",
     ];
+    // The first image and video sit right under the unread line, where the
+    // thread opens: what the reader waits for is in the measured view.
     const media =
-      i % 8 === 6
+      i % 8 === 2
         ? ["png", "image/png"]
-        : i % 8 === 7
+        : i % 8 === 3
           ? ["mp4", "video/mp4"]
           : null;
     // Setup's search palette may preview #Alpha, which reads its newest three
@@ -65,7 +67,7 @@ function populate(app) {
           content: `Rich reply ${i}\n${variants[i % variants.length]}`,
           tags: [
             ["h", "alpha"],
-            ...(i % 8 === 5 ? [["p", getPublicKey(authors[0])]] : []),
+            ...(i % 8 === 7 ? [["p", getPublicKey(authors[0])]] : []),
             ...(nested
               ? [
                   ["e", root.id, "", "root"],
@@ -106,7 +108,7 @@ function populate(app) {
     app.histories.get("primary/alpha").push(event);
     summaries.push([event.id, participants.slice(0, 4), 4]);
   }
-  return { root, summaries };
+  return { root, replies, summaries };
 }
 
 async function transitions(dock) {
@@ -123,7 +125,7 @@ async function transitions(dock) {
 for (const phase of ["open", "close", "reopen"])
   for (let i = 1; i <= repeats; i++)
     test(`thread-${phase}-rich sample ${i}`, async ({ page, app, perf }) => {
-      const { root, summaries } = populate(app);
+      const { root, replies, summaries } = populate(app);
       await page.route("**/api/relay/primary/media?**", (route) => {
         const video = decodeURIComponent(route.request().url()).includes(
           ".mp4",
@@ -288,6 +290,13 @@ for (const phase of ["open", "close", "reopen"])
       const sample = await perf.measure("alpha", {
         timeoutMs: 30_000,
         act: phase === "close" ? close : open,
+        // Opening is observed in the thread, closing in the channel it leaves.
+        ...(phase === "close"
+          ? {}
+          : {
+              selector: '[aria-label="Thread messages"]',
+              ids: [root.id, ...replies.map((event) => event.id)],
+            }),
         work: {
           phase,
           replyCount,

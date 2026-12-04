@@ -43,7 +43,7 @@ errors before trusting a number.
 | `scroll-paging-delayed` | The same with 500ms page delays |
 | `scroll-paging-delayed-short` | The delayed case with one- and two-line messages |
 | `scroll-paging-fast-keyboard`, `-markdown`, `-first-seen` | The fast case in keyboard modality, with Markdown messages, or with older pages the app hasn't verified yet |
-| `thread-open-rich`, `-close-rich`, `-reopen-rich` | A 120-reply thread with media, tables and code |
+| `thread-open-rich`, `-close-rich`, `-reopen-rich` | A 120-reply unread thread with media, tables and code, which opens on its unread line with an image and a video in view. Opening is observed in the thread, closing in the channel |
 | `thread-unread-open-60`, `-200` | Opening a thread whose 60 or 200 replies are all unread |
 | `thread-scroll-open`, `-fling`, `-reverse` | The [long-thread workload](#thread-scrolling) |
 | `background-traffic` | Reading one channel while 30 others get a message every 200ms for 30 seconds |
@@ -59,7 +59,7 @@ never arrive) fails instead of reporting a fast time.
 | Metric | Meaning |
 | --- | --- |
 | `firstRowsMs` | Click to the target's rows on screen |
-| `durationMs` | Wall time until the timeline's layout stops changing for 200ms; for Changes, until the panel's last change before 500ms without one |
+| `durationMs` | Wall time until the observed timeline or thread stops changing for 200ms; for Changes, until the panel's last change before 500ms without one |
 | `scriptMs`, `layoutMs`, `styleMs`, `taskMs` | Chromium's JavaScript, layout, style and main-thread task time |
 | `loafBlockingMs` | Long-animation-frame blocking time, from every frame that overlaps the action |
 | `rafP95GapMs`, `rafMaxGapMs`, `rafGapsOver33`, `rafGapsOver50` | Animation-frame spacing during a scroll gesture |

@@ -16,7 +16,6 @@ test.use({
   productionBroker: true,
   readState: true,
   inboxThreadWindow: true,
-  holdThreadPages: true,
   channelIds: ["alpha", THREAD_CHANNEL],
   historyCounts: { alpha: 1, [THREAD_CHANNEL]: 0 },
 });
@@ -52,52 +51,22 @@ async function openThread(page, app, perf) {
 const history = (page) =>
   page.getByRole("region", { name: "Thread messages", exact: true });
 
-// Every older page is held by the fixture until released. Opening the unread
-// thread pages older itself to find its first unread reply; release those
-// pages until it is positioned.
-async function openPositioned(page, app) {
-  await expect(async () => {
-    for (const receipt of app.pending) receipt.release();
-    await expect(history(page)).not.toHaveAttribute("data-positioning", {
-      timeout: 100,
-    });
-  }).toPass();
-}
-
-// Upward wheel input at the top requests the remaining older pages, so each
-// step waits for its request and rows.
+// Every reply is unread, so opening pages back to the first unread reply, the
+// oldest: the whole thread is loaded once the opening is positioned.
 async function loadHistory(page, app) {
   const element = history(page);
+  await expect(element).not.toHaveAttribute("data-positioning");
   const expected =
     THREAD_REPLIES - app.inboxWindow.replies.filter(isNested).length;
-  const box = await element.boundingBox();
-  await page.mouse.move(box.x + box.width - 12, box.y + box.height / 2);
-  let released = app.pending.length;
-  for (
-    let before = await element.locator(topLevel).count();
-    before < expected;
-    before = await element.locator(topLevel).count()
-  ) {
-    await element.evaluate((node) => {
-      node.scrollTop = 0;
-    });
-    await page.mouse.wheel(0, -400);
-    await expect
-      .poll(() => app.pending.length, { message: "older page requested" })
-      .toBeGreaterThan(released);
-    while (released < app.pending.length) app.pending[released++].release();
-    await expect
-      .poll(() => element.locator(topLevel).count(), {
-        message: "older page rendered",
-      })
-      .toBeGreaterThan(before);
-  }
   await expect(element.locator(topLevel)).toHaveCount(expected);
   await settle(page, element);
   return expected;
 }
 const isNested = (event) =>
   event.tags.some(([name, , , marker]) => name === "e" && marker === "root");
+// Thread pages the relay was asked for.
+const threadReads = (app) =>
+  app.report.queries.filter(({ filter }) => filter.thread_window).length;
 
 for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
   for (let i = 1; i <= repeats; i++)
@@ -110,15 +79,15 @@ for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
             '[role="group"][aria-label="Message actions"]:popover-open button[aria-label="Reply"]',
           selector: historySelector,
           ids,
-          timeoutMs: 30_000,
+          timeoutMs: 60_000,
           work: { replies: THREAD_REPLIES },
         });
+        await loadHistory(page, app);
         await perf.save(sample);
         return;
       }
       await reply.click();
       const element = history(page);
-      await openPositioned(page, app);
       const loaded = await loadHistory(page, app);
       await element.evaluate((node) => {
         node.scrollTop = node.scrollHeight;
@@ -146,7 +115,7 @@ for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
         speed: 1000,
       });
       await settle(page, element);
-      const requestsBefore = app.pending.length;
+      const requestsBefore = threadReads(app);
       const before = await element.evaluate((node) => node.scrollTop);
       const sample = await perf.measure(THREAD_CHANNEL, {
         selector: historySelector,
@@ -191,7 +160,7 @@ for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
       Object.assign(sample.work, {
         wheels,
         mountedRows: await element.locator("[data-message-id]").count(),
-        olderReadsDuring: app.pending.length - requestsBefore,
+        olderReadsDuring: threadReads(app) - requestsBefore,
       });
       await perf.save(sample);
       expect(wheels, "real wheel input").toBeGreaterThan(0);
