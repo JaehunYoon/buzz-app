@@ -191,11 +191,21 @@ function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   }
   return output;
 }
-export function cleanGif(b: Uint8Array): Blob {
+export function cleanGif(bytes: Uint8Array): Blob {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  walkGif(bytes, (block) => parts.push(block.slice()));
+  return new Blob(parts, { type: "image/gif" });
+}
+
+/** Read GIF structure and visit renderable blocks without decoding frames. */
+export function walkGif(
+  b: Uint8Array,
+  keep: (block: Uint8Array, frame?: boolean) => void,
+): number {
   if (b.length < 13) throw invalid();
   let i = 13 + ((b[10] ?? 0) & 0x80 ? 3 << (((b[10] ?? 0) & 7) + 1) : 0);
   if (i > b.length) throw invalid();
-  const parts = [b.slice(0, i)];
+  keep(b.subarray(0, i));
   const blocks = (start: number) => {
     let p = start;
     while (p < b.length) {
@@ -209,8 +219,8 @@ export function cleanGif(b: Uint8Array): Blob {
   while (i < b.length) {
     const start = i;
     if (b[i] === 0x3b) {
-      parts.push(b.slice(i, i + 1));
-      return new Blob(parts, { type: "image/gif" });
+      keep(b.subarray(i, i + 1));
+      return i + 1;
     }
     if (b[i] === 0x2c) {
       if (i + 10 > b.length) throw invalid();
@@ -219,14 +229,14 @@ export function cleanGif(b: Uint8Array): Blob {
           11 +
           ((b[i + 9] ?? 0) & 0x80 ? 3 << (((b[i + 9] ?? 0) & 7) + 1) : 0),
       );
-      parts.push(b.slice(start, i));
+      keep(b.subarray(start, i), true);
     } else if (b[i] === 0x21) {
       const label = b[i + 1];
       i += 2;
       if (label === 0xf9) {
         if (b[i] !== 4 || i + 6 > b.length || b[i + 5] !== 0) throw invalid();
         i += 6;
-        parts.push(b.slice(start, i));
+        keep(b.subarray(start, i));
       } else if (label === 0xff) {
         if (b[i] !== 11 || i + 12 > b.length) throw invalid();
         const app = text(b, i + 1, i + 12);
@@ -235,7 +245,8 @@ export function cleanGif(b: Uint8Array): Blob {
         if (["NETSCAPE2.0", "ANIMEXTS1.0"].includes(app)) {
           if (b[data] !== 3 || b[data + 1] !== 1 || data + 5 > b.length)
             throw invalid();
-          parts.push(b.slice(start, data + 4), new Uint8Array([0]));
+          keep(b.subarray(start, data + 4));
+          keep(new Uint8Array([0]));
         }
       } else i = blocks(i);
     } else throw invalid();

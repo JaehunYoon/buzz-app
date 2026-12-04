@@ -51,7 +51,7 @@ export function apply(ctx) {
 - **Plugin id:** lowercase letters, digits, `.` and `-`, starting with a letter, at most 80 bytes, no empty segments, no underscores. Bundled plugins’ IDs are reserved. Use `buzz.*` for new Buzz-owned bundled plugins and a publisher-specific namespace for external plugins. Before bundling an existing plugin under its published ID, verify an upgrade from an installed copy. Updates match on `id`.
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
-- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
+- **Declare every required service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Read optional services with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
 - **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced.
 - **State:** React state resets on reload. The module is evaluated once per revision per app session. Use the `seen` service to remember a one-time experience. A tour or other introduction that opens on its own is declared to the `tours` service in `apply`, then asks it for a turn before opening.
 - **Errors:** an invalid `register` call fails activation, and the error shows in Settings and `plugin_status`. Pages and panels render in error boundaries, but loops and global side effects aren't contained.
@@ -83,6 +83,7 @@ Each line is the main call. Read the types for every field.
 | `pages` | A group of your rows in Buzz search | `ctx.pages.registerSearchSupplement?.({ id, title, search(request), subscribe? })`, below. Older hosts lack it. |
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
+| `customEmojiCreators` (optional) | A file creator in **Custom emoji → Add emoji** | `ctx.reflect.get("customEmojiCreators")?.register({ id, label, component })` |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, header? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
 | `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
@@ -291,6 +292,34 @@ host commits the audio at each pause and at the end. `status()` reports
 `ready`, `checking`, `unconfirmed` or `needs-setup`, and `Settings` is its
 sign-in or setup UI.
 
+## Create a custom emoji file
+
+An installed plugin can register an editor that supplies a file to Buzz's
+**Custom emoji → Add emoji** form. Read the optional service from `apply` and
+keep the plugin's other features available on hosts without the service.
+
+```ts
+ctx.reflect.get("customEmojiCreators")?.register({
+  id: "creator",
+  label: "Create an emoji",
+  component: EmojiFileEditor,
+});
+```
+
+The label appears on the host's launcher and dialog. Buzz shows the launcher
+for the first available active contribution when the current community
+supports emoji authoring. The component receives `CustomEmojiCreatorProps`.
+After an explicit user choice, call `accept(file)` with a PNG or GIF. Buzz
+validates the bounded file and resolves `true` when it accepts that selection.
+A rejected selection leaves the editor available if the visit is still open.
+Use `signal` to stop pending work when the visit or contribution ends. Call
+`cancel()` to close the editor. For a nested control that can handle Escape,
+register a handler with `registerEscapeHandler`; return `true` when it consumes
+the key and call the returned cleanup when it unmounts.
+
+Buzz owns the preview, name entry, upload, and the separate **Save emoji**
+action. Creating a file grants no additional relay or host permissions.
+
 ## Add custom emoji without replacing an entry
 
 After the user confirms the name and image, check
@@ -309,6 +338,23 @@ This guard applies to the viewer's own set in the current session. Checks for
 built-in and other members' names are advisory. Concurrent writers in other
 sessions or devices can still race. The ordinary two-argument `add` retains
 its existing replacement behavior.
+
+When a caller requires durable local recovery, use the separate optional
+`session.emoji.guardedEmojiEdits` capability. An explicit `add(name, uploadedUrl)`
+through this capability reserves a local intent before publishing. The
+session-only `addSupportsNoReplace` marker does not advertise durable recovery.
+Use `snapshot()` and `subscribe(listener)` to observe readiness and pending
+changes on the captured session. When the user requests a check, pass the
+displayed unconfirmed edit's `intentId` and an abort signal to
+`check(signal, intentId)`. Check reads the current signed emoji set and never
+replays a publication. A newer matching set may confirm the current outcome
+without establishing delivery of the earlier edit.
+
+The journal coordinates windows in the same browser profile or app data store.
+It does not coordinate independent devices, other profiles, or older app
+versions that do not read the journal. Complete or check pending changes before
+returning to such a version. Removing that community's local data explicitly
+clears its recovery state.
 
 ## Migration writes
 

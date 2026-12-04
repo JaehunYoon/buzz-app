@@ -38,6 +38,13 @@ vi.mock("../relay/outbox-storage", () => ({
   purgeOutboxStorage: (scope: string) => record("outbox", scope),
 }));
 
+vi.mock("../relay/emoji-save-journal", () => ({
+  purgeEmojiSaveJournal: (scope: string) =>
+    typeof indexedDB === "undefined"
+      ? Promise.resolve()
+      : record("emoji save recovery", scope),
+}));
+
 vi.mock("../messages/solo-model-picks-storage", () => ({
   purgeSoloModelPicks: (scope: string) =>
     typeof indexedDB === "undefined"
@@ -153,6 +160,7 @@ it("purges the relay's heads, read state and outbox for the exact partition, in 
     ["saved images", origin],
     ["read state", `${origin}:${viewer}`],
     ["outbox", `${origin}:${viewer}`],
+    ["emoji save recovery", `${origin}:${viewer}`],
     ["artifacts", viewer, origin],
     ["model choices", `${origin}:${viewer}`],
   ]);
@@ -172,16 +180,19 @@ it("reports each failed relay store by name, closes heads and still clears the o
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const heads = new Error("heads blocked");
   const reads = new Error("read state blocked");
+  const emoji = new Error("emoji recovery blocked");
   const artifacts = new Error("artifacts blocked");
   const choices = new Error("choices blocked");
   relay.fail
     .set("heads.clear", heads)
     .set("read state", reads)
+    .set("emoji save recovery", emoji)
     .set("artifacts", artifacts)
     .set("model choices", choices);
   expect(await purgeCommunityDeviceState(origin, viewer)).toEqual([
     { store: "channel heads", error: heads },
     { store: "read state", error: reads },
+    { store: "emoji save recovery", error: emoji },
     { store: "artifacts", error: artifacts },
     { store: "model and effort choices", error: choices },
   ]);
@@ -192,12 +203,14 @@ it("reports each failed relay store by name, closes heads and still clears the o
     "saved images",
     "read state",
     "outbox",
+    "emoji save recovery",
     "artifacts",
     "model choices",
   ]);
   expect(warn.mock.calls).toEqual([
     [`Couldn't clear channel heads for ${origin} on this device`, heads],
     [`Couldn't clear read state for ${origin} on this device`, reads],
+    [`Couldn't clear emoji save recovery for ${origin} on this device`, emoji],
     [`Couldn't clear artifacts for ${origin} on this device`, artifacts],
     [
       `Couldn't clear model and effort choices for ${origin} on this device`,

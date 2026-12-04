@@ -1,4 +1,5 @@
 import { purgeArtifactStorage } from "../artifact-storage/store";
+import { purgeEmojiSaveJournal } from "./emoji-save-journal";
 import { purgeOutboxStorage } from "./outbox-storage";
 import { relayPartition } from "./partition";
 import { clearNativeMedia, nativeMediaUsage } from "./native";
@@ -56,6 +57,7 @@ export async function purgeRelayPartition(
   await purgeRelayCache(origin, viewer, attempt);
   await attempt("read state", () => purgeReadStateStorage(partition));
   await attempt("outbox", () => purgeOutboxStorage(partition));
+  await attempt("emoji save recovery", () => purgeEmojiSaveJournal(partition));
   await attempt("artifacts", () => purgeArtifactStorage(viewer, origin));
   await attempt("model and effort choices", () =>
     purgeSoloModelPicks(partition),

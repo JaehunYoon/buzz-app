@@ -4,6 +4,11 @@ export type { PluginManifest, PluginModule } from "./api";
 // Keep injected-context augmentation reachable in generated declarations.
 export type * from "./status";
 export type { SettingsCard, SettingsCards } from "../features/settings/service";
+export type {
+  CustomEmojiCreator,
+  CustomEmojiCreatorProps,
+  CustomEmojiCreators,
+} from "../features/custom-emoji/creators";
 export type { Context } from "@deepseek-ai/cordis";
 export type {
   Host,

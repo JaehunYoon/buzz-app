@@ -152,6 +152,12 @@ if that desktop app is up and running.
 
 ## Conversations
 
+- **Custom emoji.** Open the message picker's **Add emoji** action, then choose
+  **Upload image** or an available emoji creator. When a creator returns a
+  file, Buzz previews it and asks for a name before **Save emoji**. If a save
+  or removal cannot be confirmed, use the check action in **Custom emoji**
+  before making another change.
+
 - **Mentions.** Pick people and agents from the **@** picker so they're
   notified. Mentioning someone who isn't in the conversation offers to add them.
   Mentioning a team mentions each member. Pasted `@handles` become mention chips

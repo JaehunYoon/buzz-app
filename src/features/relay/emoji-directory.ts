@@ -12,7 +12,14 @@ import {
   referencedEmoji,
   type CustomEmoji,
 } from "./emoji";
+import {
+  createEmojiSaveJournal,
+  emojiImageFingerprint,
+  emojiSetVersion,
+  type GuardedAddRecovery,
+} from "./emoji-save-journal";
 import { eventDto, newer, type RelayEvent } from "./events";
+import { PublishRejected } from "./outbox";
 import type { Priority, RelayReader } from "./reader";
 import type { RelayWriter } from "./transport";
 import { freezeArray } from "../../shared/freeze-array.ts";
@@ -26,8 +33,14 @@ export type EmojiSnapshot = Readonly<{
   /** The error is a failure session recovery retries; see recovery.ts. */
   transient?: true | undefined;
 }>;
+export type {
+  GuardedAddRecovery,
+  GuardedAddRecoverySnapshot,
+} from "./emoji-save-journal";
+
 export type EmojiAuthoring = Readonly<{
   writer: RelayWriter;
+  partition?: string;
   upload?(file: File, signal: AbortSignal): Promise<UploadedAttachment>;
 }>;
 const LIMIT = 500;
@@ -38,6 +51,26 @@ export class EmojiNameTaken extends Error {
   constructor() {
     super("That emoji name is already in use in your set.");
     this.name = "EmojiNameTaken";
+  }
+}
+
+class EmojiAddUnconfirmed extends Error {
+  readonly code = "emoji_add_unconfirmed";
+
+  constructor() {
+    super(
+      "An emoji change is unconfirmed. Check save before editing your emojis.",
+    );
+  }
+}
+
+class EmojiAddRecoveryUnavailable extends Error {
+  readonly code = "emoji_add_recovery_unavailable";
+
+  constructor() {
+    super(
+      "The emoji save recovery or current list is unavailable. Try again when it is available.",
+    );
   }
 }
 /** Community-owned latest complete member sets, including empty replacement evidence.
@@ -61,9 +94,12 @@ export function createEmojiDirectory(
   const settled = new Set<() => void>();
   const lifetime = new AbortController();
   let editing: Promise<unknown> = Promise.resolve();
-  // The directory owns one viewer. Keep their last acknowledged write even
-  // when a catalog budget or reset drops the cached copy and the relay lags.
+  // Keep the last verified acknowledgement even when the catalog is cleared
+  // or over budget and the relay has not caught up.
   let acknowledgedOwn: RelayEvent | undefined;
+  const journal = authoring?.partition
+    ? createEmojiSaveJournal(authoring.partition, notify)
+    : undefined;
   let snapshot: EmojiSnapshot = Object.freeze({
     status: "idle",
     entries: freezeArray([]),
@@ -189,83 +225,299 @@ export function createEmojiDirectory(
       return load(priority);
     return pending ?? Promise.resolve();
   }
+  function ownList(signal: AbortSignal, strong = false) {
+    return reader.read(
+      [
+        {
+          kinds: [EMOJI_SET_KIND],
+          "#d": [EMOJI_SET],
+          authors: [viewer ?? ""],
+          limit: 1,
+          ...(strong ? { consistency: "strong" as const } : {}),
+        },
+      ],
+      { signal, fresh: true },
+    );
+  }
+
+  function newestOwn(incoming: readonly RelayEvent[], current?: RelayEvent) {
+    for (const event of incoming)
+      if (
+        event.pubkey === viewer &&
+        event.kind === EMOJI_SET_KIND &&
+        event.tags.find(([name]) => name === "d")?.[1] === EMOJI_SET
+      )
+        current = newer(current, event);
+    return current;
+  }
+
+  function knownOwn() {
+    const cached = viewer ? sets.get(viewer)?.event : undefined;
+    return cached ? newer(acknowledgedOwn, cached) : acknowledgedOwn;
+  }
+
+  function acknowledge(event: RelayEvent) {
+    if (closed) return;
+    acknowledgedOwn = newer(acknowledgedOwn, event);
+    accept([event]);
+  }
+
+  const checkSave: GuardedAddRecovery["check"] = async (
+    signal,
+    expectedIntentId,
+  ) => {
+    const caller = AbortSignal.any([signal, lifetime.signal]);
+    const throwIfCanceled = () => {
+      if (caller.aborted)
+        throw new DOMException("Emoji check canceled", "AbortError");
+    };
+    throwIfCanceled();
+    // Keep a one-argument caller bound to the pending edit it saw when it called.
+    const visible = journal?.snapshot();
+    const intentId =
+      expectedIntentId ??
+      (visible?.status === "unconfirmed" ? visible.intentId : undefined);
+    if (!journal || !intentId) return "unavailable";
+    const deadline = AbortSignal.any([caller, AbortSignal.timeout(12_000)]);
+    try {
+      return await journal.lock(deadline, async () => {
+        const { state, canGuard } = await journal.read(deadline);
+        deadline.throwIfAborted();
+        if (!canGuard) return "unavailable";
+        // The read refreshes the local snapshot even if another window has
+        // already settled the intended edit or put a different one on hold.
+        const intent = state.pending;
+        if (intent?.version.id !== intentId) return "unconfirmed";
+        const own = newestOwn(await ownList(deadline, true));
+        deadline.throwIfAborted();
+        if (!own) return "unconfirmed";
+
+        // Match the raw URL once, and count duplicates before emojiTags can
+        // normalize or discard them. A malformed coordinate is inconclusive.
+        const matching = own.tags.filter(
+          ([tag, code]) =>
+            tag === "emoji" &&
+            !!code &&
+            normalizeShortcode(code) === intent.shortcode,
+        );
+        const image = matching[0]?.[2];
+        const matches =
+          own.tags.filter(([tag]) => tag === "d").length === 1 &&
+          (intent.operation === "remove"
+            ? matching.length === 0
+            : matching.length === 1 &&
+              !!image &&
+              (await emojiImageFingerprint(image)) === intent.image);
+        deadline.throwIfAborted();
+
+        const cached = knownOwn();
+        const newest = cached ? newer(own, cached) : own;
+        const observed = newer(
+          intent.observed ?? undefined,
+          emojiSetVersion(newest),
+        );
+        if (
+          matches &&
+          newer(own, intent.version) === own &&
+          newer(own, observed) === own
+        ) {
+          await journal.write(
+            state,
+            { floor: emojiSetVersion(own), pending: null },
+            deadline,
+          );
+          throwIfCanceled();
+          acknowledge(own);
+          return "confirmed";
+        }
+        // Keep a newer contradictory observation even across a restart. A
+        // subsequent stale replica page cannot release this attempt.
+        if (observed !== intent.observed)
+          await journal.write(
+            state,
+            { floor: state.floor, pending: { ...intent, observed } },
+            deadline,
+          );
+        throwIfCanceled();
+        return "unconfirmed";
+      });
+    } catch {
+      throwIfCanceled();
+      return "unavailable";
+    }
+  };
+
   /** Read-modify-write of the viewer's own set; an absent URL removes the shortcode. */
   async function publishEdit(
     writer: RelayWriter,
     shortcode: string,
     url?: string,
-    replace = true,
+    mode: "replace" | "no-replace" | "guarded-add" = "replace",
   ): Promise<string> {
     const failure =
       url === undefined ? "Failed to remove emoji." : "Failed to add emoji.";
-    if (!viewer) throw new Error(failure);
     const timeout = AbortSignal.timeout(12_000);
     const signal = AbortSignal.any([lifetime.signal, timeout]);
-    try {
-      const own = await reader.read(
-        [
-          {
-            kinds: [EMOJI_SET_KIND],
-            "#d": [EMOJI_SET],
-            authors: [viewer],
-            limit: 1,
-          },
-        ],
-        { signal, fresh: true },
-      );
-      signal.throwIfAborted();
-      accept(own);
-      // A capped or refused catalog must not hide the latest own set from replacement.
-      let current = sets.get(viewer)?.event;
-      if (acknowledgedOwn) current = newer(current, acknowledgedOwn);
-      for (const event of own)
+    if (!viewer) throw new Error(failure);
+    const requireRecovery = mode === "guarded-add";
+    if (requireRecovery && !journal) throw new EmojiAddRecoveryUnavailable();
+
+    async function edit() {
+      const local = await journal?.read(signal).catch(() => {
+        throw new EmojiAddRecoveryUnavailable();
+      });
+      const state = local?.state;
+      if (state?.pending) throw new EmojiAddUnconfirmed();
+      const tracked = requireRecovery || !!state?.floor;
+      if (tracked && !local?.canGuard) throw new EmojiAddRecoveryUnavailable();
+      if (tracked)
+        journal?.active(
+          url === undefined
+            ? { shortcode, operation: "remove" }
+            : { shortcode },
+        );
+      try {
+        const own = await ownList(signal, tracked).catch((error) => {
+          if (tracked) throw new EmojiAddRecoveryUnavailable();
+          throw error;
+        });
+        signal.throwIfAborted();
+        accept(own);
+        // A capped or refused catalog must not hide the latest own set.
+        const current = newestOwn(own, knownOwn());
         if (
-          event.pubkey === viewer &&
-          event.kind === EMOJI_SET_KIND &&
-          event.tags.find(([name]) => name === "d")?.[1] === EMOJI_SET
+          state?.floor &&
+          (!current || newer(current, state.floor) !== current)
         )
-          current = newer(current, event);
-      const ownEntries = emojiTags(current ?? { tags: [] });
-      if (!replace && ownEntries.some((entry) => entry.shortcode === shortcode))
-        throw new EmojiNameTaken();
-      const entries = ownEntries.filter(
-        (entry) => entry.shortcode !== shortcode,
-      );
-      if (url === undefined && entries.length === ownEntries.length)
+          throw new EmojiAddRecoveryUnavailable();
+        const ownEntries = emojiTags(current ?? { tags: [] });
+        if (
+          mode !== "replace" &&
+          ownEntries.some((entry) => entry.shortcode === shortcode)
+        )
+          throw new EmojiNameTaken();
+        const entries = ownEntries.filter(
+          (entry) => entry.shortcode !== shortcode,
+        );
+        if (url === undefined && entries.length === ownEntries.length)
+          return shortcode;
+        if (url !== undefined) entries.push({ shortcode, url });
+        const template = {
+          kind: EMOJI_SET_KIND,
+          created_at: Math.max(
+            Math.floor(Date.now() / 1000),
+            (current?.created_at ?? 0) + 1,
+          ),
+          content: "",
+          tags: [
+            ["d", EMOJI_SET],
+            ...entries.map((entry) => ["emoji", entry.shortcode, entry.url]),
+          ],
+        };
+        const event = eventDto(await writer.sign(template, signal));
+        if (
+          event.pubkey !== viewer ||
+          event.kind !== template.kind ||
+          event.created_at !== template.created_at ||
+          event.content !== template.content ||
+          JSON.stringify(event.tags) !== JSON.stringify(template.tags)
+        )
+          throw new Error(failure);
+        signal.throwIfAborted();
+
+        if (journal && state && tracked) {
+          const reserved = await journal
+            .write(
+              state,
+              {
+                floor: state.floor,
+                pending: {
+                  shortcode,
+                  version: emojiSetVersion(event),
+                  observed: null,
+                  ...(url === undefined
+                    ? { operation: "remove" }
+                    : { image: await emojiImageFingerprint(url) }),
+                },
+              },
+              signal,
+            )
+            .catch(() => {
+              throw new EmojiAddRecoveryUnavailable();
+            });
+          let dispatched = false;
+          try {
+            signal.throwIfAborted();
+            dispatched = true;
+            await writer.publish(event, signal);
+          } catch (error) {
+            // Any error without proven non-delivery leaves an intent to check.
+            if (
+              closed ||
+              (dispatched &&
+                !(error instanceof PublishRejected) &&
+                !writer.isNotSent?.(error))
+            )
+              throw new EmojiAddUnconfirmed();
+            await journal
+              .write(
+                reserved,
+                { floor: state.floor, pending: null },
+                lifetime.signal,
+              )
+              .catch(() => {
+                if (requireRecovery) throw new EmojiAddUnconfirmed();
+              });
+            throw error;
+          }
+          // An ordinary caller received a verified relay ACK. A local failure
+          // leaves the durable intent for Check and must not report a failed edit.
+          if (!requireRecovery) acknowledge(event);
+          if (closed) {
+            if (!requireRecovery) return shortcode;
+            throw new EmojiAddUnconfirmed();
+          }
+          await journal
+            .write(
+              reserved,
+              { floor: emojiSetVersion(event), pending: null },
+              lifetime.signal,
+            )
+            .catch(() => {
+              if (requireRecovery) throw new EmojiAddUnconfirmed();
+            });
+          if (requireRecovery) acknowledge(event);
+        } else {
+          await writer.publish(event, signal);
+          acknowledge(event);
+          signal.throwIfAborted();
+        }
         return shortcode;
-      if (url !== undefined) entries.push({ shortcode, url });
-      const template = {
-        kind: EMOJI_SET_KIND,
-        created_at: Math.max(
-          Math.floor(Date.now() / 1000),
-          (current?.created_at ?? 0) + 1,
-        ),
-        content: "",
-        tags: [
-          ["d", EMOJI_SET],
-          ...entries.map((entry) => ["emoji", entry.shortcode, entry.url]),
-        ],
-      };
-      const event = eventDto(await writer.sign(template, signal));
-      if (
-        event.pubkey !== viewer ||
-        event.kind !== template.kind ||
-        event.created_at !== template.created_at ||
-        event.content !== template.content ||
-        JSON.stringify(event.tags) !== JSON.stringify(template.tags)
-      )
-        throw new Error(failure);
-      signal.throwIfAborted();
-      await writer.publish(event, signal);
-      // An acknowledged write belongs in the open catalog even if its caller times out.
-      if (!closed) {
-        acknowledgedOwn = newer(acknowledgedOwn, event);
-        accept([event]);
+      } finally {
+        if (tracked) journal?.active();
       }
-      signal.throwIfAborted();
-      return shortcode;
+    }
+
+    try {
+      if (!journal) return await edit();
+      let started = false;
+      return await journal
+        .lock(signal, () => {
+          started = true;
+          return edit();
+        })
+        .catch((error) => {
+          if (!started && !signal.aborted)
+            throw new EmojiAddRecoveryUnavailable();
+          throw error;
+        });
     } catch (error) {
-      if (error instanceof EmojiNameTaken) throw error;
+      if (
+        error instanceof EmojiNameTaken ||
+        error instanceof EmojiAddUnconfirmed ||
+        error instanceof EmojiAddRecoveryUnavailable
+      )
+        throw error;
       throw new Error(
         timeout.aborted
           ? url === undefined
@@ -274,6 +526,24 @@ export function createEmojiDirectory(
           : failure,
       );
     }
+  }
+  function enqueueAdd(
+    writer: RelayWriter,
+    name: string,
+    url: string,
+    mode: "replace" | "no-replace" | "guarded-add",
+  ) {
+    const shortcode = normalizeShortcode(name);
+    if (!shortcode)
+      return Promise.reject(
+        new Error(
+          "Invalid emoji name. Use letters, numbers, hyphen, or underscore.",
+        ),
+      );
+    if (closed) return Promise.reject(new Error("Failed to add emoji."));
+    const run = editing.then(() => publishEdit(writer, shortcode, url, mode));
+    editing = run.catch(() => undefined);
+    return run;
   }
   const queries = Object.freeze({
     snapshot: () => snapshot,
@@ -306,28 +576,29 @@ export function createEmojiDirectory(
           upload: authoring.upload,
           /** Older hosts can accept the call while ignoring its options. */
           addSupportsNoReplace: true as const,
+          ...(journal
+            ? {
+                guardedEmojiEdits: Object.freeze({
+                  snapshot: journal.snapshot,
+                  subscribe: journal.subscribe,
+                  check: checkSave,
+                  add: (name, url) =>
+                    enqueueAdd(authoring.writer, name, url, "guarded-add"),
+                } satisfies GuardedAddRecovery),
+              }
+            : {}),
           /** Adds a shortcode, replacing it by default. Returns the normalized shortcode. */
           add(
             name: string,
             url: string,
             options?: Readonly<{ replace: false }>,
           ): Promise<string> {
-            const shortcode = normalizeShortcode(name);
-            if (!shortcode)
-              return Promise.reject(
-                new Error(
-                  "Invalid emoji name. Use letters, numbers, hyphen, or underscore.",
-                ),
-              );
-            if (closed)
-              return Promise.reject(new Error("Failed to add emoji."));
-            // Serialize edits so a stale relay read cannot undo an earlier edit.
-            const replace = options?.replace !== false;
-            const run = editing.then(() =>
-              publishEdit(authoring.writer, shortcode, url, replace),
+            return enqueueAdd(
+              authoring.writer,
+              name,
+              url,
+              options?.replace === false ? "no-replace" : "replace",
             );
-            editing = run.catch(() => undefined);
-            return run;
           },
         }
       : {}),
@@ -422,6 +693,7 @@ export function createEmojiDirectory(
     dispose() {
       closed = true;
       acknowledgedOwn = undefined;
+      journal?.dispose();
       recovery.dispose();
       lifetime.abort();
       clear();

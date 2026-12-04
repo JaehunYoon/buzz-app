@@ -38,12 +38,17 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // Authoring needs a relay host; conversation-only hosts still get the palette.
   ctx.inject(["relay", "settingsCards"], (scope) => {
     const relay = scope.relay;
+    const creators = scope.reflect.get("customEmojiCreators");
     scope.settingsCards.register({
       id: "custom-emoji",
       title: "Custom emoji",
       icon: SmileyIcon,
       component: ({ active }) => (
-        <CustomEmojiSettings relay={relay} active={active} />
+        <CustomEmojiSettings
+          relay={relay}
+          active={active}
+          creators={creators}
+        />
       ),
     });
   });

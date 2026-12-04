@@ -1199,6 +1199,9 @@ export function createRelaySession(
       (!writer.kinds || writer.kinds.includes(EMOJI_SET_KIND))
       ? {
           writer,
+          ...(transport.scope
+            ? { partition: transportPartition(transport) }
+            : {}),
           ...(uploadAttachment
             ? {
                 async upload(file: File, signal: AbortSignal) {
