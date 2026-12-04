@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelSummary } from "../relay/contracts";
 import {
   joinOffer,
+  StillViewingOnly,
   type UnheardAgent,
   type UnheardChoice,
   type UnheardOffer,
@@ -179,7 +180,69 @@ it("adds your agent from outside the channel in place of Invite", async () => {
   await expect(choice).resolves.toBe("joined");
 });
 
-it("gives the addition of an agent from outside the channel the send's own checks", () => {
+it("offers Make member and send, not another addition, when an added agent is still viewing only", async () => {
+  const promote = vi.fn(async () => {});
+  const add = vi.fn(async () => {
+    throw new StillViewingOnly(
+      "Pollen was added, but is viewing only.",
+      promote,
+    );
+  });
+  let settled: UnheardChoice | "pending" = "pending";
+  const choice = open({
+    agents: [{ ...pollen, reason: "not-in-channel" }],
+    join: add,
+  }).then((value) => {
+    settled = value;
+    return value;
+  });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Add to channel and send" }),
+  );
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Pollen was added, but is viewing only. Your draft is kept.",
+  );
+  // Nothing sent, and the addition is not offered again.
+  expect(settled).toBe("pending");
+  expect(
+    screen.queryByRole("button", { name: "Add to channel and send" }),
+  ).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Make member and send" }),
+  );
+  await expect(choice).resolves.toBe("joined");
+  expect(add).toHaveBeenCalledTimes(1);
+  expect(promote).toHaveBeenCalledTimes(1);
+});
+
+it("offers no role change after an addition that left the agent viewing only when the viewer may not make one", async () => {
+  const add = vi.fn(async () => {
+    throw new StillViewingOnly("Pollen was added, but is viewing only.");
+  });
+  let settled: UnheardChoice | "pending" = "pending";
+  const choice = open({
+    agents: [{ ...pollen, reason: "not-in-channel" }],
+    join: add,
+  }).then((value) => {
+    settled = value;
+    return value;
+  });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Add to channel and send" }),
+  );
+  await screen.findByRole("alert");
+  expect(settled).toBe("pending");
+  expect(
+    screen.queryByRole("button", { name: "Add to channel and send" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Make member and send" }),
+  ).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect(choice).resolves.toBeNull();
+});
+
+it("gives the addition of an agent from outside the channel the send's own checks", async () => {
   const viewer = "f".repeat(64);
   const add = vi.fn(async () => {});
   let current = true;
@@ -200,7 +263,7 @@ it("gives the addition of an agent from outside the channel the send's own check
   );
   if (!join) throw new Error("No join offer");
   const send = new AbortController();
-  void join(send.signal);
+  const joined = join(send.signal);
   const admit = (
     add.mock.calls[0] as unknown as [string, string, { admit: () => void }]
   )[2].admit;
@@ -213,6 +276,8 @@ it("gives the addition of an agent from outside the channel the send's own check
   current = true;
   send.abort();
   expect(() => admit()).toThrow();
+  // An abandoned send stops there: no roster read, nothing offered.
+  await expect(joined).rejects.toThrow();
 });
 
 it("neither re-adds nor sends to an agent the fresh roster shows was removed", async () => {

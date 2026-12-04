@@ -3,6 +3,7 @@ import type { MentionRecipient } from "./mention-draft";
 import type { ComposerSession } from "./composer-session";
 import type { ChannelSummary } from "../relay/contracts";
 import { canAddMembers } from "../channel-members/members";
+import { guestKeys } from "../channel-members/guests";
 import { administerMember } from "../channel-members/administration";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -27,6 +28,21 @@ export type UnheardOffer = {
   /** Whether the captured draft is still the one being sent. */
   current(): boolean;
 };
+
+/** An agent was added to the channel, but the relay's signed roster still
+ * shows it Viewing only (the channel admits people that way), so it can't
+ * reply there: nothing is sent, and the draft is kept. `promote` is the
+ * members panel's own role change, present only when the viewer may make the
+ * agent a member. */
+export class StillViewingOnly extends Error {
+  constructor(
+    message: string,
+    readonly promote?: ((signal: AbortSignal) => Promise<void>) | undefined,
+  ) {
+    super(message);
+    this.name = "StillViewingOnly";
+  }
+}
 
 type Pending = UnheardOffer & {
   signal: AbortSignal;
@@ -60,6 +76,17 @@ export function useGuestAgentMentions(restoreFocus: () => void) {
       if (!request.signal.aborted)
         setPending({
           ...request,
+          // Added, but still Viewing only: the dialog now offers the role
+          // change, to someone who may make it, in place of the addition.
+          ...(reason instanceof StillViewingOnly
+            ? {
+                agents: request.agents.map((agent) => ({
+                  ...agent,
+                  reason: "viewing-only" as const,
+                })),
+                join: reason.promote,
+              }
+            : {}),
           busy: false,
           error: reason instanceof Error ? reason.message : String(reason),
         });
@@ -185,7 +212,11 @@ const rosterChanged =
 export function joinOffer(
   session: Pick<
     ComposerSession,
-    "viewer" | "outbox" | "memberAdministration" | "memberAdditions"
+    | "viewer"
+    | "outbox"
+    | "memberAdministration"
+    | "memberAdditions"
+    | "channelWrites"
   >,
   channel: ChannelSummary,
   agent: UnheardAgent,
@@ -197,8 +228,8 @@ export function joinOffer(
   if (!agent.own) return undefined;
   if (agent.reason === "not-in-channel")
     return canAddMembers(session, channel)
-      ? (signal) =>
-          session.memberAdditions.add(channel.id, agent.pubkey, {
+      ? async (signal) => {
+          await session.memberAdditions.add(channel.id, agent.pubkey, {
             // An abandoned send, or one whose draft was replaced, adds no
             // one it hasn't already: checked before each step, and right
             // before the invitation is published.
@@ -209,7 +240,40 @@ export function joinOffer(
                   "The draft changed. Close this dialog and send again.",
                 );
             },
-          })
+          });
+          signal.throwIfAborted();
+          // A channel may admit people as Viewing only. The role the relay
+          // signed for the agent is read now, so a draft is never sent to an
+          // agent that was added but still can't reply.
+          const fresh = await session.channelWrites.refreshMembership(
+            channel.id,
+          );
+          signal.throwIfAborted();
+          if (!fresh || fresh.cached)
+            throw new Error(
+              `Couldn’t confirm that ${agent.name} can reply in #${channel.name}. Open Members to check it before you send again.`,
+            );
+          if (guestKeys(fresh).has(agent.pubkey)) {
+            // The members panel's own role change, and its own permission
+            // checks: nothing is offered to someone who may not make it.
+            let promote: ((signal: AbortSignal) => Promise<void>) | undefined;
+            try {
+              await session.memberAdministration?.refresh(fresh.id);
+              promote = joinOffer(
+                session,
+                fresh,
+                { ...agent, reason: "viewing-only" },
+                draftCurrent,
+              );
+            } catch {
+              promote = undefined;
+            }
+            throw new StillViewingOnly(
+              `${agent.name} was added to #${channel.name}, but is viewing only there, so it can’t reply yet.`,
+              promote,
+            );
+          }
+        }
       : undefined;
   const roles = session.memberAdministration;
   const viewer = session.viewer;

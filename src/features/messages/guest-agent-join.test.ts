@@ -6,7 +6,11 @@ import { matchesEvent } from "../relay/projection";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
 import { createRelaySession } from "../relay/session";
-import { joinOffer, type UnheardAgent } from "./useGuestAgentMentions";
+import {
+  joinOffer,
+  StillViewingOnly,
+  type UnheardAgent,
+} from "./useGuestAgentMentions";
 
 // "Make member and send" runs the members panel's role change against a real
 // session: the roster read, the signed kind 9000, and the readback that the
@@ -189,6 +193,15 @@ it("adds an outside agent like Invite, only where the viewer may add people", as
     viewer: owner,
     outbox: { supports: (kind: number) => kind === 9000 },
     memberAdditions: { add },
+    // The roster, read again after the addition, shows it a member.
+    channelWrites: {
+      refreshMembership: async () => ({
+        id,
+        name: "foo-3",
+        channelType: "stream",
+        members: [owner, agent],
+      }),
+    },
   } as unknown as Parameters<typeof joinOffer>[0];
   const outside: UnheardAgent = { ...pollen, reason: "not-in-channel" };
   const here = {
@@ -209,6 +222,150 @@ it("adds an outside agent like Invite, only where the viewer may add people", as
   expect(() => admit()).toThrow();
   const asGuest = { ...(here as object), viewerRole: "guest" } as never;
   expect(joinOffer(session, asGuest, outside)).toBeUndefined();
+});
+
+/** A private channel the agent is not in, whose relay admits people as
+ * `joinsAs`: an addition with no role takes that one. */
+async function outside(viewerRole: string, joinsAs: "guest" | "member") {
+  let clock = 100;
+  const record = (kind: number, tags: string[][]) =>
+    finalizeEvent({ kind, tags, content: "", created_at: clock++ }, relayKey);
+  const roles = new Map<string, string>([[owner, viewerRole]]);
+  const roster = () =>
+    record(39002, [
+      ["d", id],
+      ...[...roles].map(([key, role]) => ["p", key, "", role]),
+    ]);
+  let events: RelayEvent[] = [];
+  const refreshEvents = () => {
+    events = [
+      record(39000, [
+        ["d", id],
+        ["t", "stream"],
+        ["private"],
+        ["join_role", joinsAs],
+        ["name", "foo-3"],
+      ]),
+      record(39001, [
+        ["d", id],
+        ...(viewerRole === "owner" ? [["p", owner, "owner"]] : []),
+      ]),
+      roster(),
+    ];
+  };
+  refreshEvents();
+  const published: RelayEvent[] = [];
+  let records: Parameters<
+    NonNullable<
+      NonNullable<Parameters<typeof createRelaySession>[1]>["outboxStorage"]
+    >["save"]
+  >[0] = [];
+  const apply = (event: RelayEvent) => {
+    const key = event.tags.find(([tag]) => tag === "p")?.[1] ?? "";
+    const role = event.tags.find(([tag]) => tag === "role")?.[1];
+    // A channel that admits people as Viewing only keeps an agent added
+    // there so, whatever agent role the addition asked for; a change to
+    // member after that is applied as asked.
+    roles.set(
+      key,
+      joinsAs === "guest" && role === "bot" ? "guest" : (role ?? joinsAs),
+    );
+    published.push(event);
+    refreshEvents();
+  };
+  const { session, dispose } = createRelaySession(
+    {
+      viewer: owner,
+      relayAuthor: author,
+      media: () => undefined,
+      readAgentLibrary: async () => ({
+        definitions: [],
+        identities: [{ pubkey: agent, name: "Pollen" }],
+      }),
+      query: async (filters) =>
+        events.filter((event) =>
+          filters.some((filter) => matchesEvent(event, filter)),
+        ),
+      writer: {
+        kinds: [9, 9000],
+        sign: async (template) =>
+          finalizeEvent({ ...template }, new Uint8Array(32).fill(2)),
+        publish: async (event) => apply(event),
+      },
+      memberAdministration: {
+        sign: async (template) =>
+          finalizeEvent({ ...template }, new Uint8Array(32).fill(2)),
+        publish: async (event) => apply(event),
+      },
+    },
+    {
+      outboxStorage: {
+        load: () => structuredClone(records),
+        save: (next) => {
+          records = structuredClone(next);
+        },
+      },
+    },
+  );
+  stops.push(dispose);
+  session.channels.ensureList();
+  await vi.waitFor(() => expect(session.channels.list().status).toBe("ready"));
+  await session.agentChoices.refresh();
+  await session.memberAdministration.refresh(id);
+  const summary = session.channels.list().channels.find((c) => c.id === id);
+  if (!summary) throw new Error("No channel");
+  return { session, summary, published };
+}
+
+const outsider: UnheardAgent = { ...pollen, reason: "not-in-channel" };
+
+it("sends on once an added agent shows as a member on the signed roster", async () => {
+  const { session, summary, published } = await outside("owner", "member");
+  const join = joinOffer(session, summary, outsider);
+  await expect(join?.(new AbortController().signal)).resolves.toBeUndefined();
+  expect(published).toHaveLength(1);
+  expect(guestKeys(listed(session)).size).toBe(0);
+});
+
+it("doesn't send on when an added agent turns out Viewing only, and offers Make member and send to someone who may change roles", async () => {
+  const { session, summary, published } = await outside("owner", "guest");
+  const join = joinOffer(session, summary, outsider);
+  const refused = await join?.(new AbortController().signal).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  // Added, but still Viewing only on the signed roster: not a reason to send.
+  expect(refused).toBeInstanceOf(StillViewingOnly);
+  expect((refused as StillViewingOnly).message).toContain("viewing only");
+  expect([...guestKeys(listed(session))]).toEqual([agent]);
+  expect(published).toHaveLength(1);
+  // The way on is the members panel's own role change.
+  const promote = (refused as StillViewingOnly).promote;
+  expect(promote).toBeDefined();
+  await promote?.(new AbortController().signal);
+  expect(published).toHaveLength(2);
+  expect(published[1]?.tags).toEqual([
+    ["h", id],
+    ["p", agent],
+    ["role", "member"],
+  ]);
+  expect(guestKeys(listed(session)).size).toBe(0);
+});
+
+it("offers no Make member and send to someone who may not change roles, though the agent turns out Viewing only", async () => {
+  const { session, summary, published } = await outside("member", "guest");
+  const refused = await joinOffer(
+    session,
+    summary,
+    outsider,
+  )?.(new AbortController().signal).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(refused).toBeInstanceOf(StillViewingOnly);
+  expect((refused as StillViewingOnly).promote).toBeUndefined();
+  expect([...guestKeys(listed(session))]).toEqual([agent]);
+  expect(published).toHaveLength(1);
 });
 
 function listed(session: {
