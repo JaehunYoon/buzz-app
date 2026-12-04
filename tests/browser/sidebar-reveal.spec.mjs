@@ -460,9 +460,15 @@ test("a drag that starts on the held Team row during a slide ends the hold", asy
 
 async function heldThroughSlide(page, row, press) {
   await open(page);
-  await update(page, { mounted: true, anchored: true, animated: true });
+  await update(page, {
+    mounted: true,
+    anchored: true,
+    animated: true,
+    draggable: !!press,
+  });
   const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
   const held = sidebar.locator(`[data-row="${row}"]`);
+  const dragging = sidebar.locator("[data-channel-dragging]");
   await expect(held).toBeAttached();
   await sidebar.evaluate((viewport) => {
     viewport.scrollTop = 120;
@@ -530,8 +536,11 @@ async function heldThroughSlide(page, row, press) {
   if (press === "drag") {
     // Team starts a drag past 6 px. The drag owns the pointer from there.
     await page.mouse.down();
-    await page.mouse.move(point.x, point.y + 8, { steps: 4 });
-    await settle(page);
+    await page.mouse.move(point.x, point.y + 6, { steps: 3 });
+    await expect(dragging).toHaveCount(0);
+    await expect(sidebar.locator("[data-pointer-held]")).toHaveCount(1);
+    await page.mouse.move(point.x, point.y + 7);
+    await expect(dragging).toHaveCount(1);
     await expect(sidebar.locator("[data-pointer-held]")).toHaveCount(0);
     await page.mouse.up();
     return;
@@ -552,7 +561,8 @@ async function heldThroughSlide(page, row, press) {
     });
     await page.mouse.down();
     // Team still treats a move of this length as a click.
-    await page.mouse.move(point.x, point.y + 5, { steps: 2 });
+    await page.mouse.move(point.x, point.y + 6, { steps: 3 });
+    await expect(dragging).toHaveCount(0);
     await sidebar.evaluate((viewport) => {
       for (const moved of viewport.querySelectorAll("[data-moving]")) {
         for (const slide of moved.getAnimations()) slide.currentTime = 110;
@@ -561,6 +571,7 @@ async function heldThroughSlide(page, row, press) {
     await settle(page);
     expect(await under()).toBe(row);
     expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
+    await expect(dragging).toHaveCount(0);
     await page.mouse.up();
     expect(await page.evaluate(() => window.clickedRow)).toBe(row);
   }

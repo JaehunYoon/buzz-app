@@ -7,7 +7,10 @@ import { SidebarUnread } from "../../src/bundled/channels/SidebarUnread";
 import { SidebarCard } from "../../src/features/channel-navigation/SidebarCard";
 import { sidebarRowsCard } from "../../src/features/channel-navigation/SidebarRowsCard";
 import { SidebarList } from "../../src/features/channel-navigation/SidebarList";
-import { ChannelSidebarDnd } from "../../src/features/channel-navigation/ChannelSidebarDnd";
+import {
+  ChannelSidebarDnd,
+  DraggableChannel,
+} from "../../src/features/channel-navigation/ChannelSidebarDnd";
 import { ChannelSidebarRows } from "../../src/features/channel-navigation/ChannelSidebarRows";
 import type { Navigation } from "../../src/features/navigation/controller";
 import type { OpenTarget } from "../../src/features/navigation/targets";
@@ -27,6 +30,8 @@ type State = {
   relocated?: boolean;
   anchored?: boolean | undefined;
   animated?: boolean | undefined;
+  /** The animated rows take Team's real drag sensor. */
+  draggable?: boolean | undefined;
 };
 const rows = (count: number) => Array.from({ length: count }, (_, i) => i);
 const contributionTarget: OpenTarget = {
@@ -80,7 +85,13 @@ declare global {
   }
 }
 
-function Sidebar({ at, rows, anchored, animated }: Omit<State, "mounted">) {
+function Sidebar({
+  at,
+  rows,
+  anchored,
+  animated,
+  draggable,
+}: Omit<State, "mounted">) {
   const view = useSidebarView("fixture", true, at);
   const target =
     at === "conversation:late"
@@ -94,15 +105,31 @@ function Sidebar({ at, rows, anchored, animated }: Omit<State, "mounted">) {
       aria-current={at === `row:${id}` ? "page" : undefined}
       style={{ height: 40 }}
     >
-      Row {id}
+      {draggable ? (
+        <DraggableChannel channelId={`row-${id}`} sectionKey="fixture">
+          <div style={{ height: 40 }}>Row {id}</div>
+        </DraggableChannel>
+      ) : (
+        `Row ${id}`
+      )}
     </div>
   ));
+  const animatedRows = <ChannelSidebarRows open>{entries}</ChannelSidebarRows>;
   const content = (
     <>
-      {animated ? (
-        <ChannelSidebarRows open>{entries}</ChannelSidebarRows>
-      ) : (
+      {!animated ? (
         entries
+      ) : draggable ? (
+        <ChannelSidebarDnd
+          writable
+          onMove={() => {}}
+          onReorder={() => {}}
+          overlay={() => null}
+        >
+          {animatedRows}
+        </ChannelSidebarDnd>
+      ) : (
+        animatedRows
       )}
       <ChannelSidebarDnd
         writable={false}
@@ -207,6 +234,7 @@ function Harness() {
       rows={state.rows}
       anchored={state.anchored}
       animated={state.animated}
+      draggable={state.draggable}
     />
   ) : null;
 }
