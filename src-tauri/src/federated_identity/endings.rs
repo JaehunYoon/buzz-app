@@ -53,19 +53,32 @@ pub(crate) struct Ending {
 /// read on its own: one this version doesn't know (a newer reason or field)
 /// is left out, and the others are kept.
 pub(super) fn load(path: Option<&Path>) -> Vec<Ending> {
-    let Some(path) = path else {
-        return Vec::new();
+    let entries = path.map(read).and_then(Result::ok).unwrap_or_default();
+    known(&entries)
+}
+
+/// The entries saved at `path`, each as saved, including those this
+/// version doesn't know, so a save keeps them for the copy that wrote them.
+/// None when the file is missing, too large to be ours, or not a list; any
+/// other failure to read it is an error, since the list may still be there.
+fn read(path: &Path) -> std::io::Result<Vec<serde_json::Value>> {
+    let bytes = match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > LIMIT => return Ok(Vec::new()),
+        Ok(_) => std::fs::read(path),
+        Err(error) => Err(error),
     };
-    let read = std::fs::metadata(path)
-        .ok()
-        .filter(|meta| meta.len() <= LIMIT)
-        .and_then(|_| std::fs::read(path).ok());
-    let entries: Vec<serde_json::Value> = read
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    match bytes {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The newest of `entries` this version knows.
+fn known(entries: &[serde_json::Value]) -> Vec<Ending> {
     let mut endings: Vec<Ending> = entries
-        .into_iter()
-        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .iter()
+        .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
         .collect();
     endings.retain(|ending| {
         chrono::DateTime::parse_from_rfc3339(&ending.at).is_ok()
@@ -122,21 +135,21 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
         .truncate(false)
         .open(path.with_extension("endings-lock"))?;
     lock.lock()?;
-    let mut endings = load(Some(path));
-    endings.push(ending);
-    keep_newest(&mut endings);
-    let bytes = serde_json::to_vec(&endings).map_err(std::io::Error::other)?;
+    let mut entries = read(path)?;
+    entries.push(serde_json::to_value(ending).map_err(std::io::Error::other)?);
+    keep_newest(&mut entries);
+    let bytes = serde_json::to_vec(&entries).map_err(std::io::Error::other)?;
     let next = path.with_extension("endings-new");
     let mut file = std::fs::File::create(&next)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
     std::fs::rename(&next, path)?;
-    Ok(endings)
+    Ok(known(&entries))
 }
 
-fn keep_newest(endings: &mut Vec<Ending>) {
-    let excess = endings.len().saturating_sub(KEPT);
-    endings.drain(..excess);
+fn keep_newest<T>(entries: &mut Vec<T>) {
+    let excess = entries.len().saturating_sub(KEPT);
+    entries.drain(..excess);
 }
 
 #[cfg(test)]
@@ -210,7 +223,8 @@ mod tests {
     }
 
     /// A newer Buzz on the same profile can save a reason or a field this
-    /// version doesn't know. Only that entry is left out.
+    /// version doesn't know. Only that entry is left out of what it shows,
+    /// and its saves keep it.
     #[test]
     fn leaves_out_only_the_entries_it_does_not_know() {
         let dir = tempfile::tempdir().unwrap();
@@ -258,5 +272,39 @@ mod tests {
         saved.push(known("2026-01-01T00:00:04Z", Reason::Expired, None));
         assert_eq!(endings, saved);
         assert_eq!(load(Some(&path)), saved);
+        // And the entries it doesn't know stay saved for the copy that does.
+        let raw: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let expected: Vec<serde_json::Value> =
+            [signed_out, unknown_reason, unknown_field, unconfirmed]
+                .iter()
+                .map(|entry| serde_json::from_str(entry).unwrap())
+                .chain([serde_json::to_value(saved.last().unwrap()).unwrap()])
+                .collect();
+        assert_eq!(raw, expected);
+    }
+
+    /// A list that is there but can't be read is never replaced: the entry
+    /// is shown in this run only.
+    #[cfg(unix)]
+    #[test]
+    fn a_list_it_cannot_read_is_left_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("account.endings");
+        push(&mut Vec::new(), Some(&path), 1, Reason::SignedOut, None);
+        let before = std::fs::read(&path).unwrap();
+        let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        // Root reads it anyway; there is nothing to check then.
+        if std::fs::read(&path).is_ok() {
+            return;
+        }
+        let mut endings = Vec::new();
+        push(&mut endings, Some(&path), 2, Reason::Expired, None);
+        let reasons: Vec<_> = endings.iter().map(|ending| ending.reason).collect();
+        assert_eq!(reasons, [Reason::Expired]);
+        mode(0o600).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }
