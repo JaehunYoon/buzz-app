@@ -241,7 +241,7 @@ export function retrySoloAsk(
 
 /** The chat and agent a saved Solo question names, read from the saved event
  * itself: its chat tag and its one mention. Undefined for anything else. */
-function soloAskTarget(entry: {
+export function soloAskTarget(entry: {
   event: { kind: number; tags: readonly (readonly string[])[] };
 }) {
   if (entry.event.kind !== 9) return undefined;

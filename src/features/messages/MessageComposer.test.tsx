@@ -81,6 +81,7 @@ import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import {
   createOutbox,
+  OLD_EVENT_NOT_FOUND,
   PublishNotSent,
   PublishRejected,
   type Outbox,
@@ -118,6 +119,8 @@ import {
 } from "./reply-hold";
 import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
 import { releaseHeldAsk } from "./solo-ask-held";
+import { keepQuestions, keptAt } from "./kept-questions";
+import { recordSoloAskDelivery } from "./solo-ask-delivery";
 import { installWebLocks, reachableText } from "./solo-ask-testing";
 import { attachmentDraft } from "./attachment-draft";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -134,7 +137,7 @@ import {
   signed,
   threadWindowQuery,
 } from "../relay/testing";
-import type { EventTemplate } from "nostr-tools";
+import { getEventHash, type EventTemplate } from "nostr-tools";
 import { eventDto, type RelayEvent } from "../relay/events";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -4976,6 +4979,226 @@ describe("a Solo ask and the composer's send gates", () => {
     // The one event, published again.
     expect(new Set(posted.map((event) => event.id))).toEqual(new Set([id]));
     expect(posted.length).toBeGreaterThan(1);
+  });
+
+  /** What a window that died after keeping a release's event, and before the
+   * Outbox saved an entry for it, leaves: the kept event, and Buzz's record of
+   * it. `ago` is how long ago the release began. */
+  const strandRelease = (
+    w: Awaited<ReturnType<typeof takeAsk>>["w"],
+    ago = 60_000,
+  ) => {
+    const held = keptAt(w.h.scope, "draft:channel")[0]?.held;
+    if (!held) throw new Error("No held question.");
+    const template = {
+      pubkey: w.h.viewerKey.pubkey,
+      created_at: 1_700_000_000,
+      kind: 9,
+      content: held.text,
+      tags: [
+        ["h", held.chat],
+        ["p", held.agent],
+      ],
+    };
+    const event = { ...template, id: getEventHash(template) };
+    keepQuestions(w.h.scope, "draft:channel", (kept) =>
+      kept.map((item) =>
+        item.held
+          ? {
+              ...item,
+              held: {
+                ...item.held,
+                // The question was held before the release began.
+                at: Date.now() - ago - 1000,
+                transfer: {
+                  at: Date.now() - ago,
+                  eventId: event.id,
+                  event,
+                },
+              },
+            }
+          : item,
+      ),
+    );
+    recordSoloAskDelivery(
+      w.h.scope,
+      w.h.viewerKey.pubkey,
+      event.id,
+      held.chat,
+      held.agent,
+    );
+    return event;
+  };
+  const posted = (w: Awaited<ReturnType<typeof takeAsk>>["w"]) =>
+    w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.kind === 9);
+
+  it("offers Retry this delivery, with Copy, for a release Buzz kept the event of but the Outbox never saved, and delivers that same event once, without its plugin", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const event = strandRelease(w);
+    const retry = await screen.findByRole("button", {
+      name: "Retry this delivery",
+    });
+    expect(
+      screen.getByText(
+        /Buzz can’t tell whether your question to Honey was delivered: Team Notes released it, but this device has no record of it being sent/,
+      ),
+    ).toBeVisible();
+    // Nothing is taken back while the plugin's release may still be finished.
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Discard question" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeEnabled();
+    expect(posted(w)).toEqual([]);
+    fireEvent.click(retry);
+    await waitFor(() => expect(posted(w).length).toBeGreaterThan(0));
+    expect(new Set(posted(w).map((item) => item.id))).toEqual(
+      new Set([event.id]),
+    );
+    // It is that delivery now, and no longer a question Buzz can't place.
+    await waitFor(() =>
+      expect(screen.queryByText(/Buzz can’t tell whether/)).toBeNull(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(
+      w.h.owner.session.outbox
+        ?.snapshot()
+        .filter(
+          (entry) => entry.event.kind === 9 && entry.event.id === event.id,
+        ),
+    ).toHaveLength(1);
+  });
+
+  it("checks again after a short time from when the release began, and offers Retry this delivery only once the journal can be read", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const outbox = w.h.owner.session.outbox as NonNullable<
+      typeof w.h.owner.session.outbox
+    >;
+    // The same Outbox, but its saved journal can't be read until `readable`.
+    let readable = false;
+    const journal = outbox.withRecoveryJournal as NonNullable<
+      typeof outbox.withRecoveryJournal
+    >;
+    w.h.withSession({
+      outbox: {
+        ...outbox,
+        withRecoveryJournal: (key: string, run: never) =>
+          readable
+            ? journal.call(outbox, key, run)
+            : Promise.reject(new Error("The journal is unreadable.")),
+      } as never,
+    });
+    // The release began 14.7 s ago: the re-check is due in 0.3 s.
+    strandRelease(w, 14_700);
+    await screen.findByText(/is being sent by Team Notes/);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    // Nothing can be told, so nothing new is offered.
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Buzz can’t tell whether/)).toBeNull();
+    readable = true;
+    // Nothing changed in the Outbox: only the timer can find it now.
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "Retry this delivery" },
+        { timeout: 3000 },
+      ),
+    ).toBeEnabled();
+    // The check sent nothing.
+    expect(posted(w)).toEqual([]);
+  });
+
+  it("reuses the kept event as it is when the relay refuses it as too old, and shows that one failed delivery instead of making a new event", async () => {
+    // As the native host does for an event older than 15 minutes the relay
+    // doesn't already have: it never re-dates it.
+    const { w } = await takeAsk({
+      publish: async (event) => {
+        if (event.kind === 9) throw new PublishRejected(OLD_EVENT_NOT_FOUND);
+      },
+    });
+    await screen.findByText(/waiting for Team Notes to send it/);
+    // Kept for longer than the relay takes a new event.
+    const event = strandRelease(w, 30 * 60 * 1000);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry this delivery" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/Buzz can’t tell whether/)).toBeNull(),
+    );
+    // One entry, the same event, failed: the Outbox's own state for it.
+    await waitFor(() =>
+      expect(
+        w.h.owner.session.outbox
+          ?.snapshot()
+          .find((entry) => entry.event.id === event.id)?.delivery,
+      ).toBe("failed"),
+    );
+    const entries = w.h.owner.session.outbox
+      ?.snapshot()
+      .filter((entry) => entry.event.kind === 9);
+    expect(entries?.map((entry) => entry.event.id)).toEqual([event.id]);
+    expect(entries?.[0]).toMatchObject({
+      refused: true,
+      error: expect.stringContaining(OLD_EVENT_NOT_FOUND),
+    });
+    expect(entries?.[0]?.event.created_at).toBe(event.created_at);
+    // Shown as that failed delivery, with the Outbox entry's own Retry, and
+    // no second event was made or published.
+    expect(
+      await screen.findByText(/wasn’t delivered, and it isn’t in this draft/),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(new Set(posted(w).map((item) => item.id))).toEqual(
+      new Set([event.id]),
+    );
+    expect(w.h.sign.mock.calls.filter(([e]) => e.kind === 9)).toHaveLength(1);
+  });
+
+  it("offers no Retry this delivery for a delivery the Outbox holds, only the Retry of that delivery", async () => {
+    let lost = true;
+    const { w, release } = await takeAsk({
+      publish: async (event) => {
+        if (event.kind === 9 && lost) throw new Error("Receipt lost");
+      },
+    });
+    await release();
+    expect(await screen.findByText(/relay hasn’t confirmed it/)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Buzz can’t tell whether/)).toBeNull();
+    lost = false;
+    expect(w.h.owner.session.outbox?.snapshot().length).toBeGreaterThan(0);
+  });
+
+  it("refuses Retry this delivery, showing why and sending nothing, when the chat has another reader", async () => {
+    const { w, share } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    strandRelease(w);
+    const retry = await screen.findByRole("button", {
+      name: "Retry this delivery",
+    });
+    share(true);
+    fireEvent.click(retry);
+    expect(await screen.findByText(/no longer private/)).toBeVisible();
+    expect(posted(w)).toEqual([]);
+    expect(
+      screen.getByRole("button", { name: "Retry this delivery" }),
+    ).toBeEnabled();
   });
 
   it("passes a question to the next plugin when a plugin's gate throws, after ending the first one's handle, and holds it for the second", async () => {

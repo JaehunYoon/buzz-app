@@ -1,3 +1,4 @@
+import { getEventHash } from "nostr-tools";
 import type { SendGate } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
 import { viewRevision } from "../../shared/view-state";
@@ -17,12 +18,13 @@ import {
 } from "./kept-questions";
 import type { OutgoingEvent } from "../relay/outbox";
 import { signMessageTokens } from "./message-tokens";
-import { forgetSoloAskDelivery } from "./solo-ask-delivery";
+import { forgetSoloAskDelivery, soloAskDelivery } from "./solo-ask-delivery";
 import {
   type AskGate,
   retrySoloAsk,
   soloAskBlocked,
   soloAskHeld,
+  soloAskTarget,
 } from "./solo-ask";
 
 /** A handle names one question a plugin's send gate took. It is only a random
@@ -305,114 +307,276 @@ async function release(
       reuse = held.transfer?.event;
       if (!reuse) throw new Error(UNCONFIRMED);
     }
-    const tokens = (held.tokens ?? []).map((token) => {
-      const valid = composerToken(token);
-      if (!valid) throw new Error("This message has an invalid chip.");
-      return valid;
-    });
-    // Saved durably, as `durable` says, and read back from storage, not from
-    // page memory.
-    const mark = (transfer: HeldQuestion["transfer"]) => {
-      const saved = keepQuestions(
-        session.scope,
-        draftKey,
-        (kept) =>
-          kept.map((entry) =>
-            entry.id === item.id && entry.held
-              ? { ...entry, held: { ...entry.held, transfer } }
-              : entry,
-          ),
-        { durable: true },
-      );
-      const stored = parseKept(
-        viewRevision(session.scope, keptViewKey(draftKey)),
-      ).find((entry) => entry.id === item.id);
-      return (
-        saved &&
-        JSON.stringify(stored?.held?.transfer ?? null) ===
-          JSON.stringify(transfer ?? null)
-      );
-    };
-    const startedAt = held.transfer?.at ?? Date.now();
-    if (!reuse && !mark({ at: startedAt })) {
-      mark(undefined);
-      throw new Error(TAKEN_BACK);
-    }
-    // Set once the event is known and kept: from then on nothing may clear
-    // its mark, as the Outbox may deliver it.
-    let recorded = !!reuse;
-    let eventId: string;
-    try {
-      const guard = soloAskHeld(session, held.chat, held.agent);
-      eventId = signMessageTokens(tokens, () =>
-        session.messages.send(
-          held.chat,
-          held.text,
-          [held.agent],
-          [],
-          undefined,
-          [],
-          held.picks,
-          {
-            ...guard,
-            prepared: {
-              ...(reuse ? { event: reuse } : {}),
-              // The event's id is saved, and read back, before the Outbox can
-              // save or deliver it; when that fails nothing was queued.
-              before(event) {
-                if (!reuse) {
-                  const made = {
-                    id: event.id,
-                    pubkey: event.pubkey,
-                    created_at: event.created_at,
-                    kind: event.kind,
-                    content: event.content,
-                    tags: event.tags.map((tag) => [...tag]),
-                  };
-                  if (
-                    !mark({
-                      at: startedAt,
-                      eventId: event.id,
-                      event: made,
-                    })
-                  )
-                    throw new Error(TAKEN_BACK);
-                }
-                // Buzz's record that it made this event, which Retry needs.
-                guard.prepared.before(event);
-                recorded = true;
-              },
-            },
-          },
-        ),
-      );
-    } catch (error) {
-      const marked = parseKept(
-        viewRevision(session.scope, keptViewKey(draftKey)),
-      ).find((entry) => entry.id === item.id)?.held?.transfer;
-      // The Outbox holds it after all: that is the delivery.
-      if (
-        marked?.eventId &&
-        session.outbox?.snapshot().some((it) => it.event.id === marked.eventId)
-      )
-        eventId = marked.eventId;
-      else {
-        // Nothing was queued. Before the event was kept it is waiting for the
-        // plugin again; after, its kept event is sent by the next release.
-        if (!recorded) mark(undefined);
-        throw error;
-      }
-    }
-    // Marked as saved only once the Outbox has saved the entry. If that can't
-    // be confirmed it stays marked as it is: the entry is looked for again,
-    // and when it isn't there, the same event is queued again.
-    await savedInOutbox(session, eventId);
-    mark({ at: startedAt, eventId, saved: true });
-    // It stays in the list, with its delivery, until the relay confirms it:
-    // a delivery that doesn't land can then still be retried from it.
-    settleWhenConfirmed(session, draftKey, eventId);
+    const eventId = await deliver(session, draftKey, item, held, reuse);
     sent.set(`${session.scope}\n${pluginId}\n${handle}`, eventId);
     return eventId;
+  });
+}
+
+/** Saves `transfer` as the mark on one kept question, durably, and reads it
+ * back from storage, not from page memory. */
+function markTransfer(
+  scope: string,
+  draftKey: string,
+  itemId: string,
+  transfer: HeldQuestion["transfer"],
+) {
+  const saved = keepQuestions(
+    scope,
+    draftKey,
+    (kept) =>
+      kept.map((entry) =>
+        entry.id === itemId && entry.held
+          ? { ...entry, held: { ...entry.held, transfer } }
+          : entry,
+      ),
+    { durable: true },
+  );
+  const stored = parseKept(viewRevision(scope, keptViewKey(draftKey))).find(
+    (entry) => entry.id === itemId,
+  );
+  return (
+    saved &&
+    JSON.stringify(stored?.held?.transfer ?? null) ===
+      JSON.stringify(transfer ?? null)
+  );
+}
+
+/** Hands one held question to the Outbox through the guarded path, and returns
+ * its event's id. Call it only under `withKeptLock`, with `item` read under
+ * it. With `reuse`, that event, kept for an earlier release, is queued exactly
+ * as it is; without, the event is made now and kept before the Outbox has it.
+ * The one place a question is delivered: a plugin's release and the person's
+ * Retry this delivery both come here. */
+async function deliver(
+  session: RelaySession,
+  draftKey: string,
+  item: KeptQuestion,
+  held: HeldQuestion,
+  reuse: PreparedEvent | undefined,
+): Promise<string> {
+  const mark = (transfer: HeldQuestion["transfer"]) =>
+    markTransfer(session.scope, draftKey, item.id, transfer);
+  const tokens = (held.tokens ?? []).map((token) => {
+    const valid = composerToken(token);
+    if (!valid) throw new Error("This message has an invalid chip.");
+    return valid;
+  });
+  const startedAt = held.transfer?.at ?? Date.now();
+  if (!reuse && !mark({ at: startedAt })) {
+    mark(undefined);
+    throw new Error(TAKEN_BACK);
+  }
+  // Set once the event is known and kept: from then on nothing may clear
+  // its mark, as the Outbox may deliver it.
+  let recorded = !!reuse;
+  let eventId: string;
+  try {
+    const guard = soloAskHeld(session, held.chat, held.agent);
+    eventId = signMessageTokens(tokens, () =>
+      session.messages.send(
+        held.chat,
+        held.text,
+        [held.agent],
+        [],
+        undefined,
+        [],
+        held.picks,
+        {
+          ...guard,
+          prepared: {
+            ...(reuse ? { event: reuse } : {}),
+            // The event's id is saved, and read back, before the Outbox can
+            // save or deliver it; when that fails nothing was queued.
+            before(event) {
+              if (!reuse) {
+                const made = {
+                  id: event.id,
+                  pubkey: event.pubkey,
+                  created_at: event.created_at,
+                  kind: event.kind,
+                  content: event.content,
+                  tags: event.tags.map((tag) => [...tag]),
+                };
+                if (
+                  !mark({
+                    at: startedAt,
+                    eventId: event.id,
+                    event: made,
+                  })
+                )
+                  throw new Error(TAKEN_BACK);
+              }
+              // Buzz's record that it made this event, which Retry needs.
+              guard.prepared.before(event);
+              recorded = true;
+            },
+          },
+        },
+      ),
+    );
+  } catch (error) {
+    const marked = parseKept(
+      viewRevision(session.scope, keptViewKey(draftKey)),
+    ).find((entry) => entry.id === item.id)?.held?.transfer;
+    // The Outbox holds it after all: that is the delivery.
+    if (
+      marked?.eventId &&
+      session.outbox?.snapshot().some((it) => it.event.id === marked.eventId)
+    )
+      eventId = marked.eventId;
+    else {
+      // Nothing was queued. Before the event was kept it is waiting for the
+      // plugin again; after, its kept event is sent by the next release.
+      if (!recorded) mark(undefined);
+      throw error;
+    }
+  }
+  // Marked as saved only once the Outbox has saved the entry. If that can't
+  // be confirmed it stays marked as it is: the entry is looked for again,
+  // and when it isn't there, the same event is queued again.
+  await savedInOutbox(session, eventId);
+  mark({ at: startedAt, eventId, saved: true });
+  // It stays in the list, with its delivery, until the relay confirms it:
+  // a delivery that doesn't land can then still be retried from it.
+  settleWhenConfirmed(session, draftKey, eventId);
+  return eventId;
+}
+
+const NOT_VERIFIED =
+  "Buzz can’t verify that its plugin released this question, so it wasn’t sent again. It stays kept: copy it, or wait for the plugin.";
+
+/** The event Buzz kept for a release the plugin began, when everything Buzz
+ * holds shows that release was Buzz's own and finished its part: the question
+ * is marked as handed on with its event (and not yet as saved); the event is
+ * this account's message, whole (its id is its own hash, the one marked), to
+ * exactly this question's chat and agent; Buzz's record of sending that id
+ * names that same chat and agent, account and community; and the release
+ * began while the plugin's hold was still good. Undefined for anything less:
+ * never a guess. A mark with no event is not here: it stays with its plugin.
+ * Elapsed time proves nothing, and is not asked. */
+export function strandedRelease(
+  session: Pick<RelaySession, "scope" | "viewer">,
+  item: KeptQuestion,
+): PreparedEvent | undefined {
+  const held = item.held;
+  const transfer = held?.transfer;
+  const event = transfer?.event;
+  if (!held || !transfer || !event || transfer.saved) return undefined;
+  const viewer = session.viewer;
+  if (!viewer || event.id !== transfer.eventId) return undefined;
+  const target = soloAskTarget({ event });
+  const record = soloAskDelivery(session.scope, viewer, event.id);
+  if (
+    event.pubkey !== viewer ||
+    getEventHash(event) !== event.id ||
+    target?.chat !== held.chat ||
+    target.agent !== held.agent ||
+    record?.chat !== held.chat ||
+    record.agent !== held.agent ||
+    // The release began while the hold was good, as any release must.
+    transfer.at < held.at ||
+    !heldLive(held, transfer.at)
+  )
+    return undefined;
+  return event;
+}
+
+/** Whether the saved journal itself holds the entry `eventId`. */
+async function journalHolds(
+  session: Pick<RelaySession, "outbox">,
+  eventId: string,
+) {
+  const outbox = session.outbox;
+  if (!outbox?.withRecoveryJournal) throw new Error(UNCONFIRMED);
+  return outbox.withRecoveryJournal(`solo-ask:${eventId}`, async (journal) =>
+    (await journal.read()).some((item) => item.event.id === eventId),
+  );
+}
+
+/** Finds the questions of the draft whose release began, whose kept event the
+ * Outbox never saved an entry for, and that Buzz can verify (see
+ * `strandedRelease`): the ones the person may finish with `retryStrandedAsk`.
+ * Call it only under `withKeptLock`. It settles first, then reads the Outbox
+ * for each kept event, this window's operations and the shared journal.
+ * - An entry, in any state, owns the send, so nothing is offered. One the
+ *   journal holds also ends the mark's uncertainty: it is marked saved, so an
+ *   entry confirmed or dismissed later is gone for good, not a release to
+ *   finish.
+ * - A journal that can't be read says nothing: nothing is offered.
+ * It changes nothing else and sends nothing. */
+export async function reconcileStranded(
+  session: Pick<RelaySession, "scope" | "outbox" | "viewer">,
+  draftKey: string,
+): Promise<ReadonlySet<string>> {
+  const stranded = new Set<string>();
+  try {
+    await settleTransfers(session, draftKey);
+  } catch {
+    return stranded;
+  }
+  for (const item of keptAt(session.scope, draftKey)) {
+    const transfer = item.held?.transfer;
+    if (!transfer?.event || transfer.saved || !transfer.eventId) continue;
+    try {
+      const found = await outboxEntry(session, transfer.eventId);
+      if (found) {
+        // Only an entry the journal holds is saved: this window's own may
+        // still be on its way there.
+        if (!found.mine || (await journalHolds(session, transfer.eventId)))
+          markTransfer(session.scope, draftKey, item.id, {
+            at: transfer.at,
+            eventId: transfer.eventId,
+            saved: true,
+          });
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    if (strandedRelease(session, item)) stranded.add(item.id);
+  }
+  return stranded;
+}
+
+/** The person's Retry this delivery: finishes a release a plugin began, that
+ * Buzz can verify (see `strandedRelease`) and that no Outbox entry shows, by
+ * queueing the event Buzz kept for it, that same event, through the one guarded
+ * path a release uses. No plugin is needed: Buzz holds the evidence. Like a
+ * release, it reads the chat from the relay first, so a chat that is no longer
+ * private to the person and the agent is refused, with nothing signed or sent,
+ * and takes the draft's lock, then reads again: an entry that has appeared
+ * since (a second window, or the plugin's late release) is that delivery, and
+ * its id is returned. So one event and one entry result, however many ask. */
+export async function retryStrandedAsk(
+  session: RelaySession,
+  draftKey: string,
+  itemId: string,
+): Promise<string> {
+  const find = () =>
+    keptAt(session.scope, draftKey).find((i) => i.id === itemId);
+  const first = find();
+  if (!first) throw new Error(GONE);
+  if (!first.held?.transfer) throw new Error(NOT_VERIFIED);
+  const chat = await session.channelWrites.refreshMembership(first.held.chat, {
+    metadata: true,
+  });
+  const blocked = chat
+    ? soloAskBlocked(session, chat, first.held.agent)
+    : "This Solo chat is no longer available, so the question wasn’t sent.";
+  if (blocked) throw new Error(blocked);
+  return withKeptLock(session.scope, draftKey, async () => {
+    await settleTransfers(session, draftKey);
+    const item = find();
+    if (!item) throw new Error(GONE);
+    const held = item.held;
+    const eventId = held?.transfer?.eventId;
+    if (!held || !eventId) throw new Error(NOT_VERIFIED);
+    // An entry owns the send, whoever made it: it is that delivery, once.
+    if (await outboxEntry(session, eventId)) return eventId;
+    const event = strandedRelease(session, item);
+    if (!event) throw new Error(NOT_VERIFIED);
+    return deliver(session, draftKey, item, held, event);
   });
 }
 

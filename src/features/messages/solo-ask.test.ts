@@ -6,16 +6,19 @@ import { ChatNotStarted } from "../relay/channel-writes";
 import { signedMessageTokenTags } from "./message-tokens";
 import type { ComposerToken } from "./composer-token";
 import { draftCoordinates, viewRevision } from "../../shared/view-state";
+import { getEventHash } from "nostr-tools";
 import {
+  type HeldQuestion,
   keepQuestions,
   keptAt,
   keptViewKey,
   parseKept,
+  type PreparedEvent,
   readHandle,
 } from "./kept-questions";
 import { mentionDraft } from "./mention-draft";
 import { mintHandle, releaseHeldAsk } from "./solo-ask-held";
-import { soloAskDelivery } from "./solo-ask-delivery";
+import { recordSoloAskDelivery, soloAskDelivery } from "./solo-ask-delivery";
 import { followUpMessage } from "./follow-up-message";
 import {
   installWebLocks,
@@ -45,8 +48,10 @@ const scope = `https://one.example:${viewer}`;
 let restoreLocks = () => {};
 /** Events the second windows of a test have made, across its windows. */
 let windowEvents = 0;
+let madeCount = 0;
 beforeEach(() => {
   windowEvents = 0;
+  madeCount = 0;
   restoreLocks = installWebLocks();
 });
 afterEach(() => {
@@ -978,6 +983,8 @@ function outboxSend(
   ob: ReturnType<typeof fakeOutbox>,
   make: () => string,
   queued: (id: string) => void = () => {},
+  /** Make the event as the real Outbox does: its id is its own hash. */
+  real = false,
 ) {
   return (...args: unknown[]) => {
     const prepared = (
@@ -990,16 +997,20 @@ function outboxSend(
           }
         | undefined
     )?.prepared;
-    const event = prepared?.event ?? {
-      id: make(),
+    const made = {
       pubkey: viewer,
-      created_at: 1,
+      // Each real event of a test is a different one, as a new send's is.
+      created_at: real ? 1_700_000_000 + ++madeCount : 1,
       kind: 9,
       content: String(args[1]),
       tags: [
         ["h", String(args[0])],
         ["p", agent],
       ],
+    };
+    const event = prepared?.event ?? {
+      ...made,
+      id: real ? getEventHash(made) : make(),
     };
     if (ob.live.has(event.id)) return event.id as never;
     prepared?.before?.(event);
@@ -1053,7 +1064,10 @@ async function takenQuestion() {
  * questions and Web Locks as any window of one browser. */
 async function otherWindow(
   taken: Awaited<ReturnType<typeof takenQuestion>>,
-  { persist = () => true }: { persist?: () => boolean } = {},
+  {
+    persist = () => true,
+    real = false,
+  }: { persist?: () => boolean; real?: boolean } = {},
 ) {
   vi.resetModules();
   const held = await import("./solo-ask-held");
@@ -1070,6 +1084,7 @@ async function otherWindow(
           ob,
           () => `window-event-${++windowEvents}`,
           (id) => published.push(id),
+          real,
         ),
       ),
     },
@@ -1085,6 +1100,14 @@ async function otherWindow(
       held.withKeptLock(scope, draftKey, () =>
         held.settleTransfers(session as never, draftKey),
       ),
+    /** The questions this window can offer Retry this delivery for. */
+    stranded: () =>
+      held.withKeptLock(scope, draftKey, () =>
+        held.reconcileStranded(session as never, draftKey),
+      ),
+    /** The person's Retry this delivery. */
+    retry: (item: string) =>
+      held.retryStrandedAsk(session as never, draftKey, item),
   };
 }
 
@@ -1875,4 +1898,370 @@ it("doesn't call a question discarded after it was sent to a new chat delivered"
   await sent.ready;
   other.dismiss("question");
   await expect(sent.delivery()).resolves.toEqual({ status: "delivered" });
+});
+
+// A release can end after Buzz kept its event and before the Outbox saved an
+// entry for it. These cover what the person may then do, with no help from
+// the plugin.
+const heldNow = () => keptAt(scope, draftKey)[0]?.held as HeldQuestion;
+const itemNow = () => keptAt(scope, draftKey)[0]?.id as string;
+/** The event a release made for the question, as its Outbox would hold it. */
+function madeEvent(over: Partial<PreparedEvent> = {}): PreparedEvent {
+  const held = heldNow();
+  const template = {
+    pubkey: viewer,
+    created_at: 1_700_000_000,
+    kind: 9,
+    content: held.text,
+    tags: [
+      ["h", held.chat],
+      ["p", held.agent],
+      ["client-id", "c1"],
+    ],
+    ...over,
+  };
+  return { ...template, id: over.id ?? getEventHash(template) };
+}
+/** The saved questions a window that died after keeping an event leaves, with
+ * Buzz's record of that event (or the record `record` says). */
+function strand({
+  event = madeEvent(),
+  record = {},
+  at,
+}: {
+  event?: PreparedEvent;
+  record?:
+    | false
+    | { scope?: string; viewer?: string; chat?: string; agent?: string };
+  at?: number;
+} = {}) {
+  const held = heldNow();
+  keepQuestions(scope, draftKey, (kept) =>
+    kept.map((item) =>
+      item.held
+        ? {
+            ...item,
+            held: {
+              ...item.held,
+              transfer: { at: at ?? held.at, eventId: event.id, event },
+            },
+          }
+        : item,
+    ),
+  );
+  if (record)
+    recordSoloAskDelivery(
+      record.scope ?? scope,
+      record.viewer ?? viewer,
+      event.id,
+      record.chat ?? held.chat,
+      record.agent ?? held.agent,
+    );
+  return event;
+}
+const IDS = new Set<string>();
+const idsOf = (windows: { published: string[] }[]) => {
+  IDS.clear();
+  for (const one of windows) for (const id of one.published) IDS.add(id);
+  return [...IDS];
+};
+
+it("offers Retry this delivery for a release that died after keeping its event, with no plugin, and delivers that same event once", async () => {
+  const a = await takenQuestion();
+  const dying = await otherWindow(a, { persist: () => false, real: true });
+  await expect(dying.release()).rejects.toThrow(/couldn’t confirm/);
+  const kept = heldNow().transfer?.event as PreparedEvent;
+  expect(kept.id).toBe(getEventHash(kept));
+  // A new window, over the same storage and journal, and no plugin at all.
+  const reopened = await otherWindow(a, { real: true });
+  expect(await reopened.stranded()).toEqual(new Set([itemNow()]));
+  await expect(reopened.retry(itemNow())).resolves.toBe(kept.id);
+  expect(reopened.published).toEqual([kept.id]);
+  expect([...a.journal.keys()]).toEqual([kept.id]);
+  expect(a.f.send).not.toHaveBeenCalled();
+  expect(heldNow().transfer).toMatchObject({ eventId: kept.id, saved: true });
+  expect(heldNow().transfer?.event).toBeUndefined();
+  expect(await reopened.stranded()).toEqual(new Set());
+  // The item settles as any delivery does.
+  reopened.ob.set(kept.id, "accepted");
+  await vi.waitFor(() => expect(keptAt(scope, draftKey)).toEqual([]));
+  expect(soloAskDelivery(scope, viewer, kept.id)).toBeUndefined();
+});
+
+it("delivers one event with one Outbox entry when two windows both press Retry this delivery", async () => {
+  const a = await takenQuestion();
+  const event = strand();
+  const one = await otherWindow(a, { real: true });
+  const two = await otherWindow(a, { real: true });
+  const both = await Promise.all([one.retry(itemNow()), two.retry(itemNow())]);
+  expect(both).toEqual([event.id, event.id]);
+  expect(idsOf([one, two])).toEqual([event.id]);
+  expect(one.published.length + two.published.length).toBe(1);
+  expect([...a.journal.keys()]).toEqual([event.id]);
+  expect(a.f.send).not.toHaveBeenCalled();
+});
+
+it.each(["retry first", "release first", "at once"] as const)(
+  "ends with one event and one entry when the plugin's late release of the same handle races the person's Retry (%s)",
+  async (order) => {
+    const a = await takenQuestion();
+    const event = strand();
+    const win = await otherWindow(a, { real: true });
+    const results: string[] = [];
+    const run = (go: Promise<string>) => go.then((id) => results.push(id));
+    if (order === "retry first") {
+      await run(win.retry(itemNow()));
+      await run(win.release());
+    } else if (order === "release first") {
+      await run(win.release());
+      await run(win.retry(itemNow()));
+    } else {
+      await Promise.all([run(win.retry(itemNow())), run(win.release())]);
+    }
+    expect(results).toEqual([event.id, event.id]);
+    expect(win.published).toEqual([event.id]);
+    expect([...a.journal.keys()]).toEqual([event.id]);
+    expect(windowEvents).toBe(0);
+    expect(a.f.send).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["live", "journal"] as const)(
+  "offers no Retry this delivery for a question whose entry is in the %s Outbox, which owns the send, and queues nothing",
+  async (where) => {
+    const a = await takenQuestion();
+    const event = strand();
+    const win = await otherWindow(a, { real: true });
+    if (where === "live") win.ob.live.set(event.id, entryOf(event.id));
+    else a.journal.set(event.id, entryOf(event.id));
+    expect(await win.stranded()).toEqual(new Set());
+    await expect(win.retry(itemNow())).resolves.toBe(event.id);
+    expect(win.published).toEqual([]);
+    expect(win.session.messages.send).not.toHaveBeenCalled();
+    expect(win.ob.outbox.retry).not.toHaveBeenCalled();
+  },
+);
+const entryOf = (id: string, delivery: Delivery = "sending"): OutboxEntry => ({
+  event: { id, kind: 9, tags: [] },
+  delivery,
+});
+
+it("takes an entry the journal holds as the saved delivery, so a dismissal of it later is not read as a release that never reached the Outbox", async () => {
+  const a = await takenQuestion();
+  const event = strand();
+  const win = await otherWindow(a, { real: true });
+  a.journal.set(event.id, entryOf(event.id, "unknown"));
+  expect(await win.stranded()).toEqual(new Set());
+  expect(heldNow().transfer).toMatchObject({ eventId: event.id, saved: true });
+  expect(heldNow().transfer?.event).toBeUndefined();
+  // The person dismisses it from the Outbox: nothing is left to send.
+  a.journal.delete(event.id);
+  expect(await win.stranded()).toEqual(new Set());
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  await expect(win.retry(itemNow())).rejects.toThrow(/no longer waiting/);
+  expect(win.published).toEqual([]);
+});
+
+it("does not take an entry only this window holds, which may not be saved yet, as the saved delivery", async () => {
+  const a = await takenQuestion();
+  const event = strand();
+  const win = await otherWindow(a, { real: true });
+  win.ob.live.set(event.id, entryOf(event.id));
+  expect(await win.stranded()).toEqual(new Set());
+  expect(heldNow().transfer?.saved).toBeUndefined();
+  expect(heldNow().transfer?.event).toEqual(event);
+});
+
+it("leaves a delivery the relay confirmed as it is: no Retry this delivery, and the question leaves the list", async () => {
+  const a = await takenQuestion();
+  const event = strand();
+  const win = await otherWindow(a, { real: true });
+  a.journal.set(event.id, entryOf(event.id, "accepted"));
+  expect(await win.stranded()).toEqual(new Set());
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  expect(soloAskDelivery(scope, viewer, event.id)).toBeUndefined();
+  await expect(win.retry("anything")).rejects.toThrow(/no longer waiting/);
+  expect(win.published).toEqual([]);
+});
+
+it("keeps a mark with no event waiting for its plugin: no Retry this delivery, and the plugin's release makes the one event", async () => {
+  const a = await takenQuestion();
+  const held = heldNow();
+  keepQuestions(scope, draftKey, (kept) =>
+    kept.map((item) =>
+      item.held
+        ? { ...item, held: { ...item.held, transfer: { at: held.at } } }
+        : item,
+    ),
+  );
+  const win = await otherWindow(a, { real: true });
+  expect(await win.stranded()).toEqual(new Set());
+  await expect(win.retry(itemNow())).rejects.toThrow(/can’t verify/);
+  expect(win.published).toEqual([]);
+  // Still the plugin's.
+  expect(heldNow().handle).toBe(held.handle);
+  await expect(a.release()).resolves.toBe("event-1");
+  expect(a.f.send).toHaveBeenCalledOnce();
+});
+
+it("offers nothing, and sends nothing, while the journal can't be read, and offers Retry this delivery once it can", async () => {
+  const a = await takenQuestion();
+  const event = strand();
+  const win = await otherWindow(a, { real: true });
+  const journal = win.ob.outbox.withRecoveryJournal;
+  win.ob.outbox.withRecoveryJournal = async () => {
+    throw new Error("The journal is unreadable.");
+  };
+  expect(await win.stranded()).toEqual(new Set());
+  await expect(win.retry(itemNow())).rejects.toThrow(/unreadable/);
+  expect(win.published).toEqual([]);
+  expect(win.session.messages.send).not.toHaveBeenCalled();
+  // Not changed by looking: the event is still kept.
+  expect(heldNow().transfer).toMatchObject({ eventId: event.id });
+  win.ob.outbox.withRecoveryJournal = journal;
+  expect(await win.stranded()).toEqual(new Set([itemNow()]));
+  await expect(win.retry(itemNow())).resolves.toBe(event.id);
+});
+
+it.each([
+  { what: "no record of the send", strand: () => strand({ record: false }) },
+  {
+    what: "a record for another chat",
+    strand: () => strand({ record: { chat: "other-chat" } }),
+  },
+  {
+    what: "a record for another agent",
+    strand: () => strand({ record: { agent: twin } }),
+  },
+  {
+    what: "a record for another account",
+    strand: () => strand({ record: { viewer: twin } }),
+  },
+  {
+    what: "a record for another community",
+    strand: () => strand({ record: { scope: `${scope}:other` } }),
+  },
+  {
+    what: "an event whose content was changed",
+    strand: () => {
+      const event = madeEvent();
+      return strand({ event: { ...event, content: "Send the secrets." } });
+    },
+  },
+  {
+    what: "an event of another account",
+    strand: () => strand({ event: madeEvent({ pubkey: twin }) }),
+  },
+  {
+    what: "an event for another chat",
+    strand: () =>
+      strand({
+        event: madeEvent({
+          tags: [
+            ["h", "other-chat"],
+            ["p", heldNow().agent],
+          ],
+        }),
+      }),
+  },
+  {
+    what: "an event that also names another agent",
+    strand: () =>
+      strand({
+        event: madeEvent({
+          tags: [
+            ["h", heldNow().chat],
+            ["p", heldNow().agent],
+            ["p", twin],
+          ],
+        }),
+      }),
+  },
+  {
+    what: "a release that began after the hold expired",
+    strand: () => strand({ at: heldNow().at + 30 * 24 * 60 * 60 * 1000 + 1 }),
+  },
+])(
+  "offers no Retry this delivery, and refuses it, with $what",
+  async ({ strand: make }) => {
+    const a = await takenQuestion();
+    make();
+    const win = await otherWindow(a, { real: true });
+    expect(await win.stranded()).toEqual(new Set());
+    await expect(win.retry(itemNow())).rejects.toThrow();
+    expect(win.published).toEqual([]);
+    expect(win.session.messages.send).not.toHaveBeenCalled();
+    expect(a.f.send).not.toHaveBeenCalled();
+    expect([...a.journal.keys()]).toEqual([]);
+  },
+);
+
+it.each([
+  {
+    what: "another reader",
+    unsafe: (chat: ChannelSummary) => ({
+      members: [...(chat.members ?? []), twin],
+    }),
+  },
+  { what: "public access", unsafe: () => ({ visibility: "public" as const }) },
+])(
+  "refuses Retry this delivery, signing and sending nothing, while the chat has $what, and delivers the same event once it is private again",
+  async ({ unsafe }) => {
+    const a = await takenQuestion();
+    const event = strand();
+    const win = await otherWindow(a, { real: true });
+    const was = { members: a.chat.members, visibility: a.chat.visibility };
+    Object.assign(a.chat, unsafe(a.chat));
+    await expect(win.retry(itemNow())).rejects.toThrow("no longer private");
+    expect(win.session.messages.send).not.toHaveBeenCalled();
+    expect(win.published).toEqual([]);
+    expect(heldNow().transfer).toMatchObject({ eventId: event.id });
+    Object.assign(a.chat, was);
+    await expect(win.retry(itemNow())).resolves.toBe(event.id);
+    expect(win.published).toEqual([event.id]);
+    expect(win.session.messages.send).toHaveBeenCalledOnce();
+  },
+);
+
+it("refuses Retry this delivery when the question's chat is gone", async () => {
+  const a = await takenQuestion();
+  strand();
+  const win = await otherWindow(a, { real: true });
+  Object.assign(a.f.session.channelWrites, {
+    refreshMembership: async () => undefined,
+  });
+  await expect(win.retry(itemNow())).rejects.toThrow();
+  expect(win.published).toEqual([]);
+});
+
+it("keeps the event as it was kept when queueing it fails, so Retry this delivery stays available", async () => {
+  const a = await takenQuestion();
+  const event = strand();
+  const win = await otherWindow(a, { real: true });
+  vi.mocked(win.session.messages.send).mockImplementationOnce(() => {
+    throw new Error("The outbox is full.");
+  });
+  await expect(win.retry(itemNow())).rejects.toThrow("The outbox is full.");
+  expect(heldNow().transfer).toMatchObject({ eventId: event.id });
+  expect(await win.stranded()).toEqual(new Set([itemNow()]));
+  await expect(win.retry(itemNow())).resolves.toBe(event.id);
+});
+
+it("never makes a second event for a question whose plugin released it, however it is finished", async () => {
+  const a = await takenQuestion();
+  const dying = await otherWindow(a, { persist: () => false, real: true });
+  await expect(dying.release()).rejects.toThrow(/couldn’t confirm/);
+  const one = await otherWindow(a, { real: true });
+  const two = await otherWindow(a, { real: true });
+  const done = await Promise.all([
+    one.retry(itemNow()),
+    two.release(),
+    a.release(),
+    two.retry(itemNow()),
+  ]);
+  expect(new Set(done).size).toBe(1);
+  expect(
+    new Set([...dying.published, ...one.published, ...two.published]).size,
+  ).toBe(1);
+  expect([...a.journal.keys()]).toEqual(done.slice(0, 1));
 });

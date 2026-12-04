@@ -243,6 +243,8 @@ import { heldBySendGate } from "./outgoing-message";
 import {
   legacySoloGate,
   mintHandle,
+  reconcileStranded,
+  retryStrandedAsk,
   settleTransfers,
   soloGates,
   withKeptLock,
@@ -527,6 +529,10 @@ export type MessageComposerProps = {
 
 /** Safe to retarget through ordinary props; callers do not own internal remount keys. */
 const NO_OUTBOX_ITEMS: readonly OutgoingEvent[] = [];
+const NO_STRANDED: ReadonlySet<string> = new Set();
+/** How long after a plugin's release began Buzz looks again at one whose
+ * delivery it can't place. It only looks: elapsed time offers nothing. */
+const STRANDED_CHECK_MS = 15_000;
 export function MessageComposer(
   props: MessageComposerProps & {
     evidenceOwner?: typeof hostComposerProvenance;
@@ -3539,6 +3545,49 @@ function Composer({
       settleTransfers({ scope, outbox: host?.outbox }, draftKey),
     ).catch(() => {});
   }, [settleable, scope, draftKey, host]);
+  // A release whose event Buzz kept, with no Outbox entry shown for it, may be
+  // one that was cut short before the Outbox saved it. Which of these Buzz can
+  // verify is read under the lock, with the journal, when the question is
+  // shown, when the Outbox changes, and once more a short time after the
+  // release began. The wait only asks again: it sends nothing, and time alone
+  // offers nothing.
+  const unplaced = keptQuestion.flatMap((item) => {
+    const transfer = item.held?.transfer;
+    return transfer?.event &&
+      !transfer.saved &&
+      !outboxItems.some((entry) => entry.event.id === transfer.eventId)
+      ? [{ id: item.id, eventId: transfer.eventId, at: transfer.at }]
+      : [];
+  });
+  const unplacedKey = JSON.stringify(unplaced);
+  const [stranded, setStranded] = useState<ReadonlySet<string>>(NO_STRANDED);
+  const [retrying, setRetrying] = useState<string | undefined>();
+  useEffect(() => {
+    const asked = JSON.parse(unplacedKey) as { at: number }[];
+    if (!asked.length) {
+      setStranded(NO_STRANDED);
+      return;
+    }
+    let live = true;
+    const check = () =>
+      void withKeptLock(scope, draftKey, () =>
+        reconcileStranded(
+          { scope, outbox: host?.outbox, viewer: host?.viewer },
+          draftKey,
+        ),
+      ).then(
+        (found) => live && setStranded(found),
+        () => live && setStranded(NO_STRANDED),
+      );
+    check();
+    const wait = Math.min(...asked.map((item) => item.at)) + STRANDED_CHECK_MS;
+    const timer =
+      wait > Date.now() ? setTimeout(check, wait - Date.now() + 25) : undefined;
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [unplacedKey, scope, draftKey, host]);
   // A question this page is handing on from another connection (replaced
   // since) is no longer pending: nothing there is going to ask it in time, so
   // it shows as a question that wasn't sent, to copy or put back. The old
@@ -6065,18 +6114,24 @@ function Composer({
                   : undefined;
                 const retryable =
                   delivery === "unknown" || delivery === "failed";
+                // A release Buzz can verify finished its part, but whose
+                // delivery this device holds no entry for.
+                const unplacedRelease =
+                  !delivery && !!eventId && stranded.has(item.id);
                 return (
                   <div key={item.id}>
                     <p role="status">
-                      {item.held?.transfer
-                        ? delivery === "unknown"
-                          ? `Your question to ${item.agent} was sent by ${item.held.gateName}, but the relay hasn’t confirmed it, and it isn’t in this draft: `
-                          : delivery === "failed"
-                            ? `Your question to ${item.agent} wasn’t delivered, and it isn’t in this draft: `
-                            : `Your question to ${item.agent} is being sent by ${item.held.gateName}, and isn’t in this draft: `
-                        : item.held && heldLive(item.held)
-                          ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
-                          : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
+                      {unplacedRelease && item.held
+                        ? `Buzz can’t tell whether your question to ${item.agent} was delivered: ${item.held.gateName} released it, but this device has no record of it being sent: `
+                        : item.held?.transfer
+                          ? delivery === "unknown"
+                            ? `Your question to ${item.agent} was sent by ${item.held.gateName}, but the relay hasn’t confirmed it, and it isn’t in this draft: `
+                            : delivery === "failed"
+                              ? `Your question to ${item.agent} wasn’t delivered, and it isn’t in this draft: `
+                              : `Your question to ${item.agent} is being sent by ${item.held.gateName}, and isn’t in this draft: `
+                          : item.held && heldLive(item.held)
+                            ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
+                            : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
                       “{composerMarkdown(item.draft, { authored: true })}”
                     </p>
                     {retryable && item.held && eventId && (
@@ -6105,6 +6160,28 @@ function Composer({
                         }}
                       >
                         Retry
+                      </Button>
+                    )}
+                    {unplacedRelease && (
+                      <Button
+                        type="button"
+                        disabled={retrying === item.id}
+                        onClick={() => {
+                          if (!host) return;
+                          setRetrying(item.id);
+                          void retryStrandedAsk(host, draftKey, item.id)
+                            .then(() => setError(undefined))
+                            .catch((failure: unknown) =>
+                              setError(
+                                failure instanceof Error
+                                  ? failure.message
+                                  : "Couldn’t retry this delivery.",
+                              ),
+                            )
+                            .finally(() => setRetrying(undefined));
+                        }}
+                      >
+                        Retry this delivery
                       </Button>
                     )}
                     <Button
