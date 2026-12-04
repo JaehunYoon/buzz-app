@@ -303,7 +303,12 @@ test("Add to channel and send adds an outside agent with one prompt", async ({
       .locator("[data-message-id]")
       .filter({ hasText: "are you around?" }),
   ).toHaveCount(1);
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // No other prompt, only the toast of an agent this send added, with Undo,
+  // as for an agent the draft adds.
+  const toast = page.getByRole("dialog");
+  await expect(toast).toHaveCount(1);
+  await expect(toast).toHaveAccessibleName("Added Pollen to launch");
+  await expect(toast.getByRole("button", { name: "Undo" })).toBeVisible();
   // Pollen joined #launch before the post, which notifies it.
   const pollen = await page.evaluate(() => window.pollen);
   expect(await page.evaluate(() => window.pollenRole())).toBe("bot");
