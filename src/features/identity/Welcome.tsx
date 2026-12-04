@@ -125,15 +125,13 @@ import {
 import { WelcomeBack } from "./WelcomeBack";
 import { WireframeScreen } from "./Wireframe";
 
-/** Replace's restart step, which signs this device's key out and restarts Buzz. */
-const RESTART_STEP = "Signing in…";
 /**
  * A setup page that still leads to the held community's join: setup running,
  * paused past the connect choice, or failed with a way to continue. Replace's
  * restart, and its question, don't: the restart drops what first run holds.
  */
 function leadsToJoin(progress: SetupSnapshot, stuck: boolean) {
-  if (progress.status === "running") return progress.label !== RESTART_STEP;
+  if (progress.status === "running") return !progress.restarts;
   if (progress.status === "paused")
     return progress.at !== "connect-choice" && progress.at !== "replace-key";
   return progress.status === "failed" && !stuck;
@@ -408,6 +406,15 @@ export function Welcome({
   // code. Old Buzz's identity, offered on that page, lifts the gate with no
   // setup, so the link opens in the join dialog then, as a handoff does.
   const heldEntry = useRef<JoinRequest | undefined>(undefined);
+  // A link a failed setup's Use a different account left on a key landing,
+  // where the key already here opens the app: the join dialog takes it as the
+  // gate lifts (`enterApp`), as the deep-link owner's held link did before
+  // first run took it.
+  const appLink = useRef<JoinRequest | undefined>(undefined);
+  // Whether `finding` came from an OS link first run took, before sign-in or
+  // after setup, rather than a typed address: every way back that holds a
+  // link (`leaveFor`) keeps it either way.
+  const fromLink = useRef(false);
   // The gate lifted on Join with an invite link, the held link still entered
   // there: the join dialog takes it, and still waits for Join. Only the
   // render that lifts the gate acts; the link is let go there either way.
@@ -429,10 +436,10 @@ export function Welcome({
   const requestedSignIn = useRef<(() => void) | undefined>(undefined);
   // The linked key a restart for Replace promised to restore: a sign-in to an
   // account linked to any other key, or to none, stops before setup acts on
-  // it. Cleared by Create account, by a link first run takes, and by every
-  // return to the landing that drops what the sign-in was for
-  // (`backToLanding`). The waiting page's Cancel and Back keep it: the next
-  // Sign in is still that restart's.
+  // it. Cleared by Create account and by every return to the landing that
+  // drops what the sign-in was for (`leaveFor`). The waiting page's Cancel and
+  // Back keep it, as does a link taken after them: the next Sign in is still
+  // that restart's.
   const expectedKey = useRef<string | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the landing appearing lets a queued request act.
   useEffect(() => {
@@ -484,15 +491,16 @@ export function Welcome({
           )
             return finding === link.community && inviteCode === link.code;
           if (!noIdentity) return false;
-          // The link starts first run over, as returning to the landing
-          // does: a failed sign-in's page gives way, with no sign-in left
-          // to cancel, and a restart's expected key no longer applies.
-          expectedKey.current = undefined;
+          // The link replaces what shows: a failed sign-in's page gives way,
+          // with no sign-in left to cancel. A restart's expected key still
+          // applies: the next Sign in is still that restart's.
           if (auth.error) login.cancel();
           setOtherOptions(false);
           // The invited page asks I'm new or I've used Buzz before afresh.
           setFindingAccount(false);
         }
+        fromLink.current = true;
+        appLink.current = undefined;
         setFinding(link.community);
         setInviteCode(link.code);
         // Opening a link is not Continue: its join always waits for Join.
@@ -660,7 +668,8 @@ export function Welcome({
    * progress page until the restart, or fails if none comes.
    */
   const replaceKey = (linked: string | undefined): SetupStep => ({
-    label: RESTART_STEP,
+    label: "Signing in…",
+    restarts: true,
     run: async () => {
       const withdraw = requestSignInAfterRestart(linked);
       try {
@@ -936,13 +945,14 @@ export function Welcome({
   const enterApp = () => {
     const current = identity.snapshot();
     setLeftSetup(false);
-    if (handoff.current && current.status === "ready")
-      invites.open(
-        { community: handoff.current, code: inviteCode },
-        current.viewer,
-      );
+    const link = handoff.current
+      ? { community: handoff.current, code: inviteCode }
+      : appLink.current;
+    if (link && current.status === "ready") invites.open(link, current.viewer);
     handoff.current = undefined;
+    appLink.current = undefined;
     heldEntry.current = undefined;
+    fromLink.current = false;
     setFinding(undefined);
     setInvited(undefined);
     setInviteCode("");
@@ -1045,6 +1055,8 @@ export function Welcome({
   };
   /** A submitted address or invite link: what to look up, and the code to claim. */
   const find = (origin: string, code = "", justCreated = false) => {
+    fromLink.current = false;
+    appLink.current = undefined;
     setInvited(undefined);
     setFinding(origin);
     setInviteCode(code);
@@ -1058,20 +1070,27 @@ export function Welcome({
    * choice do: a link this build's Builderlab hosts returns to its invited
    * page, or to Let's find your account when that is where it was; any other
    * link waits under Join with an invite link, entered as it was opened, for
-   * Continue to look it up again. A typed address returns to the landing.
+   * Continue to look it up again. On a key landing (`keyKept`) that link
+   * waits instead for the app the key here opens (`appLink`). A typed address
+   * returns to the landing.
    */
   const backHoldingLink = () => leaveFor(true);
-  const leaveFor = (holdLink: boolean) => {
-    const held = holdLink && finding && invited ? finding : undefined;
-    const entry =
-      held && !invited?.found
-        ? { community: held, code: inviteCode }
+  const leaveFor = (holdLink: boolean, keyKept = keyLanding) => {
+    const link =
+      holdLink && finding && fromLink.current
+        ? { community: finding, code: inviteCode }
         : undefined;
+    const toInvited = !!link && !!invited?.found;
+    const forApp =
+      link && !toInvited && keyKept && identity.snapshot().status === "ready";
+    const entry = link && !toInvited && !forApp ? link : undefined;
     heldEntry.current = entry;
+    appLink.current = forApp ? link : undefined;
     lookups.current++;
     expectedKey.current = undefined;
     setOtherOptions(!!entry);
-    if (!held || !invited?.found) {
+    if (!toInvited) {
+      fromLink.current = false;
       setFinding(undefined);
       setInvited(undefined);
       setInviteCode("");
@@ -1095,10 +1114,11 @@ export function Welcome({
    * Every sign-in from here asks the browser for credentials until one
    * completes, so the browser's session can't finish it as that account.
    */
-  const switchAccount = () => {
+  const switchAccount = () => signOutHoldingLink(keyLanding);
+  const signOutHoldingLink = (keyKept: boolean) => {
     switching.current = true;
     void login.signOut();
-    backHoldingLink();
+    leaveFor(true, keyKept);
   };
   /**
    * The failed page's way out after a Builderlab sign-in: signs out of it and
@@ -1107,7 +1127,7 @@ export function Welcome({
    */
   const leaveFailedSetup = () => {
     setLeftSetup(true);
-    switchAccount();
+    signOutHoldingLink(true);
   };
   /**
    * The Add-a-community dialog's completion for the community the step
@@ -1761,7 +1781,8 @@ export function Welcome({
           canFindOnMac={canFindOnMac}
           lookupFailed={!!legacyError}
           busy={state.status === "missing" && state.busy}
-          signingIn={auth.status === "pending"}
+          // Signing an account out is pending too, with no browser to wait on.
+          signingIn={auth.status === "pending" && !auth.checking}
           error={
             legacyError ??
             (state.status === "missing" ? state.error : undefined)

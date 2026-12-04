@@ -38,8 +38,12 @@ export function useWelcomeIntro(welcome: boolean) {
     }
     if (launching) return;
     let cancelled = false;
+    // Whether preparation reached the window's show: until then the window is
+    // still hidden, and leaving must not take away what shows it.
+    let shown = false;
     const finish = () => {
       cancelled = true;
+      shown = true;
       delete document.documentElement.dataset.welcomeIntro;
       setPhase("done");
       void getCurrentWindow()
@@ -67,6 +71,7 @@ export function useWelcomeIntro(welcome: boolean) {
         await window.setSize(monitor.workArea.size);
       }
       await window.show();
+      shown = true;
       await window.unminimize();
       await window.setFocus();
       if (cancelled) return;
@@ -104,7 +109,10 @@ export function useWelcomeIntro(welcome: boolean) {
       clearTimeout(timer);
       window.removeEventListener("keydown", finish);
       reduced.removeEventListener("change", finish);
-      delete document.documentElement.dataset.welcomeIntro;
+      // Unmounted before preparation showed the window, as when a link
+      // replaces the landing: the flag stays "pending", so the page that
+      // replaces it, or the launch fallback, still shows the window.
+      if (shown) delete document.documentElement.dataset.welcomeIntro;
     };
   }, [welcome, launching, active]);
   return phase;

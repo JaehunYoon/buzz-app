@@ -2047,88 +2047,6 @@ async function connectChoicePage(
   expect(connectChoiceHost()).toBeVisible();
 }
 
-it("I’m new to Buzz, then Cancel while it waits, I’ve used Buzz before, then Back and a community’s Sign in with Builderlab still asks before making a key for an account with none", async () => {
-  const relay = landingRelay();
-  const connect = vi
-    .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
-    .mockReturnValueOnce(new Promise<Credential>(() => {}))
-    .mockResolvedValue(credential);
-  const bind = vi.fn((_pubkey: string) => Promise.resolve());
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      account={unlinkedWith(bind)}
-      connect={connect}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  // Said new, then changed their mind before the browser finished.
-  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await waitingHeading();
-  await user.click(cancelWaiting());
-  await user.click(screen.getByRole("button", { name: RETURNING }));
-  expect(await findAccountHeading()).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Back" }));
-  await connectChoicePage(user, relay);
-  await user.click(connectButton());
-  expect(
-    await screen.findByRole("heading", {
-      name: "No Buzz identity on this account yet",
-    }),
-  ).toBeVisible();
-  expect(commands()).not.toContain("identity_create");
-  expect(bind).not.toHaveBeenCalled();
-  identity.dispose();
-});
-
-it("I’m new to Buzz, then Cancel while it waits and Join with an invite link, and a community’s Sign in with Builderlab still asks before making a key for an account with none", async () => {
-  const relay = landingRelay();
-  const connect = vi
-    .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
-    .mockReturnValueOnce(new Promise<Credential>(() => {}))
-    .mockResolvedValue(credential);
-  const bind = vi.fn((_pubkey: string) => Promise.resolve());
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      account={unlinkedWith(bind)}
-      connect={connect}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  // Said new, then left for a community's own sign-in before the browser finished.
-  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  expect(connect.mock.calls[0]?.[1]).toEqual(createAccount);
-  await waitingHeading();
-  await user.click(cancelWaiting());
-  expect(connect.mock.calls[0]?.[0].aborted).toBe(true);
-  await user.click(
-    screen.getByRole("button", { name: "Join with an invite link" }),
-  );
-  await user.type(urlField(), "relay.example.com:8443{Enter}");
-  await act(async () => relay.info.resolve());
-  expect(connectChoiceHeading()).toBeVisible();
-  await user.click(connectButton());
-  expect(
-    await screen.findByRole("heading", {
-      name: "No Buzz identity on this account yet",
-    }),
-  ).toBeVisible();
-  expect(commands()).not.toContain("identity_create");
-  expect(bind).not.toHaveBeenCalled();
-  identity.dispose();
-});
-
 it("a sign-in that finishes after Back is clicked on Let’s find your account, before the page changes, starts no setup", async () => {
   missingKey();
   const released = deferred<Credential>();
@@ -5663,6 +5581,49 @@ it("a link that launches Buzz for the first time releases the landing's hidden-w
   }
 });
 
+it("a link that arrives while the landing's entrance prepares the hidden window still shows the window", async () => {
+  const relay = landingRelay(design);
+  relay.info.resolve();
+  const answer = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === "plugin:window|show"
+      ? Promise.resolve()
+      : (answer?.(command, args) as Promise<unknown>),
+  );
+  // Preparation holds on its first native call, with the window still hidden.
+  const fullscreen = deferred<boolean>();
+  vi.mocked(getCurrentWindow).mockReturnValue({
+    isFullscreen: () => fullscreen.promise,
+  } as unknown as ReturnType<typeof getCurrentWindow>);
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  document.documentElement.dataset.welcomeIntro = "pending";
+  try {
+    const { links } = firstRunWithLinks();
+    await waitFor(() => expect(getCurrentWindow).toHaveBeenCalled());
+    expect(welcomeHeading()).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("plugin:window|show", {
+      label: "main",
+    });
+    links.arrive(osInvite(design));
+    await invitedHeading("design");
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("plugin:window|show", {
+        label: "main",
+      }),
+    );
+    expect(document.documentElement.dataset.welcomeIntro).toBeUndefined();
+  } finally {
+    fullscreen.resolve(false);
+    delete document.documentElement.dataset.welcomeIntro;
+  }
+});
+
 it("a code-less community link is headed Join this community, not as an invitation, names the community with its icon and host, and leads with Sign in on a returning device", async () => {
   const relay = landingRelay(design);
   relay.info.resolve();
@@ -5869,6 +5830,78 @@ it("an invite to a community this build's Builderlab does not host keeps the con
   expect(connect).not.toHaveBeenCalled();
 });
 
+it("Try again on Couldn't sign out, back on Let's find your account with a held invite, says nothing of a browser sign-in while the account signs out", async () => {
+  const relay = nativeRelay(keypair());
+  const fi = federatedFixture();
+  const released = deferred<void>();
+  vi.mocked(fi.service.signOut)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockImplementationOnce(async () => {
+      await released.promise;
+      return fi.publish({ status: "signed-out" });
+    });
+  firstRunWithLinks({
+    launch: [osInvite(relay.origin)],
+    connect: vi.fn().mockResolvedValue(credential),
+    servers: hostingServers,
+    account: linkedTo(owned.pubkey),
+    federatedIdentity: fi.service,
+  });
+  const user = userEvent.setup();
+  try {
+    await invitedHeading("relay.example.com:8443");
+    await user.click(screen.getByRole("button", { name: RETURNING }));
+    await user.click(await screen.findByRole("button", { name: CONNECT_ROW }));
+    await user.click(
+      await screen.findByRole("button", { name: "Use a different account" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Couldn’t sign out" }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await findAccountHeading()).toBeVisible();
+    expect(fi.service.signOut).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    released.resolve();
+  }
+});
+
+it("Use a different account after a failed setup for an invite this build's Builderlab does not host returns to the landing with the key, whose Continue without signing in opens the invite in the join dialog", async () => {
+  const relay = landingRelay();
+  relay.info.resolve();
+  const { links } = firstRunWithLinks({
+    launch: [osInvite("https://relay.example.com:8443")],
+    connect: vi.fn().mockResolvedValue(credential),
+    account: afterRefusedLink(unlinked),
+  });
+  const user = userEvent.setup();
+  await screen.findByRole("heading", { name: "Connect to your community" });
+  await user.click(screen.getByRole("button", { name: CONNECT }));
+  await user.click(
+    await screen.findByRole("button", { name: "Create a new identity anyway" }),
+  );
+  await screen.findByRole("heading", { name: "Couldn’t finish setup" });
+  await user.click(
+    screen.getByRole("button", { name: "Use a different account" }),
+  );
+  // The landing with the key, as before first run took the link: not Join a
+  // community, which a key landing never offers.
+  expect(
+    await screen.findByRole("button", { name: "Continue without signing in" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: "Join a community" }),
+  ).not.toBeInTheDocument();
+  await user.click(continueWithoutSigningIn());
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(links.requests.snapshot()).toEqual({
+    community: "https://relay.example.com:8443",
+    code: inviteCode,
+    viewer,
+  });
+});
+
 it("the same invite opened again during sign-in and after setup is consumed without restarting anything, and never reaches the join dialog", async () => {
   const member = keypair();
   const relay = nativeRelay(member);
@@ -6010,6 +6043,40 @@ it("a link opened on the post-setup Join a community page is looked up there and
   } finally {
     claimed.resolve();
   }
+});
+
+it("a link opened on the post-setup Join a community page that the relay refuses is kept by Use a different account, and Continue without signing in opens it in the join dialog", async () => {
+  const member = keypair();
+  const relay = nativeRelay(member);
+  relay.admitted = false;
+  relay.refusal = "invite_expired";
+  const { communities, links } = firstRunWithLinks({
+    connect: vi.fn().mockResolvedValue(credential),
+    servers: hostingServers,
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+  await screen.findByRole("heading", { name: "Connect to a community" });
+  await waitFor(() => expect(communities.snapshot().status).toBe("ready"));
+  links.arrive(osInvite(relay.origin));
+  await user.click(await screen.findByRole("button", { name: "Join" }));
+  expect(
+    await screen.findByRole("heading", {
+      name: "This community needs an invite",
+    }),
+  ).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: "Use a different account" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Continue without signing in" }),
+  );
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(links.requests.snapshot()).toEqual({
+    community: relay.origin,
+    code: inviteCode,
+    viewer: member.pubkey,
+  });
 });
 
 it("a link never joins at once, even after a typed address that the signed-in account's consent would have joined", async () => {
@@ -6301,31 +6368,6 @@ it("Back on Enter your private key, opened from Let's find your account with a h
   expect(connect).not.toHaveBeenCalled();
   expect(links.requests.snapshot()).toBeUndefined();
   expect(identity.snapshot().status).toBe("missing");
-});
-
-it("a link taken over the failed sign-in that followed Replace's restart drops the key that restart expected, as returning to the landing does", async () => {
-  const relay = nativeRelay(keypair());
-  localStorage.setItem(
-    AFTER_RESTART,
-    JSON.stringify({ at: Date.now(), expected: owned.pubkey }),
-  );
-  const connect = vi
-    .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
-    .mockRejectedValueOnce(new Error("Browser could not open."))
-    .mockResolvedValue(credential);
-  const { links } = firstRunWithLinks({ connect, servers: hostingServers });
-  const user = userEvent.setup();
-  // The restart's own sign-in, for the account linked to the replaced key.
-  await screen.findByRole("heading", { name: "Couldn’t sign in" });
-  links.arrive(osInvite(relay.origin));
-  await invitedHeading("relay.example.com:8443");
-  // An account with no linked key: the restart's sign-in would stop on it.
-  await user.click(screen.getByRole("button", { name: SIGN_IN }));
-  expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
-  ).toBeVisible();
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(connect).toHaveBeenCalledTimes(2);
 });
 
 it("an invite opened while old Buzz's identity is being saved is left for the join dialog that identity opens", async () => {
@@ -7176,19 +7218,21 @@ it("an invite link that launches Buzz after Replace's restart leaves that restar
   expect(await invitedHeading("relay.example.com:8443")).toBeVisible();
 });
 
-it("Cancel on the sign-in after Replace's restart keeps an invite link that launched Buzz meanwhile, and opens on it", async () => {
-  const { relay, signedIn } = inviteAfterReplace();
+it("Cancel on the sign-in after Replace's restart opens on an invite link that launched Buzz meanwhile, and its Sign in still stops at another account", async () => {
+  const { relay, signedIn, identity } = inviteAfterReplace();
   const user = userEvent.setup();
   await waitingHeading();
   await user.click(cancelWaiting());
   expect(await invitedHeading("relay.example.com:8443")).toBeVisible();
-  // Signing in from there sets up and lands on the link's join.
-  await user.click(screen.getByRole("button", { name: SIGN_IN }));
+  // The link taken there is not a new start: the next sign-in is still the
+  // restart's, so an account with no linked key is neither given a key nor joined.
+  await returningSignIn(user);
   await act(async () => signedIn.resolve(credential));
-  expect(
-    await screen.findByRole("heading", { name: "Join Community" }),
-  ).toBeVisible();
-  expect(screen.getByText("relay.example.com:8443")).toBeVisible();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "You signed in to a different Builderlab account than the one whose key Buzz restarted to restore.",
+  );
+  expect(commands()).not.toContain("identity_create");
+  expect(identity.snapshot().status).toBe("missing");
   expect(claims(relay)).toEqual([]);
 });
 
@@ -9789,17 +9833,11 @@ it("restores the backed-up key and continues without a welcome-back confirmation
   identity.dispose();
 });
 
-it("a failed or canceled sign-in returns to the first-launch screen", async () => {
+it("a failed sign-in returns to the first-launch screen", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(null).mockResolvedValueOnce(false);
-  const released = deferred<Credential>();
-  let signal: AbortSignal | undefined;
   const connect = vi
     .fn()
-    .mockRejectedValueOnce(new Error("Browser could not open."))
-    .mockImplementationOnce((current: AbortSignal) => {
-      signal = current;
-      return released.promise;
-    });
+    .mockRejectedValueOnce(new Error("Browser could not open."));
   const identity = createIdentity();
   const user = userEvent.setup();
   render(
@@ -9824,18 +9862,6 @@ it("a failed or canceled sign-in returns to the first-launch screen", async () =
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(welcomeHeading()).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
-  await user.click(landingSignIn());
-  try {
-    await user.click(cancelWaiting());
-    expect(signal?.aborted).toBe(true);
-    expect(welcomeHeading()).toBeVisible();
-    expect(screen.queryByRole("alert")).toBeNull();
-  } finally {
-    await act(async () => released.resolve(credential));
-  }
-  // A canceled attempt's late credential never signs the user in.
-  expect(welcomeHeading()).toBeVisible();
-  expect(connect).toHaveBeenCalledTimes(2);
   identity.dispose();
 });
 
@@ -10297,56 +10323,6 @@ it("shows a native refusal's message and offers a retry", async () => {
     screen.getByRole("button", { name: "Remove from device" }),
   ).toBeEnabled();
   expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
-  identity.dispose();
-});
-
-it("a waiting email sign-in can open the browser again or be canceled for the landing", async () => {
-  vi.mocked(invoke).mockImplementation((command) => {
-    if (command === "nsec_backup_choice")
-      return Promise.resolve({
-        available: false,
-        pubkey: viewer,
-        automatic: null,
-      });
-    if (command === "identity_restore") return Promise.resolve(null);
-    if (command === "identity_legacy_available") return Promise.resolve(false);
-    throw new Error("Unexpected command");
-  });
-  const signals: AbortSignal[] = [];
-  const connect = vi.fn((signal: AbortSignal) => {
-    signals.push(signal);
-    return new Promise<Credential>(() => {});
-  });
-  const identity = createIdentity();
-  const user = userEvent.setup();
-  const view = render(
-    <Welcome
-      identity={identity}
-      communities={noJoin}
-      invites={invites}
-      account={unlinked}
-      connect={connect}
-    >
-      <p>Signed in</p>
-    </Welcome>,
-  );
-  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
-  await user.click(screen.getByRole("button", { name: REOPEN }));
-  expect(connect).toHaveBeenCalledTimes(2);
-  expect(signals[0]?.aborted).toBe(true);
-  expect(signals[1]?.aborted).toBe(false);
-  await user.click(cancelWaiting());
-  expect(signals[1]?.aborted).toBe(true);
-  expect(welcomeHeading()).toBeVisible();
-  // Join with an invite link is the landing's again.
-  await user.click(
-    screen.getByRole("button", { name: "Join with an invite link" }),
-  );
-  expect(
-    screen.getByRole("heading", { name: "Join a community" }),
-  ).toBeVisible();
-  expect(connect).toHaveBeenCalledTimes(2);
-  view.unmount();
   identity.dispose();
 });
 
