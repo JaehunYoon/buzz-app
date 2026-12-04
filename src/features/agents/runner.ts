@@ -1378,7 +1378,11 @@ export class AgentRunners {
       async transcript(speaker, text, onPublished) {
         if (seat.transcriptDisabled || seat.signal.aborted || !text.trim())
           return;
-        if (destination && speaker === "owner") return;
+        if (
+          speaker === "owner" &&
+          (destination || seat.ownerTranscriptDisabled)
+        )
+          return;
         if (streaming) {
           finishing++;
           try {

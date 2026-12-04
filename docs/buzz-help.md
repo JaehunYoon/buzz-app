@@ -300,8 +300,8 @@ during the call. **Chat location** sets where typed messages and transcripts
 appear. **Original conversation** keeps them with the Huddle card.
 **Temporary channel** uses a separate private chat. Use **View chat** on the
 Huddle card to open it without joining the call. With the transcript off,
-chat stays in the original conversation. The Huddle ends when the last
-person leaves.
+chat stays in the original conversation. People with access to that conversation
+can read messages posted there. The Huddle ends when the last person leaves.
 
 Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. The Huddle card, conversation launcher, and compact incoming-call prompt offer a choice when Buzz can verify the room’s transcript destination. Joining from the separate incoming-call window leaves your microphone transcription off. If the provider is unavailable, the call can continue without microphone transcription.
 

@@ -1442,7 +1442,10 @@ test("DM requests share window and capsule controls without capturing audio unti
     capsule.getByRole("img", { name: "In this Huddle: Alex", exact: true }),
   ).toBeVisible();
   await expect(
-    request.getByRole("button", { name: "Join", exact: true }),
+    request.getByRole("button", {
+      name: "Join without transcription",
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(
     capsule.getByRole("button", { name: "Decline", exact: true }),
@@ -1467,7 +1470,10 @@ test("DM requests share window and capsule controls without capturing audio unti
     }, mode);
     for (const surface of [request, capsule]) {
       const join = await surface
-        .getByRole("button", { name: "Join", exact: true })
+        .getByRole("button", {
+          name: surface === request ? "Join without transcription" : "Join",
+          exact: true,
+        })
         .boundingBox();
       const decline = await surface
         .getByRole("button", { name: "Decline", exact: true })
@@ -1579,7 +1585,9 @@ test("window Join and compact Decline operate on the same incoming request", asy
   ).toBe(0);
   await page.reload();
   await trigger.click();
-  await request.getByRole("button", { name: "Join", exact: true }).click();
+  await request
+    .getByRole("button", { name: "Join without transcription", exact: true })
+    .click();
   await expect(
     page.getByRole("group", { name: "Active Huddle", exact: true }),
   ).toBeVisible();
@@ -1601,7 +1609,10 @@ test("window Join and compact Decline operate on the same incoming request", asy
       );
       await trigger.click();
       await surface
-        .getByRole("button", { name: "Join", exact: true })
+        .getByRole("button", {
+          name: surface === request ? "Join without transcription" : "Join",
+          exact: true,
+        })
         .press("Enter");
       const cancel = surface.getByRole("button", {
         name: "Cancel",
@@ -1631,7 +1642,10 @@ test("window Join and compact Decline operate on the same incoming request", asy
         );
         // Both views remain retryable; the companion owns focus after reopening.
         await expect(
-          request.getByRole("button", { name: "Join", exact: true }),
+          request.getByRole("button", {
+            name: "Join without transcription",
+            exact: true,
+          }),
         ).toBeFocused();
       }
     }
@@ -1727,7 +1741,10 @@ test("accepting preserves both request avatars until connected, then moves them 
   await expect(request).toBeVisible();
   await expect(capsule).toBeVisible();
   await expect(
-    request.getByRole("button", { name: "Join", exact: true }),
+    request.getByRole("button", {
+      name: "Join without transcription",
+      exact: true,
+    }),
   ).toBeDisabled();
   await expect(
     capsule.getByRole("button", { name: "Join", exact: true }),
@@ -1795,7 +1812,9 @@ test("accepting preserves both request avatars until connected, then moves them 
   await page
     .getByRole("button", { name: "Simulate incoming DM Huddle" })
     .click();
-  await request.getByRole("button", { name: "Join", exact: true }).click();
+  await request
+    .getByRole("button", { name: "Join without transcription", exact: true })
+    .click();
   await expect(
     request.getByRole("button", { name: "Cancel", exact: true }),
   ).toBeEnabled();
