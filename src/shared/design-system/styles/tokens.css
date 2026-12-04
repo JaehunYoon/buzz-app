@@ -1524,7 +1524,6 @@
   --bg-panel: var(--surface-panel); /* dark: neutral-3 */
   --bg-float: var(--surface-popover); /* dark: neutral-5 */
   --bg-scrim: #00000060;
-  --border-control: var(--border-prominent);
   /* Emoji artwork scales with text without becoming a readable type role. */
   --size-emoji-display: calc(var(--type-rem) * 2.625);
   --size-emoji-line: calc(var(--type-rem) * 3);
@@ -1679,7 +1678,6 @@
   --bg-glass-primary-hover: var(--glass-3);
   --bg-glass-secondary: var(--glass-4);
   --bg-glass-secondary-hover: var(--glass-5);
-  --border-control: var(--border-prominent);
   --bg-chrome-selected: var(--neutral-5);
 
   /* Darker secondary/tertiary grays fall below Buzz's APCA targets on raised

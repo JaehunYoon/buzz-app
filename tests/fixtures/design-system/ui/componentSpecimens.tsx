@@ -77,18 +77,9 @@ import {
 } from "../../../../src/shared/design-system/icons/index";
 import type { ReactNode } from "react";
 import { useId, useRef, useState } from "react";
-import {
-  ThemePicker,
-  type ThemeMode,
-} from "../../../../src/shared/design-system/ui/ThemePicker";
 import { KeyboardShortcut } from "../../../../src/shared/design-system/ui/KeyboardShortcut";
 import { CountBadge } from "../../../../src/shared/design-system/ui/CountBadge";
 import { Badge } from "../../../../src/shared/design-system/ui/Badge";
-
-function ThemePickerSpecimen() {
-  const [value, setValue] = useState<ThemeMode>("system");
-  return <ThemePicker value={value} onValueChange={setValue} />;
-}
 import { Switch } from "../../../../src/shared/design-system/ui/Switch";
 import { PreferenceRow } from "../../../../src/shared/design-system/ui/PreferenceRow";
 import { Select } from "../../../../src/shared/design-system/ui/Select";
@@ -2606,7 +2597,6 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
       </ValueChip>
     </p>
   ),
-  "theme-picker": ThemePickerSpecimen,
   badge: () => (
     <div className="flex items-center gap-2">
       <Badge size="xs">Read only</Badge>

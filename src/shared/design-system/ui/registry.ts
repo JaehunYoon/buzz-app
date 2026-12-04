@@ -419,20 +419,6 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: ["panel-header"],
   },
   {
-    slug: "theme-picker",
-    name: "ThemePicker",
-    purpose:
-      "Choose System, Light, or Dark using miniature interface previews with the selected message color.",
-    behavior: "Shared radio keyboard navigation and accessible choice labels.",
-    variants: ["default"],
-    status: "proposed",
-    collection: "components",
-    owner: "Buzz Settings",
-    source: "shared/design-system/ui/ThemePicker.tsx",
-    baseUi: [],
-    composes: ["field", "radio-group"],
-  },
-  {
     slug: "badge",
     name: "Badge",
     purpose:

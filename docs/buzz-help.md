@@ -155,7 +155,9 @@ if that desktop app is up and running.
 - **Mentions.** Pick people and agents from the **@** picker so they're
   notified. Your own agents join a channel when you mention them, with Undo.
   Anyone else who isn't in the channel shows a row above the composer: they
-  won't be notified unless you switch on **Add when I send**.
+  won't be notified unless you switch on **Add when I send**. A DM or Solo chat
+  adds no people: someone outside it is named but not notified, and the
+  composer says so.
   Mentioning a team mentions each member. Pasted `@handles` become mention chips
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending
@@ -266,7 +268,10 @@ if that desktop app is up and running.
 - **Create one** from **Agents → New agent**: pick a harness, a model and
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in
-  **Settings → Agent setup → Harness defaults**.
+  **Settings → Agent setup → Harness defaults**. For a pixel avatar drawn from
+  the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
+  plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
+  The avatar is saved as an ordinary image, so later renames don't change it.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.
@@ -464,6 +469,22 @@ this PR." The agent's **Attention** tab lists what it's following, and you can
 pause or delete each item there. Every wake-up costs model tokens.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
+
+## Smart routing
+
+Smart routing is a bundled plugin, off by default. Turn it on in **Settings →
+Plugins → Manage plugins**. It routes only while a decisions provider is set up
+under **Settings → Buzz → Decisions API** (such as Builderlab with decisions or
+a TypeSafe key); **Settings → Plugins → Smart routing** shows whether it is
+routing or waiting for a provider.
+
+When you send an untagged message in a channel, Smart routing can pick one of
+your running local agents in that channel and deliver your message to it
+without editing what you sent, marked by an arrow and the agent's avatar beside
+the timestamp. For top-level messages (tagged or untagged), it also decides
+whether the reply goes at the top level or in a thread; replies inside a thread
+stay in that thread. Open **⋯ → Smart routing** on a routed message to inspect
+the decision; agents can read recent decisions with `smart_routing_log`.
 
 ## Connecting other tools
 

@@ -12484,6 +12484,21 @@ it("sends someone outside a DM as a reference without asking", async () => {
     h.commands().insertMention(first);
     h.commands().insertMention(second);
   });
+  // The draft already says who is only named: a muted chip and a notice with
+  // nothing to decide. The member's chip is not muted.
+  expect(
+    within(h.input()).getByRole("img", {
+      name: /^Person Honey, .*not in this DM, won't be notified$/,
+    }),
+  ).toBeInTheDocument();
+  expect(
+    within(h.input()).getAllByRole("img", { name: /won't be notified/ }),
+  ).toHaveLength(1);
+  const notice = screen.getByRole("status", { name: "People outside this DM" });
+  expect(notice).toHaveTextContent(
+    `${first.name} isn't in this DM and won't be notified.`,
+  );
+  expect(within(notice).queryByRole("switch")).toBeNull();
   fireEvent.submit(screen.getByRole("form"));
   await act(async () => {});
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -18178,6 +18193,15 @@ it("sends now a shared Solo chat message whose only tag is a reference, like unt
     h.commands().insertText("what did they say?");
   });
   await choicesLoaded();
+  // The draft shows the reference before it sends.
+  expect(
+    within(h.input()).getByRole("img", {
+      name: "Person Teammate, not in this chat, won't be notified",
+    }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("status", { name: "People outside this chat" }),
+  ).toHaveTextContent("Teammate isn't in this chat and won't be notified.");
   h.submit();
   // A reference addresses nobody: with a person in the chat this is
   // conversation, which goes out now, not a queued agent follow-up.

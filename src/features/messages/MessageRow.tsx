@@ -2508,7 +2508,9 @@ type RowAction = ReturnType<
 >[number];
 /** The registered actions that `select` keeps and that match the row, read on
  * every render as before. A registry change that leaves them as they were
- * returns the same array, so it renders nothing. */
+ * returns the same array, so it renders nothing. An action with `subscribe`
+ * says when `matches` may answer differently for this row, such as when an
+ * asynchronous check settles, and the row matches again. */
 function useRowActions(
   registry: ConversationExtensions["actions"] | undefined,
   row: ChannelMessage,
@@ -2516,14 +2518,20 @@ function useRowActions(
   select: (action: RowAction) => boolean,
 ) {
   const shown = useRef<readonly RowAction[]>(none);
+  // Counts the notices of actions' own subscriptions, which leave the
+  // registry snapshot as it was.
+  const changes = useRef(0);
   // React reads the snapshot during render and again after commit. Reads of
   // one registry snapshot by this render's closure share one matcher pass;
   // the next render matches again with its own row and session.
   let matched: readonly RowAction[] | undefined;
+  let matchedChanges = -1;
   const read = () => {
     const all = registry && session ? registry.snapshot() : none;
-    if (all === matched) return shown.current;
+    if (all === matched && changes.current === matchedChanges)
+      return shown.current;
     matched = all;
+    matchedChanges = changes.current;
     const next =
       all !== none && session
         ? all.filter((action) => {
@@ -2544,8 +2552,51 @@ function useRowActions(
     shown.current = next;
     return next;
   };
-  return useSyncExternalStore(registry?.subscribe ?? noSubscribe, read, read);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!registry) return noStop;
+      let stops: (() => void)[] = [];
+      const stopActions = () => {
+        for (const stop of stops) {
+          try {
+            stop();
+          } catch {
+            // Ignore teardown failures from optional actions.
+          }
+        }
+        stops = [];
+      };
+      const changed = () => {
+        changes.current++;
+        listener();
+      };
+      const follow = () => {
+        stopActions();
+        for (const action of registry.snapshot()) {
+          if (!action.subscribe) continue;
+          try {
+            const stop = action.subscribe(changed);
+            if (typeof stop === "function") stops.push(stop);
+          } catch {
+            // A broken optional action leaves the row usable.
+          }
+        }
+      };
+      follow();
+      const stopRegistry = registry.subscribe(() => {
+        follow();
+        listener();
+      });
+      return () => {
+        stopRegistry();
+        stopActions();
+      };
+    },
+    [registry],
+  );
+  return useSyncExternalStore(subscribe, read, read);
 }
+const noStop = () => {};
 function RowActions({
   registry,
   row,

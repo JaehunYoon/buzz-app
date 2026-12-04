@@ -134,8 +134,8 @@ export function startingChat(channelId: string) {
 /**
  * Which keys a draft may address in this destination, read once from current
  * state. The host owns this rule; the mentions plugin offers a subset of it and
- * owns its order and labels. Delivery checks membership again and asks before
- * addressing outside people.
+ * owns its order and labels. Delivery checks membership again; the draft
+ * decides what an outside person becomes.
  */
 export function mentionAdmission(
   session: ComposerSession,
