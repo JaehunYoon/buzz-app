@@ -510,15 +510,18 @@ export class SoloNavigationService extends Service implements SoloNavigation {
     const scope = this.value.binding?.scope ?? this.session?.scope;
     if (!scope) return visible;
     const saved = readView<unknown>(scope, "channel-sidebar", null);
-    const order =
-      saved &&
-      typeof saved === "object" &&
-      "contributionOrder" in saved &&
-      Array.isArray(saved.contributionOrder)
-        ? saved.contributionOrder.filter(
-            (key): key is string => typeof key === "string",
-          )
+    const savedOrder =
+      saved && typeof saved === "object"
+        ? "soloRegionOrder" in saved && Array.isArray(saved.soloRegionOrder)
+          ? saved.soloRegionOrder
+          : "contributionOrder" in saved &&
+              Array.isArray(saved.contributionOrder)
+            ? saved.contributionOrder
+            : []
         : [];
+    const order = savedOrder.filter(
+      (key): key is string => typeof key === "string",
+    );
     if (!order.length) return visible;
     const position = new Map(order.map((key, index) => [key, index]));
     return visible

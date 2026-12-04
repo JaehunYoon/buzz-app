@@ -86,10 +86,12 @@ if that desktop app is up and running.
   or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
-  same. Cards that plugins add start at the bottom. Drag any card to move it,
-  or its bottom edge to choose how many rows it shows. In the desktop app,
-  **⌘D** (Ctrl+D on Windows and Linux) moves focus to the **Plugins** card and
-  numbers its first nine rows: **1–9** or **Return** opens one, and **Esc**
+  same. Cards that plugins add, including extra Solo sections, start at the
+  bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
+  menu. Plugin cards and extra Solo sections keep their position on this device.
+  Drag a card's bottom edge to choose how many rows it shows. In the desktop
+  app, **⌘D** (Ctrl+D on Windows and Linux) moves focus to the **Plugins** card
+  and numbers its first nine rows: **1–9** or **Return** opens one, and **Esc**
   goes back to where you were.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person

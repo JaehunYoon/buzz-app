@@ -18,6 +18,7 @@ import {
   RecoveryDestination,
 } from "../../features/channel-navigation/SoloDestination";
 import {
+  useContext,
   useEffectEvent,
   useLayoutEffect,
   useMemo,
@@ -28,6 +29,8 @@ import {
 } from "react";
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import { SidebarSection } from "./SidebarSection";
+import { DroppableSidebarSection } from "../../features/channel-navigation/ChannelSidebarDnd";
+import { SidebarCardOrder } from "./TeamSidebarSource";
 import styles from "./Channels.module.css";
 import rowStyles from "./SoloWorkspaces.module.css";
 import { orderContributedSidebarSections } from "./sidebar-sections";
@@ -86,7 +89,9 @@ export function SoloRegions({
   composeOrdinary,
   fallback,
   pendingClick: sharedPendingClick,
+  regionKey,
 }: {
+  regionKey?: string;
   session: RelaySession;
   navigator: Navigation;
   target: OpenTarget;
@@ -107,39 +112,53 @@ export function SoloRegions({
     snapshot.regions,
     sidebar.contributionOrder,
   );
-  const primary = regions.findIndex((region) => region.source);
+  const primaryRegion = visibleSoloRegions(
+    snapshot.regions,
+    sidebar.soloRegionOrder ?? sidebar.contributionOrder,
+  ).find((region) => region.source);
   if (!service) return fallback ?? null;
   return (
     <>
       {/* Each region renders its card directly, unwrapped, so the cards'
           sibling gap rules reach it like every other card. */}
-      {regions.map((region, index) => (
-        <RegionFrame
-          key={`${region.key}:${snapshot.binding?.incarnation ?? "recovery"}`}
-          region={region}
-          service={service}
-          session={session}
-          scope={scope}
-          navigator={navigator}
-          pendingClick={pendingClick}
-          target={target}
-          sidebar={sidebar}
-          move={(offset) => {
-            const ids = regions.map((item) => `solo-region:${item.key}`);
-            ids.splice(index, 1);
-            ids.splice(index + offset, 0, `solo-region:${region.key}`);
-            sidebar.setContributionOrder([
-              ...sidebar.contributionOrder.filter((key) => !ids.includes(key)),
-              ...ids,
-            ]);
-          }}
-          first={index === 0}
-          last={index === regions.length - 1}
-          ordinary={index === primary ? ordinary : undefined}
-          composeOrdinary={index === primary ? composeOrdinary : undefined}
-        />
-      ))}
-      {primary < 0 ? fallback : null}
+      {regions.map((region, index) =>
+        regionKey && region.key !== regionKey ? null : (
+          <RegionFrame
+            key={`${region.key}:${snapshot.binding?.incarnation ?? "recovery"}`}
+            region={region}
+            service={service}
+            session={session}
+            scope={scope}
+            navigator={navigator}
+            pendingClick={pendingClick}
+            target={target}
+            sidebar={sidebar}
+            move={(offset) => {
+              const ids = regions.map((item) => `solo-region:${item.key}`);
+              ids.splice(index, 1);
+              ids.splice(index + offset, 0, `solo-region:${region.key}`);
+              sidebar.setContributionOrder(
+                [
+                  ...sidebar.contributionOrder.filter(
+                    (key) => !ids.includes(key),
+                  ),
+                  ...ids,
+                ],
+                ids,
+              );
+            }}
+            first={index === 0}
+            last={index === regions.length - 1}
+            ordinary={region.key === primaryRegion?.key ? ordinary : undefined}
+            composeOrdinary={
+              region.key === primaryRegion?.key ? composeOrdinary : undefined
+            }
+          />
+        ),
+      )}
+      {!primaryRegion && (!regionKey || regions[0]?.key === regionKey)
+        ? fallback
+        : null}
     </>
   );
 }
@@ -173,6 +192,7 @@ function RegionFrame({
   ordinary?: ReactNode;
   composeOrdinary?: ((compose: ComposeWorkspaces) => ReactNode) | undefined;
 }) {
+  const cardOrder = useContext(SidebarCardOrder);
   const binding = service.snapshot().binding;
   const source = region.source;
   const [actionError, setActionError] = useState(false);
@@ -419,19 +439,30 @@ function RegionFrame({
         </WorkspaceCompositionContext>
       ))
     : body;
+  const Frame = cardOrder ? DroppableSidebarSection : SidebarSection;
+  const nativeMove = cardOrder?.move(sectionKey);
   return (
     <RegionDestinationContext.Provider value={destination}>
-      <SidebarSection
+      <Frame
+        accepts={[]}
+        reorderable={!!cardOrder}
+        groupIndex={cardOrder?.index(sectionKey) ?? 0}
         sectionKey={sectionKey}
         title={region.title}
         icon={source?.icon}
         open={open}
         onToggle={(open) => sidebar.toggle(sectionKey, open)}
-        move={{
-          ...(!first ? { up: () => move(-1) } : {}),
-          ...(!last ? { down: () => move(1) } : {}),
-        }}
-        hideMoreActions={first && last}
+        move={
+          cardOrder
+            ? nativeMove
+            : {
+                ...(!first ? { up: () => move(-1) } : {}),
+                ...(!last ? { down: () => move(1) } : {}),
+              }
+        }
+        hideMoreActions={
+          cardOrder ? !nativeMove?.up && !nativeMove?.down : first && last
+        }
         headerActions={headerActions}
         headerNotice={headerNotice}
       >
@@ -446,7 +477,7 @@ function RegionFrame({
             </RegionWorkspaceHostContext>
           </RegionChannelGroups>
         </div>
-      </SidebarSection>
+      </Frame>
       {composing ? null : ordinary}
     </RegionDestinationContext.Provider>
   );
