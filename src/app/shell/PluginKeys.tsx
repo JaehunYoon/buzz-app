@@ -40,6 +40,8 @@ type Shown = {
   restore?: (() => void) | undefined;
   /** Armed while entry waits for the list to show. */
   pending?: ReturnType<typeof armPending> | undefined;
+  /** The next entry attempt, queued for a frame. */
+  frame?: number | undefined;
 };
 
 const MODIFIER_KEYS = ["Meta", "Shift", "Control", "Alt", "AltGraph"];
@@ -147,7 +149,11 @@ function pressScope(communities: Communities) {
  * After its lifetime it reads as cancelled too, so a late Bestie skips the
  * composer, but a fallback that only puts back focus nothing took still runs.
  */
-function armCancellation(expected: (target: Element) => boolean) {
+function armCancellation(
+  expected: (target: Element) => boolean,
+  /** Runs once it lets go, at its lifetime's end or on `dispose`. */
+  released: () => void,
+) {
   let cancelled = false;
   let moved = false;
   const cancel = () => {
@@ -164,8 +170,12 @@ function armCancellation(expected: (target: Element) => boolean) {
   window.addEventListener("pointerdown", cancel, true);
   window.addEventListener("keydown", key, true);
   document.addEventListener("focusin", focus, true);
+  let disposed = false;
   const dispose = () => {
+    if (disposed) return;
+    disposed = true;
     clearTimeout(timer);
+    released();
     window.removeEventListener("pointerdown", cancel, true);
     window.removeEventListener("keydown", key, true);
     document.removeEventListener("focusin", focus, true);
@@ -250,15 +260,10 @@ export function usePluginKeys({
     return () => live.current.delete(retire);
   };
   const arm = (expected: (target: Element) => boolean) => {
-    const press = armCancellation(expected);
-    const untrack = track(press.retire);
-    return {
-      ...press,
-      dispose() {
-        untrack();
-        press.dispose();
-      },
-    };
+    let untrack = () => {};
+    const press = armCancellation(expected, () => untrack());
+    untrack = track(press.retire);
+    return press;
   };
   useEffect(() => {
     mounted.current = true;
@@ -292,9 +297,11 @@ export function usePluginKeys({
       frames = SHOW_FRAMES,
       shown: Shown = { revealed: false, expanded: false },
     ) {
-      const list = pluginList();
+      // The shell is gone: retiring the press already let go of it.
+      if (!mounted.current) return;
       const pending = shown.pending;
-      if (!mounted.current || pending?.stale() || (!list && frames <= 0)) {
+      const list = pluginList();
+      if (pending?.stale() || (!list && frames <= 0)) {
         pending?.dispose();
         return;
       }
@@ -309,7 +316,11 @@ export function usePluginKeys({
             shown.restore?.();
             shown.restore = undefined;
           });
-          const untrack = track(armed.dispose);
+          const retire = () => {
+            if (shown.frame !== undefined) cancelAnimationFrame(shown.frame);
+            armed.dispose();
+          };
+          const untrack = track(retire);
           shown.pending = {
             ...armed,
             dispose() {
@@ -333,9 +344,10 @@ export function usePluginKeys({
           }
           shown.restore = restore;
         }
-        requestAnimationFrame(() =>
-          actions.current?.enter(returnTo, frames - 1, shown),
-        );
+        shown.frame = requestAnimationFrame(() => {
+          shown.frame = undefined;
+          actions.current?.enter(returnTo, frames - 1, shown);
+        });
         return;
       }
       pending?.dispose();
@@ -379,10 +391,16 @@ export function usePluginKeys({
           focus: "preserve",
           onAttempt: ({ attempt, result }) => {
             void result.then((settled) => {
+              // The shell is gone: its press already let go.
+              if (!mounted.current) return;
               const proceed = () =>
-                current(settled, attempt) && inScope() && !press.cancelled();
+                mounted.current &&
+                !press.cancelled() &&
+                current(settled, attempt) &&
+                inScope();
               const fallback = () => {
                 if (
+                  mounted.current &&
                   current(settled, attempt) &&
                   inScope() &&
                   !press.moved() &&
@@ -413,6 +431,7 @@ export function usePluginKeys({
               });
               const untrack = track(() => {
                 unsubscribe();
+                bestieFocusRequests.clear(request);
                 press.retire();
               });
               const stop = () => {
@@ -431,13 +450,15 @@ export function usePluginKeys({
         focus: "content",
         onAttempt: ({ attempt, result }) => {
           void result.then((settled) => {
+            // The shell is gone: its press already let go.
+            if (!mounted.current) return;
             const proceed =
-              current(settled, attempt) && inScope() && !press.moved();
+              !press.moved() && current(settled, attempt) && inScope();
             press.dispose();
+            if (!proceed) return;
             // A page that took focus keeps it; otherwise the main content does.
             const main = mainContent();
-            if (!proceed || !main || unavailable(main) || !focusLeftBehind())
-              return;
+            if (!main || unavailable(main) || !focusLeftBehind()) return;
             focusWithKeyboard(main);
           });
         },

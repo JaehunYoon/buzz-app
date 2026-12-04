@@ -49,8 +49,15 @@ export type BestieFocusRequest = Readonly<{
 }>;
 
 let focusRequest: BestieFocusRequest | undefined;
+/** Drops the posted request's expiry timer and abort listener. */
+let releaseFocusRequest: (() => void) | undefined;
 const focusListeners = new Set<() => void>();
-const publishFocusRequest = (next: BestieFocusRequest | undefined) => {
+const publishFocusRequest = (
+  next: BestieFocusRequest | undefined,
+  release?: () => void,
+) => {
+  releaseFocusRequest?.();
+  releaseFocusRequest = release;
   focusRequest = next;
   for (const listener of [...focusListeners]) listener();
 };
@@ -64,10 +71,17 @@ export const bestieFocusRequests = {
   },
   /** Replaces any earlier request; it clears itself on abort or expiry. */
   post(request: BestieFocusRequest) {
-    publishFocusRequest(request);
+    const { signal } = request.attempt;
     const clear = () => bestieFocusRequests.clear(request);
-    request.attempt.signal.addEventListener("abort", clear, { once: true });
-    setTimeout(clear, Math.max(0, request.expires - performance.now()));
+    signal.addEventListener("abort", clear, { once: true });
+    const timer = setTimeout(
+      clear,
+      Math.max(0, request.expires - performance.now()),
+    );
+    publishFocusRequest(request, () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", clear);
+    });
   },
   /** Clears `request`, or whatever is posted when omitted. */
   clear(request?: BestieFocusRequest) {

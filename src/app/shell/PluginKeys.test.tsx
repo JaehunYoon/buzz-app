@@ -893,9 +893,14 @@ it("off Apple, a terminal keeps Ctrl+D", () => {
   expect(field).toHaveFocus();
 });
 
-/** Window and document listeners added since the call and not removed. */
+/**
+ * Window and document listeners added since the call and not removed, and any
+ * removed again after they were already gone.
+ */
 const watchListeners = () => {
   const live = new Set<string>();
+  const added = new Set<string>();
+  const again: string[] = [];
   const ids = new Map<unknown, number>();
   const id = (listener: unknown) => {
     if (!ids.has(listener)) ids.set(listener, ids.size);
@@ -911,18 +916,32 @@ const watchListeners = () => {
     const remove = target.removeEventListener.bind(target);
     vi.spyOn(target, "addEventListener").mockImplementation(
       (type, listener, options) => {
-        live.add(`${name} ${type} ${id(listener)} ${capture(options)}`);
+        const key = `${name} ${type} ${id(listener)} ${capture(options)}`;
+        live.add(key);
+        added.add(key);
         add(type, listener, options);
       },
     );
     vi.spyOn(target, "removeEventListener").mockImplementation(
       (type, listener, options) => {
-        live.delete(`${name} ${type} ${id(listener)} ${capture(options)}`);
+        const key = `${name} ${type} ${id(listener)} ${capture(options)}`;
+        if (added.has(key) && !live.has(key)) again.push(key);
+        live.delete(key);
         remove(type, listener, options);
       },
     );
   }
-  return () => [...live];
+  return Object.assign(() => [...live], { again: () => [...again] });
+};
+
+/** Lookups in the document from here on. */
+const watchLookups = () => {
+  const lookups = [
+    vi.spyOn(document, "querySelector"),
+    vi.spyOn(document, "querySelectorAll"),
+    vi.spyOn(document, "getElementById"),
+  ];
+  return () => lookups.reduce((count, spy) => count + spy.mock.calls.length, 0);
 };
 
 it("a press waiting on its open lets go when the shell unmounts, and focus stays where the new view leaves it", async () => {
@@ -937,9 +956,11 @@ it("a press waiting on its open lets go when the shell unmounts, and focus stays
   expect(leaked()).toEqual([]);
   // The new view puts focus nowhere in particular.
   render(<main id="main-content" tabIndex={-1} />);
+  const lookups = watchLookups();
   await env.opens[0]?.settle({ status: "opened" });
   await act(async () => vi.advanceTimersByTime(5000));
   expect(document.body).toHaveFocus();
+  expect(lookups()).toBe(0);
 });
 
 it("a press waiting for a collapsed card lets go when the shell unmounts and shows nothing after", async () => {
@@ -950,7 +971,68 @@ it("a press waiting for a collapsed card lets go when the shell unmounts and sho
   expect(leaked()).not.toEqual([]);
   env.unmount();
   expect(leaked()).toEqual([]);
+  const lookups = watchLookups();
   await frames(4);
+  expect(lookups()).toBe(0);
   expect(env.reveal).not.toHaveBeenCalled();
   expect(env.onSelect).not.toHaveBeenCalled();
+});
+
+it("a Bestie request already posted goes with the shell, with its timer and abort listener", async () => {
+  vi.useFakeTimers();
+  const env = setup({
+    conversation: { session: {} as RelaySession, channelId: "dm" },
+  });
+  env.draft.focus();
+  ctrlD();
+  // Timers the press and its request don't own.
+  const before = vi.getTimerCount();
+  ctrlD();
+  const open = env.opens.at(-1);
+  const removed = vi.spyOn(
+    open?.attempt.signal as AbortSignal,
+    "removeEventListener",
+  );
+  await open?.settle({ status: "opened" });
+  expect(bestieFocusRequests.snapshot()?.attempt).toBe(open?.attempt);
+  env.unmount();
+  expect(bestieFocusRequests.snapshot()).toBeUndefined();
+  expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
+  expect(vi.getTimerCount()).toBe(before);
+});
+
+it("an open that settles without an attempt lets go of its press when the press runs out", async () => {
+  vi.useFakeTimers();
+  const env = setup();
+  env.draft.focus();
+  ctrlD();
+  env.onSelect.mockImplementationOnce(() =>
+    Promise.resolve({ status: "cancelled" } as const),
+  );
+  const leaked = watchListeners();
+  press("2");
+  expect(env.onSelect).toHaveBeenCalledOnce();
+  await act(async () => vi.advanceTimersByTime(5000));
+  expect(leaked()).toEqual([]);
+  env.unmount();
+  // Nothing was left to retire: no listener is removed a second time.
+  expect(leaked.again()).toEqual([]);
+});
+
+it("a press that ran out before the shell unmounted leaves the document alone when its open settles", async () => {
+  vi.useFakeTimers();
+  const env = setup();
+  env.draft.focus();
+  ctrlD();
+  const leaked = watchListeners();
+  press("2");
+  await act(async () => vi.advanceTimersByTime(5000));
+  expect(leaked()).toEqual([]);
+  env.unmount();
+  render(<main id="main-content" tabIndex={-1} />);
+  const lookups = watchLookups();
+  await env.opens[0]?.settle({ status: "opened" });
+  expect(lookups()).toBe(0);
+  expect(leaked.again()).toEqual([]);
+  expect(document.body).toHaveFocus();
 });
