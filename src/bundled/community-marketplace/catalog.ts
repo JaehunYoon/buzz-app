@@ -1,5 +1,4 @@
 import type { Context } from "@deepseek-ai/cordis";
-import type { Decided } from "./approval";
 import snapshot from "./fixtures/index.json";
 
 export type Media = Readonly<{ url: string; type?: string; caption?: string }>;
@@ -24,15 +23,6 @@ export type Listing = Readonly<{
   official: boolean;
   /** Absent in an index published before the verified tier. */
   verified?: boolean;
-  /** A shared plugin's standing in this community's store, which shows only
-   * the versions an owner or admin approved. */
-  approval?: Readonly<{
-    state: "approved" | "waiting" | "declined";
-    /** Who decided, as shown. */
-    by?: string;
-    /** For an owner or admin: what their decision on this version records. */
-    decide?: Readonly<{ channel: string; version: Decided }>;
-  }>;
   source: Readonly<{
     repository: string;
     ref: string;

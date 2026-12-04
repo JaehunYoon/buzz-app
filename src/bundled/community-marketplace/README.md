@@ -10,10 +10,12 @@ Browse open Buzz plugins from public Git repositories and add them to Buzz.
 
 ---
 
-The listing comes from the public index at `raw.githubusercontent.com/block/buzz-plugins/index`. If it can't be reached, the marketplace shows a snapshot that ships with Buzz and says so. **Add** on the page checks a public GitHub repository for a built manifest and plugin before you ask for it to be listed for everyone, and explains how to share a plugin with this community.
+The listing comes from the public index at `raw.githubusercontent.com/block/buzz-plugins/index`. If it can't be reached, the marketplace shows a snapshot that ships with Buzz and says so. **Add** on the page checks a public GitHub repository for a built manifest and plugin before you ask for it to be listed for everyone, and explains how to submit a plugin to this community's store.
 
-When the community's relay serves git repositories, members can share plugins by keeping them in a repository there. A **From this community** shelf lists the versions an owner or admin of the community approved. A plugin that isn't approved yet shows under **Waiting for approval**, only to the owners and admins and to the member who shares it; an owner or admin opens it and chooses **Approve** or **Decline**, and can withdraw an approval later. Every new version waits for approval again, and the approved one stays on the shelf meanwhile.
+A community can keep its own store. **From this community** lists the plugins in it, and anyone in the community can add one.
 
-An approval is a record in the channel the repository belongs to. The marketplace counts one only when the relay's signed member list names its author as an owner or admin. It controls what the shelf shows, not what a person can install from a link or a folder.
+To put a plugin in the store, add it to Buzz from its folder and try it. Then, in **Settings → Plugins**, open the plugin's menu and choose **Submit to community store**. That sends the version you have installed to the community's owner. They see it under **Waiting for approval**, where they can read what it asks for and choose **Approve** or **Decline**. Once approved it is in the store for everyone; you can withdraw a submission until then.
+
+The store is a git repository named `plugin-store` on the community's relay, with one folder for each plugin. A relay that keeps the store itself signs its announcement; elsewhere the store is the repository of that name kept by the community's owner. A submission is a branch in that repository, and approving it replaces only that plugin's folder on the main branch.
 
 The plugin may connect only to `api.github.com` and `raw.githubusercontent.com`. It runs nothing on your computer and reads none of your files.

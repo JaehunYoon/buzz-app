@@ -23,20 +23,17 @@ import {
   type PluginsCapability,
   sourceOf,
 } from "./install";
-import { type DecisionState, decide } from "./approval";
 import {
   accessKey,
-  type CommunitySession,
   loadCommunity,
   relayOf,
   repositoryHeads,
-  repositoryOf,
-  SHARE_PROMPT,
   shortKey,
   subscribeAccess,
 } from "./community";
 import pluginManifest from "./manifest.json";
 import { createMarkdown } from "./markdown";
+import { createPending } from "./pending";
 import {
   type CheckedSource,
   checkSource,
@@ -133,17 +130,9 @@ export const day = (iso: string) =>
 export const starLabel = (count: number) =>
   `${count.toLocaleString("en-US")} ${count === 1 ? "star" : "stars"} on GitHub`;
 
-const standingLabel = (listing: Listing) => {
-  const { state, by } = listing.approval ?? {};
-  return state === "approved"
-    ? `Approved by ${by ?? "an admin"}`
-    : state === "declined"
-      ? `Declined by ${by ?? "an admin"}`
-      : "Waiting for approval";
-};
 export const trustLabel = (listing: Listing) =>
   shared(listing)
-    ? standingLabel(listing)
+    ? "Approved by this community"
     : listing.official
       ? "Official"
       : listing.verified
@@ -152,22 +141,14 @@ export const trustLabel = (listing: Listing) =>
 // A verified card carries the mark on its name instead of a label beside its author.
 export const cardTrustLabel = (listing: Listing) =>
   shared(listing)
-    ? listing.approval?.state === "approved"
-      ? "Approved"
-      : listing.approval?.state === "declined"
-        ? "Declined"
-        : "Waiting"
+    ? "Community store"
     : listing.official
       ? "Official"
       : listing.verified
         ? null
         : "Unreviewed";
 const trustTone = (listing: Listing) =>
-  listing.official
-    ? "default"
-    : listing.verified || listing.approval?.state === "approved"
-      ? "active"
-      : undefined;
+  listing.official ? "default" : listing.verified ? "active" : undefined;
 const tierTone = { low: "active", medium: undefined, high: "warn" } as const;
 
 export function slugFromTarget(target: unknown): string | null {
@@ -204,9 +185,6 @@ export function createViews(
     return () => listeners.delete(listener);
   };
   const installedState = () => active;
-
-  // Set by the open page: reads the community's plugins again after a decision.
-  let reloadCommunity = () => {};
 
   // Kept outside the page so a card's Add to Buzz can hand off to the listing's page.
   const phases = new Map<string, Phase>();
@@ -247,6 +225,7 @@ export function createViews(
   };
   const noSubscription = () => () => {};
   const relay = relayOf(ctx);
+  const Pending = createPending(ctx, relay);
   const useInstallationStatus = (listing: Listing): InstallationStatus => {
     const subscribeStatus = React.useCallback(
       (listener: () => void) => {
@@ -751,17 +730,14 @@ export function createViews(
         body: (
           <>
             <p className="bm-dialog-lede">
-              Push a plugin you run in Buzz to a git repository in one of this
-              community's channels. Once an owner or admin of this community
-              approves it, it shows under From this community, to the people in
-              that channel. Each new version needs approval again.
+              Add your plugin to Buzz from its folder and try it. When you are
+              happy with it, open Settings, then Plugins, and choose Submit to
+              community store from the plugin's menu.
             </p>
             <p className="bm-dialog-lede">
-              The repository needs the built <code>manifest.json</code> and{" "}
-              <code>plugin.js</code>, at its root or in a folder. Your agent can
-              do it for you. Ask it in the channel:
+              The community's owner decides whether it joins the store. Once
+              approved it shows under From this community for everyone here.
             </p>
-            <Copy value={SHARE_PROMPT} />
           </>
         ),
         actions: (
@@ -1031,13 +1007,17 @@ export function createViews(
   function Browse({
     index,
     community,
+    access,
     onManual,
     onAdd,
+    onApproved,
   }: {
     index: Index;
     community: readonly Listing[];
+    access: string;
     onManual(listing: Listing): void;
     onAdd(): void;
+    onApproved(): void;
   }) {
     const [query, setQuery] = useState("");
     const [category, setCategory] = useState<string | null>(null);
@@ -1046,17 +1026,10 @@ export function createViews(
       () => search(sorted(index, sort), query, category),
       [index, sort, query, category],
     );
-    const [here, requests] = useMemo(() => {
-      const found = search(
-        sorted({ plugins: community }, sort),
-        query,
-        category,
-      );
-      return [
-        found.filter((listing) => listing.approval?.state === "approved"),
-        found.filter((listing) => listing.approval?.state !== "approved"),
-      ];
-    }, [community, sort, query, category]);
+    const here = useMemo(
+      () => search(sorted({ plugins: community }, sort), query, category),
+      [community, sort, query, category],
+    );
     const present = Object.keys(categories).filter((slug) =>
       [...index.plugins, ...community].some(
         (plugin) => plugin.category === slug,
@@ -1131,29 +1104,12 @@ export function createViews(
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
+        <Pending access={access} onApproved={onApproved} />
         {here.length ? (
           <>
             <h2 className="bm-section-title">From this community</h2>
             <div className="bm-grid">
               {here.map((listing) => (
-                <Card
-                  key={listing.slug}
-                  listing={listing}
-                  onManual={onManual}
-                />
-              ))}
-            </div>
-          </>
-        ) : null}
-        {requests.length ? (
-          <>
-            <h2 className="bm-section-title">Waiting for approval</h2>
-            <p className="bm-note">
-              Only this community's owners and admins, and the member who shares
-              a plugin, see it here until it is approved.
-            </p>
-            <div className="bm-grid">
-              {requests.map((listing) => (
                 <Card
                   key={listing.slug}
                   listing={listing}
@@ -1179,61 +1135,6 @@ export function createViews(
     );
   }
 
-  function Decide({ listing }: { listing: Listing }) {
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const target = listing.approval?.decide;
-    if (!target) return null;
-    const record = (state: DecisionState) => {
-      const session = relay?.snapshot().session as CommunitySession | undefined;
-      if (!session) return;
-      setBusy(true);
-      setError(null);
-      decide(session, target.channel, listing.name, state, target.version).then(
-        () => reloadCommunity(),
-        (reason: unknown) => {
-          setBusy(false);
-          setError(
-            reason instanceof Error ? reason.message : "Couldn't save that.",
-          );
-        },
-      );
-    };
-    const approved = listing.approval?.state === "approved";
-    return (
-      <>
-        <div className="bm-card-row">
-          {approved ? null : (
-            <button
-              type="button"
-              className="bm-button"
-              disabled={busy}
-              onClick={() => record("approved")}
-            >
-              Approve
-            </button>
-          )}
-          {listing.approval?.state === "declined" ? null : (
-            <button
-              type="button"
-              className="bm-button"
-              data-variant="quiet"
-              disabled={busy}
-              onClick={() => record("declined")}
-            >
-              {approved ? "Withdraw approval" : "Decline"}
-            </button>
-          )}
-        </div>
-        {error ? (
-          <span className="bm-note bm-warning" role="alert">
-            {error}
-          </span>
-        ) : null}
-      </>
-    );
-  }
-
   function AuditCard({ listing }: { listing: Listing }) {
     const { audit } = listing;
     return (
@@ -1247,7 +1148,8 @@ export function createViews(
         </div>
         {shared(listing) ? (
           <span className="bm-note">
-            Not scanned. Only public listings get the automated scan.
+            Approved by this community's owner. Only public listings get the
+            automated scan.
           </span>
         ) : audit.flags.length ? (
           <ul className="bm-flags">
@@ -1273,19 +1175,13 @@ export function createViews(
         ) : null}
         <span className="bm-note">
           {shared(listing)
-            ? listing.approval?.state === "approved"
-              ? "An owner or admin of this community approved this exact version for its store. A newer version waits for approval."
-              : "A member keeps this plugin in a git repository on this community. It is not in the community's store: an owner or admin has to approve this version first."
+            ? "This plugin is in this community's store. The community's owner approved it."
             : listing.official
               ? "Published by Block."
               : listing.verified
                 ? "A Buzz maintainer reviewed this exact version. A newer version is unreviewed until it is checked again."
                 : "Community plugins are indexed automatically from public repositories. Nobody has reviewed this one."}
         </span>
-        <Decide
-          key={`${listing.approval?.state}/${listing.source.commit}`}
-          listing={listing}
-        />
       </section>
     );
   }
@@ -1477,6 +1373,7 @@ export function createViews(
     const [manual, setManual] = useState<Listing | null>(null);
     const [adding, setAdding] = useState(false);
     const [community, setCommunity] = useState<readonly Listing[]>([]);
+    const [approved, setApproved] = useState(0);
     useEffect(() => {
       let current = true;
       void loadIndex(ctx.host).then((result) => {
@@ -1493,8 +1390,11 @@ export function createViews(
       (listener) => subscribeAccess(relay, listener),
       () => accessKey(relay),
     );
+    const shown = React.useRef("");
     useEffect(() => {
-      setCommunity([]);
+      // An approval re-reads the store without first emptying the shelf.
+      if (shown.current !== access) setCommunity([]);
+      shown.current = access;
       if (!access) return;
       let controller = new AbortController();
       let heard: ReadonlyMap<string, string> | null = null;
@@ -1523,26 +1423,20 @@ export function createViews(
         const changed = new Set<string>();
         for (const id of new Set([...before.keys(), ...next.keys()]))
           if (before.get(id) !== next.get(id)) changed.add(id);
-        if (!changed.size) return;
-        setCommunity((listings) =>
-          listings.filter((item) => !changed.has(repositoryOf(item) ?? "")),
-        );
-        refresh();
+        if (changed.size) refresh();
       };
       const poll = () => {
         if (!document.hidden) void check();
       };
       refresh();
-      reloadCommunity = refresh;
       const timer = setInterval(poll, REVALIDATE_MS);
       document.addEventListener("visibilitychange", poll);
       return () => {
         clearInterval(timer);
         document.removeEventListener("visibilitychange", poll);
-        reloadCommunity = () => {};
         controller.abort();
       };
-    }, [access]);
+    }, [access, approved]);
     const slug = slugFromTarget(navigation?.target);
     const listings = [...(state?.index.plugins ?? []), ...community];
     const listing = slug
@@ -1571,8 +1465,10 @@ export function createViews(
               <Browse
                 index={state.index}
                 community={community}
+                access={access}
                 onManual={setManual}
                 onAdd={() => setAdding(true)}
+                onApproved={() => setApproved((count) => count + 1)}
               />
             </>
           )}

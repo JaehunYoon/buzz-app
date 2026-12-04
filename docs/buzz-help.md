@@ -380,13 +380,11 @@ approve or decline.
 
 The Community Marketplace is a bundled plugin, off by default. Turn it on in
 **Manage plugins**, then open it from the top bar to browse open plugins from
-public Git repositories and add one with **Add to Buzz**. Under **From this
-community** it lists plugins members keep in the community's git repositories,
-once an owner or admin of the community approved them. Owners and admins see
-new plugins and new versions under **Waiting for approval**, and open one to
-**Approve** or **Decline** it; each new version needs approval again. Approval
-controls what the Marketplace lists, not what someone can add from a link or a
-folder. It connects only to
+public Git repositories and add one with **Add to Buzz**. It also lists the
+plugins in the community's own store. To put one there, add your plugin from a
+folder, then choose **Submit to community store** from its menu in **Manage
+plugins**. The community's owner approves or declines it in the Marketplace
+under **Waiting for approval**. It connects only to
 `api.github.com` and `raw.githubusercontent.com`.
 
 The Notes reader is no longer bundled. When it becomes available in the

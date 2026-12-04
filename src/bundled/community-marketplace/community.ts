@@ -1,20 +1,13 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import {
-  type ApprovalSession,
-  type Decided,
-  type Decision,
-  decisionKey,
-  decisions,
-  listed,
-  managers,
-} from "./approval";
+import type { RosterReader } from "../../features/communities/roster";
+import { STORE, storeOf as findStore } from "../../plugins/community-store";
 import { type AuditTier, categories, type Listing } from "./catalog";
 
-// Plugins a member keeps in a git repository on this community's relay. The relay's
-// signed repository announcements say what is shared; the community's owners and
-// admins decide which versions its store shows (see approval.ts).
+// A community's plugin store is one git repository on its relay. What is on its
+// default branch is the store, so the store has whatever the repository's owner
+// let in: a plugin gets there as a submission the community's owner merges.
 
 type RelayEvent = Readonly<{
   id?: string;
@@ -26,35 +19,37 @@ type RelayEvent = Readonly<{
 type GitSnapshot = Readonly<{
   head: string | null;
   branch?: string | null;
-  files: readonly Readonly<{ path: string; size?: number }>[];
+  files: readonly Readonly<{ path: string; hash?: string; size?: number }>[];
   readme: string | null;
   file: Readonly<{ content: string | null }> | null;
 }>;
-type Session = ApprovalSession &
-  Readonly<{
-    channels?: Readonly<{
-      list(): Readonly<{
-        channels: readonly Readonly<{
-          id: string;
-          viewerMembership?: Readonly<{ joined: boolean }>;
-        }>[];
-      }>;
-      subscribeList(listener: () => void): () => void;
+type Session = Readonly<{
+  relayAuthor?: string | undefined;
+  channels?: Readonly<{
+    list(): Readonly<{
+      channels: readonly Readonly<{
+        id: string;
+        viewerMembership?: Readonly<{ joined: boolean }>;
+      }>[];
     }>;
-    read(filters: readonly object[]): Promise<readonly RelayEvent[]>;
-    projectGit?: Readonly<{
-      read(
-        input: { owner: string; dtag: string; commit?: string; path?: string },
-        signal: AbortSignal,
-      ): Promise<GitSnapshot>;
-    }>;
-    profiles?: Readonly<{
-      snapshot(): Readonly<{
-        get(pubkey: string): { name?: string } | undefined;
-      }>;
+    subscribeList(listener: () => void): () => void;
+  }>;
+  read(
+    filters: readonly object[],
+    settings?: object,
+  ): Promise<readonly RelayEvent[]>;
+  projectGit?: Readonly<{
+    read(
+      input: { owner: string; dtag: string; commit?: string; path?: string },
+      signal: AbortSignal,
+    ): Promise<GitSnapshot>;
+  }>;
+  profiles?: Readonly<{
+    snapshot(): Readonly<{
+      get(pubkey: string): { name?: string } | undefined;
     }>;
   }>;
-export type CommunitySession = Session;
+}>;
 type Relay = Readonly<{
   snapshot(): Readonly<{
     status: string;
@@ -123,19 +118,16 @@ export function subscribeAccess(
   };
 }
 
-export const SHARE_PROMPT =
-  "Share my Buzz plugin with this channel. Push the folder that holds its built manifest.json and plugin.js to this channel's git repository, creating the repository if there is none, then tell me its name.";
-
-const ANNOUNCEMENT = 30617;
-const MAX_REPOSITORIES = 40;
-// So one member announcing many repositories can't crowd everyone else out.
-const MAX_REPOSITORIES_PER_OWNER = 5;
-const MAX_PLUGINS_PER_REPOSITORY = 8;
+/** The name of the repository that is a community's plugin store. */
+export { STORE };
+const storeOf = async (session: Session, signal?: AbortSignal) =>
+  (await findStore(session as RosterReader, signal))?.announcement ?? null;
+const MAX_PLUGINS = 60;
 const MAX_MANIFEST_BYTES = 256 * 1024;
 // The host runs two Git reads at a time, each with its own fetch and a deadline.
 const CONCURRENT_READS = 2;
-// Reserved first: a tree and the first manifest of every repository. What is left goes to further folders.
-const MAX_READS_PER_REFRESH = MAX_REPOSITORIES * 2;
+// The tree, and a manifest for each plugin.
+const MAX_READS_PER_REFRESH = MAX_PLUGINS + 1;
 const MAX_CACHED_MANIFESTS = 200;
 const manifests = new WeakMap<object, Map<string, string>>();
 
@@ -233,9 +225,6 @@ async function pooled<T, R>(
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const tag = (event: RelayEvent, name: string) =>
-  event.tags.find((entry) => entry[0] === name)?.[1];
-
 function entry(value: unknown): string | null {
   if (typeof value === "string") return value.trim() || null;
   if (!record(value)) return null;
@@ -368,7 +357,7 @@ export function pluginFolders(
         paths.has(folder ? `${folder}/plugin.js` : "plugin.js"),
     )
     .sort()
-    .slice(0, MAX_PLUGINS_PER_REPOSITORY);
+    .slice(0, MAX_PLUGINS);
 }
 
 /** Hashes the whole key, so no two folders or repositories share a route. */
@@ -485,65 +474,23 @@ export function communityListing(input: {
   };
 }
 
-const deletes = (
-  deletion: RelayEvent,
-  announcement: RelayEvent,
-  address: string,
-) =>
-  deletion.kind === 5 &&
-  deletion.pubkey === announcement.pubkey &&
-  deletion.created_at >= announcement.created_at &&
-  deletion.tags.some(
-    ([name, value]) =>
-      (name === "a" && value === address) ||
-      (name === "e" && !!announcement.id && value === announcement.id),
-  );
-
-/** The newest announcement of each repository that hasn't been deleted, by `owner/dtag`. */
-async function announcements(session: Session) {
-  const announced = await session.read([{ kinds: [ANNOUNCEMENT], limit: 200 }]);
-  const newest = new Map<string, RelayEvent>();
-  for (const event of announced) {
-    const dtag = tag(event, "d");
-    if (
-      event.kind !== ANNOUNCEMENT ||
-      !OWNER.test(event.pubkey) ||
-      !dtag ||
-      !DTAG.test(dtag)
+/** The store's announcement and what it says now, with its newest approval, so a merge counts as a change. */
+async function storeNow(session: Session, signal?: AbortSignal) {
+  const store = await storeOf(session, signal);
+  if (!store) return { store, heads: new Map<string, string>() };
+  const approvals = await session
+    .read(
+      [{ kinds: [1631], "#a": [`30617:${store.pubkey}:${STORE}`], limit: 1 }],
+      { fresh: true, ...(signal ? { signal } : {}) },
     )
-      continue;
-    const id = `${event.pubkey}/${dtag}`;
-    if ((newest.get(id)?.created_at ?? -1) < event.created_at)
-      newest.set(id, event);
-  }
-  if (!newest.size) return newest;
-  const heads = [...newest.values()];
-  const deletions = await session.read([
-    {
-      kinds: [5],
-      authors: [...new Set(heads.map((event) => event.pubkey))],
-      "#a": heads.map(
-        (event) => `${event.kind}:${event.pubkey}:${tag(event, "d")}`,
-      ),
-      limit: 500,
-    },
-    {
-      kinds: [5],
-      authors: [...new Set(heads.map((event) => event.pubkey))],
-      "#e": heads.flatMap((event) => (event.id ? [event.id] : [])),
-      limit: 500,
-    },
+    .catch(() => []);
+  const said = JSON.stringify([
+    store.created_at,
+    store.tags,
+    approvals[0]?.id ?? "",
   ]);
-  for (const [id, event] of newest) {
-    const address = `${event.kind}:${event.pubkey}:${tag(event, "d")}`;
-    if (deletions.some((deletion) => deletes(deletion, event, address)))
-      newest.delete(id);
-  }
-  return newest;
+  return { store, heads: new Map([[`${store.pubkey}/${STORE}`, said]]) };
 }
-
-const fingerprint = (event: RelayEvent) =>
-  JSON.stringify([event.created_at, event.tags]);
 
 /** What each live repository announcement says now, by `owner/dtag`; null when it can't be read. */
 export async function repositoryHeads(
@@ -554,12 +501,7 @@ export async function repositoryHeads(
   };
   if (status !== "ready" || !session) return null;
   try {
-    return new Map(
-      [...(await announcements(session))].map(([id, event]) => [
-        id,
-        fingerprint(event),
-      ]),
-    );
+    return (await storeNow(session)).heads;
   } catch {
     return null;
   }
@@ -577,187 +519,67 @@ export async function loadCommunity(
   const {
     status,
     origin: community,
-    viewer,
     session,
   } = relayOf(ctx)?.snapshot() ?? { status: "disconnected" };
   const git = session?.projectGit;
   const origin = community ? gitOrigin(community) : null;
   if (status !== "ready" || !origin || !session || !git) return [];
-  const newest = await announcements(session);
-  heard?.(new Map([...newest].map(([id, event]) => [id, fingerprint(event)])));
-  const profiles = session.profiles?.snapshot();
-  const named = (pubkey: string, fallback: string) =>
-    pubkey === viewer ? "you" : profiles?.get(pubkey)?.name || fallback;
-  const channels = new Map<string, string>();
-  for (const [id, event] of newest) {
-    const channel = tag(event, "buzz-channel");
-    if (channel) channels.set(id, channel);
-  }
-  const deciders = await managers(session, signal);
-  const manager = !!viewer && deciders.has(viewer);
-  const decided = await decisions(session, channels, deciders, signal);
-  const standing = (
-    state: "approved" | "waiting" | "declined",
-    version: Decided,
-    by?: string,
-  ): NonNullable<Listing["approval"]> => {
-    const channel = channels.get(`${version.owner}/${version.dtag}`);
-    return {
-      state,
-      ...(by ? { by: named(by, "an admin") } : {}),
-      ...(manager && channel ? { decide: { channel, version } } : {}),
-    };
-  };
-  // The store: what was approved, as approved, without reading a repository.
-  const store = [...decided.values()].flatMap((decision: Decision) => {
-    const event = newest.get(`${decision.owner}/${decision.dtag}`);
-    if (decision.state !== "approved" || !event) return [];
-    const { state: _state, by, channel: _channel, at, ...version } = decision;
-    const listing = communityListing({
-      origin,
-      ...version,
-      manifest: JSON.stringify(version.manifest),
-      member: named(decision.owner, "Unnamed member"),
-      updatedAt: at,
-    });
-    return listing
-      ? [{ ...listing, approval: standing("approved", version, by) }]
-      : [];
-  });
-  const perOwner = new Map<string, number>();
-  const repositories = [...newest.values()]
-    // Only an owner or admin, and the member who shares it, see a version
-    // that isn't approved, so only they read repositories.
-    .filter((event) => manager || event.pubkey === viewer)
-    // Your own first, then the newest.
-    .sort(
-      (a, b) =>
-        Number(b.pubkey === viewer) - Number(a.pubkey === viewer) ||
-        b.created_at - a.created_at,
-    )
-    .filter((event) => {
-      const count = perOwner.get(event.pubkey) ?? 0;
-      perOwner.set(event.pubkey, count + 1);
-      return count < MAX_REPOSITORIES_PER_OWNER;
-    })
-    .slice(0, MAX_REPOSITORIES);
+  const { store, heads } = await storeNow(session, signal);
+  heard?.(heads);
+  if (!store) return [];
+  const owner = store.pubkey;
   let reads = MAX_READS_PER_REFRESH;
-  const read = (input: { owner: string; dtag: string; path?: string }) => {
+  const read = (path?: string) => {
     if (reads-- <= 0) throw new Error("Read limit reached");
-    return git.read(input, signal);
+    return git.read({ owner, dtag: STORE, ...(path ? { path } : {}) }, signal);
   };
   const known = manifests.get(git) ?? new Map<string, string>();
   manifests.set(git, known);
-  type Shelf = {
-    event: (typeof repositories)[number];
-    owner: string;
-    dtag: string;
-    commit: string;
-    branch: string;
-    readme: string | null;
-    folders: string[];
-    listings: Listing[];
-  };
-  const list = async (shelf: Shelf, folder: string) => {
-    const { owner, dtag, commit } = shelf;
+  let tree: GitSnapshot;
+  try {
+    tree = await read();
+  } catch {
+    return [];
+  }
+  const { head: commit, branch } = tree;
+  if (!commit || !branch) return [];
+  const hashes = new Map(tree.files.map((file) => [file.path, file.hash]));
+  const found: Listing[] = [];
+  await pooled(pluginFolders(tree.files), CONCURRENT_READS, async (folder) => {
     const path = folder ? `${folder}/manifest.json` : "manifest.json";
-    const cacheKey = `${owner}/${dtag}/${commit}/${path}`;
+    // By content where the host names it, so a merge re-reads only what it changed.
+    const cacheKey = `${owner}/${hashes.get(path) ?? `${commit}/${path}`}`;
     let manifest = known.get(cacheKey);
-    if (!manifest) {
-      // A read at a commit also builds that commit's full diff, which can exceed the
-      // response budget; a read at HEAD is one bounded file, accepted only if HEAD hasn't moved.
-      const file = await read({ owner, dtag, path });
-      manifest = (file.head === commit && file.file?.content) || undefined;
-      if (manifest && manifest.length <= MAX_MANIFEST_BYTES) {
-        if (known.size >= MAX_CACHED_MANIFESTS)
-          known.delete(known.keys().next().value as string);
-        known.set(cacheKey, manifest);
+    try {
+      if (!manifest) {
+        // A read at a commit also builds that commit's full diff, which can exceed the
+        // response budget; a read at HEAD is one bounded file, accepted only if HEAD hasn't moved.
+        const file = await read(path);
+        manifest = (file.head === commit && file.file?.content) || undefined;
+        if (manifest && manifest.length <= MAX_MANIFEST_BYTES) {
+          if (known.size >= MAX_CACHED_MANIFESTS)
+            known.delete(known.keys().next().value as string);
+          known.set(cacheKey, manifest);
+        }
       }
+    } catch {
+      // Keeps what was read; the budget ran out or the repository stopped answering.
     }
     if (!manifest) return;
     const listing = communityListing({
       origin,
       owner,
-      dtag,
+      dtag: STORE,
       folder,
-      branch: shelf.branch,
+      branch,
       commit,
       manifest,
       // A plugin in a folder never borrows the repository's README.
-      readme: folder ? null : shelf.readme,
-      member: named(owner, "Unnamed member"),
-      updatedAt: shelf.event.created_at,
+      readme: folder ? null : tree.readme,
+      member: "this community",
+      updatedAt: store.created_at,
     });
-    const fields = listed(manifest);
-    if (!listing || !fields) return;
-    const decision = decided.get(decisionKey(owner, dtag, folder));
-    const current = decision?.commit === commit ? decision : undefined;
-    // The store already lists this version.
-    if (current?.state === "approved") return;
-    const version: Decided = {
-      owner,
-      dtag,
-      folder,
-      branch: shelf.branch,
-      commit,
-      manifest: fields,
-      readme: folder ? null : shelf.readme,
-    };
-    shelf.listings.push({
-      ...listing,
-      // An approved earlier version keeps the plugin's route.
-      ...(decision?.state === "approved"
-        ? { slug: listingSlug(owner, dtag, `${folder}\n${commit}`) }
-        : {}),
-      approval: current
-        ? standing("declined", version, current.by)
-        : standing("waiting", version),
-    });
-  };
-  // One unreadable repository must not hide the rest, nor what was already read from it.
-  const first = await pooled(
-    repositories,
-    CONCURRENT_READS,
-    async (event): Promise<Shelf | null> => {
-      const owner = event.pubkey;
-      const dtag = tag(event, "d");
-      if (!dtag) return null;
-      try {
-        const tree = await read({ owner, dtag });
-        const commit = tree.head;
-        const branch = tree.branch;
-        if (!commit || !branch) return null;
-        const shelf: Shelf = {
-          event,
-          owner,
-          dtag,
-          commit,
-          branch,
-          readme: tree.readme,
-          folders: pluginFolders(tree.files),
-          listings: [],
-        };
-        if (shelf.folders[0] !== undefined)
-          await list(shelf, shelf.folders[0]).catch(() => {});
-        return shelf;
-      } catch {
-        return null;
-      }
-    },
-  );
-  const shelves = first.filter((shelf): shelf is Shelf => !!shelf);
-  await pooled(shelves, CONCURRENT_READS, async (shelf) => {
-    try {
-      for (const folder of shelf.folders.slice(1)) await list(shelf, folder);
-    } catch {
-      // Keeps what was read; the budget ran out or the repository stopped answering.
-    }
+    if (listing) found.push(listing);
   });
-  const found = [...store, ...shelves.flatMap((shelf) => shelf.listings)];
-  const slugs = new Set<string>();
-  return found.filter((listing) => {
-    if (slugs.has(listing.slug)) return false;
-    slugs.add(listing.slug);
-    return true;
-  });
+  return found.sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -29,6 +29,7 @@ import { NavigationItem } from "../shared/design-system/ui/NavigationItem";
 import { NavigationSection } from "../shared/design-system/ui/NavigationSection";
 import { Button } from "../shared/design-system/ui/Button";
 import { PluginMenu } from "./PluginMenu";
+import type { StoreSession } from "../plugins/community-store";
 import { Tooltip } from "../shared/design-system/ui/Tooltip";
 import { SurfaceButton } from "../shared/design-system/ui/SurfaceButton";
 import { IconButton } from "../shared/design-system/ui/IconButton";
@@ -333,7 +334,9 @@ function PluginDetails({
   openUpdateSettings = false,
   sections,
   openSection,
+  store,
 }: {
+  store: StoreSession | undefined;
   plugin: PluginInfo;
   managed?: ReturnType<typeof managedBy>;
   failure: string | null;
@@ -494,6 +497,7 @@ function PluginDetails({
             plugins={plugins}
             busy={busy}
             openUpdateSettings={openUpdateSettings}
+            store={store}
           />
         </div>
         <div ref={setActionTarget} className={styles.pluginExtraActions} />
@@ -1427,6 +1431,7 @@ export function Settings({
                         plugins={plugins}
                         busy={busy}
                         label={`More actions for ${plugin.manifest.name}`}
+                        store={pluginStore}
                         onRemoved={() => pluginSection.current?.focus()}
                         {...(updateAvailable
                           ? {
@@ -1480,6 +1485,7 @@ export function Settings({
     communities.relay.subscribe,
     communities.relay.snapshot,
   );
+  const pluginStore = relay.status === "ready" ? relay.session : undefined;
   const authorizePluginGit = useCallback(
     async (repository: string) => {
       const connection = communities.relay.snapshot();
@@ -1933,6 +1939,7 @@ export function Settings({
           }
           updateChecks={updateChecks}
           authorizeGit={authorizePluginGit}
+          store={pluginStore}
           reviewRequested={reviewPluginId === selectedPlugin.manifest.id}
           onReviewHandled={() => setReviewPluginId(undefined)}
           holdReview={installRequests?.holdReview}
