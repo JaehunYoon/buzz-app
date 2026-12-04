@@ -1,6 +1,6 @@
 import { threadReplyTags } from "../relay/thread-reference";
 import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
-import { unconfirmedAgentEvent, type AgentEventTemplate } from "./native";
+import type { AgentEventTemplate } from "./native";
 
 type Draft = {
   text: string;
@@ -56,15 +56,7 @@ export function streamVoiceTranscript(
           });
           line.editAt = edit.created_at;
         } else {
-          try {
-            line.id = (await start(text)).id;
-          } catch (error) {
-            // An uncertain first write may be visible. Keep its message ID
-            // so the final transcript cannot duplicate it.
-            const id = unconfirmedAgentEvent(error);
-            if (!id) throw error;
-            line.id = id;
-          }
+          line.id = (await start(text)).id;
         }
         line.sent = text;
       }

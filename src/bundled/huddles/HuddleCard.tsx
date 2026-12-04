@@ -6,6 +6,7 @@ import { huddleLifecycle } from "../../features/huddle/lifecycle";
 import { HeadphonesIcon, PhoneEndIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useRelayConnection } from "../../features/relay/react";
+import { useHuddleJoin } from "./HuddleJoinDialog";
 import { HuddleAvatarStack } from "./HuddleAvatarStack";
 import styles from "./HuddleCard.module.css";
 
@@ -73,6 +74,7 @@ export function HuddleCard({
     isChannelListReady,
     isChannelListReady,
   );
+  const join = useHuddleJoin(huddles, `${connection.scope}:${room}`);
   const current =
     call.room === room &&
     call.destination?.scope === connection.scope &&
@@ -196,7 +198,7 @@ export function HuddleCard({
                 return;
               }
               if (!parent || !connection.viewer || !connection.scope) return;
-              void huddles.join(
+              join.ask(
                 {
                   scope: connection.scope,
                   viewer: connection.viewer,
@@ -205,6 +207,9 @@ export function HuddleCard({
                   channelName: parent.name,
                 },
                 room,
+                () =>
+                  relay.snapshot().scope === connection.scope &&
+                  huddles.canJoin(connection.scope ?? "", room),
               );
             }}
           >
@@ -213,7 +218,8 @@ export function HuddleCard({
         )}
         {open &&
           (transcription === "room" ||
-            (finished && !message.huddle?.threaded)) && (
+            (finished &&
+              !(message.huddle?.threaded && history.transcriptsInOrigin))) && (
             <Button
               size="sm"
               variant="subtle"
@@ -223,6 +229,7 @@ export function HuddleCard({
             </Button>
           )}
       </div>
+      {active && join.dialog}
     </section>
   );
 }

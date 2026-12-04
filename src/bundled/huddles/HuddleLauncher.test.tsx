@@ -143,6 +143,23 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
       expect(screen.getByRole("button", { name: label })).toBeVisible();
       expect(screen.queryByRole("menuitem", { name: label })).toBeNull();
     }
+    vi.mocked(huddles.snapshot).mockReturnValue({
+      ...connecting,
+      destination: { ...context, root: "a".repeat(64) },
+    });
+    view.rerender(
+      <MenuRoot open>
+        <MenuPopup>
+          <SoloHuddleMenu
+            {...props}
+            session={session}
+            channelId="chat"
+            root={"b".repeat(64)}
+          />
+        </MenuPopup>
+      </MenuRoot>,
+    );
+    expect(screen.queryByRole("menuitem", { name: "Leave huddle" })).toBeNull();
     vi.mocked(huddles.snapshot).mockRestore();
     channel.channelType = "stream";
     view.rerender(<HuddleLauncher {...props} />);
@@ -212,7 +229,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
   const channel = {
     id: "dm",
     name: "Codex",
-    channelType: "dm" as const,
+    channelType: "dm" as "dm" | "solo",
     members: ["viewer", "agent"],
   };
   const list = { status: "ready" as const, channels: [channel] };
@@ -255,6 +272,7 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     async () => {
       throw new Error("No real audio");
     },
+    () => ["agent"],
   );
   let voice = true;
   const agentSnapshot = { status: "ready", running: [agent] };
@@ -287,20 +305,42 @@ it("offers voice for a capable agent DM, explains automatic joining, and keeps o
     );
     expect(
       screen.getByText(
-        "Your microphone will turn on and Codex will join automatically.",
+        "Your microphone will turn on and Codex will join automatically and hear your audio.",
       ),
     ).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("combobox", { name: "Chat location" }),
     );
     await userEvent.click(
-      screen.getByRole("option", { name: "Temporary channel" }),
+      await screen.findByRole("option", { name: "Temporary channel" }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
     expect(start).toHaveBeenCalledWith({
       ...props.context,
       transcription: "room",
     });
+    channel.channelType = "solo";
+    view.rerender(
+      <MenuRoot open>
+        <MenuPopup>
+          <SoloHuddleMenu {...props} session={session} channelId="dm" />
+        </MenuPopup>
+      </MenuRoot>,
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Start a huddle" }),
+    );
+    expect(
+      screen.getByText(
+        "Your microphone will turn on. Codex will join automatically and hear your audio.",
+      ),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Start huddle" }));
+    expect(start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channelId: "dm" }),
+      ["agent"],
+    );
+    channel.channelType = "dm";
     voice = false;
     view.rerender(<HuddleLauncher {...props} />);
     expect(

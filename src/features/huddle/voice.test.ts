@@ -663,14 +663,14 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
   h.room({
     huddle: true,
     parentChannelId: "parent",
-    huddleTranscript: { channelId: "parent", root },
+    huddleTranscript: { channelId: "parent", root, parentId: root },
   });
   h.start();
   await vi.waitFor(() => expect(h.connections.size).toBe(2));
+  const seat = required(h.seatArgs.get("a"));
+  expect(seat.conversation).toEqual({ channelId: "parent", root });
   const receive = vi.fn();
-  const stop = required(required(h.seatArgs.get("a")).subscribeTypedMessages)(
-    receive,
-  );
+  const stop = required(seat.subscribeTypedMessages)(receive);
   const event = (
     content: string,
     source: string,
@@ -695,6 +695,15 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       event("A member’s typed message", "typed", root, keypair()),
       event("Already spoken", "huddle-transcript", root),
       event("Another thread", "typed", "ce".repeat(32)),
+      signed(typedSender, {
+        kind: 9,
+        created_at: 10,
+        content: "Top-level chat",
+        tags: [
+          ["h", "parent"],
+          [MESSAGE_SOURCE_TAG, "typed"],
+        ],
+      }),
     ],
   });
   expect(receive).toHaveBeenCalledExactlyOnceWith({

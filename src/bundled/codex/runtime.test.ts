@@ -9847,7 +9847,7 @@ it("uses the default local flow without opening or claiming execution", async ()
 
 function scoped(
   d: Pick<Delivery, "config" | "agent">,
-  scope: "channel" | "community" = "community",
+  scope: "thread" | "channel" | "community" = "community",
 ) {
   const config = { ...(d.config as object), scope };
   return { config, agent: { ...d.agent, config } as unknown as Agent };
@@ -15325,14 +15325,15 @@ it.each([
 );
 
 it.each([
-  ["threaded stream", false],
-  ["threaded stream", true],
-  ["threaded DM", false],
-  ["threaded DM", true],
-  ["top-level DM", false],
+  ["threaded stream", false, false],
+  ["threaded stream", true, false],
+  ["threaded DM", false, false],
+  ["threaded DM", true, false],
+  ["top-level DM", false, false],
+  ["threaded stream", false, true],
 ] as const)(
-  "publishes a completed typed Huddle answer in a %s only in its own conversation (steered elsewhere: %s)",
-  async (where, elsewhere) => {
+  "publishes a completed typed Huddle answer in a %s only in its own conversation (steered elsewhere: %s, disconnected: %s)",
+  async (where, elsewhere, disconnected) => {
     vi.stubGlobal("RTCPeerConnection", class {});
     const f = fixture();
     const d = f.delivery("finish this");
@@ -15346,7 +15347,7 @@ it.each([
       if (topLevel && d.trigger.type === "mention")
         d.trigger.event.tags = [["h", "channel"]];
     }
-    const { config } = scoped(d, "channel");
+    const { config } = scoped(d, topLevel || elsewhere ? "channel" : "thread");
     const output = vi.fn(async () => {});
     const signal = new AbortController();
     try {
@@ -15354,7 +15355,7 @@ it.each([
         config,
         conversation: { channelId: "channel", ...(!topLevel && { root }) },
         signal: signal.signal,
-        resumeOnClose: () => true,
+        resumeOnClose: () => !disconnected,
         output,
       });
       await f.runtime.run({ ...d, config });
@@ -15376,6 +15377,7 @@ it.each([
           ).toHaveLength(1),
         );
       }
+      if (disconnected) signal.abort();
       f.emit({
         method: "item/completed",
         params: {
