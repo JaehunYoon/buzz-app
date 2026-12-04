@@ -5,8 +5,9 @@
  *
  * CSS reads each preset as `var(--motion-…)`, a `transition` duration and
  * easing declared in `styles/tokens.css`; `motion.test.ts` fails if the two
- * drift. Motion code passes `transition` as is. Either way, reduced motion
- * makes the change instant.
+ * drift, and the variables are instant with reduced motion. Motion code passes
+ * `transition`, and like any Motion animation here skips it when
+ * `useReducedMotion()` is true.
  */
 export const MOTION_PRESETS = {
   edgeSmall: {
@@ -36,7 +37,10 @@ export const MOTION_PRESETS = {
 
 export type MotionPreset = keyof typeof MOTION_PRESETS;
 
-/** Milliseconds a preset runs for, for a fallback timer or a measured wait. */
+/** Milliseconds a preset runs for here and now, for a fallback timer or a
+ * measured wait: 0 with reduced motion, as the CSS variables are. */
 export function motionMs(preset: MotionPreset) {
+  if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+    return 0;
   return MOTION_PRESETS[preset].transition.duration * 1000;
 }

@@ -52,9 +52,9 @@ export function useCopyFeedback({ reportsRefusal = false } = {}) {
 
 /** The contents of a labelled copy button, an `ActionLabel`: its label
  * becomes a check and "Copied". Pass `failed` only where the button also
- * reports a refusal, as a warning and "Couldn’t copy". The button never resizes for a copy that works.
- * Give it an `aria-label`, so its name stays the same in every state, and the
- * hook's `status` beside it. */
+ * reports a refusal, as a warning and "Couldn’t copy". The button never
+ * resizes for a copy that works. Give it an `aria-label`, so its name stays
+ * the same in every state, and the hook's `status` beside it. */
 export function CopyLabel({
   label,
   icon,

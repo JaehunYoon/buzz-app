@@ -163,8 +163,9 @@ Pick the preset by what the thing is doing, then by its size:
 - **Into open space:** a toast or floating popover may bounce a little. There
   is no preset for this yet.
 
-Every preset moves most of the way quickly, then settles, and becomes an
-instant change with reduced motion, so callers don't handle either. Things that
+Every preset moves most of the way quickly, then settles. The CSS variables
+become an instant change with reduced motion, so CSS callers handle neither.
+Motion code skips the animation when `useReducedMotion()` is true. Things that
 move together share one preset, so they read as one move.
 
 ## Focus appearance
@@ -182,6 +183,11 @@ a check and "Copied", without changing width. Build the label with
 `ActionLabel` in `src/shared/ActionLabel.tsx`. A note or toast that holds the
 button stays for 3 seconds after it changes, then leaves on its own. A failure
 still says in words what went wrong and how to recover.
+
+Screen readers hear the result too: a status announces it, either the
+surface's own live region, as the composer note's does, or one beside the
+button, as copy's does. The button keeps its accessible name, unless pressing
+it again would do nothing, as with "Removed".
 
 A new copy button that stays in view shows a copy that works this way, for 1.5
 seconds, and raises no toast. The button keeps its accessible name, and a
