@@ -146,6 +146,27 @@ focus opens it at once. Each hover surface belongs to one bucket in
 control). Components accept a bucket, never a delay; to change a timing, change
 the bucket.
 
+## Motion
+
+Anything that moves uses a preset from `tokens/motion.ts`. In CSS, write
+`transition: transform var(--motion-edge-small)`. In Motion, pass
+`MOTION_PRESETS.edgeSmall.transition`. Never type a duration or curve. If no
+preset fits, add one here for that use rather than tuning your own. Colour and
+opacity changes in place keep the `duration-*` and `easing-*` tokens.
+
+Pick the preset by what the thing is doing, then by its size:
+
+- **Against an edge or beside content:** it stops softly and never bounces,
+  because a bounce nudges its neighbours and reflows text. `edge-small` is for
+  a note, row or menu.
+- **Leaving:** quicker than any entrance, and no bounce. `leaving-small`.
+- **Into open space:** a toast or floating popover may bounce a little. There
+  is no preset for this yet.
+
+Every preset moves most of the way quickly, then settles, and becomes an
+instant change with reduced motion, so callers don't handle either. Things that
+move together share one preset, so they read as one move.
+
 ## Focus appearance
 
 Keyboard focus is always visible. Shared components draw the ring, shown when
