@@ -79,8 +79,8 @@ if that desktop app is up and running.
 - **Longer agent messages**: an agent can send a longer write-up, which shows
   as its opening summary; **Show more** expands it in place and **Show less**
   folds it. The latest one from your own agent in a channel or thread opens in
-  full. To keep it collapsed like the others, set **Settings → Appearance →
-  Your agent’s latest message** to **Collapsed**.
+  full. **Settings → Appearance → Longer agent messages** can instead open
+  **All** of them in full, with no Show more, or keep every one **Collapsed**.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
   plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
   or reorder your pins. Then come **Solo**,

@@ -441,24 +441,29 @@ export function AppearanceSettings({
               />
             )}
             <PreferenceRow
-              title="Your agent’s latest message"
-              subtitle="When your agent’s latest message in a channel or thread is a longer one, open it in full or show its opening summary with Show more, like earlier ones."
+              title="Longer agent messages"
+              subtitle="Open your agent’s latest longer message in a channel or thread in full, open every one in full without Show more, or show each as its opening summary."
               trailing={
                 <Select
                   variant="compact"
-                  label="Your agent’s latest message"
+                  label="Longer agent messages"
                   value={details.display}
                   groups={[
                     {
                       label: "Show",
                       options: [
-                        { value: "open", label: "Open" },
+                        { value: "open", label: "Latest open" },
+                        { value: "all", label: "All open" },
                         { value: "collapsed", label: "Collapsed" },
                       ],
                     },
                   ]}
                   onValueChange={(value) => {
-                    if (value === "collapsed" || value === "open")
+                    if (
+                      value === "collapsed" ||
+                      value === "open" ||
+                      value === "all"
+                    )
                       setDetailsDisplayPreference(value);
                   }}
                 />
@@ -579,14 +584,14 @@ export function AppearanceSettings({
         )}
         {active && details.unsaved && (
           <ToastNotice
-            title="Latest message preference wasn’t saved"
+            title="Longer messages preference wasn’t saved"
             description="This choice is active, but could not be saved on this device."
           >
             <Button
               size="sm"
               onClick={() => setDetailsDisplayPreference(details.display)}
             >
-              Retry saving latest message preference
+              Retry saving longer messages preference
             </Button>
           </ToastNotice>
         )}

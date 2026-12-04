@@ -1,20 +1,19 @@
 import { useSyncExternalStore } from "react";
 import type { DeviceSetting } from "../../shared/device-settings";
 
-export type DetailsDisplay = "collapsed" | "open";
+export type DetailsDisplay = "collapsed" | "open" | "all";
 const preferenceKey = "buzz-latest-details-display.v1";
 const changedEvent = "buzz-latest-details-display-changed";
 let unsavedPreference: DetailsDisplay | undefined;
 
-/** Device-local display of the latest details message from one of the
- * viewer's agents in a conversation: open in full, the default, or its brief
- * with Show more like the rest. */
+/** Device-local display of details messages: the latest from one of the
+ * viewer's agents in a conversation open in full, the default; every one open
+ * in full with no Show more; or each as its brief with Show more. */
 export function detailsDisplayPreference(): DetailsDisplay {
   if (unsavedPreference !== undefined) return unsavedPreference;
   try {
-    return localStorage.getItem(preferenceKey) === "collapsed"
-      ? "collapsed"
-      : "open";
+    const saved = localStorage.getItem(preferenceKey);
+    return saved === "collapsed" || saved === "all" ? saved : "open";
   } catch {
     return "open";
   }
@@ -52,12 +51,12 @@ export function setDetailsDisplayPreference(value: DetailsDisplay): void {
   window.dispatchEvent(new Event(changedEvent));
 }
 
-/** How your agent's latest details message shows, as a device setting. */
+/** How details messages show, as a device setting. */
 export const detailsDisplaySetting: DeviceSetting = {
   key: "conversations.latest_agent_message",
   description:
-    "Open your agent's latest longer message in a channel or thread in full, or show it collapsed to its opening summary with Show more like earlier ones.",
-  schema: { type: "string", enum: ["collapsed", "open"] },
+    "How longer messages show: open, your agent's latest in a channel or thread opens in full and earlier ones show their opening summary with Show more; all, every one opens in full with no Show more or Show less; collapsed, every one shows its opening summary with Show more.",
+  schema: { type: "string", enum: ["collapsed", "open", "all"] },
   read: () => ({
     value: detailsDisplayPreference(),
     unsaved:

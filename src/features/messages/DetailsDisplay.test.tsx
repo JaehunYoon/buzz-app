@@ -166,6 +166,13 @@ it.each([
   ).toBeInTheDocument();
 });
 
+it("set to open all, shows every details row whole with no toggle", () => {
+  setDetailsDisplayPreference("all");
+  // An earlier one, from someone else's agent, would show Show more.
+  render(row("other", false));
+  expect(screen.queryByRole("button", { name: /Show/ })).toBeNull();
+});
+
 it("folds a details row that the chat shows as text past a parse limit", () => {
   // GFM pads the 60 one-cell rows to the header's 200 columns: 12,200 cells,
   // past the table budget.

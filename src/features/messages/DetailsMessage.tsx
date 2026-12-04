@@ -51,7 +51,8 @@ export type DetailsState = {
 /** A details message reads in the chat as its opening brief, and expands and
  * folds in place, in a channel as in a thread. The latest one from the
  * viewer's own agent starts expanded unless the setting says otherwise, and
- * stays so as newer messages arrive. */
+ * stays so as newer messages arrive. Set to open all, every one shows in full
+ * with no toggle. */
 export function DetailsMessage({
   messageId,
   preview,
@@ -73,7 +74,8 @@ export function DetailsMessage({
   /** The conversation's latest message, from one of the viewer's agents. */
   latestOwn?: boolean | undefined;
 }) {
-  const opens = useDetailsDisplayPreference().display === "open";
+  const display = useDetailsDisplayPreference().display;
+  const always = display === "all";
   const saved = kept?.get(messageId);
   // Once the latest, it stays open: a newer message never folds the one
   // being read.
@@ -81,12 +83,12 @@ export function DetailsMessage({
   if (latestOwn && !wasLatest) setWasLatest(true);
   // Until it is folded or expanded, it follows the setting.
   const [toggled, setToggled] = useState(saved?.toggled);
-  const expanded = toggled ?? (opens && wasLatest);
+  const expanded = always || (toggled ?? (display === "open" && wasLatest));
   useLayoutEffect(() => {
     if (wasLatest || toggled !== undefined)
       kept?.set(messageId, { toggled, wasLatest });
   }, [kept, messageId, toggled, wasLatest]);
-  const autoOpen = expanded && toggled === undefined;
+  const autoOpen = expanded && (always || toggled === undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the list places it once each time it opens on its own.
   useLayoutEffect(() => {
     if (autoOpen) onAutoOpen?.(messageId);
@@ -149,7 +151,7 @@ export function DetailsMessage({
       >
         {preview}
       </div>
-      {clipped && (
+      {clipped && !always && (
         <span className={styles.detailsMore}>
           <Button
             variant="link"
