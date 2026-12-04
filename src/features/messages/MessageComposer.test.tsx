@@ -2395,7 +2395,9 @@ async function mountUploadComposer(
                           ...(options.members ?? []),
                           ...granted(),
                         ],
-                        1700000000 + granted().length,
+                        1700000000 +
+                          granted().length +
+                          (options.members?.length ?? 0),
                       ),
                 ]
               : filter.kinds?.includes(39000)
@@ -3753,13 +3755,16 @@ async function mountViewingOnlyHoney(
         ]
       : []),
   ];
+  // Read on every roster query: a test adds someone here as another window
+  // or person would.
+  const members = [
+    ...(outside ? [] : [honey.pubkey]),
+    ...(teammate ? [kim.pubkey] : []),
+  ];
   const h = await mountUploadComposer({
     ...mount,
     agents,
-    members: [
-      ...(outside ? [] : [honey.pubkey]),
-      ...(teammate ? [kim.pubkey] : []),
-    ],
+    members,
     ...(outside ? {} : { guests: [honey.pubkey] }),
     soloChats: true,
     ...(outside ? { memberAdditions: true } : {}),
@@ -3831,6 +3836,7 @@ async function mountViewingOnlyHoney(
     await userEvent.click(ask);
   };
   return {
+    members,
     h,
     honey,
     kim,
@@ -4231,6 +4237,31 @@ it.each([
     expect(added()).toHaveLength(1);
   },
 );
+
+it("offers no Undo from Add to channel and send for an agent someone else added while the dialog was open", async () => {
+  const w = await mountViewingOnlyHoney({ outside: true });
+  await w.draft("are we still on for Thursday?");
+  const dialog = await screen.findByRole("dialog", {
+    name: "Honey can’t reply here",
+  });
+  // Another window adds Honey first: this send grants nothing to take back.
+  w.members.push(w.honey.pubkey);
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Add to channel and send" }),
+  );
+  await waitFor(() =>
+    expect(
+      w.h.publish.mock.calls.some(
+        ([event]) =>
+          event.kind === 9 &&
+          event.tags.some(([t, v]) => t === "h" && v === "channel"),
+      ),
+    ).toBe(true),
+  );
+  await act(async () => {});
+  expect(added()).toEqual([]);
+  expect(undoAgentAdd).not.toHaveBeenCalled();
+});
 
 it("adds nobody to the channel for a draft another window replaced while the dialog was open", async () => {
   const w = await mountViewingOnlyHoney({ outside: true });

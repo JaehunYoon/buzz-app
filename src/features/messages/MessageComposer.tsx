@@ -4453,13 +4453,28 @@ function Composer({
             // nothing may change who can post for it either.
             viewRevision(scope, draftKey) === savedRevision &&
             permitted.current;
-          const join =
+          const offer =
             single &&
             agent?.own &&
             !elsewhere &&
             (agent.reason === "viewing-only" || solo)
               ? joinOffer(session, here, agent, draftCurrent)
               : undefined;
+          // Undo may only take back what this send granted: an agent someone
+          // else added while the dialog was open is already a member, and
+          // gets no notice.
+          let granted = false;
+          const join =
+            offer && agent?.reason === "not-in-channel"
+              ? async (signal: AbortSignal) => {
+                  const roster = await session.channelWrites.refreshMembership(
+                    here.id,
+                  );
+                  signal.throwIfAborted();
+                  granted = !roster?.members?.includes(agent.pubkey);
+                  await offer(signal);
+                }
+              : offer;
           if (solo || join) {
             setSending(true);
             setError(undefined);
@@ -4476,6 +4491,7 @@ function Composer({
             if (choice === null) return;
             if (
               choice === "joined" &&
+              granted &&
               agent?.reason === "not-in-channel" &&
               !elsewhere
             ) {
