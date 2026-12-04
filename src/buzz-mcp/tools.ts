@@ -998,8 +998,8 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     let more: Args;
     let found: readonly BuzzEvent[];
     let first: BuzzEvent | undefined;
-    /** The reply a thread read names, shown on its first page wherever it
-     * falls, with its author's own edits. */
+    /** The event a thread read names, reply or root, shown on its first page
+     * wherever it falls, with its author's own edits. */
     let named: BuzzEvent | undefined;
     if (text(args.thread) || (args.channel === undefined && context.root)) {
       if (author || since !== undefined)
@@ -1012,7 +1012,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         const event = await tools.event(id);
         root = rootOf(event);
         channel = tag(event, "h") ?? channel;
-        if (event.id !== root) named = event;
+        named = event;
       }
       if (!channel) throw new Error("channel is required here.");
       const sourceRoot = root === context.root ? context.sourceRoot : undefined;
@@ -1043,6 +1043,8 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       ]);
       first = events.find((event) => event.id === root);
       found = events.filter((event) => event.id !== root);
+      // The current thread's root, named as the thread, is not fetched above.
+      if (!named && text(args.thread)) named = first;
       scope = { channel, root };
       more = { thread: root, limit: max };
     } else {
@@ -1073,7 +1075,8 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const last = shown.at(-1);
     const page = first ? [first, ...shown] : shown;
     // A page of a busy thread may hold neither the named reply nor its edit,
-    // as the page's own edit lookup is bounded.
+    // and may miss the named root's edit, as the page's own edit lookup is
+    // bounded.
     const pinned =
       named && before === undefined && !context.sourceRoot
         ? [

@@ -1282,6 +1282,45 @@ it("shows the reply a thread read names, with its author's latest edit, however 
   ]);
 });
 
+it("shows the latest edit of the root a thread read names, however many edits its page has", async () => {
+  const { client } = fake(
+    [
+      event({ id: root, created_at: 100, content: "forget my gym" }),
+      event({
+        id: "3".repeat(64),
+        created_at: 101,
+        content: "busy",
+        tags: [
+          ["h", "chan"],
+          ["e", root, "", "root"],
+        ],
+      }),
+      event({
+        id: "6".repeat(64),
+        kind: 40003,
+        created_at: 110,
+        content: "keep my gym",
+        tags: [
+          ["h", "chan"],
+          ["e", root],
+        ],
+      }),
+    ],
+    {
+      // As when a busy page's edits fill its bounded lookup first.
+      hidden: (filter, item) => item.kind === 40003 && !filter.authors,
+    },
+  );
+  const edited = `${root} from ${alice} edited 1970-01-01T00:01Z at 1970-01-01T00:01Z: keep my gym`;
+  // Named from elsewhere in the channel, and from within its own thread.
+  for (const context of [{ channel: "chan" }, { channel: "chan", root }]) {
+    const text = (await callTool(client, context, "read", {
+      thread: root,
+    })) as string;
+    expect(text.split("\n")[1]).toBe(edited);
+  }
+});
+
 // As a model that fills in every optional field sends it.
 it("reads the current thread when optional fields are blank or 0", async () => {
   const { client } = fake(community);
