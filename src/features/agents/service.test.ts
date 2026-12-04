@@ -32361,46 +32361,62 @@ describe("saved timer occurrences", () => {
     await reopened.ctx.fiber.dispose();
   });
 
-  it("does not resend a timer when a custody scan races compaction", async () => {
-    const files = sharedFiles();
-    const writer = files.open();
-    let scannedBeforeCompaction: Record<string, string> = {};
-    const first = await armed({
-      ...writer,
-      async add(key, value) {
-        const kept = await writer.add(key, value);
-        if (key.startsWith(WAKE_PREFIX) && /:[0-9a-f]{64}$/.test(key))
-          scannedBeforeCompaction = { [key]: kept };
-        return kept;
-      },
-    });
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(first.run).toHaveBeenCalledOnce();
-    expect(Object.keys(scannedBeforeCompaction)).toHaveLength(1);
-    expect(await writer.scan(WAKE_PREFIX)).toEqual({});
-    await first.ctx.fiber.dispose();
-
-    const reader = files.open();
-    const second = await setup({
-      identities: [echo],
-      storage: {
-        ...reader,
-        async scan(prefix) {
-          const saved = await reader.scan(prefix);
-          if (!prefix.startsWith(WAKE_PREFIX)) return saved;
-          const scanned = { ...saved, ...scannedBeforeCompaction };
-          scannedBeforeCompaction = {};
-          return scanned;
+  it.each(["ledger entry", "timer progress"] as const)(
+    "does not resend a timer when a custody scan races compaction (stale %s)",
+    async (stale) => {
+      const files = sharedFiles();
+      const writer = files.open();
+      let scannedBeforeCompaction: Record<string, string> = {};
+      const first = await armed({
+        ...writer,
+        async add(key, value) {
+          const kept = await writer.add(key, value);
+          if (key.startsWith(WAKE_PREFIX) && /:[0-9a-f]{64}$/.test(key))
+            scannedBeforeCompaction = { [key]: kept };
+          return kept;
         },
-      },
-    });
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(second.run).not.toHaveBeenCalled();
-    expect(await reader.scan(WAKE_PREFIX)).toEqual({});
-    await vi.advanceTimersByTimeAsync(55_000);
-    expect(second.run).toHaveBeenCalledOnce();
-    await second.ctx.fiber.dispose();
-  });
+      });
+      const beforeCompletion = files.open();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(first.run).toHaveBeenCalledOnce();
+      expect(Object.keys(scannedBeforeCompaction)).toHaveLength(1);
+      expect(await writer.scan(WAKE_PREFIX)).toEqual({});
+      await first.ctx.fiber.dispose();
+
+      const reader = files.open();
+      let readLedger = false;
+      const second = await setup({
+        identities: [echo],
+        storage: {
+          ...reader,
+          async read(key, options) {
+            if (
+              stale === "timer progress" &&
+              !readLedger &&
+              key.startsWith("buzz.agent.v1:")
+            )
+              return beforeCompletion.get(key);
+            return reader.read(key, options);
+          },
+          async scan(prefix) {
+            const saved = await reader.scan(prefix);
+            if (!prefix.startsWith(WAKE_PREFIX)) return saved;
+            readLedger = true;
+            if (stale === "timer progress") return saved;
+            const scanned = { ...saved, ...scannedBeforeCompaction };
+            scannedBeforeCompaction = {};
+            return scanned;
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(second.run).not.toHaveBeenCalled();
+      expect(await reader.scan(WAKE_PREFIX)).toEqual({});
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(second.run).toHaveBeenCalledOnce();
+      await second.ctx.fiber.dispose();
+    },
+  );
 
   it.each([false, true])(
     "does not replay a compacted timer after a delayed revision (write result lost: %s)",

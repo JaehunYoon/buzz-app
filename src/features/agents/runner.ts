@@ -3984,10 +3984,12 @@ export class AgentRunners {
    * unfinished is shown as such, and one never handed over is sent. */
   private async recoverWakes(runner: Runner, discover: boolean) {
     const { wakes } = this.host;
-    if (!discover) await this.host.refreshTimerRecord(runner.key);
     const entries = await (discover
       ? wakes.discover(runner.key)
       : wakes.load(runner.key));
+    // If the previous holder compacted a timer before the scan saw it,
+    // its saved progress is now the only record of that occurrence.
+    if (!discover) await this.host.refreshTimerRecord(runner.key);
     if (!entries.length && discover) return;
     for (const entry of entries) {
       await this.host.changed(runner.key);
