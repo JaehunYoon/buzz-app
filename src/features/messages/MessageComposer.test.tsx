@@ -2092,6 +2092,9 @@ async function mountUploadComposer(
     /** People the relay's roster shows in the Solo chats it made, besides the
      * viewer and the agents, as of each read. */
     soloReaders?: () => readonly string[];
+    /** Whether the relay has opened the Solo chats it made to everyone, as of
+     * each read: their signed metadata then drops `private`. */
+    soloOpened?: () => boolean;
   } = {},
 ) {
   vi.stubGlobal(
@@ -2168,14 +2171,15 @@ async function mountUploadComposer(
                 signed(relay, {
                   kind: 39000,
                   content: "",
-                  created_at: 1700000001,
+                  // Metadata that changed is a newer one.
+                  created_at: 1700000001 + (options.soloOpened?.() ? 1 : 0),
                   tags: [
                     ["d", id],
                     [
                       "name",
                       create.tags.find(([t]) => t === "name")?.[1] ?? "",
                     ],
-                    ["private"],
+                    ...(options.soloOpened?.() ? [] : [["private"]]),
                     ["t", "stream"],
                     ...create.tags.filter(([tag]) => tag === "t"),
                     ["P", create.pubkey],
@@ -3979,33 +3983,42 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(posted[0]?.content).toContain("are we still on for Thursday?");
   });
 
-  it("won't publish a question a gate kept once its Solo chat has another reader", async () => {
-    const kept: OutgoingMessage[] = [];
-    let from: RelaySession | undefined;
-    const readers: string[] = [];
-    const w = await mountViewingOnlyHoney({
-      soloReaders: () => readers,
-      gates: [
-        gate((message, session) => {
-          kept.push(message);
-          from = session;
-          return true;
-        }),
-      ],
-    });
-    await w.ask("are we still on for Thursday?");
-    await waitFor(() => expect(kept).toHaveLength(1));
-    await waitFor(() => expect(created(w)).toBe(1));
-    const message = kept[0] as OutgoingMessage;
-    const session = from as RelaySession;
-    // Someone joins the chat while the plugin holds the question.
-    readers.push(keypair().pubkey);
-    await expect(publishOutgoing(session, message)).rejects.toThrow(
-      /no longer private/,
-    );
-    await act(async () => {});
-    expect(questions(w)).toEqual([]);
-  });
+  it.each([
+    { change: "another reader", reader: true },
+    { change: "been opened to everyone, with the same roster", reader: false },
+  ])(
+    "won't publish a question a gate kept once its Solo chat has $change",
+    async ({ reader }) => {
+      const kept: OutgoingMessage[] = [];
+      let from: RelaySession | undefined;
+      const readers: string[] = [];
+      let opened = false;
+      const w = await mountViewingOnlyHoney({
+        soloReaders: () => readers,
+        soloOpened: () => opened,
+        gates: [
+          gate((message, session) => {
+            kept.push(message);
+            from = session;
+            return true;
+          }),
+        ],
+      });
+      await w.ask("are we still on for Thursday?");
+      await waitFor(() => expect(kept).toHaveLength(1));
+      await waitFor(() => expect(created(w)).toBe(1));
+      const message = kept[0] as OutgoingMessage;
+      const session = from as RelaySession;
+      // The chat changes while the plugin holds the question.
+      if (reader) readers.push(keypair().pubkey);
+      else opened = true;
+      await expect(publishOutgoing(session, message)).rejects.toThrow(
+        /no longer private/,
+      );
+      await act(async () => {});
+      expect(questions(w)).toEqual([]);
+    },
+  );
 
   it("makes the chat before asking a gate, and gives the question back to the draft when the gate refuses it", async () => {
     const hold = vi.fn<SendGate["hold"]>(() => ({
@@ -4364,25 +4377,43 @@ it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says 
   await waitFor(() => expect(asked()).toBe(before + 1));
 });
 
-it("asks in a new chat when the relay's roster shows the earlier one has another reader, though this device hadn't heard", async () => {
-  const readers: string[] = [];
-  const w = await mountViewingOnlyHoney({ soloReaders: () => readers });
-  await w.ask("Q1 first question");
-  await screen.findByText("Asked Honey in your Solo chat from #General.");
-  expect(soloChatsCreated(w)).toBe(1);
-  // Someone joins that chat; this device's roster doesn't show it yet.
-  readers.push(keypair().pubkey);
-  await w.ask("Q2 second question");
-  await waitFor(() => expect(soloChatsCreated(w)).toBe(2));
-  const chatOf = (text: string) =>
-    w.h.publish.mock.calls
-      .map(([event]) => event)
-      .find((event) => event.kind === 9 && event.content.startsWith(text))
-      ?.tags.find(([t]) => t === "h")?.[1];
-  await waitFor(() => expect(chatOf("Q2")).toBeDefined());
-  // The private question never went where the new reader would read it.
-  expect(chatOf("Q2")).not.toBe(chatOf("Q1"));
-});
+it.each([
+  {
+    change: "roster shows the earlier one has another reader",
+    reader: true,
+  },
+  {
+    change: "metadata shows the earlier one is open to everyone",
+    reader: false,
+  },
+])(
+  "asks in a new chat when the relay's $change, though this device hadn't heard",
+  async ({ reader }) => {
+    const readers: string[] = [];
+    let opened = false;
+    const w = await mountViewingOnlyHoney({
+      soloReaders: () => readers,
+      soloOpened: () => opened,
+    });
+    await w.ask("Q1 first question");
+    await screen.findByText("Asked Honey in your Solo chat from #General.");
+    expect(soloChatsCreated(w)).toBe(1);
+    // The chat changes who can read it; this device's copy doesn't show it
+    // yet. Opened to everyone, its roster is still the same two people.
+    if (reader) readers.push(keypair().pubkey);
+    else opened = true;
+    await w.ask("Q2 second question");
+    await waitFor(() => expect(soloChatsCreated(w)).toBe(2));
+    const chatOf = (text: string) =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .find((event) => event.kind === 9 && event.content.startsWith(text))
+        ?.tags.find(([t]) => t === "h")?.[1];
+    await waitFor(() => expect(chatOf("Q2")).toBeDefined());
+    // The private question never went where the new reader would read it.
+    expect(chatOf("Q2")).not.toBe(chatOf("Q1"));
+  },
+);
 
 describe("a Solo question the relay refused to start a chat for", () => {
   const refusing = () => {

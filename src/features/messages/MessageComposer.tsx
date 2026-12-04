@@ -4114,7 +4114,9 @@ function Composer({
               // to askInSolo, which asks to wait.
               const known = soloAskChat(relaySession, agent.pubkey, channelId);
               if (known && !relaySession.channelWrites.starting(known.id))
-                await relaySession.channelWrites.refreshMembership(known.id);
+                await relaySession.channelWrites.refreshMembership(known.id, {
+                  metadata: true,
+                });
               // The ordinary send's final checks: a draft another window
               // replaced while the dialog was open is never asked.
               attempt.signal.throwIfAborted();

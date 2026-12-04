@@ -321,7 +321,10 @@ export function createChannelWrites(
     if (!settled) channels.refreshList?.({ consistency: "strong" });
     await wait;
   }
-  async function refreshMembership(id: string) {
+  async function refreshMembership(
+    id: string,
+    options: { metadata?: boolean } = {},
+  ) {
     if (signal.aborted || (!outbox?.supports(9007) && !outbox?.supports(9000)))
       throw new Error("Channel membership is unavailable.");
     if (!relayAuthor) throw new Error("Channel membership is unavailable.");
@@ -336,19 +339,36 @@ export function createChannelWrites(
           limit: 1,
           consistency: "strong",
         },
+        // Who can read a chat is its roster and its visibility, which the
+        // relay signs apart: a roster that did not change says nothing of the
+        // chat having been opened to everyone.
+        ...(options.metadata
+          ? [
+              {
+                kinds: [39000],
+                authors: [relayAuthor],
+                "#d": [id],
+                limit: 1,
+                consistency: "strong" as const,
+              },
+            ]
+          : []),
       ],
       { signal, fresh: true, priority: "foreground" },
     );
     const channel =
       channels.list().channels.find((item) => item.id === id) ??
       channels.get?.(id);
-    if (
-      !events.some(
+    const signedBy = (kind: number) =>
+      events.some(
         (event) =>
-          event.kind === 39002 &&
+          event.kind === kind &&
           event.pubkey === relayAuthor &&
           event.tags.some(([name, value]) => name === "d" && value === id),
-      ) ||
+      );
+    if (
+      !signedBy(39002) ||
+      (options.metadata && !signedBy(39000)) ||
       !channel?.members ||
       channel.archived
     )

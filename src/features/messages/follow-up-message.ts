@@ -31,8 +31,11 @@ export function followUpMessage(
           message.forward,
           new AbortController().signal,
         );
+      // A Solo ask also needs the chat's visibility, signed apart from its
+      // roster: an unchanged two-person roster does not say it is still private.
       const channel = await session.channelWrites.refreshMembership(
         message.channelId,
+        message.soloAsk ? { metadata: true } : undefined,
       );
       if (message.recipients.some((key) => !channel.members?.includes(key)))
         throw new Error(

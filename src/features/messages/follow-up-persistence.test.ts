@@ -147,7 +147,16 @@ function fixture(
   let rosterStatus = "ready";
   let channelVisible = true;
   const channelListeners = new Set<() => void>();
-  const refresh = vi.fn(async () => channel);
+  // The relay has opened the chat to everyone, which only its signed metadata
+  // says: a roster read alone shows the same two people.
+  let opened = false;
+  const refresh = vi.fn(
+    async (_id?: string, options?: { metadata?: boolean }) => {
+      if (opened && options?.metadata)
+        channel = { ...channel, visibility: "open" };
+      return channel;
+    },
+  );
   const messages = createMessages(
     owner.outbox,
     viewer,
@@ -266,6 +275,11 @@ function fixture(
      * becomes Viewing only. */
     change(roster: Record<string, unknown>) {
       channel = { ...channel, ...roster };
+    },
+    /** The relay opens the chat to everyone; this device hears only when it
+     * reads the chat's metadata. */
+    open() {
+      opened = true;
     },
     enqueue(value = message, saved = true) {
       queue.submit({
@@ -443,10 +457,21 @@ it("holds a queued Solo ask back, with its question kept, while its chat is shar
     expect(h.queue.snapshot()[0]?.error).toContain("can no longer reply"),
   );
   expect(h.send).not.toHaveBeenCalled();
+  // Or the relay opened it to everyone, with the same two-person roster.
+  h.change({ guests: undefined });
+  h.open();
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toContain("no longer private"),
+  );
+  expect(h.send).not.toHaveBeenCalled();
   // The question is still there to retry.
   expect(h.queue.snapshot()).toHaveLength(1);
-  // The roster is as it was asked for: the same question goes out, once.
-  h.change({ guests: undefined });
+});
+
+it("sends a queued Solo ask, once, when its chat is still private to the two of them", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, soloAsk: { agent } }, false);
   h.queue.sendNow(id);
   await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
 });

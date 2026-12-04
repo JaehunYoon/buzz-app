@@ -73,12 +73,14 @@ export async function publishOutgoing(
   message: OutgoingMessage,
 ) {
   // A held Solo ask is published later, by a plugin, possibly after its chat
-  // opened up to someone else: the roster is read again first.
+  // opened up to someone else: the roster and the chat's visibility are read
+  // again first.
   if (message.soloAsk) {
     const agent = message.soloAsk.agent;
     if (typeof agent !== "string") throw new Error("This message is invalid.");
     const chat = await session.channelWrites.refreshMembership(
       message.channelId,
+      { metadata: true },
     );
     const blocked = soloAskBlocked(session, chat, agent);
     if (blocked) throw new Error(blocked);
