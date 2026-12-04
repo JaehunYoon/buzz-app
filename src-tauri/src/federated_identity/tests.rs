@@ -2043,7 +2043,9 @@ async fn each_sign_out_is_remembered_across_a_restart_until_erased() {
 
 /// An ending says what is known about it: a session past its lifetime has
 /// expired even when the server was never asked, and a record found
-/// already marked for removal ended some way this copy didn't see.
+/// already marked for removal ended some way this copy didn't see. An
+/// ending this copy saw is recorded once, even when its record's first
+/// removal fails.
 #[tokio::test]
 async fn each_ending_says_only_what_is_known_about_it() {
     let reasons = |host: &FederatedIdentity| {
@@ -2053,20 +2055,40 @@ async fn each_ending_says_only_what_is_known_about_it() {
             .map(|ending| ending.reason)
             .collect::<Vec<_>>()
     };
-    let mut expired = record();
-    let session = Arc::get_mut(&mut expired).unwrap();
-    session.record.expires_at = "2000-01-01T00:00:00Z".into();
-    session.raw = Zeroizing::new(serde_json::to_vec(&session.record).unwrap());
-    let owner = host(Arc::new(Memory::default()));
-    let revision = {
+    let expired = || {
+        let mut expired = record();
+        let session = Arc::get_mut(&mut expired).unwrap();
+        session.record.expires_at = "2000-01-01T00:00:00Z".into();
+        session.raw = Zeroizing::new(serde_json::to_vec(&session.record).unwrap());
+        expired
+    };
+    let signed_in = |owner: &FederatedIdentity, session| {
         let mut state = owner.state();
         state.restored = true;
-        state.session = Some(expired);
+        state.session = Some(session);
         state.snapshot.status = Status::SignedIn;
         state.snapshot.revision.clone()
     };
+    let owner = host(Arc::new(Memory::default()));
+    let revision = signed_in(&owner, expired());
     // A granted call got 401; the check finds the lifetime over locally.
     owner.recheck(&revision).await;
+    assert_eq!(reasons(&owner), [endings::Reason::Expired]);
+    // The record's first removal finds storage busy and keeps its refusal
+    // mark. Removing it on the next restore is the same ending.
+    let store = Arc::new(Memory::default());
+    let session = expired();
+    *store.raw.lock().unwrap() = Some(session.raw.clone());
+    store.busy.store(true, Ordering::SeqCst);
+    let owner = host(store.clone());
+    let revision = signed_in(&owner, session);
+    owner.recheck(&revision).await;
+    assert!(owner.snapshot().cleanup);
+    assert!(store.refusal.lock().unwrap().is_some());
+    store.busy.store(false, Ordering::SeqCst);
+    owner.state().restored = false;
+    assert!(owner.restore().await.status == Status::SignedOut);
+    assert!(store.raw.lock().unwrap().is_none());
     assert_eq!(reasons(&owner), [endings::Reason::Expired]);
     // Another copy (or this one, before a restart) began removing it.
     let store = Arc::new(Memory::default());

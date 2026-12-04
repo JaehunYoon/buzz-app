@@ -1098,7 +1098,8 @@ impl FederatedIdentity {
                     .await
                     .inspect_err(|_| gone = true)?;
                 gone = cleanup.is_none();
-                if gone {
+                // An end this copy saw was recorded when it happened.
+                if gone && !ended {
                     reason = Some(endings::Reason::AlreadyEnded);
                 }
                 return Ok(None);
