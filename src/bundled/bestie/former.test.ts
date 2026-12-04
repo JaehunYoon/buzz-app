@@ -6,8 +6,7 @@ import type { RelayData, RelaySnapshot } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { chooseDefaultAgent } from "../../features/solo/default-agent";
 import { dream, memory, notes, selfReview, withFeature } from "./features";
-import { instructionsOf, queuedSave } from "./save";
-import { v1CheckIn } from "./test-helpers";
+import { v1CheckIn, v1Lessons, v1SelfReviewSteps } from "./test-helpers";
 import {
   formerWithSettings,
   rememberNewBestie,
@@ -99,9 +98,7 @@ function community(channels: readonly ChannelSummary[] = [], account = true) {
   };
 }
 
-/** `running` are the agents' memberships in other connected communities,
- * `offline` those in communities not connected here. */
-function host(list: Agent[], running: Agent[] = [], offline: Agent[] = []) {
+function host(list: Agent[], running: Agent[] = []) {
   let agents = list;
   const listeners = new Set<() => void>();
   const save = vi.fn<Agents["save"]>(async (key, change) => {
@@ -132,27 +129,12 @@ function host(list: Agent[], running: Agent[] = [], offline: Agent[] = []) {
     agents: {
       save,
       types: () => [{ key: "test/echo", adopt: () => ({}) }],
-      snapshot: () => ({
-        status: "ready",
-        agents,
-        running: [...agents, ...running],
-      }),
-      memberships: (pubkey: string) => [
-        ...[...agents, ...running]
-          .filter((each) => each.pubkey === pubkey)
-          .map(({ key, relay }) => ({ key, origin: relay, connected: true })),
-        ...offline
-          .filter((each) => each.pubkey === pubkey)
-          .map(({ key, relay }) => ({ key, origin: relay, connected: false })),
-      ],
+      snapshot: () => ({ agents, running: [...agents, ...running] }),
       subscribe: (listener: () => void) => {
         listeners.add(listener);
         return () => void listeners.delete(listener);
       },
-    } as unknown as Pick<
-      Agents,
-      "save" | "types" | "snapshot" | "subscribe" | "memberships"
-    >,
+    } as unknown as Pick<Agents, "save" | "types" | "snapshot" | "subscribe">,
   };
 }
 
@@ -209,154 +191,6 @@ it("stops a former Bestie's Hourly notes and Nightly review, one save each, and 
   ]);
   // No section was there to take out, so its instructions are never saved.
   expect(save.mock.calls.some(([, change]) => change.config)).toBe(false);
-  stop();
-});
-
-/** Self-review on: its Lessons section, an Interest and a timer. */
-const reviewing = withFeature(remembering, selfReview, true);
-const SELF_REVIEW = {
-  "interest/bestie-self-review": { value: { type: "interest" } },
-  "watch/bestie-self-review": { value: { type: "timer", channel: DM } },
-};
-const SELF_REVIEW_OFF = {
-  "interest/bestie-self-review": null,
-  "watch/bestie-self-review": null,
-};
-
-it("stops a former Bestie's Self-review, taking its Lessons section out of the instructions and leaving its memory", async () => {
-  const { relay, settle } = community();
-  const dora = agent("d", reviewing, SELF_REVIEW);
-  const { agents, save, notify } = host([dora, bea]);
-  const stop = stopFormerCheckIns(relay, agents);
-  await settle(bea.pubkey);
-  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-  expect(save.mock.calls).toEqual([
-    [dora.key, { attention: SELF_REVIEW_OFF }],
-    [dora.key, { config: { instructions: remembering } }],
-  ]);
-  // Once stopped there is nothing more to do.
-  save.mockClear();
-  notify();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(save).not.toHaveBeenCalled();
-  stop();
-});
-
-it("stops a former Bestie's Self-review in the last community that uses it, its Lessons section too, while another is connected and off", async () => {
-  const { relay, settle } = community();
-  const dora = agent("d", reviewing, SELF_REVIEW);
-  const elsewhere = {
-    ...dora,
-    key: "e".repeat(64),
-    relay: "wss://other.example",
-    attention: {},
-  } as Agent;
-  const { agents, save } = host([dora, bea], [elsewhere]);
-  const stop = stopFormerCheckIns(relay, agents);
-  await settle(bea.pubkey);
-  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-  expect(save.mock.calls).toEqual([
-    [dora.key, { attention: SELF_REVIEW_OFF }],
-    [dora.key, { config: { instructions: remembering } }],
-  ]);
-  stop();
-});
-
-it("waits for a Bestie tab's save of the agent in another community, and stops Self-review from where it left the agent", async () => {
-  const { relay, settle } = community();
-  const dora = agent("d", reviewing, SELF_REVIEW);
-  const elsewhere = {
-    ...dora,
-    key: "e".repeat(64),
-    relay: "wss://other.example",
-    attention: {},
-  } as Agent;
-  const running = [elsewhere];
-  const { agents, save } = host([dora, bea], running);
-  // Self-review turning on in the other community, from its tab: its save
-  // holds while the former Bestie's is due.
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const on = queuedSave(agents, elsewhere, async () => {
-    await held;
-    running[0] = { ...elsewhere, attention: SELF_REVIEW } as unknown as Agent;
-  });
-  const stop = stopFormerCheckIns(relay, agents);
-  await settle(bea.pubkey);
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(save).not.toHaveBeenCalled();
-  release();
-  await on;
-  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  // The other community uses the Lessons section now: only the timer goes.
-  expect(save.mock.calls).toEqual([[dora.key, { attention: SELF_REVIEW_OFF }]]);
-  expect(instructionsOf(agents.snapshot().agents[0] as Agent)).toBe(reviewing);
-  stop();
-});
-
-it("stops only Self-review's timer while another community uses its Lessons section, and takes the section once that one turns it off", async () => {
-  const { relay, settle } = community();
-  const dora = agent("d", reviewing, SELF_REVIEW);
-  const elsewhere = {
-    ...dora,
-    key: "e".repeat(64),
-    relay: "wss://other.example",
-  } as Agent;
-  const running = [elsewhere];
-  const { agents, save, notify } = host([dora, bea], running);
-  const stop = stopFormerCheckIns(relay, agents);
-  await settle(bea.pubkey);
-  await vi.waitFor(() => expect(save).toHaveBeenCalled());
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(save.mock.calls).toEqual([[dora.key, { attention: SELF_REVIEW_OFF }]]);
-  expect(instructionsOf(agents.snapshot().agents[0] as Agent)).toBe(reviewing);
-  // The section left behind isn't tried again until something changes.
-  save.mockClear();
-  notify();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(save).not.toHaveBeenCalled();
-  // Only the other community changes: it turns Self-review off.
-  running.splice(0, 1, { ...elsewhere, attention: {} } as Agent);
-  notify();
-  await vi.waitFor(() =>
-    expect(save.mock.calls).toEqual([
-      [dora.key, { config: { instructions: remembering } }],
-    ]),
-  );
-  stop();
-});
-
-it("keeps the Lessons section of a former Bestie while its other community isn't connected, and takes it once that one connects with Self-review off", async () => {
-  const { relay, settle } = community();
-  const dora = agent("d", reviewing, SELF_REVIEW);
-  const away = {
-    ...dora,
-    key: "e".repeat(64),
-    relay: "wss://other.example",
-    attention: {},
-  } as Agent;
-  const running: Agent[] = [];
-  const offline = [away];
-  const { agents, save, notify } = host([dora, bea], running, offline);
-  const stop = stopFormerCheckIns(relay, agents);
-  await settle(bea.pubkey);
-  await vi.waitFor(() => expect(save).toHaveBeenCalled());
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(save.mock.calls).toEqual([[dora.key, { attention: SELF_REVIEW_OFF }]]);
-  expect(instructionsOf(agents.snapshot().agents[0] as Agent)).toBe(reviewing);
-  // It connects, and its Attention reads Self-review off.
-  save.mockClear();
-  offline.splice(0, 1);
-  running.push(away);
-  notify();
-  await vi.waitFor(() =>
-    expect(save.mock.calls).toEqual([
-      [dora.key, { config: { instructions: remembering } }],
-    ]),
-  );
   stop();
 });
 
@@ -496,6 +330,85 @@ it("upgrades the Bestie's stock version 2 Remembers you without a check-in, and 
     expect(save.mock.calls.map(([, change]) => change)).toEqual(
       upgraded ? [{ config: { instructions: upgraded } }] : [],
     );
+    stop();
+  }
+});
+
+const lessonsStock = withFeature(remembering, v1Lessons, true);
+const lessonsEdited = lessonsStock.replace(
+  "Outside your DM with the owner",
+  "Never quote a lesson. Outside your DM with the owner",
+);
+const selfReviewing = (instructions: string) => ({
+  "interest/bestie-self-review": {
+    value: { type: "interest", instructions, paused: true },
+  },
+  "watch/bestie-self-review": { value: { type: "timer", channel: DM } },
+});
+
+it("stops a former Bestie's Self-review, its Interest and timer alone, and leaves its memory and an earlier build's Lessons section, edited or not", async () => {
+  for (const instructions of [remembering, lessonsStock, lessonsEdited]) {
+    const { relay, settle } = community();
+    const dora = agent(
+      "d",
+      instructions,
+      selfReviewing(selfReview.timer?.interest ?? ""),
+    );
+    const { agents, save, notify } = host([dora, bea]);
+    const stop = stopFormerCheckIns(relay, agents);
+    await settle(bea.pubkey);
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls).toEqual([
+      [
+        dora.key,
+        {
+          attention: {
+            "interest/bestie-self-review": null,
+            "watch/bestie-self-review": null,
+          },
+        },
+      ],
+    ]);
+    // Once stopped there is nothing more to do.
+    save.mockClear();
+    notify();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).not.toHaveBeenCalled();
+    stop();
+  }
+});
+
+it("upgrades the Bestie's Self-review of an earlier build: stock steps become today's, paused as they were, and a stock Lessons section goes; edited ones stay", async () => {
+  const today = selfReview.timer?.interest ?? "";
+  for (const [instructions, steps, saves] of [
+    [
+      lessonsStock,
+      v1SelfReviewSteps,
+      [
+        {
+          attention: {
+            "interest/bestie-self-review": {
+              type: "interest",
+              instructions: today,
+              paused: true,
+            },
+          },
+        },
+        { config: { instructions: remembering } },
+      ],
+    ],
+    [lessonsEdited, `${v1SelfReviewSteps}\n9. Mine.`, []],
+    [remembering, today, []],
+  ] as const) {
+    const { relay, settle } = community();
+    const bestie = agent("a", instructions, selfReviewing(steps));
+    const { agents, save } = host([bestie, bea]);
+    const stop = stopFormerCheckIns(relay, agents);
+    await settle(bestie.pubkey);
+    if (saves.length)
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(saves.length));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save.mock.calls.map(([, change]) => change)).toEqual(saves);
     stop();
   }
 });

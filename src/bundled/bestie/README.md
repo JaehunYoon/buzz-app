@@ -145,9 +145,8 @@ create is not set up yet.
 **Check-ins** need Remembers you, and turning memory off turns them off too.
 There are three, each its own switch, and none needs another. A check-in is
 an Attention Interest, whose instructions hold its steps, and a timer that
-wakes Bestie in your DM with it. A chat turn doesn't carry the steps: only
-Self-review adds to the instructions every turn carries, a short section that
-says where its lessons are. The Watching tab shows the
+wakes Bestie in your DM with it. It adds nothing to the instructions every turn
+carries, so a chat turn doesn't carry the steps. The Watching tab shows the
 timers. Off removes the Interest and the timer. It reads as on only while both
 are there.
 
@@ -172,37 +171,34 @@ are there.
   mistakes it repeats. A lesson needs two distinct incidents, each a
   correction from you or a failure Bestie saw in its own work; anyone else's
   report stays on its watch list as theirs and never counts. It adds or
-  changes at most three a night and keeps at most six, in `mem/lessons`
-  (2,000 bytes), with a capped read (20 calls, about 60 KB) of a window from
-  its cursor of at most 48 hours. What the cap leaves out is named, not read
-  later. Its section, `<!-- buzz:bestie/improve.daily v1 -->`, has every turn
-  read the lessons before work like theirs. It never changes core or the
-  instructions: a lesson broken twice becomes a proposal, which Bestie may
-  raise once in your DM: it records the ask first, against your message, and
-  asks only if its own save worked and a fresh read then shows that record,
-  so a repeat delivery, a failed save, one that lost to another delivery's
-  identical save, or a save it can't read back never asks. It applies only if you approve its exact text. It
-  never sends a message. It never changes Nightly review's steps, edited or
-  not: its section tells every turn, the review's too, to leave `mem/lessons`
-  and its sections of the notes alone, and to keep lessons about how Bestie
-  works out of `mem/memory`. An agent in several communities shares one set of
-  instructions, but each community has its own Interest and timer. So Off,
-  **Remove**, turning Remembers you off (which turns Self-review off too) and
-  stopping a former Bestie take the section out only in the last community that
-  uses it: one where every other community of the agent on this device is
-  connected, read, and has neither its Interest nor its timer. Otherwise the
-  section stays, and only this community's Interest and timer go. A community
-  that isn't connected counts as using it, as do this device's agents before
-  they are read. The check runs once this community's Attention is saved, just
-  before the instructions are. The tabs and the former Bestie stop save each
-  agent's Bestie features one at a time on this device, in any community, each
-  from the agent as it is when its turn comes, through both its writes and any
-  undo. So an On in another community waits for an Off here, and adds the
-  section back if the Off took it; a save that failed doesn't hold up the
-  next. In another community, a section that one still uses isn't shown as
-  partly saved. A former Bestie's section that was kept is tried again when
-  only another community changes: once that community turns Self-review off, or
-  connects with it off, the section goes.
+  changes at most three a night and keeps at most six, with a capped read (20
+  calls, about 60 KB) of a window from its cursor of at most 48 hours. What
+  the cap leaves out is named in the run's receipt, not read later. All it
+  keeps, lessons, watch list, cursor, receipts and at most one suggested
+  change, is in `mem/lessons` (2,000 bytes); it writes nothing to the day's
+  notes, so Nightly review's steps need nothing from it. While `mem/lessons`
+  exists, each review makes sure that community's `core`, which every turn
+  there carries, has one line linking it and saying when to read the
+  lessons: before retrying something that failed, and before work like
+  something you corrected. It adds the line only when no line of `core` links
+  `mem/lessons`, after a new record is saved and, for an existing one, before
+  a quiet review stops, and keeps the rest of `core` as it is. If an edit of
+  yours saves first, the lessons stay and a later review adds the line. It never changes a standing rule itself: a lesson broken
+  twice more becomes a suggestion, which Bestie raises once in your private DM
+  in an ordinary reply, after checking that conversation for whether it was
+  discussed, and applies only if you agree. Off removes the Interest and the
+  timer only, so what it learned stays.
+
+  Builds of #3674 before it kept its link in `core` added a Lessons section,
+  `<!-- buzz:bestie/improve.daily v1 -->`, to the instructions every community
+  shares, and saved steps that wrote to the day's notes. Self-review's id is
+  now `review.daily`, so its switch, turning Remembers you off and stopping a
+  former Bestie never touch that section. For the Bestie, the upgrade that
+  brings a stock Remembers you up to date also takes a section away whose text
+  is still as one of those builds added it, and gives a Self-review Interest
+  whose steps are still as one of them saved it today's steps, paused if it
+  was. It knows those texts by fingerprints (`RETIRED`, and the timer's
+  `earlier`); a section or steps you edited are yours and stay.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin
 doesn't call `controlAttention()`, so turning Watching off still turns

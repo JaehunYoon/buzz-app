@@ -6,18 +6,29 @@ import {
 } from "../../features/agents/attention";
 import type { Agent, AgentChange, Agents } from "../../features/agents/service";
 import { type AgentRecord, setAttention } from "../../features/agents/store";
-import { dream, memory, notes, selfReview, withFeature } from "./features";
+import {
+  dream,
+  LESSONS_LINK,
+  memory,
+  notes,
+  selfReview,
+  withFeature,
+} from "./features";
 import {
   cannotEdit,
   featureOn,
   featurePresent,
-  instructionsOf,
-  queuedSave,
   replaceCheckIn,
   saveFeature,
-  sectionUsedElsewhere,
+  upgradedInstructions,
+  upgradedInterests,
 } from "./save";
-import { v1CheckIn, v1Memory } from "./test-helpers";
+import {
+  v1CheckIn,
+  v1Lessons,
+  v1Memory,
+  v1SelfReviewSteps,
+} from "./test-helpers";
 
 afterEach(() => vi.useRealTimers());
 
@@ -225,7 +236,7 @@ it("turns Nightly review on and off without Hourly notes, and memory off takes b
   expect(save.mock.calls[1]?.[1].config).toEqual({ instructions: "Be brief." });
 });
 
-it("turns Self-review on as its section, an Interest and a timer at 04:00, and never writes Nightly review's Interest", async () => {
+it("turns Self-review on as an Interest and a timer at 04:00 alone, never writing the instructions or Nightly review's Interest", async () => {
   vi.useFakeTimers({ now: new Date(2026, 10, 12, 14, 30) });
   const save = vi.fn<Agents["save"]>(async () => {});
   const agents = { save, types: () => [] };
@@ -235,6 +246,7 @@ it("turns Self-review on as its section, an Interest and a timer at 04:00, and n
         "interest/bestie-dream": { type: "interest", ...interest },
         "watch/bestie-dream": { type: "timer", channel: DM, enabled: true },
       }),
+      `${remembering}\nAlso answer in French.`,
     );
   const stock = dream.timer?.interest ?? "";
   // Nightly review's Interest as an owner may have it saved: this build's
@@ -255,11 +267,10 @@ it("turns Self-review on as its section, an Interest and a timer at 04:00, and n
     await saveFeature(agents, nightly(interest), selfReview, true, {
       channel: DM,
     });
-    const [[, timers], [, section]] = save.mock.calls as [
-      [string, AgentChange],
-      [string, AgentChange],
-    ];
-    // Only its own Interest and timer: Nightly review's stays as saved.
+    // One Attention change, its own Interest and timer: no instructions.
+    expect(save, name).toHaveBeenCalledTimes(1);
+    const [[, timers]] = save.mock.calls as [[string, AgentChange]];
+    expect(Object.keys(timers), name).toEqual(["attention"]);
     expect(Object.keys(timers.attention ?? {}), name).toEqual([
       "interest/bestie-self-review",
       "watch/bestie-self-review",
@@ -279,17 +290,14 @@ it("turns Self-review on as its section, an Interest and a timer at 04:00, and n
     expect(new Date(timer.armed_at * 1000).getHours()).toBe(4);
     for (const [slug, value] of Object.entries(timers.attention ?? {}))
       expect(validateObject(slug, value)).toBeUndefined();
-    // Every turn carries its section, after memory's.
-    expect(section.config).toEqual({
-      instructions: withFeature(remembering, selfReview, true),
-    });
   }
+  expect(selfReview.text).toBeUndefined();
 
-  // Off removes its section, Interest and timer, and leaves Nightly review;
-  // memory off takes it too.
+  // Off removes only its Interest and timer, and leaves Nightly review and
+  // the instructions; memory off takes it too, and only memory's section.
   const on = ada(
     held({ ...attentionOf(selfReview), ...attentionOf(dream) }),
-    withFeature(remembering, selfReview, true),
+    `${remembering}\nAlso answer in French.`,
   );
   expect(featureOn(on, selfReview)).toBe(true);
   for (const feature of [selfReview, memory]) {
@@ -303,129 +311,188 @@ it("turns Self-review on as its section, an Interest and a timer at 04:00, and n
       ]),
     );
     expect(removed.includes("interest/bestie-dream")).toBe(feature === memory);
-    expect(save.mock.calls[1]?.[1].config).toEqual({
-      instructions: feature === memory ? "Be brief." : remembering,
-    });
+    expect(save.mock.calls.slice(1).map(([, change]) => change.config)).toEqual(
+      feature === memory
+        ? [{ instructions: "Be brief.\n\nAlso answer in French." }]
+        : [],
+    );
   }
 });
 
-it("reads Self-review's shared section as the last one's only when every other community of the agent is read and has none of it", () => {
-  const here = {
-    key: "a".repeat(64),
-    pubkey: "a".repeat(64),
-    attention: {},
-  } as unknown as Agent;
-  const there = (attention: Record<string, unknown>) =>
-    ({
-      key: "c".repeat(64),
-      pubkey: here.pubkey,
-      attention,
-    }) as unknown as Agent;
-  const timer = { "watch/bestie-self-review": { value: { type: "timer" } } };
-  const interest = { "interest/bestie-self-review": { value: {} } };
-  type Member = { key: string; connected: boolean; deleting?: true };
-  const agents = (
-    running: Agent[],
-    members: Member[],
-    status: "ready" | "loading" | "error" = "ready",
-  ) =>
-    ({
-      snapshot: () => ({ status, running }),
-      memberships: () => members,
-    }) as unknown as Pick<Agents, "snapshot" | "memberships">;
-  const a = { key: here.key, connected: true };
-  const c = { key: "c".repeat(64), connected: true };
-  const used = (running: Agent[], members: Member[], status?: "loading") =>
-    sectionUsedElsewhere(here, selfReview, agents(running, members, status));
-  // Only this community, or another read with none of it: the last one.
-  expect(used([here], [a])).toBe(false);
-  expect(used([here, there({})], [a, c])).toBe(false);
-  // Another community with its timer or its Interest uses it.
-  expect(used([here, there(timer)], [a, c])).toBe(true);
-  expect(used([here, there(interest)], [a, c])).toBe(true);
-  // Another community not connected, or connected but not read yet: unknown.
-  expect(used([here], [a, { ...c, connected: false }])).toBe(true);
-  expect(used([here], [a, c])).toBe(true);
-  // One whose Delete or Remove started uses nothing.
-  expect(used([here], [a, { ...c, connected: false, deleting: true }])).toBe(
-    false,
-  );
-  // This device's agents not read yet, or unreadable.
-  expect(used([], [], "loading")).toBe(true);
-  expect(sectionUsedElsewhere(here, selfReview, agents([], [], "error"))).toBe(
-    true,
-  );
-  // Memory has no timer, and Nightly review no section.
-  for (const feature of [memory, dream])
-    expect(
-      sectionUsedElsewhere(here, feature, agents([here, there(timer)], [a, c])),
-    ).toBe(false);
-});
-
-it("leaves each section another community uses, Self-review's when Remembers you is turned off too, asking only once Attention is saved", async () => {
-  const order: string[] = [];
-  const save = vi.fn<Agents["save"]>(async (_key, change) => {
-    order.push(change.attention ? "attention" : "instructions");
-  });
-  const agents = { save, types: () => [] };
-  const remembering = withFeature("Be brief.", memory, true);
-  const instructions = withFeature(remembering, selfReview, true);
-  const agent = {
-    key: "a".repeat(64),
-    attention: {
-      "interest/bestie-self-review": { value: { type: "interest" } },
-      "watch/bestie-self-review": { value: { type: "timer" } },
+it("refuses to turn on a check-in while Remembers you is off, as the agents service holds it now, saving nothing", async () => {
+  const save = vi.fn<Agents["save"]>(async () => {});
+  const forgetting = withFeature(remembering, memory, false);
+  // Off as read, or off since: another community turned it off, and the
+  // agents service holds the instructions every community shares as saved.
+  const stale = ada();
+  const cases = [
+    { agent: ada({}, forgetting), now: undefined },
+    { agent: stale, now: ada({}, forgetting) },
+  ];
+  for (const { agent, now } of cases)
+    for (const feature of [notes, dream, selfReview]) {
+      save.mockClear();
+      const agents = {
+        save,
+        types: () => [],
+        ...(now && {
+          snapshot: () =>
+            ({ status: "ready", agents: [now], running: [] }) as never,
+        }),
+      };
+      await expect(
+        saveFeature(agents, agent, feature, true, { channel: DM }),
+      ).rejects.toThrow("Turn on Remembers you first.");
+      expect(save).not.toHaveBeenCalled();
+    }
+  // On while the service holds it on too.
+  await saveFeature(
+    {
+      save,
+      types: () => [],
+      snapshot: () =>
+        ({ status: "ready", agents: [stale], running: [] }) as never,
     },
-    config: { instructions },
-  } as unknown as Agent;
-  const asked: string[] = [];
-  const usedElsewhere = (feature: { id: string }) => {
-    order.push(`asked ${feature.id}`);
-    asked.push(feature.id);
-    return feature.id === selfReview.id;
-  };
-  const off = {
-    "interest/bestie-self-review": null,
-    "watch/bestie-self-review": null,
-  };
-  // Self-review's own Off: only its Interest and timer here.
-  await saveFeature(agents, agent, selfReview, false, { usedElsewhere });
-  expect(save.mock.calls).toEqual([[agent.key, { attention: off }]]);
-  expect(order).toEqual(["attention", `asked ${selfReview.id}`]);
-  // Remembers you Off: its own section goes, Self-review's stays.
+    stale,
+    selfReview,
+    true,
+    { channel: DM },
+  );
+  expect(save).toHaveBeenCalledTimes(1);
+  // A Self-review left on with Remembers you off: Off takes it.
   save.mockClear();
-  order.length = 0;
-  await saveFeature(agents, agent, memory, false, { usedElsewhere });
+  const left = ada(held(attentionOf(selfReview)), forgetting);
+  await saveFeature({ save, types: () => [] }, left, selfReview, false);
   expect(save.mock.calls).toEqual([
-    [agent.key, { attention: off }],
     [
-      agent.key,
+      left.key,
       {
-        config: {
-          instructions: withFeature(instructions, memory, false),
+        attention: {
+          "interest/bestie-self-review": null,
+          "watch/bestie-self-review": null,
         },
       },
     ],
   ]);
-  expect(order[0]).toBe("attention");
-  expect(asked).toContain(memory.id);
-  // Without another community's use, Remembers you Off takes both.
+});
+
+it("leaves an earlier build's Lessons section to Off and Remembers you's Off, edited or not, and takes a stock one away only as Bestie's upgrade", async () => {
+  const save = vi.fn<Agents["save"]>(async () => {});
+  const agents = { save, types: () => [] };
+  const stock = `${withFeature(remembering, v1Lessons, true)}\nAlso answer in French.`;
+  const edited = stock.replace(
+    "Outside your DM with the owner",
+    "Never quote a lesson. Outside your DM with the owner",
+  );
+  expect(edited).not.toBe(stock);
+  for (const instructions of [stock, edited]) {
+    const agent = ada(held(attentionOf(selfReview)), instructions);
+    // Off and memory's Off leave it: it is no part of Self-review now.
+    save.mockClear();
+    await saveFeature(agents, agent, selfReview, false);
+    expect(save.mock.calls.map(([, change]) => change.config)).toEqual([
+      undefined,
+    ]);
+    save.mockClear();
+    await saveFeature(agents, agent, memory, false);
+    expect(save.mock.calls[1]?.[1].config).toEqual({
+      instructions: withFeature(instructions, memory, false),
+    });
+    // Its markers and what is inside them stay.
+    expect(withFeature(instructions, memory, false)).toContain(
+      withFeature(instructions, memory, false).includes("Never quote a lesson.")
+        ? "Never quote a lesson. Outside your DM with the owner"
+        : "<!-- /buzz:bestie/improve.daily -->",
+    );
+  }
+  // Bestie's upgrade takes a stock one away and keeps one the owner edited.
+  expect(upgradedInstructions(stock)).toBe(
+    `${remembering}\n\nAlso answer in French.`,
+  );
+  expect(upgradedInstructions(edited)).toBe(edited);
   save.mockClear();
-  await saveFeature(agents, agent, memory, false, {
-    usedElsewhere: () => false,
-  });
-  expect(save.mock.calls[1]).toEqual([
-    agent.key,
-    {
-      config: {
-        instructions: withFeature(
-          withFeature(instructions, selfReview, false),
-          memory,
-          false,
-        ),
-      },
-    },
+  await replaceCheckIn(agents, ada({}, stock));
+  expect(save.mock.calls).toEqual([
+    [
+      "a".repeat(64),
+      { config: { instructions: `${remembering}\n\nAlso answer in French.` } },
+    ],
   ]);
+  save.mockClear();
+  await replaceCheckIn(agents, ada({}, edited));
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("upgrades an earlier build's Self-review Interest only while its steps are as that build saved them, paused if it was", async () => {
+  const save = vi.fn<Agents["save"]>(async () => {});
+  const agents = { save, types: () => [] };
+  const timer = { type: "timer", channel: DM, enabled: false };
+  const saved = (instructions: string) =>
+    ada(
+      held({
+        "interest/bestie-self-review": {
+          type: "interest",
+          instructions,
+          paused: true,
+        },
+        "watch/bestie-self-review": timer,
+      }),
+    );
+  // Its steps, with line endings and spaces as an editor may leave them.
+  const stock = `\r\n${v1SelfReviewSteps.replace(/\n/g, "  \r\n")}\n`;
+  expect(upgradedInterests(saved(stock))).toEqual({
+    "interest/bestie-self-review": {
+      type: "interest",
+      instructions: selfReview.timer?.interest,
+      paused: true,
+    },
+  });
+  await replaceCheckIn(agents, saved(stock));
+  expect(save.mock.calls).toEqual([
+    [
+      "a".repeat(64),
+      {
+        attention: {
+          "interest/bestie-self-review": {
+            type: "interest",
+            instructions: selfReview.timer?.interest,
+            paused: true,
+          },
+        },
+      },
+    ],
+  ]);
+  // Edited, or today's: left as they are.
+  for (const instructions of [
+    `${v1SelfReviewSteps}\n9. Never read the team channel.`,
+    selfReview.timer?.interest ?? "",
+  ]) {
+    save.mockClear();
+    expect(upgradedInterests(saved(instructions))).toEqual({});
+    await replaceCheckIn(agents, saved(instructions));
+    expect(save).not.toHaveBeenCalled();
+  }
+});
+
+it("has Self-review's steps add the core link once, keep the rest of core, and write nothing else but mem/lessons", () => {
+  const steps = selfReview.timer?.interest ?? "";
+  expect(steps).toContain(LESSONS_LINK);
+  expect(steps).toContain(
+    "If a line of it has [[mem/lessons]], leave core as it is.",
+  );
+  expect(steps).toContain("passing the version you read as expected");
+  expect(steps).toContain("leave the rest of core as it is");
+  expect(steps).toContain(
+    "leave core and mem/lessons as they are: the next review adds it.",
+  );
+  expect(steps).not.toMatch(/mem\/notes|asked-|approved-|declined-|REFLECT/);
+  // Where the lessons are, when to read them, and how a suggestion reaches
+  // the owner: once, privately, and applied only with their yes.
+  expect(LESSONS_LINK).toMatch(/^- \[\[mem\/lessons\]\]: /);
+  expect(LESSONS_LINK).toContain("before I retry something that failed");
+  expect(LESSONS_LINK).toContain("raise it once in my DM with my owner");
+  expect(LESSONS_LINK).toContain("only if they agree");
+  expect(new TextEncoder().encode(LESSONS_LINK).length).toBeLessThan(400);
 });
 
 it("reads a check-in as off unless its Interest and its timer are both there", () => {
@@ -481,10 +548,6 @@ it("keeps an old hourly check-in paused in Attention paused in Hourly notes and 
       for (const [slug, value] of Object.entries(made ?? {}))
         if (value !== null) expect(validateObject(slug, value)).toBeUndefined();
     }
-    // Self-review is the owner's to turn on: the upgrade never does.
-    expect(changes.some((change) => "watch/bestie-self-review" in change)).toBe(
-      false,
-    );
     // The rest of the upgrade is the same: the old check-in is taken away.
     expect(changes).toContainEqual(
       expect.objectContaining({
@@ -657,80 +720,3 @@ function attentionOf({ timer }: typeof notes): Record<string, unknown> {
     [`watch/${timer?.id}`]: { type: "timer" },
   };
 }
-
-it("runs one Bestie save of an agent at a time across its communities, each from the membership as it is then, and after one that failed", async () => {
-  const pubkey = "d".repeat(64);
-  const inA = { key: "a".repeat(64), pubkey, place: "here" } as Agent;
-  const inB = { key: "b".repeat(64), pubkey, place: "here" } as Agent;
-  const other = { key: "e".repeat(64), pubkey: "e".repeat(64) } as Agent;
-  let saved: Agent[] = [inA, inB, other];
-  const agents = {
-    snapshot: () => ({ agents: [], running: saved }),
-  } as unknown as Pick<Agents, "snapshot">;
-  const order: string[] = [];
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-
-  // A's save in A holds; B's, in its other community, waits for it; another
-  // agent's doesn't.
-  const first = queuedSave(agents, inA, async () => {
-    order.push("A starts");
-    await held;
-    // What A's save left, as the agents service holds it.
-    saved = [{ ...inB, config: { instructions: "A's" } } as Agent, inA, other];
-    order.push("A ends");
-    throw new Error("A failed");
-  });
-  const second = queuedSave(agents, inB, async (current) => {
-    order.push(`B starts from ${instructionsOf(current)}`);
-  });
-  await queuedSave(agents, other, async () => {
-    order.push("other");
-  });
-  await Promise.resolve();
-  expect(order).toEqual(["A starts", "other"]);
-  release();
-  await expect(first).rejects.toThrow("A failed");
-  await second;
-  expect(order).toEqual(["A starts", "other", "A ends", "B starts from A's"]);
-
-  // A hosted agent's instructions come from its provider: its save gets the
-  // agent as it was read.
-  await queuedSave(agents, hosted, async (current) => {
-    expect(current).toBe(hosted);
-  });
-});
-
-it("refuses to turn on a check-in while Remembers you is off, saving nothing, and still turns one off or removes what is left", async () => {
-  const save = vi.fn<Agents["save"]>(async () => {});
-  const agents = { save, types: () => [] };
-  const forgetting = withFeature(remembering, memory, false);
-  for (const feature of [notes, dream, selfReview]) {
-    save.mockClear();
-    await expect(
-      saveFeature(agents, ada({}, forgetting), feature, true, { channel: DM }),
-    ).rejects.toThrow("Turn on Remembers you first.");
-    expect(save).not.toHaveBeenCalled();
-  }
-  // A Self-review left on, or partly saved, with Remembers you off: Off and
-  // Remove take it.
-  const left = ada(
-    held(attentionOf(selfReview)),
-    withFeature(forgetting, selfReview, true),
-  );
-  await saveFeature(agents, left, selfReview, false);
-  expect(save.mock.calls).toEqual([
-    [
-      left.key,
-      {
-        attention: {
-          "interest/bestie-self-review": null,
-          "watch/bestie-self-review": null,
-        },
-      },
-    ],
-    [left.key, { config: { instructions: forgetting } }],
-  ]);
-});

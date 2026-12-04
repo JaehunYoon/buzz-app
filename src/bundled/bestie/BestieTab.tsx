@@ -43,18 +43,14 @@ import {
   cannotEdit,
   type FeatureAgents,
   featureOn,
-  featurePresent,
   instructionsOf,
-  queuedSave,
   restoreFeature,
   saveFeature,
-  sectionUsedElsewhere,
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
 
 /** The agents a tab saves to, and finds to know which are remote. */
-type TabAgents = FeatureAgents &
-  Pick<Agents, "find" | "snapshot" | "memberships">;
+type TabAgents = FeatureAgents & Pick<Agents, "find">;
 type TabCards = Pick<SettingsCards, "subscribe" | "has">;
 
 /** The Bestie tab, on the agent saved as Bestie in its community. */
@@ -342,7 +338,7 @@ function FeatureSwitch({
   saving,
   setSaving,
 }: {
-  agents: TabAgents;
+  agents: FeatureAgents;
   agent: Agent;
   /** A hosted agent's instructions, which are read through its provider. */
   hosted: ReturnType<typeof useHostedInstructions>["hosted"];
@@ -372,16 +368,8 @@ function FeatureSwitch({
     );
   const instructions = instructionsOf(agent);
   const timer = feature.timer && agent.attention[watchSlug(feature.timer.id)];
-  // Its section, in the instructions every community of the agent shares,
-  // may be another community's: then only its Interest and timer here are
-  // parts, and Off leaves the section.
-  const shared = sectionUsedElsewhere(agent, feature, agents);
-  // Any of its parts: a section, an Interest or a timer.
-  const part = shared
-    ? !!feature.timer &&
-      (!!agent.attention[interestSlug(feature.timer.id)] ||
-        !!agent.attention[watchSlug(feature.timer.id)])
-    : featurePresent(agent, feature);
+  const part =
+    feature.timer && (timer || agent.attention[interestSlug(feature.timer.id)]);
   const required = FEATURES.find(({ id }) => id === feature.requires);
   const blocked = !!required && !featureOn(agent, required);
   const checked = featureOn(agent, feature);
@@ -410,15 +398,9 @@ function FeatureSwitch({
               AbortSignal.timeout(30_000),
             )
           : undefined;
-      // After any other save of this agent, from where that one left it.
-      await queuedSave(agents, agent, (current) =>
-        saveFeature(agents, current, feature, on, {
-          ...(channel && { channel }),
-          // Asked as the instructions are saved, for each section Off takes,
-          // Self-review's too when Remembers you is turned off.
-          usedElsewhere: (item) => sectionUsedElsewhere(current, item, agents),
-        }),
-      );
+      await saveFeature(agents, agent, feature, on, {
+        ...(channel && { channel }),
+      });
     });
   const alert = error && (
     <p role="alert" className="buzz-field-error">
@@ -443,11 +425,7 @@ function FeatureSwitch({
                 variant="outline"
                 disabled={saving}
                 onClick={() =>
-                  void run(() =>
-                    queuedSave(agents, agent, (current) =>
-                      restoreFeature(agents, current, feature),
-                    ),
-                  )
+                  void run(() => restoreFeature(agents, agent, feature))
                 }
               >
                 Restore
@@ -483,10 +461,9 @@ function FeatureSwitch({
         disabled={saving || ((blocked || formerCheckIn) && !checked)}
         onCheckedChange={(on) => void save(on)}
       />
-      {/* A section, timer or Interest left without the rest, as when undoing
-          a failed On failed too, Off saved Attention but not the section, or
-          one was deleted in Attention: Remove takes it away. A section
-          another community uses is not left over here. */}
+      {/* A timer or Interest left without the rest, as when undoing a failed
+          On failed too, or one was deleted in Attention: Remove takes it
+          away. */}
       {part && !checked && (
         <PreferenceRow
           title={`${feature.title} is partly saved`}

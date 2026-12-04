@@ -1,13 +1,7 @@
 import type { Agent, Agents } from "../../features/agents/service";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import {
-  FEATURES,
-  featureState,
-  LEGACY,
-  memory,
-  upgradedFeature,
-} from "./features";
+import { FEATURES, featureState, LEGACY, memory } from "./features";
 import { privateChannels } from "./PrivateChannels";
 import {
   cannotEdit,
@@ -15,15 +9,14 @@ import {
   featurePresent,
   instructionsOf,
   replaceCheckIn,
-  queuedSave,
   saveFeature,
-  sectionUsedElsewhere,
+  upgradedInstructions,
+  upgradedInterests,
 } from "./save";
 import { inCommunity, savedBestie } from "./saved";
 import { readView, writeView } from "../../shared/view-state";
 
-type ReconcileAgents = FeatureAgents &
-  Pick<Agents, "snapshot" | "subscribe" | "memberships">;
+type ReconcileAgents = FeatureAgents & Pick<Agents, "snapshot" | "subscribe">;
 
 const FORMER = "bestie:former";
 /** The agents this device has seen as the community's Bestie, newest last. */
@@ -318,24 +311,20 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
           other.pubkey === agent.pubkey && !inCommunity(other, relaySnapshot),
       );
       // Bestie's old hourly check-in is replaced, anyone else's stopped, and
-      // Bestie's stock memory section of an earlier version is upgraded.
+      // Bestie's stock memory section of an earlier version is upgraded, as
+      // are its stock Interests and retired sections of earlier builds.
       const replacing =
         agent.pubkey === current &&
         (LEGACY.some((feature) => featurePresent(agent, feature)) ||
+          Object.keys(upgradedInterests(agent)).length > 0 ||
           (!timerOnly &&
-            upgradedFeature(instructionsOf(agent), memory) !==
+            upgradedInstructions(instructionsOf(agent)) !==
               instructionsOf(agent)));
       const on =
         agent.pubkey === current
           ? []
           : checkIns.filter((feature) => featurePresent(agent, feature));
-      // Whether another community uses a section is part of the state, so a
-      // change there alone, as its Off or its reconnecting, is tried again.
-      const seen = JSON.stringify([
-        instructionsOf(agent),
-        agent.attention,
-        on.map((feature) => sectionUsedElsewhere(agent, feature, agents)),
-      ]);
+      const seen = JSON.stringify([instructionsOf(agent), agent.attention]);
       if (
         !(replacing || on.length) ||
         agent.place !== "here" ||
@@ -351,36 +340,24 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
       void Promise.resolve()
         .then(async () => {
           for (const feature of replacing ? [undefined] : on) {
-            // Each save starts from the agent as the last one left it, in
-            // the queue every Bestie save of this agent shares, and stops if
-            // the saved Bestie changed or stopped being known meanwhile, as
-            // when it is made Bestie again.
-            const stopped = await queuedSave(agents, agent, async (fresh) => {
-              if (
-                signal.aborted ||
-                !agents.snapshot().agents.some((each) => each.key === agent.key)
-              )
-                return true;
-              if (!bestie.known() || bestie.snapshot() !== current) {
-                // Tried again once the saved Bestie is known.
-                tried.delete(agent.key);
-                return true;
-              }
-              if (feature)
-                await saveFeature(agents, fresh, feature, false, {
-                  // An old check-in's section stays wherever the agent is in
-                  // another community. A section of today's, as
-                  // Self-review's, goes once no other community uses it, as
-                  // in the tab: one not connected here counts as using it.
-                  timerOnly: timerOnly && LEGACY.includes(feature),
-                  usedElsewhere: (item) =>
-                    sectionUsedElsewhere(fresh, item, agents),
-                  signal,
-                });
-              else await replaceCheckIn(agents, fresh, { timerOnly, signal });
-              return false;
-            });
-            if (stopped) return;
+            // Each save starts from the agent as the last one left it, and
+            // stops if the saved Bestie changed or stopped being known
+            // meanwhile, as when it is made Bestie again.
+            const fresh = agents
+              .snapshot()
+              .agents.find((each) => each.key === agent.key);
+            if (signal.aborted || !fresh) return;
+            if (!bestie.known() || bestie.snapshot() !== current) {
+              // Tried again once the saved Bestie is known.
+              tried.delete(agent.key);
+              return;
+            }
+            if (feature)
+              await saveFeature(agents, fresh, feature, false, {
+                timerOnly,
+                signal,
+              });
+            else await replaceCheckIn(agents, fresh, { timerOnly, signal });
           }
         })
         .catch((error: unknown) => {
@@ -428,9 +405,5 @@ export function rememberNewBestie(
     featureState(instructionsOf(agent), memory) !== "off"
   )
     return Promise.resolve();
-  return queuedSave(agents, agent, (current) =>
-    featureState(instructionsOf(current), memory) === "off"
-      ? saveFeature(agents, current, memory, true)
-      : Promise.resolve(),
-  );
+  return saveFeature(agents, agent, memory, true);
 }

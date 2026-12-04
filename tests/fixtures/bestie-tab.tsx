@@ -103,13 +103,6 @@ const agents = {
   // Both are on this device, so neither is asked about as remote.
   find: (pubkey: string) =>
     [ADA, BEA].includes(pubkey) ? { pubkey, place: "here" } : undefined,
-  // Ada is read, connected and in this community only, so no check-in's
-  // section is in use elsewhere.
-  snapshot: () => ({ status: "ready", agents: [agent], running: [agent] }),
-  memberships: (pubkey: string) =>
-    pubkey === ADA
-      ? [{ key: ADA, origin: "wss://relay.example", connected: true }]
-      : [],
 };
 const agent = {
   key: ADA,
