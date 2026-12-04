@@ -92,7 +92,9 @@ fn known(entries: &[serde_json::Value]) -> Vec<Ending> {
 
 /// Adds an ending at `at` (Unix seconds) to the list saved at `path`, and
 /// sets `endings` to the list as saved: every copy's entries and this one.
-/// When the list can't be saved, it is still added to `endings`.
+/// When the list can't be saved, the entry is still added to `endings`,
+/// until the next save that succeeds sets `endings` to the saved list,
+/// which doesn't hold it.
 pub(super) fn push(
     endings: &mut Vec<Ending>,
     path: Option<&Path>,
@@ -285,7 +287,8 @@ mod tests {
     }
 
     /// A list that is there but can't be read is never replaced: the entry
-    /// is shown in this run only.
+    /// is shown until the next save that succeeds, which shows the list as
+    /// saved.
     #[cfg(unix)]
     #[test]
     fn a_list_it_cannot_read_is_left_as_it_is() {
@@ -306,5 +309,8 @@ mod tests {
         assert_eq!(reasons, [Reason::Expired]);
         mode(0o600).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        push(&mut endings, Some(&path), 3, Reason::SignedOut, None);
+        let reasons: Vec<_> = endings.iter().map(|ending| ending.reason).collect();
+        assert_eq!(reasons, [Reason::SignedOut; 2]);
     }
 }
