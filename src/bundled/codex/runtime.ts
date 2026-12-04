@@ -77,6 +77,7 @@ import type {
   TurnResult,
 } from "../../features/agents/service";
 import type { EventData } from "../../features/relay/events";
+import { huddleCardRoom } from "../../features/huddle/lifecycle";
 import { CREDENTIAL_ENV } from "../../features/host/service";
 import { isRetryableRead } from "../../features/relay/read-retry";
 import { threadReference } from "../../features/relay/thread-reference";
@@ -2617,8 +2618,8 @@ export class CodexRuntime {
             seat.transcriptDelta?.(p.delta);
           if (
             method === "thread/realtime/transcript/done" &&
-            p.text?.trim() &&
-            ["user", "assistant"].includes(p.role ?? "")
+            typeof p.text === "string" &&
+            (p.role === "assistant" || (p.role === "user" && p.text.trim()))
           ) {
             void seat
               .transcript(
@@ -3001,6 +3002,36 @@ export class CodexRuntime {
       }
       return handoff.done;
     }
+    // A reply under a Huddle card still runs on the enclosing thread's
+    // session, but its default Buzz destination is the card's subthread.
+    const reference =
+      !route && !wake && toolRoot ? threadReference(event) : undefined;
+    const cardParent =
+      reference && reference.parentId !== reference.rootId
+        ? (
+            await reads
+              .read(
+                [
+                  {
+                    ids: [reference.parentId],
+                    kinds: [9],
+                    "#h": [channelId],
+                    limit: 1,
+                  },
+                ],
+                AbortSignal.any([delivery.signal, AbortSignal.timeout(2500)]),
+              )
+              .catch(() => [])
+          ).find(
+            (parent) =>
+              parent.id === reference.parentId &&
+              parent.tags.some(
+                ([tag, value]) => tag === "h" && value === channelId,
+              ) &&
+              threadReference(parent)?.rootId === reference.rootId &&
+              huddleCardRoom(parent),
+          )?.id
+        : undefined;
     if (this.disposed) throw new Error("Codex runtime is disposed");
     delivery.signal.throwIfAborted();
     let finishActivity!: (result: WorkOutcome) => void;
@@ -3018,14 +3049,20 @@ export class CodexRuntime {
       scope: reads.scope,
       ...(wake ? { current: delivery.current } : {}),
       event,
-      ...(!topLevel ? { replyRoot: route?.parent ?? rootOf(event) } : {}),
-      ...(route ? { sourceRoot: route.root } : {}),
+      ...(!topLevel
+        ? { replyRoot: route?.parent ?? cardParent ?? rootOf(event) }
+        : {}),
+      ...(route
+        ? { sourceRoot: route.root }
+        : cardParent && reference
+          ? { sourceRoot: reference.rootId }
+          : {}),
       ...(route?.turnContext ? { invocationContext: route.turnContext } : {}),
       ...(wake ? { wake } : {}),
       ...(delivery.wakeText ? { wakeText: delivery.wakeText } : {}),
       agent,
       settings,
-      ...(toolRoot ? { toolRoot } : {}),
+      ...(toolRoot ? { toolRoot: cardParent ?? toolRoot } : {}),
       ...(huddleOriginRoot ? { huddleOriginRoot } : {}),
       ...(delivery.model ? { model: delivery.model } : {}),
       ...(delivery.effort ? { effort: delivery.effort } : {}),

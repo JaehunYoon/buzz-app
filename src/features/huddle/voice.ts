@@ -1,6 +1,5 @@
 import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
 import { tag } from "../relay/events";
-import { readForward } from "../relay/forwarded-message";
 import { threadReference } from "../relay/thread-reference";
 import { createPcmSender } from "./sender";
 import type {
@@ -210,8 +209,7 @@ export function createHuddleVoices(
                 )
                   continue;
                 const source = tag(event, MESSAGE_SOURCE_TAG);
-                if (source !== "typed" && (source || !readForward(event)))
-                  continue;
+                if (source !== undefined && source !== "typed") continue;
                 seen.add(event.id);
                 listener({
                   id: event.id,

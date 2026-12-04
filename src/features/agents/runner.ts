@@ -1389,8 +1389,7 @@ export class AgentRunners {
       ...(start.synced && { synced: start.synced }),
       ...(team && { team }),
       async transcript(speaker, text, onPublished) {
-        if (seat.transcriptDisabled || seat.signal.aborted || !text.trim())
-          return;
+        if (seat.transcriptDisabled || seat.signal.aborted) return;
         if (
           speaker === "owner" &&
           (destination || seat.ownerTranscriptDisabled)
@@ -1409,6 +1408,7 @@ export class AgentRunners {
           }
           return;
         }
+        if (!text.trim()) return;
         const name = speaker === "owner" ? ownerName : agent.name;
         const published = await handle.publish(
           {

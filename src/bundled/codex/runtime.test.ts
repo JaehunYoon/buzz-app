@@ -8303,7 +8303,7 @@ describe("voice seats", () => {
     );
     expect(late?.result).toMatchObject({ success: false });
   });
-  it("posts only nonempty final transcripts without notifying or replying", async () => {
+  it("accepts empty assistant finals while ignoring empty user finals", async () => {
     const transcriptDelta = vi.fn();
     const f = await seated({ transcriptDelta });
     for (const [threadId, role, delta] of [
@@ -8323,7 +8323,17 @@ describe("voice seats", () => {
       ["item/completed", "duplicate"],
     ] as const)
       f.emit({ method, params: { threadId: "thread-1", role: "user", text } });
-    await vi.waitFor(() => expect(f.seat.transcript).toHaveBeenCalledTimes(1));
+    for (const text of ["", null])
+      f.emit({
+        method: "thread/realtime/transcript/done",
+        params: { threadId: "thread-1", role: "assistant", text },
+      });
+    await vi.waitFor(() => expect(f.seat.transcript).toHaveBeenCalledTimes(2));
+    expect(f.seat.transcript).toHaveBeenCalledWith(
+      "agent",
+      "",
+      expect.any(Function),
+    );
     expect(f.seat.transcript).toHaveBeenCalledWith(
       "owner",
       "hello @someone",
@@ -8334,7 +8344,7 @@ describe("voice seats", () => {
       method: "thread/realtime/transcript/done",
       params: { threadId: "thread-1", role: "assistant", text: "late" },
     });
-    expect(f.seat.transcript).toHaveBeenCalledTimes(1);
+    expect(f.seat.transcript).toHaveBeenCalledTimes(2);
   });
   it("rejects unsupported devices at registration before opening media", async () => {
     vi.stubGlobal("RTCPeerConnection", undefined);
@@ -15484,16 +15494,17 @@ it.each([
 );
 
 it.each([
-  ["threaded stream", false, false],
-  ["stream Huddle card subthread", false, false],
-  ["threaded stream", true, false],
-  ["threaded DM", false, false],
-  ["threaded DM", true, false],
-  ["top-level DM", false, false],
-  ["threaded stream", false, true],
+  ["threaded stream", false, false, false],
+  ["stream Huddle card subthread", false, false, false],
+  ["stream Huddle card subthread", false, false, true],
+  ["threaded stream", true, false, false],
+  ["threaded DM", false, false, false],
+  ["threaded DM", true, false, false],
+  ["top-level DM", false, false, false],
+  ["threaded stream", false, true, false],
 ] as const)(
-  "publishes a completed typed Huddle answer in a %s only in its own conversation (steered elsewhere: %s, disconnected: %s)",
-  async (where, elsewhere, disconnected) => {
+  "publishes a completed typed Huddle answer in a %s only in its own conversation (steered elsewhere: %s, disconnected: %s, using send: %s)",
+  async (where, elsewhere, disconnected, useSend) => {
     vi.stubGlobal("RTCPeerConnection", class {});
     const f = fixture();
     const d = f.delivery("finish this");
@@ -15507,6 +15518,22 @@ it.each([
         ["e", root, "", "root"],
         ["e", card, "", "reply"],
       ];
+      const mention = d.trigger.event;
+      f.read.mockImplementation(async (filters) =>
+        filters?.some(({ ids }) => ids?.includes(card))
+          ? [
+              {
+                ...mention,
+                id: card,
+                tags: [
+                  ["h", "channel"],
+                  ["e", root, "", "reply"],
+                  ["buzz:huddle-card", "00000000-0000-4000-8000-000000000001"],
+                ],
+              } as EventData,
+            ]
+          : [],
+      );
     }
     if (dm) {
       f.snapshot.session.channels.list = () => ({
@@ -15547,6 +15574,14 @@ it.each([
         );
       }
       if (disconnected) signal.abort();
+      if (useSend) {
+        const result = await f.tool("send", {
+          text: "Copper orchard.",
+          audience: "everyone",
+          final: true,
+        });
+        expect(result?.result).toMatchObject({ success: true });
+      }
       f.emit({
         method: "item/completed",
         params: {
@@ -15570,20 +15605,18 @@ it.each([
         expect(event?.tags.filter(([name]) => name === "e")).toEqual([]);
       }
       if (!elsewhere)
-        expect(f.publish).toHaveBeenCalledWith(
-          expect.objectContaining({
-            content: "Copper orchard.",
-            tags: expect.arrayContaining([
-              ["h", "channel"],
-              ...(card
-                ? [
-                    ["e", root, "", "root"],
-                    ["e", card, "", "reply"],
-                  ]
-                : []),
-            ]),
-          }),
-        );
+        expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+          content: "Copper orchard.",
+          tags: expect.arrayContaining([
+            ["h", "channel"],
+            ...(card
+              ? [
+                  ["e", root, "", "root"],
+                  ["e", card, "", "reply"],
+                ]
+              : []),
+          ]),
+        });
       await connected.close();
     } finally {
       signal.abort();
