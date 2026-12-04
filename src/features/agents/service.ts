@@ -1214,6 +1214,8 @@ export type AgentVoicePipe = Omit<
     parentId?: string;
   }>;
   streamTranscript?(): boolean;
+  /** The call owner can await a final write that was already started at hangup. */
+  trackTranscriptFinal?(final: Promise<void>): void;
   transcriptDisabled?: true;
   /** The seat must not publish microphone speech on the owner's behalf. */
   ownerTranscriptDisabled?: true;

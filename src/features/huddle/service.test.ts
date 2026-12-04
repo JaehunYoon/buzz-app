@@ -1001,6 +1001,36 @@ describe("explicit last-human hangup", () => {
     expect(h.service.snapshot().phase).toBe("idle");
     await h.dispose();
   });
+  it.each([false, true])(
+    "waits for an agent transcript final before archiving (times out: %s)",
+    async (timeout) => {
+      const h = await connected();
+      const call = h.service.snapshot().id;
+      if (!call) throw new Error("Missing Huddle");
+      const final = deferred<void>();
+      h.service.trackVoiceTranscript(call, final.promise);
+      vi.useFakeTimers();
+      try {
+        const leaving = h.service.leave();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.publish).not.toHaveBeenCalled();
+        expect(h.archive).not.toHaveBeenCalled();
+        if (timeout) await vi.advanceTimersByTimeAsync(3000);
+        else final.resolve();
+        await leaving;
+        expect(h.archive).toHaveBeenCalledOnce();
+        expect(h.service.snapshot().transcriptError).toBe(
+          timeout
+            ? "An agent transcript did not finish before hangup."
+            : undefined,
+        );
+      } finally {
+        final.resolve();
+        vi.useRealTimers();
+        await h.dispose();
+      }
+    },
+  );
   it("keeps the transcript card on the end event without cached room details", async () => {
     const h = await connected();
     const card = "c".repeat(64);

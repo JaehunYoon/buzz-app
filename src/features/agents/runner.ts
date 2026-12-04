@@ -1376,8 +1376,9 @@ export class AgentRunners {
         },
         { once: true },
       );
+    const { trackTranscriptFinal, ...providerSeat } = seat;
     return voice({
-      ...seat,
+      ...providerSeat,
       ...(streaming && {
         transcriptDelta: (delta) => {
           if (!seat.signal.aborted) streaming.append(delta);
@@ -1398,8 +1399,11 @@ export class AgentRunners {
         if (streaming) {
           finishing++;
           try {
-            const id = await streaming.finish(text);
-            if (id) onPublished?.(id);
+            const final = streaming.finish(text).then((id) => {
+              if (id) onPublished?.(id);
+            });
+            trackTranscriptFinal?.(final);
+            await final;
           } finally {
             if (--finishing === 0 && seat.signal.aborted) {
               clearTimeout(deadline);

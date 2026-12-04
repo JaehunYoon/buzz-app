@@ -28,6 +28,7 @@ export function createHuddleVoices(
     Huddles,
     "snapshot" | "subscribe" | "voiceListening" | "voiceThinking"
   > & {
+    trackVoiceTranscript?(call: string, final: Promise<void>): void;
     voiceAgent?(): string | undefined;
     endedByOwner?(call: string): boolean;
   },
@@ -244,6 +245,10 @@ export function createHuddleVoices(
               };
             },
           },
+          ...(huddles.trackVoiceTranscript && {
+            trackTranscriptFinal: (final) =>
+              huddles.trackVoiceTranscript?.(call, final),
+          }),
           ownerTranscriptDisabled: true,
           ...(transcription === "off" && { transcriptDisabled: true }),
           ...(transcriptDestination && {

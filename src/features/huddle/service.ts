@@ -71,6 +71,7 @@ type Attempt = {
   transcriptAbort: AbortController;
   finishingTranscript?: true;
   finalTranscriptError?: string;
+  voiceTranscripts?: Set<Promise<void>>;
   audio?: HuddleAudio;
   hostedTranscript?: ReturnType<typeof startHostedHuddleTranscript>;
   opening?: Promise<void>;
@@ -196,6 +197,8 @@ export function createHuddles(
         ? snapshot
         : undefined;
     let transcript: Promise<unknown> | undefined;
+    const voiceFinals =
+      ending && !disposed ? [...(previous?.voiceTranscripts ?? [])] : [];
     if (previous && ending && !disposed) {
       previous.finishingTranscript = true;
       transcript = previous.hostedTranscript?.finish();
@@ -229,33 +232,49 @@ export function createHuddles(
       participants: [],
       ...(ending && { cleanHangup: true as const }),
     });
+    const waitForTranscript = async (
+      final: Promise<unknown>,
+      timeoutMessage: string,
+    ) => {
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          final,
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(
+              () => reject(new Error(timeoutMessage)),
+              3000,
+            );
+          }),
+        ]);
+      } catch (failure) {
+        previous.finalTranscriptError ??= message(failure);
+      } finally {
+        clearTimeout(deadline);
+      }
+    };
     closing = Promise.resolve().then(async () => {
       try {
-        if (transcript) {
-          let deadline: ReturnType<typeof setTimeout> | undefined;
-          try {
-            await Promise.race([
+        await Promise.all([
+          transcript &&
+            waitForTranscript(
               transcript,
-              new Promise<never>((_, reject) => {
-                deadline = setTimeout(
-                  () =>
-                    reject(
-                      new Error(
-                        "The microphone transcript did not finish before hangup.",
-                      ),
-                    ),
-                  3000,
+              "The microphone transcript did not finish before hangup.",
+            ).finally(() => {
+              delete previous.finishingTranscript;
+              previous.transcriptAbort.abort();
+            }),
+          voiceFinals.length &&
+            waitForTranscript(
+              Promise.allSettled(voiceFinals).then((results) => {
+                const failed = results.find(
+                  (result) => result.status === "rejected",
                 );
+                if (failed) throw failed.reason;
               }),
-            ]);
-          } catch (failure) {
-            previous.finalTranscriptError ??= message(failure);
-          } finally {
-            clearTimeout(deadline);
-            delete previous.finishingTranscript;
-            previous.transcriptAbort.abort();
-          }
-        }
+              "An agent transcript did not finish before hangup.",
+            ),
+        ]);
         // A command that was dispatched may arrive after Cancel; close its exact ID.
         if (previous.opening) {
           await previous.opening.catch(() => {});
@@ -778,6 +797,14 @@ export function createHuddles(
     },
     voiceListening: voiceSeat("listening"),
     voiceThinking: voiceSeat("thinking"),
+    trackVoiceTranscript(call: string, final: Promise<void>) {
+      if (current?.id !== call || snapshot.phase !== "connected") return;
+      current.voiceTranscripts ??= new Set();
+      const pending = current.voiceTranscripts;
+      pending.add(final);
+      const remove = () => pending.delete(final);
+      void final.then(remove, remove);
+    },
     remoteVoiceError(error: string) {
       if (snapshot.phase !== "idle" && snapshot.phase !== "error") return;
       update({ ...idle, phase: "error", error });

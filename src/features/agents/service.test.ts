@@ -5589,9 +5589,11 @@ describe("voice launch and transcripts", () => {
         if (!agent || !open) throw new Error("Missing voice fixture");
         const controller = new AbortController();
         let stream = true;
+        const trackTranscriptFinal = vi.fn<(final: Promise<void>) => void>();
         await open({
           agent,
           streamTranscript: () => stream,
+          trackTranscriptFinal,
           conversation: { channelId: "76777eba-0881-43cf-9b24-9f1136d8dc72" },
           transcriptDestination: {
             channelId: channel,
@@ -5616,6 +5618,9 @@ describe("voice launch and transcripts", () => {
           );
           const correction = seat.transcript("agent", "Spoken answer.");
           controller.abort();
+          expect(trackTranscriptFinal).toHaveBeenCalledOnce();
+          await trackTranscriptFinal.mock.calls[0]?.[0];
+          expect(await published(f.native, 40003)).toHaveLength(2);
           await correction;
         } else {
           const [partial] = await published(f.native, 9);
