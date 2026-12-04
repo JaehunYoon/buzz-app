@@ -32,6 +32,7 @@ import {
   type Config,
   problems,
   config as readConfig,
+  isPath,
   shownValue,
   withPreset,
 } from "./config";
@@ -553,7 +554,7 @@ export function createTabs({
                   />
                   <Input
                     aria-label={`Value of ${rowLabel(row, index)}`}
-                    type={row.name.trim() === "PATH" ? "text" : "password"}
+                    type={isPath(row.name.trim()) ? "text" : "password"}
                     value={row.value}
                     onValueChange={(value) =>
                       setRows(replaced(rows, index, { ...row, value }))

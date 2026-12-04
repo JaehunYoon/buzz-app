@@ -211,14 +211,26 @@ function hostDeclarations(
     ),
     ...(manifest.host?.processes ?? []).map((process) => ({
       key: `process:${process.id}`,
-      signature: `Process ${process.id}: ${JSON.stringify([process.program, ...(process.args ?? [])])}${process.bundled ? " (bundled with Buzz)" : ""} · artifact: ${JSON.stringify(process.artifact ?? null)} · managed: ${JSON.stringify(process.managed ? { ...process.managed, origins: manifest.host?.networkOrigins ?? [] } : null)} and any further arguments · stdin, full user access`,
+      signature: `Process ${process.id}: ${JSON.stringify([process.program, ...(process.args ?? [])])}${process.bundled ? " (bundled with Buzz)" : ""}${process.chosen ? " (any program you confirm)" : ""} · artifact: ${JSON.stringify(process.artifact ?? null)} · managed: ${JSON.stringify(process.managed ? { ...process.managed, origins: manifest.host?.networkOrigins ?? [] } : null)} and any further arguments · stdin, full user access`,
       title: `Process ${process.id}:`,
-      label: `Start ${process.program}`,
+      label: process.chosen
+        ? "Start any program you confirm"
+        : `Start ${process.program}`,
       hint: "Can start a background process with additional arguments, using your account’s full access.",
       icon: TerminalWindowIcon,
       details: (
         <>
-          <ProgramDetails program={process.program} args={process.args ?? []} />
+          {process.chosen ? (
+            <p className="mb-0 mt-1">
+              Starts the program you confirm, found on your PATH, with the
+              arguments you confirm.
+            </p>
+          ) : (
+            <ProgramDetails
+              program={process.program}
+              args={process.args ?? []}
+            />
+          )}
           {process.bundled && <p className="mb-0 mt-2">Bundled with Buzz.</p>}
           {process.artifact && (
             <div className="mt-2 break-all">

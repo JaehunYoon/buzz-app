@@ -198,6 +198,11 @@ pub struct HostProcess {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub agent_env: bool,
+    /// The caller's first argument is the program, looked up on the PATH it
+    /// starts with, and the rest are its arguments. Honored only in a bundled
+    /// plugin, with no other program source and no declared arguments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
 }
 /// A copy the host installs per version: `<dir>/<version>/<entry>` under
 /// Buzz's data folder for this OS, shared by every Buzz build on the computer.
@@ -512,6 +517,20 @@ impl Manifest {
                         .is_some_and(|managed| !valid_managed(managed))
                 {
                     return Err("Invalid host process declaration".into());
+                }
+                if process.chosen
+                    && (process.bundled
+                        || process.artifact.is_some()
+                        || process.managed.is_some()
+                        || !process.args.is_empty())
+                {
+                    return Err(
+                        "A chosen process takes its program and arguments from its caller alone"
+                            .into(),
+                    );
+                }
+                if process.chosen && !is_bundled(&self.id) {
+                    return Err("Only a bundled plugin can run a program its caller names".into());
                 }
             }
             let bundled_only = host.file_writes
@@ -3094,6 +3113,40 @@ mod tests {
                     .to_string(),
                 "Only a bundled plugin can write files or name private folders"
             );
+        }
+    }
+
+    #[test]
+    fn a_chosen_process_is_bundled_only_with_no_other_program_source() {
+        let manifest = |id: &str, process: serde_json::Value| -> Manifest {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": "Example", "apiVersion": 1,
+                "host": {"processes": [process]}
+            }))
+            .unwrap()
+        };
+        let chosen = serde_json::json!({"id": "harness", "program": "harness", "chosen": true});
+        assert!(manifest("buzz.acp", chosen.clone()).validate().is_ok());
+        assert_eq!(
+            manifest("example.page", chosen)
+                .validate()
+                .unwrap_err()
+                .to_string(),
+            "Only a bundled plugin can run a program its caller names"
+        );
+        for extra in [
+            serde_json::json!({"bundled": true}),
+            serde_json::json!({"args": ["--flag"]}),
+            serde_json::json!({"managed": {"dir": "harness"}}),
+            serde_json::json!({"artifact": {"path": "/opt/harness", "sha256": "a".repeat(64)}}),
+        ] {
+            let mut process =
+                serde_json::json!({"id": "harness", "program": "harness", "chosen": true});
+            process
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert!(manifest("buzz.acp", process).validate().is_err());
         }
     }
 

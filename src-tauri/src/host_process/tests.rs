@@ -1473,3 +1473,70 @@ fn env_folder_reads_only_declared_variables() {
         serde_json::from_value(serde_json::json!({"id": "codex", "program": "codex"})).unwrap();
     assert!(!folder_declared(&bare, "CODEX_HOME"));
 }
+
+#[test]
+fn a_chosen_process_runs_its_callers_first_argument() {
+    let declared: HostProcess = serde_json::from_value(
+        serde_json::json!({ "id": "harness", "program": "harness", "chosen": true }),
+    )
+    .unwrap();
+    let (process, args) = chosen(
+        declared.clone(),
+        vec!["opencode".into(), "acp".into(), "opencode".into()],
+    )
+    .unwrap();
+    assert_eq!(process.program, "opencode");
+    assert_eq!(args, ["acp", "opencode"]);
+    assert!(chosen(declared.clone(), vec![]).is_err());
+    assert!(chosen(declared, vec![String::new()]).is_err());
+    // Any other process keeps its program and every argument.
+    let fixed: HostProcess =
+        serde_json::from_value(serde_json::json!({ "id": "tool", "program": "tool" })).unwrap();
+    let (process, args) = chosen(fixed, vec!["a".into()]).unwrap();
+    assert_eq!(
+        (process.program.as_str(), args),
+        ("tool", vec!["a".to_string()])
+    );
+}
+
+#[test]
+fn a_chosen_program_is_found_on_the_path_the_child_gets() {
+    let host = OsStr::new("host");
+    let env = |name: &str, value: Option<&str>| {
+        HashMap::from([(name.to_string(), value.map(str::to_string))])
+    };
+    assert_eq!(child_path(&HashMap::new(), host), "host");
+    assert_eq!(child_path(&env("PATH", Some("mine")), host), "mine");
+    // A removed PATH leaves nothing to search.
+    assert_eq!(child_path(&env("PATH", None), host), "");
+    // Windows spells it `Path`, and its names ignore case.
+    assert_eq!(
+        child_path(&env("Path", Some("mine")), host),
+        if cfg!(windows) { "mine" } else { "host" }
+    );
+}
+
+#[test]
+fn only_the_bundled_revision_runs_a_chosen_process() {
+    let root = tempfile::tempdir().unwrap();
+    let manager =
+        buzzodz_plugins::Manager::open(Some(root.path().join("data")), "test", false).unwrap();
+    manager.change("enable", "buzz.acp").unwrap();
+    assert!(
+        declared_process(&manager, "buzz.acp", "bundled", "harness")
+            .unwrap()
+            .chosen
+    );
+    assert!(declared_process(&manager, "buzz.acp", "installed", "harness").is_err());
+}
+
+#[test]
+fn a_protected_launch_never_runs_a_chosen_program() {
+    let declared: HostProcess = serde_json::from_value(
+        serde_json::json!({ "id": "harness", "program": "harness", "chosen": true }),
+    )
+    .unwrap();
+    let (process, _) = chosen(declared, vec!["opencode".into()]).unwrap();
+    let store = tempfile::tempdir().unwrap();
+    assert!(protected_program_path(&process, || unreachable!(), store.path()).is_err());
+}

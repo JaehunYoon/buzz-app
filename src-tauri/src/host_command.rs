@@ -503,8 +503,9 @@ fn compose_path(
 const WINDOWS_EXTENSIONS: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
 pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf {
+    // A name with a folder in it runs from there, never from PATH.
     #[cfg(target_os = "macos")]
-    {
+    if !program.contains('/') {
         use std::os::unix::fs::PermissionsExt;
 
         if let Some(executable) = std::env::split_paths(effective_path)
@@ -1155,6 +1156,23 @@ mod tests {
             )
             .await,
             Some("ready \n".into())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_name_with_a_folder_is_never_looked_up_on_path() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir(directory.path().join("bin")).unwrap();
+        crate::test_executable::write_executable(&directory.path().join("bin/tool"), "");
+        let path = directory.path().as_os_str();
+        assert_eq!(
+            super::resolve_program("bin/tool", path),
+            PathBuf::from("bin/tool")
+        );
+        assert_eq!(
+            super::resolve_program("./tool", path),
+            PathBuf::from("./tool")
         );
     }
 

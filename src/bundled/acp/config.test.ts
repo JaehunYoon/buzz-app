@@ -9,6 +9,7 @@ import {
   digest,
   launch,
   problems,
+  shownValue,
   UNCONFIRMED,
   withPreset,
   type Config,
@@ -26,6 +27,20 @@ describe("problems", () => {
   it("accepts a complete launch", () => {
     expect(problems(base)).toEqual([]);
     expect(problems({ ...base, command: "/opt/My Harness/acp" })).toEqual([]);
+    for (const command of [
+      "C:\\Program Files\\Harness\\acp.exe",
+      "C:/Program Files/Harness/acp.exe",
+      "\\\\server\\share\\My Harness\\acp.cmd",
+    ])
+      expect(problems({ ...base, command })).toEqual([]);
+    for (const workspace of [
+      "C:\\work",
+      "D:/work",
+      "\\\\server\\share",
+      "~\\work",
+      "~",
+    ])
+      expect(problems({ ...base, workspace })).toEqual([]);
   });
 
   it.each([
@@ -34,6 +49,7 @@ describe("problems", () => {
     ["-i", "can't start with `-`"],
     ["FOO=bar", "can't contain `=`"],
     ["npx foo-acp", "Put arguments under Arguments"],
+    ["~\\bin\\acp.exe", "can't start with `~\\`"],
   ])("rejects the command %j", (command, message) => {
     expect(problems({ ...base, command })[0]).toContain(message);
   });
@@ -49,7 +65,7 @@ describe("problems", () => {
     );
   });
 
-  it.each(["relative/folder", "./here", "~user/x"])(
+  it.each(["relative/folder", "./here", "~user/x", "work\\here", "C:work"])(
     "rejects the workspace %j",
     (workspace) => {
       expect(problems({ ...base, workspace })).toContain(
@@ -194,5 +210,13 @@ describe("carry and adopt", () => {
     });
     expect(await launch(adopted)).toEqual({ error: UNCONFIRMED });
     expect("launch" in (await launch(await approve(adopted)))).toBe(true);
+  });
+});
+
+describe("shownValue", () => {
+  it("shows PATH however Windows spells it, and nothing else", () => {
+    expect(shownValue("PATH", "/opt/bin")).toBe("/opt/bin");
+    expect(shownValue("Path", "C:\\bin")).toBe("C:\\bin");
+    expect(shownValue("API_KEY", "secret")).toBeUndefined();
   });
 });
