@@ -1,5 +1,6 @@
 import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
 import { tag } from "../relay/events";
+import { readForward } from "../relay/forwarded-message";
 import { threadReference } from "../relay/thread-reference";
 import { createPcmSender } from "./sender";
 import type {
@@ -173,11 +174,21 @@ export function createHuddleVoices(
                 }),
             }
           : { channelId: room };
+        // On a card join, verified metadata can supply the launch thread
+        // before the local Huddle snapshot has finished updating.
+        const launchRoot =
+          launchConversation?.root ??
+          (workDestination?.root !== workDestination?.parentId
+            ? workDestination?.root
+            : undefined);
         const opened = await voice({
           agent,
           conversation,
           ...(launchConversation?.channelId === conversation.channelId && {
-            launchConversation,
+            launchConversation: {
+              channelId: launchConversation.channelId,
+              ...(launchRoot && { root: launchRoot }),
+            },
           }),
           subscribeTypedMessages(listener) {
             const seen = new Set<string>();
@@ -190,10 +201,12 @@ export function createHuddleVoices(
                   event.pubkey !== agent.owner ||
                   tag(event, "h") !== conversation.channelId ||
                   threadReference(event)?.rootId !== conversation.root ||
-                  tag(event, MESSAGE_SOURCE_TAG) !== "typed" ||
                   !event.content.trim() ||
                   seen.has(event.id)
                 )
+                  continue;
+                const source = tag(event, MESSAGE_SOURCE_TAG);
+                if (source !== "typed" && (source || !readForward(event)))
                   continue;
                 seen.add(event.id);
                 listener({
