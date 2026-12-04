@@ -108,7 +108,7 @@ fn unix_ms() -> u64 {
 
 pub(crate) fn reply(status: u16, body: &[u8]) -> Option<Outcome> {
     match status {
-        100..=399 => None,
+        200..=299 => None,
         429 => Some(Outcome::RateLimited),
         503 if body == b"authorization unavailable\n" => Some(Outcome::AuthorizationUnavailable),
         401 if body == b"authentication required\n" => Some(Outcome::Refused),
@@ -116,6 +116,63 @@ pub(crate) fn reply(status: u16, body: &[u8]) -> Option<Outcome> {
             Some(Outcome::Refused)
         }
         _ => Some(Outcome::Http),
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct RequestError {
+    pub(crate) message: String,
+    outcome: Outcome,
+    status: Option<u16>,
+}
+
+impl RequestError {
+    pub(crate) fn new(message: impl Into<String>, outcome: Outcome) -> Self {
+        Self {
+            message: message.into(),
+            outcome,
+            status: None,
+        }
+    }
+
+    pub(crate) fn transport(message: &str, error: &reqwest::Error) -> Self {
+        let outcome = if error.is_timeout() {
+            Outcome::Timeout
+        } else {
+            Outcome::Network
+        };
+        Self::new(message, outcome)
+    }
+
+    pub(crate) fn status(mut self, status: u16) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    pub(crate) fn entry(&self, kind: Kind) -> Entry {
+        Entry {
+            status: self.status,
+            ..Entry::new(kind, self.outcome)
+        }
+    }
+}
+
+impl From<String> for RequestError {
+    fn from(message: String) -> Self {
+        let outcome = error(&message);
+        Self::new(message, outcome)
+    }
+}
+
+impl From<&str> for RequestError {
+    fn from(message: &str) -> Self {
+        Self::new(message, error(message))
+    }
+}
+
+impl From<RequestError> for String {
+    fn from(error: RequestError) -> Self {
+        error.message
     }
 }
 
@@ -383,9 +440,39 @@ pub(crate) fn start(directory: PathBuf) {
     }
 }
 
+pub(crate) fn directory(app_data: PathBuf, dev_port: Option<u16>) -> PathBuf {
+    // Desktop development worktrees share a bundle identifier. Their Vite
+    // ports are stable per worktree and a concurrent launch needs a free port.
+    match dev_port {
+        Some(port) => app_data.join("relay-diagnostics").join(port.to_string()),
+        None => app_data,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_development_launches_keep_independent_files() {
+        let data = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for (port, status) in [(4100, 429), (4200, 503)] {
+            let directory = directory(data.path().into(), Some(port));
+            fs::create_dir_all(&directory).unwrap();
+            let file = directory.join(FILE_NAME);
+            write(
+                &file,
+                &[Entry::new(Kind::WindowRead, Outcome::Http).status(status)],
+            )
+            .unwrap();
+            files.push((file, status));
+        }
+        for (file, status) in files {
+            let row: Entry = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            assert_eq!(row.status, Some(status));
+        }
+    }
 
     #[test]
     fn rotates_the_private_file_and_keeps_the_newest_rows_after_restart() {

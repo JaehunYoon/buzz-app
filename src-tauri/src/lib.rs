@@ -1118,7 +1118,14 @@ pub fn run() {
             #[cfg(unix)]
             quit_signal::install(app.handle());
             if let Ok(directory) = app.path().app_data_dir() {
-                failure_record::start(directory);
+                let dev_port = app
+                    .config()
+                    .build
+                    .dev_url
+                    .as_ref()
+                    .filter(|_| tauri::is_dev())
+                    .and_then(|url| url.port());
+                failure_record::start(failure_record::directory(directory, dev_port));
             }
             relay::set_user_agent(&app.package_info().version);
             relay::watch_refusals(app.handle().clone());

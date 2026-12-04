@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::failure_record;
+use crate::failure_record::{self, Entry, Kind, Outcome, RequestError};
 use crate::federated_identity::{
     agent::{Admission, AgentTokens, Stamp},
     assertion,
@@ -1192,44 +1192,29 @@ async fn signed_read(
         )
         .header("x-auth-tag", &agent.auth)
         .body(bytes);
-    let pending = failure_record::begin(failure_record::Kind::AgentRelay);
+    let pending = failure_record::begin(Kind::AgentRelay);
     let response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
-            pending.finish(Some(transport_failure(&error)));
-            return Err("Agent read failed".into());
+            let failure = RequestError::transport("Agent read failed", &error);
+            pending.finish(Some(failure.entry(Kind::AgentRelay)));
+            return Err(failure.into());
         }
     };
     let status = response.status();
     let body = bounded(response, READ_LIMIT).await;
     pending.finish(match &body {
         Ok(body) => reply_failure(status, body),
-        Err(_) => Some(failure_record::Entry::new(
-            failure_record::Kind::AgentRelay,
-            failure_record::Outcome::Network,
-        )),
+        Err(error) => Some(error.entry(Kind::AgentRelay).status(status.as_u16())),
     });
     Ok((status, body?))
 }
 
-/// The record of an agent request the network failed.
-fn transport_failure(error: &reqwest::Error) -> failure_record::Entry {
-    failure_record::Entry::new(
-        failure_record::Kind::AgentRelay,
-        if error.is_timeout() {
-            failure_record::Outcome::Timeout
-        } else {
-            failure_record::Outcome::Network
-        },
-    )
-}
-
 /// The record of an agent request the community did not accept, if any.
-fn reply_failure(status: reqwest::StatusCode, body: &[u8]) -> Option<failure_record::Entry> {
+fn reply_failure(status: reqwest::StatusCode, body: &[u8]) -> Option<Entry> {
     let status = status.as_u16();
-    failure_record::reply(status, body).map(|outcome| {
-        failure_record::Entry::new(failure_record::Kind::AgentRelay, outcome).status(status)
-    })
+    failure_record::reply(status, body)
+        .map(|outcome| Entry::new(Kind::AgentRelay, outcome).status(status))
 }
 
 /// Searches the agent's community for profiles whose `name` or `display_name`
@@ -1597,11 +1582,18 @@ fn client() -> Result<&'static reqwest::Client, String> {
 /// `canvas-limits.ts`, which sizes Canvas history pages to fit it.
 const READ_LIMIT: usize = 8 * 1024 * 1024;
 
-async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, RequestError> {
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "Agent request failed")? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| RequestError::transport("Agent request failed", &error))?
+    {
         if body.len() + chunk.len() > limit {
-            return Err("Agent response is too large".into());
+            return Err(RequestError::new(
+                "Agent response is too large",
+                Outcome::Invalid,
+            ));
         }
         body.extend_from_slice(&chunk);
     }
@@ -1626,6 +1618,16 @@ async fn post(
     evidence: Option<&str>,
     signed: Value,
 ) -> Result<Value, String> {
+    post_observed(failure_record::log(), agent, key, evidence, signed).await
+}
+
+async fn post_observed(
+    log: &failure_record::Log,
+    agent: &AppAgent,
+    key: &Secret,
+    evidence: Option<&str>,
+    signed: Value,
+) -> Result<Value, String> {
     let event_id = signed
         .get("id")
         .and_then(Value::as_str)
@@ -1641,34 +1643,51 @@ async fn post(
         )
         .header("x-auth-tag", &agent.auth)
         .body(bytes);
-    let pending = failure_record::begin(failure_record::Kind::AgentRelay);
+    let pending = log.begin(Kind::AgentRelay);
     let response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
-            pending.finish(Some(transport_failure(&error)));
+            let failure = RequestError::transport("Agent publish failed", &error);
+            pending.finish(Some(failure.entry(Kind::AgentRelay)));
             return Err(format!(
                 "Agent event {event_id} unconfirmed; it may or may not have been accepted"
             ));
         }
     };
     let status = response.status();
-    let body = response.bytes().await.unwrap_or_default();
-    pending.finish(reply_failure(status, &body));
+    let body = response.bytes().await;
+    let bytes = body.as_deref().unwrap_or_default();
+    let transport = body.as_ref().err().map(|error| {
+        RequestError::transport("Agent publish response was interrupted", error)
+            .status(status.as_u16())
+            .entry(Kind::AgentRelay)
+    });
     if !status.is_success() {
+        pending.finish(transport.or_else(|| reply_failure(status, bytes)));
         return Err(format!(
             "The community refused the agent event: {}",
-            reason(status, &body)
+            reason(status, bytes)
         ));
     }
     let receipt: Value =
-        serde_json::from_slice(&body[..body.len().min(16 * 1024)]).unwrap_or(Value::Null);
-    if receipt.get("accepted").and_then(Value::as_bool) != Some(true)
+        serde_json::from_slice(&bytes[..bytes.len().min(16 * 1024)]).unwrap_or(Value::Null);
+    let accepted = receipt.get("accepted").and_then(Value::as_bool);
+    if accepted != Some(true)
         || receipt.get("event_id").and_then(Value::as_str) != Some(event_id.as_str())
     {
+        pending.finish(transport.or_else(|| {
+            let outcome = if accepted == Some(false) {
+                Outcome::Refused
+            } else {
+                Outcome::Invalid
+            };
+            Some(Entry::new(Kind::AgentRelay, outcome).status(status.as_u16()))
+        }));
         return Err(format!(
             "Agent event {event_id} unconfirmed; it may or may not have been accepted"
         ));
     }
+    pending.finish(None);
     Ok(signed)
 }
 
@@ -2921,6 +2940,52 @@ mod tests {
             let body = bounded(response, READ_LIMIT).await;
             assert_eq!(body.map(|b| b.len()).ok(), admitted.then_some(size));
             server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_publish_records_rejected_and_invalid_receipts() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let log = failure_record::Log::default();
+        let key = Secret::generate().unwrap();
+        for receipt in [
+            r#"{"accepted":false}"#,
+            r#"{"accepted":true,"event_id":"unrelated"}"#,
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let agent = agent_at(format!("http://{}", listener.local_addr().unwrap()), &key);
+            let signed = agent.sign(&key, 9, "fixture event".into(), vec![]).unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                socket.read_exact(&mut vec![0; length]).await.unwrap();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{receipt}",
+                    receipt.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            });
+            let result = post_observed(&log, &agent, &key, None, signed).await;
+            assert!(result.unwrap_err().contains("unconfirmed"));
+            server.await.unwrap();
+        }
+        let rows = log.snapshot();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["outcome"], "refused");
+        assert_eq!(rows[1]["outcome"], "invalid");
+        for row in rows.as_array().unwrap() {
+            assert_eq!(row["kind"], "agent-relay");
+            assert_eq!(row["status"], 200);
         }
     }
 }

@@ -300,6 +300,7 @@ async fn native_http_records_only_the_failure_class_and_status() {
     let log = failure_record::Log::default();
     let request_body = r##"[{"#t":["fixture-filter"]}]"##;
     for (status, body) in [
+        (302, "use another endpoint"),
         (503, "fixture body with https://example.test/"),
         (503, "authorization unavailable\n"),
         (429, "slow down"),
@@ -312,7 +313,7 @@ async fn native_http_records_only_the_failure_class_and_status() {
         let response = record_request(
             &log,
             Kind::WindowRead,
-            send(
+            send_request(
                 &host,
                 None,
                 url,
@@ -336,11 +337,55 @@ async fn native_http_records_only_the_failure_class_and_status() {
     assert_eq!(
         rows,
         serde_json::json!([
+            {"kind": "window-read", "outcome": "http", "status": 302},
             {"kind": "window-read", "outcome": "http", "status": 503},
             {"kind": "window-read", "outcome": "authorization-unavailable", "status": 503},
             {"kind": "window-read", "outcome": "rate-limited", "status": 429}
         ])
     );
+}
+
+#[tokio::test]
+async fn native_http_records_a_relay_body_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[")
+            .await
+            .unwrap();
+        let _ = socket.read_u8().await;
+    });
+    let response = reqwest::Client::new()
+        .get(url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    let log = failure_record::Log::default();
+    let result = record_request(
+        &log,
+        Kind::WindowRead,
+        read_response(response, MAX_RESPONSE),
+    )
+    .await;
+    assert_eq!(
+        result.err().as_deref(),
+        Some("Relay response was interrupted")
+    );
+    let rows = log.snapshot();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["outcome"], "timeout");
+    assert_eq!(rows[0]["status"], 200);
+    server.abort();
 }
 
 #[tokio::test]
@@ -1470,7 +1515,8 @@ async fn discovery_body_is_bounded_for_length_and_chunked_transfer() {
         assert_eq!(
             read_bounded(&mut response, MAX_BODY, "interrupted", "oversized")
                 .await
-                .unwrap_err(),
+                .unwrap_err()
+                .message,
             "oversized"
         );
         task.join().unwrap();
@@ -5010,7 +5056,7 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
     let read = tokio::spawn(async move {
         let host = IdentityHost::fixture();
         let log = failure_record::Log::default();
-        let request = send(
+        let request = send_request(
             &host,
             None,
             url,
@@ -5179,12 +5225,20 @@ async fn community_refusals_reach_the_window_from_any_signed_request() {
         (response(403, "relay_membership_required"), None),
         (Err("Relay request could not be confirmed".into()), None),
     ] {
-        assert_eq!(community_refusal(&result), expected);
+        assert_eq!(
+            community_refusal(result.as_ref().map_err(String::as_str)),
+            expected
+        );
     }
     let mut refused = refusals().subscribe();
     let url = Url::parse("https://refusal.test/query").unwrap();
-    observe_refusal(&url, &response(200, "[]"));
-    observe_refusal(&url, &response(403, "authorization denied\n"));
+    observe_refusal(&url, response(200, "[]").as_ref().map_err(String::as_str));
+    observe_refusal(
+        &url,
+        response(403, "authorization denied\n")
+            .as_ref()
+            .map_err(String::as_str),
+    );
     loop {
         let refusal = refused.recv().await.unwrap();
         if refusal.community == "https://refusal.test" {
@@ -5218,7 +5272,7 @@ async fn a_plugin_request_refused_without_the_users_sign_in_is_not_their_refusal
     assert_eq!(response.status, 401);
     task.join().unwrap();
     let marker = Url::parse("https://plugin-refusal-marker.test/query").unwrap();
-    observe_refusal(&marker, &Err(SIGNED_OUT.into()));
+    observe_refusal(&marker, Err(SIGNED_OUT));
     loop {
         let refusal = refused.recv().await.unwrap();
         assert_ne!(refusal.community, community);

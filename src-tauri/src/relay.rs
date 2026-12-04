@@ -1,7 +1,7 @@
 //! Packaged human relay access. Credentials stay with IdentityHost; redirects never carry auth.
 pub(crate) mod agent;
 mod huddle;
-use crate::failure_record::{self, Entry, Kind};
+use crate::failure_record::{self, Entry, Kind, Outcome, RequestError};
 use crate::federated_identity::{
     assertion::{Authorization, HEADER, SIGNED_OUT},
     FederatedIdentity,
@@ -1070,7 +1070,7 @@ pub(crate) async fn relay_http(
     let request = record_request(
         failure_record::log(),
         kind,
-        send(
+        send_request(
             host.inner(),
             Some(fi.inner()),
             url,
@@ -1088,16 +1088,16 @@ pub(crate) async fn relay_http(
 async fn record_request(
     log: &failure_record::Log,
     kind: Kind,
-    request: impl std::future::Future<Output = Result<RelayResponse>>,
+    request: impl std::future::Future<Output = std::result::Result<RelayResponse, RequestError>>,
 ) -> Result<RelayResponse> {
     let pending = log.begin(kind);
     let result = request.await;
     pending.finish(match &result {
         Ok(response) => failure_record::reply(response.status, response.body.as_bytes())
             .map(|outcome| Entry::new(kind, outcome).status(response.status)),
-        Err(error) => Some(Entry::new(kind, failure_record::error(error))),
+        Err(error) => Some(error.entry(kind)),
     });
-    result
+    result.map_err(Into::into)
 }
 
 /// Runs `request`, or for a read with an `id`, until `relay_http_cancel` names it.
@@ -1179,6 +1179,20 @@ async fn send(
     authenticated: bool,
     response_limit: usize,
 ) -> Result<RelayResponse> {
+    send_request(host, fi, url, method, body, authenticated, response_limit)
+        .await
+        .map_err(Into::into)
+}
+
+async fn send_request(
+    host: &IdentityHost,
+    fi: Option<&FederatedIdentity>,
+    url: Url,
+    method: &str,
+    body: Option<String>,
+    authenticated: bool,
+    response_limit: usize,
+) -> std::result::Result<RelayResponse, RequestError> {
     let community = url.clone();
     let result = async {
         let assertion = if authenticated {
@@ -1208,7 +1222,10 @@ async fn send(
     // native plugin's read or publish goes without federated evidence, so an
     // FI-gated community refusing it says nothing about the user's sign-in.
     if authenticated && fi.is_some() {
-        observe_refusal(&community, &result);
+        observe_refusal(
+            &community,
+            result.as_ref().map_err(|error| error.message.as_str()),
+        );
     }
     result
 }
@@ -1223,7 +1240,7 @@ const EVIDENCE_REJECTED: &str = "evidence rejected\n";
 /// (buzz-relay `api/mod.rs` `admit_member`, and its media routes'
 /// `membership_denial`), and the sign-in this device no longer has. Anything
 /// else stays with its caller.
-fn community_refusal(result: &Result<RelayResponse>) -> Option<&'static str> {
+fn community_refusal(result: std::result::Result<&RelayResponse, &str>) -> Option<&'static str> {
     match result {
         Ok(response) => match (response.status, response.body.as_str()) {
             (401, "authentication required\n") | (403, EVIDENCE_REJECTED) => Some("sign-in"),
@@ -1261,7 +1278,7 @@ fn refusals() -> &'static tokio::sync::broadcast::Sender<Refusal> {
 
 /// Every signed relay request passes here, so a community's refusal reaches
 /// the window whichever command met it first.
-fn observe_refusal(url: &Url, result: &Result<RelayResponse>) {
+fn observe_refusal(url: &Url, result: std::result::Result<&RelayResponse, &str>) {
     if let Some(refusal) = community_refusal(result) {
         let _ = refusals().send(Refusal {
             community: url.origin().ascii_serialization(),
@@ -1295,7 +1312,7 @@ async fn send_authorized(
     body: Option<String>,
     authenticated: bool,
     response_limit: usize,
-) -> Result<RelayResponse> {
+) -> std::result::Result<RelayResponse, RequestError> {
     let mut request = client()?.request(
         reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "Invalid relay method")?,
         url.clone(),
@@ -1349,10 +1366,9 @@ async fn send_authorized(
     let mutation = method != "GET" && !matches!(url.path(), "/query" | "/gifs/search");
     // Never replay a write after a transport error: it may already have reached the relay.
     let operation = async {
-        let response = request
-            .send()
-            .await
-            .map_err(|_| "Relay request could not be confirmed")?;
+        let response = request.send().await.map_err(|error| {
+            RequestError::transport("Relay request could not be confirmed", &error)
+        })?;
         if response.status() == 401 {
             if let (Some(fi), Some(assertion)) = (
                 authorization.fi,
@@ -1367,7 +1383,7 @@ async fn send_authorized(
             .assertion
             .and_then(|authorization| authorization.refusal(response.status().as_u16()))
         {
-            return Err(reason.into());
+            return Err(RequestError::new(reason, Outcome::Refused).status(401));
         }
         let response = read_response(response, response_limit).await?;
         // The relay refused this assertion itself (NIP-FI `evidence
@@ -1393,7 +1409,10 @@ async fn send_authorized(
     }
 }
 
-async fn read_response(mut response: reqwest::Response, limit: usize) -> Result<RelayResponse> {
+async fn read_response(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> std::result::Result<RelayResponse, RequestError> {
     let status = response.status().as_u16();
     let mut headers = BTreeMap::new();
     for name in ["content-type", "retry-after", "server-timing"] {
@@ -1408,7 +1427,8 @@ async fn read_response(mut response: reqwest::Response, limit: usize) -> Result<
         "Relay response was interrupted",
         "Relay response is too large",
     )
-    .await?;
+    .await
+    .map_err(|error| error.status(status))?;
 
     let body = String::from_utf8(bytes).map_err(|_| "Relay response is not UTF-8")?;
     Ok(RelayResponse {
@@ -1423,7 +1443,7 @@ async fn read_bounded(
     limit: usize,
     interrupted: &str,
     oversized: &str,
-) -> Result<Vec<u8>> {
+) -> std::result::Result<Vec<u8>, RequestError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
@@ -1431,7 +1451,11 @@ async fn read_bounded(
         return Err(oversized.into());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| interrupted)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| RequestError::transport(interrupted, &error))?
+    {
         if chunk.len() > limit - bytes.len() {
             return Err(oversized.into());
         }
@@ -1796,7 +1820,7 @@ async fn upload_file(
     }
     .await;
     if fi.is_some() {
-        observe_refusal(&community, &result);
+        observe_refusal(&community, result.as_ref().map_err(String::as_str));
     }
     result
 }
