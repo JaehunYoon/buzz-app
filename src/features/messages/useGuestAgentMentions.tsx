@@ -197,7 +197,19 @@ export function joinOffer(
   if (!agent.own) return undefined;
   if (agent.reason === "not-in-channel")
     return canAddMembers(session, channel)
-      ? () => session.memberAdditions.add(channel.id, agent.pubkey)
+      ? (signal) =>
+          session.memberAdditions.add(channel.id, agent.pubkey, {
+            // An abandoned send, or one whose draft was replaced, adds no
+            // one it hasn't already: checked before each step, and right
+            // before the invitation is published.
+            admit: () => {
+              signal.throwIfAborted();
+              if (draftCurrent && !draftCurrent())
+                throw new Error(
+                  "The draft changed. Close this dialog and send again.",
+                );
+            },
+          })
       : undefined;
   const roles = session.memberAdministration;
   const viewer = session.viewer;

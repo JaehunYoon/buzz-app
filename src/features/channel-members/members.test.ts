@@ -547,6 +547,47 @@ it("cancellation before intent and session disposal never publish", async () => 
   expect(t.publish).not.toHaveBeenCalled();
 });
 
+it("publishes no invitation once the caller's own check refuses, up to right before the write", async () => {
+  // How many checks come before the write, with a caller that never refuses.
+  const first = setup();
+  await first.ready();
+  let beforeWrite = 0;
+  await first.session.memberAdditions.add(first.id, first.person.pubkey, {
+    admit: () => {
+      if (!first.publish.mock.calls.length) beforeWrite++;
+    },
+  });
+  expect(first.publish).toHaveBeenCalledOnce();
+  expect(beforeWrite).toBeGreaterThan(1);
+  // The same addition, refused at each of those checks in turn, publishes
+  // nothing: the last of them is the one right before the write.
+  for (let refuseAt = 1; refuseAt <= beforeWrite; refuseAt++) {
+    const t = setup();
+    await t.ready();
+    let calls = 0;
+    await expect(
+      t.session.memberAdditions.add(t.id, t.person.pubkey, {
+        admit: () => {
+          if (++calls === refuseAt) throw new Error("The draft changed.");
+        },
+      }),
+    ).rejects.toThrow("The draft changed.");
+    expect(t.publish).not.toHaveBeenCalled();
+  }
+  // A later addition without a check of its own isn't held to an earlier one.
+  const later = setup();
+  await later.ready();
+  await expect(
+    later.session.memberAdditions.add(later.id, later.person.pubkey, {
+      admit: () => {
+        throw new Error("The draft changed.");
+      },
+    }),
+  ).rejects.toThrow();
+  await later.session.memberAdditions.add(later.id, later.person.pubkey);
+  expect(later.publish).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])(
   "retains an echoed addition through roster recovery (read fails: %s)",
   async (readFails) => {

@@ -179,6 +179,42 @@ it("adds your agent from outside the channel in place of Invite", async () => {
   await expect(choice).resolves.toBe("joined");
 });
 
+it("gives the addition of an agent from outside the channel the send's own checks", () => {
+  const viewer = "f".repeat(64);
+  const add = vi.fn(async () => {});
+  let current = true;
+  const join = joinOffer(
+    {
+      viewer,
+      outbox: { supports: () => true },
+      memberAdditions: { add },
+    } as unknown as Parameters<typeof joinOffer>[0],
+    {
+      id: "foo-3",
+      name: "foo-3",
+      channelType: "stream",
+      members: [viewer],
+    } as ChannelSummary,
+    { ...pollen, reason: "not-in-channel" },
+    () => current,
+  );
+  if (!join) throw new Error("No join offer");
+  const send = new AbortController();
+  void join(send.signal);
+  const admit = (
+    add.mock.calls[0] as unknown as [string, string, { admit: () => void }]
+  )[2].admit;
+  // Checked by the addition before each step, right before it publishes.
+  expect(() => admit()).not.toThrow();
+  current = false;
+  expect(() => admit()).toThrow(
+    "The draft changed. Close this dialog and send again.",
+  );
+  current = true;
+  send.abort();
+  expect(() => admit()).toThrow();
+});
+
 it("neither re-adds nor sends to an agent the fresh roster shows was removed", async () => {
   const viewer = "f".repeat(64);
   // The roles shown when the dialog opened, then the fresh read on confirm:

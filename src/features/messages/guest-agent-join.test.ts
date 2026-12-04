@@ -197,8 +197,16 @@ it("adds an outside agent like Invite, only where the viewer may add people", as
     channelType: "stream",
     members: [owner],
   } as never;
-  await joinOffer(session, here, outside)?.(new AbortController().signal);
-  expect(add).toHaveBeenCalledWith(id, agent);
+  const send = new AbortController();
+  await joinOffer(session, here, outside)?.(send.signal);
+  expect(add).toHaveBeenCalledWith(id, agent, { admit: expect.any(Function) });
+  // Its last check lets the addition through until the send is abandoned.
+  const { admit } = (
+    add.mock.calls[0] as unknown as [string, string, { admit: () => void }]
+  )[2];
+  expect(() => admit()).not.toThrow();
+  send.abort();
+  expect(() => admit()).toThrow();
   const asGuest = { ...(here as object), viewerRole: "guest" } as never;
   expect(joinOffer(session, asGuest, outside)).toBeUndefined();
 });

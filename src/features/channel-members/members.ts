@@ -164,6 +164,10 @@ export type MemberAdditionIntent = {
   retry?: true;
   migration?: string | undefined;
   batchReceipt?: string | undefined;
+  /** The caller's own condition, checked before each step of the addition,
+   * right before the write included. It throws to refuse: the caller was
+   * abandoned, or what it was adding for changed. */
+  admit?: (() => void) | undefined;
 };
 
 /** Require the original batch's ownership before admitting a retry. */
@@ -266,6 +270,7 @@ async function addOneMember(
   const channel = () => channelOf(session, channelId);
   const checkAccess = () => {
     signal.throwIfAborted();
+    intent.admit?.();
     if (
       !(soloParticipant
         ? canShareSoloChat(session, channel())
