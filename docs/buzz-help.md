@@ -154,18 +154,20 @@ if that desktop app is up and running.
   your account's. Switching restarts Buzz, and communities tied to this
   computer's identity stop showing until you bring its private key back.
 - **Invited before signing in.** An invite link opened before you have an
-  identity opens Buzz on that community. It names the community and asks the
-  same first question: **I’m new to Buzz**, **I’ve used Buzz before** or **Not
-  now**. The link never joins by itself; you join after signing in. **Use a
-  different account** and **Back** after a sign-in that didn't work return to
-  the invite instead of dropping it; with a key already on this computer, the
-  invite's page also offers **Continue without signing in**, which opens Buzz
-  and its join dialog.
+  identity opens Buzz on that community when your Builderlab hosts it, and on
+  **Connect to your community** when it doesn't. The invite asks **I’m new to
+  Buzz** or **I’ve used Buzz before** on a computer that never signed in, and
+  **Sign in** or **Create account** on one that did; **Not now** leaves it. The
+  link never joins by itself; you join after signing in. **Use a different
+  account** and **Back** after a sign-in that didn't work keep the invite. With
+  a key already on this computer, **Continue without signing in** opens Buzz
+  and the invite's join dialog.
 - **While the browser is open.** Buzz shows **Continue in your browser** and
-  carries on by itself when you finish there. **Open browser** opens the page
-  again and **Cancel** returns to where you started. If Buzz stops waiting it shows **Finish in
-  your browser**: finish there, then choose **Continue**. A community you were
-  invited to stays named until you reach **Join Community**.
+  carries on by itself when you finish there; **Let’s find your account** waits
+  on its own page instead. **Open browser** opens the page again, and the back
+  arrow returns to where you started. If Buzz stops waiting it shows **Finish
+  in your browser**: finish there, then choose **Continue**. Pages that lead to
+  the join name the community you were invited to.
 - **Keep a copy of your key.** Your identity is a private key. Buzz shows
   whether it's backed up in **Settings → Buzz → Identity**, and **Copy private key**
   makes a copy for a password manager. Without a copy, a lost key means a lost
