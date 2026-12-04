@@ -9,6 +9,7 @@ import {
   type AskGate,
   askInSolo,
   QuestionNotSent,
+  refreshedSoloAskChat,
   soloAskMessage,
   soloAskName,
   type SoloAsk,
@@ -154,6 +155,86 @@ it("starts one Solo chat for the first ask from a channel, and continues it for 
   expect(f.start).toHaveBeenCalledOnce();
   expect(f.send).toHaveBeenCalledTimes(2);
   expect(f.send.mock.lastCall?.[0]).toBe(first.channelId);
+});
+
+it.each([
+  { shared: ["new", "old"], chosen: undefined },
+  { shared: ["new"], chosen: "old" },
+])(
+  "reads whichever earlier chat it finally picks from the relay, so a stale older chat can't take the question (shared: $shared)",
+  async ({ shared, chosen }) => {
+    const f = fakeSession();
+    const chat = (name: string, updatedAt: number): ChannelSummary =>
+      ({
+        id: name === "new" ? foo : bar,
+        name,
+        channelType: "solo",
+        visibility: "private",
+        creator: viewer,
+        members: [viewer, agent],
+        labels: [SOLO_LABEL, `buzz.ask:${foo}`],
+        updatedAt,
+      }) as ChannelSummary;
+    f.channels.push(chat("new", 2), chat("old", 1));
+    const id = (name: string) => (name === "new" ? foo : bar);
+    // The relay's rosters show the shared chats have a reader; this device
+    // learns it only by reading.
+    const read: string[] = [];
+    Object.assign(f.session.channelWrites, {
+      refreshMembership: async (target: string) => {
+        read.push(target);
+        const at = f.channels.findIndex((item) => item.id === target);
+        const current = f.channels[at] as ChannelSummary;
+        if (shared.some((name) => id(name) === target))
+          f.channels[at] = { ...current, members: [viewer, agent, twin] };
+        return f.channels[at] as ChannelSummary;
+      },
+    });
+    const found = await refreshedSoloAskChat(f.session, agent, foo);
+    expect(found?.id).toBe(chosen ? id(chosen) : undefined);
+    // Asked now, the question goes to that chat, or to a new one.
+    const asked = askInSolo(f.session, ask());
+    expect(asked.reused).toBe(!!chosen);
+    if (chosen) expect(asked.channelId).toBe(id(chosen));
+    else expect([foo, bar]).not.toContain(asked.channelId);
+    // Each chat is read once; the newest, then the one it gave way to.
+    expect(read).toEqual([foo, bar]);
+  },
+);
+
+it("asks only in the chat the caller read, or in a new one, never in an older chat it did not read", () => {
+  const f = fakeSession();
+  const chat = (id: string, updatedAt: number): ChannelSummary =>
+    ({
+      id,
+      name: "x",
+      channelType: "solo",
+      visibility: "private",
+      creator: viewer,
+      members: [viewer, agent],
+      labels: [SOLO_LABEL, `buzz.ask:${foo}`],
+      updatedAt,
+    }) as ChannelSummary;
+  const [newer, older] = [chat(foo, 2), chat(bar, 1)];
+  // The newer chat was read and has a reader now; the older one, whose roster
+  // this device never refreshed, still looks private.
+  f.channels.push({ ...newer, members: [viewer, agent, twin] }, older);
+  const next = askInSolo(
+    f.session,
+    ask(),
+    undefined,
+    undefined,
+    undefined,
+    null,
+  );
+  expect(next.reused).toBe(false);
+  expect([foo, bar]).not.toContain(next.channelId);
+  // The chat that was read, and still qualifies, is used.
+  const g = fakeSession();
+  g.channels.push({ ...newer, members: [viewer, agent, twin] }, older);
+  expect(
+    askInSolo(g.session, ask(), undefined, undefined, undefined, older),
+  ).toMatchObject({ reused: true, channelId: bar });
 });
 
 it("hands a question for an existing chat to the follow-up queue bound to that chat staying private to the viewer and the agent", () => {

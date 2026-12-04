@@ -179,6 +179,36 @@ export function soloAskChat(
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
 }
 
+/** `soloAskChat`, once the relay has confirmed who can read the chat it
+ * finds: its roster and visibility are read fresh, as this device's copy may
+ * be older. A chat that no longer qualifies gives way to the next, which is
+ * read in turn, so the chat a question is finally sent to is never one that
+ * only looked private. Nothing qualifying leaves a new chat to be made. A chat
+ * still starting is left for `askInSolo`, which asks to wait. Throws when a
+ * read fails, so nothing is asked on a guess. */
+export async function refreshedSoloAskChat(
+  session: Pick<RelaySession, "channels" | "viewer" | "scope"> &
+    Pick<RelaySession, "channelWrites"> &
+    Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
+  agent: string,
+  channelId: string,
+  signal?: AbortSignal,
+): Promise<ChannelSummary | undefined> {
+  const refreshed = new Set<string>();
+  for (;;) {
+    const chat = soloAskChat(session, agent, channelId);
+    if (
+      !chat ||
+      refreshed.has(chat.id) ||
+      session.channelWrites.starting(chat.id)
+    )
+      return chat;
+    refreshed.add(chat.id);
+    await session.channelWrites.refreshMembership(chat.id, { metadata: true });
+    signal?.throwIfAborted();
+  }
+}
+
 /** The ask's message: the question, then where it came from. The link renders
  * as the channel or message it names, so the name isn't repeated. */
 export function soloAskMessage(
@@ -366,6 +396,12 @@ export function askInSolo(
   queue?: AskQueue,
   /** For a question that is not sent at once: a new chat, or the queue. */
   custody?: QuestionCustody,
+  /** The chat the caller has read from the relay just now (see
+   * `refreshedSoloAskChat`), or null when none qualified. The question goes
+   * only there, or to a new chat; no other chat is looked for, since one
+   * that was not read may be shared. Left out, the chat is looked for here
+   * from what this device holds. */
+  destination?: ChannelSummary | null,
 ): {
   channelId: string;
   reused: boolean;
@@ -382,7 +418,14 @@ export function askInSolo(
   const text = soloAskMessage(ask, session.scope);
   if (!text)
     throw new Error("This thread can’t be linked yet. Your draft is kept.");
-  const existing = soloAskChat(session, ask.agent.pubkey, ask.channelId);
+  const found = soloAskChat(session, ask.agent.pubkey, ask.channelId);
+  const existing =
+    destination === undefined
+      ? found
+      : // Still the best chat, and the one that was read.
+        destination && found?.id === destination.id
+        ? found
+        : undefined;
   // A chat an earlier ask is still starting can still be refused, and a
   // refusal withdraws every question queued behind it; only the draft it
   // came from could take one back. So a later ask waits, its draft kept.

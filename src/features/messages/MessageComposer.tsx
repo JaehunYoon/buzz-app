@@ -241,7 +241,7 @@ import {
   askInSolo,
   QuestionNotSent,
   QuestionTakenBack,
-  soloAskChat,
+  refreshedSoloAskChat,
 } from "./solo-ask";
 import {
   carryHeldDraft,
@@ -4108,15 +4108,17 @@ function Composer({
             }
             if (choice === "solo" && agent && relaySession) {
               // A question goes into an earlier ask's chat only if the
-              // relay's roster, read now, still shows it private to you and
-              // the agent: the roster on this device may be older. A chat
-              // that no longer is gets a new one. One still starting is left
-              // to askInSolo, which asks to wait.
-              const known = soloAskChat(relaySession, agent.pubkey, channelId);
-              if (known && !relaySession.channelWrites.starting(known.id))
-                await relaySession.channelWrites.refreshMembership(known.id, {
-                  metadata: true,
-                });
+              // relay's roster and the chat's visibility, read now, still show
+              // it private to you and the agent: this device's copy may be
+              // older. A chat that no longer is gives way to the next, which
+              // is read too, or to a new one. One still starting is left to
+              // askInSolo, which asks to wait.
+              const destination = await refreshedSoloAskChat(
+                relaySession,
+                agent.pubkey,
+                channelId,
+                attempt.signal,
+              );
               // The ordinary send's final checks: a draft another window
               // replaced while the dialog was open is never asked.
               attempt.signal.throwIfAborted();
@@ -4272,6 +4274,8 @@ function Composer({
                       }
                     : undefined,
                   custody,
+                  // Only the chat that was just read, or a new one.
+                  destination ?? null,
                 );
               } catch (error) {
                 releasePending();
