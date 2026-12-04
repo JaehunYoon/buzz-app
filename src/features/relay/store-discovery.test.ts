@@ -2184,6 +2184,14 @@ it("holds the official set from bounded reads: complete replaces, a full page me
     readOnly: true,
   });
 
+  h.emit([roster(relay, id(1), [viewer.pubkey], ++version)]);
+  expect(h.channels.officialChannels?.().channels[0]).toMatchObject({
+    id: id(1),
+    viewerMembership: { joined: true },
+    members: [viewer.pubkey],
+  });
+  expect(h.channels.officialChannels?.().channels[0]?.readOnly).not.toBe(true);
+
   // A complete answer replaces the set, so a removed designation disappears.
   await read([open(5)]);
   expect(ids()).toEqual([id(5)]);

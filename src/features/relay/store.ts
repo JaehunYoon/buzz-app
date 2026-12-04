@@ -2437,7 +2437,12 @@ export function createChannelStore(
     const receivedAt = now();
     const removals = new Map<string, RosterRemoval>();
     const changedOfficial = new Set<string>();
+    let heldOfficialRosterChanged = false;
     for (const event of events) {
+      const rosterId = event.kind === 39002 ? tag(event, "d") : undefined;
+      const previousRoster = rosterId
+        ? discovery.rosterVersion(rosterId)
+        : undefined;
       const metadataId = event.kind === 39000 ? tag(event, "d") : undefined;
       const previousMetadata = metadataId
         ? discovery.metadataVersion(metadataId)
@@ -2449,15 +2454,13 @@ export function createChannelStore(
         event.pubkey === transport.relayAuthor &&
         !hasTag(event, "p", transport.viewer)
       ) {
-        const id = tag(event, "d");
-        const previous = id ? discovery.rosterVersion(id) : undefined;
         if (
-          id &&
-          previous?.id !== event.id &&
-          newer(previous, event) === event
+          rosterId &&
+          previousRoster?.id !== event.id &&
+          newer(previousRoster, event) === event
         ) {
           const { id: eventId, created_at } = event;
-          removals.set(id, {
+          removals.set(rosterId, {
             observedAt,
             version: { id: eventId, created_at },
           });
@@ -2471,6 +2474,14 @@ export function createChannelStore(
           receivedAt,
           scanObservations,
         ) || discoveryChanged;
+      if (
+        !cached &&
+        rosterId &&
+        officialSet?.ids.has(rosterId) &&
+        previousRoster?.id !== event.id &&
+        discovery.rosterVersion(rosterId)?.id === event.id
+      )
+        heldOfficialRosterChanged = true;
       if (event.kind === 39000) {
         const id = metadataId;
         if (id && discovery.metadataVersion(id)?.id === event.id) {
@@ -2552,7 +2563,7 @@ export function createChannelStore(
     if (discovery.accessRevision !== accessRevision)
       transport.revokeAccess(commit);
     else commit();
-    if (changedOfficial.size) {
+    if (changedOfficial.size || heldOfficialRosterChanged) {
       for (const id of changedOfficial) officialRead?.changed.add(id);
       if (officialSet?.generation === epoch) {
         const ids = new Set(officialSet.ids);
