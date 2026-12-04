@@ -12,7 +12,7 @@ import {
   type VerifiedProfileSink,
 } from "./verified-profile";
 import { retryRead } from "./read-retry";
-import { attestedOwner } from "../agents/owner-attestation";
+import { checkedAttestedOwner } from "../agents/owner-attestation";
 import { hasEventProof } from "./events";
 import type { Outbox } from "./outbox";
 import {
@@ -49,6 +49,11 @@ export interface ProfileQueries {
   unnamed?(): ReadonlySet<string>;
   /** Cryptographically verified owner of the retained signed profile head. */
   owner?(pubkey: string): string | undefined;
+  /** The owner check still running for that head's proof, or undefined when
+   * none is. It settles once `owner` reflects the proof, so a caller rereads
+   * `owner` and asks again: a newer head may bring its own check. It rejects
+   * when the check could not finish; asking again then checks again. */
+  ownerPending?(pubkey: string): Promise<void> | undefined;
   /** Moves each time a full cache clear or dispose drops every loaded profile.
    * A channel access change keeps profiles, so it does not move this. A view
    * that ensured the identities it shows must ensure them again: the clear
@@ -153,6 +158,29 @@ export function createProfileDirectory(
   // The limit open views alone set; a drop means a view left.
   let opened = PROFILE_CACHE_BASE;
   const owners = new WeakMap<RelayEvent, string>();
+  // Owner checks still running, and proofs whose check could not finish.
+  const checks = new WeakMap<RelayEvent, Promise<boolean>>();
+  const unfinished = new WeakSet<RelayEvent>();
+  /** Checks one head's owner proof; true when it verified for the retained head. */
+  function checkOwner(event: RelayEvent): Promise<boolean> {
+    unfinished.delete(event);
+    const check = checkedAttestedOwner(event).then(
+      (owner) => {
+        checks.delete(event);
+        if (closed || events.peek(event.pubkey) !== event || !owner)
+          return false;
+        owners.set(event, owner);
+        return true;
+      },
+      (reason: unknown) => {
+        checks.delete(event);
+        unfinished.add(event);
+        throw reason;
+      },
+    );
+    checks.set(event, check);
+    return check;
+  }
   type Batch = {
     work: Promise<void>;
     authors: string[];
@@ -249,14 +277,7 @@ export function createProfileDirectory(
       events.set(event.pubkey, event);
       absent.delete(event.pubkey);
       if (hasEventProof(event))
-        attested.push(
-          attestedOwner(event).then((owner) => {
-            if (closed || events.peek(event.pubkey) !== event || !owner)
-              return false;
-            owners.set(event, owner);
-            return true;
-          }),
-        );
+        attested.push(checkOwner(event).catch(() => false));
       changed = true;
     }
     if (changed && fold) folded = true;
@@ -829,6 +850,16 @@ export function createProfileDirectory(
     owner: (pubkey: string) => {
       const event = events.peek(pubkey);
       return event ? owners.get(event) : undefined;
+    },
+    ownerPending: (pubkey: string) => {
+      const event = events.peek(pubkey);
+      if (!event || closed) return undefined;
+      const running = checks.get(event);
+      if (running) return running.then(() => undefined);
+      if (!unfinished.has(event)) return undefined;
+      return checkOwner(event).then((verified) => {
+        if (verified && !closed) publish(true);
+      });
     },
   });
   let localProfiles = "";

@@ -1,0 +1,85 @@
+import type { ProfileQueries } from "../relay/profile-directory";
+
+/** How long Send waits for agents' owner checks before it keeps the draft. */
+export const OWNER_CHECK_TIMEOUT_MS = 10_000;
+// A newer profile head brings its own check; a stream of them gives up.
+const MAX_ROUNDS = 4;
+
+type OwnerChecked = { waited: boolean; unfinished: readonly string[] };
+type Pending = { key: string; check: Promise<void> };
+
+function pendingChecks(
+  profiles: Pick<ProfileQueries, "ownerPending">,
+  keys: readonly string[],
+): Pending[] {
+  return keys.flatMap((key) => {
+    const check = profiles.ownerPending?.(key);
+    return check ? [{ key, check }] : [];
+  });
+}
+
+/** Waits for the owner checks still running for `keys`' profile heads, and no
+ * others, until none is pending: `profiles.owner` then reflects each head's
+ * proof. With none pending it answers at once, not in a promise, so a send
+ * with nothing to check runs as before. `onWait` runs once, before the first
+ * wait. `waited` says whether there was one. `unfinished` lists the keys
+ * whose check could not finish, or did not in `timeoutMs`; asking again
+ * checks again. Rejects with the signal's reason once it aborts. */
+export function ownerChecks(
+  profiles: Pick<ProfileQueries, "ownerPending">,
+  keys: readonly string[],
+  signal: AbortSignal,
+  options: { onWait?: () => void; timeoutMs?: number } = {},
+): OwnerChecked | Promise<OwnerChecked> {
+  signal.throwIfAborted();
+  const pending = pendingChecks(profiles, keys);
+  if (!pending.length) return { waited: false, unfinished: [] };
+  options.onWait?.();
+  return waitFor(profiles, keys, signal, options.timeoutMs, pending);
+}
+
+async function waitFor(
+  profiles: Pick<ProfileQueries, "ownerPending">,
+  keys: readonly string[],
+  signal: AbortSignal,
+  timeoutMs = OWNER_CHECK_TIMEOUT_MS,
+  first: Pending[],
+): Promise<OwnerChecked> {
+  let pending = first;
+  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+    if (round) {
+      signal.throwIfAborted();
+      pending = pendingChecks(profiles, keys);
+      if (!pending.length) return { waited: true, unfinished: [] };
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop: (() => void) | undefined;
+    try {
+      const outcome = await Promise.race([
+        Promise.allSettled(pending.map((item) => item.check)),
+        new Promise<"timeout">((resolve) => {
+          timer = setTimeout(() => resolve("timeout"), timeoutMs);
+        }),
+        new Promise<"aborted">((resolve) => {
+          stop = () => resolve("aborted");
+          signal.addEventListener("abort", stop, { once: true });
+        }),
+      ]);
+      if (outcome === "aborted") {
+        signal.throwIfAborted();
+        throw new DOMException("Aborted", "AbortError");
+      }
+      if (outcome === "timeout")
+        return { waited: true, unfinished: pending.map((item) => item.key) };
+      const failed = pending.filter(
+        (_, index) => outcome[index]?.status === "rejected",
+      );
+      if (failed.length)
+        return { waited: true, unfinished: failed.map((item) => item.key) };
+    } finally {
+      clearTimeout(timer);
+      if (stop) signal.removeEventListener("abort", stop);
+    }
+  }
+  return { waited: true, unfinished: pending.map((item) => item.key) };
+}

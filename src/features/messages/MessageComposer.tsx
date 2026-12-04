@@ -255,6 +255,7 @@ import {
   withKeptLock,
 } from "./solo-ask-held";
 import { QueuedFollowUps } from "./QueuedFollowUps";
+import { ownerChecks } from "./owner-checks";
 import {
   joinOffer,
   useGuestAgentMentions,
@@ -4228,6 +4229,78 @@ function Composer({
           );
           if (decision === null) return;
           declinedImports = decision;
+        }
+        // Whose agent a recipient is comes from its signed owner proof, which
+        // the profile directory checks after the profile arrives. An agent
+        // that can't reply here, read before its check finishes, would look
+        // like someone else's and skip the choice below. So wait for those
+        // agents' checks, and no others. Meanwhile nothing is published and
+        // the draft stays. A check that can't finish keeps the draft to
+        // send again, which checks again.
+        const unheardHere = () => {
+          const room = session.channels
+            .list()
+            .channels.find((item) => item.id === channelId);
+          if (
+            !room?.members ||
+            room.channelType === "dm" ||
+            room.channelType === "solo"
+          )
+            return [];
+          const guests = guestKeys(room);
+          const known = session.profiles.snapshot();
+          return captured.recipients.flatMap((person) =>
+            known.get(person.pubkey)?.isAgent &&
+            (guests.has(person.pubkey) ||
+              !room.members?.includes(person.pubkey))
+              ? [person]
+              : [],
+          );
+        };
+        const people = unheardHere();
+        const checking = people.length
+          ? ownerChecks(
+              session.profiles,
+              people.map((person) => person.pubkey),
+              attempt.signal,
+              {
+                onWait: () => {
+                  setSending(true);
+                  setError(undefined);
+                },
+              },
+            )
+          : undefined;
+        const checked = checking instanceof Promise ? await checking : checking;
+        if (checked?.unfinished.length)
+          throw new Error(
+            `Buzz couldn’t confirm who owns ${[
+              ...new Set(
+                people
+                  .filter((person) =>
+                    checked.unfinished.includes(person.pubkey),
+                  )
+                  .map((person) => `@${person.name}`),
+              ),
+            ].join(", ")}, so this wasn’t sent. Send again to try again.`,
+          );
+        if (checked?.waited) {
+          // The draft and the channel as they are now decide what follows.
+          if (
+            !permitted.current ||
+            valueRef.current !== captured ||
+            !sameAttachmentSelection(
+              attachments.store.snapshot(),
+              capturedAttachments,
+            )
+          )
+            return;
+          const checkedRevision = viewRevision(scope, draftKey);
+          if (checkedRevision !== savedRevision) {
+            diagnose("send-prepare-conflict", savedRevision, checkedRevision);
+            reportConflict();
+            return;
+          }
         }
         // An agent that can't reply here (Viewing only, or not in the channel)
         // can be asked in your Solo chat with it instead of posting here.

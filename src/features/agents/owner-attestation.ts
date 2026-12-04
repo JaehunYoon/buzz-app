@@ -18,9 +18,28 @@ export async function attestedOwner(
   event: Pick<EventData, "pubkey" | "kind" | "created_at"> &
     Readonly<{ tags: readonly (readonly string[])[] }>,
 ): Promise<string | undefined> {
+  const tag = ownerTag(event);
+  return tag && authTagOwner(event.pubkey, tag);
+}
+
+/** Like `attestedOwner`, but a check that could not finish rejects instead of
+ * reading as no owner, so a caller that must know can keep waiting or retry. */
+export async function checkedAttestedOwner(
+  event: Pick<EventData, "pubkey" | "kind" | "created_at"> &
+    Readonly<{ tags: readonly (readonly string[])[] }>,
+): Promise<string | undefined> {
+  const tag = ownerTag(event);
+  return tag && checkedAuthTagOwner(event.pubkey, tag);
+}
+
+function ownerTag(
+  event: Pick<EventData, "pubkey" | "kind" | "created_at"> &
+    Readonly<{ tags: readonly (readonly string[])[] }>,
+): readonly string[] | undefined {
   const [tag, ...extra] = event.tags.filter((tag) => tag[0] === "auth");
-  if (!tag || extra.length || !satisfied(tag[2] ?? "", event)) return undefined;
-  return authTagOwner(event.pubkey, tag);
+  return !tag || extra.length || !satisfied(tag[2] ?? "", event)
+    ? undefined
+    : tag;
 }
 
 // The same agents' tags arrive on every profile, message and archive read, and
@@ -36,15 +55,23 @@ export async function authTagOwner(
   target: string,
   tag: readonly string[],
 ): Promise<string | undefined> {
-  const key = JSON.stringify([target, ...tag]);
-  if (verified.has(key)) return verified.get(key);
-  let owner: string | undefined;
   try {
-    owner = await verifyAuthTag(target, tag);
+    return await checkedAuthTagOwner(target, tag);
   } catch {
-    // A failed check is not a verdict: keep it out so the next call retries.
     return undefined;
   }
+}
+
+/** `authTagOwner`, but a check that could not finish rejects. */
+async function checkedAuthTagOwner(
+  target: string,
+  tag: readonly string[],
+): Promise<string | undefined> {
+  const key = JSON.stringify([target, ...tag]);
+  if (verified.has(key)) return verified.get(key);
+  // A failed check is not a verdict: it rejects before the cache, so the next
+  // call retries.
+  const owner = await verifyAuthTag(target, tag);
   if (key.length > MAX_KEY) return owner;
   if (verified.size >= 4096) verified.clear();
   verified.set(key, owner);

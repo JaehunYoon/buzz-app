@@ -198,6 +198,32 @@ vi.mock(
   () => import("./solo-model-picks-storage-testing"),
 );
 
+// A controlled owner verifier: while a test holds it, each profile owner
+// check waits for the test to settle it; otherwise the real check runs.
+const ownerVerifier = vi.hoisted(() => ({
+  held: false,
+  calls: [] as {
+    pubkey: string;
+    resolve: (owner: string | undefined) => void;
+    reject: (reason: unknown) => void;
+  }[],
+}));
+vi.mock("../agents/owner-attestation", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../agents/owner-attestation")>();
+  return {
+    ...actual,
+    checkedAttestedOwner: (
+      event: Parameters<typeof actual.checkedAttestedOwner>[0],
+    ) =>
+      ownerVerifier.held
+        ? new Promise<string | undefined>((resolve, reject) =>
+            ownerVerifier.calls.push({ pubkey: event.pubkey, resolve, reject }),
+          )
+        : actual.checkedAttestedOwner(event),
+  };
+});
+
 composerDOMFixture();
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -268,6 +294,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const owner of owners.splice(0)) owner.dispose();
+  ownerVerifier.held = false;
+  ownerVerifier.calls.length = 0;
   Reflect.deleteProperty(navigator, "locks");
   vi.unstubAllGlobals();
   delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
@@ -3538,10 +3566,21 @@ async function mountViewingOnlyHoney(
     tuned?: boolean;
     /** Honey is not in the channel at all (and the viewer may add it). */
     outside?: boolean;
+    /** Honey's owner check waits for the test to settle it. */
+    heldOwner?: boolean;
   } = {},
 ) {
-  const { gates, liveGates, pluginName, legacy, tuned, outside, ...mount } =
-    options;
+  const {
+    gates,
+    liveGates,
+    pluginName,
+    legacy,
+    tuned,
+    outside,
+    heldOwner,
+    ...mount
+  } = options;
+  if (heldOwner) ownerVerifier.held = true;
   const honey = keypair();
   const here = {
     key: honey.pubkey,
@@ -3669,7 +3708,9 @@ async function mountViewingOnlyHoney(
     h.owner.session.profiles.ensure([honey.pubkey], "background"),
   );
   await waitFor(() =>
-    expect(h.owner.session.profiles.owner?.(honey.pubkey)).toBeDefined(),
+    heldOwner
+      ? expect(ownerVerifier.calls).toHaveLength(1)
+      : expect(h.owner.session.profiles.owner?.(honey.pubkey)).toBeDefined(),
   );
   const draftStorageKey = `buzz-view.v1:${JSON.stringify([
     h.scope,
@@ -3765,6 +3806,122 @@ it("offers the Solo ask for a pasted handle of the viewer's Viewing-only agent",
   ]);
   expect(asked?.tags).not.toContainEqual(["h", "channel"]);
   expect(asked?.content).toContain("are we on Thursday?");
+});
+
+/** Mentions Honey the way a person does: picked from the tools, or pasted. */
+const mentionHoney = async (
+  w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>,
+  how: "picked" | "pasted",
+) => {
+  if (how === "pasted") pasteText(w.h.input(), "@Honey are we on Thursday?");
+  else {
+    await userEvent.type(w.h.input(), "are we on Thursday?");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Mention Honey" }),
+    );
+  }
+  await waitFor(() =>
+    expect(w.h.input().querySelectorAll(".inline-chip")).toHaveLength(1),
+  );
+};
+/** Every kind 9 signed or handed to the relay so far. */
+const messagesOut = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) => [
+  ...w.h.sign.mock.calls.map(([event]) => event).filter((e) => e.kind === 9),
+  ...w.h.publish.mock.calls.map(([event]) => event).filter((e) => e.kind === 9),
+];
+const cantReply = () =>
+  screen.queryByRole("dialog", { name: "Honey can’t reply here" });
+
+it.each(["picked", "pasted"] as const)(
+  "holds a %s mention of a Viewing-only agent until its owner proof is checked, then offers the Solo ask",
+  async (how) => {
+    const w = await mountViewingOnlyHoney({ heldOwner: true });
+    await mentionHoney(w, how);
+    fireEvent.click(w.h.send());
+    // Nothing is decided or published while the proof is checked.
+    await waitFor(() => expect(w.h.send()).toBeDisabled());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(cantReply()).toBeNull();
+    expect(messagesOut(w)).toEqual([]);
+    expect(w.h.input().textContent).toContain("are we on Thursday?");
+    // The check finds the viewer owns Honey: the person gets the choice.
+    act(() => ownerVerifier.calls[0]?.resolve(w.h.viewerKey.pubkey));
+    await w.choose();
+    await waitFor(() => expect(messagesOut(w).length).toBeGreaterThan(0));
+    const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+    expect(asked?.tags.filter(([name]) => name === "p")).toEqual([
+      ["p", w.honey.pubkey],
+    ]);
+    expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+    expect(asked?.content).toContain("are we on Thursday?");
+  },
+);
+
+it("keeps today's flow when the checked proof names a different owner", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true });
+  await mentionHoney(w, "picked");
+  fireEvent.click(w.h.send());
+  await waitFor(() => expect(w.h.send()).toBeDisabled());
+  act(() => ownerVerifier.calls[0]?.resolve("e".repeat(64)));
+  // Someone else's agent is posted here, as before; no Solo choice.
+  await waitFor(() => expect(messagesOut(w).length).toBeGreaterThan(0));
+  expect(cantReply()).toBeNull();
+  const posted = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(posted?.tags).toContainEqual(["h", "channel"]);
+  expect(posted?.tags).toContainEqual(["p", w.honey.pubkey]);
+});
+
+it("keeps the draft when the owner check can't finish, and checks again on the next Send", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true });
+  await mentionHoney(w, "pasted");
+  fireEvent.click(w.h.send());
+  await waitFor(() => expect(w.h.send()).toBeDisabled());
+  act(() => ownerVerifier.calls[0]?.reject(new Error("check failed")));
+  expect(
+    await screen.findByText(
+      "Buzz couldn’t confirm who owns @Honey, so this wasn’t sent. Send again to try again.",
+    ),
+  ).toBeVisible();
+  expect(messagesOut(w)).toEqual([]);
+  expect(cantReply()).toBeNull();
+  expect(w.h.input().textContent).toContain("are we on Thursday?");
+  expect(w.h.input().querySelectorAll(".inline-chip")).toHaveLength(1);
+  // Send again checks again, and this time the proof verifies.
+  await waitFor(() => expect(w.h.send()).toBeEnabled());
+  fireEvent.click(w.h.send());
+  await waitFor(() => expect(ownerVerifier.calls).toHaveLength(2));
+  expect(messagesOut(w)).toEqual([]);
+  act(() => ownerVerifier.calls[1]?.resolve(w.h.viewerKey.pubkey));
+  await w.choose();
+  await waitFor(() => expect(messagesOut(w).length).toBeGreaterThan(0));
+  const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+});
+
+it("sends nothing for a draft another window replaced while the owner proof was checked", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true });
+  await mentionHoney(w, "picked");
+  await waitFor(() =>
+    expect(localStorage.getItem(w.draftStorageKey)).toContain("Thursday"),
+  );
+  fireEvent.click(w.h.send());
+  await waitFor(() => expect(w.h.send()).toBeDisabled());
+  // Another window saves its own draft; no storage event reaches this one.
+  localStorage.setItem(
+    w.draftStorageKey,
+    JSON.stringify("Saved in another window"),
+  );
+  act(() => ownerVerifier.calls[0]?.resolve(w.h.viewerKey.pubkey));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /changed elsewhere/,
+  );
+  expect(cantReply()).toBeNull();
+  expect(messagesOut(w)).toEqual([]);
+  expect(
+    sessionStorage.getItem(conflictDraftKey(w.h.scope, "draft:channel")),
+  ).toContain("are we on Thursday?");
 });
 
 it("shows no 'Asked' until the Solo chat's question itself is delivered", async () => {
