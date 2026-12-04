@@ -134,7 +134,7 @@ export function createCommunityMembership(relay: RelayData) {
       );
       if (owner.signal.aborted || capturedKey !== key) return;
       const latest = [...events].sort(newestFirst)[0];
-      if (latest && latestRoster && newestFirst(latest, latestRoster) > 0) {
+      if (latestRoster && (!latest || newestFirst(latest, latestRoster) > 0)) {
         publish({ ...value, refreshing: false });
         return;
       }

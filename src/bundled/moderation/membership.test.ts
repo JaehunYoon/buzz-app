@@ -148,6 +148,28 @@ it("applies authoritative live rosters without refetching", async () => {
   for (const listener of live) listener({ events: [roster("admin", 2)] });
   expect(membership.snapshot().role).toBe("admin");
   expect(read).toHaveBeenCalledTimes(1);
+
+  read.mockResolvedValueOnce([]);
+  await membership.refresh();
+  expect(canManageMembership(membership.snapshot())).toBe(true);
+  expect(membership.snapshot().refreshing).toBe(false);
+
+  const remainingMember = "b".repeat(64);
+  const removal = {
+    ...roster("member", 3),
+    tags: [["member", remainingMember, "member"]],
+  };
+  for (const listener of live) {
+    listener({ events: [removal] });
+    listener({ events: [roster("admin", 2)] });
+  }
+  expect(membership.snapshot().members?.map((member) => member.pubkey)).toEqual(
+    [remainingMember],
+  );
+  expect(membership.snapshot().role).toBeUndefined();
+  expect(membership.snapshot().self).toBeUndefined();
+  expect(canManageMembership(membership.snapshot())).toBe(false);
+
   release();
   expect(live.size).toBe(0);
   membership.dispose();
