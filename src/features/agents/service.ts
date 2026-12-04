@@ -9878,7 +9878,7 @@ export class AgentsService extends Service implements Agents {
   /** Moves the agent's attention from this device to its community, once
    * per binding for each agent this copy holds, after startup, while
    * Attention is shown (NIP-AP "Turning relay storage on"). A move that
-   * stops leaves it here and shows why; a change to its attention here tries
+   * fails leaves it here and shows why; a change to its attention here tries
    * again. */
   private moveAttention(running: readonly Agent[]) {
     if (!(this.ctx.pluginStatus.settled?.() ?? true)) return;
@@ -9912,20 +9912,7 @@ export class AgentsService extends Service implements Agents {
         this.notify();
       };
       void this.migrateAttention(agent.key).then(
-        (result) => {
-          if (result.migrated) return;
-          console.warn(
-            `Agent ${agent.key} attention stays on this device: its community's set differs`,
-            result,
-          );
-          stopped(
-            `its community already holds other attention for it (${[
-              ...result.different,
-              ...result.extra.filter((slug) => !result.kept.includes(slug)),
-              ...result.skipped,
-            ].join(", ")})`,
-          );
-        },
+        () => {},
         (error) => {
           console.warn(
             `Agent ${agent.key} attention stays on this device`,
@@ -9984,10 +9971,10 @@ export class AgentsService extends Service implements Agents {
    * overwriting or removing anything there (NIP-AP "Turning relay storage
    * on"). It writes only to a community that holds none of the agent's
    * attention, or finishes this device's own move that stopped part way,
-   * then reads the set back and compares it, and switches only when they are
-   * the same. A community that holds anything else stops it with nothing
-   * written; the agent stays on this device and the result lists what
-   * differs. Its timers keep running from this device's set meanwhile. */
+   * and reads the set back. A community that holds anything else, before or
+   * during the move, keeps it: the agent switches to the community's set and
+   * this device's differences are dropped, which the result lists. Its
+   * timers keep running from this device's set until the switch. */
   migrateAttention(key: AgentKey): Promise<AttentionMigration> {
     const moving = this.attentionMoving.get(key);
     if (moving) return moving;
@@ -10036,12 +10023,6 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         `This community can't store attention: its sync limit is under ${HEAD_LIMIT} records`,
       );
-    // A record here it can't read is not part of what it would move.
-    const unreadable = Object.keys(saved.skipped ?? {});
-    if (unreadable.length)
-      throw new Error(
-        `Fix or remove its unreadable attention first: ${unreadable.join(", ")}`,
-      );
     // Another copy of Buzz on this device may have moved it or changed it
     // since this one started (each reads its records once, at startup).
     if (await this.savedElsewhere(key))
@@ -10061,10 +10042,18 @@ export class AgentsService extends Service implements Agents {
     const resume = saved.attentionMove === channel;
     const readSet = () =>
       readOnce((filter) => session.artifacts.sync(filter), channel);
+    // The set it switches to: what the community holds once this device has
+    // written what it may. A community that already holds attention this
+    // device doesn't keeps it, and this device's differences are dropped.
     let back = await readSet();
     const first = moveWrites(attention, back, resume);
-    if (!first) return compareAttention(attention, back);
-    if (first.length) {
+    // Moving this device's set would lose a record here it can't read.
+    const unreadable = Object.keys(saved.skipped ?? {});
+    if (first && unreadable.length)
+      throw new Error(
+        `Fix or remove its unreadable attention first: ${unreadable.join(", ")}`,
+      );
+    if (first?.length) {
       // Saved first, so a move cut off after a write may finish it.
       if (!resume)
         await this.change(key, (current) =>
@@ -10084,8 +10073,8 @@ export class AgentsService extends Service implements Agents {
         throw new Error(
           `The agent could not leave its attention channel for the move: ${left.error ?? "its result is unknown"}`,
         );
-      // A move that stops puts back an agent it took out, as an admin if it
-      // was one.
+      // An agent it took out goes back as it was, an admin if it was one,
+      // when the move stops or keeps what the community holds.
       const rejoin = async () => {
         if (!left.removed) return;
         const again = await channels.addMember(
@@ -10102,27 +10091,22 @@ export class AgentsService extends Service implements Agents {
       };
       try {
         // Read again with the agent out: what it wrote meanwhile counts.
-        const before = await readSet();
-        const writes = moveWrites(attention, before, resume);
-        if (!writes) {
-          await rejoin();
-          return compareAttention(attention, before);
-        }
-        await publishChanges(
-          { read, send: ownerSender(artifacts, controller.signal) },
-          before,
-          writes,
-        );
         back = await readSet();
+        const writes = moveWrites(attention, back, resume);
+        if (writes?.length) {
+          await publishChanges(
+            { read, send: ownerSender(artifacts, controller.signal) },
+            back,
+            writes,
+          );
+          back = await readSet();
+        }
       } catch (error) {
         await rejoin();
         throw error;
       }
-      const found = compareAttention(attention, back);
-      if (!found.migrated) {
-        await rejoin();
-        return found;
-      }
+      // Another writer changed the set meanwhile: it keeps what it holds.
+      if (!compareAttention(attention, back).migrated) await rejoin();
     }
     // Only now, with the set written and read back, may the agent read it
     // (Turning relay storage on, step 4).
@@ -10148,14 +10132,19 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "The agent is not in its attention channel yet; move its attention again",
       );
-    let result = moved;
+    // What the switch keeps from the community and drops from here.
+    const result: AttentionMigration = {
+      ...compareAttention(attention, back),
+      migrated: true,
+    };
     await this.change(key, async (current) => {
       if (!current) throw new Error("No such agent on this device");
       if (current.attentionStorage === "relay") return current;
-      // The set it switches to is the one read back: an edit here during
-      // the move, or by another copy, stops the switch, to be moved again.
-      result = compareAttention(current.attention, back);
-      if (!result.migrated || Object.keys(current.skipped ?? {}).length)
+      // An edit here during the move: the next try moves the new set.
+      if (
+        JSON.stringify(canonical(current.attention)) !==
+        JSON.stringify(canonical(attention))
+      )
         throw new ChangedHere("Its attention changed here during the move");
       if (await this.savedElsewhere(key))
         throw new Error(

@@ -677,7 +677,7 @@ export type AttentionMigration = Readonly<{
  * part of this device's set, as this device's own move that stopped part way
  * leaves it. Anything else there, another value, an object this device
  * lacks (but an Interest a watch here names) or a record it can't read,
- * stops the move with nothing written: undefined. */
+ * means the community's set is kept as it is: undefined. */
 export function moveWrites(
   attention: AgentRecord["attention"],
   set: AttentionSet,
