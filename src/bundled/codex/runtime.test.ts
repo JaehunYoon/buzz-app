@@ -15493,6 +15493,39 @@ it.each([
   },
 );
 
+it("reports a failed reply destination lookup without starting a turn", async () => {
+  const f = fixture();
+  const d = f.delivery("reply here");
+  if (d.trigger.type !== "mention") throw new Error("Missing mention");
+  const parent = "d".repeat(64);
+  d.trigger.event.tags = [
+    ["h", "channel"],
+    ["e", root, "", "root"],
+    ["e", parent, "", "reply"],
+  ];
+  f.read.mockImplementation(async (filters) => {
+    if (filters?.some(({ ids }) => ids?.includes(parent)))
+      throw new Error("Relay timed out");
+    return [];
+  });
+  try {
+    await f.runtime.run(d);
+    let outcome: unknown;
+    void f.workingUntil.mock.calls[0]?.[0].then((value) => {
+      outcome = value;
+    });
+    await vi.waitFor(() => expect(outcome ?? f.starts()[0]).toBeDefined());
+    expect(f.starts()).toHaveLength(0);
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("reply destination"),
+    });
+  } finally {
+    await f.runtime.dispose();
+  }
+});
+
 it.each([
   ["threaded stream", false, false, false],
   ["stream Huddle card subthread", false, false, false],

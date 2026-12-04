@@ -3006,32 +3006,41 @@ export class CodexRuntime {
     // session, but its default Buzz destination is the card's subthread.
     const reference =
       !route && !wake && toolRoot ? threadReference(event) : undefined;
-    const cardParent =
-      reference && reference.parentId !== reference.rootId
-        ? (
-            await reads
-              .read(
-                [
-                  {
-                    ids: [reference.parentId],
-                    kinds: [9],
-                    "#h": [channelId],
-                    limit: 1,
-                  },
-                ],
-                AbortSignal.any([delivery.signal, AbortSignal.timeout(2500)]),
-              )
-              .catch(() => [])
-          ).find(
-            (parent) =>
-              parent.id === reference.parentId &&
-              parent.tags.some(
-                ([tag, value]) => tag === "h" && value === channelId,
-              ) &&
-              threadReference(parent)?.rootId === reference.rootId &&
-              huddleCardRoom(parent),
-          )?.id
-        : undefined;
+    let cardParent: string | undefined;
+    if (reference && reference.parentId !== reference.rootId) {
+      try {
+        const parents = await reads.read(
+          [
+            {
+              ids: [reference.parentId],
+              kinds: [9],
+              "#h": [channelId],
+              limit: 1,
+            },
+          ],
+          AbortSignal.any([delivery.signal, AbortSignal.timeout(2500)]),
+        );
+        cardParent = parents.find(
+          (parent) =>
+            parent.id === reference.parentId &&
+            parent.tags.some(
+              ([tag, value]) => tag === "h" && value === channelId,
+            ) &&
+            threadReference(parent)?.rootId === reference.rootId &&
+            huddleCardRoom(parent),
+        )?.id;
+      } catch {
+        delivery.signal.throwIfAborted();
+        delivery.workingUntil(
+          Promise.resolve({
+            ok: false,
+            error:
+              "Couldn’t verify the reply destination. Try sending your message again.",
+          } satisfies WorkOutcome),
+        );
+        return;
+      }
+    }
     if (this.disposed) throw new Error("Codex runtime is disposed");
     delivery.signal.throwIfAborted();
     let finishActivity!: (result: WorkOutcome) => void;
