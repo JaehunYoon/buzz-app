@@ -1657,6 +1657,35 @@ it.each([undefined, "slack"])(
   },
 );
 
+it("never batches an addition that carries its own check, so one whose draft was cancelled isn't added with the others", async () => {
+  const t = batchSetup();
+  await t.ready();
+  const [kept = "", cancelled = ""] = people(2);
+  let cancel = false;
+  // Two additions in one turn; the second one's draft is cancelled before
+  // anything is written.
+  const results = Promise.allSettled([
+    t.session.memberAdditions.add(t.id, kept, { admit: () => {} }),
+    t.session.memberAdditions.add(t.id, cancelled, {
+      admit: () => {
+        if (cancel) throw new Error("The draft changed.");
+      },
+    }),
+  ]);
+  cancel = true;
+  const [first, second] = await results;
+  expect(first?.status).toBe("fulfilled");
+  expect(second?.status).toBe("rejected");
+  // Only the one whose draft stands was written, and nobody else was named.
+  expect(
+    t.published.map((event) =>
+      event.tags.flatMap(([tag, value]) => (tag === "p" ? [value] : [])),
+    ),
+  ).toEqual([[kept]]);
+  expect(t.members()).toContain(kept);
+  expect(t.members()).not.toContain(cancelled);
+});
+
 it("sends separate signed membership batches for each source", async () => {
   const t = batchSetup();
   await t.ready();

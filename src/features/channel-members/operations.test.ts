@@ -156,6 +156,28 @@ it("never batches a Retry, which may only finish its own receipt", async () => {
   expect(add).toHaveBeenCalledTimes(2);
 });
 
+it("never batches an addition that carries its own check, and still batches the rest", async () => {
+  const add = vi.fn(async (_channel: string, _key: string) => {});
+  const addAtOnce = vi.fn(async () => new Set(["one", "two"]));
+  const owner = createMemberAdditions(
+    new AbortController().signal,
+    add,
+    undefined,
+    addAtOnce,
+  );
+  await Promise.all([
+    owner.add("channel", "one"),
+    owner.add("channel", "two"),
+    owner.add("channel", "checked", { admit: () => {} }),
+  ]);
+  expect(addAtOnce).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    ["one", "two"],
+    expect.any(Map),
+  );
+  expect(add.mock.calls.map(([, key]) => key)).toEqual(["checked"]);
+});
+
 it("adds everyone singly when the batch fails", async () => {
   const add = vi.fn(async () => {});
   const owner = createMemberAdditions(

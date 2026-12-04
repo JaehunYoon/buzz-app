@@ -146,8 +146,11 @@ export function createMemberAdditions(
       else delete intent.admit;
       let confirmed = previous?.confirmed ?? false;
       // Retry only finishes an existing receipt, so it never joins a batch.
+      // Neither does an addition with its own check, which a batch's one
+      // write would skip: it takes the guarded single path, which asks it
+      // before each step and right before its write.
       const shown =
-        confirmed || options.retry || !addAtOnce
+        confirmed || options.retry || options.admit || !addAtOnce
           ? undefined
           : batch(channelId, pubkey, intent);
       const update = (item?: Addition) => {
