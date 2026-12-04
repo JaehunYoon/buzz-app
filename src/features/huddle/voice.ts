@@ -41,6 +41,7 @@ export function createHuddleVoices(
     destination: HuddleDestination,
     room: string,
   ): Seat {
+    const callSession = session;
     const id = crypto.randomUUID();
     const abort = new AbortController();
     let connection: AgentVoiceConnection | undefined;
@@ -117,9 +118,29 @@ export function createHuddleVoices(
         heartbeat = setInterval(() => {
           void bridge.touch(id).catch(fail);
         }, 5000);
+        const parent = callSession.channels.get?.(destination.channelId);
+        const canContinue =
+          agent.type === "buzz.codex/codex" &&
+          !huddles.voiceAgent?.() &&
+          parent?.members?.includes(agent.pubkey) &&
+          !parent.cached &&
+          !parent.archived;
         const opened = await voice({
           agent,
-          conversation: { channelId: room },
+          conversation: canContinue
+            ? { channelId: destination.channelId }
+            : { channelId: room },
+          ...(canContinue && {
+            transcriptChannel: room,
+            resumeOnClose: () => {
+              const current = huddles.snapshot();
+              return (
+                current.id === call &&
+                current.cleanHangup === true &&
+                relay.snapshot().session === callSession
+              );
+            },
+          }),
           signal: abort.signal,
           ended: fail,
           thinking: (active) => {

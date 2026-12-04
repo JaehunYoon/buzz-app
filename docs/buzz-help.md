@@ -351,6 +351,10 @@ ends them. Starting a huddle in a Goose agent's DM adds it only while the switch
 is on. Typed messages in the same conversation wait until Goose leaves voice.
 Each spoken line posts to the transcript after a second of quiet.
 
+If joining interrupts a Codex agent's typed work, it continues in the same
+session once the voice seat opens. Closing the Huddle lets that work finish.
+Use **Stop** on the work to cancel it.
+
 ## Workflows
 
 Workflows are a plugin, off by default. A workflow belongs to a channel and
