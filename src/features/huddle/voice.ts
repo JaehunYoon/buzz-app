@@ -157,12 +157,19 @@ export function createHuddleVoices(
             void profiles.ensure(missing, "background").catch(() => {});
         };
         loadNames();
-        const conversation = transcriptDestination
+        // Goose’s voice tools still use a channel-level destination.
+        const workDestination =
+          transcriptDestination?.root && agent.type === "buzz.goose/goose"
+            ? undefined
+            : transcriptDestination;
+        const conversation = workDestination
           ? {
-              channelId: transcriptDestination.channelId,
-              ...(transcriptDestination.root && {
-                root: transcriptDestination.root,
-              }),
+              channelId: workDestination.channelId,
+              ...(workDestination.root && { root: workDestination.root }),
+              ...(workDestination.parentId &&
+                workDestination.parentId !== workDestination.root && {
+                  parentId: workDestination.parentId,
+                }),
             }
           : { channelId: room };
         const opened = await voice({
@@ -219,6 +226,7 @@ export function createHuddleVoices(
               };
             },
           },
+          ownerTranscriptDisabled: true,
           ...(transcription === "off" && { transcriptDisabled: true }),
           ...(transcriptDestination && {
             transcriptDestination:

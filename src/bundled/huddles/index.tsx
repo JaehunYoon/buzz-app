@@ -17,7 +17,12 @@ import {
 } from "../../features/huddle/service";
 import { createHuddleWindow } from "../../features/huddle/window";
 import { HuddleCapsule } from "./HuddleCapsule";
-import { HuddleLauncher, SoloHuddleMenu } from "./HuddleLauncher";
+import {
+  createHuddleMenuPrompts,
+  HuddleLauncher,
+  HuddleMenuPrompt,
+  SoloHuddleMenu,
+} from "./HuddleLauncher";
 import { HuddleCard, huddleTarget, parseHuddleTarget } from "./HuddleCard";
 import { HuddlePanel } from "./HuddlePanel";
 
@@ -117,9 +122,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
     remoteVoices.dispose();
     await Promise.all([stopVoices(), companion.dispose(), huddles.dispose()]);
   });
+  const prompts = createHuddleMenuPrompts();
   ctx.conversation.registerChatMenu((props) => (
     <SoloHuddleMenu
       {...props}
+      prompts={prompts}
       agents={ctx.agents}
       relay={ctx.relay}
       huddles={huddles}
@@ -141,13 +148,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
           (type === "dm" && !!message.threadRootId))
       );
     },
-    component: ({ session, message, close }) => (
+    component: ({ session, message }) => (
       <SoloHuddleMenu
         session={session}
         agents={ctx.agents}
         channelId={message.channelId}
         root={message.threadRootId ?? message.id}
-        onActivate={close}
+        prompts={prompts}
         relay={ctx.relay}
         huddles={huddles}
         showWindow={companion.open}
@@ -161,11 +168,20 @@ export const apply: PluginModule["apply"] = (ctx) => {
     inline: false,
     matches: (target) => !!parseHuddleTarget(target),
     toolbar: () => (
-      <HuddleCapsule
-        huddles={huddles}
-        relay={ctx.relay}
-        companion={companion}
-      />
+      <>
+        <HuddleCapsule
+          huddles={huddles}
+          relay={ctx.relay}
+          companion={companion}
+        />
+        <HuddleMenuPrompt
+          prompts={prompts}
+          huddles={huddles}
+          relay={ctx.relay}
+          agents={ctx.agents}
+          showWindow={companion.open}
+        />
+      </>
     ),
     channelLauncher: (props) => (
       <HuddleLauncher

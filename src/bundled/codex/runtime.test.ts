@@ -15326,6 +15326,7 @@ it.each([
 
 it.each([
   ["threaded stream", false, false],
+  ["stream Huddle card subthread", false, false],
   ["threaded stream", true, false],
   ["threaded DM", false, false],
   ["threaded DM", true, false],
@@ -15339,6 +15340,15 @@ it.each([
     const d = f.delivery("finish this");
     const dm = where.endsWith("DM");
     const topLevel = where === "top-level DM";
+    const card =
+      where === "stream Huddle card subthread" ? "d".repeat(64) : undefined;
+    if (card && d.trigger.type === "mention") {
+      d.trigger.event.tags = [
+        ["h", "channel"],
+        ["e", root, "", "root"],
+        ["e", card, "", "reply"],
+      ];
+    }
     if (dm) {
       f.snapshot.session.channels.list = () => ({
         status: "ready",
@@ -15400,7 +15410,15 @@ it.each([
         expect(f.publish).toHaveBeenCalledWith(
           expect.objectContaining({
             content: "Copper orchard.",
-            tags: expect.arrayContaining([["h", "channel"]]),
+            tags: expect.arrayContaining([
+              ["h", "channel"],
+              ...(card
+                ? [
+                    ["e", root, "", "root"],
+                    ["e", card, "", "reply"],
+                  ]
+                : []),
+            ]),
           }),
         );
       await connected.close();
@@ -15603,5 +15621,55 @@ it("does not auto-post final text when speech joins an Attention turn in a Huddl
   } finally {
     signal.abort();
     f.runtime.dispose();
+  }
+});
+
+it("defaults spoken Huddle sends to the card while retaining the enclosing Codex session", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("earlier work in this thread");
+  const { config } = scoped(d, "thread");
+  const parentId = "d".repeat(64);
+  await f.runtime.run({ ...d, config });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0);
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel", root, parentId },
+    resumeOnClose: () => true,
+  });
+  try {
+    const native = { threadId: "thread-1", turnId: "voice-note" };
+    f.emit({
+      method: "turn/started",
+      params: { threadId: native.threadId, turn: { id: native.turnId } },
+    });
+    const result = await f.tool(
+      "send",
+      { text: "Huddle notes", audience: "everyone" },
+      0,
+      native,
+    );
+    expect(result?.result).toMatchObject({ success: true });
+    expect(f.publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        tags: expect.arrayContaining([
+          ["h", "channel"],
+          ["e", root, "", "root"],
+          ["e", parentId, "", "reply"],
+        ]),
+      }),
+      expect.any(Function),
+    );
+    f.emit({
+      method: "turn/completed",
+      params: {
+        threadId: native.threadId,
+        turn: { id: native.turnId, status: "completed" },
+      },
+    });
+  } finally {
+    await connection.close();
+    await f.runtime.dispose();
   }
 });

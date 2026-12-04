@@ -1403,3 +1403,51 @@ it.each([
     }
   },
 );
+
+it("reports a failed transcription room lookup and starts transcription when metadata recovers", async () => {
+  const room = "00000000-0000-4000-8000-000000000002";
+  const origin = { channelId: destination.channelId };
+  const channels: ChannelSummary[] = [
+    {
+      id: destination.channelId,
+      name: "Design",
+      members: [destination.viewer],
+    },
+    {
+      id: room,
+      name: "Huddle",
+      huddle: true,
+      parentChannelId: destination.channelId,
+      huddleTranscript: origin,
+      members: [destination.viewer],
+    },
+  ];
+  const speech = remoteSpeech();
+  const h = harness(channels, undefined, speech.service);
+  const session = h.relay.snapshot().session;
+  vi.spyOn(session.channels, "resolve").mockRejectedValueOnce(
+    new Error("Room lookup timed out"),
+  );
+  try {
+    await h.service.start({ ...destination, transcription: "origin" });
+    h.receive({ type: "connected", room, participants: [destination.viewer] });
+    await vi.waitFor(() =>
+      expect(h.service.snapshot()).toMatchObject({
+        phase: "connected",
+        transcriptError: expect.stringContaining("Room lookup timed out"),
+      }),
+    );
+    expect(speech.listen).not.toHaveBeenCalled();
+    h.access(channels);
+    await vi.waitFor(() => {
+      expect(h.service.snapshot().transcriptDestination).toEqual(origin);
+      expect(h.service.snapshot().transcriptError).toBeUndefined();
+    });
+    for (let i = 0; i < 10; i++) h.send(new Array<number>(960).fill(0.05));
+    for (let i = 0; i < 35; i++) h.send(new Array<number>(960).fill(0));
+    speech.finish();
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  } finally {
+    await h.dispose();
+  }
+});
