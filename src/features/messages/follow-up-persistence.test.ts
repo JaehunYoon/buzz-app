@@ -697,6 +697,33 @@ it("never writes a memory-only Solo ask's payload to storage, though it holds th
   expect(stableLoadFollowUps(scope)).toEqual([]);
 });
 
+it("removes a memory-only Solo ask that was published when saving its handoff fails, warns, and never sends it again", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, text: "Ask", soloAsk: { agent } }, false);
+  const setItem = Storage.prototype.setItem;
+  // Saving the marker before publication works; writing the published
+  // message's id into it does not.
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if (key.includes("follow-up-handoff") && value.includes('"message"'))
+      throw new Error("Disk full");
+    return setItem.call(this, key, value);
+  });
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  // It was published: the row is gone, not stuck as sending with an error at
+  // the head of the queue, and the person is warned.
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  expect(h.queue.storageError()).toContain("was sent");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  h.finish();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.send).toHaveBeenCalledOnce();
+});
+
 it("checks compaction again after fresh membership validation", async () => {
   const h = fixture();
   const id = h.enqueue();

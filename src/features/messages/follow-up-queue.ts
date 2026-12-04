@@ -656,7 +656,19 @@ function createQueue(session: RelaySession) {
             ...(owner ? { owner } : {}),
           };
           handoffs.set(entry.channelId, handoff);
-          storage.claim(entry.channelId, handoff);
+          try {
+            storage.claim(entry.channelId, handoff);
+          } catch (error) {
+            // A saved row is recovered through its Outbox entry. A memory-only
+            // row has no recovery key, so a row left as sending would stay at
+            // the head of the queue with Remove disabled. The message is out:
+            // this is bookkeeping after publication, so the row goes, nothing
+            // is sent again, and the person is warned. This window still
+            // holds the in-memory handoff for the chat.
+            if (entry.message) throw error;
+            storageError =
+              "Your question was sent, but this device couldn’t save that it was sent. Check the conversation before asking again.";
+          }
         }
       } catch (error) {
         if (storage && entry.message && !id) storage.sending(entry.id, false);
