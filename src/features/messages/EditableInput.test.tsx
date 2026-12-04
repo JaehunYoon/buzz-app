@@ -658,6 +658,38 @@ it("keeps typed Markdown as literal source while this device opts out of convers
   }
 });
 
+it("pastes this app's formatted copies as plain text while this device opts out of conversion", async () => {
+  try {
+    const h = mount();
+    await h.user.keyboard("**bold** and `code`{Enter}- one{Enter}two");
+    expect(h.input.querySelector("strong")).not.toBeNull();
+    expect(h.input.querySelector("ul")).not.toBeNull();
+    act(() => h.input.setSelectionRange(0, h.input.value.length));
+    const copied = clipboard(h.input, "copy");
+    act(() => setMarkdownAsTypedPreference(true));
+    const target = mount();
+    paste(target.input, copied.text ?? "", copied.html);
+    expect(target.input.querySelector("strong, code, ul, li")).toBeNull();
+    expect(target.input).toHaveValue(copied.text);
+    // A timeline copy pastes its visible text, as Paste as Plain Text does.
+    act(() => target.input.reset(mentionDraft("")));
+    paste(
+      target.input,
+      "Ship it",
+      '<div data-buzz-copy="timeline"><strong>Ship</strong> <em>it</em></div>',
+    );
+    expect(target.input.querySelector("strong, em")).toBeNull();
+    expect(target.markdown()).toBe("Ship it");
+    act(() => setMarkdownAsTypedPreference(false));
+    act(() => target.input.reset(mentionDraft("")));
+    paste(target.input, copied.text ?? "", copied.html);
+    expect(target.input.querySelector("strong")).toHaveTextContent("bold");
+  } finally {
+    act(() => setMarkdownAsTypedPreference(false));
+    localStorage.removeItem("buzz-message-markdown-as-typed.v1");
+  }
+});
+
 it("one undo after a typed code span restores the closing backtick too", async () => {
   const h = mount();
   await h.user.keyboard("`abc`");

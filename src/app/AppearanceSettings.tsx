@@ -583,7 +583,7 @@ export function AppearanceSettings({
             )}
             <SwitchPreferenceRow
               label="Disable formatting while typing"
-              description="Bold, code, lists and other Markdown stay as plain characters until you send, and the formatting toolbar and shortcuts are turned off."
+              description="Bold, code, lists and other Markdown stay as plain characters until you send. Pasted text arrives without formatting, and the formatting toolbar and shortcuts are turned off."
               checked={markdownAsTyped.enabled}
               onCheckedChange={setMarkdownAsTypedPreference}
             />

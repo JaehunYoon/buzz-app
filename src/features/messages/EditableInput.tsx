@@ -2982,7 +2982,13 @@ export function EditableInput({
             )
               return true;
             // Code takes visible text verbatim; prose preserves copied web links.
-            const html = event.clipboardData?.getData("text/html") ?? "";
+            // Without formatting, this app's own copies paste as their plain text.
+            const clipboardHtml =
+              event.clipboardData?.getData("text/html") ?? "";
+            const html =
+              markdownAsTyped() && clipboardHtml.includes("data-buzz-copy")
+                ? ""
+                : clipboardHtml;
             if (
               current.current.preservePlainTextLineBreaks &&
               !html &&
