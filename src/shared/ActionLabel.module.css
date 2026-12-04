@@ -1,8 +1,8 @@
-/* Hold a copy button's label at the width of the state it is not showing, so
- * a copy that works never resizes its button or moves what is beside it. A
- * refused copy's longer label grows it. A button centres its text, which would
- * shift "Copy" within that width, so beside an icon the label starts at its
- * leading edge and the spare width follows it. */
+/* Hold an action button's label at the width of the state it is not showing,
+ * so an action that works never resizes its button or moves what is beside it.
+ * A longer refusal grows it. A button centres its text, which would shift the
+ * label within that width, so beside an icon the label starts at its leading
+ * edge and the spare width follows it. */
 .label {
   display: inline-flex;
   flex-direction: column;

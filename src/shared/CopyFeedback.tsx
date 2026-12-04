@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
+import { ActionLabel } from "./ActionLabel";
 import { CheckIcon, WarningCircleIcon } from "./design-system/icons";
-import styles from "./CopyFeedback.module.css";
 
 const results = {
   copied: { Icon: CheckIcon, text: "Copied" },
@@ -50,9 +50,9 @@ export function useCopyFeedback({ reportsRefusal = false } = {}) {
   };
 }
 
-/** The contents of a labelled copy button: its label becomes a check and
- * "Copied". Pass `failed` only where the button also reports a refusal, as a
- * warning and "Couldn’t copy". The button never resizes for a copy that works.
+/** The contents of a labelled copy button, an `ActionLabel`: its label
+ * becomes a check and "Copied". Pass `failed` only where the button also
+ * reports a refusal, as a warning and "Couldn’t copy". The button never resizes for a copy that works.
  * Give it an `aria-label`, so its name stays the same in every state, and the
  * hook's `status` beside it. */
 export function CopyLabel({
@@ -69,26 +69,13 @@ export function CopyLabel({
   failed?: boolean;
 }) {
   const result = copied ? results.copied : failed ? results.failed : undefined;
-  const reserve = result ? label : results.copied.text;
-  const resultIcon = result && <result.Icon size={16} aria-hidden="true" />;
-  return icon ? (
-    <>
-      {resultIcon ?? icon}
-      <span className={styles.label} data-reserve={reserve}>
-        {result?.text ?? label}
-      </span>
-    </>
-  ) : (
-    <span className={styles.label} data-reserve={reserve} data-alone="">
-      {result ? (
-        <span className={styles.result}>
-          {resultIcon}
-          {result.text}
-        </span>
-      ) : (
-        label
-      )}
-    </span>
+  return (
+    <ActionLabel
+      label={label}
+      icon={icon}
+      done={results.copied.text}
+      result={result}
+    />
   );
 }
 

@@ -41,7 +41,7 @@ and token in both themes.
 | A one-time tip about a control | `EducationHint`: `PreviewCard tone="inverse"`; using the feature marks it seen |
 | A settled empty or setup state | `EmptyState` with the next action |
 | Content that's loading | `LoadingRegion`: it stays quiet for the first second, so fast loads don't flicker |
-| A transient result | The shared Toast; a copy button shows its own result, see [Copy feedback](#copy-feedback) |
+| A transient result | The shared Toast; an action that can show its result in its own button does, see [Action feedback](#action-feedback) |
 | A person or agent | `Avatar`; see [Identity shapes](#identity-shapes) |
 
 Use `NavigationSectionHeading` for workspace and channel headings. Its
@@ -174,15 +174,20 @@ Keyboard focus is always visible. Shared components draw the ring, shown when
 behind. Shared text fields replace the ring with a border stroke. Don't add
 local focus rings.
 
-## Copy feedback
+## Action feedback
 
-A new copy button that stays in view shows a copy that works in the button
-itself, for 1.5 seconds, and raises no toast: a labelled button's label becomes
-a check and “Copied” without changing width, and an icon button's icon becomes a
-check. The button keeps its accessible name, and a screen-reader status beside
-it says “Copied”. That status is in the page, empty, as soon as the button is.
-Build these from `useCopyFeedback`, which hands back that status, and
-`CopyLabel`, in `src/shared/CopyFeedback.tsx`.
+When an action's success can show in the button that did it, show it there,
+not in a new toast or note: Remove becomes a check and "Removed", Copy becomes
+a check and "Copied", without changing width. Build the label with
+`ActionLabel` in `src/shared/ActionLabel.tsx`. A note or toast that holds the
+button stays for 3 seconds after it changes, then leaves on its own. A failure
+still says in words what went wrong and how to recover.
+
+A new copy button that stays in view shows a copy that works this way, for 1.5
+seconds, and raises no toast. The button keeps its accessible name, and a
+screen-reader status beside it says “Copied”. That status is in the page,
+empty, as soon as the button is. Build these from `useCopyFeedback`, which
+hands back that status, and `CopyLabel`, in `src/shared/CopyFeedback.tsx`.
 
 - Keep the button focusable while the copy is pending
   (`focusableWhenDisabled`), so focus, and a surface that follows it, stays.
@@ -194,7 +199,7 @@ Build these from `useCopyFeedback`, which hands back that status, and
 - Report a refusal in words: keep the line, notice or toast that says how to
   recover, or let a labelled button hold a warning and “Couldn’t copy” until
   the next attempt.
-- A menu item or toast action closes when chosen, so a toast confirms its copy.
+- A menu item closes when chosen, so a toast confirms its copy.
 
 Some older copy buttons confirm in a hint or in their own way. Don't copy their
 feedback into new work; converting one is its own change.
