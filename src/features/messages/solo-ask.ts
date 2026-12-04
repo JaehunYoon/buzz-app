@@ -426,14 +426,20 @@ export function questionOutcome(
   });
 }
 
+/** Why a question left the queue without being sent: the user removed it, or
+ * its chat went away. */
+export type AskRemoval = "removed" | "unavailable";
+
 /** Hands a question for a Solo chat that already exists to that chat's
  * follow-up queue, as an ordinary send to it goes. It returns the id of the
  * question it published at once, or nothing when the queue holds it behind an
  * agent still working there or follow-ups queued earlier; `onSend` then hears
- * its id once the queue publishes it. */
+ * its id once the queue publishes it, and `onRemove` hears that the queue let
+ * it go unsent. */
 export type AskQueue = (
   message: FollowUpMessage,
   onSend: (id: string) => void,
+  onRemove: (why: AskRemoval) => void,
 ) => string | undefined;
 
 /** The question of a new chat was never sent, though the chat was made: a send
@@ -505,7 +511,7 @@ export function askInSolo(
     RelaySession,
     "channels" | "channelWrites" | "messages" | "outbox" | "viewer" | "scope"
   > &
-    Partial<Pick<RelaySession, "channelDetails">>,
+    Partial<Pick<RelaySession, "channelDetails" | "lifetimeSignal">>,
   ask: SoloAsk,
   gate?: AskGate,
   /** An ask in a chat that already exists goes through this when given, so it
@@ -737,8 +743,22 @@ export function askInSolo(
     };
   // The chat may have follow-ups queued, or an agent still working: the
   // question joins that queue, behind them, as any send to the chat does.
-  let sentLater: ((id: string) => void) | undefined;
-  const later = new Promise<string>((resolve) => (sentLater = resolve));
+  // What becomes of a question that waits: the queue publishes it, lets it
+  // go unsent, or the connection it waits in is replaced first. The first of
+  // these settles it.
+  let settleLater:
+    | ((end: { id: string } | { gone: AskRemoval | "replaced" }) => void)
+    | undefined;
+  const later = new Promise<{ id: string } | { gone: AskRemoval | "replaced" }>(
+    (resolve) => (settleLater = resolve),
+  );
+  const lifetime = session.lifetimeSignal;
+  if (queue && lifetime) {
+    const replaced = () => settleLater?.({ gone: "replaced" });
+    if (lifetime.aborted) replaced();
+    else lifetime.addEventListener("abort", replaced, { once: true });
+    void later.then(() => lifetime.removeEventListener("abort", replaced));
+  }
   if (queue) custody?.keep();
   const question = queue
     ? queue(
@@ -754,7 +774,8 @@ export function askInSolo(
           // still private to you and the agent.
           soloAsk: { agent: ask.agent.pubkey },
         },
-        (id) => sentLater?.(id),
+        (id) => settleLater?.({ id }),
+        (why) => settleLater?.({ gone: why }),
       )
     : sendNow();
   if (question === undefined)
@@ -764,8 +785,22 @@ export function askInSolo(
       queued: true,
       ready: Promise.resolve(),
       // Settles once the queue has published the question and the relay has
-      // answered it; never, when it is removed from the queue first.
-      delivery: () => later.then((id) => follow(id)()),
+      // answered it. Removed from the queue first, it is gone: nothing was
+      // sent and nothing is left to give back. Its chat going away, or the
+      // connection being replaced, leaves it unsent, to give back.
+      delivery: () =>
+        later.then((end): Promise<QuestionOutcome> => {
+          if ("id" in end) return follow(end.id)();
+          if (end.gone === "removed")
+            return Promise.resolve({ status: "dismissed" });
+          return Promise.reject(
+            new QuestionNotSent(
+              end.gone === "replaced"
+                ? "The connection was replaced first."
+                : "Its Solo chat is no longer available.",
+            ),
+          );
+        }),
     };
   const outcome = follow(question);
   return {

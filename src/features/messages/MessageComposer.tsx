@@ -356,6 +356,9 @@ type KeptQuestion = {
 };
 /** This page, for telling its own pending questions from another window's. */
 const pageId = crypto.randomUUID();
+/** The connection each pending question of this page waits in. A question is
+ * only this page's to hand on while that connection is the one in use. */
+const pendingIn = new Map<string, object>();
 const noKept: readonly KeptQuestion[] = [];
 const keptViewKey = (draftKey: string) => `kept-questions:${draftKey}`;
 const keptListeners = new Set<() => void>();
@@ -3536,6 +3539,27 @@ function Composer({
     keepQuestions(scope, draftKey, (kept) =>
       kept.filter((item) => item.id !== id),
     );
+  // A question this page is handing on from another connection (replaced
+  // since) is no longer pending: nothing there is going to ask it in time, so
+  // it shows as a question that wasn't sent, to copy or put back. The old
+  // queue may still hold it; if it does, it sends it only while it is still
+  // kept (see `claim`).
+  useEffect(() => {
+    if (!host) return;
+    const stale = keptAt(scope, draftKey).filter((item) => {
+      const waits = pendingIn.get(item.id);
+      return item.pending === pageId && waits !== undefined && waits !== host;
+    });
+    if (!stale.length) return;
+    keepQuestions(scope, draftKey, (kept) =>
+      kept.map((item) =>
+        stale.some((old) => old.id === item.id)
+          ? { ...item, pending: undefined }
+          : item,
+      ),
+    );
+    for (const item of stale) pendingIn.delete(item.id);
+  }, [host, scope, draftKey]);
   // Only once the draft has settled: while a send's cleanup, a save or a
   // conflict is unresolved, the draft is not this composer's to rewrite.
   const restoreBlocked =
@@ -4164,6 +4188,7 @@ function Composer({
                 ...(aimedAt ? { aimedAt } : {}),
                 pending: pageId,
               };
+              pendingIn.set(pendingId, relaySession);
               let claimedHere = false;
               const stillKept = () =>
                 keptAt(scope, draftKey).some((item) => item.id === pendingId);
@@ -4245,7 +4270,7 @@ function Composer({
                   // behind an agent still working there and follow-ups queued
                   // earlier, as any send to that chat does.
                   followUpBehaviorPreference() === "queue"
-                    ? (message, onSend) => {
+                    ? (message, onSend, onRemove) => {
                         const send = followUpMessage(relaySession, message);
                         return followUpQueue(relaySession).submit(
                           // No `message`: a saved follow-up is read, and sent, by
@@ -4278,6 +4303,14 @@ function Composer({
                               }
                             },
                             onSend,
+                            // Removed from the queue by the user, the question is
+                            // discarded: its kept copy goes too, so it isn't left
+                            // to reappear as a question that wasn't sent. One the
+                            // queue loses with its chat is given back instead.
+                            onRemove: (why) => {
+                              if (why === "removed") releasePending();
+                              onRemove(why);
+                            },
                           },
                           // The roster that chose this chat was just read; the queue
                           // checks it again if the question has to wait.

@@ -31,6 +31,9 @@ type Entry = {
   beforeRelease?(): Promise<void>;
   beforePublish?(): void;
   onSend?(id: string): void;
+  /** The entry left the queue without being sent: the user removed it, or its
+   * chat went away. */
+  onRemove?(why: "removed" | "unavailable"): void;
   error?: string;
 };
 const queues = new WeakMap<RelaySession, ReturnType<typeof createQueue>>();
@@ -59,6 +62,8 @@ function createQueue(session: RelaySession) {
   const handoffs = new Map<string, FollowUpHandoff>();
   const settlingHandoffs = new Set<string>();
   const refreshingSending = new Set<string>();
+  // Entries the user asked to remove, so a removal can say who did it.
+  const userRemoved = new Set<string>();
   function restore() {
     if (!storage) return;
     try {
@@ -784,6 +789,9 @@ function createQueue(session: RelaySession) {
       requested.delete(id);
       passing.delete(id);
       entries = entries.filter((item) => item.id !== id);
+      // Told once it is out, whether the user took it out or its chat did.
+      if (entry)
+        entry.onRemove?.(userRemoved.delete(id) ? "removed" : "unavailable");
     } catch (error) {
       entries = entries.map((item) =>
         item.id === id
@@ -1125,7 +1133,8 @@ function createQueue(session: RelaySession) {
       }
     },
     remove(id: string) {
-      remove(id);
+      userRemoved.add(id);
+      void remove(id).finally(() => userRemoved.delete(id));
       reconcileDelivery();
       pump();
     },

@@ -127,6 +127,21 @@ it("waits for existing work, survives lost evidence, and permits Send now", () =
   expect(entry.publish).toHaveBeenCalledOnce();
 });
 
+it("tells an entry the user removed that it was removed, and tells one that was sent nothing", () => {
+  const h = fixture(),
+    removed = { ...h.entry("removed"), onRemove: vi.fn() },
+    sent = { ...h.entry("sent"), onRemove: vi.fn() };
+  h.work("previous", "working");
+  h.queue.submit(removed);
+  h.queue.remove(h.queue.snapshot()[0]?.id ?? "missing");
+  expect(removed.onRemove).toHaveBeenCalledExactlyOnceWith("removed");
+  expect(removed.publish).not.toHaveBeenCalled();
+  h.queue.submit(sent);
+  h.work("previous", "done");
+  expect(sent.publish).toHaveBeenCalledOnce();
+  expect(sent.onRemove).not.toHaveBeenCalled();
+});
+
 it("holds only a held chat's automatic release, until every hold ends", async () => {
   const h = fixture(),
     files = { ...h.entry("files"), beforeRelease: vi.fn(async () => {}) },

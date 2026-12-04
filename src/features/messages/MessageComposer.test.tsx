@@ -4526,6 +4526,144 @@ it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says 
   await waitFor(() => expect(asked()).toBe(before + 1));
 });
 
+/** A question waiting in a busy Solo chat's follow-up queue: Honey is still
+ * working in the chat the first ask started, and the second waits for it. */
+async function waitingAsk() {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const w = await mountViewingOnlyHoney();
+  await w.ask("Q1 first question");
+  await screen.findByText("Asked Honey in your Solo chat from #General.");
+  const chat = w.question()?.event.tags.find(([t]) => t === "h")?.[1] ?? "";
+  const listeners = new Set<() => void>();
+  let activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: w.honey.pubkey,
+        channelId: chat,
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const choices = w.h.owner.session.agentChoices;
+  const selectable = {
+    ...choices.snapshot(),
+    complete: true,
+    selectable: [{ pubkey: w.honey.pubkey, name: "Honey" }],
+  };
+  const session = w.h.withSession({
+    agentChoices: Object.create(choices, {
+      snapshot: { value: () => selectable },
+    }),
+    agentActivity: {
+      activate: () => () => {},
+      snapshot: () => activity,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  } as unknown as Partial<RelaySession>);
+  await w.ask("Q2 second question");
+  expect(await screen.findByText(/Queued your question/)).toBeVisible();
+  return {
+    w,
+    session,
+    chat,
+    keptList: `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`,
+    /** The agent finishes what it was doing. */
+    finish: async () => {
+      activity = {
+        ...activity,
+        local: [{ ...activity.local[0], state: "done" }] as never,
+      };
+      await act(async () => {
+        for (const listener of listeners) listener();
+      });
+    },
+    posted: () =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter(
+          (event) =>
+            event.kind === 9 &&
+            event.tags.some(([t, v]) => t === "h" && v === chat),
+        )
+        .map((event) => /^Q\d/.exec(event.content)?.[0]),
+  };
+}
+
+it("shows a waiting question as unsent, to put back, when the connection it waits in is replaced, and doesn't send it once it is put back", async () => {
+  const q = await waitingAsk();
+  expect(localStorage.getItem(q.keptList)).toContain("Q2 second question");
+  // Nothing of it is shown while this page hands it on.
+  expect(
+    screen.queryByRole("button", { name: "Put back in draft" }),
+  ).toBeNull();
+  // A new connection takes over; the old queue is no longer this page's to
+  // wait on, so the question is no longer pending.
+  q.w.h.replaceSession();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Put back in draft" }),
+  );
+  await waitFor(() =>
+    expect(q.w.h.input()).toHaveValue("Q2 second question@Honey "),
+  );
+  expect(localStorage.getItem(q.keptList)).toBeNull();
+  // The old queue is finished with the chat's work, and sends nothing.
+  await q.finish();
+  await act(async () => {});
+  expect(q.posted()).toEqual(["Q1"]);
+});
+
+it("gives a waiting question back to its draft when the connection it waits in is closed", async () => {
+  const q = await waitingAsk();
+  act(() => q.w.h.owner.dispose());
+  await screen.findAllByText(
+    /wasn’t sent: The connection was replaced first\./,
+  );
+  // Back in the saved draft, for the next connection to open.
+  await waitFor(() =>
+    expect(localStorage.getItem(q.w.draftStorageKey)).toContain(
+      "Q2 second question",
+    ),
+  );
+  // Out of keeping: nothing is left to reappear as an unsent question.
+  expect(localStorage.getItem(q.keptList)).toBeNull();
+  expect(q.posted()).toEqual(["Q1"]);
+});
+
+it("forgets a waiting question when Remove takes it out of the queue", async () => {
+  const q = await waitingAsk();
+  expect(localStorage.getItem(q.keptList)).toContain("Q2 second question");
+  // The queue row is shown in the Solo chat, where the user removes it.
+  const queue = followUpQueue(q.session);
+  expect(queue.snapshot()).toHaveLength(1);
+  act(() => queue.remove(queue.snapshot()[0]?.id ?? ""));
+  // Discarded: it is not kept as a question that wasn't sent, nor given back.
+  await waitFor(() => expect(localStorage.getItem(q.keptList)).toBeNull());
+  expect(
+    screen.queryByRole("button", { name: "Put back in draft" }),
+  ).toBeNull();
+  expect(q.w.h.input()).toHaveValue("");
+  expect(queue.snapshot()).toEqual([]);
+  await q.finish();
+  await act(async () => {});
+  expect(q.posted()).toEqual(["Q1"]);
+  // Even after a restart it doesn't come back.
+  q.w.h.remount();
+  expect(
+    screen.queryByRole("button", { name: "Put back in draft" }),
+  ).toBeNull();
+});
+
 it.each([
   {
     change: "roster shows the earlier one has another reader",
