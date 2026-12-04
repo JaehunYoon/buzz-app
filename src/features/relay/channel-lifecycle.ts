@@ -217,6 +217,7 @@ export function createChannelLifecycle({
       !reader ||
       !action ||
       settings.canHide ||
+      settings.channelType === "group" ||
       archived !== (action === "unarchive") ||
       granted[action]
     )
