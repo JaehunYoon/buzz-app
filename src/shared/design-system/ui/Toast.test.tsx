@@ -672,3 +672,28 @@ it("the composer edge holds one toast: a newer one replaces it, and a failure it
     ).toBeNull(),
   );
 });
+
+it("a composer toast shows under StrictMode's repeated effects", async () => {
+  render(
+    <StrictMode>
+      <ComposerHarness />
+    </StrictMode>,
+  );
+  addedScout(() => undefined);
+  expect(
+    await within(sendUpdates()).findByText("Added Scout to #design"),
+  ).toBeInTheDocument();
+});
+
+it("an idle composer adds no toaster to the page", async () => {
+  render(<ComposerHarness />);
+  expect(screen.queryByRole("region", { name: "Send updates" })).toBeNull();
+  addedScout(() => undefined);
+  const title = await screen.findByText("Added Scout to #design");
+  fireEvent.keyDown(title, { key: "Escape" });
+  await waitFor(
+    () =>
+      expect(screen.queryByRole("region", { name: "Send updates" })).toBeNull(),
+    { timeout: 2000 },
+  );
+});

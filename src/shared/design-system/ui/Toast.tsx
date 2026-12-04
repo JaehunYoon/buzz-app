@@ -547,19 +547,22 @@ const COMPOSER_QUIET_MS = 4000;
 const COMPOSER_ACTION_MS = 8000;
 // How long a toast stays to show its action worked.
 const COMPOSER_DONE_MS = 3000;
+// Past Sonner's exit, which unmounts a dismissed toast after 200ms.
+const COMPOSER_TOASTER_LINGER_MS = 1000;
 
 /**
- * Toasts about what the last send did, on a composer's top edge. Mount
- * `element` for as long as the composer is mounted, in a zero-height,
- * positioned line on that edge, before the composer, so the composer covers
- * the tucked part. A toast rises from behind the edge and slides back down;
- * hover or focus holds it, and dragging it down or pressing Escape sends it
- * away. The edge holds one toast: a newer one replaces it.
+ * Toasts about what the last send did, on a composer's top edge. `element`
+ * is null while there is nothing to show, so an idle composer adds nothing to
+ * the page. Mount it in a zero-height, positioned line on that edge, before
+ * the composer, so the composer covers the tucked part. A toast rises from
+ * behind the edge and slides back down; hover or focus holds it, and dragging
+ * it down or pressing Escape sends it away. The edge holds one toast: a newer
+ * one replaces it.
  *
  * An action reports in its own button and the same toast stays a moment to
  * show it. A failure replaces the toast's words. A failure the composer can't
- * show, because its toast has gone or the composer isn't `presented`, comes
- * as an app toast instead; a success it can't show is dropped.
+ * show, because its toast has gone or the composer isn't `presented` or
+ * mounted, comes as an app toast instead; a success it can't show is dropped.
  */
 export function useComposerToast({ presented }: { presented: boolean }) {
   const toasterId = useId();
@@ -570,13 +573,41 @@ export function useComposerToast({ presented }: { presented: boolean }) {
   shown.current = presented;
   // The toast on the edge, which can step aside for a newer one.
   const current = useRef<{ id: string; leave(): void } | undefined>(undefined);
+  const [open, setOpen] = useState(false);
+  const alive = useRef(false);
   const hosted = useRef(false);
+  // Toasts published before their toaster subscribes would be lost.
+  const waiting = useRef<(() => void)[]>([]);
+  // An effect that runs again at once, as under StrictMode, hasn't left.
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      queueMicrotask(() => {
+        if (!alive.current) current.current?.leave();
+      });
+    };
+  }, []);
   const host = useCallback(() => {
     hosted.current = true;
+    for (const publish of waiting.current.splice(0)) publish();
     return () => {
       hosted.current = false;
-      current.current?.leave();
+      queueMicrotask(() => {
+        if (!hosted.current) current.current?.leave();
+      });
     };
+  }, []);
+  const hostThen = useCallback((publish: () => void) => {
+    if (hosted.current) return publish();
+    waiting.current.push(publish);
+    setOpen(true);
+  }, []);
+  // Once the last toast has finished leaving, the toaster goes too.
+  const retire = useCallback(() => {
+    setTimeout(() => {
+      if (!current.current && !waiting.current.length) setOpen(false);
+    }, COMPOSER_TOASTER_LINGER_MS);
   }, []);
   const show = useCallback<ComposerToastNotify>(
     function show(
@@ -584,7 +615,7 @@ export function useComposerToast({ presented }: { presented: boolean }) {
       tone: ComposerToastTone,
       action?: ComposerToastAction,
     ) {
-      if (!hosted.current || !shown.current) {
+      if (!alive.current || !shown.current) {
         if (tone === "error") app.current(title, "error");
         return;
       }
@@ -595,8 +626,10 @@ export function useComposerToast({ presented }: { presented: boolean }) {
       let result: "none" | "pending" | "done" = "none";
       let content = { title, tone, action };
       const close = () => {
+        if (closed) return;
         closed = true;
         if (current.current?.id === id) current.current = undefined;
+        retire();
       };
       current.current = {
         id,
@@ -672,13 +705,16 @@ export function useComposerToast({ presented }: { presented: boolean }) {
           { id, toasterId, duration, onDismiss: close, onAutoClose: close },
         );
       }
-      render(
-        action ? (action.timeout ?? COMPOSER_ACTION_MS) : COMPOSER_QUIET_MS,
-      );
+      hostThen(() => {
+        if (!closed)
+          render(
+            action ? (action.timeout ?? COMPOSER_ACTION_MS) : COMPOSER_QUIET_MS,
+          );
+      });
     },
-    [toasterId],
+    [toasterId, hostThen, retire],
   );
-  const element = <ComposerToaster id={toasterId} host={host} />;
+  const element = open ? <ComposerToaster id={toasterId} host={host} /> : null;
   return { show, element };
 }
 
