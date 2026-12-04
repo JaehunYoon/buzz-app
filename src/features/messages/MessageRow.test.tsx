@@ -70,12 +70,16 @@ import type { UnreadCapability, UnreadSnapshot } from "../relay/unread";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import type { TypingEntry } from "../relay/typing";
 import { LinkLabel } from "../../bundled/links/InlineLink";
-import { attestedOwner } from "../agents/owner-attestation";
+import { checkedAttestedOwner } from "../agents/owner-attestation";
 
-// Real verification, observed so tests can wait for its verdict.
+// Real verification, observed so tests can wait for its verdict. The profile
+// directory checks owners with `checkedAttestedOwner`.
 vi.mock("../agents/owner-attestation", async (original) => {
   const actual = await original<typeof import("../agents/owner-attestation")>();
-  return { ...actual, attestedOwner: vi.fn(actual.attestedOwner) };
+  return {
+    ...actual,
+    checkedAttestedOwner: vi.fn(actual.checkedAttestedOwner),
+  };
 });
 
 const row: ChannelMessage = {
@@ -5417,7 +5421,7 @@ it.each([
       }),
     );
     const quinn: Profile = { name: "Quinn", isAgent: true };
-    const verifications = vi.mocked(attestedOwner);
+    const verifications = vi.mocked(checkedAttestedOwner);
     verifications.mockClear();
     // The owner's name arrives after verification, as a background load.
     const read = vi.fn(async () => {
