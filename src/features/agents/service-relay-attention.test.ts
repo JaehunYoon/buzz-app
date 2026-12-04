@@ -1236,16 +1236,19 @@ it("runs nothing from a relay set dropped while it waited to be applied", async 
   ).configArtifactWriter;
   const publish = writer.publish;
   let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let publishing = 0;
   writer.publish = async (event: RelayEvent) => {
-    await new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    publishing += 1;
+    await held;
     await publish(event);
   };
   const saving = f.service.save(bot, {
     attention: { "watch/chat": chat["watch/chat"] },
   });
-  await settle();
+  await vi.waitFor(() => expect(publishing).toBeGreaterThan(0));
   // A new set waits behind it, then access may have changed.
   await f.seed("interest/other", { type: "interest", instructions: "Hey." });
   f.resync();
