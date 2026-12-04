@@ -3744,13 +3744,15 @@ export class CodexRuntime {
       // A later mention can continue the same conversation without letting a
       // wake or a different thread take over the resumed turn's destination.
       request = next.request =
-        requests.findLast(
-          (pending) =>
-            !pending.wake &&
-            pending.conversation.channelId ===
-              original.conversation.channelId &&
-            pending.replyRoot === original.replyRoot,
-        ) ?? original;
+        requests
+          .filter(
+            (pending) =>
+              !pending.wake &&
+              pending.conversation.channelId ===
+                original.conversation.channelId &&
+              pending.replyRoot === original.replyRoot,
+          )
+          .at(-1) ?? original;
       return true;
     };
     let began!: (active?: Active) => void;
