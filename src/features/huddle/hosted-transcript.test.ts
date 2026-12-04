@@ -34,10 +34,9 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
     } as unknown as RelaySession;
     const root = "a".repeat(64);
     const card = "b".repeat(64);
-    const replacement = { enabled: false, stop: vi.fn() };
     const track = {
       enabled: false,
-      clone: () => replacement,
+      clone: () => ({ enabled: false, stop: vi.fn() }),
     } as unknown as MediaStreamTrack;
     const report = vi.fn();
     const hosted = startHostedHuddleTranscript(
@@ -97,7 +96,15 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
     expect(speech.listen).toHaveBeenCalledTimes(2);
     expect(stop).not.toHaveBeenCalled();
     expect(track.enabled).toBe(true);
-    expect(replacement.enabled).toBe(false);
+    expect(options?.continuous?.track.enabled).toBe(false);
+    options?.onError?.("service_error", "Standby connection failed");
+    options?.onState?.("idle");
+    expect(track.enabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(speech.listen).toHaveBeenCalledTimes(3);
+    expect(stop).not.toHaveBeenCalled();
+    const replacement = options?.continuous?.track;
+    expect(replacement?.enabled).toBe(false);
     for (let i = 0; i < 10; i++) hosted?.input(Array(960).fill(0.05));
     await vi.advanceTimersByTimeAsync(900);
     stop.mockImplementationOnce(() => {
@@ -109,7 +116,7 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
     expect(stop).toHaveBeenCalledTimes(1);
     expect(commit).toHaveBeenCalledTimes(2);
     expect(track.enabled).toBe(false);
-    expect(replacement.enabled).toBe(true);
+    expect(replacement?.enabled).toBe(true);
     expect(report).toHaveBeenCalledOnce();
     controller.abort();
     expect(cancel).toHaveBeenCalledOnce();

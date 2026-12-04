@@ -7,12 +7,15 @@ const sampleRate = 48_000;
 const idleClearMs = 1000;
 // Give the next connection time to negotiate while the current one still hears.
 const renewalLeadMs = 22_000;
+const renewalRetryMs = 1_000;
 
 type SpeechFeed = {
   track: MediaStreamTrack;
   connection?: Listening;
   renewal?: ReturnType<typeof setTimeout>;
   expiresAt?: number;
+  retried?: true;
+  failure?: string;
   ready: boolean;
   drained?: () => void;
 };
@@ -90,6 +93,11 @@ export function startHostedHuddleTranscript(
     current = standby = undefined;
     if (!signal.aborted) report(error);
   };
+  const renew = (feed: SpeechFeed, delay: number) => {
+    feed.renewal = setTimeout(() => {
+      if (feed === current && !standby) start(true);
+    }, delay);
+  };
   const start = (replacement = false) => {
     if (signal.aborted || !active() || !healthy || finished) return;
     const feed: SpeechFeed = {
@@ -112,12 +120,7 @@ export function startHostedHuddleTranscript(
       onCallLimit(maxSeconds) {
         const limit = maxSeconds * 1000;
         feed.expiresAt = Date.now() + limit;
-        feed.renewal = setTimeout(
-          () => {
-            if (feed === current && !standby) start(true);
-          },
-          limit - Math.min(renewalLeadMs, limit / 2),
-        );
+        renew(feed, limit - Math.min(renewalLeadMs, limit / 2));
       },
       continuous: {
         track: feed.track,
@@ -240,7 +243,7 @@ export function startHostedHuddleTranscript(
       },
       onError(_failure, error) {
         if (feed === standby) {
-          report(error);
+          feed.failure = error;
         } else if (
           feed === current &&
           !standby &&
@@ -269,8 +272,17 @@ export function startHostedHuddleTranscript(
         retire(feed);
         if (feed === standby) {
           standby = undefined;
-          if (!current && !finished)
-            fail("Couldn’t renew hosted transcription.");
+          if (finished) return;
+          if (!current) {
+            fail(feed.failure ?? "Couldn’t renew hosted transcription.");
+          } else if (
+            !current.retried &&
+            current.expiresAt &&
+            current.expiresAt > Date.now() + renewalRetryMs
+          ) {
+            current.retried = true;
+            renew(current, renewalRetryMs);
+          }
           return;
         }
         if (feed !== current) return;
