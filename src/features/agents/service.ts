@@ -480,8 +480,6 @@ export type AgentViewProps<Config = unknown> = {
   settingsHost?: AgentSettingsHost;
   /** Optional presentation split for providers that declare splitSettings. */
   settingsSection?: "identity" | "runtime";
-  /** Host management rows, shown before provider diagnostics. */
-  settingsContent?: ReactNode;
 };
 /** What a type's part of the New agent dialog receives: the new agent's
  * starting config, from `defaults`, to fill in. The app owns its key, name and

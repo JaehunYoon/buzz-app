@@ -47,6 +47,7 @@ import { SelectedMentionContext } from "../../features/messages/selected-mention
 import type { RelaySession } from "../../features/relay/session";
 import type { Contribution } from "../../plugins/contributions";
 import * as personMatch from "../../features/search/person-match";
+import { MENTION_END_KEYS } from "../../features/messages/mention-draft";
 
 // jsdom lacks scrollIntoView; the search highlight keeps its row in view.
 beforeEach(() => {
@@ -260,6 +261,7 @@ it("late teams preserve the highlighted recipient and all 50 installed people", 
     id: "typeahead",
     key: "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
     revision: "1",
     title: "Mention",
     match: ({ text, start }) => mentionQuery(text, start),

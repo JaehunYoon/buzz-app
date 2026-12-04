@@ -543,6 +543,20 @@ export type ComposerCompletion = Readonly<{
   id: string;
   title: string;
   order?: number;
+  /** Typed keys that accept this provider's exact match (`spaceId`), as `:`
+   * closes `:tada:`. Each is Space or one punctuation or symbol character, as
+   * `KeyboardEvent.key` reports it; the host ignores any other entry. Absent,
+   * Space alone; empty, none, so only Enter, Tab or a click picks a row. Shift
+   * may type any of them; Alt (Option) may too when one is outside ASCII, as
+   * curly quotes are. A supplement's end keys are ignored.
+   *
+   * What becomes of the key depends on the picked row's edit. After a
+   * `mention` it takes the place of the space that follows the name, so
+   * `@Ann,` keeps its comma. A `text` or `mentions` edit replaces the query,
+   * followed by a space, and the key is dropped; when `:` picks a `text`
+   * edit, it is typed before the swap so Undo brings back what was typed.
+   * Inside Markdown code nothing is picked and the key is typed as usual. */
+  endKeys?: readonly string[];
   /** Set only by `registerCompletionSupplement`; `registerCompletion` refuses
    * it. Adds rows beside the provider that owns the caret when this one's match
    * has the same `start`; never owns it, so never opens alone. Its rows sit
