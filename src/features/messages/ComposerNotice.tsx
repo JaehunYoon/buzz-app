@@ -30,6 +30,7 @@ type Notice = {
 };
 type Phase = "entering" | "open" | "leaving";
 type Result = "none" | "pending" | "done";
+type Shown = Notice & { phase: Phase; result: Result };
 
 export type ComposerNotify = (
   title: string,
@@ -57,86 +58,95 @@ const FLICK_MIN_PX = 8;
  * it. Dragging it down or pressing Escape sends it away.
  */
 export function useComposerNotice() {
-  const [notice, setNotice] = useState<Notice>();
-  const [phase, setPhase] = useState<Phase>("entering");
+  // The note on screen carries its own phase and action result, so a late
+  // result can only ever change the note it came from.
+  const [notice, setNotice] = useState<Shown>();
   const [held, setHeld] = useState(false);
-  const [result, setResult] = useState<Result>("none");
   const [drag, setDrag] = useState<number>();
   const next = useRef(0);
   const shown = useRef(false);
   // Notes asked for while another is up wait for it to slide down.
   const pending = useRef<Notice[]>([]);
-  const noticeNow = useRef<Notice | undefined>(undefined);
-  const phaseNow = useRef(phase);
+  // The note on screen as of the last render, for results that arrive later.
+  const visible = useRef(notice);
   useEffect(() => {
-    phaseNow.current = phase;
-  }, [phase]);
+    visible.current = notice;
+  }, [notice]);
   const pull = useRef<{ id: number; y: number; at: number; height: number }>(
     undefined,
   );
 
-  const show = useCallback<ComposerNotify>((title, tone, action) => {
-    next.current += 1;
-    const note = { key: next.current, title, tone, action };
-    if (shown.current) {
-      const errors = pending.current.filter((item) => item.tone === "error");
-      const rest = pending.current.filter((item) => item.tone !== "error");
-      // Failures go first and are never replaced; a newer note replaces one
-      // still waiting.
-      pending.current =
-        tone === "error" ? [...errors, note, ...rest] : [...errors, note];
-      // A failure on screen stays its full time, so it can be read.
-      if (noticeNow.current?.tone !== "error") setPhase("leaving");
-      return;
-    }
-    shown.current = true;
-    noticeNow.current = note;
-    setNotice(note);
-    setResult("none");
-    setPhase("entering");
-  }, []);
+  const leave = useCallback(
+    (keep?: (note: Shown) => boolean) =>
+      setNotice((note) =>
+        note && !keep?.(note) ? { ...note, phase: "leaving" } : note,
+      ),
+    [],
+  );
+  const show = useCallback<ComposerNotify>(
+    (title, tone, action) => {
+      next.current += 1;
+      const note = { key: next.current, title, tone, action };
+      if (shown.current) {
+        const errors = pending.current.filter((item) => item.tone === "error");
+        const rest = pending.current.filter((item) => item.tone !== "error");
+        // Failures go first and are never replaced; a newer note replaces one
+        // still waiting.
+        pending.current =
+          tone === "error" ? [...errors, note, ...rest] : [...errors, note];
+        // A failure on screen stays its full time, so it can be read.
+        leave((current) => current.tone === "error");
+        return;
+      }
+      shown.current = true;
+      setNotice({ ...note, phase: "entering", result: "none" });
+    },
+    [leave],
+  );
   const dismiss = useCallback(() => {
     pull.current = undefined;
     setDrag(undefined);
-    setPhase("leaving");
-  }, []);
+    leave();
+  }, [leave]);
   const finish = useCallback(() => {
     const [note, ...rest] = pending.current;
     pending.current = rest;
     shown.current = !!note;
-    noticeNow.current = note;
-    setNotice(note);
-    setResult("none");
-    setPhase("entering");
+    setNotice(note && { ...note, phase: "entering", result: "none" });
   }, []);
+
+  const key = notice?.key;
+  const phase = notice?.phase;
+  const result = notice?.result;
 
   // Entering → open after a frame, so the rise transitions from below.
   useEffect(() => {
-    if (!notice || phase !== "entering") return;
+    if (key === undefined || phase !== "entering") return;
     let inner = 0;
     const outer = requestAnimationFrame(() => {
-      inner = requestAnimationFrame(() => setPhase("open"));
+      inner = requestAnimationFrame(() =>
+        setNotice((note) =>
+          note?.key === key && note.phase === "entering"
+            ? { ...note, phase: "open" }
+            : note,
+        ),
+      );
     });
     return () => {
       cancelAnimationFrame(outer);
       cancelAnimationFrame(inner);
     };
-  }, [notice, phase]);
+  }, [key, phase]);
 
   // Leaves on its own unless someone is hovering, focused inside or dragging
   // it, or its action is still running.
+  const timeout = notice?.action ? (notice.action.timeout ?? 8000) : QUIET_MS;
   useEffect(() => {
-    if (!notice || phase !== "open" || held || result === "pending") return;
-    if (drag !== undefined) return;
-    const wait =
-      result === "done"
-        ? DONE_MS
-        : notice.action
-          ? (notice.action.timeout ?? 8000)
-          : QUIET_MS;
-    const timer = setTimeout(dismiss, wait);
+    if (key === undefined || phase !== "open" || held) return;
+    if (result === "pending" || drag !== undefined) return;
+    const timer = setTimeout(dismiss, result === "done" ? DONE_MS : timeout);
     return () => clearTimeout(timer);
-  }, [notice, phase, held, result, drag, dismiss]);
+  }, [key, phase, held, result, drag, timeout, dismiss]);
 
   useEffect(() => {
     if (phase !== "leaving") return;
@@ -144,33 +154,30 @@ export function useComposerNotice() {
     return () => clearTimeout(timer);
   }, [phase, finish]);
 
-  function act(note: Notice, action: Action) {
-    if (result !== "none") return;
+  function act(note: Shown, action: Action) {
+    if (note.result !== "none") return;
     setHeld(false);
-    setResult("pending");
-    // Still the note on screen, and not on its way out.
-    const current = () =>
-      shown.current &&
-      next.current === note.key &&
-      phaseNow.current !== "leaving";
+    const update = (change: Partial<Shown>) =>
+      setNotice((current) =>
+        current?.key === note.key ? { ...current, ...change } : current,
+      );
+    update({ result: "pending" });
     Promise.resolve()
       .then(() => action.onClick())
       .then(
-        () => {
-          if (current()) setResult("done");
-        },
+        // A success shows only on its own note; once that has gone, there is
+        // nothing left to report.
+        () => update({ result: "done" }),
         (error: unknown) => {
           const title = action.failed(error);
-          // A failure is never dropped: once this note has gone or is going,
-          // it comes back as a note of its own.
-          if (!current()) {
+          const current = visible.current;
+          // A failure is never dropped: unless its note is still up and not
+          // on its way out, it gets a full turn as a note of its own.
+          if (current?.key !== note.key || current.phase === "leaving") {
             show(title, "error");
             return;
           }
-          const failure = { ...note, title, tone: "error" as const };
-          noticeNow.current = failure;
-          setNotice({ ...failure, action: undefined });
-          setResult("none");
+          update({ title, tone: "error", action: undefined, result: "none" });
         },
       );
   }

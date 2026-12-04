@@ -116,7 +116,13 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     // The removal is under way.
     await act(async () => {});
-    const newer = () => show("Added Ivy to #design", "success");
+    const newer = () =>
+      show("Added Ivy to #design", "success", {
+        label: "Remove",
+        done: "Removed",
+        onClick: () => Promise.resolve(),
+        failed: String,
+      });
     if (newerFirst) act(newer);
     // Escape sends Scout's note away, so the failure lands mid-slide.
     else
@@ -133,15 +139,30 @@ it.each([
         "open",
       ),
     );
-    // A newer note doesn't cut a failure short.
-    act(() => show("Added Moss to #design", "success"));
-    expect(failure.closest("[data-phase]")).toHaveAttribute(
-      "data-phase",
-      "open",
-    );
     fireEvent.keyDown(failure, { key: "Escape" });
+    // Then the newer note comes up, created before the failure in one order,
+    // and its own Remove works.
+    const ivy = await screen.findByText("Added Ivy to #design");
+    await waitFor(() =>
+      expect(ivy.closest("[data-phase]")).toHaveAttribute("data-phase", "open"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(
-      await screen.findByText("Added Moss to #design"),
+      await screen.findByRole("button", { name: "Removed" }),
     ).toBeInTheDocument();
   },
 );
+
+it("doesn't cut a failure short for a newer note", async () => {
+  render(<Harness />);
+  added(() => Promise.reject("Offline."));
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  const failure = await screen.findByText("Couldn't remove Scout. Offline.");
+  act(() => show("Added Ivy to #design", "success"));
+  await act(async () => {});
+  expect(failure).toBeInTheDocument();
+  expect(failure.closest("[data-phase]")).not.toHaveAttribute(
+    "data-phase",
+    "leaving",
+  );
+});
