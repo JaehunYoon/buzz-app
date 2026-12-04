@@ -88,6 +88,11 @@ start and dismiss controls. Subscribe to `controls.subscribe` and read
 inline cancel in compact mode. Pass code to `controls.answer` and cancel
 through `controls.cancel`.
 
+Buzz can render both `SignIn` and `SignedIn` inside a form, including in
+Settings and agent creation. Use a non-form container and `type="button"`
+for auth actions. If Enter submits an auth input, prevent its default action
+and handle the input locally so Buzz's form does not submit.
+
 Only a configured macOS build can save a separate review OAuth credential.
 The module submits it through `saveReviewCredential`. Buzz keeps one private
 line in `~/Library/Application Support/Buzz/claude-code-review-home/token`.

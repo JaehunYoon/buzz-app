@@ -44,10 +44,11 @@ it("reports protected setup as unavailable without a native Claude process", asy
 });
 
 it.each([undefined, "full", "dialog", "compact"] as const)(
-  "uses one start and cancel control in the %s sign-in surface",
+  "handles code entry and one set of controls in the %s sign-in surface",
   async (variant) => {
     let signingIn = false;
-    let answer: string | undefined;
+    const answers: string[] = [];
+    let hostSubmits = 0;
     const listeners = new Set<() => void>();
     const update = (running: boolean) => {
       signingIn = running;
@@ -61,7 +62,7 @@ it.each([undefined, "full", "dialog", "compact"] as const)(
       signingIn: () => signingIn,
       startSignIn: async () => update(true),
       answer: async (code) => {
-        answer = code;
+        answers.push(code);
       },
       cancel: () => update(false),
       refresh: async () => {},
@@ -75,7 +76,12 @@ it.each([undefined, "full", "dialog", "compact"] as const)(
         controls.signingIn,
       );
       return (
-        <>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            hostSubmits += 1;
+          }}
+        >
           {variant !== "compact" &&
             (running ? (
               <button type="button" onClick={controls.cancel}>
@@ -87,7 +93,8 @@ it.each([undefined, "full", "dialog", "compact"] as const)(
               </button>
             ))}
           <SignIn {...props} />
-        </>
+          <button type="submit">Save settings</button>
+        </form>
       );
     }
 
@@ -97,16 +104,23 @@ it.each([undefined, "full", "dialog", "compact"] as const)(
     expect(
       screen.queryByRole("button", { name: /sign in|connect/i }),
     ).toBeNull();
-    await user.type(
-      screen.getByRole("textbox", { name: "Example code" }),
-      "1234",
-    );
+    const codeInput = screen.getByRole("textbox", { name: "Example code" });
+    await user.type(codeInput, "1234");
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    expect(answer).toBe("1234");
+    expect(answers).toEqual(["1234"]);
+    expect(hostSubmits).toBe(0);
+    await user.type(codeInput, "5678{Enter}");
+    expect(answers).toEqual(["1234", "5678"]);
+    expect(hostSubmits).toBe(0);
+    await user.keyboard("{Enter}");
+    expect(answers).toEqual(["1234", "5678"]);
+    expect(hostSubmits).toBe(0);
     await user.click(screen.getByRole("button", { name: "Cancel sign-in" }));
     expect(screen.queryByRole("textbox", { name: "Example code" })).toBeNull();
     expect(
       screen.getByRole("button", { name: /sign in|connect/i }),
     ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(hostSubmits).toBe(1);
   },
 );

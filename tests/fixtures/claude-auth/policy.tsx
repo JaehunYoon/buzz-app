@@ -15,6 +15,12 @@ function SignIn({
     controls.signingIn,
   );
   const [code, setCode] = useState("");
+  const canAnswer = !!code.trim() && !disabled && !readOnly;
+  const submitCode = () => {
+    if (!canAnswer) return;
+    void controls.answer(code);
+    setCode("");
+  };
   if (!signingIn) {
     return variant === "compact" ? (
       <button
@@ -27,22 +33,21 @@ function SignIn({
     ) : null;
   }
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        void controls.answer(code);
-        setCode("");
-      }}
-    >
+    <div>
       <label>
         Example code
         <input
           disabled={disabled || readOnly}
           value={code}
           onChange={(event) => setCode(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            submitCode();
+          }}
         />
       </label>
-      <button type="submit" disabled={!code.trim() || disabled || readOnly}>
+      <button type="button" disabled={!canAnswer} onClick={submitCode}>
         Continue
       </button>
       {variant === "compact" && (
@@ -50,7 +55,7 @@ function SignIn({
           Cancel sign-in
         </button>
       )}
-    </form>
+    </div>
   );
 }
 

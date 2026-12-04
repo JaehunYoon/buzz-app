@@ -44,7 +44,11 @@ export type ClaudeAuthPolicyV1 = Readonly<{
   ): Promise<void>;
   explain?(error: string, settings?: string): string;
   refusedByBuzz?(error: string): boolean;
+  /** Buzz can render this inside a form. Use a non-form container and
+   * type="button" for auth actions. Prevent implicit form submission when
+   * handling Enter in an auth input. */
   SignIn: ComponentType<ClaudeSignInPropsV1>;
+  /** Buzz can render this inside a form. The same rules as SignIn apply here. */
   SignedIn?: ComponentType<{
     controls: ClaudeAuthControlsV1;
     onSaved?: (() => void) | undefined;
