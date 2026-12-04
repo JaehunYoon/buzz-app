@@ -983,9 +983,14 @@ export async function sendStrandedAsNew(
         }
         if (found.status !== "none") throw new Error(CHECK_AGAIN);
         // Looked at again: an entry, or a late release, may have come while
-        // the relay was asked.
-        if (watch.seen.entry || (await outboxEntry(session, event.id)))
-          throw new Error(ON_ITS_WAY);
+        // the relay was asked. One the relay confirmed meanwhile, here or in
+        // another window's saved journal, delivered the question.
+        const late = await outboxEntry(session, event.id);
+        if (watch.seen.confirmed || (late && confirmed(late.entry))) {
+          await settleDelivered(session, draftKey, itemId, event.id);
+          return { status: "settled" } as const;
+        }
+        if (watch.seen.entry || late) throw new Error(ON_ITS_WAY);
         const again = find();
         if (again?.held?.transfer?.eventId !== event.id)
           throw new Error(ON_ITS_WAY);

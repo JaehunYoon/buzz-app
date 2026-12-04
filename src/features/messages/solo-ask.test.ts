@@ -2869,6 +2869,44 @@ it("sends nothing when another window Removes the original during the click's re
   expect(keptAt(scope, draftKey)).toEqual([]);
 });
 
+it("settles the question, and sends nothing, when the shared journal shows another window's entry for the original confirmed during the click's relay check", async () => {
+  const q = await oldQuestion();
+  const lookup = pendingLookup(q);
+  const { result: click } = await lookup.click();
+  // Another window sends the original, and the relay confirms it there. The
+  // shared journal still holds that confirmed entry; this window's own Outbox
+  // never shows it.
+  q.a.ob.add(q.event.id, "sending");
+  q.a.ob.set(q.event.id, "accepted");
+  expect(q.win.ob.live.size).toBe(0);
+  expect(q.a.journal.get(q.event.id)?.delivery).toBe("accepted");
+  lookup.answer([]);
+  // The relay has it: the same result as when this window saw it confirmed,
+  // not an entry shown with a question that has left the list.
+  expect(await click).toEqual({ value: { status: "settled" } });
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+  expect(q.a.f.send).not.toHaveBeenCalled();
+  expect(keptAt(scope, draftKey)).toEqual([]);
+});
+
+it("still says the original's delivery is on its way when the shared journal shows another window's entry for it unconfirmed during the click's relay check", async () => {
+  const q = await oldQuestion();
+  const lookup = pendingLookup(q);
+  const { result: click } = await lookup.click();
+  q.a.ob.add(q.event.id, "sending");
+  expect(q.win.ob.live.size).toBe(0);
+  lookup.answer([]);
+  const result = await click;
+  expect(result).toMatchObject({ error: expect.any(Error) });
+  expect((result as { error: Error }).error.message).toMatch(
+    /appeared in the Outbox since/,
+  );
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+});
+
 it("leaves a question out of the list, and sends nothing, when a window saw the original's entry end and this one finds no entry for it", async () => {
   const q = await oldQuestion();
   const stop = watchSoloAskDeliveries({
