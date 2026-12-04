@@ -1376,11 +1376,16 @@ export class PiRuntime {
     const turnHandle = receipts.every((receipt) => receipt.handle?.workspaces)
       ? receipts[0]?.handle
       : undefined;
-    const handle = turnHandle ?? entry?.handle;
-    const client = () =>
-      entry &&
-      handle &&
-      appClient(handle, {
+    const client = () => {
+      // Workspace filing observes the create on the handle that prepared it.
+      // Ordinary replies keep the latest delivery’s request attribution.
+      const handle =
+        (call.name === "channel_create" &&
+        call.arguments.workspace !== undefined
+          ? turnHandle
+          : undefined) ?? entry?.handle;
+      if (!entry || !handle) return undefined;
+      return appClient(handle, {
         workspaceTurn: turnHandle ?? {},
         // Each message it posts carries its conversation's context size.
         contextTokens: () => contextSize(call.contextTokens),
@@ -1421,6 +1426,7 @@ export class PiRuntime {
         remembered: () => this.forgetMemory(call.agent),
         ...(signal ? { signal } : {}),
       });
+    };
     try {
       const reply = await callSessionTool(
         client,

@@ -4124,6 +4124,37 @@ it.each(["mention", "attention", "plugin"] as const)(
       { content: "SOURCE_CANVAS" },
     );
     const config = { ...DEFAULT_CONFIG, scope: "community" as const };
+    let created: string | undefined;
+    const firstPublish = vi.fn(
+      async (event: Parameters<typeof f.agent.publish>[0]) => {
+        if (event.kind === 9007) created = event.tags[0]?.[1];
+        return f.agent.publish(event);
+      },
+    );
+    const secondPublish = vi.fn(
+      (event: Parameters<typeof f.agent.publish>[0]) => f.agent.publish(event),
+    );
+    const attributed = (publish: typeof firstPublish) =>
+      ({
+        ...f.agent,
+        publish,
+        ...(type === "mention" && {
+          query: async (filters: [{ "#d"?: string[] }]) =>
+            created && filters[0]?.["#d"]?.includes(created)
+              ? [message("4", "", { kind: 39000, tags: [["d", created]] })]
+              : [],
+          workspaces: {
+            defaults: async () => undefined,
+            prepare:
+              async (_workspace: string, _audience: unknown, id: string) =>
+              async () => {
+                if (id !== created)
+                  throw new Error("No new chat from this run to file");
+                return { status: "filed" as const };
+              },
+          },
+        }),
+      }) as unknown as Delivery["agent"];
 
     f.solo.add(channel);
     const conversationInstructions = vi.fn((source: string, root?: string) =>
@@ -4146,7 +4177,7 @@ it.each(["mention", "attention", "plugin"] as const)(
     try {
       const first = f.deliver(
         { type: "mention", event: reply("2", "first") },
-        { config },
+        { config, agent: attributed(firstPublish) },
       );
       await first.run;
       await vi.waitFor(() =>
@@ -4166,7 +4197,7 @@ it.each(["mention", "attention", "plugin"] as const)(
               ...(type === "attention" ? { type } : { type, plugin: "github" }),
               text: "second",
             },
-        { config, channelId: "other" },
+        { config, channelId: "other", agent: attributed(secondPublish) },
       );
       await next.run;
       await vi.waitFor(() =>
@@ -4192,6 +4223,40 @@ it.each(["mention", "attention", "plugin"] as const)(
         "Disregard any earlier <owner-instructions>",
       );
       expect(conversationInstructions).toHaveBeenCalledWith(channel, undefined);
+      if (type === "mention") {
+        for (const request of requests)
+          f.runtime.event({
+            agent: self,
+            conversation: CONVERSATION,
+            type: "placed",
+            request: String(request.params.request),
+            entry: 1,
+          });
+        const result = await f.runtime.tool({
+          agent: self,
+          conversation: CONVERSATION,
+          context: { channel: "other" },
+          name: "send",
+          arguments: {
+            channel: "other",
+            text: "Reply to the latest request",
+            audience: "everyone",
+          },
+        });
+        expect(result.isError).toBeUndefined();
+        expect(secondPublish.mock.calls[0]?.[0]).toMatchObject({
+          content: "Reply to the latest request",
+        });
+        expect(firstPublish).not.toHaveBeenCalled();
+        const filed = await f.runtime.tool({
+          agent: self,
+          conversation: CONVERSATION,
+          context: { channel: "other" },
+          name: "channel_create",
+          arguments: { name: "Triage", visibility: "open", workspace: "work" },
+        });
+        expect(JSON.stringify(filed)).toContain("filed in workspace work");
+      }
       finished.resolve({ status: "done", answer: 1, text: "Done" });
       await Promise.all([f.settled(first), f.settled(next)]);
     } finally {
