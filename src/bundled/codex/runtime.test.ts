@@ -6451,7 +6451,7 @@ it("updates subscribed sessions for channel access changes and ignores message a
   const sessions = f.pluginSessions;
   if (!sessions) throw new Error("Expected Codex session registration");
   f.storage.set(
-    `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+    `buzz.codex.sessions.v21:${scope}:${pubkey}`,
     JSON.stringify({
       [JSON.stringify(["channel", root])]: {
         threadId: "saved",
@@ -15119,7 +15119,7 @@ it("keeps the first observation of an item batched with the native start reply",
 it("lists an execution agent's conversations from one storage scan until agent storage changes", async () => {
   const conversation = JSON.stringify(["channel", root]);
   const pointer = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
-  const savedKey = `buzz.codex.sessions.v20:${scope}:${pubkey}:session:durable-session`;
+  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`;
   const thread = (threadId: string) =>
     JSON.stringify({
       [conversation]: { threadId, workspace: "/guest/project" },
