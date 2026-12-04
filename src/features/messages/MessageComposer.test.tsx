@@ -5007,6 +5007,83 @@ describe("a Solo question the relay refused to start a chat for", () => {
     expect(localStorage.getItem(keptKey(w))).toBeNull();
   });
 
+  /** This device's storage stops accepting the kept-question list, as it
+   * does when full or blocked: neither a write nor a removal goes through. */
+  const failKept = (key: string) => {
+    const setItem = Storage.prototype.setItem;
+    const removeItem = Storage.prototype.removeItem;
+    const writes = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, k, value) {
+        if (k === key) throw Error("no space");
+        setItem.call(this, k, value);
+      });
+    const removals = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, k) {
+        if (k === key) throw Error("blocked");
+        removeItem.call(this, k);
+      });
+    return () => {
+      writes.mockRestore();
+      removals.mockRestore();
+    };
+  };
+
+  it("doesn't mistake a storage failure for a take-back: the question is not sent, and it is back in the draft", async () => {
+    const start = deferred<void>();
+    const w = await mountViewingOnlyHoney({
+      publish: async (event) => {
+        if (event.kind === 9007) await start.promise;
+      },
+    });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The chat is made, but this device can't take the question out of
+    // keeping.
+    const restore = failKept(keptKey(w));
+    try {
+      await act(async () => start.resolve());
+      await screen.findAllByText(
+        /wasn’t sent: Couldn’t update this device’s saved copy of the question\./,
+      );
+      expect(w.question()).toBeUndefined();
+      await waitFor(() =>
+        expect(w.h.input()).toHaveValue("first question@Honey "),
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the question in view, no longer pending, when this device can't release it and the draft holds something newer", async () => {
+    const start = deferred<void>();
+    const w = await mountViewingOnlyHoney({
+      publish: async (event) => {
+        if (event.kind === 9007) await start.promise;
+      },
+    });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await userEvent.type(w.h.input(), "second question");
+    const restore = failKept(keptKey(w));
+    try {
+      await act(async () => start.resolve());
+      expect(await screen.findByText(/first question/)).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeVisible();
+      // Once in the list beside the draft, and once on the notice.
+      expect(
+        screen.getAllByRole("button", { name: "Copy question" }).length,
+      ).toBeGreaterThan(0);
+      expect(w.question()).toBeUndefined();
+      expect(w.h.input()).toHaveValue("second question");
+    } finally {
+      restore();
+    }
+  });
+
   it("asks nothing and keeps the draft when the question can't be saved on this device first", async () => {
     const w = await mountViewingOnlyHoney();
     const setItem = Storage.prototype.setItem;

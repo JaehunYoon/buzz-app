@@ -4196,9 +4196,21 @@ function Composer({
                   }
                 },
                 claim() {
+                  // Gone from the list: put back in a draft or discarded.
                   if (!stillKept()) return false;
                   claimedHere = releasePending();
-                  return claimedHere;
+                  if (claimedHere) return true;
+                  // This device's storage refused the release, and what this
+                  // page keeps in memory now lacks the question. It is kept
+                  // again, no longer pending, so it shows as a question that
+                  // wasn't sent, to copy or put back, and nothing is sent.
+                  keepQuestions(scope, draftKey, (kept) => [
+                    ...kept.filter((item) => item.id !== pendingId),
+                    { ...pending, pending: undefined },
+                  ]);
+                  throw new Error(
+                    "Couldn’t update this device’s saved copy of the question.",
+                  );
                 },
               };
               let asked!: ReturnType<typeof askInSolo>;

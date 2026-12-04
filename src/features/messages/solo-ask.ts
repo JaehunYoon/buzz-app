@@ -464,7 +464,10 @@ export type QuestionCustody = {
    * Throws when it can't be saved, so nothing is asked and the draft stays. */
   keep(): void;
   /** Takes the question out of keeping, just before it is handed on. False
-   * when it was taken back meanwhile, or can't be released: send nothing. */
+   * when it was taken back meanwhile: send nothing, and there is nothing to
+   * give back. Throws when this device can't release it (its storage
+   * failed): send nothing, and the question stays kept, where it can be
+   * copied or put back. */
   claim(): boolean;
 };
 
@@ -683,7 +686,20 @@ export function askInSolo(
     const delivered = ready.then(async (): Promise<QuestionOutcome> => {
       // Out of keeping only now, with the chat made: until then the draft's
       // other window, or a restart, can still take the question back.
-      if (custody && !custody.claim()) throw new QuestionTakenBack();
+      if (custody) {
+        let claimed: boolean;
+        try {
+          claimed = custody.claim();
+        } catch (error) {
+          // Not released: nothing is sent, and it is still kept.
+          throw new QuestionNotSent(
+            error instanceof Error
+              ? error.message
+              : "The question wasn’t sent.",
+          );
+        }
+        if (!claimed) throw new QuestionTakenBack();
+      }
       try {
         const answer = consult();
         if (answer && answer !== true) throw new Error(answer.refuse);
