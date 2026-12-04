@@ -1557,7 +1557,7 @@ export function Welcome({
       : () => {
           if (
             progress.status !== "idle" ||
-            (discovering && !invitation && !auth.error)
+            (discovering && !invited?.found && !auth.error)
           )
             return;
           // An import owns onboarding until it settles: a sign-in started now
@@ -1743,8 +1743,9 @@ export function Welcome({
     !keyLanding
   )
     return (
-      <WireframeScreen key="find-account" next={nextCommunity}>
+      <WireframeScreen key="find-account">
         <FindAccount
+          next={nextCommunity}
           legacy={legacyAvailable}
           canFindOnMac={canFindOnMac}
           lookupFailed={!!legacyError}

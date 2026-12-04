@@ -5461,6 +5461,15 @@ function firstRunWithLinks({
   );
   return { identity, communities, links, ...view };
 }
+/** A sign-in that times out in the browser, then waits there on `again`. */
+function timesOutOnce() {
+  const again = deferred<Credential>();
+  const connect = vi
+    .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
+    .mockRejectedValueOnce(new Error(SIGN_IN_TIMED_OUT))
+    .mockReturnValue(again.promise);
+  return { again, connect };
+}
 /** A sign-in the browser holds until `signedIn` settles; `signals` has each attempt's. */
 function heldSignIn() {
   const signedIn = deferred<Credential>();
@@ -6191,6 +6200,38 @@ it("Back on the connect choice an invite link led to keeps the link under Join w
   expect(identity.snapshot().status).toBe("missing");
 });
 
+it("on Let's find your account with a hosted invite held, the next step reads before Back, Back after a timed-out sign-in returns focus to Sign in with Builderlab, and Open Buzz resumes that sign-in", async () => {
+  const relay = nativeRelay(keypair());
+  const { again, connect } = timesOutOnce();
+  const { identity, links, container } = firstRunWithLinks({
+    launch: [osInvite(relay.origin)],
+    connect,
+    servers: hostingServers,
+  });
+  const user = userEvent.setup();
+  try {
+    await invitedHeading("relay.example.com:8443");
+    await user.click(screen.getByRole("button", { name: RETURNING }));
+    expect(await findAccountHeading()).toBeVisible();
+    expectNext(container, "an invite link");
+    expectNextBefore("Back");
+    await user.click(await screen.findByRole("button", { name: CONNECT_ROW }));
+    await screen.findByRole("heading", { name: "Finish in your browser" });
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await findAccountHeading()).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: CONNECT_ROW })).toHaveFocus(),
+    );
+    // Finished in the browser: Open Buzz signs in again from here.
+    links.arrive("buzz://sign-in");
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(links.requests.snapshot()).toBeUndefined();
+    expect(identity.snapshot().status).toBe("missing");
+  } finally {
+    again.reject(new Error(SIGN_IN_TIMED_OUT));
+  }
+});
+
 it("old Buzz's identity, taken on Join with an invite link after Back on the connect choice, opens the join dialog on the held link with its code, which still waits for Join", async () => {
   const relay = landingRelay();
   relay.info.resolve();
@@ -6514,11 +6555,7 @@ it("Cancel on the waiting page a typed address opened returns to Join with an in
 it("a sign-in that times out from the invited page still names the community to join next, Continue waits on it again, and Back returns to the invited page with the invite held and nothing looked up again", async () => {
   const relay = landingRelay(design);
   relay.info.resolve();
-  const again = deferred<Credential>();
-  const connect = vi
-    .fn<(signal: AbortSignal, options: SignInOptions) => Promise<Credential>>()
-    .mockRejectedValueOnce(new Error(SIGN_IN_TIMED_OUT))
-    .mockReturnValue(again.promise);
+  const { again, connect } = timesOutOnce();
   const { identity, links } = firstRunWithLinks({
     launch: [osInvite(design)],
     connect,
