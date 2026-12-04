@@ -7371,7 +7371,7 @@ export class AgentsService extends Service implements Agents {
       key,
       type,
       ({ adopted }) => (change ? change.config : adopted),
-      { reviewed: !!change, base, onRevision, interrupts: true },
+      { reviewed: change, base, onRevision, interrupts: true },
     );
   }
   /** `retype`, with the new type's config from the plan made inside the
@@ -7384,12 +7384,12 @@ export class AgentsService extends Service implements Agents {
     type: string,
     configure: (plan: RetypePlan) => unknown,
     {
-      reviewed = false,
+      reviewed,
       base,
       onRevision,
       interrupts = false,
     }: Readonly<{
-      reviewed?: boolean;
+      reviewed?: Readonly<{ config: unknown }> | undefined;
       interrupts?: boolean;
       base?: ConfigBase | undefined;
       onRevision?: ((side: Side, revision: string) => void) | undefined;
@@ -7406,6 +7406,11 @@ export class AgentsService extends Service implements Agents {
     await this.checkExecutionType(identity.pubkey, type);
     if (type === identity.type) return [];
     this.refuseWhileMoving(identity);
+    const destination = { ...identity, type };
+    const draft =
+      reviewed && base
+        ? this.configAgent(destination, reviewed.config as object)
+        : undefined;
     const retyped = async () => {
       // Its home can move its settings in while custody is claimed.
       this.refuseWhileMoving(identity);
@@ -7422,10 +7427,10 @@ export class AgentsService extends Service implements Agents {
       // Its other devices take the type its synced settings name.
       await this.publishType(
         identity,
-        type,
-        config as object,
+        draft ?? this.configAgent(destination, config as object),
         base,
         onRevision,
+        draft !== undefined,
       );
       await this.applyType(identity, type, config);
       return plan.preview.dropped;
@@ -7433,7 +7438,7 @@ export class AgentsService extends Service implements Agents {
     const interrupt = () => {
       if (base && "instructions" in base)
         this.refuseStaleInstructions(identity, base.instructions ?? null);
-      this.typePublication(identity, type, base);
+      this.typePublication(identity, type, base, draft);
       this.runners.stopTurns(key);
     };
     return this.runners.retype(
@@ -7501,34 +7506,43 @@ export class AgentsService extends Service implements Agents {
     identity: AgentIdentity,
     type: string,
     base?: ConfigBase,
+    draft?: ConfigAgent,
   ) {
     const settings = this.configBinding(identity).settings;
     if (!settings || !isSynced(this.configStore, settings)) return undefined;
     const head = this.configStore.state(settings.subject).head;
     if (base && (head?.id ?? null) !== (base.settings ?? null))
       throw new Error("The agent’s settings changed while changing harnesses.");
-    if (head && settingsType(head) === type) return undefined;
+    if (
+      head &&
+      settingsType(head) === type &&
+      (!draft || !changes("settings", draft, draft.config, head))
+    )
+      return undefined;
     const live = this.communityConfigs.get(this.configHome(identity));
     if (!live) throw new Error("Connect to the community to change its type");
     return { head, live };
   }
-  /** Saves synced settings as `type`'s, unless they already are. */
+  /** Publishes the destination settings when the type or reviewed draft changed. */
   private async publishType(
     identity: AgentIdentity,
-    type: string,
-    config: object,
+    destination: ConfigAgent,
     base?: ConfigBase,
     onRevision?: (side: Side, revision: string) => void,
+    reviewed = false,
   ) {
-    await this.checkExecutionType(identity.pubkey, type);
-    const publication = this.typePublication(identity, type, base);
+    await this.checkExecutionType(identity.pubkey, destination.type);
+    const publication = this.typePublication(
+      identity,
+      destination.type,
+      base,
+      reviewed ? destination : undefined,
+    );
     if (!publication) return;
     const { head, live } = publication;
-    const saved = await live.save(
-      this.configAgent({ ...identity, type }, config),
-      config,
-      { settings: head?.id ?? null },
-    );
+    const saved = await live.save(destination, destination.config, {
+      settings: head?.id ?? null,
+    });
     const result = saved.settings;
     if (result?.status !== "saved")
       throw new Error(

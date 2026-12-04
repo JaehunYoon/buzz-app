@@ -7259,6 +7259,121 @@ describe("an agent in several communities", () => {
       },
     );
 
+    it.each(["edited", "unchanged", "external edit"])(
+      "retries a published harness draft after local application failed (%s)",
+      async (retry) => {
+        const channelsByOrigin = channels("home synced", "example/echo");
+        const f = await joined();
+        const subject = settings(home);
+        const destination = "other/relay";
+        const { configStore } = internals(f.service);
+        const save = channelsByOrigin.get(home)?.save;
+        const setType = f.native.setType.getMockImplementation();
+        if (!save || !setType) throw new Error("Missing settings fixture");
+        f.ctx
+          .extend({
+            pluginOwner: Object.freeze({ id: "other", revision: "one" }),
+          })
+          .agents.register({
+            id: "relay",
+            title: "Relay",
+            defaults: () => ({ config: { effort: "low" } }),
+            syncedSettings: {
+              schema: { effort: ["low", "max"] },
+              withSynced: (config, values) => ({ ...config, ...values }),
+            },
+            run: vi.fn(),
+          });
+        let revision = 1;
+        save.mockImplementation(async (agent: ConfigAgent, config: object) => {
+          const previous = configStore.state(subject).head;
+          const event = finalizeEvent(
+            {
+              kind: 45010,
+              created_at: ++revision,
+              content: JSON.stringify(
+                fields("settings", agent, config, previous),
+              ),
+              tags: [["op", "update"]],
+            },
+            generateSecretKey(),
+          ) as RelayEvent;
+          configStore.applyRead(subject, configStore.capture(subject), {
+            kind: "head",
+            event,
+          });
+          return { settings: { status: "saved", head: event } };
+        });
+        let allowApply = false;
+        f.native.setType.mockImplementation(async (pubkey, type) => {
+          if (!allowApply && type === destination)
+            throw new Error("Local application failed");
+          return setType(pubkey, type);
+        });
+        let base = { settings: configStore.state(subject).head?.id ?? null };
+        const attempt = (effort: string) =>
+          f.service.retype(
+            bot,
+            destination,
+            { config: { effort } },
+            base,
+            (side, id) => {
+              base = { ...base, [side]: id };
+            },
+          );
+        const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          await expect(attempt("low")).rejects.toThrow(
+            "Local application failed",
+          );
+          await settle();
+          expect(f.service.find(bot)?.type).toBe("example/echo");
+          const head = () =>
+            JSON.parse(configStore.state(subject).head?.content ?? "{}");
+          expect(head()).toMatchObject({
+            agentType: destination,
+            settings: { effort: "low" },
+          });
+          expect(save).toHaveBeenCalledOnce();
+          if (retry === "external edit") {
+            const external = finalizeEvent(
+              {
+                kind: 45010,
+                created_at: ++revision,
+                content: JSON.stringify({
+                  ...head(),
+                  settings: { effort: "max" },
+                }),
+                tags: [["op", "update"]],
+              },
+              generateSecretKey(),
+            ) as RelayEvent;
+            configStore.applyRead(subject, configStore.capture(subject), {
+              kind: "head",
+              event: external,
+            });
+            await settle();
+            await expect(attempt("low")).rejects.toThrow(/settings changed/);
+            expect(save).toHaveBeenCalledOnce();
+            expect(f.service.find(bot)?.type).toBe("example/echo");
+            expect(configStore.state(subject).head?.id).toBe(external.id);
+            return;
+          }
+          allowApply = true;
+          const effort = retry === "edited" ? "max" : "low";
+          await attempt(effort);
+          expect(f.service.find(bot)?.type).toBe(destination);
+          expect(internals(f.service).records[bot]?.config).toMatchObject({
+            effort,
+          });
+          expect(head().settings.effort).toBe(effort);
+          expect(save).toHaveBeenCalledTimes(retry === "edited" ? 2 : 1);
+        } finally {
+          warning.mockRestore();
+        }
+      },
+    );
+
     it("keeps the Automatic mark and tag in the synced settings when it follows the recommended harness", async () => {
       vi.spyOn(console, "info").mockImplementation(() => {});
       setRuntimeRecommendation({
