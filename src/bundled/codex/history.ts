@@ -1,3 +1,4 @@
+import { readEventPages } from "../../features/relay/event-pages";
 import { readSubthread } from "../../features/relay/subthread";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
@@ -130,14 +131,12 @@ async function projectMessages(
 ) {
   const ids = events.map((message) => message.id);
   const changes = ids.length
-    ? await read([
-        {
-          kinds: [40003, 5, 9005],
-          "#h": [channelId],
-          "#e": ids,
-          limit: 500,
-        },
-      ])
+    ? await readEventPages(read, {
+        kinds: [40003, 5, 9005],
+        "#h": [channelId],
+        "#e": ids,
+        limit: 500,
+      })
     : [];
   const owners = new Map<string, { owner: string; profile: RelayEvent }>();
   const authors = [

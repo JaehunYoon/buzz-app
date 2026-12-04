@@ -76,3 +76,41 @@ it("shows no files for an edited message whose edit cleared them", async () => {
   expect(history).toContain(`"content":"Cleared"}`);
   expect(history).not.toContain("old.png");
 });
+
+it("keeps a finalized transcript below a page of newer edits", async () => {
+  const alice = keypair();
+  const earlier = message(alice, "c", "Opening fragment", 10);
+  const newer = message(alice, "c", "Newer fragment", 20);
+  const final = signed(alice, {
+    kind: 40003,
+    content: "Earlier complete transcript",
+    created_at: 12,
+    tags: [
+      ["h", "c"],
+      ["e", earlier.id],
+    ],
+  });
+  const revisions = Array.from({ length: 500 }, (_, index) => ({
+    id: (index + 1).toString(16).padStart(64, "0"),
+    pubkey: alice.pubkey,
+    kind: 40003,
+    created_at: 21 + index,
+    tags: [
+      ["h", "c"],
+      ["e", newer.id],
+    ],
+    content: "Newer transcript",
+  })).reverse();
+  const history = await conversationHistory(
+    message(alice, "c", "Now", 600),
+    { channelId: "c", name: "c" },
+    async ([filter]) =>
+      filter?.kinds?.includes(40003)
+        ? filter.before_id
+          ? [final]
+          : revisions
+        : [earlier, newer],
+  );
+  expect(history).toContain("Earlier complete transcript");
+  expect(history).not.toContain("Opening fragment");
+});
