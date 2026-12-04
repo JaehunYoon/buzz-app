@@ -51,7 +51,8 @@ const FLICK_MIN_PX = 8;
 /**
  * A quiet, one-line note about what the last send did in this conversation.
  * It rises from behind the composer's top edge and slides back down. A newer
- * note waits for the current one to slide down. Hover or focus holds it open.
+ * note waits for the current one to slide down; a failure is never skipped.
+ * Hover or focus holds it open.
  * Its action reports in its own button, and the note stays a moment to show
  * it. Dragging it down or pressing Escape sends it away.
  */
@@ -63,8 +64,9 @@ export function useComposerNotice() {
   const [drag, setDrag] = useState<number>();
   const next = useRef(0);
   const shown = useRef(false);
-  // A note asked for while another is up waits for it to slide down.
-  const pending = useRef<Notice | undefined>(undefined);
+  // Notes asked for while another is up wait for it to slide down.
+  const pending = useRef<Notice[]>([]);
+  const noticeNow = useRef<Notice | undefined>(undefined);
   const phaseNow = useRef(phase);
   useEffect(() => {
     phaseNow.current = phase;
@@ -77,11 +79,18 @@ export function useComposerNotice() {
     next.current += 1;
     const note = { key: next.current, title, tone, action };
     if (shown.current) {
-      pending.current = note;
-      setPhase("leaving");
+      const errors = pending.current.filter((item) => item.tone === "error");
+      const rest = pending.current.filter((item) => item.tone !== "error");
+      // Failures go first and are never replaced; a newer note replaces one
+      // still waiting.
+      pending.current =
+        tone === "error" ? [...errors, note, ...rest] : [...errors, note];
+      // A failure on screen stays its full time, so it can be read.
+      if (noticeNow.current?.tone !== "error") setPhase("leaving");
       return;
     }
     shown.current = true;
+    noticeNow.current = note;
     setNotice(note);
     setResult("none");
     setPhase("entering");
@@ -92,9 +101,10 @@ export function useComposerNotice() {
     setPhase("leaving");
   }, []);
   const finish = useCallback(() => {
-    const note = pending.current;
-    pending.current = undefined;
+    const [note, ...rest] = pending.current;
+    pending.current = rest;
     shown.current = !!note;
+    noticeNow.current = note;
     setNotice(note);
     setResult("none");
     setPhase("entering");
@@ -157,7 +167,9 @@ export function useComposerNotice() {
             show(title, "error");
             return;
           }
-          setNotice({ ...note, title, tone: "error", action: undefined });
+          const failure = { ...note, title, tone: "error" as const };
+          noticeNow.current = failure;
+          setNotice({ ...failure, action: undefined });
           setResult("none");
         },
       );

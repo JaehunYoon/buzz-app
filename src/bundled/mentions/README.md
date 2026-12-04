@@ -457,11 +457,12 @@ agents this send added: one note names them all, and its **Remove** takes them
 all out. An agent someone else added in the meantime isn't in it. Once the
 removal confirms, the button itself reads "Removed" and the note leaves 3
 seconds later; a failure replaces the note's words, or comes back as a note of
-its own if the note has gone. **Remove** takes each agent out of the channel
-and stops its turn on that message through the same controls as Stop, local or
-hosted. For a short while afterward,
-a turn that starts late because the mention was still on its way is stopped
-too. If the removal doesn't confirm, the agent stays and nothing more is
+its own if the note has gone, ahead of any newer note and never replaced by
+one. **Remove** stops each agent's turn on that message through the same
+controls as Stop, local or hosted, then takes the agents out of the channel
+one at a time, as a channel allows one member operation at once. For a short
+while afterward, a turn that starts late because the mention was still on its
+way is stopped too. If the removal doesn't confirm, the agent stays and nothing more is
 stopped. The agent may already have read the channel by then.
 
 If an addition fails, or the draft or its attachments change while additions

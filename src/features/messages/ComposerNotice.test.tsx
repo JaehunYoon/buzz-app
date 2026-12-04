@@ -93,3 +93,55 @@ it("still reports a failure after the note has gone", async () => {
     await screen.findByText("Couldn't remove Scout. Offline."),
   ).toBeInTheDocument();
 });
+
+it.each([
+  ["a newer note, then the failure", true],
+  ["the failure, then a newer note", false],
+])(
+  "keeps both when %s arrive while the note slides away",
+  async (_, newerFirst) => {
+    render(<Harness />);
+    let refuse: (reason: unknown) => void = () => {};
+    added(
+      () =>
+        new Promise((_, reject) => {
+          refuse = reject;
+        }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByText("Added Scout to #design").closest("[data-phase]"),
+      ).toHaveAttribute("data-phase", "open"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    // The removal is under way.
+    await act(async () => {});
+    const newer = () => show("Added Ivy to #design", "success");
+    if (newerFirst) act(newer);
+    // Escape sends Scout's note away, so the failure lands mid-slide.
+    else
+      fireEvent.keyDown(screen.getByText("Added Scout to #design"), {
+        key: "Escape",
+      });
+    await act(async () => refuse("Offline."));
+    if (!newerFirst) act(newer);
+    // The failure shows first, then the newer note.
+    const failure = await screen.findByText("Couldn't remove Scout. Offline.");
+    await waitFor(() =>
+      expect(failure.closest("[data-phase]")).toHaveAttribute(
+        "data-phase",
+        "open",
+      ),
+    );
+    // A newer note doesn't cut a failure short.
+    act(() => show("Added Moss to #design", "success"));
+    expect(failure.closest("[data-phase]")).toHaveAttribute(
+      "data-phase",
+      "open",
+    );
+    fireEvent.keyDown(failure, { key: "Escape" });
+    expect(
+      await screen.findByText("Added Moss to #design"),
+    ).toBeInTheDocument();
+  },
+);

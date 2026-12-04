@@ -1,5 +1,8 @@
+import { finalizeEvent, getPublicKey, type EventTemplate } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
-import { stopAgentWork, undoAgentAdd } from "./agent-add-undo";
+import { createMemberAdministration } from "../channel-members/administration";
+import type { RelayEvent } from "../relay/events";
+import { stopAgentWork, undoAgentAdd, undoAgentAdds } from "./agent-add-undo";
 
 const agent = "a".repeat(64);
 function deferred<T>() {
@@ -165,4 +168,77 @@ it("Undo reports a removal the relay refused and stops nothing more", async () =
   expect(work.listeners.size).toBe(0);
   work.start("message");
   expect(work.interrupt).not.toHaveBeenCalled();
+});
+
+/** Real member administration for a channel the viewer owns, with two of
+ * their agents in it; only relay reads and publishes are faked. */
+function channelWithAgents(agentKeys: readonly string[]) {
+  const viewerKey = new Uint8Array(32).fill(2);
+  const relayKey = new Uint8Array(32).fill(3);
+  const viewer = getPublicKey(viewerKey);
+  const id = "11111111-1111-4111-8111-111111111111";
+  let clock = 100;
+  let members = [...agentKeys];
+  const record = (kind: number, tags: string[][]) =>
+    finalizeEvent({ kind, tags, content: "", created_at: clock++ }, relayKey);
+  const events = () => [
+    record(39000, [
+      ["d", id],
+      ["t", "stream"],
+      ["private"],
+      ["name", "Fixture"],
+    ]),
+    record(39001, [
+      ["d", id],
+      ["p", viewer, "owner"],
+    ]),
+    record(39002, [
+      ["d", id],
+      ["p", viewer, "", "owner"],
+      ...members.map((pubkey) => ["p", pubkey, "", "bot"]),
+    ]),
+  ];
+  const publish = vi.fn(async (event: RelayEvent) => {
+    // The relay takes a moment, as it does in use.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const removed = event.tags.find(([tag]) => tag === "p")?.[1];
+    if (event.kind === 9001)
+      members = members.filter((pubkey) => pubkey !== removed);
+  });
+  const admin = createMemberAdministration({
+    reader: { read: async () => events() },
+    writer: {
+      sign: async (template: EventTemplate) =>
+        finalizeEvent(structuredClone(template), viewerKey),
+      publish,
+    },
+    viewer,
+    relayAuthor: getPublicKey(relayKey),
+    canAccess: () => true,
+    acceptDiscovery: () => {},
+  });
+  return { id, admin, publish, members: () => members };
+}
+
+it("Remove takes several agents out of a channel, one member operation at a time", async () => {
+  const scout = getPublicKey(new Uint8Array(32).fill(4));
+  const ivy = getPublicKey(new Uint8Array(32).fill(5));
+  const channel = channelWithAgents([scout, ivy]);
+  try {
+    const kept = await undoAgentAdds(
+      {
+        agentActivity: activity(),
+        memberAdministration: channel.admin.capability,
+      } as never,
+      undefined,
+      channel.id,
+      [scout, ivy],
+      sent,
+    );
+    expect(kept).toEqual([]);
+    expect(channel.members()).toEqual([]);
+    expect(channel.publish).toHaveBeenCalledTimes(2);
+  } finally {
+    channel.admin.dispose();
+  }
 });

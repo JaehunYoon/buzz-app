@@ -15,7 +15,7 @@ import {
   FixedDirectMessage,
   knownAgent,
 } from "./mention-admission";
-import { undoAgentAdd } from "./agent-add-undo";
+import { undoAgentAdds } from "./agent-add-undo";
 import { canAddMembers } from "../channel-members/members";
 import { channelText } from "../channels/channel-icon";
 import type { ChannelSummary } from "../relay/contracts";
@@ -223,26 +223,21 @@ export function useOutsideMentions({
             done: "Removed",
             timeout: UNDO_MS,
             onClick: async () => {
-              const results = await Promise.allSettled(
-                added.map((agent) =>
-                  undoAgentAdd(
-                    relay,
-                    agents ?? undefined,
-                    channelId,
-                    agent.pubkey,
-                    sent,
-                  ),
-                ),
+              const kept = await undoAgentAdds(
+                relay,
+                agents ?? undefined,
+                channelId,
+                added.map((agent) => agent.pubkey),
+                sent,
               );
-              const kept = added.filter(
-                (_, index) => results[index]?.status === "rejected",
-              );
-              const refusal = results.find(
-                (result) => result.status === "rejected",
-              );
-              if (refusal?.status === "rejected")
+              const [first] = kept;
+              if (first)
                 throw new Error(
-                  `Couldn't remove ${names(kept)}. ${sentence(message(refusal.reason))}`,
+                  `Couldn't remove ${names(
+                    added.filter((agent) =>
+                      kept.some((item) => item.pubkey === agent.pubkey),
+                    ),
+                  )}. ${sentence(first.error)}`,
                 );
             },
             failed: message,

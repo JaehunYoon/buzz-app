@@ -76,9 +76,47 @@ export function stopAgentWork(
   return dispose;
 }
 
-/** Undo for an automatic agent add: stop its work on the sent message, then
- * take it out of the channel. Resolves once the relay confirms the removal;
- * if it doesn't, the agent stays and its work is left alone from then on. */
+/** Undo for automatic agent adds: stop each agent's work on the sent
+ * message, then take them out of the channel one at a time, as a channel
+ * allows one member operation at once. Resolves with the agents still in it,
+ * each with why; an agent whose removal isn't confirmed keeps its work. */
+export async function undoAgentAdds(
+  session: Pick<RelaySession, "memberAdministration" | "agentActivity">,
+  agents: WorkStopAgents | undefined,
+  channelId: string,
+  pubkeys: readonly string[],
+  sent: SentMessage,
+) {
+  // Started first, so turns already running stop while the removals settle.
+  const stops = pubkeys.map((agent) =>
+    stopAgentWork(session.agentActivity, agents, agent, channelId, sent),
+  );
+  const kept: { pubkey: string; error: string }[] = [];
+  for (const [index, agent] of pubkeys.entries()) {
+    const result = await administerMember(
+      session.memberAdministration,
+      channelId,
+      agent,
+      (role) => (role ? { expectedRole: role, role: "remove" } : undefined),
+      "Couldn't read this channel's members. Try again.",
+    ).catch((error: unknown) => ({
+      status: "failed" as const,
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    if (result.status === "confirmed") continue;
+    stops[index]?.();
+    kept.push({
+      pubkey: agent,
+      error:
+        result.status === "failed"
+          ? (result.error ?? "Couldn't remove the agent.")
+          : "The removal isn't confirmed yet. Check the member list.",
+    });
+  }
+  return kept;
+}
+
+/** Undo for one automatic agent add; throws why if the agent stays. */
 export async function undoAgentAdd(
   session: Pick<RelaySession, "memberAdministration" | "agentActivity">,
   agents: WorkStopAgents | undefined,
@@ -86,27 +124,6 @@ export async function undoAgentAdd(
   agent: string,
   sent: SentMessage,
 ) {
-  // Started first, so a turn already running stops while the removal settles.
-  const stop = stopAgentWork(
-    session.agentActivity,
-    agents,
-    agent,
-    channelId,
-    sent,
-  );
-  const result = await administerMember(
-    session.memberAdministration,
-    channelId,
-    agent,
-    (role) => (role ? { expectedRole: role, role: "remove" } : undefined),
-    "Couldn't read this channel's members. Try again.",
-  ).catch((error: unknown) => ({
-    status: "failed" as const,
-    error: error instanceof Error ? error.message : String(error),
-  }));
-  if (result.status === "confirmed") return;
-  stop();
-  if (result.status === "failed")
-    throw new Error(result.error ?? "Couldn't remove the agent.");
-  throw new Error("The removal isn't confirmed yet. Check the member list.");
+  const [kept] = await undoAgentAdds(session, agents, channelId, [agent], sent);
+  if (kept) throw new Error(kept.error);
 }

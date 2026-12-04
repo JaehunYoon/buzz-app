@@ -177,11 +177,11 @@ const undo = vi.hoisted(() => ({
 }));
 vi.mock("./agent-add-undo", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-add-undo")>()),
-  undoAgentAdd: vi.fn(
+  undoAgentAdds: vi.fn(
     (...args: unknown[]) =>
-      new Promise<void>((resolve) => {
+      new Promise<[]>((resolve) => {
         undo.calls.push(args);
-        undo.settle = resolve;
+        undo.settle = () => resolve([]);
       }),
   ),
 }));
@@ -9663,7 +9663,7 @@ for (const threadRootId of [undefined, "f".repeat(64)])
     fireEvent.click(within(note).getByRole("button", { name: "Remove" }));
     await act(async () => {});
     expect(undo.calls.map((call) => call.slice(2, 4))).toEqual([
-      ["channel", first.pubkey],
+      ["channel", [first.pubkey]],
     ]);
     expect(within(note).queryByRole("button", { name: "Removed" })).toBeNull();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
