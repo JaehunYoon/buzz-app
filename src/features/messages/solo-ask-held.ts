@@ -511,16 +511,21 @@ async function journalHolds(
  *   journal holds also ends the mark's uncertainty: it is marked saved, so an
  *   entry confirmed or dismissed later is gone for good, not a release to
  *   finish.
- * - A journal that can't be read says nothing: nothing is offered.
+ * - A journal that can't be read says nothing: nothing is offered, and
+ *   `unreadable` is called so the caller asks again.
  * It changes nothing else and sends nothing. */
 export async function reconcileStranded(
   session: Pick<RelaySession, "scope" | "outbox" | "viewer">,
   draftKey: string,
+  /** Called when the Outbox or its journal couldn't be read for some
+   * question, so the answer may be missing one: the caller asks again. */
+  unreadable?: () => void,
 ): Promise<ReadonlySet<string>> {
   const stranded = new Set<string>();
   try {
     await settleTransfers(session, draftKey);
   } catch {
+    unreadable?.();
     return stranded;
   }
   for (const item of keptAt(session.scope, draftKey)) {
@@ -540,6 +545,7 @@ export async function reconcileStranded(
         continue;
       }
     } catch {
+      unreadable?.();
       continue;
     }
     if (strandedRelease(session, item)) stranded.add(item.id);

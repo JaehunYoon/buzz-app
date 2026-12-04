@@ -539,6 +539,10 @@ const NO_OLD_CHECKS: ReadonlyMap<string, OldCheck> = new Map();
 /** How long after a plugin's release began Buzz looks again at one whose
  * delivery it can't place. It only looks: elapsed time offers nothing. */
 const STRANDED_CHECK_MS = 15_000;
+/** The wait before asking again after the saved journal couldn't be read,
+ * doubled each time, and how many times Buzz asks again. */
+const STRANDED_RETRY_MS = 1_000;
+const STRANDED_RETRIES = 5;
 export function MessageComposer(
   props: MessageComposerProps & {
     evidenceOwner?: typeof hostComposerProvenance;
@@ -3568,6 +3572,7 @@ function Composer({
   const unplacedKey = JSON.stringify(unplaced);
   const [stranded, setStranded] = useState<ReadonlySet<string>>(NO_STRANDED);
   const [retrying, setRetrying] = useState<string | undefined>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it also asks again whenever the Outbox changes, since a read that failed is not repeated by anything else.
   useEffect(() => {
     const asked = JSON.parse(unplacedKey) as { at: number }[];
     if (!asked.length) {
@@ -3575,16 +3580,38 @@ function Composer({
       return;
     }
     let live = true;
-    const check = () =>
+    let attempts = 0;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    // A journal that couldn't be read says nothing, and the Outbox may not
+    // change again to prompt another look: ask again a few times, each wait
+    // twice as long as the last, then leave it to the next Outbox change.
+    const retryLater = () => {
+      if (!live || attempts >= STRANDED_RETRIES) return;
+      again = setTimeout(check, STRANDED_RETRY_MS * 2 ** attempts++);
+    };
+    function check() {
+      let incomplete = false;
       void withKeptLock(scope, draftKey, () =>
         reconcileStranded(
           { scope, outbox: host?.outbox, viewer: host?.viewer },
           draftKey,
+          () => {
+            incomplete = true;
+          },
         ),
       ).then(
-        (found) => live && setStranded(found),
-        () => live && setStranded(NO_STRANDED),
+        (found) => {
+          if (!live) return;
+          setStranded(found);
+          if (incomplete) retryLater();
+        },
+        () => {
+          if (!live) return;
+          setStranded(NO_STRANDED);
+          retryLater();
+        },
       );
+    }
     check();
     const wait = Math.min(...asked.map((item) => item.at)) + STRANDED_CHECK_MS;
     const timer =
@@ -3592,8 +3619,9 @@ function Composer({
     return () => {
       live = false;
       clearTimeout(timer);
+      clearTimeout(again);
     };
-  }, [unplacedKey, scope, draftKey, host]);
+  }, [unplacedKey, scope, draftKey, host, outboxItems]);
   // A stranded question whose kept event is too old to retry as it is: where
   // the host can ask the relay itself, the relay is asked, with nothing sent.
   // The person is then offered only what the answer allows: an event the relay

@@ -5125,6 +5125,46 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(posted(w)).toEqual([]);
   });
 
+  it("asks again after an unreadable journal for a release already older than the check time, with no Outbox change, and offers Retry this delivery once it can be read", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const outbox = w.h.owner.session.outbox as NonNullable<
+      typeof w.h.owner.session.outbox
+    >;
+    let readable = false;
+    const journal = outbox.withRecoveryJournal as NonNullable<
+      typeof outbox.withRecoveryJournal
+    >;
+    w.h.withSession({
+      outbox: {
+        ...outbox,
+        withRecoveryJournal: (key: string, run: never) =>
+          readable
+            ? journal.call(outbox, key, run)
+            : Promise.reject(new Error("The journal is unreadable.")),
+      } as never,
+    });
+    // The release began a minute ago: no timer is due, only the failed read
+    // can bring another look.
+    strandRelease(w, 60_000);
+    await screen.findByText(/is being sent by Team Notes/);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    readable = true;
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "Retry this delivery" },
+        { timeout: 4000 },
+      ),
+    ).toBeEnabled();
+    expect(posted(w)).toEqual([]);
+  });
+
   it("reuses the kept event as it is when the relay refuses it as too old, and shows that one failed delivery instead of making a new event", async () => {
     // As the native host does for an event older than 15 minutes the relay
     // doesn't already have: it never re-dates it.
