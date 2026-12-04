@@ -1186,6 +1186,76 @@ it("shows a conversation only the messages it was not shown, nor its own replies
   expect(text).not.toContain("Earlier from Pi");
 });
 
+it.each([true, false])(
+  "queues a workspace authority change in Pi (owner first: %s)",
+  async (ownerFirst) => {
+    const finished = deferred<unknown>();
+    const f = setup({
+      wait: () =>
+        f.host.requests("deliver").length === 1
+          ? finished.promise
+          : new Promise(() => {}),
+    });
+    const deliver = (id: string, owner: boolean) => {
+      const event = reply(id, "Find workspaces");
+      const agent = owner
+        ? {
+            ...f.agent,
+            workspaces: {
+              list: async () => [{ id: "work", name: "Project Filing Test" }],
+            },
+          }
+        : { ...f.agent, workspaceOwnerRequired: true };
+      const turn = f.deliver(
+        { type: "mention", event },
+        { agent: agent as unknown as Delivery["agent"] },
+      );
+      return { event, turn };
+    };
+    const place = (event: RelayEvent) =>
+      f.runtime.event({
+        agent: self,
+        conversation: CONVERSATION,
+        type: "placed",
+        request: event.id,
+        entry: 1,
+      });
+    const access = async (owner: boolean) => {
+      const result = await f.runtime.tool({
+        agent: self,
+        conversation: CONVERSATION,
+        context: { channel, root: root.id },
+        name: "workspace_list",
+        arguments: {},
+      });
+      expect(JSON.stringify(result)).toContain(
+        owner ? "Project Filing Test" : "direct request",
+      );
+    };
+    try {
+      const first = deliver("2", ownerFirst);
+      await first.turn.run;
+      await vi.waitFor(() =>
+        expect(f.host.requests("deliver")).toHaveLength(1),
+      );
+      place(first.event);
+      const second = deliver("3", !ownerFirst);
+      await second.turn.run;
+      await access(ownerFirst);
+      expect(f.host.requests("deliver")).toHaveLength(1);
+      finished.resolve({ status: "done", answer: 1, text: "" });
+      await vi.waitFor(() =>
+        expect(f.host.requests("deliver")).toHaveLength(2),
+      );
+      place(second.event);
+      await access(!ownerFirst);
+    } finally {
+      finished.resolve(undefined);
+      f.runtime.dispose();
+    }
+  },
+);
+
 it("keeps steering a busy run's effort through a follow-up without a pick", async () => {
   const finished = deferred<unknown>();
   const { host, deliver } = setup({ wait: () => finished.promise });

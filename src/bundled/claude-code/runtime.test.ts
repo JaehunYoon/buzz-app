@@ -1477,6 +1477,91 @@ it("refuses a synced effort its model lacks, but lets a busy turn take a steer",
   expect(prompts()).toBe(2);
   runtime.dispose();
 });
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+])(
+  "isolates workspace authority in Claude (owner first: %s, background: %s)",
+  async (ownerFirst, background) => {
+    const first = message("2", "First request");
+    const second = message("3", "Second request", {
+      tags: [
+        ["h", channel],
+        ["e", first.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+    const f = setup([first, second], { hold: true });
+    const deliver = (event: RelayEvent, owner: boolean) => {
+      const agent = owner
+        ? {
+            ...f.agent,
+            workspaces: {
+              list: async () => [{ id: "work", name: "Project Filing Test" }],
+            },
+          }
+        : { ...f.agent, workspaceOwnerRequired: true };
+      return f.deliver(
+        { type: "mention", event },
+        { agent: agent as unknown as AgentHandle },
+      );
+    };
+    try {
+      await deliver(first, ownerFirst);
+      const worker = await vi.waitFor(() => {
+        const worker = f.claudes().find((process) => process.prompts.length);
+        if (!worker) throw new Error("Expected Claude turn");
+        return worker;
+      });
+      const access = async (id: number, expected: string) => {
+        const result = await mcp(worker, id, "tools/call", {
+          name: "workspace_list",
+          arguments: {},
+        });
+        expect(JSON.stringify(result)).toContain(expected);
+      };
+      await deliver(second, !ownerFirst);
+      await flush(10);
+      expect(worker.prompts).toHaveLength(1);
+      await access(1, ownerFirst ? "Project Filing Test" : "direct request");
+      if (background)
+        worker.emit({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ id: "background" }],
+        });
+      worker.finish();
+      await vi.waitFor(() => expect(worker.prompts).toHaveLength(2));
+      await access(
+        2,
+        ownerFirst
+          ? "direct request"
+          : background
+            ? "background work"
+            : "Project Filing Test",
+      );
+      if (background && !ownerFirst) {
+        worker.finish();
+        worker.emit({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [],
+        });
+        await deliver(
+          { ...second, id: "4".repeat(64), content: "Retry workspace lookup" },
+          true,
+        );
+        await vi.waitFor(() => expect(worker.prompts).toHaveLength(3));
+        await access(3, "Project Filing Test");
+      }
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
+
 it("keeps steering a busy turn's effort through a follow-up without a pick", async () => {
   const root = message("2", "@Claude hi", {
     tags: [

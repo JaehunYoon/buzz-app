@@ -234,9 +234,11 @@ export function sessionTitle(
   return `${title}${suffix}`;
 }
 
-type ForwardedSession = Readonly<
-  { sessionId?: string; at: number } & Pick<AgentHandle, "workspaces">
->;
+type ForwardedSession = Readonly<{
+  sessionId?: string;
+  at: number;
+  handle?: AgentHandle;
+}>;
 
 type Entry = {
   project: ProjectSource;
@@ -266,7 +268,7 @@ type Entry = {
   /** The latest admitted delivery's handle, used by its running tools. */
   handle?: AgentHandle;
   /** Where each conversation's tools default to: its latest turn's thread. */
-  contexts: Map<string, { context: Context } & Pick<AgentHandle, "workspaces">>;
+  contexts: Map<string, { context: Context; handle?: AgentHandle }>;
   /** The folder each conversation's latest session started in, when a
    * plugin gave it one: its file reads use it while Buzz reconnects. */
   folders: Map<string, string>;
@@ -1182,7 +1184,7 @@ export class GooseRuntime {
           accepted: () => {
             entry.contexts.set(key, {
               context,
-              ...(agent.workspaces && { workspaces: agent.workspaces }),
+              handle: agent,
             });
             accepted?.();
           },
@@ -1211,7 +1213,7 @@ export class GooseRuntime {
           }
           delivered = this.forwarded(entry, agent.key, key, gateway, {
             ...options,
-            ...(agent.workspaces && { workspaces: agent.workspaces }),
+            handle: agent,
             ...chosen,
             activity: { ...activity, current: valid },
             prompt: async (fresh) => {
@@ -1654,7 +1656,7 @@ export class GooseRuntime {
     const running = (sessionId = held?.saved) => {
       row = {
         ...(sessionId ? { sessionId } : {}),
-        ...(turn.workspaces && { workspaces: turn.workspaces }),
+        ...(turn.handle && { handle: turn.handle }),
         at: Date.now(),
       };
       entry.forwarding.set(key, row);
@@ -2064,7 +2066,6 @@ export class GooseRuntime {
       workSignal,
       contextTokens,
     ) => {
-      const handle = entry.handle;
       const toolContext = conversation
         ? entry.contexts.get(conversation)
         : undefined;
@@ -2076,6 +2077,9 @@ export class GooseRuntime {
         : undefined;
       const current =
         conversation && !forwarded && entry.sessions.current(conversation);
+      const turnHandle =
+        forwarded?.handle ?? (current ? toolContext?.handle : undefined);
+      const handle = turnHandle ?? entry.handle;
       const turn =
         current &&
         (() => {
@@ -2088,7 +2092,7 @@ export class GooseRuntime {
       const client = () =>
         handle &&
         appClient(handle, {
-          workspaceTurn: forwarded ?? (current ? toolContext : undefined) ?? {},
+          workspaceTurn: turnHandle ?? {},
           signal,
           callSignal: signal,
           // Operation-backed tools need a native call. A forwarded turn's
@@ -2329,7 +2333,7 @@ type ForwardingSettings = Readonly<{
 type ForwardRoute = Gateway & Readonly<{ settings: ForwardingSettings }>;
 /** What a forwarded turn runs, past what the gateway and its hold give it. */
 type ForwardTurn = Readonly<{
-  workspaces?: NonNullable<AgentHandle["workspaces"]>;
+  handle?: AgentHandle;
   /** The turn's text, and the created_at of the newest event it shows. */
   prompt(
     fresh: boolean,

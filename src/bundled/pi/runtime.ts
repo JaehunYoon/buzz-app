@@ -219,7 +219,7 @@ type Receipt = Pick<Delivery, "step" | "acknowledged" | "superseded"> & {
   where?: Where;
   /** Whether its turn is a Solo chat's, which keeps its posting policy. */
   solo?: boolean;
-  workspaces?: NonNullable<AgentHandle["workspaces"]>;
+  handle?: AgentHandle;
   /** A recovered turn holds its posting policy until its run settles. */
   settled?: Promise<void>;
   /** Records a successful final post before the native tail drains. */
@@ -905,11 +905,11 @@ export class PiRuntime {
               ? !same ||
                 receipt.key !== key ||
                 !receipt.where ||
-                !!receipt.workspaces !== workspaceAccess
+                !!receipt.handle?.workspaces !== workspaceAccess
               : receipt.key === key &&
                 (!receipt.where ||
                   receipt.solo !== solo ||
-                  !!receipt.workspaces !== workspaceAccess),
+                  !!receipt.handle?.workspaces !== workspaceAccess),
           )
           .map((receipt) => receipt.settled),
       );
@@ -981,7 +981,7 @@ export class PiRuntime {
         scope: topLevel ? channel : root,
         where,
         solo,
-        ...(agent.workspaces && { workspaces: agent.workspaces }),
+        handle: agent,
         prompt: async (steers = false) => {
           // Read once Pi is ready to submit, past any wait: a new run takes
           // the section choices current now, for its instructions and its
@@ -1373,12 +1373,15 @@ export class PiRuntime {
     const receipts = [
       ...(entry?.active.get(call.conversation)?.values() ?? []),
     ];
+    const turnHandle = receipts.every((receipt) => receipt.handle?.workspaces)
+      ? receipts[0]?.handle
+      : undefined;
+    const handle = turnHandle ?? entry?.handle;
     const client = () =>
-      entry?.handle &&
-      appClient(entry.handle, {
-        workspaceTurn: receipts.every((receipt) => receipt.workspaces)
-          ? (receipts[0] ?? {})
-          : {},
+      entry &&
+      handle &&
+      appClient(handle, {
+        workspaceTurn: turnHandle ?? {},
         // Each message it posts carries its conversation's context size.
         contextTokens: () => contextSize(call.contextTokens),
         protectionContext: () =>
@@ -1404,13 +1407,13 @@ export class PiRuntime {
               ? this.folder(call.agent, key)
               : undefined) ||
             entry.config.workspace;
-          return entry.handle?.protection
+          return handle.protection
             ? readFile(
                 this.spawn,
                 cwd,
                 path,
                 signal,
-                entry.handle.protection.processProtection,
+                handle.protection.processProtection,
               )
             : this.readFile(path, { cwd });
         },
@@ -1664,6 +1667,7 @@ export class PiRuntime {
         (context?.root
           ? `${context.channel}/${context.root}`
           : (context?.channel ?? channel));
+      // Native recovery cannot restore the initiating request's workspace grant.
       const receipt: Receipt = {
         key: recoveredKey,
         scope: where

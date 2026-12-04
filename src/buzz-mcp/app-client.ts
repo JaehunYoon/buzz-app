@@ -39,6 +39,7 @@ export function appClient(
     read(path: string): Promise<Uint8Array>;
     /** Set by runtimes that resolve workspace access separately from the agent handle. */
     workspaceTurn?: Pick<AgentHandle, "workspaces">;
+    workspaceUnavailableReason?: string;
     relayAuthor?: string | undefined;
     /** As `BuzzClient.signingAuthority`; undefined when unknown. */
     signingAuthority?: string | null | undefined;
@@ -107,6 +108,9 @@ export function appClient(
   const signal = options.callSignal ?? options.signal;
   const readArtifactSummaries = agent.artifactSummaries;
   const client: BuzzClient = {
+    ...(options.workspaceUnavailableReason && {
+      workspaceUnavailableReason: options.workspaceUnavailableReason,
+    }),
     ...(!workspaces &&
       (agent.workspaceOwnerRequired || agent.workspaces) && {
         workspaceOwnerRequired: true,

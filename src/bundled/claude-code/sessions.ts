@@ -199,6 +199,12 @@ export class AgentSessions {
   active(key: string) {
     return this.opening.has(key) || !!this.live.get(key)?.process.active;
   }
+  workspaceTurn(key: string, granted: boolean) {
+    this.live.get(key)?.process.workspaceTurn(granted);
+  }
+  permitsWorkspaceAccess(key: string) {
+    return this.live.get(key)?.process.permitsWorkspaceAccess === true;
+  }
   /** Foreground work and native background continuations have drained. */
   async idle(key: string) {
     await this.opening.get(key);

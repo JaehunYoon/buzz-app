@@ -612,9 +612,10 @@ type Handler = (tools: Tools, args: Args) => Promise<Reply>;
  * error for the agent to correct. */
 function workspaceUnavailable(client: BuzzClient): Error {
   return new Error(
-    client.workspaceOwnerRequired
-      ? "Workspace tools require a direct request from the agent’s owner"
-      : "Workspaces are unavailable on this host",
+    client.workspaceUnavailableReason ??
+      (client.workspaceOwnerRequired
+        ? "Workspace tools require a direct request from the agent’s owner"
+        : "Workspaces are unavailable on this host"),
   );
 }
 

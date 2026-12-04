@@ -3635,6 +3635,45 @@ it("shows a saved route no router offers as Codex's default", async () => {
   } as Agent;
   expect((await f.runtime.preview(agent)).current).toBe("test-model");
 });
+it.each([true, false])(
+  "queues a workspace authority change in Codex (owner first: %s)",
+  async (ownerFirst) => {
+    const f = fixture();
+    const deliver = (text: string, owner: boolean) => {
+      const delivery = f.delivery(text);
+      const agent = owner
+        ? {
+            ...delivery.agent,
+            workspaces: {
+              list: async () => [{ id: "work", name: "Project Filing Test" }],
+            },
+          }
+        : { ...delivery.agent, workspaceOwnerRequired: true };
+      return f.runtime.run({
+        ...delivery,
+        agent: agent as unknown as Delivery["agent"],
+      });
+    };
+    const expectAccess = async (owner: boolean, index: number) => {
+      const result = JSON.stringify(await f.tool("workspace_list", {}, index));
+      expect(result).toContain(
+        owner ? "Project Filing Test" : "direct request",
+      );
+    };
+    await deliver("First request", ownerFirst);
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    await deliver("Second request", !ownerFirst);
+    await expectAccess(ownerFirst, 0);
+    expect(f.sent.filter((wire) => wire.method === "turn/steer")).toHaveLength(
+      0,
+    );
+    await f.complete(0);
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    await expectAccess(!ownerFirst, 1);
+    await f.complete(1);
+  },
+);
+
 it("runs a mid-turn pick that differs from the running turn as the next turn instead of steering", async () => {
   const f = fixture();
   const settings = (wire: Wire) => {
