@@ -994,6 +994,26 @@ export class WakeLedger {
   }
 }
 
+/** A fallback may finish a wake whose head made it into native storage
+ * before the previous migration failed. Preserve that completion. */
+export function restoredWakeCompletion(
+  storage: AgentStore,
+  key: string,
+  saved: string,
+  restored: string,
+) {
+  if (!key.startsWith(WAKE_PREFIX)) return false;
+  const completion = readTombstone(restored);
+  if (completion?.terminal !== "completed") return false;
+  const record = readRecord(saved);
+  return (
+    record !== undefined &&
+    completion.request === tombstoneRequest(record) &&
+    completion.retryOf === record.retryOf &&
+    storage.get(`${key}.outcome`) === null
+  );
+}
+
 /** Settles occurrences copied in from another store, such as a window that
  * ran without agent storage: one that was not finished may have run since,
  * so it is interrupted, never sent again by itself. */

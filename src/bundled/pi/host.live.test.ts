@@ -37,13 +37,28 @@ import { defineExtension, defineTool, GenerationTask, Harness, hook } from "@ear
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 const originalOpen = Harness.open;
 let openedHarness;
+let failPlaces = false;
+let refusedSubmissions = 0;
 Harness.open = async (...args) => {
   openedHarness = await originalOpen(...args);
+  const commit = openedHarness.commit.bind(openedHarness);
+  openedHarness.commit = (write, ...rest) => failPlaces ? commit((tx) =>
+    write(new Proxy(tx, { get(target, key) {
+      if (key === "doc") return (doc) => {
+        if (failPlaces && doc.definition.kind === "buzz.places") {
+          failPlaces = false;
+          throw new Error("Places storage failed");
+        }
+        return target.doc(doc);
+      };
+      const value = target[key];
+      return typeof value === "function" ? value.bind(target) : value;
+    }})), ...rest) : commit(write, ...rest);
   const conversation = openedHarness.conversation.bind(openedHarness);
   openedHarness.conversation = async (...args) => {
     const found = await conversation(...args);
     return found && new Proxy(found, { get: (target, key) => key === "submit"
-      ? async (...rest) => { const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
+      ? async (...rest) => { if (rest[0]?.requestId === "PLACES_FAILURE") refusedSubmissions++; const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
       : typeof target[key] === "function" ? target[key].bind(target) : target[key] });
   };
   // While \`statusGate\` is set, reads of a request's status wait for it;
@@ -467,6 +482,9 @@ out.unstartedPlace = await pi.rpc("place", { agent, key: "chan/root" });
 const beforeRefusal = faux.state.callCount;
 out.standaloneRefusal = await pi.rpc("once", { ...turn("NO_MODEL", "do not submit"), model: "nope" }).catch((error) => ({ code: error.code, message: error.message }));
 out.standaloneRefusal.calls = faux.state.callCount - beforeRefusal;
+failPlaces = true;
+out.addressedRefusal = await pi.rpc("deliver", turn("PLACES_FAILURE", "do not submit")).catch((error) => ({ code: error.code, message: error.message }));
+out.addressedRefusal.submissions = refusedSubmissions;
 // Each turn shows the core memory as it read it, so an edit reaches a running
 // conversation at its next turn; a turn that could not read it keeps what the
 // conversation was shown. A conversation that could not read it is shown
@@ -638,7 +656,7 @@ const sourceA = await pi.rpc("deliver", { ...turn("SOURCE_A", "source A"), key: 
 await pi.rpc("wait", { agent, submission: sourceA.submission });
 const sourceGate = held();
 faux.setResponses([async (_context, options) => { await abortable(sourceGate.gate, options?.signal); return fauxAssistantMessage("Source B"); }]);
-out.sourceFailure = await pi.rpc("deliver", { ...turn("SOURCE_B", "source B"), key: "@community", at: 200, context: { channel: "source-b", root: "private-root" } }).catch(error => error.message);
+out.sourceFailure = await pi.rpc("deliver", { ...turn("SOURCE_B", "source B"), key: "@community", at: 200, context: { channel: "source-b", root: "private-root" } }).catch(error => ({ code: error.code, message: error.message }));
 await pi.stop();
 sourceGate.release();
 pi = start();
@@ -882,7 +900,14 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       { cwd: folder, timeout: 60_000 },
     );
     const out = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}");
-    expect(out.sourceFailure).toContain("Host stopped after acceptance");
+    expect(out.addressedRefusal).toEqual({
+      code: "preflight",
+      message: "Places storage failed",
+      submissions: 0,
+    });
+    expect(out.sourceFailure).toEqual({
+      message: "Host stopped after acceptance",
+    });
     expect(out.sourceRecovery).toMatchObject({
       key: "@community",
       context: { channel: "source-b", root: "private-root" },

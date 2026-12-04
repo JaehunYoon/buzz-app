@@ -19,7 +19,11 @@ import { PROMPT_SECTIONS_KEY } from "./prompt-sections";
 import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
-import { settleRestored, WAKE_PREFIX } from "./wake-ledger";
+import {
+  restoredWakeCompletion,
+  settleRestored,
+  WAKE_PREFIX,
+} from "./wake-ledger";
 import {
   localStore,
   savedKeys,
@@ -165,8 +169,13 @@ export async function loadAgentStorage(
     const copied: string[] = [];
     for (const key of moved) {
       const value = local.getItem(key);
-      if (value === null || storage.get(key) === value) continue;
-      if (finished && storage.get(key) !== null) {
+      const saved = storage.get(key);
+      if (value === null || saved === value) continue;
+      if (
+        finished &&
+        saved !== null &&
+        !restoredWakeCompletion(storage, key, saved, value)
+      ) {
         console.warn(
           `Agent state ${key} from a start without agent storage was not kept`,
         );

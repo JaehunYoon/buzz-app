@@ -2504,6 +2504,7 @@ export function serve({
   ) {
     opened.cores.set(conversation.id, turn.core?.text);
     const steers = busy && turn.steer;
+    let apply;
     try {
       const chosen = await choose(turn);
       const change = steers
@@ -2533,13 +2534,13 @@ export function serve({
           );
         turn = { ...turn, ...prompt };
       }
+      if (withdrawn?.()) return;
+      apply = await accept?.();
     } catch (error) {
       throw new PreflightRefusal(
         error instanceof Error ? error.message : String(error),
       );
     }
-    if (withdrawn?.()) return;
-    const apply = await accept?.();
     if (withdrawn?.()) return;
     apply?.();
     // Its work carries its request: see `requestTelemetry`.
