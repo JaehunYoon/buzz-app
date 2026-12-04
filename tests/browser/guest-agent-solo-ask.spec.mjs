@@ -766,3 +766,59 @@ test("a cold start labels the Viewing-only agent once the relay confirms members
   ).toBeVisible();
   expect(errors.unexplained()).toEqual([]);
 });
+
+test("two windows of one browser releasing a plugin's saved handle at once send the question once", async ({
+  context,
+}) => {
+  const url = "/tests/fixtures/guest-agent-solo-ask.html?shared&gate";
+  const first = await context.newPage();
+  const errors = watchPageErrors(first);
+  await first.setViewportSize({ width: 1440, height: 900 });
+  await first.goto(url);
+  await first
+    .getByRole("button", { name: "Launch channel", exact: true })
+    .click();
+  const composer = first.getByRole("textbox", { name: "Message launch" });
+  await mention(first, composer, "are we still on for Thursday?");
+  await first.keyboard.press("Enter");
+  await first
+    .getByRole("dialog", { name: "Pollen can’t reply here" })
+    .getByRole("button", { name: "Ask in a Solo chat" })
+    .click();
+  // The plugin's gate took the question and saved its handle in its own
+  // storage; nothing was sent, and the draft was cleared.
+  await expect
+    .poll(() => first.evaluate(() => window.savedHandles().length))
+    .toBe(1);
+  await expect(composer).toHaveText("");
+  expect(await first.evaluate(() => window.soloMessages)).toEqual([]);
+
+  // A second window of the same browser: the plugin reloads the handle it
+  // saved, from the same storage, and both release it in the same moment.
+  const second = await context.newPage();
+  await second.goto(url);
+  expect(await second.evaluate(() => window.savedHandles().length)).toBe(1);
+  const [one, two] = await Promise.all([
+    first.evaluate(() => window.releaseSaved()),
+    second.evaluate(() => window.releaseSaved()),
+  ]);
+  const answers = [...one, ...two];
+  // The question was sent by one window. The other was told it was already on
+  // its way, or that nothing is waiting any more: it sent nothing.
+  expect(answers.filter((answer) => answer.id)).not.toHaveLength(0);
+  const ids = new Set(answers.flatMap((answer) => answer.id ?? []));
+  expect(ids.size).toBe(1);
+  for (const answer of answers.filter((entry) => entry.error))
+    expect(answer.error).toMatch(/isn’t waiting|already/);
+  const taken = async () => [
+    ...(await first.evaluate(() => window.soloMessages)),
+    ...(await second.evaluate(() => window.soloMessages)),
+  ];
+  // The relay takes it from the window that sent it...
+  await expect.poll(async () => (await taken()).length).toBe(1);
+  // The other window sent nothing: it was refused above, before any send.
+  const sent = await taken();
+  expect(sent).toHaveLength(1);
+  expect(sent[0].content).toContain("are we still on for Thursday?");
+  expect(errors.unexplained()).toEqual([]);
+});

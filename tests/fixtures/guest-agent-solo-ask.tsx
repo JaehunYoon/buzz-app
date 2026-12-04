@@ -8,6 +8,7 @@ import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { Context } from "@deepseek-ai/cordis";
 import { schnorr } from "@noble/curves/secp256k1.js";
+import { getPublicKey } from "nostr-tools";
 import { bytesToHex } from "nostr-tools/utils";
 import { createRelaySession } from "../../src/features/relay/session";
 import {
@@ -97,12 +98,29 @@ const confirmed = cold
     })
   : undefined;
 
-const viewer = keypair(),
+// `shared`: a second page of the same browser. The viewer, their agent, the
+// channels and the Solo chat with the agent are fixed, so two pages share one
+// account's saved questions, and the chat already exists on each page's relay.
+const shared = params.has("shared");
+// `gate`: a send gate plugin that takes Solo questions and saves each handle in
+// its own browser storage, as a plugin that must remember it across a reload
+// does. `releaseSaved()` sends what it saved.
+const gate = params.has("gate");
+const fixedKey = (fill: number) => {
+  const secret = new Uint8Array(32).fill(fill);
+  return { secret, pubkey: getPublicKey(secret) };
+};
+const viewer = shared ? fixedKey(21) : keypair(),
   authority = keypair(),
-  agent = keypair();
+  agent = shared ? fixedKey(22) : keypair();
 const origin = "https://guest-agent-solo-ask.example";
-const launch = crypto.randomUUID(),
-  design = crypto.randomUUID();
+const launch = shared
+    ? "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    : crypto.randomUUID(),
+  design = shared
+    ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    : crypto.randomUUID();
+const soloChat = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const rootMessage = message(
   viewer,
   launch,
@@ -264,6 +282,34 @@ function create(event: RelayEvent) {
     }),
   );
 }
+if (shared) {
+  // The chat an earlier ask from #launch made, as the relay holds it.
+  create(
+    signed(viewer, {
+      kind: 9007,
+      content: "",
+      created_at: 1_700_000_050,
+      tags: [
+        ["h", soloChat],
+        ["name", "launch-ask-pollen"],
+        [
+          "about",
+          `Questions for Pollen from #launch: buzz://channel/${launch}`,
+        ],
+        ["t", "buzz.solo"],
+        ["t", `buzz.ask:${launch}`],
+        ["p", agent.pubkey],
+      ],
+    }),
+  );
+  // Made before the walk began: not one the walk counts.
+  soloCreates.pop();
+}
+let outboxRecords: Parameters<
+  NonNullable<
+    NonNullable<Parameters<typeof createRelaySession>[1]>["outboxStorage"]
+  >["save"]
+>[0] = [];
 let live: LiveCallbacks | undefined;
 const owner = createRelaySession(
   {
@@ -368,7 +414,8 @@ const owner = createRelaySession(
         const channel = event.tags.find(([tag]) => tag === "h")?.[1];
         if (
           event.kind === 9 &&
-          soloCreates.some((chat) => chat.id === channel)
+          (channel === soloChat ||
+            soloCreates.some((chat) => chat.id === channel))
         ) {
           if (refuseQuestion && !questionsAccepted)
             throw new PublishRejected("restricted: Questions are paused.");
@@ -388,7 +435,16 @@ const owner = createRelaySession(
   },
   {
     agentChoices: local,
-    outboxStorage: { load: () => [], save() {} },
+    // A gate hands a question on only once the Outbox has saved its entry,
+    // so a page that has one keeps its Outbox in memory; the others need none.
+    outboxStorage: gate
+      ? {
+          load: () => structuredClone(outboxRecords),
+          save: (next) => {
+            outboxRecords = structuredClone(next);
+          },
+        }
+      : { load: () => [], save() {} },
     ...(cold
       ? {
           prepared: true,
@@ -469,6 +525,52 @@ const panels = new PanelsService(ctx),
   conversation = new ConversationService(ctx);
 const navigation = provideNavigation(ctx);
 ctx.provide("relay", relay);
+if (gate) {
+  // The plugin's own storage: a key only it uses. Buzz gives it only a handle.
+  const storageKey = "fixture.team-notes.handles";
+  const saved = (): string[] =>
+    JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+  let release: ConversationService["releaseSoloAsk"] | undefined;
+  await ctx
+    .extend({ pluginOwner: { id: "fixture.team-notes", revision: "one" } })
+    .plugin({
+      name: "fixture-team-notes",
+      inject: ["conversation"],
+      apply(plugin: Context) {
+        release = plugin.conversation.releaseSoloAsk.bind(plugin.conversation);
+        plugin.conversation.registerSendGate({
+          id: "team-notes",
+          hold: () => false,
+          soloAsks: {
+            version: 1,
+            hold(handoff) {
+              localStorage.setItem(
+                storageKey,
+                JSON.stringify([...saved(), handoff.handle]),
+              );
+              return true;
+            },
+          },
+        });
+      },
+    } as never)
+    .await();
+  Object.assign(window, {
+    savedHandles: saved,
+    /** Releases every handle this plugin saved, as it would after a reload. */
+    releaseSaved: async () =>
+      Promise.all(
+        saved().map((handle) =>
+          release?.(owner.session, handle).then(
+            (id) => ({ id }),
+            (error: unknown) => ({
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          ),
+        ),
+      ),
+  });
+}
 // The real mention chooser (a host-owned feature).
 await ctx
   .extend({ pluginOwner: { id: "buzz.mentions", revision: "fixture" } })
