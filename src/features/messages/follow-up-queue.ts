@@ -17,7 +17,14 @@ type Entry = {
   text: string;
   recipients: readonly string[];
   publish(recovery?: OutboxRecovery): string;
+  /** The payload the queue saves, so a reload or another window can send it.
+   * An entry without one is never written to storage. */
   message?: FollowUpMessage;
+  /** Never saved, yet queued like any follow-up in the chat: it takes the
+   * shared chat lock, the predecessor check, and the handoff marker (none of
+   * which holds its payload), and is paused if a predecessor disappears. For a
+   * Solo ask, which an older Buzz must not read back. */
+  memoryOnly?: true;
   restored?: boolean;
   recovered?: true;
   admitted?: boolean;
@@ -76,6 +83,13 @@ function createQueue(session: RelaySession) {
   const refreshingSending = new Set<string>();
   // Entries the user asked to remove, so a removal can say who did it.
   const userRemoved = new Set<string>();
+  // Whether an entry's payload is saved (it has a `message`) is separate from
+  // whether it takes part in the queue's ownership across windows. The chat
+  // lock, the predecessor check, and the shared handoff marker keep two windows
+  // from publishing into one chat at once. They hold no payload, so an entry
+  // that is never saved takes part in them too.
+  const fenced = (entry: Pick<Entry, "message" | "memoryOnly">) =>
+    !!storage && (!!entry.message || !!entry.memoryOnly);
   function restore() {
     if (!storage) return;
     try {
@@ -88,17 +102,26 @@ function createQueue(session: RelaySession) {
       const removed = entries.filter(
         (entry) => entry.message && !saved.some((row) => row.id === entry.id),
       );
+      // The saved predecessors another window has since removed, for a saved
+      // row and for a memory-only entry queued behind them alike.
+      const removedBefore = (row: {
+        id: string;
+        channelId: string;
+        createdAt?: number;
+      }) =>
+        removed.filter(
+          (entry) =>
+            entry.channelId === row.channelId &&
+            entry.createdAt !== undefined &&
+            row.createdAt !== undefined &&
+            (row.createdAt > entry.createdAt ||
+              (row.createdAt === entry.createdAt &&
+                row.id.localeCompare(entry.id) > 0)),
+        );
       const predecessors = new Map(
-        saved.map((row) => [
+        [...saved, ...unsaved.filter(fenced)].map((row) => [
           row.id,
-          removed.filter(
-            (entry) =>
-              entry.channelId === row.channelId &&
-              entry.createdAt !== undefined &&
-              (row.createdAt > entry.createdAt ||
-                (row.createdAt === entry.createdAt &&
-                  row.id.localeCompare(entry.id) > 0)),
-          ),
+          removedBefore(row),
         ]),
       );
       const restored: Entry[] = saved.map((saved) => {
@@ -122,8 +145,7 @@ function createQueue(session: RelaySession) {
           (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id),
       );
       for (const entry of entries) {
-        // What storage says of a send says nothing of one it never held.
-        if (!entry.message) continue;
+        if (!fenced(entry)) continue;
         const removed = predecessors.get(entry.id) ?? [];
         const predecessor = removed.length
           ? storage.handoff(entry.channelId)
@@ -139,6 +161,8 @@ function createQueue(session: RelaySession) {
           entry.resumeCancelled = true;
           entry.predecessorRemoved = true;
         }
+        // What storage says of a send says nothing of one it never held.
+        if (!entry.message) continue;
         if (!entry.error)
           entry.sending =
             !entry.dismissedDelivery &&
@@ -448,7 +472,7 @@ function createQueue(session: RelaySession) {
     }
   }
   async function release(entry: Entry, locked = false): Promise<void> {
-    if (storage && entry.message && !locked) {
+    if (storage && fenced(entry) && !locked) {
       try {
         await storage.lockChat(entry.channelId, () =>
           storage.lock(entry.id, () => release(entry, true)),
@@ -543,9 +567,9 @@ function createQueue(session: RelaySession) {
       if (entry.beforeRelease) await entry.beforeRelease();
       validating.delete(entry.id);
       const owner =
-        storage && entry.message ? await storage.owner() : undefined;
+        storage && fenced(entry) ? await storage.owner() : undefined;
       const predecessor =
-        storage && entry.message ? storage.handoff(entry.channelId) : null;
+        storage && fenced(entry) ? storage.handoff(entry.channelId) : null;
       const livePredecessor =
         storage &&
         predecessor &&
@@ -572,14 +596,21 @@ function createQueue(session: RelaySession) {
         awaitingChoices = true;
         return;
       }
-      if (storage && entry.message) {
-        const first = storage
+      if (storage && fenced(entry)) {
+        const rows = storage
           .load()
-          .find((row) => row.channelId === entry.channelId);
-        if (
-          !requested.has(entry.id) &&
-          (first?.id !== entry.id || livePredecessor)
-        ) {
+          .filter((row) => row.channelId === entry.channelId);
+        // A saved row must be first. One that is never saved waits for every
+        // saved row queued before it, as an ordinary follow-up would.
+        const behind = entry.message
+          ? rows[0]?.id !== entry.id
+          : rows.some(
+              (row) =>
+                row.createdAt < (entry.createdAt ?? 0) ||
+                (row.createdAt === (entry.createdAt ?? 0) &&
+                  row.id.localeCompare(entry.id) < 0),
+            );
+        if (!requested.has(entry.id) && (behind || livePredecessor)) {
           entries = entries.map((item) =>
             item === entry
               ? {
@@ -596,16 +627,17 @@ function createQueue(session: RelaySession) {
       }
       entry.beforePublish?.();
       requested.get(entry.id)?.();
-      if (storage && entry.message) {
+      if (storage && fenced(entry)) {
         // Retain the claim after removing the row: storage events and agent
-        // activity in another window may both arrive after this handoff.
+        // activity in another window may both arrive after this handoff. The
+        // marker names the entry and its recipients, never its payload.
         storage.claim(entry.channelId, {
           id: entry.id,
           recipients: entry.recipients,
           ...(owner ? { owner } : {}),
         });
         claimed = true;
-        storage.sending(entry.id, true);
+        if (entry.message) storage.sending(entry.id, true);
       }
       entry.sending = true;
       entries = [...entries];
@@ -616,7 +648,7 @@ function createQueue(session: RelaySession) {
           entry.message ? followUpRecovery(entry.id) : undefined,
         );
         entry.deliveryId = id;
-        if (storage && entry.message) {
+        if (storage && fenced(entry)) {
           const handoff = {
             id: entry.id,
             message: id,
@@ -913,8 +945,10 @@ function createQueue(session: RelaySession) {
           )
       )
         throw new Error("This chat is no longer available for sending.");
-      if (entry.message) restore();
-      if (entry.message && (!storage || storageError))
+      // Read the saved rows first, so this entry queues behind them and its
+      // order is after theirs, saved or not.
+      if (fenced(entry)) restore();
+      if ((entry.message && !storage) || (fenced(entry) && storageError))
         throw new Error(
           storageError ?? "Queued message storage is unavailable.",
         );

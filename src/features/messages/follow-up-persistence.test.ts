@@ -20,6 +20,7 @@ import {
   type FollowUpMessage,
 } from "./follow-up-storage";
 import { messageTokenTags } from "./message-tokens";
+import { stableLoadFollowUps } from "./follow-up-stable-reader-testing";
 import {
   STABLE_HELD_RETRY_REFUSED,
   stableRetry,
@@ -294,7 +295,8 @@ function fixture(
     enqueue(value = message, saved = true) {
       queue.submit({
         ...value,
-        ...(saved ? { message: value } : {}),
+        // A memory-only entry is not saved, yet queues like any follow-up.
+        ...(saved ? { message: value } : { memoryOnly: true as const }),
         ...followUpMessage(session, value),
       });
       return queue.snapshot().at(-1)?.id ?? "missing";
@@ -598,6 +600,103 @@ it("keeps a queued Solo ask, which is never saved, when another message is queue
   h.queue.sendNow(ask);
   await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
   expect(h.send.mock.calls[0]?.[1]).toBe("Ask");
+});
+
+/** Two windows over one saved queue and one set of Web Locks. */
+function twoWindows() {
+  const a = fixture();
+  const b = fixture();
+  cleanup.push(
+    a.queue.subscribe(() => {}),
+    b.queue.subscribe(() => {}),
+  );
+  const sends = () => a.send.mock.calls.length + b.send.mock.calls.length;
+  return { a, b, sends };
+}
+
+it("fences a memory-only Solo ask across windows: it never publishes beside another window's follow-up", async () => {
+  const { a, b, sends } = twoWindows();
+  // The ask is queued first in window B, which window A cannot see; A queues
+  // an ordinary follow-up. The agent's turn then ends in both.
+  b.enqueue({ ...message, text: "Ask", soloAsk: { agent } }, false);
+  a.enqueue({ ...message, text: "Follow-up" });
+  a.finish();
+  b.finish();
+  // One goes first, under the chat lock; the other sees its handoff and
+  // pauses for inspection instead of publishing into the same turn.
+  await vi.waitFor(() => {
+    expect(sends()).toBe(1);
+    expect(a.queue.snapshot().length + b.queue.snapshot().length).toBe(1);
+  });
+  const waiting = [...a.queue.snapshot(), ...b.queue.snapshot()][0];
+  expect(waiting?.error).toContain("Another window may be handling");
+  expect(waiting).toMatchObject({ restored: true, resumeCancelled: true });
+  expect(sends()).toBe(1);
+});
+
+it("pauses a memory-only Solo ask, not releases it, when another window sends and removes the follow-up queued before it", async () => {
+  const { a, b, sends } = twoWindows();
+  const row = a.enqueue({ ...message, text: "Follow-up" });
+  // Window B reads A's saved row as it queues, so the ask sits behind it.
+  const ask = b.enqueue({ ...message, text: "Ask", soloAsk: { agent } }, false);
+  expect(b.queue.snapshot().map((item) => item.text)).toEqual([
+    "Follow-up",
+    "Ask",
+  ]);
+  a.queue.sendNow(row);
+  await vi.waitFor(() => expect(a.queue.snapshot()).toEqual([]));
+  expect(a.send).toHaveBeenCalledOnce();
+  // B has no receipt or activity for A's message yet.
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(b.queue.snapshot()).toMatchObject([
+    {
+      id: ask,
+      text: "Ask",
+      restored: true,
+      resumeCancelled: true,
+      predecessorRemoved: true,
+    },
+  ]);
+  b.finish();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(b.send).not.toHaveBeenCalled();
+  expect(sends()).toBe(1);
+  // It waits for the user, who can still send it.
+  b.queue.sendNow(ask);
+  await vi.waitFor(() => expect(b.send).toHaveBeenCalledOnce());
+  expect(b.send.mock.calls[0]?.[1]).toBe("Ask");
+});
+
+it("never writes a memory-only Solo ask's payload to storage, though it holds the chat's handoff marker", async () => {
+  const h = fixture();
+  const secretText = "Private Solo question 7f3a";
+  const id = h.enqueue(
+    { ...message, text: secretText, soloAsk: { agent } },
+    false,
+  );
+  const stored = () =>
+    Array.from({ length: localStorage.length }, (_, i) => {
+      const key = localStorage.key(i) ?? "";
+      return `${key}=${localStorage.getItem(key)}`;
+    }).join("\n");
+  expect(followUpStorage(scope).load()).toEqual([]);
+  expect(stored()).not.toContain(secretText);
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  // Still no saved row, and nothing of the question anywhere in storage.
+  expect(followUpStorage(scope).load()).toEqual([]);
+  expect(stored()).not.toContain(secretText);
+  // The shared marker is the ordinary one: ids and recipients only.
+  const marker = followUpStorage(scope).handoff("chat");
+  expect(marker).toMatchObject({ id, recipients: [agent] });
+  expect(Object.keys(marker ?? {}).sort()).toEqual(
+    expect.arrayContaining(["id", "recipients"]),
+  );
+  for (const key of Object.keys(marker ?? {}))
+    expect(["id", "message", "recipients", "owner", "complete"]).toContain(key);
+  // Stable reads no row from it.
+  expect(stableLoadFollowUps(scope)).toEqual([]);
 });
 
 it("checks compaction again after fresh membership validation", async () => {

@@ -4515,9 +4515,12 @@ function Composer({
                         return followUpQueue(relaySession).submit(
                           // No `message`: a saved follow-up is read, and sent, by
                           // an older Buzz with no check that its chat is still
-                          // private, so a queued ask is never saved as one.
+                          // private, so a queued ask is never saved as one. It
+                          // still queues like one across windows (`memoryOnly`):
+                          // same chat lock, predecessor check and handoff marker.
                           {
                             ...message,
+                            memoryOnly: true,
                             beforeRelease: send.beforeRelease,
                             ready: send.ready,
                             // Taken out of keeping as it is published, and only if
