@@ -21,8 +21,12 @@ html[data-keyboard-navigation] .previews:focus-visible {
 .previews:empty:focus-visible {
   min-height: var(--space-2);
 }
-.previews > * {
+.previews > *,
+.card > * {
   max-width: 100%;
+}
+.card {
+  display: contents;
 }
 .setup {
   display: flex;

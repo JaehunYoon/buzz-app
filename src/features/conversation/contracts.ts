@@ -197,7 +197,9 @@ export type DraftLinkPreviewProps = Omit<LinkPreviewProps, "messageId"> &
 export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
- * web card; a component that renders nothing leaves the link without a card.
+ * web card; a component that renders nothing, or only hidden elements, leaves
+ * the link without a card and takes no place among the three shown before the
+ * rest fold.
  * Links written `<url>`, in code, or naming an attachment get no card.
  *
  * With `drafts`, the card also previews the link while it is still in the
