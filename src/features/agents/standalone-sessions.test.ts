@@ -419,6 +419,59 @@ it("cleans up at most a pass's limit, oldest first, stops before the next once t
   expect(restarted.due()).toBe(0);
 });
 
+it("gives every due session a turn within a pass's limit, those refused least recently last, through a reopening", async () => {
+  const items = new Map<string, string>();
+  let now = 0;
+  const ids = Array.from({ length: 12 }, (_, index) => `s${index + 1}`);
+  for (const id of ids) {
+    await standaloneSessions(memory(items), "codex", AGENT, () => now).add(id);
+    now += 1;
+  }
+  now = (STANDALONE_DAYS + 1) * DAY;
+  const reopened = () =>
+    standaloneSessions(memory(items), "codex", AGENT, () => now);
+  await reopened().expire();
+  // The ten oldest always refuse; the other two would succeed.
+  const refusing = new Set(ids.slice(0, 10));
+  const asked: string[][] = [];
+  const pass = async () => {
+    const tried: string[] = [];
+    asked.push(tried);
+    const result = await reopened().cleanup(
+      async (id) => {
+        tried.push(id);
+        if (refusing.has(id)) throw new Error("database is locked");
+      },
+      { limit: 10 },
+    );
+    now += 60_000;
+    return result;
+  };
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  await expect(pass()).resolves.toEqual({ deleted: 0, left: 12 });
+  expect(asked[0]).toEqual(ids.slice(0, 10));
+  // Reopened, the two never tried go first, then those refused longest ago.
+  await expect(pass()).resolves.toEqual({ deleted: 2, left: 10 });
+  expect(asked[1]).toEqual(["s11", "s12", ...ids.slice(0, 8)]);
+  await expect(pass()).resolves.toEqual({ deleted: 0, left: 10 });
+  expect(asked[2]).toEqual(["s9", "s10", ...ids.slice(0, 8)]);
+  error.mockRestore();
+  // Refused ids all stay for retry, and one that then succeeds goes.
+  expect(cleanupIds(items)).toEqual(ids.slice(0, 10));
+  refusing.delete("s9");
+  await expect(pass()).resolves.toEqual({ deleted: 1, left: 9 });
+  expect(asked[3]?.[0]).toBe("s1");
+  expect(cleanupIds(items)).toEqual(
+    ids.slice(0, 10).filter((id) => id !== "s9"),
+  );
+  // Once none is left, nothing of when they were refused is kept either.
+  refusing.clear();
+  await expect(pass()).resolves.toEqual({ deleted: 9, left: 0 });
+  expect([...items.keys()].filter((key) => key.includes("refused"))).toEqual(
+    [],
+  );
+});
+
 it("keeps a kept session to clean up through an agent's removal, here or on a build that predates the cleanup record", async () => {
   const items = new Map<string, string>();
   const storage = memory(items);

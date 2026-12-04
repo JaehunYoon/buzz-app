@@ -51,6 +51,8 @@ export const STANDALONE_DAYS = 32;
 const DAY = 86_400_000;
 /** Each agent type's sessions still to clean up, of every agent, by day. */
 export const CLEANUP_PREFIX = "buzz.standalone-cleanup.v1:";
+/** When each agent type's sessions still to clean up were last refused. */
+export const REFUSED_PREFIX = "buzz.standalone-refused.v1:";
 /** The most a value of a day's sessions holds, well inside agent storage's
  * 4 MiB a value, so that adding a session never makes one too big. */
 export const PART_BYTES = 1_048_576;
@@ -227,10 +229,18 @@ export function standaloneSessions(
   const dueCleanup = () => {
     const after = cutoff();
     const left = new Set(days(true).map(({ day }) => day));
-    return readCleanup(storage, type).filter(({ at }) => {
-      const day = Math.floor(at / DAY);
-      return (day + 1) * DAY <= after && !left.has(day);
-    });
+    const refused = readRefused(storage, type);
+    return readCleanup(storage, type)
+      .filter(({ at }) => {
+        const day = Math.floor(at / DAY);
+        return (day + 1) * DAY <= after && !left.has(day);
+      })
+      .map((due, index) => ({ ...due, index }))
+      .sort(
+        (a, b) =>
+          (refused.get(a.id) ?? -1) - (refused.get(b.id) ?? -1) ||
+          a.index - b.index,
+      );
   };
   return {
     /** The sessions kept, oldest first, with when each started and the key
@@ -343,6 +353,7 @@ export function standaloneSessions(
         }
         const asked = new Set<string>();
         const done = new Set<string>();
+        const refused = readRefused(storage, type);
         const settle = async (key: string, ids: string[]) => {
           const settled = ids.filter((id) => done.has(id));
           // Read again: others may have been noted while `drop` ran.
@@ -366,6 +377,7 @@ export function standaloneSessions(
                 stopped = true;
                 break;
               }
+              refused.set(id, now());
               console.error("A past one-off session was kept", error);
             }
           }
@@ -375,6 +387,17 @@ export function standaloneSessions(
         // A pass that stopped part way, and an id held twice, still leave
         // nothing done behind in any value.
         for (const [key, ids] of due) await settle(key, ids);
+        // When each still to clean up was last refused, so the next pass,
+        // here or after a restart, asks first for those not refused since.
+        const still = new Set(readCleanup(storage, type).map(({ id }) => id));
+        const retried = [...refused].flatMap(([id, at]): Entry[] =>
+          still.has(id) ? [[id, at]] : [],
+        );
+        if (retried.length || storage.get(refusedKey(type)) !== null)
+          await storage.set(
+            refusedKey(type),
+            retried.length ? encode(retried) : null,
+          );
         deleted = done.size;
       } catch (error) {
         console.error("Past one-off sessions were not cleaned up", error);
@@ -388,6 +411,12 @@ export function standaloneSessions(
  * `day`, or of the day's `part` past the first. */
 const cleanupKey = (type: string, day: number, part = 0) =>
   `${CLEANUP_PREFIX}${type}:${day}${part ? `:${part}` : ""}`;
+/** The key of when each of `type`'s sessions still to clean up was last
+ * refused, apart from the cleanup record. */
+const refusedKey = (type: string) => `${REFUSED_PREFIX}${type}`;
+/** When each of `type`'s sessions still to clean up was last refused. */
+const readRefused = (storage: AgentStore, type: string) =>
+  new Map(read(storage.get(refusedKey(type))).map(([id, at]) => [id, at]));
 /** The stored values of what `type` has still to clean up, each with its
  * key, day and part. */
 function cleanupParts(storage: AgentStore, type: string) {

@@ -81,14 +81,18 @@ export class LegacyCleanup {
 }
 
 /** Deletes a one-off thread an earlier build kept, and its rollout. One
- * Codex reports no rollout for is already gone. */
+ * Codex reports no rollout for, by its id, is already gone; any other
+ * refusal leaves it to retry. */
 async function forget(server: Server, threadId: string) {
   await server
     .request("thread/delete", { threadId }, CLEANUP_DEADLINE_MS)
     .catch((error) => {
-      if (
-        !(error instanceof Refused && /no rollout found/i.test(error.message))
-      )
+      if (!(error instanceof Refused && absent(error.message, threadId)))
         throw error;
     });
 }
+/** Whether Codex's refusal says it has no rollout for `threadId` itself. */
+const absent = (message: string, threadId: string) => {
+  const said = /^no rollout found for thread id (\S+)$/i.exec(message.trim());
+  return said?.[1] === threadId;
+};

@@ -115,6 +115,28 @@ it("deletes at most a pass's limit, oldest first, on a server of its own that it
   expect(left(items)).toEqual(["d"]);
 });
 
+it("counts a delete as done only when Codex says that thread's rollout is absent, keeping one whose absence reply names another thread", async () => {
+  const items = await kept(["a", "b", "c"]);
+  const { open } = servers(async (id) => {
+    if (id === "a") throw new Refused("no rollout found for thread id other");
+    if (id === "b") throw new Refused("no rollout found");
+    throw new Refused(`no rollout found for thread id ${id}`);
+  });
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const cleanup = new LegacyCleanup(
+    memory(items),
+    open,
+    () => false,
+    10,
+    later,
+  );
+  await expect(cleanup.run()).resolves.toEqual({ deleted: 1, left: 2 });
+  error.mockRestore();
+  // Reopened, the two whose absence was not confirmed are still due.
+  expect(left(items)).toEqual(["a", "b"]);
+  expect(standaloneSessions(memory(items), "codex", "", later).due()).toBe(2);
+});
+
 it("keeps a refused delete's id for a later pass, which retries it", async () => {
   const items = await kept(["a", "b"]);
   let refusing = true;
