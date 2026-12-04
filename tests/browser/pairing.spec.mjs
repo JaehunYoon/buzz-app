@@ -222,15 +222,20 @@ test("pairing positions stay fixed across states", async ({ page, app }) => {
 test("reduced motion removes QR animation styles", async ({ page, app }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await settings(page, app);
+  const qr = page.getByAltText("Scan this QR code with Buzz on your phone");
+  // Let the fixture's start() write its own QR before replacing it.
+  await expect(qr).toBeVisible();
   await phone(page, {
     phase: "qr",
     svg: '<svg xmlns="http://www.w3.org/2000/svg"><style>circle { animation: reveal 58ms; }</style><circle r="1"/></svg>',
     uri: "nostrpair://fixture",
   });
-  const qr = page.getByAltText("Scan this QR code with Buzz on your phone");
   await expect
     .poll(async () => decodeURIComponent(await qr.getAttribute("src")))
-    .not.toContain("<style>");
+    .toContain("<circle");
+  expect(decodeURIComponent(await qr.getAttribute("src"))).not.toContain(
+    "<style>",
+  );
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect
     .poll(async () => decodeURIComponent(await qr.getAttribute("src")))
