@@ -9,13 +9,19 @@ const rank = (member: Member | undefined) => {
   return member?.grants.includes(MODERATOR) ? 1 : 0;
 };
 
-/** Whether `actor` may remove `target`'s messages and time them out: a
- * moderator, admin or owner acting on someone of lower standing. A target
- * missing from the roster, such as someone who already left, is a member. */
+export type ModerationMode = "remove" | "timeout";
+
 export const mayModerate = (
+  mode: ModerationMode,
   actor: Member | undefined,
   target: Member | undefined,
-) => rank(actor) > 0 && rank(actor) > rank(target);
+) => {
+  const actorRank = rank(actor);
+  return (
+    actorRank > rank(target) &&
+    (mode === "remove" || actorRank > 1 || target !== undefined)
+  );
+};
 
 export type ModerationChange =
   | { action: "remove"; channel: string; event: string; reason?: string }

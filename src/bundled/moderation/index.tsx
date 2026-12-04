@@ -6,7 +6,7 @@ import { TimerIcon, TrashIcon } from "../../shared/design-system/icons";
 import { CommunityAdmin } from "./CommunityAdmin";
 import { canManageMembership } from "./membership";
 import { ModerateDialog } from "./ModerateDialog";
-import { mayModerate } from "./moderation";
+import { mayModerate, type ModerationMode } from "./moderation";
 
 export const inject = [
   "relay",
@@ -21,7 +21,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.effect(() => membership.ensure());
   /** The community `session` belongs to, when its roster lets the viewer
    * moderate this message's author there. */
-  const moderatedIn = (message: ChannelMessage, session: RelaySession) => {
+  const moderatedIn = (
+    mode: ModerationMode,
+    message: ChannelMessage,
+    session: RelaySession,
+  ) => {
     const connection = relay.snapshot();
     const state = membership.snapshot();
     if (
@@ -36,7 +40,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
       return undefined;
     const member = (pubkey: string | undefined) =>
       state.members?.find((item) => item.pubkey === pubkey);
-    return mayModerate(member(connection.viewer), member(message.authorId))
+    return mayModerate(
+      mode,
+      member(connection.viewer),
+      member(message.authorId),
+    )
       ? (communityFromScope(connection.scope) ?? undefined)
       : undefined;
   };
@@ -48,7 +56,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       id: `moderation-${mode}`,
       title,
       icon: () => <Icon size={16} aria-hidden="true" />,
-      matches: (message, session) => !!moderatedIn(message, session),
+      matches: (message, session) => !!moderatedIn(mode, message, session),
       subscribe: (listener) => {
         const stopRelay = relay.subscribe(listener);
         const stopMembership = membership.subscribe(listener);
@@ -58,7 +66,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         };
       },
       component: ({ message, session, close }) => {
-        const community = moderatedIn(message, session);
+        const community = moderatedIn(mode, message, session);
         if (!community) {
           close();
           return null;

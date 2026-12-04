@@ -25,6 +25,7 @@ const viewer = "a".repeat(64);
 const member = "b".repeat(64);
 const admin = "c".repeat(64);
 const moderator = "d".repeat(64);
+const departed = "e".repeat(64);
 const channel = "0b9c8f7e-1d2a-4b3c-9e8f-7a6b5c4d3e2f";
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -165,6 +166,7 @@ it("offers removal and timeouts only over people of lower standing", async () =>
   ]);
   expect(asModerator.offered(moderator)).toEqual([]);
   expect(asModerator.offered(admin)).toEqual([]);
+  expect(asModerator.offered(departed)).toEqual(["Remove message"]);
 
   const asAdmin = await setup("admin");
   expect(asAdmin.offered(member)).toEqual([
@@ -177,6 +179,10 @@ it("offers removal and timeouts only over people of lower standing", async () =>
   ]);
   expect(asAdmin.offered(admin)).toEqual([]);
   expect(asAdmin.offered(viewer)).toEqual([]);
+  expect(asAdmin.offered(departed)).toEqual([
+    "Remove message",
+    "Time out member",
+  ]);
 });
 
 it("removes a message and times out its author through the community", async () => {
