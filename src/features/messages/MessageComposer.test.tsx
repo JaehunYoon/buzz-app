@@ -99,6 +99,7 @@ import {
   blankDraft,
   MessageComposer,
   type MessageComposerProps,
+  pendingAskCount,
 } from "./MessageComposer";
 import { ThreadPanel } from "./ThreadPanel";
 import {
@@ -222,7 +223,14 @@ const resourceRoute = {
 } as const;
 const resource = { uri: entityHref(resourceRoute), label: "Fix login" };
 
+/** How many questions this page waits on, before the test: only what a test
+ * leaves behind counts against it. */
+let askBaseline = 0;
+/** No question of this test is still waited on by the page. */
+const noPendingAsks = () =>
+  waitFor(() => expect(pendingAskCount()).toBe(askBaseline));
 beforeEach(() => {
+  askBaseline = pendingAskCount();
   localStorage.clear();
   sessionStorage.clear();
   forgetSoloModelPicks();
@@ -4034,6 +4042,8 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(
       screen.getByRole("button", { name: "Put back in draft" }),
     ).toBeVisible();
+    // The plugin has it: this page no longer waits on the connection.
+    await noPendingAsks();
     // Released later by the plugin: it lands in the Solo chat, not the channel.
     await release();
     const published = () =>
@@ -4137,6 +4147,7 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(screen.queryByText(/^Asked Honey/)).toBeNull();
     // Nothing is left held for the plugin.
     expect(screen.queryByText(/waiting for/)).toBeNull();
+    await noPendingAsks();
   });
 
   it("asks once, in one new chat, when the gates let it through, and the handle a gate that passed saw releases nothing", async () => {
@@ -4151,6 +4162,7 @@ describe("a Solo ask and the composer's send gates", () => {
     ).toBeVisible();
     expect(questions(w)).toHaveLength(1);
     expect(screen.queryByText(/waiting for/)).toBeNull();
+    await noPendingAsks();
   });
 
   it("asks a gate only once the relay has made the chat: a refused chat gives it nothing, and a retry's held question is released once into the confirmed chat", async () => {
@@ -4456,6 +4468,7 @@ it("queues an ask into a busy Solo chat behind its earlier follow-ups, and says 
   expect(asked()).toBe(before);
   await act(async () => confirm.resolve());
   await waitFor(() => expect(asked()).toBe(before + 1));
+  await noPendingAsks();
 });
 
 /** A question waiting in a busy Solo chat's follow-up queue: Honey is still
@@ -4553,6 +4566,7 @@ it("shows a waiting question as unsent, to put back, when the connection it wait
   await q.finish();
   await act(async () => {});
   expect(q.posted()).toEqual(["Q1"]);
+  await noPendingAsks();
 });
 
 it("gives a waiting question back to its draft when the connection it waits in is closed", async () => {
@@ -4570,6 +4584,7 @@ it("gives a waiting question back to its draft when the connection it waits in i
   // Out of keeping: nothing is left to reappear as an unsent question.
   expect(localStorage.getItem(q.keptList)).toBeNull();
   expect(q.posted()).toEqual(["Q1"]);
+  await noPendingAsks();
 });
 
 it("doesn't publish a waiting question that another window put back in a draft or discarded", async () => {
@@ -4587,6 +4602,7 @@ it("doesn't publish a waiting question that another window put back in a draft o
   // Nothing reached the relay, and nothing says it was asked.
   expect(q.posted()).toEqual(["Q1"]);
   expect(screen.queryAllByText(/^Asked Honey/)).toHaveLength(1);
+  await noPendingAsks();
 });
 
 it("forgets a waiting question when Remove takes it out of the queue", async () => {
@@ -4606,6 +4622,7 @@ it("forgets a waiting question when Remove takes it out of the queue", async () 
   await q.finish();
   await act(async () => {});
   expect(q.posted()).toEqual(["Q1"]);
+  await noPendingAsks();
   // Even after a restart it doesn't come back.
   q.w.h.remount();
   expect(

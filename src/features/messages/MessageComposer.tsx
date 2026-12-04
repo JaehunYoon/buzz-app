@@ -350,6 +350,9 @@ const pageId = crypto.randomUUID();
 /** The connection each pending question of this page waits in. A question is
  * only this page's to hand on while that connection is the one in use. */
 const pendingIn = new Map<string, object>();
+/** How many questions this page still waits on a connection for: none once
+ * each is sent, handed to a gate, failed, taken back or removed. */
+export const pendingAskCount = () => pendingIn.size;
 /** A saved draft with nothing in it, like the one a send leaves. */
 export function blankDraft(raw: string) {
   try {
@@ -4107,10 +4110,15 @@ function Composer({
               let claimedHere = false;
               const stillKept = () =>
                 keptAt(scope, draftKey).some((item) => item.id === pendingId);
-              const releasePending = () =>
-                keepQuestions(scope, draftKey, (kept) =>
+              // The page waits on the connection for a question only while it
+              // is this page's to hand on; every way that ends lets go of it.
+              const settled = () => void pendingIn.delete(pendingId);
+              const releasePending = () => {
+                settled();
+                return keepQuestions(scope, draftKey, (kept) =>
                   kept.filter((item) => item.id !== pendingId),
                 );
+              };
               const custody = {
                 keep() {
                   const saved = keepQuestions(scope, draftKey, (kept) => [
@@ -4137,7 +4145,10 @@ function Composer({
                 },
                 hold(held: Omit<HeldQuestion, "handle" | "at">) {
                   // Gone from the list: put back in a draft or discarded.
-                  if (!stillKept()) throw new QuestionTakenBack();
+                  if (!stillKept()) {
+                    settled();
+                    throw new QuestionTakenBack();
+                  }
                   const taken = {
                     ...held,
                     handle: mintHandle(draftKey),
@@ -4150,12 +4161,14 @@ function Composer({
                         : item,
                     ),
                   );
+                  settled();
                   // Read back from storage, not from page memory: the plugin
                   // is told of it only once this device has it.
                   const stored = parseKept(
                     viewRevision(scope, keptViewKey(draftKey)),
                   ).find((item) => item.id === pendingId);
                   if (stored?.held?.handle !== taken.handle) {
+                    pendingIn.set(pendingId, relaySession);
                     keepQuestions(scope, draftKey, (kept) =>
                       kept.map((item) =>
                         item.id === pendingId
@@ -4171,7 +4184,10 @@ function Composer({
                 },
                 claim() {
                   // Gone from the list: put back in a draft or discarded.
-                  if (!stillKept()) return false;
+                  if (!stillKept()) {
+                    settled();
+                    return false;
+                  }
                   claimedHere = releasePending();
                   if (claimedHere) return true;
                   // This device's storage refused the release, and what this
@@ -4182,6 +4198,7 @@ function Composer({
                     ...kept.filter((item) => item.id !== pendingId),
                     { ...pending, pending: undefined },
                   ]);
+                  settled();
                   throw new Error(
                     "Couldn’t update this device’s saved copy of the question.",
                   );
@@ -4321,176 +4338,182 @@ function Composer({
                   "info",
                   open,
                 );
-              void asked.delivery().then(
-                (outcome) => {
-                  // A gate that kept it owns what becomes of it.
-                  if (outcome.status === "held") return;
-                  // Discarded from the outbox by the user before the relay took
-                  // it: nothing was delivered, so nothing is confirmed, and
-                  // there is nothing left to retry.
-                  if (outcome.status === "dismissed") return;
-                  if (outcome.status === "delivered")
-                    notify(
-                      `Asked ${agent.name} in your Solo chat from #${here.name}.`,
-                      "success",
-                      open,
-                    );
-                  else
-                    notify(
-                      outcome.status === "refused"
-                        ? `${agent.name} didn’t get your question: Buzz refused it. Retry or discard it in your Solo chat.`
-                        : outcome.status === "not-sent"
-                          ? `Your question to ${agent.name} wasn’t sent. Retry it in your Solo chat.`
-                          : `Couldn’t confirm that ${agent.name} got your question. Check your Solo chat before asking again.`,
-                      "error",
-                      open && { ...open, timeout: Infinity },
-                    );
-                },
-                (reason: unknown) => {
-                  // Shown as a question that wasn't sent: no longer this
-                  // page's to hand on.
-                  const unpend = () =>
-                    keepQuestions(scope, draftKey, (kept) =>
-                      kept.map((item) =>
-                        item.id === pendingId
-                          ? { ...item, pending: undefined }
-                          : item,
-                      ),
-                    );
-                  // The question was taken back before it was sent: put back
-                  // in a draft or discarded, elsewhere. Nothing is left to
-                  // give back, unless it couldn't be released from keeping
-                  // here, when it stays kept, to copy or put back.
-                  if (reason instanceof QuestionTakenBack) {
-                    if (!stillKept()) return;
-                    unpend();
-                    notify(
-                      `Your question to ${agent.name} wasn’t sent. It’s kept below.`,
-                      "error",
-                    );
-                    return;
-                  }
-                  // The chat didn't start (the relay refused it, or the
-                  // connection was replaced first), or it did and the gate
-                  // refused the question or it could not be sent: whichever
-                  // it was, nothing of it was sent, and it goes back to the
-                  // draft.
-                  const failed =
-                    reason instanceof QuestionNotSent
-                      ? `Your question to ${agent.name} wasn’t sent: ${reason.message}`
-                      : `Couldn’t start your Solo chat with ${agent.name}, so the question wasn’t sent.`;
-                  // The community was left while this was pending: its draft,
-                  // files and kept questions are gone, and what was asked in
-                  // it is not brought back, here or beside a draft.
-                  const purged = () => {
-                    const now = viewScopePurgeToken(scope);
-                    return now !== undefined && now !== askedPurge;
-                  };
-                  if (purged()) {
-                    if (recoveryFor(session).get(recoveryKey) === handed)
-                      recoveryFor(session).delete(recoveryKey);
-                    notify(failed, "error");
-                    return;
-                  }
-                  // A composer mounted since this send holds typing its timer
-                  // has not saved yet. It is saved first, so the draft read
-                  // below is what is there, never what the question may
-                  // replace; a save that can't be confirmed counts as newer.
-                  const settled = flushPendingDraft(scope, draftKey);
-                  if (purged()) {
-                    notify(failed, "error");
-                    return;
-                  }
-                  // Taken back elsewhere while the chat started: it is in
-                  // that draft, or gone; giving it back here would send or
-                  // keep it twice.
-                  if (!claimedHere && !stillKept()) return;
-                  const current = viewRevision(scope, draftKey);
-                  const question = JSON.stringify(captured);
-                  // Still the question: clearing it after the ask failed.
-                  const unchanged =
-                    current === question ||
-                    (current === savedRevision && current !== null);
-                  // Only the cleared draft, or the question itself, is
-                  // replaced. Files live outside the saved draft, so a file
-                  // added since (here or after a remount) is checked in the
-                  // draft's attachment store, as background-send recovery
-                  // does.
-                  const recoverable =
-                    settled &&
-                    current !== undefined &&
-                    (unchanged || current === null || blankDraft(current)) &&
-                    (!live.current ||
-                      blankDraft(JSON.stringify(valueRef.current))) &&
-                    !attachmentDraftCount(session, recoveryKey) &&
-                    // Another window's file, saved for this draft on this
-                    // device, is not in this window's count.
-                    !(host
-                      ? savedAttachmentCount([scope, `${draftKey}:files`])
-                      : 0);
-                  // The failed cleanup is retired first, so the editor
-                  // unlocks and "Retry draft cleanup" never writes the empty
-                  // draft over the question.
-                  if (
-                    recoverable &&
-                    recoveryFor(session).get(recoveryKey) === handed
-                  )
-                    recoveryFor(session).delete(recoveryKey);
-                  // Back in the draft only if storage holds the question: it
-                  // already did, or it was just written over what was there.
-                  // An older revision that merely remains (the draft writes
-                  // had been failing) never had it, so the question is kept
-                  // beside the draft instead.
-                  const restored =
-                    recoverable &&
-                    current !== undefined &&
-                    (current === question ||
-                      replaceView(scope, draftKey, current, captured) ===
-                        "saved");
-                  // The reply the question was aimed at comes back with it,
-                  // unless another was chosen meanwhile.
-                  if (
-                    restored &&
-                    threadKey &&
-                    aimedAt &&
-                    replyTarget(session, scope, threadKey) === undefined
-                  )
-                    setReplyTarget(session, scope, threadKey, aimedAt);
-                  if (restored) releasePending();
-                  if (restored)
-                    notifyRecovered(session, recoveryKey, {
-                      draft: captured,
-                      picks: capturedPicks,
-                      preparationError: new Error(
-                        `${failed} Your draft is back.`,
-                      ),
-                    });
-                  if (restored) {
-                    notify(
-                      `${failed} It’s back in your draft in #${here.name}.`,
-                      "error",
-                    );
-                    return;
-                  }
-                  // The draft holds something newer, so the question can't go
-                  // back there. It is kept beside that draft, not only in this
-                  // notice, until it is put back, copied or discarded.
-                  keepQuestions(scope, draftKey, (kept) =>
-                    kept.some((item) => item.id === pendingId)
-                      ? kept.map((item) =>
+              void asked
+                .delivery()
+                .then(
+                  (outcome) => {
+                    // A gate that kept it owns what becomes of it.
+                    if (outcome.status === "held") return;
+                    // Discarded from the outbox by the user before the relay took
+                    // it: nothing was delivered, so nothing is confirmed, and
+                    // there is nothing left to retry.
+                    if (outcome.status === "dismissed") return;
+                    if (outcome.status === "delivered")
+                      notify(
+                        `Asked ${agent.name} in your Solo chat from #${here.name}.`,
+                        "success",
+                        open,
+                      );
+                    else
+                      notify(
+                        outcome.status === "refused"
+                          ? `${agent.name} didn’t get your question: Buzz refused it. Retry or discard it in your Solo chat.`
+                          : outcome.status === "not-sent"
+                            ? `Your question to ${agent.name} wasn’t sent. Retry it in your Solo chat.`
+                            : `Couldn’t confirm that ${agent.name} got your question. Check your Solo chat before asking again.`,
+                        "error",
+                        open && { ...open, timeout: Infinity },
+                      );
+                  },
+                  (reason: unknown) => {
+                    // Shown as a question that wasn't sent: no longer this
+                    // page's to hand on.
+                    const unpend = () =>
+                      keepQuestions(scope, draftKey, (kept) =>
+                        kept.map((item) =>
                           item.id === pendingId
                             ? { ...item, pending: undefined }
                             : item,
-                        )
-                      : [...kept, { ...pending, pending: undefined }],
-                  );
-                  notify(failed, "error", {
-                    label: "Copy question",
-                    onClick: () => void copyQuestion(captured),
-                    timeout: Infinity,
-                  });
-                },
-              );
+                        ),
+                      );
+                    // The question was taken back before it was sent: put back
+                    // in a draft or discarded, elsewhere. Nothing is left to
+                    // give back, unless it couldn't be released from keeping
+                    // here, when it stays kept, to copy or put back.
+                    if (reason instanceof QuestionTakenBack) {
+                      if (!stillKept()) return;
+                      unpend();
+                      notify(
+                        `Your question to ${agent.name} wasn’t sent. It’s kept below.`,
+                        "error",
+                      );
+                      return;
+                    }
+                    // The chat didn't start (the relay refused it, or the
+                    // connection was replaced first), or it did and the gate
+                    // refused the question or it could not be sent: whichever
+                    // it was, nothing of it was sent, and it goes back to the
+                    // draft.
+                    const failed =
+                      reason instanceof QuestionNotSent
+                        ? `Your question to ${agent.name} wasn’t sent: ${reason.message}`
+                        : `Couldn’t start your Solo chat with ${agent.name}, so the question wasn’t sent.`;
+                    // The community was left while this was pending: its draft,
+                    // files and kept questions are gone, and what was asked in
+                    // it is not brought back, here or beside a draft.
+                    const purged = () => {
+                      const now = viewScopePurgeToken(scope);
+                      return now !== undefined && now !== askedPurge;
+                    };
+                    if (purged()) {
+                      if (recoveryFor(session).get(recoveryKey) === handed)
+                        recoveryFor(session).delete(recoveryKey);
+                      notify(failed, "error");
+                      return;
+                    }
+                    // A composer mounted since this send holds typing its timer
+                    // has not saved yet. It is saved first, so the draft read
+                    // below is what is there, never what the question may
+                    // replace; a save that can't be confirmed counts as newer.
+                    const settled = flushPendingDraft(scope, draftKey);
+                    if (purged()) {
+                      notify(failed, "error");
+                      return;
+                    }
+                    // Taken back elsewhere while the chat started: it is in
+                    // that draft, or gone; giving it back here would send or
+                    // keep it twice.
+                    if (!claimedHere && !stillKept()) return;
+                    const current = viewRevision(scope, draftKey);
+                    const question = JSON.stringify(captured);
+                    // Still the question: clearing it after the ask failed.
+                    const unchanged =
+                      current === question ||
+                      (current === savedRevision && current !== null);
+                    // Only the cleared draft, or the question itself, is
+                    // replaced. Files live outside the saved draft, so a file
+                    // added since (here or after a remount) is checked in the
+                    // draft's attachment store, as background-send recovery
+                    // does.
+                    const recoverable =
+                      settled &&
+                      current !== undefined &&
+                      (unchanged || current === null || blankDraft(current)) &&
+                      (!live.current ||
+                        blankDraft(JSON.stringify(valueRef.current))) &&
+                      !attachmentDraftCount(session, recoveryKey) &&
+                      // Another window's file, saved for this draft on this
+                      // device, is not in this window's count.
+                      !(host
+                        ? savedAttachmentCount([scope, `${draftKey}:files`])
+                        : 0);
+                    // The failed cleanup is retired first, so the editor
+                    // unlocks and "Retry draft cleanup" never writes the empty
+                    // draft over the question.
+                    if (
+                      recoverable &&
+                      recoveryFor(session).get(recoveryKey) === handed
+                    )
+                      recoveryFor(session).delete(recoveryKey);
+                    // Back in the draft only if storage holds the question: it
+                    // already did, or it was just written over what was there.
+                    // An older revision that merely remains (the draft writes
+                    // had been failing) never had it, so the question is kept
+                    // beside the draft instead.
+                    const restored =
+                      recoverable &&
+                      current !== undefined &&
+                      (current === question ||
+                        replaceView(scope, draftKey, current, captured) ===
+                          "saved");
+                    // The reply the question was aimed at comes back with it,
+                    // unless another was chosen meanwhile.
+                    if (
+                      restored &&
+                      threadKey &&
+                      aimedAt &&
+                      replyTarget(session, scope, threadKey) === undefined
+                    )
+                      setReplyTarget(session, scope, threadKey, aimedAt);
+                    if (restored) releasePending();
+                    if (restored)
+                      notifyRecovered(session, recoveryKey, {
+                        draft: captured,
+                        picks: capturedPicks,
+                        preparationError: new Error(
+                          `${failed} Your draft is back.`,
+                        ),
+                      });
+                    if (restored) {
+                      notify(
+                        `${failed} It’s back in your draft in #${here.name}.`,
+                        "error",
+                      );
+                      return;
+                    }
+                    // The draft holds something newer, so the question can't go
+                    // back there. It is kept beside that draft, not only in this
+                    // notice, until it is put back, copied or discarded.
+                    keepQuestions(scope, draftKey, (kept) =>
+                      kept.some((item) => item.id === pendingId)
+                        ? kept.map((item) =>
+                            item.id === pendingId
+                              ? { ...item, pending: undefined }
+                              : item,
+                          )
+                        : [...kept, { ...pending, pending: undefined }],
+                    );
+                    notify(failed, "error", {
+                      label: "Copy question",
+                      onClick: () => void copyQuestion(captured),
+                      timeout: Infinity,
+                    });
+                  },
+                )
+                // However the ask ended (sent, handed to a gate, failed, taken
+                // back, removed or lost with its connection), this page has
+                // nothing more to wait on, and no longer keeps its session.
+                .finally(settled);
               return;
             }
           }
