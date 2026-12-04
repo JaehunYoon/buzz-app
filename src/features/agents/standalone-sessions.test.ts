@@ -460,16 +460,95 @@ it("gives every due session a turn within a pass's limit, those refused least re
   expect(cleanupIds(items)).toEqual(ids.slice(0, 10));
   refusing.delete("s9");
   await expect(pass()).resolves.toEqual({ deleted: 1, left: 9 });
-  expect(asked[3]?.[0]).toBe("s1");
+  expect(asked[3]).toEqual(["s9", "s10", ...ids.slice(0, 8)]);
   expect(cleanupIds(items)).toEqual(
     ids.slice(0, 10).filter((id) => id !== "s9"),
   );
-  // Once none is left, nothing of when they were refused is kept either.
+  // Once none is left, nothing of where the passes reached is kept either.
   refusing.clear();
   await expect(pass()).resolves.toEqual({ deleted: 9, left: 0 });
-  expect([...items.keys()].filter((key) => key.includes("refused"))).toEqual(
+  expect([...items.keys()].filter((key) => key.includes("cleanup"))).toEqual(
     [],
   );
+});
+
+it("keeps where passes reached in one small value however many are refused, so ids behind 76,260 refused ones still clear after a reopening", async () => {
+  const items = new Map<string, string>();
+  const ids = Array.from(
+    { length: 76_262 },
+    (_, index) =>
+      `0199a1b2-c3d4-7e5f-8a9b-${String(index + 1).padStart(12, "0")}`,
+  );
+  // An earlier build's ids to clean up, all of one day long past keeping,
+  // in the parts the native store takes.
+  const per = 15_000;
+  for (let part = 0; part * per < ids.length; part++)
+    items.set(
+      `${CLEANUP_PREFIX}codex:0${part ? `:${part}` : ""}`,
+      JSON.stringify({
+        version: 1,
+        sessions: ids
+          .slice(part * per, (part + 1) * per)
+          .map((id, index) => [id, part * per + index]),
+      }),
+    );
+  // The record of when each was refused that the build before kept: 76,250
+  // of them, as big as the native store takes, so its next write failed.
+  const REFUSED = "buzz.standalone-refused.v1:codex";
+  items.set(
+    REFUSED,
+    JSON.stringify({
+      version: 1,
+      sessions: ids
+        .slice(0, 76_250)
+        .map((id, index) => [id, 1_796_000_000_000 + index]),
+    }),
+  );
+  expect(new TextEncoder().encode(items.get(REFUSED)).length).toBe(4_193_776);
+  const now = (STANDALONE_DAYS + 1) * DAY;
+  const reopened = () =>
+    standaloneSessions(capped(items), "codex", AGENT, () => now);
+  // Opened on this build, it is reclaimed.
+  await reopened().expire();
+  expect(items.has(REFUSED)).toBe(false);
+  // Every id but the last two refuses, every time.
+  const deletable = new Set(ids.slice(-2));
+  const asked: string[] = [];
+  const drop = async (id: string) => {
+    asked.push(id);
+    if (!deletable.has(id)) throw new Error("database is locked");
+  };
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  // Passes, each after a reopening, until the two come round.
+  let passes = 0;
+  while (reopened().due() > ids.length - 2 && passes < 7_700) {
+    await reopened().cleanup(drop, { limit: 5_000 });
+    passes++;
+    expect(largest(items)).toBeLessThanOrEqual(NATIVE_BYTES);
+  }
+  // No value was ever refused for its size.
+  expect(
+    error.mock.calls.filter(
+      ([text]) => text !== "A past one-off session was kept",
+    ),
+  ).toEqual([]);
+  error.mockRestore();
+  expect(passes).toBe(16);
+  expect(asked.filter((id) => deletable.has(id))).toEqual(ids.slice(-2));
+  // The refused ones all stay for retry, and where the passes reached takes
+  // one small value.
+  expect(reopened().due()).toBe(ids.length - 2);
+  const reached = [...items].filter(
+    ([key]) =>
+      key.startsWith("buzz.standalone-cleanup") &&
+      !key.startsWith(CLEANUP_PREFIX),
+  );
+  expect(reached).toHaveLength(1);
+  // One id and its start: 72 bytes here.
+  expect(reached[0]?.[1]).toBe(
+    JSON.stringify({ version: 1, sessions: [[ids[3_737], 3_737]] }),
+  );
+  expect(new TextEncoder().encode(reached[0]?.[1] ?? "").length).toBe(72);
 });
 
 it("keeps a kept session to clean up through an agent's removal, here or on a build that predates the cleanup record", async () => {
@@ -496,7 +575,8 @@ it("keeps a kept session to clean up through an agent's removal, here or on a bu
   await standaloneSessions(memory(items), "codex", OTHER, () => now).cleanup(
     async (id) => void dropped.push(id),
   );
-  expect(dropped).toEqual(["theirs", "mine"]);
+  // Both started at once, so they go by id.
+  expect(dropped).toEqual(["mine", "theirs"]);
   expect(cleanupIds(items)).toBeUndefined();
 });
 
