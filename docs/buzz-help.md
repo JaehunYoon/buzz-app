@@ -81,6 +81,10 @@ if that desktop app is up and running.
   folds it. The latest one from your own agent in a channel or thread opens in
   full. **Settings → Appearance → Longer agent messages** can instead open
   **All** of them in full, with no Show more, or keep every one **Collapsed**.
+- **Profile pictures beside messages**: to make them easier to recognize, or
+  smaller, move **Settings → Appearance → Profile picture size** between
+  **Small** (default), **Medium** and **Large**. Interface size scales them with
+  the text.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
   plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
   or reorder your pins. Then come **Solo**,
@@ -153,7 +157,11 @@ if that desktop app is up and running.
 ## Conversations
 
 - **Mentions.** Pick people and agents from the **@** picker so they're
-  notified. Mentioning someone who isn't in the conversation offers to add them.
+  notified. Your own agents join a channel when you mention them, with Undo.
+  Anyone else who isn't in the channel shows a row above the composer: they
+  won't be notified unless you switch on **Add when I send**. A DM or Solo chat
+  adds no people: someone outside it is named but not notified, and the
+  composer says so.
   Mentioning a team mentions each member. Pasted `@handles` become mention chips
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending
@@ -257,7 +265,10 @@ if that desktop app is up and running.
 - **Create one** from **Agents → New agent**: pick a harness, a model and
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in
-  **Settings → Agent setup → Harness defaults**.
+  **Settings → Agent setup → Harness defaults**. For a pixel avatar drawn from
+  the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
+  plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
+  The avatar is saved as an ordinary image, so later renames don't change it.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from a chat with your local agent.
@@ -297,6 +308,15 @@ if that desktop app is up and running.
 - Each harness reads its own variable names: Codex uses its own sign-in, not
   `OPENAI_API_KEY`, and a credential under a different name can still outrank
   the one an agent's list sets.
+- **Cyber access.** A Goose agent on an OpenAI key enrolled in Daybreak sets
+  `OPENAI_DAYBREAK=true` in its environment variables, then uses **Restart
+  agent**. Goose picks the right access program from the model. Models the
+  picker doesn't list, such as `gpt-6-cyber`, go in **Custom model**. **Test
+  connection** runs without the agent's own variables, so it doesn't check
+  Daybreak. Anthropic's Cyber Verification Program needs no variable: access
+  goes with the account or workspace (OAuth sign-in, or a credential from a
+  workspace with access). Goose agents on a direct Anthropic API key will need
+  Goose support for short-lived credentials after 2026-12-15.
 - **Instructions** change how an agent behaves. They don't give it new tools,
   accounts or permissions.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
@@ -455,6 +475,22 @@ this PR." The agent's **Attention** tab lists what it's following, and you can
 pause or delete each item there. Every wake-up costs model tokens.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
+
+## Smart routing
+
+Smart routing is a bundled plugin, off by default. Turn it on in **Settings →
+Plugins → Manage plugins**. It routes only while a decisions provider is set up
+under **Settings → Buzz → Decisions API** (such as Builderlab with decisions or
+a TypeSafe key); **Settings → Plugins → Smart routing** shows whether it is
+routing or waiting for a provider.
+
+When you send an untagged message in a channel, Smart routing can pick one of
+your running local agents in that channel and deliver your message to it
+without editing what you sent, marked by an arrow and the agent's avatar beside
+the timestamp. For top-level messages (tagged or untagged), it also decides
+whether the reply goes at the top level or in a thread; replies inside a thread
+stay in that thread. Open **⋯ → Smart routing** on a routed message to inspect
+the decision; agents can read recent decisions with `smart_routing_log`.
 
 ## Connecting other tools
 
