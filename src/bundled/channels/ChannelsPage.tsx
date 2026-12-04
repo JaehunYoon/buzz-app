@@ -1615,7 +1615,7 @@ function ChannelWorkspace({
       ),
     extensions,
     leadingIds: settings ? ["settings"] : [],
-    threadId: routedThread?.messageId,
+    threadId: routedThread?.rootId,
     mainPane: !solo,
     // Side thread tabs leave during an image or video review; this is what
     // hands the thread draft back from the viewer. The viewer's comment

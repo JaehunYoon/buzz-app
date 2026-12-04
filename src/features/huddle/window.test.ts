@@ -39,6 +39,8 @@ function harness() {
       };
     },
     canJoin: () => true,
+    joinTranscription: async () => undefined,
+    autoInvite: () => [],
     join: async () => {},
     start: async () => {},
     mute: vi.fn(),

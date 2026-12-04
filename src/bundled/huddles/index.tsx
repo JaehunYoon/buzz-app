@@ -120,6 +120,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerChatMenu((props) => (
     <SoloHuddleMenu
       {...props}
+      agents={ctx.agents}
       relay={ctx.relay}
       huddles={huddles}
       showWindow={companion.open}
@@ -129,15 +130,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "thread-huddle",
     title: "Start a huddle in thread",
     placement: "menu",
-    matches: (message, session) =>
-      !!message.threadRootId ||
-      (!message.huddle &&
+    matches: (message, session) => {
+      const type = session.channels.get?.(message.channelId)?.channelType;
+      return (
+        !message.huddle &&
         !message.membership &&
         /^[0-9a-f]{64}$/.test(message.id) &&
-        session.channels.get?.(message.channelId)?.channelType !== "solo"),
+        (type === "stream" ||
+          type === "forum" ||
+          (type === "dm" && !!message.threadRootId))
+      );
+    },
     component: ({ session, message, close }) => (
       <SoloHuddleMenu
         session={session}
+        agents={ctx.agents}
         channelId={message.channelId}
         root={message.threadRootId ?? message.id}
         onActivate={close}

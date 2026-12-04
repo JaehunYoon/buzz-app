@@ -336,6 +336,28 @@ it("direct start joins the newest discovered room, or creates one if none exists
     await h.dispose();
   }
 });
+it("does not connect to a discovered Huddle when Start confirmed a transcription choice", async () => {
+  const h = harness();
+  h.read.mockResolvedValueOnce([
+    signed(keypair(), {
+      kind: 48100,
+      tags: [["h", destination.channelId]],
+      created_at: Math.floor(Date.now() / 1000),
+      content: JSON.stringify({
+        ephemeral_channel_id: "00000000-0000-4000-8000-000000000002",
+      }),
+    }),
+  ]);
+  try {
+    await h.service.start({ ...destination, transcription: "off" });
+    expect(h.service.snapshot()).toMatchObject({ phase: "error" });
+    expect(h.openAudio).not.toHaveBeenCalled();
+    expect(h.bridge.open).not.toHaveBeenCalled();
+  } finally {
+    await h.dispose();
+  }
+});
+
 it("cancelling during discovery prevents microphone and native call creation", async () => {
   const h = harness();
   const reading = deferred<[]>();
@@ -1248,7 +1270,10 @@ it.each([
       speechProvider.service,
     );
     try {
-      await h.service.join(destination, room);
+      await h.service.join(destination, room, {
+        mode: "origin",
+        destination: transcript,
+      });
       h.receive({
         type: "connected",
         room,
@@ -1291,7 +1316,13 @@ it.each([
   },
 );
 
-it.each(["room", "off", "unavailable"] as const)(
+it.each([
+  "room",
+  "off",
+  "unavailable",
+  "no consent",
+  "changed destination",
+] as const)(
   "applies the persisted %s transcription choice when joining",
   async (mode) => {
     const room = "00000000-0000-4000-8000-000000000002";
@@ -1310,7 +1341,11 @@ it.each(["room", "off", "unavailable"] as const)(
           huddle: true,
           parentChannelId: destination.channelId,
           huddleTranscript: origin,
-          ...(mode !== "unavailable" && { huddleTranscription: mode }),
+          ...((mode === "off" ||
+            mode === "room" ||
+            mode === "changed destination") && {
+            huddleTranscription: mode === "off" ? "off" : "room",
+          }),
           members: [destination.viewer],
         },
       ],
@@ -1318,7 +1353,16 @@ it.each(["room", "off", "unavailable"] as const)(
       speechProvider.service,
     );
     try {
-      await h.service.join(destination, room);
+      await h.service.join(
+        destination,
+        room,
+        mode === "no consent" || mode === "off"
+          ? undefined
+          : {
+              mode: mode === "room" ? "room" : "origin",
+              destination: mode === "room" ? { channelId: room } : origin,
+            },
+      );
       h.receive({
         type: "connected",
         room,
@@ -1345,7 +1389,7 @@ it.each(["room", "off", "unavailable"] as const)(
           ),
         );
       } else {
-        if (mode === "off")
+        if (mode !== "unavailable")
           expect(speechProvider.listen).not.toHaveBeenCalled();
         else
           expect(h.service.snapshot()).toMatchObject({

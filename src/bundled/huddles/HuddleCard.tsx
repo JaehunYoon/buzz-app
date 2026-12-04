@@ -6,6 +6,7 @@ import { huddleLifecycle } from "../../features/huddle/lifecycle";
 import { HeadphonesIcon, PhoneEndIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useRelayConnection } from "../../features/relay/react";
+import { useHuddleJoin } from "./HuddleJoinDialog";
 import { HuddleAvatarStack } from "./HuddleAvatarStack";
 import styles from "./HuddleCard.module.css";
 
@@ -55,6 +56,7 @@ export function HuddleCard({
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   const room = message.huddle?.room ?? "";
+  const join = useHuddleJoin(huddles, `${connection.scope}:${room}`);
   const current =
     call.room === room &&
     call.destination?.scope === connection.scope &&
@@ -166,7 +168,7 @@ export function HuddleCard({
                 return;
               }
               if (!parent || !connection.viewer || !connection.scope) return;
-              void huddles.join(
+              join.ask(
                 {
                   scope: connection.scope,
                   viewer: connection.viewer,
@@ -175,22 +177,28 @@ export function HuddleCard({
                   channelName: parent.name,
                 },
                 room,
+                () =>
+                  relay.snapshot().scope === connection.scope &&
+                  huddles.canJoin(connection.scope ?? "", room),
               );
             }}
           >
             {current ? "Open" : "Join"}
           </Button>
         )}
-        {finished && open && !message.huddle?.threaded && (
-          <Button
-            size="sm"
-            variant="subtle"
-            onClick={() => open(huddleTarget(message.channelId, room))}
-          >
-            View
-          </Button>
-        )}
+        {finished &&
+          open &&
+          !(message.huddle?.threaded && history.transcriptsInOrigin) && (
+            <Button
+              size="sm"
+              variant="subtle"
+              onClick={() => open(huddleTarget(message.channelId, room))}
+            >
+              View
+            </Button>
+          )}
       </div>
+      {active && join.dialog}
     </section>
   );
 }
