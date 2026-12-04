@@ -590,14 +590,14 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
         }
         crate::claude_review_credential::grant(
             &mut command,
-            crate::claude_review_credential::Launch {
-                bundled: revision == "bundled",
-                protected_claude: claude_hooks,
-                agent: agent_credential == Some(true) || protected_agent.is_some() || mcp.is_some(),
-                config_home: environment
-                    .get("CLAUDE_CONFIG_DIR")
-                    .and_then(Option::as_deref),
-            },
+            claude_review_launch(
+                &revision,
+                claude_hooks,
+                agent_credential,
+                protected_agent.as_ref(),
+                mcp.as_ref(),
+                &environment,
+            ),
         )
         .await?;
     } else {
@@ -1060,6 +1060,24 @@ fn runs_protected_claude(plugin: &str, process_id: &str, protected: bool) -> boo
             process_id,
             "claude-protected-arm64" | "claude-protected-x64"
         )
+}
+
+fn claude_review_launch<'a>(
+    revision: &str,
+    claude_hooks: bool,
+    agent_credential: Option<bool>,
+    protected_agent: Option<&ProtectedAgent>,
+    mcp: Option<&ProcessMcpConnection>,
+    environment: &'a HashMap<String, Option<String>>,
+) -> crate::claude_review_credential::Launch<'a> {
+    crate::claude_review_credential::Launch {
+        bundled: revision == "bundled",
+        protected_claude: claude_hooks,
+        agent: agent_credential == Some(true) || protected_agent.is_some() || mcp.is_some(),
+        config_home: environment
+            .get("CLAUDE_CONFIG_DIR")
+            .and_then(Option::as_deref),
+    }
 }
 
 /// A host command's artifact, verified where it is installed, as an

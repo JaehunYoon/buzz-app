@@ -24,6 +24,7 @@ export class DistributorClaudeAuth {
     private readonly spawn: Spawn | undefined,
     private readonly native: Pick<ClaudeNative, "reviewHome"> | undefined,
   ) {
+    this.eligible = spawn ? undefined : false;
     this.signIn = (run) =>
       policy.signIn((args, label) => run("claude", args, label));
   }
@@ -52,17 +53,22 @@ export class DistributorClaudeAuth {
     const spawn = this.spawn;
     if (!spawn) return Promise.resolve(undefined);
     this.eligible = undefined;
-    const probe = readClaudeAuthStatus(spawn).then((status) => {
-      const connection = this.policy.connection(status);
-      if (this.probe === probe) {
-        const eligible = !!connection;
-        const changed =
-          this.lastAnswer !== undefined && this.lastAnswer !== eligible;
-        this.eligible = this.lastAnswer = eligible;
-        if (changed) for (const listener of this.listeners) listener();
-      }
-      return connection;
-    });
+    const probe = readClaudeAuthStatus(spawn)
+      .then((status) => {
+        const connection = this.policy.connection(status);
+        if (this.probe === probe) {
+          const eligible = !!connection;
+          const changed =
+            this.lastAnswer !== undefined && this.lastAnswer !== eligible;
+          this.eligible = this.lastAnswer = eligible;
+          if (changed) for (const listener of this.listeners) listener();
+        }
+        return connection;
+      })
+      .catch((error: unknown) => {
+        if (this.probe === probe) this.probe = undefined;
+        throw error;
+      });
     this.probe = probe;
     return probe;
   }
@@ -76,10 +82,8 @@ export class DistributorClaudeAuth {
       probe = this.probe;
       await probe.catch(unknown);
     }
-    if (this.eligible === undefined) {
-      if (this.probe === probe) this.probe = undefined;
+    if (this.eligible === undefined)
       throw new Error("Claude couldn't say whether it is set up");
-    }
     return this.eligible;
   }
 

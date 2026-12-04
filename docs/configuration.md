@@ -51,19 +51,42 @@ longer read. Remove them.
 ## Claude sign-in module
 
 A distributor can supply a sign-in policy for the bundled Claude plugin.
-Set `BUZZ_BUILD_CLAUDE_AUTH_MODULE` to an absolute path or a path relative to the
-app checkout. Pass the same value to Vite and Cargo when you build the desktop
-app. Omit the setting or use an empty value for Buzz's normal API-key setup.
+Set `BUZZ_BUILD_CLAUDE_AUTH_MODULE` to the path of a TypeScript or TSX module.
+Use an absolute path for a module in a separate release checkout, or a path
+relative to the app checkout. Omit the setting or use an empty value for Buzz's
+normal API-key setup.
+
+From the app checkout, with the app's dependencies installed:
+
+```sh
+export BUZZ_BUILD_CLAUDE_AUTH_MODULE=/path/to/release-checkout/claude-auth.tsx
+./bin/pnpm build
+```
+
+`pnpm build` typechecks the selected module and builds the production client.
+Keep the variable exported when you run `pnpm tauri build`, so its frontend
+build and Cargo use the same setting. Buzz supplies React, React DOM, and their
+types to a module in another checkout. Resolve other dependencies from that
+module's own checkout.
 
 The module is trusted build input. Its code ships in the frontend, so keep
-credentials and other secrets out of it. Export a named `claudeAuthV1` object
-that satisfies [`ClaudeAuthPolicyV1`](../src/bundled/claude-code/auth-contract.ts).
-See the [synthetic example](../tests/fixtures/claude-auth/policy.tsx) for a
-complete module. Buzz checks the managed CLI's sign-in status, runs the
+credentials and other secrets out of it. Import the type
+[`ClaudeAuthPolicyV1`](../src/bundled/claude-code/auth-contract.ts) from
+`#buzz-claude-auth-contract` with `import type`. Export a named `claudeAuthV1`
+object that satisfies that type. See the
+[synthetic example](../tests/fixtures/claude-auth/policy.tsx).
+Buzz checks the managed CLI's sign-in status, runs the
 selected sign-in steps, and owns setup state and protected agent admission.
 The module interprets the status result and supplies its sign-in surfaces.
 Throw when the CLI cannot report its state. Buzz keeps protected admission
 unknown until a valid status result arrives.
+
+In `SignIn`, render the start button for the idle `compact` variant. The
+`full` variant is the default. Full and dialog surfaces provide their own
+start and dismiss controls. Subscribe to `controls.subscribe` and read
+`controls.signingIn()` to show any code entry while sign-in runs. Provide
+inline cancel in compact mode. Pass code to `controls.answer` and cancel
+through `controls.cancel`.
 
 Only a configured macOS build can save a separate review OAuth credential.
 The module submits it through `saveReviewCredential`. Buzz keeps one private

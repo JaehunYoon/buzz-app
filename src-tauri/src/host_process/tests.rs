@@ -641,6 +641,67 @@ fn only_the_protected_claude_cli_gets_the_hook_guard() {
 }
 
 #[test]
+fn claude_review_credential_is_classified_from_the_host_launch() {
+    let home = Path::new("/example/claude-review");
+    let environment = HashMap::from([(
+        "CLAUDE_CONFIG_DIR".into(),
+        Some(home.to_str().unwrap().into()),
+    )]);
+    let empty = HashMap::new();
+    let agent = ProtectedAgent {
+        pubkey: "example".into(),
+        relay: "wss://example.org".into(),
+    };
+    let mcp = ProcessMcpConnection {
+        url: "https://example.org/mcp".into(),
+        headers: vec![],
+    };
+    let plugin = "buzz.claude-code";
+    let hooks = runs_protected_claude(plugin, "claude-protected-arm64", true);
+    let other_process = runs_protected_claude(plugin, "read-protected", true);
+    let unprotected = runs_protected_claude(plugin, "claude-protected-arm64", false);
+
+    let classify = |revision, guard, credential, owner, mcp, environment| {
+        claude_review_launch(revision, guard, credential, owner, mcp, environment).check(home)
+    };
+    assert!(classify("bundled", hooks, None, None, None, &environment).is_ok());
+    assert!(classify("bundled", hooks, Some(false), None, None, &environment).is_ok());
+
+    for (label, result) in [
+        (
+            "other revision",
+            classify("example", hooks, None, None, None, &environment),
+        ),
+        (
+            "other process",
+            classify("bundled", other_process, None, None, None, &environment),
+        ),
+        (
+            "unprotected",
+            classify("bundled", unprotected, None, None, None, &environment),
+        ),
+        (
+            "pending agent",
+            classify("bundled", hooks, Some(true), None, None, &environment),
+        ),
+        (
+            "protected agent",
+            classify("bundled", hooks, None, Some(&agent), None, &environment),
+        ),
+        (
+            "agent MCP",
+            classify("bundled", hooks, None, None, Some(&mcp), &environment),
+        ),
+        (
+            "no review home",
+            classify("bundled", hooks, None, None, None, &empty),
+        ),
+    ] {
+        assert!(result.is_err(), "{label}");
+    }
+}
+
+#[test]
 fn protected_launch_refuses_path_programs_and_preserves_bundled_resolution() {
     let store = tempfile::tempdir().unwrap();
     let mut process: HostProcess =

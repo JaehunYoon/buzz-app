@@ -12,6 +12,7 @@ export {
   refusedByBuzz,
   SignedIn,
   SignIn,
+  SignIn as StandaloneSignIn,
 } from "./auth";
 
 export function createClaudeAuth(

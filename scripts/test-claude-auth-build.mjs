@@ -1,17 +1,70 @@
-// Exercise the packager's Vite aliases and load the emitted module.
-import { mkdtemp, rm } from "node:fs/promises";
+// Exercise the same typecheck and production frontend build as the packager.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { build } from "vite";
+import { stripVTControlCharacters } from "node:util";
 
-const outDir = await mkdtemp("node_modules/.claude-auth-test-");
+const root = await mkdtemp(join(tmpdir(), "buzz-claude-auth-"));
 try {
-  process.env.BUZZ_BUILD_CLAUDE_AUTH_MODULE =
-    "tests/fixtures/claude-auth/policy.tsx";
-  await build({
-    build: { ssr: "tests/fixtures/claude-auth/build-probe.tsx", outDir },
+  const release = join(root, "release checkout");
+  await mkdir(release);
+  const policy = join(release, "policy.tsx");
+  await copyFile("tests/fixtures/claude-auth/policy.tsx", policy);
+  const outDir = join(root, "client");
+  const env = { ...process.env, BUZZ_BUILD_CLAUDE_AUTH_MODULE: policy };
+  const build = spawnSync("./bin/pnpm", ["build", "--outDir", outDir], {
+    env,
+    stdio: "inherit",
   });
-  await import(pathToFileURL(join(outDir, "build-probe.js")).href);
+  assert.ifError(build.error);
+  assert.equal(build.status, 0, "The external policy must build in the client");
+
+  const assets = join(outDir, "assets");
+  const scripts = (await readdir(assets)).filter((file) =>
+    file.endsWith(".js"),
+  );
+  const output = await Promise.all(
+    scripts.map((file) => readFile(join(assets, file), "utf8")),
+  );
+  assert.ok(
+    output.some((script) => script.includes("Connect an Example account")),
+  );
+  assert.ok(
+    output.every((script) => !script.includes("buzz-claude-auth:api-key")),
+  );
+
+  // Vite can transpile this file. The packager must still reject its export.
+  await writeFile(
+    policy,
+    "export const claudeAuthV1 = { attentionLabel: 123 };\n",
+  );
+  const invalid = spawnSync("./bin/pnpm", ["typecheck"], {
+    env,
+    encoding: "utf8",
+  });
+  assert.ifError(invalid.error);
+  assert.notEqual(
+    invalid.status,
+    0,
+    "An incompatible policy must fail typecheck",
+  );
+  assert.match(
+    stripVTControlCharacters(invalid.stdout + invalid.stderr),
+    /auth-selection\.tsx.*error TS\d+:/,
+  );
+  console.log(
+    "External Claude policy built, and an incompatible export was rejected.",
+  );
 } finally {
-  await rm(outDir, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 }

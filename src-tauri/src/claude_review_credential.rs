@@ -53,7 +53,7 @@ pub(crate) struct Launch<'a> {
 }
 
 impl Launch<'_> {
-    fn check(&self, home: &Path) -> Result<(), String> {
+    pub(super) fn check(&self, home: &Path) -> Result<(), String> {
         if self.bundled
             && self.protected_claude
             && !self.agent
@@ -204,7 +204,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exchanges_the_one_line_file_with_older_builds_and_only_grants_it_to_reviews() {
+    async fn exchanges_the_one_line_file_with_older_builds() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join(HOME);
         fs::create_dir(&home).unwrap();
@@ -221,27 +221,6 @@ mod tests {
             config_home: home.to_str(),
         };
         let mut command = tokio::process::Command::new("claude");
-        for refused in [
-            Launch {
-                bundled: false,
-                ..review
-            },
-            Launch {
-                protected_claude: false,
-                ..review
-            },
-            Launch {
-                agent: true,
-                ..review
-            },
-            Launch {
-                config_home: root.path().to_str(),
-                ..review
-            },
-        ] {
-            assert!(grant_at(&mut command, refused, home.clone()).await.is_err());
-        }
-        assert!(!command.as_std().get_envs().any(|(name, _)| name == ENV));
         grant_at(&mut command, review, home.clone()).await.unwrap();
         assert!(command.as_std().get_envs().any(|(name, value)| {
             name == ENV && value.and_then(std::ffi::OsStr::to_str) == Some("sk-ant-example-old")

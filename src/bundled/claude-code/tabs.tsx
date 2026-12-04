@@ -88,7 +88,13 @@ import {
   type SavedConversation,
   modelName as resolvedModelName,
 } from "./runtime";
-import { Missing, PROTECTED_NEEDS, SignedIn, SignIn } from "#buzz-claude-auth";
+import {
+  Missing,
+  PROTECTED_NEEDS,
+  SignedIn,
+  SignIn,
+  StandaloneSignIn,
+} from "#buzz-claude-auth";
 import type { ClaudeModel } from "./claude";
 import type { ClaudeSetup } from "./setup";
 import type { ClaudeDefaults } from "./defaults";
@@ -1634,7 +1640,7 @@ export function createTabs({
               <p role="status" className="m-0 text-body-sm">
                 {PROTECTED_NEEDS}
               </p>
-              <SignIn setup={setup} disabled={saving} />
+              <StandaloneSignIn setup={setup} disabled={saving} />
             </div>
           )}
         {settingsSection !== "runtime" && (

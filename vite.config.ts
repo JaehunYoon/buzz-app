@@ -230,6 +230,8 @@ export default defineConfig(async ({ command, mode }) => {
   return {
     plugins,
     resolve: {
+      // JSX in a distributor checkout needs the app's React and JSX runtime.
+      dedupe: authModule ? ["react", "react-dom"] : [],
       alias: [
         ...(authModule
           ? [

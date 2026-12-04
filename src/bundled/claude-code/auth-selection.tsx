@@ -1,11 +1,13 @@
-import { claudeAuthV1 as policy } from "#buzz-claude-auth-policy";
+import { claudeAuthV1 } from "#buzz-claude-auth-policy";
 import type { ComponentProps } from "react";
 import type * as stock from "./auth";
-import type { ClaudeAuthControlsV1 } from "./auth-contract";
+import type { ClaudeAuthControlsV1, ClaudeAuthPolicyV1 } from "./auth-contract";
 import { DistributorClaudeAuth } from "./auth-distributor";
 import type { Spawn } from "./claude";
 import type { ClaudeNative } from "./native";
 import type { ClaudeSetup } from "./setup";
+
+const policy: ClaudeAuthPolicyV1 = claudeAuthV1;
 
 export const leadsHarnesses = policy.leadsHarnesses ?? false;
 export const PROTECTED_NEEDS = policy.protectedNeeds;
@@ -40,6 +42,10 @@ export const SignIn = ({
   ...props
 }: ComponentProps<typeof stock.SignIn>) => (
   <policy.SignIn controls={controls(setup)} {...props} />
+);
+
+export const StandaloneSignIn = (props: ComponentProps<typeof SignIn>) => (
+  <SignIn {...props} variant="compact" />
 );
 
 export const SignedIn = ({

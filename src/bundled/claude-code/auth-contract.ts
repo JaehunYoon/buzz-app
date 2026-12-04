@@ -15,6 +15,9 @@ export type ClaudeSignInPropsV1 = Readonly<{
   controls: ClaudeAuthControlsV1;
   disabled?: boolean | undefined;
   readOnly?: boolean | undefined;
+  /** Compact provides the idle start button and inline cancel. Full (the
+   * default) and dialog share the host's start and dismiss controls. Show
+   * any inputs the CLI needs while controls.signingIn() is true. */
   variant?: "full" | "compact" | "dialog" | undefined;
   onSaved?: (() => void) | undefined;
   active?: (() => boolean) | undefined;
