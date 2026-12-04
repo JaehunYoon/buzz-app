@@ -3745,6 +3745,28 @@ it("offers a Solo ask for one agent tagged twice, and asks it once", async () =>
   expect(asked?.content).toContain("are we on Thursday?");
 });
 
+it("offers the Solo ask for a pasted handle of the viewer's Viewing-only agent", async () => {
+  const w = await mountViewingOnlyHoney();
+  pasteText(w.h.input(), "@Honey are we on Thursday?");
+  // The pasted handle becomes Honey's mention chip, so the send sees Honey.
+  await waitFor(() =>
+    expect(w.h.input().querySelectorAll(".inline-chip")).toHaveLength(1),
+  );
+  fireEvent.click(w.h.send());
+  await w.choose();
+  await waitFor(() =>
+    expect(
+      w.h.sign.mock.calls.filter(([event]) => event.kind === 9),
+    ).toHaveLength(1),
+  );
+  const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags.filter(([name]) => name === "p")).toEqual([
+    ["p", w.honey.pubkey],
+  ]);
+  expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+  expect(asked?.content).toContain("are we on Thursday?");
+});
+
 it("shows no 'Asked' until the Solo chat's question itself is delivered", async () => {
   const delivery = deferred<void>();
   const w = await mountViewingOnlyHoney({
