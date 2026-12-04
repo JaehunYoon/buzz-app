@@ -855,21 +855,6 @@ html[data-keyboard-navigation]
     --dialog-top: calc(var(--size-topbar) - var(--space-1));
     transform-origin: top center;
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .buzz-dialog[data-reveal-on-open] {
-      animation: buzz-dialog-reveal 220ms var(--easing-enter);
-    }
-  }
-  @keyframes buzz-dialog-reveal {
-    from {
-      clip-path: inset(
-        0 0 max(0px, calc(100% - 3.5rem)) round var(--radius-panel)
-      );
-    }
-    to {
-      clip-path: inset(0 round var(--radius-panel));
-    }
-  }
   .buzz-dialog[data-placement="topbar"][data-motion="default"]:is(
     [data-starting-style],
     [data-ending-style]

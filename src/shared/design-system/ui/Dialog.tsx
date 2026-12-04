@@ -67,7 +67,6 @@ export type DialogProps = {
   size?: "compact" | "default" | "wide" | "expanded";
   /** Keep frequent surfaces such as search palettes immediate. */
   motion?: "default" | "none";
-  revealOnOpen?: boolean;
   /** An addressable dialog: its own navigation visit, so Back closes it. */
   visit?: boolean;
   /** A pending operation can prevent all user dismissal paths. */
@@ -105,7 +104,6 @@ export function Dialog({
   visit = false,
   preventClose = false,
   motion = "default",
-  revealOnOpen = false,
   height = "content",
   bodyLayout = "flow",
   initialFocus,
@@ -289,7 +287,6 @@ export function Dialog({
           className="buzz-dialog gap-0"
           data-placement={placement}
           data-presentation={presentation}
-          data-reveal-on-open={revealOnOpen || undefined}
           data-height={height}
           data-body-layout={bodyLayout}
           data-stepped={step ? "" : undefined}

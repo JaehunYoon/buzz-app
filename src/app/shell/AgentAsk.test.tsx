@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -8,10 +8,8 @@ import { readyAgentChoices } from "../../features/agents/test-fakes";
 import type { MessageComposerProps } from "../../features/messages/MessageComposer";
 import type { Navigation } from "../../features/navigation/controller";
 import type { RelaySession } from "../../features/relay/session";
-import {
-  askWorkspaceId,
-  openAskChatEvent,
-} from "../../features/solo/ask-workspace";
+import { askWorkspaceId } from "../../features/solo/ask-workspace";
+import { registerAskSidePane } from "../../features/solo/ask-side-pane";
 import type { SoloDraft } from "../../features/solo/SoloDraft";
 import { AgentAsk } from "./AgentAsk";
 
@@ -162,34 +160,23 @@ it("switches between recent chats and agents in the same panel", async () => {
   expect(screen.getByRole("button", { name: "Second chat" })).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "Second chat" }));
-  await user.click(
-    screen.getByRole("button", { name: "Move chat to workspace" }),
-  );
+  await user.click(screen.getByRole("button", { name: "Chat actions" }));
   expect(navigation.open).not.toHaveBeenCalled();
-  expect(await screen.findByText("Move to workspace")).toBeVisible();
+  expect(
+    await screen.findByRole("menuitem", { name: "Copy link" }),
+  ).toBeVisible();
+  const move = screen.getByRole("menuitem", { name: "Move to workspace" });
+  move.focus();
+  await user.keyboard("{ArrowRight}");
 
   await user.click(screen.getByRole("menuitem", { name: "Project workspace" }));
   expect(assign).toHaveBeenCalledWith("second-chat", "workspace");
   expect(navigation.open).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ kind: "conversation", channelId: "second-chat" }),
   );
-  expect(
-    screen.queryByRole("button", { name: "Move chat to workspace" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Chat actions" })).toBeNull();
 
-  fireEvent(
-    window,
-    new CustomEvent(openAskChatEvent, {
-      detail: {
-        scope: session.scope,
-        channelId: "second-chat",
-        workspaceId: askWorkspaceId(second.pubkey),
-      },
-    }),
-  );
-  expect(screen.getByText("Hello from the session")).toBeVisible();
-
-  await user.click(screen.getByRole("button", { name: "Back to Ask" }));
+  await user.click(screen.getByRole("button", { name: "Ask an agent" }));
   await user.click(screen.getByRole("button", { name: "Start Ask chat" }));
   expect(screen.getByRole("dialog", { name: "Ask an agent" })).toHaveAttribute(
     "aria-modal",
@@ -197,4 +184,35 @@ it("switches between recent chats and agents in the same panel", async () => {
   );
   expect(screen.getByRole("button", { name: "Back to Ask" })).toBeVisible();
   expect(navigation.open).toHaveBeenCalledTimes(1);
+
+  await user.click(screen.getByRole("button", { name: "Back to Ask" }));
+  await user.click(screen.getByRole("button", { name: "Second chat" }));
+
+  await user.click(screen.getByRole("button", { name: "Chat actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+  expect(await navigator.clipboard.readText()).toBe(
+    "buzz://channel/second-chat",
+  );
+  await user.click(screen.getByRole("button", { name: "Chat actions" }));
+  await screen.findByRole("menuitem", { name: "Copy link" });
+  const sideAction = screen.queryByRole("menuitem", {
+    name: "Open chat in side panel",
+  });
+  expect(sideAction).toBeNull();
+
+  const open = vi.fn(() => true);
+  let unregister: (() => void) | undefined;
+  act(() => {
+    unregister = registerAskSidePane(session, {
+      canOpen: (channelId) => channelId === "second-chat",
+      open,
+    });
+  });
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Open chat in side panel" }),
+  );
+  expect(open).toHaveBeenCalledExactlyOnceWith("second-chat");
+  expect(navigation.open).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull();
+  act(() => unregister?.());
 });

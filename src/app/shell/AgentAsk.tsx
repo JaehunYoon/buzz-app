@@ -1,3 +1,8 @@
+import { useChannelNavigation } from "../../features/channel-navigation/ChannelNavigationState";
+import {
+  askSidePane,
+  subscribeAskSidePane,
+} from "../../features/solo/ask-side-pane";
 import {
   AnimatePresence,
   motion,
@@ -17,7 +22,10 @@ import {
 } from "react";
 import { canMessageAgent } from "../../features/agents/choices";
 import { useAgentChoices } from "../../features/agents/use-choices";
-import { conversationTarget } from "../../features/channel-navigation/routes";
+import {
+  conversationTarget,
+  matchesConversation,
+} from "../../features/channel-navigation/routes";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import {
   carriesLinkDrag,
@@ -37,11 +45,7 @@ import {
 } from "../../features/relay/react";
 import { splitPartition } from "../../features/relay/partition";
 import type { RelaySession } from "../../features/relay/session";
-import {
-  askWorkspaceId,
-  openAskChatEvent,
-  type OpenAskChatDetail,
-} from "../../features/solo/ask-workspace";
+import { askWorkspaceId } from "../../features/solo/ask-workspace";
 import { useSavedAgentState } from "../../features/solo/default-agent";
 import { SoloDraft } from "../../features/solo/SoloDraft";
 import { compareRecent } from "../../bundled/channels/sidebar-sections";
@@ -72,6 +76,7 @@ export function AgentAsk({
   extensions?: ConversationExtensions | undefined;
 }) {
   const { scope } = session;
+  const handoff = useChannelNavigation();
   const choices = useAgentChoices(session, true, true);
   const agents = choices.selectable.filter(canMessageAgent);
   const saved = useSavedAgentState(session, scope);
@@ -88,36 +93,10 @@ export function AgentAsk({
   const reduceMotion = useReducedMotion();
   const [conversation, setConversation] = useState<{
     channel: ChannelSummary;
-    fromFullChat?: boolean;
     firstSend?: boolean | undefined;
     agent: { pubkey: string; name: string };
   }>();
   const channelList = useChannelList(session.channels);
-  useEffect(() => {
-    const onOpenAskChat = (event: Event) => {
-      const detail = (event as CustomEvent<OpenAskChatDetail>).detail;
-      if (detail.scope !== scope) return;
-      const channel = channelList.channels.find(
-        ({ id }) => id === detail.channelId,
-      );
-      const agent = choices.selectable.find(
-        (choice) =>
-          canMessageAgent(choice) &&
-          askWorkspaceId(choice.pubkey) === detail.workspaceId,
-      );
-      if (!channel || !agent) return;
-      openingChat.current = false;
-      setChoosingAgent(false);
-      setConversation({
-        channel,
-        fromFullChat: true,
-        agent: { pubkey: agent.pubkey, name: agent.managedName ?? agent.name },
-      });
-      setOpen(true);
-    };
-    window.addEventListener(openAskChatEvent, onOpenAskChat);
-    return () => window.removeEventListener(openAskChatEvent, onOpenAskChat);
-  }, [channelList.channels, choices.selectable, scope]);
   const [choosingAgent, setChoosingAgent] = useState(false);
   const agentOptionsId = useId();
   const agentPicker = useRef<HTMLButtonElement>(null);
@@ -149,11 +128,21 @@ export function AgentAsk({
     return () => observer.disconnect();
   }, [open, reduceMotion, conversation, contentNode]);
   const openingChat = useRef(false);
-  const openChat = (channelId: string) => {
+  const canOpenSidePane = useSyncExternalStore(
+    subscribeAskSidePane,
+    () =>
+      !!conversation &&
+      (askSidePane(session)?.canOpen(conversation.channel.id) ?? false),
+    () => false,
+  );
+  const closeForHandoff = () => {
     openingChat.current = true;
     setOpen(false);
     setChoosingAgent(false);
     setConversation(undefined);
+  };
+  const openChat = (channelId: string) => {
+    closeForHandoff();
     void navigation.open(conversationTarget(session.scope, channelId));
   };
   return (
@@ -182,8 +171,6 @@ export function AgentAsk({
       presentation="search"
       placement="topbar"
       modal={!!conversation}
-      motion={conversation?.fromFullChat ? "none" : "default"}
-      revealOnOpen={conversation?.fromFullChat ?? false}
       trigger={
         <IconButton
           ref={trigger}
@@ -239,9 +226,7 @@ export function AgentAsk({
         <motion.div
           initial={false}
           animate={{
-            height: conversation?.fromFullChat
-              ? "auto"
-              : (panelHeight ?? "auto"),
+            height: panelHeight ?? "auto",
           }}
           transition={reduceMotion ? { duration: 0 } : askConversationSpring}
         >
@@ -298,11 +283,7 @@ export function AgentAsk({
             <motion.div
               key={conversation?.channel.id ?? "recent"}
               className="flex min-h-0 flex-col"
-              initial={
-                reduceMotion || conversation?.fromFullChat
-                  ? false
-                  : { opacity: 0.75 }
-              }
+              initial={reduceMotion ? false : { opacity: 0.75 }}
               animate={{ opacity: 1 }}
               transition={{
                 duration: reduceMotion ? 0 : 0.18,
@@ -322,6 +303,42 @@ export function AgentAsk({
                   firstSend={conversation.firstSend ?? false}
                   extensions={extensions}
                   onOpenChat={() => openChat(conversation.channel.id)}
+                  onArchive={
+                    handoff?.session === session && !handoff.lifecycleDialog
+                      ? (chat) => {
+                          closeForHandoff();
+                          handoff.openLifecycle(
+                            chat,
+                            "archive",
+                            trigger.current ?? undefined,
+                            undefined,
+                            {
+                              close() {},
+                              depart() {
+                                if (
+                                  matchesConversation(
+                                    navigation.snapshot().entry.target,
+                                    scope,
+                                    chat.id,
+                                  )
+                                )
+                                  handoff.openSuccessor.current?.(chat.id);
+                              },
+                            },
+                          );
+                        }
+                      : undefined
+                  }
+                  onOpenSidePane={
+                    canOpenSidePane
+                      ? () => {
+                          if (
+                            askSidePane(session)?.open(conversation.channel.id)
+                          )
+                            closeForHandoff();
+                        }
+                      : undefined
+                  }
                   onBack={() => setConversation(undefined)}
                   onOpenLink={(url) => {
                     const community = splitPartition(scope);
