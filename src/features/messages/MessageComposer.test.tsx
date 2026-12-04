@@ -4477,6 +4477,59 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(posted.length).toBeGreaterThan(1);
   });
 
+  it("passes a question to the next plugin when a plugin's gate throws, after ending the first one's handle, and holds it for the second", async () => {
+    const handles: string[] = [];
+    let from: RelaySession | undefined;
+    const first = {
+      ...gate(() => true),
+      id: "a",
+      key: "a/a",
+      pluginId: "a",
+      soloAsks: {
+        version: 1 as const,
+        hold: (handoff: SoloAskHandoff) => {
+          handles.push(handoff.handle);
+          throw new Error("plugin bug");
+        },
+      },
+    };
+    const second = {
+      ...gate(() => true),
+      id: "b",
+      key: "b/b",
+      pluginId: "b",
+      soloAsks: {
+        version: 1 as const,
+        hold: (handoff: SoloAskHandoff, session: RelaySession) => {
+          handles.push(handoff.handle);
+          from = session;
+          return true;
+        },
+      },
+    };
+    const w = await mountViewingOnlyHoney({
+      savedOutbox: true,
+      pluginName: (id) => ({ a: "Plugin A", b: "Plugin B" })[id],
+      gates: [first, second],
+    });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(handles).toHaveLength(2));
+    // Held by the second plugin, as the person sees it.
+    expect(
+      await screen.findByText(/waiting for Plugin B to send it/),
+    ).toBeVisible();
+    // The first plugin's handle was ended first, and releases nothing.
+    await expect(
+      releaseHeldAsk(from as RelaySession, "a", handles[0] ?? ""),
+    ).rejects.toThrow(/no longer waiting/);
+    await releaseHeldAsk(from as RelaySession, "b", handles[1] ?? "");
+    await waitFor(() =>
+      expect(
+        w.h.sign.mock.calls.filter(([event]) => event.kind === 9),
+      ).toHaveLength(1),
+    );
+  });
+
   it("puts a held question back into the draft once it has left the list for real, and never leaves it in both", async () => {
     const { w, release } = await takeAsk();
     await screen.findByText(/waiting for Team Notes to send it/);

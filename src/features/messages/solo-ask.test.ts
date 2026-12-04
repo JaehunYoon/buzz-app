@@ -5,8 +5,14 @@ import { SOLO_LABEL, SOLO_NAMED_LABEL } from "../solo/labels";
 import { ChatNotStarted } from "../relay/channel-writes";
 import { signedMessageTokenTags } from "./message-tokens";
 import type { ComposerToken } from "./composer-token";
-import { draftCoordinates } from "../../shared/view-state";
-import { keepQuestions, keptAt } from "./kept-questions";
+import { draftCoordinates, viewRevision } from "../../shared/view-state";
+import {
+  keepQuestions,
+  keptAt,
+  keptViewKey,
+  parseKept,
+  readHandle,
+} from "./kept-questions";
 import { mentionDraft } from "./mention-draft";
 import { mintHandle, releaseHeldAsk } from "./solo-ask-held";
 import {
@@ -168,6 +174,26 @@ function custody(): QuestionCustody & { calls: string[] } {
         kept.filter((entry) => entry.id !== id),
       );
       return true;
+    },
+    revoke() {
+      calls.push("revoke");
+      const saved = keepQuestions(
+        scope,
+        draftKey,
+        (kept) =>
+          kept.map((entry) =>
+            entry.id === id
+              ? { ...entry, held: undefined, pending: "page" }
+              : entry,
+          ),
+        { durable: true },
+      );
+      return (
+        saved &&
+        !parseKept(viewRevision(scope, keptViewKey(draftKey))).find(
+          (entry) => entry.id === id,
+        )?.held
+      );
     },
     hold(held) {
       calls.push("hold");
@@ -745,6 +771,120 @@ it("throws at once when a gate refuses a question for a chat that already exists
   ).toThrow("No secrets.");
   expect(f.start).toHaveBeenCalledOnce();
   expect(f.send).not.toHaveBeenCalled();
+});
+
+/** Two gates that take Solo questions, `acme.a` first. */
+const gatesOf = (
+  first: AskGateEntry["hold"],
+  second: AskGateEntry["hold"],
+): AskGate => [
+  { plugin: "acme.a", name: "Acme A", hold: first },
+  { plugin: "acme.b", name: "Acme B", hold: second },
+];
+
+it("passes a question to the next gate when a gate throws, once the throwing gate's handle has ended for good", async () => {
+  const f = fakeSession();
+  await askInSolo(f.session, ask()).ready;
+  f.send.mockClear();
+  const c = custody();
+  const handles: string[] = [];
+  let atSecond: unknown;
+  const kept = askInSolo(
+    f.session,
+    ask(),
+    gatesOf(
+      (handoff) => {
+        handles.push(handoff.handle);
+        throw new Error("plugin bug");
+      },
+      (handoff) => {
+        handles.push(handoff.handle);
+        // By now the first gate's handle is gone from storage.
+        atSecond = readHandle(scope, handles[0] ?? "");
+        return true;
+      },
+    ),
+    undefined,
+    c,
+  );
+  await expect(kept.delivery()).resolves.toEqual({ status: "held" });
+  expect(c.calls).toEqual(["keep", "hold", "revoke", "hold"]);
+  expect(atSecond).toBeNull();
+  expect(handles).toHaveLength(2);
+  expect(handles[0]).not.toBe(handles[1]);
+  // Held by the second gate only, and the first's handle releases nothing.
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+  expect(keptAt(scope, draftKey)[0]?.held).toMatchObject({
+    gate: "acme.b",
+    handle: handles[1],
+  });
+  await expect(
+    releaseHeldAsk(f.session as never, "acme.a", handles[0] ?? ""),
+  ).rejects.toThrow("no longer waiting");
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it("passes a question to the next gate when a gate throws, for a new chat too, and asks as usual when the only gate throws", async () => {
+  const f = fakeSession();
+  const second = vi.fn<AskGateEntry["hold"]>(() => false);
+  const c = custody();
+  const asked = askInSolo(
+    f.session,
+    ask({ channelId: "Legacy Room" }),
+    gatesOf(() => {
+      throw new Error("plugin bug");
+    }, second),
+    undefined,
+    c,
+  );
+  void asked.delivery().catch(() => {});
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+  // Both gates were asked, the throwing one's handle ended first, and the
+  // question then went on as any question does.
+  expect(second).toHaveBeenCalledOnce();
+  expect(c.calls).toEqual(["keep", "hold", "revoke", "hold", "claim"]);
+  expect(keptAt(scope, draftKey)).toEqual([]);
+});
+
+it("stops, and keeps the question held and recoverable, when a throwing gate's handle can't be ended on this device", async () => {
+  const f = fakeSession();
+  await askInSolo(f.session, ask()).ready;
+  const c = custody();
+  const later = vi.fn<AskGateEntry["hold"]>(() => true);
+  let handle = "";
+  const kept = askInSolo(
+    f.session,
+    ask(),
+    gatesOf((handoff) => {
+      handle = handoff.handle;
+      // Storage stops taking changes to the kept questions.
+      const set = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (key.includes("kept-questions")) throw new Error("quota");
+        return set.call(this, key, value);
+      });
+      throw new Error("plugin bug");
+    }, later),
+    undefined,
+    c,
+  );
+  // Held, not refused: the question is still the first gate's, in its list.
+  await expect(kept.delivery()).resolves.toEqual({ status: "held" });
+  expect(later).not.toHaveBeenCalled();
+  expect(c.calls).toEqual(["keep", "hold", "revoke"]);
+  vi.restoreAllMocks();
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+  expect(keptAt(scope, draftKey)[0]?.held).toMatchObject({
+    gate: "acme.a",
+    handle,
+  });
+  // Recoverable: the person can still take it back, and its gate can still
+  // release it, from what this device saved.
+  expect(readHandle(scope, handle)).not.toBeNull();
 });
 
 type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";

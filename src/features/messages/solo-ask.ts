@@ -469,6 +469,11 @@ export type QuestionCustody = {
    * when it can't be saved: then the plugin is not asked. A later `keep` or
    * `claim` ends it, which is how a plugin that passes loses it. */
   hold(held: Omit<HeldQuestion, "handle" | "at">): HeldQuestion;
+  /** Ends a gate's hold of the question for good: the question is this page's
+   * own again, and the handle it was given is revoked, as saved on this device
+   * (not only in this page's memory). False when that can't be saved: the gate
+   * may still hold a good handle, so the question stays held by it. */
+  revoke(): boolean;
 };
 
 /** A send gate that takes Solo questions (see `SendGate.soloAsks`), in the
@@ -610,10 +615,11 @@ export function askInSolo(
   const gates = gate ?? [];
   const consult = () => {
     for (const entry of gates) {
+      if (!custody)
+        return { refuse: "This question couldn’t be saved on this device." };
+      let held: HeldQuestion;
       try {
-        if (!custody)
-          return { refuse: "This question couldn’t be saved on this device." };
-        const held = custody.hold({
+        held = custody.hold({
           gate: entry.plugin,
           gateName: entry.name,
           chat: channelId,
@@ -622,17 +628,31 @@ export function askInSolo(
           ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
           picks,
         });
-        // Only the handle: the question, its chat and its agent stay in Buzz.
-        const answer = entry.hold(Object.freeze({ handle: held.handle }));
-        if (answer === true) return true;
-        if (typeof answer === "object" && answer?.refuse?.trim())
-          return { refuse: answer.refuse };
       } catch (error) {
+        // The question couldn't be kept for it, or was taken back: nothing
+        // is shown to this gate, or to any later one.
         if (error instanceof QuestionTakenBack) throw error;
         return {
           refuse: error instanceof Error ? error.message : "Not sent.",
         };
       }
+      let answer: ReturnType<AskGateEntry["hold"]>;
+      try {
+        // Only the handle: the question, its chat and its agent stay in Buzz.
+        answer = entry.hold(Object.freeze({ handle: held.handle }));
+      } catch {
+        // A plugin that throws has not taken the question. Its handle ends
+        // first, for good, so it can never release the question later; the
+        // next gate is asked only then. When that can't be saved, the
+        // handle may still be good: the question stays held by this gate,
+        // kept and visible for the person to take back, and no later gate
+        // is asked.
+        if (!custody.revoke()) return true;
+        continue;
+      }
+      if (answer === true) return true;
+      if (typeof answer === "object" && answer?.refuse?.trim())
+        return { refuse: answer.refuse };
     }
     return undefined;
   };

@@ -4277,6 +4277,27 @@ function Composer({
                   }
                   return taken;
                 },
+                revoke() {
+                  // Written for real, or not at all: a gate that still holds
+                  // a good handle is never hidden by this page's memory.
+                  const saved = keepQuestions(
+                    scope,
+                    draftKey,
+                    (kept) =>
+                      kept.map((item) =>
+                        item.id === pendingId
+                          ? { ...item, held: undefined, pending: pageId }
+                          : item,
+                      ),
+                    { durable: true },
+                  );
+                  const stored = parseKept(
+                    viewRevision(scope, keptViewKey(draftKey)),
+                  ).find((item) => item.id === pendingId);
+                  if (!saved || stored?.held) return false;
+                  pendingIn.set(pendingId, relaySession);
+                  return true;
+                },
                 claim() {
                   // Gone from the list: put back in a draft or discarded.
                   if (!stillKept()) {
