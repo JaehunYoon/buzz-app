@@ -10351,7 +10351,31 @@ describe("a thread that keeps the base sections it started with", () => {
         tags: [["h", "unrelated"]],
       },
     );
-    f.read.mockImplementation((filters) => f.query(filters ?? []));
+    f.events.push(
+      ...Array.from({ length: 51 }, (_, index) => ({
+        id: (index + 200).toString(16).padStart(64, "0"),
+        pubkey: owner,
+        kind: 9,
+        content: "Thread reply",
+        created_at: 100 + index,
+        tags: [
+          ["h", "channel"],
+          ["e", "d".repeat(64), "", "reply"],
+        ],
+      })),
+    );
+    f.read.mockImplementation(async (filters) => {
+      const found = await f.query(filters ?? []);
+      const [filter] = filters ?? [];
+      if (!filter?.["#h"] || !filter.kinds?.includes(9)) return found;
+      return found
+        .filter(
+          (event) =>
+            !filter.top_level || !event.tags.some((tag) => tag[3] === "reply"),
+        )
+        .sort((a, b) => b.created_at - a.created_at)
+        .slice(0, filter.limit);
+    });
     let typedMessage:
       | ((message: { speaker: string; text: string }) => void)
       | undefined;
@@ -10430,6 +10454,59 @@ describe("a thread that keeps the base sections it started with", () => {
       await connection.close();
     }
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("keeps typed messages arriving during voice setup and excludes briefing duplicates", async () => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("unused");
+    const known = {
+      id: "ab".repeat(32),
+      speaker: "John",
+      text: "Already in the briefing",
+    };
+    f.events.push({
+      id: known.id,
+      kind: 9,
+      pubkey: owner,
+      content: known.text,
+      created_at: 20,
+      tags: [["h", "channel"]],
+    });
+    f.read.mockImplementation((filters) => f.query(filters ?? []));
+    let receive: ((message: typeof known) => void) | undefined;
+    vi.mocked(openVoice).mockImplementationOnce(async () => {
+      receive?.(known);
+      receive?.({
+        ...known,
+        id: "ba".repeat(32),
+        text: "Typed while connecting",
+      });
+      return { input: vi.fn(), close: vi.fn() };
+    });
+    const connection = await join(f, d, {
+      conversation: { channelId: "channel" },
+      subscribeTypedMessages(listener) {
+        receive = listener;
+        return () => {
+          receive = undefined;
+        };
+      },
+    });
+    try {
+      expect(vi.mocked(openVoice).mock.lastCall?.[8]).toContain(known.text);
+      await vi.waitFor(() => {
+        expect(
+          f.sent.filter((wire) => wire.method === "thread/realtime/appendText"),
+        ).toMatchObject([
+          {
+            params: { text: expect.stringContaining("Typed while connecting") },
+          },
+        ]);
+      });
+    } finally {
+      await connection.close();
+    }
   });
 
   it("does not carry what an old thread's saved prompt showed to its fresh replacement", async () => {
@@ -12690,6 +12767,57 @@ it.each([
     }
   },
 );
+
+it("stops a preparing typed Huddle turn without interrupting the spoken turn", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("typed request");
+  const { config } = scoped(d, "channel");
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel", root },
+  });
+  const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+  const work = vi.fn<Delivery["workingUntil"]>();
+  const preparing = deferred<void>();
+  const core = deferred<undefined>();
+  f.core.mockImplementationOnce(() => {
+    preparing.resolve();
+    return core.promise;
+  });
+  const notify = (method: string) =>
+    f.emit({
+      method,
+      params: {
+        threadId: "thread-1",
+        turn: { id: "spoken", status: "completed" },
+      },
+    });
+  try {
+    await f.runtime.run({ ...d, config, interruptible, workingUntil: work });
+    await preparing.promise;
+    notify("turn/started");
+    await interruptible.mock.lastCall?.[0]();
+    let outcome: unknown;
+    void work.mock.lastCall?.[0].then((value) => {
+      outcome = value;
+    });
+    await vi.waitFor(() =>
+      expect(outcome).toEqual({ ok: true, stopped: true }),
+    );
+    expect(f.sent.some((wire) => wire.method === "turn/interrupt")).toBe(false);
+    core.resolve(undefined);
+    notify("turn/completed");
+    await connection.close();
+    expect(f.starts()).toHaveLength(0);
+    expect(f.publish).not.toHaveBeenCalled();
+  } finally {
+    core.resolve(undefined);
+    notify("turn/completed");
+    f.runtime.dispose();
+    await connection.close();
+  }
+});
 
 it("rejects Huddle speech before dispatching a preparing community turn", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});

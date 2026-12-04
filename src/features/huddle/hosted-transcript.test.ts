@@ -89,12 +89,13 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
     expect(stop).not.toHaveBeenCalled();
     stop.mockImplementationOnce(() => {
       options?.onError?.("service_error", "Provider closed during renewal");
+      options?.continuous?.onIncomplete?.();
       options?.onState?.("idle");
     });
     await vi.advanceTimersByTimeAsync(1);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(speech.listen).toHaveBeenCalledTimes(2);
-    expect(report).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledOnce();
     controller.abort();
     expect(cancel).toHaveBeenCalledOnce();
   } finally {
@@ -103,53 +104,86 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
   }
 });
 
-it("reconciles an unconfirmed microphone transcript from the relay writer", async () => {
-  const controller = new AbortController();
-  try {
-    let options: ListenOptions | undefined;
-    const speech = {
-      backend: () => "hosted",
-      status: () => "ready",
-      subscribe: () => () => {},
-      listen(next: ListenOptions) {
-        options = next;
-        next.onState?.("listening");
-        return { cancel() {} };
-      },
-    } as unknown as Speech;
-    const id = "a".repeat(64);
-    const send = vi.fn((_event: unknown) => id);
-    const delivered = vi.fn().mockRejectedValueOnce(new Error("lost receipt"));
-    const session = {
-      outbox: { send, snapshot: () => [] },
-      channelWrites: { delivered },
-      snapshotRead: async (filters: { consistency?: string }[]) =>
-        filters[0]?.consistency === "strong" ? [{ id }] : [],
-    } as unknown as RelaySession;
-    startHostedHuddleTranscript(
-      speech,
-      () => ({}) as MediaStreamTrack,
-      session,
-      "https://community.example",
-      { channelId: "design" },
-      controller.signal,
-      () => true,
-      () => true,
-      vi.fn(),
-    );
-    options?.continuous?.onItem("utterance", { delta: "Hello" });
-    options?.continuous?.onItem("utterance", { final: "Hello there" });
-    await vi.waitFor(() =>
-      expect(send.mock.lastCall?.[0]).toMatchObject({
-        kind: 40003,
-        content: "Hello there",
-        tags: expect.arrayContaining([["e", id]]),
-      }),
-    );
-  } finally {
-    controller.abort();
-  }
-});
+it.each([
+  [true, "Hello there"],
+  [false, "Hello there"],
+  [false, " "],
+] as const)(
+  "reconciles an unconfirmed microphone transcript (writer has it: %s, final: %s)",
+  async (present, final) => {
+    const controller = new AbortController();
+    try {
+      let options: ListenOptions | undefined;
+      const speech = {
+        backend: () => "hosted",
+        status: () => "ready",
+        subscribe: () => () => {},
+        listen(next: ListenOptions) {
+          options = next;
+          next.onState?.("listening");
+          return { cancel() {} };
+        },
+      } as unknown as Speech;
+      const id = "a".repeat(64);
+      const send = vi.fn((_event: unknown) => id);
+      const delivered = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("lost receipt"));
+      const replace = vi.fn(async () => "final");
+      const original = { event: { id }, delivery: "unknown" };
+      let pending = [original];
+      const dismiss = vi.fn(async () => {
+        pending = [];
+      });
+      const session = {
+        outbox: { send, replace, dismiss, snapshot: () => pending },
+        channelWrites: { delivered },
+        snapshotRead: async (filters: { consistency?: string }[]) =>
+          present && filters[0]?.consistency === "strong" ? [{ id }] : [],
+      } as unknown as RelaySession;
+      startHostedHuddleTranscript(
+        speech,
+        () => ({}) as MediaStreamTrack,
+        session,
+        "https://community.example",
+        { channelId: "design" },
+        controller.signal,
+        () => true,
+        () => true,
+        vi.fn(),
+      );
+      options?.continuous?.onItem("utterance", { delta: "Hello" });
+      options?.continuous?.onItem("utterance", { final });
+      if (!final.trim()) {
+        await vi.waitFor(() =>
+          expect(dismiss).toHaveBeenCalledExactlyOnceWith(id),
+        );
+        expect(send).toHaveBeenCalledOnce();
+        expect(replace).not.toHaveBeenCalled();
+      } else if (present) {
+        await vi.waitFor(() =>
+          expect(send.mock.lastCall?.[0]).toMatchObject({
+            kind: 40003,
+            content: "Hello there",
+            tags: expect.arrayContaining([["e", id]]),
+          }),
+        );
+        expect(replace).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() =>
+          expect(replace).toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 9, content: "Hello there" }),
+            [id],
+            expect.any(Function),
+          ),
+        );
+        expect(send).toHaveBeenCalledOnce();
+      }
+    } finally {
+      controller.abort();
+    }
+  },
+);
 
 it("clears idle provider audio before committing speech and skips a silent final commit", async () => {
   vi.useFakeTimers();
@@ -199,5 +233,35 @@ it("clears idle provider audio before committing speech and skips a silent final
   } finally {
     controller.abort();
     vi.useRealTimers();
+  }
+});
+
+it("leaves quietly when the hosted transcript is still starting", async () => {
+  const controller = new AbortController();
+  const report = vi.fn();
+  const speech = {
+    backend: () => "hosted",
+    subscribe: () => () => {},
+    listen(options: ListenOptions) {
+      options.onState?.("starting");
+      return { cancel: () => options.onState?.("idle") };
+    },
+  } as unknown as Speech;
+  const transcript = startHostedHuddleTranscript(
+    speech,
+    () => ({}) as MediaStreamTrack,
+    { outbox: {} } as RelaySession,
+    "https://community.example",
+    { channelId: "design" },
+    controller.signal,
+    () => true,
+    () => true,
+    report,
+  );
+  try {
+    await transcript?.finish();
+    expect(report).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
   }
 });

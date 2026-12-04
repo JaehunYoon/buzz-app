@@ -1179,7 +1179,9 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     };
     /** Newly typed messages in the conversation while this seat is live. */
     subscribeTypedMessages?(
-      listener: (message: Readonly<{ speaker: string; text: string }>) => void,
+      listener: (
+        message: Readonly<{ id?: string; speaker: string; text: string }>,
+      ) => void,
     ): () => void;
     /** Continue in text when the host ends a conversation's Huddle. */
     resumeOnClose?(): boolean;

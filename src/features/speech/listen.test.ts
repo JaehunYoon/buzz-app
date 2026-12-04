@@ -355,3 +355,41 @@ it("streams microphone updates before committing and leaves the borrowed track o
   expect(r.close).toHaveBeenCalledOnce();
   expect(r.stopTrack).not.toHaveBeenCalled();
 });
+
+it("reports an unfinished continuous drain when the provider fails", async () => {
+  const r = hosted();
+  const onIncomplete = vi.fn();
+  const continuous = {
+    track: r.track as unknown as MediaStreamTrack,
+    onItem: vi.fn(),
+    onIncomplete,
+  };
+  const listening = await r.start({ ...r.options, continuous });
+  listening.commit?.();
+  r.receive({ type: COMMITTED, item_id: "pending" });
+  listening.stop();
+  r.receive({ type: "error", error: { code: "provider_failure" } });
+  expect(onIncomplete).toHaveBeenCalledOnce();
+  expect(r.close).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])(
+  "reports an unfinished continuous drain with a commit receipt: %s",
+  async (acknowledged) => {
+    const r = hosted();
+    const onIncomplete = vi.fn();
+    const continuous = {
+      track: r.track as unknown as MediaStreamTrack,
+      onItem: vi.fn(),
+      onIncomplete,
+    };
+    const listening = await r.start({ ...r.options, continuous });
+    listening.commit?.();
+    if (acknowledged) r.receive({ type: COMMITTED, item_id: "a" });
+    listening.stop();
+    vi.advanceTimersByTime(1000);
+    expect(onIncomplete).toHaveBeenCalledOnce();
+    expect(r.close).toHaveBeenCalledOnce();
+    expect(r.stopTrack).not.toHaveBeenCalled();
+  },
+);
