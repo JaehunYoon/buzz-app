@@ -23,7 +23,7 @@ import { isThreadContent, threadReference } from "./thread-reference";
 import { reactionTarget as reactionTargetId } from "./reaction-target";
 import { safeMessageUrl } from "./message-content";
 import type { EventData } from "./events";
-import type { Outbox, OutboxRecovery } from "./outbox";
+import type { Outbox, OutboxRecovery, PreparedSend } from "./outbox";
 import { signedMessageTokenTags } from "../messages/message-tokens";
 import type { AgentInvocationIntent } from "../agents/session-admission";
 import { PIN_KIND, UNPIN_KIND } from "./pins";
@@ -526,6 +526,9 @@ export function createMessages(
       held?: Readonly<{
         hold: (id: string) => Promise<void>;
         active?: () => boolean;
+        /** Learns the event's id before the Outbox can save or deliver it
+         * (`before`), or queues an event prepared earlier as it was (`event`). */
+        prepared?: PreparedSend;
       }>,
     ) {
       if (!channelId) throw new Error("A channel is required");
@@ -546,7 +549,13 @@ export function createMessages(
           throw new Error(
             "This connection can’t hold a message until it is checked.",
           );
-        return target.sendHeld(input, held.hold, recovery, held.active);
+        return target.sendHeld(
+          input,
+          held.hold,
+          recovery,
+          held.active,
+          held.prepared,
+        );
       }
       return target.send(input, ...(recovery ? [recovery] : []));
     },

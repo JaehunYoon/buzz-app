@@ -5,6 +5,7 @@ import { composerToken } from "./composer-token";
 import {
   type HeldQuestion,
   heldLive,
+  type PreparedEvent,
   type KeptQuestion,
   keepQuestions,
   keptAt,
@@ -129,8 +130,11 @@ const confirmed = (entry: OutgoingEvent) =>
 /** Settles every held question of the draft that a release began to hand on,
  * for a window that finds it after a crash, a reload or a delivery that has
  * moved on. Call it only under `withKeptLock`.
- * - Nothing handed on (no entry id, or no entry the Outbox ever saved): it
- *   waits for its plugin again, to be released once.
+ * - No event made for it yet: it waits for its plugin again, to be released
+ *   once.
+ * - An event made and kept but no entry the Outbox has: it may still be
+ *   saved by the window that made it, so the mark stays, and the next release
+ *   queues that same event again, never another.
  * - An entry the relay confirmed, or one the Outbox saved and has since
  *   retired: it leaves the list, and is never sent again.
  * - Any other entry, sending, unconfirmed or not sent: the question stays,
@@ -154,7 +158,9 @@ export async function settleTransfers(
       !found
         ? transfer?.saved
           ? "leave"
-          : "wait"
+          : transfer?.event
+            ? "keep"
+            : "wait"
         : confirmed(found.entry)
           ? "leave"
           : "keep",
@@ -270,33 +276,45 @@ async function release(
     // so what is left is that same delivery. Retried when it didn't land,
     // never made again.
     const open = held.transfer?.eventId;
+    // The event made for an earlier release that no Outbox entry shows: queued
+    // again as it is, so it can't become a second event.
+    let reuse: PreparedEvent | undefined;
     if (open) {
       const found = await outboxEntry(session, open);
-      if (
-        found?.mine &&
-        (found.entry.delivery === "unknown" ||
-          found.entry.delivery === "failed")
-      ) {
-        retrySoloAsk(session, held.chat, held.agent, open);
+      if (found) {
+        if (
+          found.mine &&
+          (found.entry.delivery === "unknown" ||
+            found.entry.delivery === "failed")
+        ) {
+          retrySoloAsk(session, held.chat, held.agent, open);
+          return open;
+        }
+        // Sending, or owned by another window: it is on its way, once.
         return open;
       }
-      // Sending, or owned by another window: it is on its way, once.
-      return open;
+      reuse = held.transfer?.event;
+      if (!reuse) throw new Error(UNCONFIRMED);
     }
     const tokens = (held.tokens ?? []).map((token) => {
       const valid = composerToken(token);
       if (!valid) throw new Error("This message has an invalid chip.");
       return valid;
     });
+    // Saved durably, as `durable` says, and read back from storage, not from
+    // page memory.
     const mark = (transfer: HeldQuestion["transfer"]) => {
-      const saved = keepQuestions(session.scope, draftKey, (kept) =>
-        kept.map((entry) =>
-          entry.id === item.id && entry.held
-            ? { ...entry, held: { ...entry.held, transfer } }
-            : entry,
-        ),
+      const saved = keepQuestions(
+        session.scope,
+        draftKey,
+        (kept) =>
+          kept.map((entry) =>
+            entry.id === item.id && entry.held
+              ? { ...entry, held: { ...entry.held, transfer } }
+              : entry,
+          ),
+        { durable: true },
       );
-      // Read back from storage, not from page memory.
       const stored = parseKept(
         viewRevision(session.scope, keptViewKey(draftKey)),
       ).find((entry) => entry.id === item.id);
@@ -306,11 +324,14 @@ async function release(
           JSON.stringify(transfer ?? null)
       );
     };
-    const startedAt = Date.now();
-    if (!mark({ at: startedAt })) {
+    const startedAt = held.transfer?.at ?? Date.now();
+    if (!reuse && !mark({ at: startedAt })) {
       mark(undefined);
       throw new Error(TAKEN_BACK);
     }
+    // Set once the event is known and kept: from then on nothing may clear
+    // its mark, as the Outbox may deliver it.
+    let recorded = !!reuse;
     let eventId: string;
     try {
       const guard = soloAskHeld(session, held.chat, held.agent);
@@ -323,23 +344,57 @@ async function release(
           undefined,
           [],
           held.picks,
-          guard,
+          {
+            ...guard,
+            prepared: {
+              ...(reuse ? { event: reuse } : {}),
+              // The event's id is saved, and read back, before the Outbox can
+              // save or deliver it; when that fails nothing was queued.
+              before(event) {
+                if (!reuse) {
+                  const made = {
+                    id: event.id,
+                    pubkey: event.pubkey,
+                    created_at: event.created_at,
+                    kind: event.kind,
+                    content: event.content,
+                    tags: event.tags.map((tag) => [...tag]),
+                  };
+                  if (
+                    !mark({
+                      at: startedAt,
+                      eventId: event.id,
+                      event: made,
+                    })
+                  )
+                    throw new Error(TAKEN_BACK);
+                }
+                recorded = true;
+              },
+            },
+          },
         ),
       );
     } catch (error) {
-      // Not handed on: still waiting for the plugin.
-      mark(undefined);
-      throw error;
-    }
-    // In the same task as the send, before anything can save the Outbox
-    // entry: a window that dies after this finds the entry's id.
-    if (!mark({ at: startedAt, eventId })) {
-      void session.outbox?.dismiss(eventId).catch(() => {});
-      mark(undefined);
-      throw new Error(TAKEN_BACK);
+      const marked = parseKept(
+        viewRevision(session.scope, keptViewKey(draftKey)),
+      ).find((entry) => entry.id === item.id)?.held?.transfer;
+      // The Outbox holds it after all: that is the delivery.
+      if (
+        marked?.eventId &&
+        session.outbox?.snapshot().some((it) => it.event.id === marked.eventId)
+      )
+        eventId = marked.eventId;
+      else {
+        // Nothing was queued. Before the event was kept it is waiting for the
+        // plugin again; after, its kept event is sent by the next release.
+        if (!recorded) mark(undefined);
+        throw error;
+      }
     }
     // Marked as saved only once the Outbox has saved the entry. If that can't
-    // be confirmed it stays marked as it is: the entry is looked for again.
+    // be confirmed it stays marked as it is: the entry is looked for again,
+    // and when it isn't there, the same event is queued again.
     await savedInOutbox(session, eventId);
     mark({ at: startedAt, eventId, saved: true });
     // It stays in the list, with its delivery, until the relay confirms it:

@@ -41,7 +41,10 @@ const foo = "11111111-1111-4111-8111-111111111111",
   bar = "22222222-2222-4222-8222-222222222222";
 const scope = `https://one.example:${viewer}`;
 let restoreLocks = () => {};
+/** Events the second windows of a test have made, across its windows. */
+let windowEvents = 0;
 beforeEach(() => {
+  windowEvents = 0;
   restoreLocks = installWebLocks();
 });
 afterEach(() => {
@@ -924,6 +927,8 @@ function fakeOutbox(journal: Map<string, OutboxEntry>, persist = () => true) {
       changed();
     }),
     dismiss: vi.fn(async (id: string) => {
+      // As the real Outbox: a delivery under way can't be dismissed.
+      if (live.get(id)?.delivery === "sending") return;
       live.delete(id);
       journal.delete(id);
       changed();
@@ -960,6 +965,44 @@ function fakeOutbox(journal: Map<string, OutboxEntry>, persist = () => true) {
   };
 }
 
+/** What the real Outbox does with a held send: it makes the event, tells
+ * `prepared.before` its id before anything is queued (a throw there queues
+ * nothing), and queues `prepared.event` again exactly as it was. */
+function outboxSend(
+  ob: ReturnType<typeof fakeOutbox>,
+  make: () => string,
+  queued: (id: string) => void = () => {},
+) {
+  return (...args: unknown[]) => {
+    const prepared = (
+      args[7] as
+        | {
+            prepared?: {
+              event?: { id: string };
+              before?: (event: object) => void;
+            };
+          }
+        | undefined
+    )?.prepared;
+    const event = prepared?.event ?? {
+      id: make(),
+      pubkey: viewer,
+      created_at: 1,
+      kind: 9,
+      content: String(args[1]),
+      tags: [
+        ["h", String(args[0])],
+        ["p", agent],
+      ],
+    };
+    if (ob.live.has(event.id)) return event.id as never;
+    prepared?.before?.(event);
+    queued(event.id);
+    ob.add(event.id);
+    return event.id as never;
+  };
+}
+
 /** A question a gate took, and the way to release it from `f`'s session. */
 async function takenQuestion() {
   const f = fakeSession();
@@ -983,11 +1026,7 @@ async function takenQuestion() {
   const ob = fakeOutbox(journal);
   Object.assign(f.session, { outbox: ob.outbox });
   let sent = 0;
-  f.send.mockImplementation(() => {
-    const id = `event-${++sent}`;
-    ob.add(id);
-    return id as never;
-  });
+  f.send.mockImplementation(outboxSend(ob, () => `event-${++sent}`));
   return {
     f,
     chat: chat as ChannelSummary,
@@ -1016,17 +1055,17 @@ async function otherWindow(
   const ob = fakeOutbox(taken.journal, persist);
   ob.restore();
   const published: string[] = [];
-  let made = 0;
   const session = {
     ...taken.f.session,
     outbox: ob.outbox,
     messages: {
-      send: vi.fn(() => {
-        const id = `window-event-${++made}`;
-        published.push(id);
-        ob.add(id);
-        return id as never;
-      }),
+      send: vi.fn(
+        outboxSend(
+          ob,
+          () => `window-event-${++windowEvents}`,
+          (id) => published.push(id),
+        ),
+      ),
     },
   };
   return {
@@ -1054,7 +1093,11 @@ it("sends a question a gate took when it releases the handle, into its Solo chat
     undefined,
     [],
     {},
-    { hold: expect.any(Function), active: expect.any(Function) },
+    {
+      hold: expect.any(Function),
+      active: expect.any(Function),
+      prepared: { before: expect.any(Function) },
+    },
   );
   // Handed over and saved, but not yet taken by the relay: still kept, so a
   // Retry can find the question's chat and agent.
@@ -1108,23 +1151,104 @@ it("sends nothing, and keeps the question as it is, when this browser has no Web
   expect(JSON.stringify(keptAt(scope, draftKey))).toBe(before);
 });
 
-it("waits for its plugin again, and is sent once, when a window died before the Outbox saved the entry it made", async () => {
+it("sends the same event, not a new one, when a window died after keeping its id but before the Outbox saved the entry", async () => {
   const a = await takenQuestion();
   // The window's entry is never saved: it closes first.
   const dying = await otherWindow(a, { persist: () => false });
   await expect(dying.release()).rejects.toThrow(/couldn’t confirm/);
-  expect(dying.published).toHaveLength(1);
-  expect(keptAt(scope, draftKey)[0]?.held?.transfer?.saved).toBeUndefined();
-  // The next window finds a mark with no saved entry: still the plugin's.
+  expect(dying.published).toEqual(["window-event-1"]);
+  // The event, not just its id, was kept before the Outbox was given it.
+  const mark = keptAt(scope, draftKey)[0]?.held?.transfer;
+  expect(mark).toMatchObject({
+    eventId: "window-event-1",
+    event: {
+      id: "window-event-1",
+      content: expect.stringContaining("Thursday"),
+    },
+  });
+  expect(mark?.saved).toBeUndefined();
+  // The next window finds a mark and no saved entry, and queues that same
+  // event again.
   const next = await otherWindow(a);
   await expect(next.release()).resolves.toBe("window-event-1");
   expect(next.published).toEqual(["window-event-1"]);
   expect(a.f.send).not.toHaveBeenCalled();
+  expect([...a.journal.keys()]).toEqual(["window-event-1"]);
   expect(keptAt(scope, draftKey)).toHaveLength(1);
   expect(keptAt(scope, draftKey)[0]?.held?.transfer).toMatchObject({
     eventId: "window-event-1",
     saved: true,
   });
+  expect(keptAt(scope, draftKey)[0]?.held?.transfer?.event).toBeUndefined();
+});
+
+it("never makes two events for one question, however many windows release it after an interrupted handing on", async () => {
+  const a = await takenQuestion();
+  const dying = await otherWindow(a, { persist: () => false });
+  await expect(dying.release()).rejects.toThrow(/couldn’t confirm/);
+  const second = await otherWindow(a, { persist: () => false });
+  await expect(second.release()).rejects.toThrow(/couldn’t confirm/);
+  const third = await otherWindow(a);
+  const last = await third.release();
+  const everyEvent = [
+    ...dying.published,
+    ...second.published,
+    ...third.published,
+  ];
+  expect(new Set(everyEvent)).toEqual(new Set([last]));
+  expect(a.f.send).not.toHaveBeenCalled();
+  expect(windowEvents).toBe(1);
+  expect([...a.journal.keys()]).toEqual([last]);
+});
+
+it("makes no event and leaves the question waiting when this device can't save the event's id", async () => {
+  const a = await takenQuestion();
+  const set = Storage.prototype.setItem;
+  const quota = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      // The Outbox's own storage is fine; only the kept list refuses the mark
+      // that names the event.
+      if (key.includes("kept-questions") && value.includes('"eventId"'))
+        throw new Error("quota");
+      return set.call(this, key, value);
+    });
+  await expect(a.release()).rejects.toThrow(/Couldn’t update this device/);
+  expect(a.ob.live.size).toBe(0);
+  expect(a.journal.size).toBe(0);
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+  expect(keptAt(scope, draftKey)[0]?.held?.transfer).toBeUndefined();
+  expect(readHandle(scope, a.handle)).not.toBeNull();
+  quota.mockRestore();
+  // Still the plugin's to release, and then it is sent once.
+  await expect(a.release()).resolves.toBe("event-2");
+  expect(a.ob.live.size).toBe(1);
+  expect(a.journal.size).toBe(1);
+});
+
+it("treats an Outbox entry that exists after the save as the one delivery, and makes nothing new", async () => {
+  const a = await takenQuestion();
+  await a.release();
+  // The window died after the Outbox saved the entry, before the question was
+  // marked as saved.
+  keepQuestions(scope, draftKey, (kept) =>
+    kept.map((item) =>
+      item.held?.transfer
+        ? {
+            ...item,
+            held: {
+              ...item.held,
+              transfer: { at: item.held.transfer.at, eventId: "event-1" },
+            },
+          }
+        : item,
+    ),
+  );
+  const next = await otherWindow(a);
+  await expect(next.release()).resolves.toBe("event-1");
+  expect(next.published).toEqual([]);
+  expect([...a.journal.keys()]).toEqual(["event-1"]);
+  expect(a.f.send).toHaveBeenCalledOnce();
 });
 
 it.each([
@@ -1366,10 +1490,9 @@ it("still releases a question after a restart, from a new connection that knows 
   Object.assign(second.session.channelWrites, {
     refreshMembership: async () => chat,
   });
-  second.send.mockImplementation(() => {
-    again.add("event-after-restart");
-    return "event-after-restart" as never;
-  });
+  second.send.mockImplementation(
+    outboxSend(again, () => "event-after-restart"),
+  );
   await expect(
     releaseHeldAsk(second.session as never, plugin, first.handle),
   ).resolves.toBe("event-after-restart");

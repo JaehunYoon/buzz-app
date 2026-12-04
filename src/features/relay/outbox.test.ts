@@ -1873,6 +1873,113 @@ it("fails a send whose hold rejects without publishing it, and holds it again on
   expect(hold).toHaveBeenNthCalledWith(2, id);
   expect(h.publications.map(({ event }) => event.id)).toEqual([id]);
 });
+it("tells a held send's caller its event id before anything can save or sign it, and queues nothing when that refuses", async () => {
+  const h = setup();
+  await h.open();
+  assert.exists(h.outbox.sendHeld);
+  const seen: { id: string; queued: number }[] = [];
+  const id = h.outbox.sendHeld(
+    { kind: 9, content: "first", tags: [["h", "c"]] },
+    () => Promise.resolve(),
+    undefined,
+    undefined,
+    {
+      before: (event) =>
+        seen.push({ id: event.id, queued: h.outbox.snapshot().length }),
+    },
+  );
+  // Told once, with the id the send returns, before the entry is queued.
+  expect(seen).toEqual([{ id, queued: 0 }]);
+  await h.signNext();
+  expect(h.outbox.snapshot()).toHaveLength(1);
+  // A refusal queues nothing: no entry, nothing to sign or publish.
+  const signs = h.sign.mock.calls.length;
+  expect(() =>
+    h.outbox.sendHeld?.(
+      { kind: 9, content: "second", tags: [["h", "c"]] },
+      () => Promise.resolve(),
+      undefined,
+      undefined,
+      {
+        before: () => {
+          throw new Error("Couldn’t save the id.");
+        },
+      },
+    ),
+  ).toThrow("Couldn’t save the id.");
+  await flush();
+  expect(h.outbox.snapshot().map((item) => item.event.id)).toEqual([id]);
+  expect(h.sign.mock.calls).toHaveLength(signs);
+});
+it("queues a prepared event again exactly as it was, with the same id, and never twice", async () => {
+  const first = setup();
+  await first.open();
+  let prepared: RelayEvent | undefined;
+  const id = first.outbox.sendHeld?.(
+    {
+      kind: 9,
+      content: "again",
+      tags: [
+        ["h", "c"],
+        ["p", "agent"],
+      ],
+    },
+    () => Promise.resolve(),
+    undefined,
+    undefined,
+    { before: (event) => (prepared = event as RelayEvent) },
+  );
+  assert.exists(prepared);
+  const saved = structuredClone(prepared);
+  const second = setup();
+  await second.open();
+  const input = {
+    kind: 9,
+    content: "again",
+    tags: [
+      ["h", "c"],
+      ["p", "agent"],
+    ],
+  };
+  const hold = () => Promise.resolve();
+  const again = second.outbox.sendHeld?.(input, hold, undefined, undefined, {
+    event: saved,
+  });
+  expect(again).toBe(id);
+  expect(second.outbox.snapshot()[0]?.event).toMatchObject({
+    id,
+    created_at: saved.created_at,
+    tags: saved.tags,
+  });
+  // A second attempt with it is the same delivery, not another entry.
+  expect(
+    second.outbox.sendHeld?.(input, hold, undefined, undefined, {
+      event: saved,
+    }),
+  ).toBe(id);
+  expect(second.outbox.snapshot()).toHaveLength(1);
+  // An event that isn't this message, or whose id isn't its hash, is refused.
+  const third = setup();
+  await third.open();
+  for (const bad of [
+    { ...saved, content: "other" },
+    { ...saved, pubkey: "f".repeat(64) },
+    { ...saved, id: "e".repeat(64) },
+    {
+      ...saved,
+      tags: [
+        ["h", "elsewhere"],
+        ["p", "agent"],
+      ],
+    },
+  ])
+    expect(() =>
+      third.outbox.sendHeld?.(input, hold, undefined, undefined, {
+        event: bad,
+      }),
+    ).toThrow("doesn’t match");
+  expect(third.outbox.snapshot()).toEqual([]);
+});
 it("fails a send whose hold never settles at its delivery deadline", async () => {
   const h = setup(memoryStorage(), 100);
   await h.open();

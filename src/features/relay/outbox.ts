@@ -21,6 +21,17 @@ import {
 import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";
+/** Lets a caller of `sendHeld` learn an event's id before anything can save or
+ * deliver it, and queue that very same event again later. */
+export type PreparedSend = Readonly<{
+  /** An event this caller prepared earlier, queued exactly as it is: the same
+   * id, content and tags, so it can never become a second event. An entry
+   * with that id that this window already has is that delivery. */
+  event?: EventData;
+  /** Runs synchronously with the event once it is admitted and before it is
+   * queued, saved or scheduled. A throw queues nothing. */
+  before?: (event: EventData) => void;
+}>;
 /** Durable, caller-owned recovery state committed with the operation. */
 export type OutboxRecovery = Readonly<{ key: string; value: string }>;
 function recoveryValue(value: OutboxRecovery | undefined) {
@@ -122,6 +133,7 @@ export interface Outbox {
     hold: (id: string) => Promise<void>,
     recovery?: OutboxRecovery,
     active?: () => boolean,
+    prepared?: PreparedSend,
   ): string;
   /** `send` that removes these failed or unconfirmed entries in the same
    * journal write, resolving once that write is durable. They do not count
@@ -245,6 +257,35 @@ const ERROR_CHARS = 256;
 const LIFECYCLE_BYTES = 512 + 6 * ERROR_CHARS;
 const clip = (error: string) => error.slice(0, ERROR_CHARS);
 const unsigned = ({ sig: _, ...event }: EventData & { sig?: string }) => event;
+/** An event a caller prepared earlier, checked to be this author's, to carry
+ * its own hash as its id, and to be the same message as `input`, then frozen as
+ * the Outbox holds any event. */
+function reusedEvent(
+  saved: EventData,
+  input: OutboxInput,
+  viewer: string,
+): EventData {
+  const target = (tags: readonly (readonly string[])[]) =>
+    JSON.stringify(tags.filter(([name]) => name === "h" || name === "p"));
+  if (
+    saved.pubkey !== viewer ||
+    saved.kind !== input.kind ||
+    saved.content !== input.content ||
+    target(saved.tags) !== target(input.tags) ||
+    getEventHash(saved) !== saved.id
+  )
+    throw new Error("The saved event doesn’t match this message.");
+  return Object.freeze({
+    pubkey: saved.pubkey,
+    created_at: saved.created_at,
+    kind: saved.kind,
+    content: saved.content,
+    tags: freezeArray(
+      saved.tags.map((tag) => freezeArray([...tag])),
+    ) as unknown as string[][],
+    id: saved.id,
+  });
+}
 /** Any journal save accepts: the `[…]` list, confirmed records with their
  * commas, and both pending allowances, whose records never outgrow their
  * charges and which already count their own `[]` and commas. */
@@ -943,9 +984,11 @@ export function createOutbox(
       retiring = [],
       check = false,
       ahead = [],
+      prepared,
     }: {
       replacing?: string;
       hold?: (id: string) => Promise<void>;
+      prepared?: PreparedSend | undefined;
       retiring?: readonly string[];
       /** Run every admission check, then stop before anything is queued. */
       check?: boolean;
@@ -975,6 +1018,14 @@ export function createOutbox(
       throw new DOMException("Channel addition cancelled", "AbortError");
     if (closed) throw abortError();
     if (storageError) throw new Error(storageError);
+    // A prepared event this window already queued is that same delivery.
+    const again = prepared?.event && find(prepared.event.id);
+    if (again)
+      return {
+        id: again.event.id,
+        persisted: Promise.resolve(),
+        operation: again,
+      };
     const savedRecovery = recoveryValue(recovery);
     if (
       savedRecovery &&
@@ -1070,13 +1121,15 @@ export function createOutbox(
         ...(channelId ? [["ms", String(ms % 1000)]] : []),
       ],
     };
-    const event = Object.freeze({
-      ...template,
-      tags: freezeArray(
-        template.tags.map((tag) => freezeArray(tag)),
-      ) as unknown as string[][],
-      id: getEventHash(template),
-    });
+    const event = prepared?.event
+      ? reusedEvent(prepared.event, input, viewer)
+      : Object.freeze({
+          ...template,
+          tags: freezeArray(
+            template.tags.map((tag) => freezeArray(tag)),
+          ) as unknown as string[][],
+          id: getEventHash(template),
+        });
     const operation = Object.freeze({
       event,
       delivery: "sending" as const,
@@ -1086,6 +1139,10 @@ export function createOutbox(
     });
     admit([...kept, operation], event.kind);
     if (check) return { id: event.id, persisted: Promise.resolve(), operation };
+    // The event is known and admitted, and nothing has saved or scheduled it:
+    // a caller that must record its id first does so now, and a refusal here
+    // leaves nothing queued.
+    prepared?.before?.(event);
     if (active) admissionGates.set(event.id, active);
     if (hold) sendHolds.set(event.id, hold);
     captureSend(event);
@@ -1411,7 +1468,8 @@ export function createOutbox(
       hold: (id: string) => Promise<void>,
       recovery?: OutboxRecovery,
       active?: () => boolean,
-    ) => enqueue(input, recovery, active, { hold }).id,
+      prepared?: PreparedSend,
+    ) => enqueue(input, recovery, active, { hold, prepared }).id,
     async replace(input: OutboxInput, retired: readonly string[]) {
       const next = enqueue(input, undefined, undefined, { retiring: retired });
       await next.persisted;

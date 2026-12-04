@@ -16,6 +16,38 @@ export const HELD_TTL = 30 * 24 * 60 * 60 * 1000;
 export const heldLive = (held: { at: number }, now = Date.now()) =>
   now - held.at < HELD_TTL;
 
+/** An event as the Outbox would hold it, unsigned: the kept copy of the one
+ * made for a release, so that event, and no other, is what gets sent. */
+export type PreparedEvent = {
+  id: string;
+  pubkey: string;
+  created_at: number;
+  kind: number;
+  content: string;
+  tags: string[][];
+};
+function preparedEvent(value: unknown): PreparedEvent | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { id, pubkey, created_at, kind, content, tags } = value as Record<
+    string,
+    unknown
+  >;
+  if (
+    typeof id !== "string" ||
+    typeof pubkey !== "string" ||
+    typeof created_at !== "number" ||
+    typeof kind !== "number" ||
+    typeof content !== "string" ||
+    !Array.isArray(tags) ||
+    tags.some(
+      (tag) =>
+        !Array.isArray(tag) || tag.some((part) => typeof part !== "string"),
+    )
+  )
+    return undefined;
+  return { id, pubkey, created_at, kind, content, tags: tags as string[][] };
+}
+
 /** A kept question a send gate has taken, to publish later by asking the host
  * to release its handle. Everything needed to send it is here, on this
  * device, under the draft's kept questions: the plugin holds only `handle`.
@@ -38,15 +70,19 @@ export type HeldQuestion = {
   at: number;
   /** Set while the question is being handed to the Outbox by a release, under
    * the lock on its kept list, and cleared or ended with the question. `at` is
-   * when the release began and `eventId` the Outbox entry made for it, saved
-   * in the same task as the send. A reload that finds one settles it: an
-   * `eventId` the Outbox holds is that delivery, whatever state it is in: the
-   * question stays, shown with it, until the relay confirms it. `saved` is set
-   * once the Outbox has saved that entry: an entry missing after that was
-   * retired, so the question is never sent again. Without `saved`, an entry
-   * the Outbox doesn't hold was never handed on, so the question waits again,
-   * to be released once. */
-  transfer?: { at: number; eventId?: string; saved?: true } | undefined;
+   * when the release began. `event` is the event made for it, saved, and read
+   * back, before the Outbox is given it, with `eventId` its id: from then on
+   * nothing can make a second event for this question, and a release that
+   * finds no Outbox entry for it queues this same event again. A reload that
+   * finds one settles it: an `eventId` the Outbox holds is that delivery,
+   * whatever state it is in: the question stays, shown with it, until the
+   * relay confirms it. `saved` is set once the Outbox has saved that entry (the
+   * event itself is no longer kept): an entry missing after that was retired,
+   * so the question is never sent again. A mark with no `event` never reached
+   * the Outbox, so the question waits again, to be released once. */
+  transfer?:
+    | { at: number; eventId?: string; event?: PreparedEvent; saved?: true }
+    | undefined;
 };
 
 /** A question a refused Solo chat could not give back to its draft, because
@@ -153,6 +189,7 @@ function heldQuestion(value: unknown): HeldQuestion | undefined {
   const chips = (tokens ?? []).map(composerToken);
   if (chips.some((chip) => !chip)) return undefined;
   const marked = (value as { transfer?: unknown }).transfer;
+  const prepared = preparedEvent((marked as { event?: unknown } | null)?.event);
   const transfer =
     marked &&
     typeof marked === "object" &&
@@ -161,6 +198,11 @@ function heldQuestion(value: unknown): HeldQuestion | undefined {
           at: (marked as { at: number }).at,
           ...(typeof (marked as { eventId?: unknown }).eventId === "string"
             ? { eventId: (marked as { eventId: string }).eventId }
+            : {}),
+          // An event whose id isn't the one marked is not trusted.
+          ...(prepared &&
+          prepared.id === (marked as { eventId?: unknown }).eventId
+            ? { event: prepared }
             : {}),
           ...((marked as { saved?: unknown }).saved === true
             ? { saved: true as const }
