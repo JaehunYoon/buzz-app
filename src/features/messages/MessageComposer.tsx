@@ -22,6 +22,7 @@ import {
 import { accentButtonStyle } from "../../shared/theme/accent";
 import { restoreChatLinks } from "./composer-chat-cards";
 import { pastedFiles } from "./composer-clipboard";
+import { pastedMentionResolver } from "./pasted-mentions";
 import { chatLinkIds } from "./chat-cards";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import { TypingPresentation } from "../conversation/typing-presentation";
@@ -2658,7 +2659,12 @@ function Composer({
       return;
     }
     // Accepted but written as text: its current name overran the length limit.
-    return { name, reason: reason ?? "length" };
+    return {
+      name,
+      reason:
+        reason ??
+        (valueRef.current.recipients.length >= 32 ? "limit" : "length"),
+    };
   }
   function resolvePendingMention(id: string) {
     const entry = pendingMentions.current.get(id);
@@ -4491,6 +4497,7 @@ function Composer({
           className={styles.composer}
           data-composer-surface=""
           data-message-composer=""
+          data-thread={!!threadRootId || undefined}
           data-chat-presentation={chatPresentation || undefined}
           data-file-drag={dragging || undefined}
           data-editing={!!editing.target || undefined}
@@ -4819,6 +4826,28 @@ function Composer({
                         agentChoices,
                         mentionRoster,
                       )
+                }
+                onPastedMentions={
+                  editing.target
+                    ? undefined
+                    : (chips) => {
+                        // Every handle shares one roster read. Pending chips already
+                        // provide send-waiting, cancellation, limits and refusal UI.
+                        const resolve = pastedMentionResolver(
+                          session,
+                          channelId,
+                          agentChoices,
+                          chips.map((chip) => chip.name),
+                          () => currentRoster.current,
+                        );
+                        for (const { id, name } of chips)
+                          pendingMentions.current.set(id, {
+                            resolve: (signal) => resolve(name, signal),
+                            ...(hasHumanMentionSelection()
+                              ? { explicit: true as const }
+                              : {}),
+                          });
+                      }
                 }
                 data-single-emoji={largeEmojiDraft || undefined}
                 data-emoji-images-only={

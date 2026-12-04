@@ -101,6 +101,8 @@ export type PlainTextOptions = Readonly<{
   limit?: number;
 }>;
 
+export const PREVIEW_SOURCE_LIMIT = 4_096;
+
 /** Text that contains no CommonMark syntax, spoilers, or BOM that could alter
  * flattened plain text. Allows `:`, `@`, `www.`, single `|`, and mid-line `=`
  * (which only matter to GFM or message rendering, not CommonMark flattening). */
@@ -119,23 +121,17 @@ function cloneTextTree(node: TextNode): TextNode {
     : node;
 }
 
-/** Flattened, bounded prose; empty when nothing displayable remains.
- * Stored previews have lost code/escape provenance and may have been cut. */
-export function plainText(content: string, options: PlainTextOptions = {}) {
-  const limit = options.limit ?? 200;
-  const gfm = options.gfm ?? false;
-  // Cut the source on a whole code point, never between a surrogate pair.
-  const end = /[\uD800-\uDBFF]/.test(content.charAt(4095)) ? 4095 : 4096;
-  let bounded = content.slice(0, end);
-  // Old flattened text cannot distinguish a real closing delimiter from
-  // literal pipes inside the hidden text. Hide everything after its first
-  // possible opener; newly saved redacted previews contain no such delimiter.
-  const opener = options.storedPreview ? bounded.indexOf("||") : -1;
-  if (opener >= 0) bounded = `${bounded.slice(0, opener)}[Spoiler]`;
+type FlattenOptions = Readonly<{
+  gfm: boolean;
+  limit: number;
+  truncated: boolean;
+}>;
+
+function flattenSource(bounded: string, options: FlattenOptions) {
+  const { gfm, limit, truncated } = options;
   // A single pipe can be table syntax in GFM.
   if (isPlainCommonMark(bounded) && (!gfm || !bounded.includes("|")))
     return shortText(bounded, limit);
-  const truncated = content.length > end && bounded.includes("||");
   const cacheKey = `${gfm ? "gfm" : ""}${truncated ? "1" : "0"}\0${bounded}`;
   const cached = plainTextCache.get(cacheKey);
   if (cached !== undefined) return truncatePoints(cached, limit);
@@ -171,6 +167,40 @@ export function plainText(content: string, options: PlainTextOptions = {}) {
     100 + cacheKey.length + normalized.length,
   );
   return truncatePoints(normalized, limit);
+}
+
+/** Flattened, bounded prose; empty when nothing displayable remains.
+ * Stored previews have lost code/escape provenance and may have been cut. */
+export function plainText(content: string, options: PlainTextOptions = {}) {
+  const limit = options.limit ?? 200;
+  const gfm = options.gfm ?? false;
+  // Cut the source on a whole code point, never between a surrogate pair.
+  const end = /[\uD800-\uDBFF]/.test(content.charAt(PREVIEW_SOURCE_LIMIT - 1))
+    ? PREVIEW_SOURCE_LIMIT - 1
+    : PREVIEW_SOURCE_LIMIT;
+  let bounded = content.slice(0, end);
+  // Old flattened text cannot distinguish a real closing delimiter from
+  // literal pipes inside the hidden text. Hide everything after its first
+  // possible opener; newly saved redacted previews contain no such delimiter.
+  const opener = options.storedPreview ? bounded.indexOf("||") : -1;
+  if (opener >= 0) bounded = `${bounded.slice(0, opener)}[Spoiler]`;
+  return flattenSource(bounded, {
+    limit,
+    gfm,
+    truncated: content.length > end && bounded.includes("||"),
+  });
+}
+
+/** Flatten GFM source that has already been bounded by its caller. */
+export function gfmPlainText(
+  content: string,
+  options: Readonly<{ limit?: number; truncated?: boolean }> = {},
+) {
+  return flattenSource(content, {
+    limit: options.limit ?? 200,
+    gfm: true,
+    truncated: options.truncated ?? false,
+  });
 }
 
 function redactSpoilers(

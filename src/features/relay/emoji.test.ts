@@ -239,7 +239,11 @@ it("reconciles retained channel reactions through confirmation and access loss",
     ),
   );
   expect(h.session.channels.window("c").rows[0]?.id).toBe(root.id);
+  const observed = h.session.observe([{ kinds: [7], "#h": ["c"], limit: 20 }]);
   const id = h.session.messages.react(root.id, "👍");
+  expect(observed.snapshot().events).toMatchObject([
+    { id, delivery: "sending" },
+  ]);
   expect(h.session.channels.window("c").rows[0]?.reactions).toEqual([
     { content: "👍", events: [{ id, authorId: viewer.pubkey }] },
   ]);
@@ -257,11 +261,13 @@ it("reconciles retained channel reactions through confirmation and access loss",
   confirmation.respond([operation.signed]);
   await flush();
   expect(h.session.outbox?.snapshot()).toHaveLength(0);
+  expect(observed.snapshot().events).toMatchObject([{ id, delivery: "seen" }]);
   expect(h.session.channels.window("c").rows[0]?.reactions).toEqual([
     { content: "👍", events: [{ id, authorId: viewer.pubkey }] },
   ]);
   h.live.receive([roster(relay, "c", [], 2)]);
   expect(h.session.channels.window("c").rows).toEqual([]);
+  expect(observed.snapshot().events).toEqual([]);
   expect(() => h.session.messages.react(root.id, "🎉")).toThrow(/Load/);
 });
 it("accepts every catalog shortcode length through session reaction authoring", async () => {
