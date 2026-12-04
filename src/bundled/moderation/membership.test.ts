@@ -138,10 +138,12 @@ it("restores the live listener when reacquired during the initial read", async (
   membership.dispose();
 });
 
-it("recovers a verified roster after an initial read fails while demand remains", async () => {
+it("recovers a verified roster after repeated read failures while demand remains", async () => {
   const { membership, read } = setup("admin");
   vi.useFakeTimers();
-  read.mockRejectedValueOnce(new Error("Timed out"));
+  read
+    .mockRejectedValueOnce(new Error("Timed out"))
+    .mockRejectedValueOnce(new Error("Still offline"));
   const release = membership.ensure();
   try {
     await vi.runAllTimersAsync();

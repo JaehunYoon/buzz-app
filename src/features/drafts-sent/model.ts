@@ -1,4 +1,5 @@
 import type { VisibleEvent } from "../../features/relay/projection";
+import { deletionApplies } from "../../features/relay/fold";
 import { threadReference } from "../../features/relay/thread-reference";
 import { plainText } from "../../features/markdown/plain-text";
 
@@ -79,14 +80,27 @@ function current(events: readonly ReadEvent[], viewer: string) {
 export function sentEntries(
   events: readonly ReadEvent[],
   viewer: string,
+  removals: readonly ReadEvent[] = [],
 ): Entry[] {
   const entries = new Map<string, Entry>();
   const now = current(events, viewer);
+  const byTarget = new Map<string, ReadEvent[]>();
+  for (const removal of removals) {
+    if (removal.kind !== 9005 || !accepted(removal)) continue;
+    for (const id of targetsOf(removal)) {
+      const existing = byTarget.get(id);
+      if (existing) existing.push(removal);
+      else byTarget.set(id, [removal]);
+    }
+  }
   for (const original of events) {
     if (
       original.kind !== 9 ||
       original.pubkey !== viewer ||
-      !accepted(original)
+      !accepted(original) ||
+      byTarget
+        .get(original.id)
+        ?.some((removal) => deletionApplies(removal, original, undefined))
     )
       continue;
     const event = now(original);

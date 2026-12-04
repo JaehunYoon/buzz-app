@@ -25,6 +25,7 @@ const initial: MembershipSnapshot = Object.freeze({
   refreshing: false,
 });
 const INITIAL_READ_RETRY_MS = 1_000;
+const MAX_READ_RETRY_MS = 30_000;
 const newestFirst = (a: EventData, b: EventData) =>
   b.created_at - a.created_at || a.id.localeCompare(b.id);
 const message = (reason: unknown) =>
@@ -75,7 +76,11 @@ export function createCommunityMembership(relay: RelayData) {
       refreshing,
     });
   };
-  const load = async (fresh: boolean, reacquired = false) => {
+  const load = async (
+    fresh: boolean,
+    reacquired = false,
+    retryDelay = INITIAL_READ_RETRY_MS,
+  ) => {
     const connection = current();
     if (
       disposed ||
@@ -163,11 +168,11 @@ export function createCommunityMembership(relay: RelayData) {
         refreshing: false,
         error: `Could not load members: ${message(reason)}`,
       });
-      if (!fresh && !retained && demands) {
+      if (!retained && demands) {
         setTimeout(() => {
           if (demands && !owner.signal.aborted && controller === owner)
-            void load(true);
-        }, INITIAL_READ_RETRY_MS);
+            void load(true, false, Math.min(retryDelay * 2, MAX_READ_RETRY_MS));
+        }, retryDelay);
       }
     }
   };
