@@ -154,7 +154,12 @@ if that desktop app is up and running.
 
 - **Mentions.** Pick people and agents from the **@** picker so they're
   notified. Mentioning someone who isn't in the conversation offers to add them.
-  Mentioning a team mentions each member.
+  Mentioning a team mentions each member. Pasted `@handles` become mention chips
+  when they exactly match one member's name or verified username. Unknown or
+  ambiguous handles, code, links and quotes stay literal. Sending waits for pending
+  handles; if one cannot be resolved, that send keeps the draft for you to check.
+  Copies from other apps that contain handles inside code, quotes or links may
+  keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to

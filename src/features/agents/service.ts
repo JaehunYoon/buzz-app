@@ -450,6 +450,8 @@ export type AgentSettingsHost = Readonly<{
 export type AgentConversation = Readonly<{
   channelId: string;
   rootId?: string;
+  /** A routed invocation has its own session even for a shared-scope agent. */
+  invocation?: true;
 }>;
 /** A panel's ask for a conversation's transcript. `opening` identifies it: a
  * new number is a new opening, even of the conversation already shown. */
