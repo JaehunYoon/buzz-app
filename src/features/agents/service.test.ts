@@ -20767,6 +20767,14 @@ it("binds run-only placement to the owner, community and just-created confirmed 
       { signal: expect.any(AbortSignal) },
     );
     await expect(file("new-chat")).rejects.toThrow("already attempted");
+    const theirs = eventDto(
+      message(author, channel, "Echo, look up my workspace", nowSeconds() + 1, [
+        ["p", bot],
+      ]),
+    );
+    f.emit({ events: [theirs], channelId: channel });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    expect(f.run.mock.calls[1]?.[0].agent.workspaces).toBeUndefined();
     const stale = await workspace.prepare("work", withOwner, "new-chat");
     f.connect(false);
     await expect(stale("new-chat")).rejects.toThrow();
