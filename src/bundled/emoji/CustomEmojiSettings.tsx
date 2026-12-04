@@ -427,6 +427,9 @@ function Editor({
     if (generatedUrl !== undefined) {
       focusMine.current = true;
       setTab("mine");
+    } else if (document.activeElement === document.body) {
+      // Disabling Save during publication can move focus to the document.
+      pendingFocus.current = true;
     }
   }
 

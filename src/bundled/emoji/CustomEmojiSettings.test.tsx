@@ -1222,8 +1222,17 @@ it("shows the failed save, keeps the draft and saves on retry", async () => {
   expect(save).toBeEnabled();
   expect(screen.getByRole("textbox")).toHaveValue("wave");
   expect(store.stored).toEqual([]);
+  const reply = deferred<void>();
+  store.holdNextPublication(reply.promise);
   await user.click(save);
+  // Some browsers blur the submit button when the pending save disables it.
+  document.body.tabIndex = -1;
+  document.body.focus();
+  document.body.removeAttribute("tabindex");
+  expect(document.body).toHaveFocus();
+  reply.resolve();
   expect(await screen.findByText("Added :wave:")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Upload image" })).toHaveFocus();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(store.stored[0]?.tags).toContainEqual([
     "emoji",
