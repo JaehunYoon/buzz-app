@@ -7,7 +7,7 @@ import { CodexRuntime } from "./runtime";
 import { CodexSetup } from "./setup";
 import { CodexProvider } from "./tabs";
 import { readUsage } from "./usage";
-import { apply, inject } from "./index";
+import { apply, inject, MAINTENANCE_MS } from "./index";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import { localStore } from "../../features/agents/store";
 import { apply as applyClaude } from "../claude-code/index";
@@ -317,6 +317,82 @@ it("starts the server once Codex is updated and checked, only while a Codex agen
   await settled();
   expect(update).toHaveBeenCalledTimes(5);
   expect(warm).toHaveBeenCalledOnce();
+});
+
+it("runs Codex's maintenance on its own interval, timers or not, only while a local Codex agent runs and Codex is ready, and never once disposed", async () => {
+  vi.useFakeTimers();
+  try {
+    let readiness = "ready";
+    vi.spyOn(CodexSetup.prototype, "update").mockResolvedValue();
+    vi.spyOn(CodexProvider.prototype, "check").mockImplementation(
+      async function (this: CodexProvider) {
+        const own = this as unknown as { state: object };
+        own.state = { ...own.state, readiness };
+      },
+    );
+    vi.spyOn(CodexRuntime.prototype, "warm").mockImplementation(
+      () => undefined,
+    );
+    vi.spyOn(CodexRuntime.prototype, "sync").mockImplementation(
+      () => undefined,
+    );
+    const maintain = vi
+      .spyOn(CodexRuntime.prototype, "maintain")
+      .mockImplementation(() => undefined);
+    const agent = { pubkey: "agent", type: "buzz.codex/codex" };
+    let state = { status: "ready", agents: [agent], running: [agent] };
+    let notify = () => undefined;
+    let cleanup: () => void = () => undefined;
+    apply({
+      agentProtection: { registerModels: vi.fn() },
+      pluginOwner: { id: "buzz.codex" },
+      host: { spawn: vi.fn(), request: vi.fn() },
+      agents: {
+        executionBinding: () => undefined,
+        inspectExecution: async () => undefined,
+        execution: async () => undefined,
+        register: () => undefined,
+        snapshot: () => state,
+        relay: () => undefined,
+        subscribe: (listener: () => undefined) => {
+          notify = listener;
+          return () => undefined;
+        },
+      },
+      effect: (setup: () => () => void) => {
+        cleanup = setup();
+      },
+    } as never);
+    // Not as Buzz opens: once a quiet interval has passed.
+    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS - 1);
+    expect(maintain).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(maintain).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS);
+    expect(maintain).toHaveBeenCalledTimes(2);
+    // Not while Codex needs attention, nor with no Codex agent running.
+    readiness = "attention";
+    state = { ...state, running: [] };
+    notify();
+    state = { ...state, running: [agent] };
+    notify();
+    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS);
+    expect(maintain).toHaveBeenCalledTimes(2);
+    state = { ...state, running: [] };
+    notify();
+    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS);
+    expect(maintain).toHaveBeenCalledTimes(2);
+    readiness = "ready";
+    state = { ...state, running: [agent] };
+    notify();
+    await vi.advanceTimersByTimeAsync(MAINTENANCE_MS);
+    expect(maintain).toHaveBeenCalledTimes(3);
+    cleanup();
+    await vi.advanceTimersByTimeAsync(2 * MAINTENANCE_MS);
+    expect(maintain).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("observes each saved conversation as a session, read-only", () => {

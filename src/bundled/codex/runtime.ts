@@ -127,6 +127,7 @@ import {
 } from "../../features/agents/agent-config";
 import { conversationHistory } from "./history";
 import { buzzHome } from "./setup";
+import { LegacyCleanup } from "./legacy-cleanup";
 import { onceUsage } from "./once-usage";
 import {
   contextText,
@@ -574,9 +575,9 @@ export class CodexRuntime {
   /** Whether the Usage plugin is on, asked as each one-off turn starts: only
    * then is the turn's usage recorded for Usage. */
   usageOn: () => boolean = () => false;
-  /** The pass deleting what an earlier build kept of one-off turns past
-   * keeping, while it runs: one at a time, never awaited by a turn. */
-  private expiring?: Promise<void> | undefined;
+  /** Deletes what an earlier build kept of one-off turns past keeping, on
+   * a server of its own, only while no turn runs; made on first use. */
+  private legacy?: LegacyCleanup;
   private remote = new Map<
     string,
     {
@@ -1471,6 +1472,7 @@ export class CodexRuntime {
   dispose() {
     this.controls.dispose();
     this.disposed = true;
+    this.legacy?.dispose();
     for (const actions of this.actions.values())
       for (const action of actions) action.abort.abort();
     for (const opening of this.opening.values()) opening.abort.abort();
@@ -2051,6 +2053,7 @@ export class CodexRuntime {
     seat: AgentVoiceSeat,
     agent: AgentHandle,
   ): Promise<AgentVoiceConnection> {
+    this.legacy?.yield();
     return this.openVoice(seat, agent);
   }
   private async openVoice(
@@ -2461,6 +2464,8 @@ export class CodexRuntime {
     }
   }
   run(delivery: Delivery): Promise<void> {
+    // Cleanup never runs alongside a turn, nor delays one.
+    this.legacy?.yield();
     return this.admitDelivery(delivery);
   }
   private async admitDelivery(
@@ -3027,6 +3032,7 @@ export class CodexRuntime {
     turn: StandaloneTurn,
     published?: () => void,
   ): Promise<TurnResult> {
+    this.legacy?.yield();
     let answered = false;
     try {
       const result = await this.standalone(turn, false, () => {
@@ -3277,7 +3283,7 @@ export class CodexRuntime {
       );
       once.turnId ??= turnStarted.turn.id;
       usage?.turn(once.turnId);
-      if (local) this.expireOnces(rpc);
+      if (local) this.expireOnces();
       this.status(agent.key, key, "Working", notice);
       const status = await followed.completed;
       if (status === "interrupted") {
@@ -3332,22 +3338,43 @@ export class CodexRuntime {
     }
   }
 
-  /** Removes one-off turns' records past keeping, then starts deleting, on
-   * `rpc`, the threads an earlier build kept for them, of every Codex agent
-   * here, since they share Buzz's Codex home; a pass already running covers
-   * them. Usage on or off, and never awaited: a delete can take many
-   * seconds in a large home. What is past keeping here expires at every
-   * one-off turn, a pass running or not. */
-  private expireOnces(rpc: AppServer) {
+  /** Removes one-off turns' records past keeping, of every Codex agent
+   * here, Usage on or off, and never awaited. What an earlier build kept is
+   * deleted only by `maintain`. */
+  private expireOnces() {
     if (this.disposed) return;
-    const record = standaloneSessions(this.storage, "codex", "");
-    const expired = record.expire();
-    if (this.expiring) return;
-    this.expiring = expired
-      .then(() => record.cleanup((threadId) => forget(rpc, threadId)))
-      .finally(() => {
-        this.expiring = undefined;
-      });
+    void standaloneSessions(this.storage, "codex", "").expire();
+  }
+  /** Starts a bounded pass deleting the threads an earlier build kept for
+   * one-off turns past keeping, of every Codex agent here, since they share
+   * Buzz's Codex home: on an app-server of its own, only while no turn runs
+   * or waits, and ended by the next one to arrive. Timers and Usage need not
+   * be on. Undefined when no pass started. */
+  maintain() {
+    if (this.disposed || this.target) return undefined;
+    this.legacy ??= new LegacyCleanup(
+      this.storage,
+      () => new AppServer().open(this.spawn, defaults.workspace),
+      () => this.busy(),
+    );
+    return this.legacy.run();
+  }
+  /** Whether any turn, voice seat or agent action runs here or waits to. */
+  private busy() {
+    for (const actions of this.actions.values()) if (actions.size) return true;
+    for (const entry of this.entries.values()) {
+      if (entry.onces.size || entry.waiting.size) return true;
+      for (const lane of entry.lanes.values())
+        if (
+          lane.active ||
+          lane.queued.length ||
+          lane.behind ||
+          lane.voice ||
+          lane.voiceOpening
+        )
+          return true;
+    }
+    return this.opening.size > 0 || this.remote.size > 0;
   }
 
   /** Drops a queued community request or stops the turn that took it in.
@@ -5023,15 +5050,6 @@ export class CodexRuntime {
       }
     }
   }
-}
-/** Deletes a one-off thread an earlier build kept, and its rollout. One
- * Codex no longer has is already gone. Each delete holds the lock
- * `thread/name/set` waits on, so they are sent one at a time. */
-async function forget(rpc: AppServer, threadId: string) {
-  await rpc.request("thread/delete", { threadId }).catch((error) => {
-    if (!(error instanceof Refused && /no rollout found/i.test(error.message)))
-      throw error;
-  });
 }
 /** A started or completed item, as the app-server reports it. */
 type Item = {

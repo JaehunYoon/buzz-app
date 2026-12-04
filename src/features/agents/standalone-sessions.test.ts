@@ -363,6 +363,62 @@ it("cleans up each kept session once past keeping, keeping one whose drop fails 
   expect(restarted.list().map(({ id }) => id)).toEqual(["recent"]);
 });
 
+it("cleans up at most a pass's limit, oldest first, stops before the next once told to, and leaves the rest due for a later pass", async () => {
+  const items = new Map<string, string>();
+  let now = 0;
+  const sessions = standaloneSessions(memory(items), "codex", AGENT, () => now);
+  for (const id of ["a", "b", "c", "d", "e"]) {
+    await sessions.add(id);
+    now += 1;
+  }
+  now = (STANDALONE_DAYS + 1) * DAY;
+  await sessions.expire();
+  expect(sessions.due()).toBe(5);
+  const dropped: string[] = [];
+  // A pass of two deletes the two oldest, and says what is left.
+  await expect(
+    sessions.cleanup(async (id) => void dropped.push(id), { limit: 2 }),
+  ).resolves.toEqual({ deleted: 2, left: 3 });
+  expect(dropped).toEqual(["a", "b"]);
+  expect(cleanupIds(items)).toEqual(["c", "d", "e"]);
+  expect(sessions.due()).toBe(3);
+  // Told to stop while a delete runs: that delete's id is kept, as it was
+  // never confirmed, and no other is asked for.
+  let stopping = false;
+  await expect(
+    sessions.cleanup(
+      async (id) => {
+        dropped.push(id);
+        stopping = true;
+        throw new Error("Codex connection closed");
+      },
+      { stop: () => stopping },
+    ),
+  ).resolves.toEqual({ deleted: 0, left: 3 });
+  expect(dropped).toEqual(["a", "b", "c"]);
+  expect(cleanupIds(items)).toEqual(["c", "d", "e"]);
+  // Told to stop before it starts, a pass asks for none.
+  await expect(
+    sessions.cleanup(async (id) => void dropped.push(id), {
+      stop: () => true,
+    }),
+  ).resolves.toEqual({ deleted: 0, left: 3 });
+  expect(dropped).toHaveLength(3);
+  // A later pass, after a restart, takes up where it stopped.
+  const restarted = standaloneSessions(
+    memory(items),
+    "codex",
+    AGENT,
+    () => now,
+  );
+  await expect(
+    restarted.cleanup(async (id) => void dropped.push(id)),
+  ).resolves.toEqual({ deleted: 3, left: 0 });
+  expect(dropped).toEqual(["a", "b", "c", "c", "d", "e"]);
+  expect(cleanupIds(items)).toBeUndefined();
+  expect(restarted.due()).toBe(0);
+});
+
 it("keeps a kept session to clean up through an agent's removal, here or on a build that predates the cleanup record", async () => {
   const items = new Map<string, string>();
   const storage = memory(items);

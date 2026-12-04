@@ -26,9 +26,10 @@
 //
 // An earlier Codex build kept each one-off turn's thread instead, recorded
 // with no usage, for Usage to read; Buzz deletes those threads once their
-// day is past keeping and removed, so none is noted again once deleted. Before any day goes, their ids are copied to a cleanup record of
-// the type (`CLEANUP_PREFIX`), which `cleanup` empties as each delete
-// succeeds. It sits apart from the days, so removing an agent here, or on a
+// day is past keeping and removed, so none is noted again once deleted.
+// Before any day goes, their ids are copied to a cleanup record of the type
+// (`CLEANUP_PREFIX`), which `cleanup` empties, a bounded pass at a time, as
+// each delete succeeds. It sits apart from the days, so removing an agent here, or on a
 // build that predates it, never loses an id still to delete, and is split as
 // they are, by the day each session started.
 import { validTime } from "../agent-harness/acp/agent-sessions";
@@ -220,6 +221,17 @@ export function standaloneSessions(
       .filter(([, at]) => at >= after)
       .sort((a, b) => a[1] - b[1]);
   };
+  /** What is due to clean up, oldest first, each with the key of the value
+   * that holds it: due once its day is past keeping and gone, so no later
+   * note adds back an id already deleted. */
+  const dueCleanup = () => {
+    const after = cutoff();
+    const left = new Set(days(true).map(({ day }) => day));
+    return readCleanup(storage, type).filter(({ at }) => {
+      const day = Math.floor(at / DAY);
+      return (day + 1) * DAY <= after && !left.has(day);
+    });
+  };
   return {
     /** The sessions kept, oldest first, with when each started and the key
      * of the turn that started it, when that was kept. A damaged key reads
@@ -300,54 +312,74 @@ export function standaloneSessions(
         console.error("Past one-off sessions were not removed", error);
       }
     },
-    /** Deletes, with `drop`, one at a time, what each session an earlier
-     * build kept left behind once its day is past keeping and removed, of
-     * every agent of the type,
-     * and stops cleaning up after it once `drop` resolves. One `drop`
-     * rejects for stays for a later try. A failure is logged, never thrown,
-     * so the agent keeps working. */
-    async cleanup(drop: (id: string) => Promise<void>) {
+    /** How many sessions an earlier build kept are due to clean up now, of
+     * every agent of the type. */
+    due: () => dueCleanup().length,
+    /** Deletes, with `drop`, one at a time and oldest first, what each
+     * session an earlier build kept left behind once its day is past keeping
+     * and removed, of every agent of the type, and stops cleaning up after it
+     * once `drop` resolves. One `drop` rejects for stays for a later try. A
+     * pass asks for at most `limit`, and none after `stop` says so; the rest
+     * stay due. A failure is logged, never thrown, so the agent keeps
+     * working. Says how many it deleted and how many are left due. */
+    async cleanup(
+      drop: (id: string) => Promise<void>,
+      {
+        limit = Number.POSITIVE_INFINITY,
+        stop = () => false,
+      }: { limit?: number; stop?: () => boolean } = {},
+    ) {
+      let deleted = 0;
       try {
         await noteCleanup(storage, type);
-        const after = cutoff();
         // Each value's ids that are done are removed together once its due
         // ones were tried: a delete repeated after a restart in between
         // finds nothing left and succeeds.
         const due = new Map<string, string[]>();
-        // Due once its day is past keeping and gone, so no later note adds
-        // back an id already deleted.
-        const left = new Set(days(true).map(({ day }) => day));
-        for (const { key, id, at } of readCleanup(storage, type))
-          if (
-            (Math.floor(at / DAY) + 1) * DAY <= after &&
-            !left.has(Math.floor(at / DAY))
-          ) {
-            const ids = due.get(key) ?? [];
-            ids.push(id);
-            due.set(key, ids);
-          }
-        const done = new Map<string, boolean>();
+        for (const { key, id } of dueCleanup()) {
+          const ids = due.get(key) ?? [];
+          ids.push(id);
+          due.set(key, ids);
+        }
+        const asked = new Set<string>();
+        const done = new Set<string>();
+        const settle = async (key: string, ids: string[]) => {
+          const settled = ids.filter((id) => done.has(id));
+          // Read again: others may have been noted while `drop` ran.
+          if (settled.length) await remove(storage, [key], new Set(settled));
+        };
+        let stopped = false;
         for (const [key, ids] of due) {
           for (const id of ids) {
-            if (done.has(id)) continue;
+            if (asked.has(id)) continue;
+            if (asked.size >= limit || stop()) {
+              stopped = true;
+              break;
+            }
+            asked.add(id);
             try {
               await drop(id);
-              done.set(id, true);
+              done.add(id);
             } catch (error) {
-              done.set(id, false);
+              // One cut short by `stop` was never confirmed, so it stays.
+              if (stop()) {
+                stopped = true;
+                break;
+              }
               console.error("A past one-off session was kept", error);
             }
           }
-          // Read again: others may have been noted while `drop` ran.
-          await remove(
-            storage,
-            [key],
-            new Set(ids.filter((id) => done.get(id))),
-          );
+          if (stopped) break;
+          await settle(key, ids);
         }
+        // A pass that stopped part way, and an id held twice, still leave
+        // nothing done behind in any value.
+        for (const [key, ids] of due) await settle(key, ids);
+        deleted = done.size;
       } catch (error) {
         console.error("Past one-off sessions were not cleaned up", error);
       }
+      return { deleted, left: dueCleanup().length };
     },
   };
 }

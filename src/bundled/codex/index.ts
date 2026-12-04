@@ -32,6 +32,9 @@ import { AppServer, listModels } from "./rpc";
 import { CODEX_ROUTES, HARNESS } from "./gateway";
 /** How often Buzz's copy of Codex looks for a new release. */
 const UPDATE_MS = 6 * 60 * 60_000;
+/** How often Codex's maintenance may start a pass, which it does only while
+ * no turn runs: deleting what an earlier build kept of one-off turns. */
+export const MAINTENANCE_MS = 15 * 60_000;
 export const inject = ["agents", "host", "agentProtection", "settingsCards"];
 /** A host file read, which only the desktop app has. */
 const unavailable = <T>(read: Promise<T> | undefined) =>
@@ -184,9 +187,22 @@ export const apply: PluginModule["apply"] = (ctx) => {
   sync();
   const timer =
     spawn && setInterval(() => void setup.update(needed ?? false), UPDATE_MS);
+  // On its own clock, so it runs with every timer off, and never as Buzz
+  // opens; a turn that arrives ends the pass.
+  const maintenance =
+    spawn &&
+    setInterval(() => {
+      if (
+        needed &&
+        !setup.snapshot().running &&
+        providerController.snapshot().readiness === "ready"
+      )
+        void runtime.maintain();
+    }, MAINTENANCE_MS);
   ctx.effect(() => () => {
     needed = false;
     clearInterval(timer);
+    clearInterval(maintenance);
     offAgents();
     offProvider();
     providerController.dispose();

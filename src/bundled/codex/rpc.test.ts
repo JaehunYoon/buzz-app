@@ -171,3 +171,23 @@ it("reopens a protected runtime with the same security check and a live process"
   expect(rpc.exited).toBe(false);
   await rpc.close();
 });
+it("waits as long as a request's own deadline, else thirty seconds", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    await f.open();
+    const short = f.rpc.request("thread/read");
+    const long = f.rpc.request("thread/delete", {}, 600_000);
+    const shortFailed = expect(short).rejects.toThrow(
+      "Codex thread/read timed out",
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await shortFailed;
+    await vi.advanceTimersByTimeAsync(500_000);
+    const sent = f.sent.find(({ method }) => method === "thread/delete");
+    f.emit({ id: sent?.id ?? 0, result: { ok: true } });
+    await expect(long).resolves.toEqual({ ok: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
