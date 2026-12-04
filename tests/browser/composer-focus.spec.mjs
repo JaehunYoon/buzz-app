@@ -135,6 +135,38 @@ test("a focus between a keystroke and its read keeps the caret after the typed t
   await expect(input).toBeFocused();
 });
 
+test("a click with no native caret still lets the composer accept text", async ({
+  page,
+  app,
+  browserName,
+}) => {
+  test.skip(browserName !== "webkit", "Exercises WebKit caret recovery");
+  await open(page, app);
+  const input = page.getByRole("textbox", {
+    name: "Message #Alpha",
+    exact: true,
+  });
+  await input.focus();
+  await input.evaluate((element) => {
+    // Model a native window returning focus without a selection after mouseup.
+    element.addEventListener(
+      "click",
+      () => element.ownerDocument.getSelection()?.removeAllRanges(),
+      { capture: true, once: true },
+    );
+  });
+  await input.click();
+  expect(
+    await input.evaluate((element) =>
+      element.contains(
+        element.ownerDocument.getSelection()?.anchorNode ?? null,
+      ),
+    ),
+  ).toBe(true);
+  await page.keyboard.type("draft");
+  await expect(input).toHaveText("draft");
+});
+
 // Real Base UI menus close when focus leaves them. A conversation that mounts
 // while a menu is open, as at startup, must leave focus with that menu.
 test("a conversation mounting behind an open menu keeps the menu open", async ({

@@ -2753,7 +2753,18 @@ export function EditableInput({
             plainPaste = true;
             return true;
           },
-          click(_view, event) {
+          click(view, event) {
+            // WebKit can leave a focused editor without a native caret.
+            // Preserve a selection placed by the click, including ranges.
+            if (
+              event.button === 0 &&
+              macWebKit() &&
+              editable() &&
+              !view.composing &&
+              view.hasFocus() &&
+              view.dom.ownerDocument.getSelection()?.rangeCount === 0
+            )
+              view.focus();
             // Composer links are editable text, never navigation targets.
             if (event.target instanceof Element && event.target.closest("a"))
               event.preventDefault();
