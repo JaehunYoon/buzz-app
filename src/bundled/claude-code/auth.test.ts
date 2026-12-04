@@ -483,6 +483,12 @@ it("points a refused own setup at the Claude CLI rather than a key", async () =>
   expect(auth.explainTurn("Error: overloaded", settings)).toBe(
     "Error: overloaded",
   );
+  // A sign-in that expired and could not be refreshed points at the CLI.
+  const expired =
+    "Failed to authenticate: OAuth session expired and could not be refreshed";
+  const explained = auth.explainTurn(expired, settings);
+  expect(explained).not.toContain(expired);
+  expect(explained).toContain("Claude CLI");
 });
 
 it("keeps the person's own setup with a device-list key: no key is asked for", async () => {

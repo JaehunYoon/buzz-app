@@ -64,6 +64,7 @@ import {
   profile,
   unsignedProfiles,
 } from "../../features/relay/testing";
+import { MENTION_END_KEYS } from "../../features/messages/mention-draft";
 // jsdom lacks scrollIntoView; the search highlight keeps its row in view.
 beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -3990,6 +3991,7 @@ it("keeps still-matching directory people across the inline host's per-keystroke
     id: "typeahead",
     key: "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
     revision: "1",
     title: "Mention",
     match: ({ text, start }) => mentionQuery(text, start),

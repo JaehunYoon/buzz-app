@@ -54,6 +54,7 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { MessageRow } from "./MessageRow";
 import { OpenPinnedMessagesContext } from "./use-pins";
+import { ReportMessageProvider } from "./ReportMessageDialog";
 import { MessageContextMenus } from "./MessageActionBar";
 import { selectMessage } from "./message-selection";
 import { ReplySummary } from "./ReplySummary";
@@ -1906,17 +1907,19 @@ it.each(["peer", "own"] as const)(
       },
     } as unknown as RelaySession;
     renderDom(
-      <MessageManagement session={session} channelId={row.channelId}>
-        <MessageRow
-          row={{ ...row, threadRootId: "a".repeat(64) }}
-          session={session}
-          profile={undefined}
-          media={() => undefined}
-          onOpenLink={() => false}
-          day={false}
-          retry={undefined}
-        />
-      </MessageManagement>,
+      <ReportMessageProvider>
+        <MessageManagement session={session} channelId={row.channelId}>
+          <MessageRow
+            row={{ ...row, threadRootId: "a".repeat(64) }}
+            session={session}
+            profile={undefined}
+            media={() => undefined}
+            onOpenLink={() => false}
+            day={false}
+            retry={undefined}
+          />
+        </MessageManagement>
+      </ReportMessageProvider>,
     );
     try {
       fireEvent.click(
@@ -3206,62 +3209,6 @@ it.each(["own", "other", "root", "pending", "archived", "read-only"])(
   },
 );
 
-it("dismisses an unsubmitted report when its retained row is suspended", async () => {
-  const report = vi.fn(async () => {});
-  const session = {
-    messages: { report },
-    channels: {},
-    unread: {
-      subscribe: () => () => {},
-      subscribeSync: () => () => {},
-      snapshot: () => undefined,
-      following: () => false,
-    },
-  } as unknown as RelaySession;
-  const tree = (active: boolean) => (
-    <ToastProvider>
-      <ConversationPresentation value={active}>
-        <div hidden={!active} inert={!active}>
-          <MessageRow
-            row={row}
-            profile={undefined}
-            media={() => undefined}
-            onOpenLink={() => false}
-            day={false}
-            retry={undefined}
-            session={session}
-          />
-        </div>
-      </ConversationPresentation>
-    </ToastProvider>
-  );
-  try {
-    const view = renderDom(tree(true));
-    fireEvent.click(
-      screen.getByRole("button", { name: "More message actions" }),
-    );
-    const reportItem = await screen.findByRole("menuitem", { name: "Report" });
-    expect(reportItem.previousElementSibling).toHaveAttribute(
-      "role",
-      "separator",
-    );
-    fireEvent.click(reportItem);
-    expect(
-      await screen.findByRole("dialog", { name: "Report message" }),
-    ).toBeInTheDocument();
-    fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: "Unsubmitted note" },
-    });
-    view.rerender(tree(false));
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-    view.rerender(tree(true));
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-    expect(report).not.toHaveBeenCalled();
-  } finally {
-    cleanup();
-  }
-});
-
 function renderWorkflowMessage(open = vi.fn(() => true)) {
   const ownerId = "ab".repeat(32);
   renderMessage({
@@ -3456,6 +3403,79 @@ it("contains a broken plugin message action to its own contribution", () => {
     expect(screen.getByText("healthy marker")).toBeInTheDocument();
   } finally {
     error.mockRestore();
+    cleanup();
+  }
+});
+
+it("refreshes a rendered row when a subscribed plugin message action begins matching", async () => {
+  let ready = false;
+  const matchListeners = new Set<() => void>();
+  const action = {
+    id: "async-routing",
+    title: "Async routing",
+    key: "test.plugin/async-routing",
+    pluginId: "test.plugin",
+    revision: "one",
+    matches: (message: { id: string }) => ready && message.id === row.id,
+    subscribe(listener: () => void) {
+      matchListeners.add(listener);
+      return () => void matchListeners.delete(listener);
+    },
+    component: () => <div>routing details</div>,
+    marker: () => <span>routed mark</span>,
+  };
+  const none: never[] = [];
+  const registered = [action];
+  const channelList = { channels: [], status: "ready" };
+  const session = {
+    viewer: "viewer",
+    presence: {
+      subscribe: () => () => {},
+      status: () => "unknown",
+      limited: () => false,
+    },
+    unread: {
+      subscribe: () => () => {},
+      subscribeSync: () => () => {},
+      snapshot: () => undefined,
+      following: () => false,
+    },
+    messages: { report: undefined },
+    channels: { subscribeList: () => () => {}, list: () => channelList },
+  } as unknown as RelaySession;
+  try {
+    renderDom(
+      <MessageRow
+        row={{ ...row, replyCount: 0 }}
+        session={session}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+        extensions={{
+          tools: { snapshot: () => none, subscribe: () => () => {} },
+          inline: { snapshot: () => none, subscribe: () => () => {} },
+          actions: { snapshot: () => registered, subscribe: () => () => {} },
+        }}
+      />,
+    );
+    expect(screen.queryByText("routed mark")).toBeNull();
+
+    ready = true;
+    act(() => {
+      for (const listener of matchListeners) listener();
+    });
+    expect(screen.getByText("routed mark")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More message actions" }),
+    );
+    await screen.findByRole("menu");
+    expect(
+      screen.getByRole("menuitem", { name: "Async routing" }),
+    ).toBeInTheDocument();
+  } finally {
     cleanup();
   }
 });

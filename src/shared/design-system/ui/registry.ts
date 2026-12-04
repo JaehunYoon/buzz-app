@@ -419,20 +419,6 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: ["panel-header"],
   },
   {
-    slug: "theme-picker",
-    name: "ThemePicker",
-    purpose:
-      "Choose System, Light, or Dark using miniature interface previews with the selected message color.",
-    behavior: "Shared radio keyboard navigation and accessible choice labels.",
-    variants: ["default"],
-    status: "proposed",
-    collection: "components",
-    owner: "Buzz Settings",
-    source: "shared/design-system/ui/ThemePicker.tsx",
-    baseUi: [],
-    composes: ["field", "radio-group"],
-  },
-  {
     slug: "badge",
     name: "Badge",
     purpose:
@@ -550,6 +536,21 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "slider",
+    name: "Slider",
+    purpose:
+      "Choose one of a few ordered steps, such as sizes, by dragging or with the arrow keys. The current step's name shows beside the track.",
+    behavior:
+      "Base UI owns dragging and keyboard behavior; the step name is announced as the value.",
+    variants: ["steps", "disabled", "named by a visible title or a label"],
+    status: "proposed",
+    collection: "components",
+    owner: "desktop-new Design system",
+    source: "shared/design-system/ui/Slider.tsx",
+    baseUi: [BASE_UI_PARTS.slider],
+    composes: [],
+  },
+  {
     slug: "button",
     name: "Button",
     purpose:
@@ -656,6 +657,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "small",
       "default",
       "large",
+      "xlarge",
       "fill",
       "circle",
       "squircle",

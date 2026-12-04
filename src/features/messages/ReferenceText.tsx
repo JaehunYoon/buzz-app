@@ -89,6 +89,7 @@ export function ProfileMention({
   resolveName,
   onOpen,
   signed = false,
+  reference = false,
   handles,
   media,
 }: {
@@ -96,6 +97,8 @@ export function ProfileMention({
   target: string;
   /** Bound from signed prose, not an explicit profile link. */
   signed?: boolean;
+  /** Named by a reference tag only: the message didn't notify them. */
+  reference?: boolean;
   /** Verified handles a frozen copy carries, ahead of live profiles. */
   handles?: ReadonlyMap<string, string> | undefined;
   profiles: ReadonlyMap<string, Profile>;
@@ -152,6 +155,8 @@ export function ProfileMention({
       className={styles.link}
       data-mention-kind={agent ? "agent" : "person"}
       data-mention-self={key && key === viewer ? "" : undefined}
+      data-mention-reference={reference ? "" : undefined}
+      title={reference ? `${label} wasn't notified` : undefined}
       data-profile-target={target}
       data-mention-name={label}
       data-mention-avatar={avatar ? "" : undefined}

@@ -89,14 +89,6 @@ brand kit (https://cdn.openai.com/brand/openai-logos.zip,
 app changes the fill to `currentColor` and crops the viewBox to the mark.
 OpenAI and the Blossom logo are trademarks of OpenAI.
 
-Hermes Agent: the bundled `icons/hermes.png` is reused unchanged from Block Buzz's
-`desktop/public/harness-logos/hermes.png`. Its upstream is
-[NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent), revision
-`6ad632b`, `website/static/img/logo.png`, MIT © 2025 Nous Research. Old Buzz
-cropped the border, padded it to square, resized to 64×64 and quantised it to
-16 colours. The MIT license terms above also apply to this artwork, with the
-Nous Research copyright notice.
-
 Builderlab: the Builderlab Event 2026 mark was supplied by Taylor Ho as native
 Figma SVG exports on October 29, 2026. Builderlab is a mark of Block, Inc.
 The small-size adaptation is used for 16–32px harness choices and agent cards

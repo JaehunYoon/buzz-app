@@ -315,7 +315,6 @@ export function createTabs({
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     // Split, Identity has who it is and Settings how it runs.
@@ -716,8 +715,6 @@ export function createTabs({
           disabled={!changed || checking}
           dirty={changed}
         />
-        {/* What the host adds, such as the agent's version history. */}
-        {launch && settingsContent}
       </form>
     );
   }

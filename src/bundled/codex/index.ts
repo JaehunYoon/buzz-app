@@ -449,7 +449,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
                 : [],
             ),
           );
-          return [
+          return runtime.withLauncherSessionIds(agent.key, [
             ...(await withWakes(
               await readUsage(
                 { spawn, readFile },
@@ -461,7 +461,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
               kept,
             )),
             ...recorded,
-          ];
+          ]);
         },
       }),
     provider: {

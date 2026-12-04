@@ -398,9 +398,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
               ),
             ),
         );
-        return (await runtime.withWakes(agent.key, found.flat())).sort(
-          (a, b) => b.lastAt - a.lastAt,
-        );
+        return (
+          await runtime.withLauncherSessionIds(
+            agent.key,
+            await runtime.withWakes(agent.key, found.flat()),
+          )
+        ).sort((a, b) => b.lastAt - a.lastAt);
       },
     }),
     provider: {

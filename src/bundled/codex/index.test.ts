@@ -499,3 +499,61 @@ it("reports each one-off turn's recorded usage with its watch or timer, and read
     revision: expect.any(String),
   });
 });
+
+it("gives a bound conversation its launcher session id beside a timer turn, which keeps its routine and counts once", async () => {
+  const storage = localStore(localStorage);
+  const key = "a".repeat(64);
+  const observation = {
+    at: Date.now(),
+    model: "gpt-a",
+    tokens: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 },
+  };
+  await standaloneSessions(storage, "codex", key).record(
+    "temporary",
+    Date.now() - 5,
+    { lastAt: Date.now(), gaps: [], observations: [observation] },
+    "timer/daily",
+  );
+  const launcher = crypto.randomUUID().toLowerCase();
+  vi.spyOn(
+    CodexRuntime.prototype as unknown as { localBindings: () => unknown },
+    "localBindings",
+  ).mockReturnValue({
+    talk: {
+      threadId: "talk",
+      gateway: {
+        v: 1,
+        client_session_id: launcher,
+        identity: {
+          agent_pubkey: key,
+          community_id: crypto.randomUUID().toLowerCase(),
+          human_pubkey: "b".repeat(64),
+        },
+      },
+    },
+  });
+  const conversation = {
+    id: "talk",
+    channelId: "chan",
+    revision: "r",
+    gaps: [],
+    startedAt: 1,
+    lastAt: 2,
+    observations: [],
+  };
+  vi.mocked(readUsage).mockResolvedValueOnce([conversation]);
+  const type = applied(undefined, apply, storage);
+  if (!type?.usage) throw new Error("Codex usage is not registered");
+  const found = await type.usage({ key, pubkey: key, name: "Sol" } as never, {
+    since: 0,
+    signal: new AbortController().signal,
+  });
+  expect(found.map(({ id, wake }) => [id, wake])).toEqual([
+    ["talk", undefined],
+    ["temporary", "timer/daily"],
+  ]);
+  expect(found[0]).toMatchObject({ launcherSessionId: launcher });
+  expect(found[0]?.revision).not.toBe("r");
+  expect(found[1]).not.toHaveProperty("launcherSessionId");
+  expect(found[1]).toMatchObject({ observations: [observation] });
+});

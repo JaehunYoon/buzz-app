@@ -1455,7 +1455,8 @@ export function createTabs(
           { key: agent.key, name: agent.name },
           place,
           signal,
-          readConfig(agent.config).scope === "community",
+          readConfig(agent.config).scope === "community" &&
+            !conversation?.invocation,
         ),
       (channelId) => runtime.channelLabel(agent.key, channelId),
       readConfig(agent.config).scope,
@@ -1602,7 +1603,6 @@ export function createTabs(
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     const saved = readConfig(agent.config);
@@ -1974,7 +1974,6 @@ export function createTabs(
             />
           )}
         <AgentSaveButton form={form} saving={saving} disabled={!changed} />
-        {settingsSection !== "identity" && settingsContent}
       </form>
     );
   }

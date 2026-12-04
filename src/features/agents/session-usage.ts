@@ -52,3 +52,21 @@ export function withWakes(
     }),
   );
 }
+
+/** `sessions` with each one's `launcherSessionId` filled in from `ids`,
+ * keyed by harness session id, and its revision taken again to cover it.
+ * Sessions with no saved id are returned as they are. */
+export function withLauncherSessionIds(
+  sessions: readonly SessionUsage[],
+  ids: ReadonlyMap<string, string>,
+): Promise<SessionUsage[]> {
+  if (!ids.size) return Promise.resolve([...sessions]);
+  return Promise.all(
+    sessions.map((session) => {
+      const launcherSessionId = ids.get(session.id);
+      if (!launcherSessionId) return session;
+      const { revision: _revision, ...usage } = session;
+      return withRevision({ ...usage, launcherSessionId });
+    }),
+  );
+}
