@@ -268,7 +268,7 @@ export const upgradedInstructions = (instructions: string) =>
  * memory section's upgrade (`upgradedInstructions`). With no old check-in,
  * only these are upgraded. With
  * `timerOnly`, the instructions, which each of the agent's communities
- * shares, are left as they are. */
+ * shares, are left as they are, but for the retired sections. */
 export async function replaceCheckIn(
   agents: FeatureAgents,
   agent: Agent,
@@ -305,13 +305,17 @@ export async function replaceCheckIn(
   options.signal?.throwIfAborted();
   if (Object.keys(attention).length)
     await agents.save(agent.key, { attention });
-  if (options.timerOnly) return;
-  const next = upgradedInstructions(
-    old.reduce(
-      (text, feature) => withFeature(text, feature, false),
-      instructions,
-    ),
-  );
+  // A retired section is no community's, so it goes even from the
+  // instructions an agent in another community shares, while its text is
+  // still as a build added it.
+  const next = options.timerOnly
+    ? withoutRetired(instructions)
+    : upgradedInstructions(
+        old.reduce(
+          (text, feature) => withFeature(text, feature, false),
+          instructions,
+        ),
+      );
   if (next === instructions) return;
   // The caller may have stopped while Attention saved.
   options.signal?.throwIfAborted();

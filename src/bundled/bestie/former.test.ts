@@ -413,6 +413,39 @@ it("upgrades the Bestie's Self-review of an earlier build: stock steps become to
   }
 });
 
+it("takes a stock Lessons section of an earlier build from a Bestie also in another community, and keeps an edited one and the rest", async () => {
+  // An old hourly check-in too, whose section stays for the other community.
+  const stock = withFeature(lessonsStock, v1CheckIn, true);
+  const edited = withFeature(lessonsEdited, v1CheckIn, true);
+  for (const [instructions, kept] of [
+    [stock, withFeature(remembering, v1CheckIn, true)],
+    [edited, undefined],
+  ] as const) {
+    const { relay, settle } = community();
+    const bestie = agent("a", instructions, {
+      ...TIMER,
+      ...selfReviewing(v1SelfReviewSteps),
+    });
+    const elsewhere = { ...bestie, relay: "wss://other.example" } as Agent;
+    const { agents, save } = host([bestie, bea], [elsewhere]);
+    const stop = stopFormerCheckIns(relay, agents);
+    await settle(bestie.pubkey);
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(kept ? 2 : 1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const [first, ...rest] = save.mock.calls;
+    expect(first?.[1].attention?.["interest/bestie-self-review"]).toMatchObject(
+      {
+        instructions: selfReview.timer?.interest,
+        paused: true,
+      },
+    );
+    expect(rest.map(([, change]) => change)).toEqual(
+      kept ? [{ config: { instructions: kept } }] : [],
+    );
+    stop();
+  }
+});
+
 it("swaps only the timers of a Bestie also in another community, whose instructions it shares", async () => {
   const { relay, settle } = community();
   const elsewhere = { ...ada, relay: "wss://other.example" } as Agent;

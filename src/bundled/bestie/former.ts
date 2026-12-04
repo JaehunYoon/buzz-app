@@ -1,7 +1,13 @@
 import type { Agent, Agents } from "../../features/agents/service";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import { FEATURES, featureState, LEGACY, memory } from "./features";
+import {
+  FEATURES,
+  featureState,
+  LEGACY,
+  memory,
+  withoutRetired,
+} from "./features";
 import { privateChannels } from "./PrivateChannels";
 import {
   cannotEdit,
@@ -317,6 +323,7 @@ export function stopFormerCheckIns(relay: RelayData, agents: ReconcileAgents) {
         agent.pubkey === current &&
         (LEGACY.some((feature) => featurePresent(agent, feature)) ||
           Object.keys(upgradedInterests(agent)).length > 0 ||
+          withoutRetired(instructionsOf(agent)) !== instructionsOf(agent) ||
           (!timerOnly &&
             upgradedInstructions(instructionsOf(agent)) !==
               instructionsOf(agent)));
