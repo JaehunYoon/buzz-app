@@ -85,7 +85,9 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
       },
     ]);
     expect(report).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(speech.listen).toHaveBeenCalledTimes(2);
     controller.abort();

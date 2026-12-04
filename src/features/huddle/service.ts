@@ -9,7 +9,12 @@ import type { AudioSettingsState } from "./audio-settings";
 import { createHuddleRequests } from "./requests";
 import { discoverHuddles } from "./discovery";
 import type { RelayData, RelaySnapshot } from "../relay/service";
-import type { HuddleBridge, HuddleDestination, HuddleUpdate } from "./bridge";
+import type {
+  HuddleBridge,
+  HuddleDestination,
+  HuddleTranscription,
+  HuddleUpdate,
+} from "./bridge";
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
 import type { Context } from "@deepseek-ai/cordis";
 
@@ -35,6 +40,29 @@ export type HuddleSnapshot = Readonly<{
   transcriptError?: string;
   cleanHangup?: true;
 }>;
+type TranscriptDestination = NonNullable<ChannelSummary["huddleTranscript"]>;
+export type HuddleJoinTranscription = Readonly<{
+  mode: Exclude<HuddleTranscription, "off">;
+  destination: TranscriptDestination;
+}>;
+
+function joinTranscription(
+  room: string,
+  channel: ChannelSummary | undefined,
+  parent: string,
+): HuddleJoinTranscription | undefined {
+  if (
+    !channel?.huddle ||
+    channel.cached ||
+    channel.parentChannelId !== parent ||
+    !channel.huddleTranscript ||
+    channel.huddleTranscription === "off"
+  )
+    return;
+  return channel.huddleTranscription === "room"
+    ? { mode: "room", destination: { channelId: room } }
+    : { mode: "origin", destination: channel.huddleTranscript };
+}
 type Attempt = {
   id: string;
   connection: RelaySnapshot;
@@ -268,10 +296,22 @@ export function createHuddles(
         );
     }
   });
-  async function join(
+  function autoInvite(destination: HuddleDestination) {
+    const connection = relay.snapshot();
+    if (
+      connection.scope !== destination.scope ||
+      connection.viewer !== destination.viewer
+    )
+      return [];
+    const result = dmAgent?.(connection, destination);
+    return typeof result === "string" ? [result] : (result ?? []);
+  }
+  async function connect(
     destination: HuddleDestination,
     room?: string,
     discover = false,
+    consent?: HuddleJoinTranscription,
+    confirmedInvitees?: readonly string[],
   ) {
     if (disposed || current || closing) return;
     const connection = relay.snapshot();
@@ -341,11 +381,11 @@ export function createHuddles(
     };
     current = attempt;
     // Only a fresh start invites; joining someone else's room never adds a listener.
-    const autoInvite = () => {
-      const result = dmAgent?.(connection, destination);
-      return typeof result === "string" ? [result] : (result ?? []);
-    };
-    const keys = discover ? autoInvite() : [];
+    const keys = discover
+      ? autoInvite(destination).filter(
+          (key) => !confirmedInvitees || confirmedInvitees.includes(key),
+        )
+      : [];
     let invited = false;
     let inviteError: string | undefined;
     const seated = (roomId: string, key: string) =>
@@ -360,7 +400,7 @@ export function createHuddles(
       update(rest);
     };
     const inviteAgent = async (roomId: string) => {
-      if (!keys.length || invited) return;
+      if (room || !keys.length || invited) return;
       invited = true;
       const reportInviteError = (error: unknown) => {
         if (!valid(attempt) || keys.every((key) => seated(roomId, key))) return;
@@ -380,7 +420,7 @@ export function createHuddles(
           if (!valid(attempt)) return;
           if (seated(roomId, key)) continue;
           try {
-            if (!autoInvite().includes(key))
+            if (!autoInvite(destination).includes(key))
               throw new Error("An agent is no longer available for voice");
             await addChannelMember(
               connection.session,
@@ -488,13 +528,24 @@ export function createHuddles(
               },
               transcriptDestination: origin,
             });
-            const mode = metadata?.huddleTranscription;
-            if (mode === "off") {
+            const policy = joinTranscription(
+              roomId,
+              metadata,
+              destination.channelId,
+            );
+            const approved =
+              policy &&
+              (room
+                ? consent?.mode === policy.mode &&
+                  consent.destination.channelId ===
+                    policy.destination.channelId &&
+                  consent.destination.root === policy.destination.root &&
+                  consent.destination.parentId === policy.destination.parentId
+                : (destination.transcription ?? "origin") === policy.mode);
+            if (!approved) {
               void inviteAgent(roomId);
               return;
             }
-            const transcriptDestination =
-              mode === "room" ? { channelId: roomId } : origin;
             const canTranscribe = () => {
               const active = relay.snapshot();
               return (
@@ -518,7 +569,7 @@ export function createHuddles(
                 track,
                 connection.session,
                 destination.relayUrl,
-                transcriptDestination,
+                policy.destination,
                 attempt.transcriptAbort.signal,
                 canTranscribe,
                 () => routing.liveTranscript,
@@ -544,6 +595,10 @@ export function createHuddles(
             candidate.root === destination.root &&
             !unavailable.has(`${destination.scope}:${candidate.id}`),
         )?.id;
+        if (room && destination.transcription !== undefined)
+          throw new Error(
+            "A Huddle is already active here. Use Join to choose whether to transcribe.",
+          );
       }
       const audio = await openAudio(
         (samples) => {
@@ -676,9 +731,53 @@ export function createHuddles(
         listeners.delete(listener);
       };
     },
-    join,
-    start: (destination: HuddleDestination) =>
-      join(destination, undefined, true),
+    async joinTranscription(
+      destination: HuddleDestination,
+      room: string,
+      signal: AbortSignal,
+    ) {
+      const connection = relay.snapshot();
+      const { session } = connection;
+      if (
+        connection.scope !== destination.scope ||
+        connection.viewer !== destination.viewer
+      )
+        return;
+      await session.channels.resolve?.([room], {
+        consistency: "strong",
+        signal,
+      });
+      signal.throwIfAborted();
+      const latest = relay.snapshot();
+      if (latest.session !== session || latest.scope !== destination.scope)
+        return;
+      const parent = session.channels
+        .list()
+        .channels.find((channel) => channel.id === destination.channelId);
+      if (
+        !parent ||
+        parent.cached ||
+        parent.archived ||
+        parent.readOnly ||
+        !viewerMember(parent, destination.viewer)
+      )
+        return;
+      return joinTranscription(
+        room,
+        session.channels.get?.(room),
+        destination.channelId,
+      );
+    },
+    autoInvite,
+    join: (
+      destination: HuddleDestination,
+      room?: string,
+      consent?: HuddleJoinTranscription,
+    ) => connect(destination, room, false, consent),
+    start: (
+      destination: HuddleDestination,
+      confirmedInvitees?: readonly string[],
+    ) => connect(destination, undefined, true, undefined, confirmedInvitees),
     mute() {
       if (!current || snapshot.phase !== "connected") return;
       const muted = !snapshot.muted;
