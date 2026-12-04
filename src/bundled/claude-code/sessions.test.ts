@@ -938,6 +938,32 @@ it("refuses a saved wake when prompt sections change during its claim", async ()
   }
 });
 
+it("keeps a claimed wake retryable when Claude exits before submission", async () => {
+  const { pool, claudes } = sessions({ strictResume: true });
+  const refused = vi.fn();
+  const refresh = vi
+    .fn()
+    .mockResolvedValueOnce("saved wake")
+    .mockRejectedValueOnce(new Error("Could not refresh the prompt"));
+  try {
+    await expect(
+      pool.deliver("room", "saved wake", 9, {
+        refresh,
+        async dispatching() {
+          claudes()[0]?.exit(1);
+          return true;
+        },
+        refused,
+      }),
+    ).resolves.toMatchObject({ undelivered: true });
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(claudes().flatMap(({ prompts }) => prompts)).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+  } finally {
+    await pool.shutdown();
+  }
+});
+
 it("never starts a saved wake over in a new session when Claude may have taken it", async () => {
   const store = memoryStore();
   store.set("c/root", { id: "lost", seen: 4, at: 1 });

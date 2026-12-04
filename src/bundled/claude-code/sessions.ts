@@ -487,10 +487,9 @@ export class AgentSessions {
         if (
           this.live.get(key) !== live ||
           !live.process.running ||
-          live.process.busy !== busy
-        )
-          continue;
-        if (this.stale(key, live, true)) {
+          live.process.busy !== busy ||
+          this.stale(key, live, true)
+        ) {
           refused?.();
           return { ok: true, undelivered: true };
         }
