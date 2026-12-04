@@ -78,6 +78,7 @@ import type { LocalAgents } from "../agents/local";
 import { localAgentsFixture } from "../agents/local-testing";
 import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import { undoAgentAdd } from "./agent-add-undo";
 import type { Outbox, OutgoingEvent } from "../relay/outbox";
 import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
@@ -174,6 +175,37 @@ vi.mock(
   () => import("./solo-model-picks-storage-testing"),
 );
 
+// Pass-through recorders: toasts still render where a test mounts a
+// ToastProvider; tests read what each toast said and offered.
+const toasts = vi.hoisted(() => ({
+  shown: [] as {
+    title: string;
+    tone: string;
+    action?: { label: string; onClick(): void };
+  }[],
+}));
+vi.mock("../../shared/design-system/ui/Toast", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../shared/design-system/ui/Toast")
+    >();
+  return {
+    ...actual,
+    useToastNotification: () => {
+      const notify = actual.useToastNotification();
+      return (...args: Parameters<typeof notify>) => {
+        const [title, tone, action] = args;
+        toasts.shown.push({ title, tone, ...(action ? { action } : {}) });
+        return notify(...args);
+      };
+    },
+  };
+});
+vi.mock("./agent-add-undo", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agent-add-undo")>();
+  return { ...actual, undoAgentAdd: vi.fn(actual.undoAgentAdd) };
+});
+
 composerDOMFixture();
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -213,6 +245,7 @@ const resource = { uri: entityHref(resourceRoute), label: "Fix login" };
 
 beforeEach(() => {
   localStorage.clear();
+  toasts.shown.length = 0;
   sessionStorage.clear();
   forgetSoloModelPicks();
   Object.defineProperty(navigator, "locks", {
@@ -9673,6 +9706,86 @@ it("adds and notifies an own agent named twice once, even when only one span was
   // Notified, not sent as a reference.
   expect(h.messages.send.mock.calls[0]?.[2]).toContain(first.pubkey);
   expect(h.messages.send.mock.calls[0]?.[5] ?? []).not.toContain(first.pubkey);
+});
+
+/** A stream channel the viewer's own agent Honey isn't in yet; adding it
+ * makes it a member at once. */
+function mountAddableHoney() {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  const add = vi.fn(async (_channel: string, pubkey: string) => {
+    list.channels[0]?.members.push(pubkey);
+  });
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    channelWrites: {
+      ...h.session.channelWrites,
+      refreshMembership: async () => list.channels[0],
+    },
+    memberAdministration: {},
+    memberAdditions: { add },
+  });
+  return { h, add };
+}
+
+const added = () => toasts.shown.filter(({ title }) => /^Added /.test(title));
+
+it("offers Undo once, on the message it sent, for an own agent the send added", async () => {
+  const { h, add } = mountAddableHoney();
+  vi.mocked(undoAgentAdd).mockResolvedValueOnce(undefined);
+  act(() => h.commands().insertMention(first));
+  pick(h, first);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  await waitFor(() => expect(added()).toHaveLength(1));
+  const [toast] = added();
+  expect(toast).toMatchObject({
+    tone: "success",
+    action: { label: "Undo" },
+  });
+  act(() => toast?.action?.onClick());
+  expect(undoAgentAdd).toHaveBeenCalledOnce();
+  expect(vi.mocked(undoAgentAdd).mock.calls[0]?.slice(2)).toEqual([
+    "channel",
+    first.pubkey,
+    { messageId: "channel-id", threadRootId: "channel-id" },
+  ]);
+  await waitFor(() =>
+    expect(toasts.shown.at(-1)?.title).toMatch(/^Removed .* from #/),
+  );
+  expect(added()).toHaveLength(1);
+});
+
+it("names an agent the send added without Undo when the relay then refuses the post, and keeps the draft", async () => {
+  const { h, add } = mountAddableHoney();
+  h.messages.send.mockImplementationOnce(() => {
+    throw new Error("restricted: Posting is paused.");
+  });
+  pick(h, first);
+  await userEvent.type(h.input(), "status?");
+  const draft = h.input().value;
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  expect(await screen.findByText(/Posting is paused/)).toBeVisible();
+  expect(h.input().value).toBe(draft);
+  await waitFor(() => expect(added()).toHaveLength(1));
+  expect(added()[0]).toMatchObject({ tone: "success" });
+  expect(added()[0]?.action).toBeUndefined();
+  expect(undoAgentAdd).not.toHaveBeenCalled();
 });
 
 it("decides an own agent the sender didn't pick in this draft with a switch, like a person", async () => {
@@ -21810,7 +21923,7 @@ it.each(["no history that way", "a rebound Back"])(
 
 /** An owner's DM with an agent that is working, so a follow-up queues, and a
  * chat lock the test holds: the queued row shows while its save waits. */
-function queuedDmSave() {
+function queuedDmSave(channelType: "dm" | "solo" = "dm") {
   localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
   const h = mount({}, undefined, "viewer");
   h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
@@ -21820,7 +21933,8 @@ function queuedDmSave() {
       {
         id: "channel",
         name: "Honey",
-        channelType: "dm",
+        channelType,
+        ...(channelType === "solo" ? { creator: "viewer" } : {}),
         members: ["viewer", first.pubkey],
       },
     ],
@@ -21971,6 +22085,70 @@ it("unlocks a queued draft whose save fails, with its text still in place", asyn
     await screen.findByText("Could not save the queued message."),
   ).toBeInTheDocument();
 });
+
+it.each([
+  { saved: true, outcome: "one queued row" },
+  { saved: false, outcome: "the original draft, editable" },
+])(
+  "holds a Solo chat follow-up while its queue save is open, refusing typing and a second submit, then leaves $outcome",
+  async ({ saved }) => {
+    const { h, settle } = queuedDmSave("solo");
+    h.retarget({ ownSoloConversation: true, requireMention: true });
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertText("Keep typing");
+    });
+    await choicesLoaded();
+    const draft = h.input().value;
+    // A key pressed in the same task as Enter is refused, as is one after.
+    let typed: unknown;
+    act(() => {
+      fireEvent.submit(within(h.container).getByRole("form"));
+      typed = h.input().insertText("x");
+    });
+    expect(typed).toBe(false);
+    await screen.findByRole("region", { name: "Queued follow-ups" });
+    expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
+    expect(h.input().readOnly).toBe(true);
+    act(() => {
+      typed = h.input().insertText("x");
+    });
+    expect(typed).toBe(false);
+    h.submit();
+    expect(h.input()).toHaveValue(draft);
+    expect(h.messages.send).not.toHaveBeenCalled();
+    await act(async () => settle(saved));
+    await waitFor(() => expect(h.input().readOnly).toBe(false));
+    expect(screen.queryByText("Saving…")).toBeNull();
+    const rows = followUpStorage(h.session.scope as string)
+      .load()
+      .map((row) => row.text);
+    if (saved) {
+      expect(rows).toEqual([draft]);
+      expect(
+        screen.getAllByRole("button", { name: "Edit queued message" }),
+      ).toHaveLength(1);
+      expect(h.input()).toHaveValue("");
+    } else {
+      expect(rows).toEqual([]);
+      expect(
+        screen.queryByRole("region", { name: "Queued follow-ups" }),
+      ).toBeNull();
+      expect(h.input()).toHaveValue(draft);
+      expect(
+        await screen.findByText("Could not save the queued message."),
+      ).toBeInTheDocument();
+      // The original draft is editable again.
+      act(() => {
+        typed = h.input().insertText(" now");
+      });
+      expect(typed).toBe(true);
+      expect(h.input().value).toContain(" now");
+      expect(h.input().value.replace(" now", "")).toBe(draft);
+    }
+    expect(h.messages.send).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps the submitted draft locked when the composer reopens before admission", async () => {
   const { h, settle } = queuedDmSave();
