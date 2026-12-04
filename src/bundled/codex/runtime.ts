@@ -80,6 +80,7 @@ import type { EventData } from "../../features/relay/events";
 import { huddleCardRoom } from "../../features/huddle/lifecycle";
 import { CREDENTIAL_ENV } from "../../features/host/service";
 import { isRetryableRead } from "../../features/relay/read-retry";
+import { EventPageBudgetError } from "../../features/relay/event-pages";
 import { threadReference } from "../../features/relay/thread-reference";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
@@ -4035,9 +4036,13 @@ export class CodexRuntime {
         reads.workflowAuthority(),
       );
     } catch (error) {
-      // The relay session already retried; a slow relay costs the turn its
-      // earlier messages, not the turn itself.
-      if (signal.aborted || !isRetryableRead(error)) throw error;
+      // History is optional when the relay is slow or the revisions do not
+      // fit the read budget. The new request still goes to Codex.
+      if (
+        signal.aborted ||
+        !(error instanceof EventPageBudgetError || isRetryableRead(error))
+      )
+        throw error;
       console.warn("Codex could not read the conversation", error);
       // Without history, the turn still names who asked.
       await readAuthorNames(reads, [request.event]);

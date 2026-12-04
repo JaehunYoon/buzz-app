@@ -3521,6 +3521,46 @@ it("starts a turn without history when the history read times out", async () => 
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
   expect(f.publish.mock.calls[0]?.[0]).toMatchObject({ content: "DONE" });
 });
+it("starts a typed turn when the transcript history exceeds its read budget", async () => {
+  const f = fixture();
+  const request = f.delivery("CURRENT_REQUEST");
+  if (request.trigger.type !== "mention") throw new Error("Missing mention");
+  const previous = {
+    ...request.trigger.event,
+    id: "a".repeat(64),
+    created_at: request.trigger.event.created_at - 1,
+    content: "OLDER_FRAGMENT",
+  };
+  const revisions = Array.from({ length: 500 }, (_, index) => ({
+    ...previous,
+    id: (index + 1).toString(16).padStart(64, "0"),
+    content: "x".repeat(18_000),
+    kind: 40003,
+    tags: [
+      ["h", "channel"],
+      ["e", previous.id],
+    ],
+  }));
+  f.read.mockResolvedValueOnce([previous]).mockResolvedValueOnce(revisions);
+
+  try {
+    await f.runtime.run(request);
+    await vi.waitFor(() =>
+      expect(f.starts().length + f.publish.mock.calls.length).toBeGreaterThan(
+        0,
+      ),
+    );
+    expect(f.starts()).toHaveLength(1);
+    const input = JSON.stringify(f.starts()[0]?.params);
+    expect(input).toContain("CURRENT_REQUEST");
+    expect(input).not.toContain("OLDER_FRAGMENT");
+    f.complete();
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({ content: "DONE" });
+  } finally {
+    await f.runtime.dispose();
+  }
+});
 it("accepts a steer without history when the history read times out", async () => {
   const f = fixture();
   await f.runtime.run(f.delivery("FIRST_REQUEST"));
