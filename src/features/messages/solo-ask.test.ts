@@ -912,6 +912,7 @@ type OutboxEntry = {
 function fakeOutbox(journal: Map<string, OutboxEntry>, persist = () => true) {
   const live = new Map<string, OutboxEntry>();
   const listeners = new Set<() => void>();
+  const dismissals = new Set<(item: OutboxEntry) => void>();
   const changed = () => {
     for (const listener of [...listeners]) listener();
   };
@@ -921,7 +922,10 @@ function fakeOutbox(journal: Map<string, OutboxEntry>, persist = () => true) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    observeDismiss: () => () => {},
+    observeDismiss: (listener: (item: OutboxEntry) => void) => {
+      dismissals.add(listener);
+      return () => dismissals.delete(listener);
+    },
     ready: async () => {},
     withRecoveryJournal: async (
       _key: string,
@@ -939,10 +943,13 @@ function fakeOutbox(journal: Map<string, OutboxEntry>, persist = () => true) {
     }),
     dismiss: vi.fn(async (id: string) => {
       // As the real Outbox: a delivery under way can't be dismissed.
-      if (live.get(id)?.delivery === "sending") return;
+      const entry = live.get(id);
+      if (entry?.delivery === "sending") return;
       live.delete(id);
       journal.delete(id);
       changed();
+      // The person's Remove, as the real Outbox tells its observers.
+      if (entry) for (const listener of [...dismissals]) listener(entry);
     }),
   };
   return {
@@ -2648,6 +2655,116 @@ it("sends nothing when the original is already an Outbox entry at the click", as
   expect(q.win.published).toEqual([]);
   expect(heldNow().replaced).toBeUndefined();
 });
+
+/** The click's relay check, held open until `answer` is called. */
+function pendingLookup(q: Awaited<ReturnType<typeof oldQuestion>>) {
+  let answer: (events: unknown[]) => void = () => {};
+  q.relay.answer = () =>
+    new Promise<unknown[]>((resolve) => {
+      answer = resolve;
+    });
+  return {
+    /** The click, once it is waiting on the relay. */
+    async click() {
+      const result = q.asNew().then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error: error as Error }),
+      );
+      await vi.waitFor(() => expect(q.snapshotRead).toHaveBeenCalledOnce());
+      return { result };
+    },
+    answer: (events: unknown[] = []) => answer(events),
+  };
+}
+
+it("sends nothing, and drops the question, when the person Removes the original's Outbox entry while the click's relay check is pending", async () => {
+  const q = await oldQuestion();
+  const lookup = pendingLookup(q);
+  const { result: click } = await lookup.click();
+  // The original's entry is saved late (by the window that made it), and the
+  // person Removes it before the relay answers; the relay then says it has none.
+  q.win.ob.add(q.event.id, "failed");
+  await q.win.ob.outbox.dismiss(q.event.id);
+  expect(q.win.ob.live.size).toBe(0);
+  expect(q.a.journal.size).toBe(0);
+  lookup.answer([]);
+  const settled = await click;
+  expect(settled).toMatchObject({ error: expect.any(Error) });
+  expect((settled as { error: Error }).error.message).toMatch(/removed/);
+  // No new message, from this window or any other, and nothing queued.
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+  expect(q.a.f.send).not.toHaveBeenCalled();
+  // The question left the list, so it offers neither Send as a new message
+  // nor Retry this delivery, and Buzz's record of the original has ended.
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  expect(soloAskDelivery(scope, viewer, q.event.id)).toBeUndefined();
+  expect(readHandle(scope, q.original)).toBeNull();
+  expect(await q.win.stranded()).toEqual(new Set());
+  await expect(q.asNew()).rejects.toThrow(/no longer waiting/);
+  await expect(q.win.retry("anything")).rejects.toThrow(/no longer waiting/);
+  expect(q.win.published).toEqual([]);
+});
+
+it("sends nothing when the person Removes the original's entry after another window delivered it, before the click gets the draft's lock", async () => {
+  const q = await oldQuestion();
+  // A window the host can't ask the relay (or the plugin's late release)
+  // delivers the original while the click is still reading the chat.
+  const other = await otherWindow(q.a, { real: true });
+  let open: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const chat = q.a.chat;
+  // Only the click's own read (the first) is held open.
+  let reads = 0;
+  Object.assign(q.a.f.session.channelWrites, {
+    refreshMembership: async () => {
+      if (++reads === 1) await gate;
+      return chat;
+    },
+  });
+  const click = q.asNew().then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error: error as Error }),
+  );
+  await expect(other.release(q.original)).resolves.toBe(q.event.id);
+  expect(other.published).toEqual([q.event.id]);
+  other.ob.set(q.event.id, "failed");
+  await other.ob.outbox.dismiss(q.event.id);
+  open();
+  expect(await click).toMatchObject({ error: expect.any(Error) });
+  expect(q.snapshotRead).not.toHaveBeenCalled();
+  expect(q.win.published).toEqual([]);
+  expect(other.published).toEqual([q.event.id]);
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  expect(soloAskDelivery(scope, viewer, q.event.id)).toBeUndefined();
+});
+
+it.each(["retired", "kept"] as const)(
+  "sends nothing, and settles the question, when the relay confirms the original while the click's relay check is pending (entry %s by the answer)",
+  async (after) => {
+    const q = await oldQuestion();
+    const lookup = pendingLookup(q);
+    const { result: click } = await lookup.click();
+    q.win.ob.add(q.event.id, "sending");
+    q.win.ob.set(q.event.id, "accepted");
+    // The Outbox retires a confirmed entry; or it still shows it.
+    if (after === "retired") q.win.ob.retire(q.event.id);
+    lookup.answer([]);
+    const result = await click;
+    expect(q.win.published).toEqual([]);
+    expect(q.win.session.messages.send).not.toHaveBeenCalled();
+    expect(q.a.f.send).not.toHaveBeenCalled();
+    // Delivered: settled with nothing sent, whether or not the entry is
+    // still shown.
+    expect(result).toEqual({ value: { status: "settled" } });
+    expect(await q.win.stranded()).toEqual(new Set());
+    await q.win.settle();
+    expect(keptAt(scope, draftKey)).toEqual([]);
+    expect(soloAskDelivery(scope, viewer, q.event.id)).toBeUndefined();
+  },
+);
 
 it("settles instead of sending when the relay turns out to have the original at the click, though the first look found none", async () => {
   const q = await oldQuestion();

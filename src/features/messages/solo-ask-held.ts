@@ -624,6 +624,8 @@ const CHECK_AGAIN =
   "Buzz couldn’t check whether the relay has this question. It stays as it was: check again in a moment, or copy it.";
 const ON_ITS_WAY =
   "This question’s delivery has appeared in the Outbox since, so it wasn’t sent again. It is shown with the question.";
+const REMOVED =
+  "This question’s delivery was removed from the Outbox, so it wasn’t sent again, and nothing was sent as a new message.";
 const NOT_PRIVATE =
   "This Solo chat is no longer private to you and the agent, so the question wasn’t sent.";
 const LOOKUP_MS = 20_000;
@@ -793,6 +795,38 @@ export type NewAskSource = {
   pluginName?: ((id: string) => string | undefined) | undefined;
 };
 
+/** Watches this window's Outbox for the entry of one kept event while the
+ * relay is asked about it: whether an entry showed, whether the relay confirmed
+ * it, and whether the person Removed it. What is gone by the time the relay
+ * answers can't be read from the Outbox afterwards. */
+function watchOriginal(session: Pick<RelaySession, "outbox">, eventId: string) {
+  const seen = { entry: false, confirmed: false, dismissed: false };
+  const outbox = session.outbox;
+  const note = (item: OutgoingEvent) => {
+    if (item.event.id !== eventId) return;
+    seen.entry = true;
+    if (confirmed(item)) seen.confirmed = true;
+  };
+  const look = () => {
+    for (const item of outbox?.snapshot() ?? []) note(item);
+  };
+  const offs = [
+    outbox?.subscribe(look),
+    outbox?.observeDismiss?.((item) => {
+      if (item.event.id !== eventId) return;
+      note(item);
+      seen.dismissed = true;
+    }),
+  ];
+  look();
+  return {
+    seen,
+    stop: () => {
+      for (const off of offs) off?.();
+    },
+  };
+}
+
 /** What `sendStrandedAsNew` did. `settled`: the relay had the original
  * already, so nothing was sent and the question left the list. `held`: a send
  * gate took it, under a new handle. `sent`: it went out as a new message, and
@@ -864,27 +898,41 @@ export async function sendStrandedAsNew(
     if (held.transfer) {
       const eventId = held.transfer.eventId;
       if (!eventId) throw new Error(NOT_VERIFIED);
-      // An entry owns the send, whoever made it.
-      if (await outboxEntry(session, eventId)) throw new Error(ON_ITS_WAY);
-      const event = strandedRelease(session, item);
-      if (!event) throw new Error(NOT_VERIFIED);
-      if (!oldKeptEvent(event)) throw new Error(NOT_OLD);
-      const found = await lookupKeptEvent(session, event, signal);
-      if (found.status === "match") {
-        await settleDelivered(session, draftKey, itemId, event.id);
-        return { status: "settled" } as const;
+      // Watched from before the first look, so an entry that appears while
+      // the relay is asked, and is confirmed or Removed, is not lost.
+      const watch = watchOriginal(session, eventId);
+      try {
+        // An entry owns the send, whoever made it.
+        if (await outboxEntry(session, eventId)) throw new Error(ON_ITS_WAY);
+        const event = strandedRelease(session, item);
+        if (!event) throw new Error(NOT_VERIFIED);
+        if (!oldKeptEvent(event)) throw new Error(NOT_OLD);
+        const found = await lookupKeptEvent(session, event, signal);
+        if (found.status === "match" || watch.seen.confirmed) {
+          await settleDelivered(session, draftKey, itemId, event.id);
+          return { status: "settled" } as const;
+        }
+        // The person Removed the original's entry while the relay was asked:
+        // that is their word on it, and it is not sent again, nor as new.
+        if (watch.seen.dismissed) {
+          await settleDelivered(session, draftKey, itemId, event.id);
+          throw new Error(REMOVED);
+        }
+        if (found.status !== "none") throw new Error(CHECK_AGAIN);
+        // Looked at again: an entry, or a late release, may have come while
+        // the relay was asked.
+        if (watch.seen.entry || (await outboxEntry(session, event.id)))
+          throw new Error(ON_ITS_WAY);
+        const again = find();
+        if (again?.held?.transfer?.eventId !== event.id)
+          throw new Error(ON_ITS_WAY);
+        if (!markReplaced(session.scope, draftKey, itemId, event.id))
+          throw new Error(TAKEN_BACK);
+        // Nothing can retry the original now.
+        await retireSoloAskDeliveries(session, [event.id]).catch(() => {});
+      } finally {
+        watch.stop();
       }
-      if (found.status !== "none") throw new Error(CHECK_AGAIN);
-      // Looked at again: an entry, or a late release, may have come while the
-      // relay was asked.
-      if (await outboxEntry(session, event.id)) throw new Error(ON_ITS_WAY);
-      const again = find();
-      if (again?.held?.transfer?.eventId !== event.id)
-        throw new Error(ON_ITS_WAY);
-      if (!markReplaced(session.scope, draftKey, itemId, event.id))
-        throw new Error(TAKEN_BACK);
-      // Nothing can retry the original now.
-      await retireSoloAskDeliveries(session, [event.id]).catch(() => {});
     } else if (!held.replaced) {
       // Waiting for its plugin: not Buzz's to send.
       throw new Error(NOT_VERIFIED);
