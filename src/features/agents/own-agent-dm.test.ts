@@ -55,6 +55,8 @@ describe("ownAgentDmPending", () => {
   const pending = (
     channel: Parameters<typeof ownAgentDmPending>[0],
     choices: Pick<Parameters<typeof ownAgentDmPending>[2], "pending"> & {
+      complete?: boolean;
+      error?: string;
       selectable: { pubkey: string; managed?: boolean }[];
     },
     profiles: Parameters<typeof ownAgentDmPending>[3] = new Map(),
@@ -91,6 +93,18 @@ describe("ownAgentDmPending", () => {
     ).toBe(false);
     expect(pending({ ...dm, archived: true }, loading)).toBe(false);
     expect(pending(undefined, loading)).toBe(false);
+  });
+  it("keeps waiting when discovery ended with an error and found no agent", () => {
+    const failed = {
+      pending: false,
+      complete: false,
+      error: "Could not load agents.",
+      selectable: [] as { pubkey: string }[],
+    };
+    expect(pending(dm, failed)).toBe(true);
+    // A known person, or a loaded agent list that simply lacks it, is decided.
+    expect(pending(dm, failed, new Map([[other, {}]]), () => true)).toBe(false);
+    expect(pending(dm, { ...failed, complete: true })).toBe(false);
   });
   it("is decided once the agent is the viewer's", () => {
     expect(

@@ -1915,6 +1915,37 @@ it("removes a manual send while another row holds the chat lock", async () => {
   expect(h.send.mock.calls[0]?.[1]).toBe("First");
 });
 
+it("sends a manual send once its chat lock frees, even if a notification starts a failing recheck while it waits", async () => {
+  const h = fixture();
+  const id = h.enqueue({ ...message, text: "Send me" });
+  await admitted();
+  h.refresh.mockClear();
+  const locks = vi.spyOn(navigator.locks, "request");
+  const gate = deferredVoid();
+  // Another window holds the chat lock, so this window's validated release
+  // waits for it.
+  const held = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  h.queue.sendNow(id);
+  await vi.waitFor(() => {
+    expect(h.refresh).toHaveBeenCalledOnce();
+    expect(
+      locks.mock.calls.filter(([name]) =>
+        name.startsWith("buzz-follow-up-chat:"),
+      ),
+    ).toHaveLength(2);
+  });
+  // The agent's activity changes while the first release waits. Any redundant
+  // recheck it starts fails, which must not cancel the waiting send.
+  h.refresh.mockRejectedValue(new Error("Membership unavailable."));
+  h.work("someone-else", "working");
+  h.choices(true, [agent]);
+  gate.resolve();
+  await held;
+  await releasesSettled(scope);
+  await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls[0]?.[1]).toBe("Send me");
+});
+
 it("renders the automatic predecessor pause without another store update", async () => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -3181,6 +3212,35 @@ describe("Stop pause across windows and restarts", () => {
     await storage.lockChat("chat", async () => {});
     expect(restarted.send).toHaveBeenCalledOnce();
     expect(storage.has("third")).toBe(true);
+  });
+
+  it("lets resumed rows follow a live window's hand-off once its turn finishes", async () => {
+    const storage = followUpStorage(scope);
+    // Another window, still open, is handing off the row ahead of these.
+    const live = await followUpStorage(scope).owner();
+    const handoff = {
+      id: "first",
+      message: "f".repeat(64),
+      recipients: [agent],
+      owner: live,
+    };
+    storage.save({ ...dmMessage, id: "second", createdAt: 2 });
+    storage.save({ ...dmMessage, id: "third", createdAt: 3 });
+    storage.claim("chat", handoff);
+    writeSavedPause(scope, "chat");
+    const resuming = fixture(scope, [], true, true);
+    await resuming.owner.ready;
+    await resuming.queue.resume("chat");
+    await storage.lockChat("chat", async () => {});
+    // Resume does not send behind a turn that is still running.
+    expect(resuming.send).not.toHaveBeenCalled();
+    // The live window finishes its turn and records that.
+    storage.claim("chat", { ...handoff, complete: true });
+    resuming.finish();
+    // The rows follow on their own; neither needs its own Send now.
+    await vi.waitFor(() => expect(resuming.send).toHaveBeenCalledOnce());
+    expect(storage.held("second")).toBe(false);
+    expect(storage.held("third")).toBe(false);
   });
 
   it("saves the hold on later rows when Send now goes first, across another restart", async () => {

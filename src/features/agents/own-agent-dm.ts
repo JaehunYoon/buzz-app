@@ -34,16 +34,19 @@ export function ownAgentDm(
  * loaded kind-0 profile with no agent flag) nor a decided agent. A verified
  * name can arrive before the profile, so a name alone decides nothing. Until
  * it ends, a send can neither queue behind that agent nor safely go ahead of
- * the queue. */
+ * the queue. Discovery that ended with an error decided nothing either. */
 export function ownAgentDmPending(
   channel: Parameters<typeof ownAgentDm>[0],
   viewer: string | undefined,
-  choices: Pick<AgentChoicesSnapshot, "selectable" | "pending">,
+  choices: Pick<AgentChoicesSnapshot, "selectable" | "pending"> &
+    Partial<Pick<AgentChoicesSnapshot, "complete" | "error">>,
   profiles: ReadonlyMap<string, { isAgent?: boolean | undefined }>,
   /** Whether the identity's kind-0 profile is loaded. */
   metadata: (pubkey: string) => boolean,
 ): boolean {
-  if (!choices.pending || ownAgentDm(channel, viewer, choices)) return false;
+  const failed = choices.complete === false && !!choices.error;
+  if (!(choices.pending || failed) || ownAgentDm(channel, viewer, choices))
+    return false;
   const members = channel?.members;
   if (
     channel?.channelType !== "dm" ||

@@ -724,6 +724,9 @@ function createQueue(session: RelaySession) {
     locked = false,
     validated = false,
   ): Promise<void> {
+    // Whether this call still holds its row's marker while it waits for the
+    // chat lock.
+    let marked = false;
     if (!locked && !validated) {
       if (
         !entries.includes(entry) ||
@@ -741,6 +744,7 @@ function createQueue(session: RelaySession) {
         releasing.add(entry.id);
         try {
           await entry.beforeRelease();
+          marked = !!storage && !!entry.message;
         } catch (error) {
           entries = entries.map((item) =>
             item === entry
@@ -756,7 +760,10 @@ function createQueue(session: RelaySession) {
           queueMicrotask(pump);
           return;
         } finally {
-          releasing.delete(entry.id);
+          // A checked row that waits for the chat lock keeps its marker, so
+          // a notification meanwhile cannot start a second check that
+          // replaces the row this release then rejects as stale.
+          if (!marked) releasing.delete(entry.id);
         }
         validated = true;
       }
@@ -767,6 +774,7 @@ function createQueue(session: RelaySession) {
           storage.lock(entry.id, () => release(entry, true, validated)),
         );
       } catch (error) {
+        if (marked) releasing.delete(entry.id);
         revalidating.delete(entry.id);
         entries = entries.map((item) =>
           item === entry
@@ -781,7 +789,9 @@ function createQueue(session: RelaySession) {
       }
       // Recovery found no event to resume: check recipients again outside
       // the locks, then take them back for the final checks.
+      if (marked) releasing.delete(entry.id);
       if (revalidating.delete(entry.id)) await release(entry);
+      else if (marked) pump();
       return;
     }
     if (locked && storage && entry.message) {
@@ -2282,7 +2292,7 @@ function createQueue(session: RelaySession) {
      * the final guard a row restored from storage lacks, asked right before
      * each of them publishes; it throws to keep the row queued.
      */
-    resume(
+    async resume(
       channelId: string,
       check?: (entry: Pick<Entry, "channelId" | "recipients">) => void,
     ): Promise<void> {
@@ -2313,6 +2323,10 @@ function createQueue(session: RelaySession) {
           !handoff.complete &&
           !handoffFinished(handoff) &&
           handoff.id !== handoffs.get(channelId)?.id;
+        // A window still open may be finishing its turn: rows behind it follow
+        // once it records completion, as they do without a restart.
+        if (unresolved && storage && handoff)
+          unresolved = !(await storage.isLive(handoff));
       } catch {
         unresolved = true;
       }

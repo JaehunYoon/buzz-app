@@ -17648,6 +17648,72 @@ it("waits for agent discovery before sending into a DM that may be your agent's"
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
+it("keeps waiting before sending into a DM that may be your agent's when agent discovery failed", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  // Discovery ended with an error, so the agent is still not known to be the
+  // viewer's. Messages already queued for it must not be passed.
+  const failed = {
+    ...real.snapshot(),
+    complete: false,
+    pending: false,
+    error: "Could not load agents.",
+    identities: [],
+    selectable: [],
+  };
+  const activity = {
+    status: "listening",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => failed },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: () => () => {},
+      snapshot: () => activity,
+    },
+  });
+  act(() => h.commands().insertText("Use the other repo"));
+  h.submit();
+  expect(
+    await screen.findByText(
+      "Checking the recipient. Try sending again shortly.",
+    ),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(followUpQueue(h.session).snapshot()).toEqual([]);
+  expect(h.input()).toHaveValue("Use the other repo");
+});
+
 it.each([
   ["holds", true],
   ["refuses", { refuse: "Not in this DM." }],
