@@ -87,6 +87,7 @@ fn main() {
             "input_mute_start",
             "input_mute_set",
             "input_mute_stop",
+            "input_mute_device",
             "pairing_account",
             "pairing_start",
             "pairing_status",

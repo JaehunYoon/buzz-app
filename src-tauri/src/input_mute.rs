@@ -9,10 +9,12 @@ use tauri::ipc::Channel;
 static TOKENS: AtomicU64 = AtomicU64::new(0);
 
 /// Takes the OS input mute for one call, replacing any earlier holder.
+/// `microphone` names the Huddle's chosen input, or is `None` for the
+/// system default.
 #[tauri::command]
-pub(crate) fn input_mute_start(changes: Channel<bool>) -> Option<u64> {
+pub(crate) fn input_mute_start(changes: Channel<bool>, microphone: Option<String>) -> Option<u64> {
     let token = TOKENS.fetch_add(1, Ordering::SeqCst) + 1;
-    platform::start(token, move |muted| {
+    platform::start(token, microphone, move |muted| {
         let _ = changes.send(muted);
     })
     .is_ok()
@@ -22,6 +24,12 @@ pub(crate) fn input_mute_start(changes: Channel<bool>) -> Option<u64> {
 #[tauri::command]
 pub(crate) fn input_mute_set(muted: bool) -> Result<(), String> {
     platform::set(muted)
+}
+
+/// The Huddle switched microphones.
+#[tauri::command]
+pub(crate) fn input_mute_device(token: u64, microphone: Option<String>) {
+    platform::device(token, microphone);
 }
 
 /// Releases the OS input mute if `token` still holds it.
@@ -59,13 +67,15 @@ mod platform {
     type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
     struct Holder {
         token: u64,
+        microphone: Option<String>,
         engine: Option<Retained<AVAudioEngine>>,
         observers: Vec<Observer>,
     }
     // SAFETY: the engine and observer tokens are only used under HOLDER's lock.
     unsafe impl Send for Holder {}
+    /// Never held across an engine start: commands run on the main thread.
     static HOLDER: Mutex<Option<Holder>> = Mutex::new(None);
-    static RESTARTS: AtomicU64 = AtomicU64::new(0);
+    static CAPTURES: AtomicU64 = AtomicU64::new(0);
 
     fn application() -> Result<Retained<AVAudioApplication>, String> {
         if !available!(macos = 14.0) {
@@ -78,7 +88,11 @@ mod platform {
         error.localizedDescription().to_string()
     }
 
-    pub(super) fn start(token: u64, change: impl Fn(bool) + 'static) -> Result<(), String> {
+    pub(super) fn start(
+        token: u64,
+        microphone: Option<String>,
+        change: impl Fn(bool) + 'static,
+    ) -> Result<(), String> {
         let app = application()?;
         let mut holder = HOLDER.lock().map_err(|e| e.to_string())?;
         if let Some(previous) = holder.take() {
@@ -98,10 +112,7 @@ mod platform {
         let center = NSNotificationCenter::defaultCenter();
         let mut observers = Vec::new();
         // Restart the input when the device changes, such as AirPods connecting.
-        let restart = RcBlock::new(move |_: NonNull<NSNotification>| {
-            let restart = RESTARTS.fetch_add(1, Ordering::SeqCst) + 1;
-            std::thread::spawn(move || restart_capture(token, restart));
-        });
+        let restart = RcBlock::new(move |_: NonNull<NSNotification>| recapture(token));
         // SAFETY: the name is AVFAudio's static and the block outlives no state.
         observers.push(unsafe {
             center.addObserverForName_object_queue_usingBlock(
@@ -121,20 +132,34 @@ mod platform {
                 center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &read)
             });
         }
-        let engine = capture()
-            .map_err(|error| eprintln!("headset mute gestures are unavailable: {error}"))
-            .ok();
         *holder = Some(Holder {
             token,
-            engine,
+            microphone,
+            engine: None,
             observers,
         });
+        drop(holder);
+        recapture(token);
         Ok(())
     }
 
     pub(super) fn set(muted: bool) -> Result<(), String> {
         // SAFETY: without a holder's handler macOS refuses the mute.
         unsafe { application()?.setInputMuted_error(muted) }.map_err(text)
+    }
+
+    pub(super) fn device(token: u64, microphone: Option<String>) {
+        let Ok(mut holder) = HOLDER.lock() else {
+            return;
+        };
+        let Some(held) = holder.as_mut().filter(|held| held.token == token) else {
+            return;
+        };
+        if held.microphone != microphone {
+            held.microphone = microphone;
+            drop(holder);
+            recapture(token);
+        }
     }
 
     pub(super) fn stop(token: Option<u64>) {
@@ -180,9 +205,64 @@ mod platform {
         }
     }
 
+    /// The system default input's name, which WebKit uses as its label.
+    fn default_input() -> Option<String> {
+        #[repr(C)]
+        struct Address {
+            selector: u32,
+            scope: u32,
+            element: u32,
+        }
+        #[link(name = "CoreAudio", kind = "framework")]
+        extern "C" {
+            fn AudioObjectGetPropertyData(
+                object: u32,
+                address: *const Address,
+                qualifier_size: u32,
+                qualifier: *const c_void,
+                size: *mut u32,
+                data: *mut c_void,
+            ) -> i32;
+        }
+        let read = |object: u32, selector: &[u8; 4], data: *mut c_void, mut size: u32| {
+            let address = Address {
+                selector: u32::from_be_bytes(*selector),
+                scope: u32::from_be_bytes(*b"glob"),
+                element: 0,
+            };
+            // SAFETY: `data` points to `size` writable bytes.
+            let status = unsafe {
+                AudioObjectGetPropertyData(object, &address, 0, std::ptr::null(), &mut size, data)
+            };
+            status == 0
+        };
+        let mut device = 0u32;
+        // 1 is the system object; 'dIn ' its default input.
+        if !read(1, b"dIn ", (&raw mut device).cast(), 4) || device == 0 {
+            return None;
+        }
+        let mut name: *mut NSString = std::ptr::null_mut();
+        if !read(
+            device,
+            b"lnam",
+            (&raw mut name).cast(),
+            size_of::<usize>() as u32,
+        ) {
+            return None;
+        }
+        // SAFETY: CoreAudio returns a +1 CFString, toll-free bridged to NSString.
+        unsafe { Retained::from_raw(name) }.map(|name| name.to_string())
+    }
+
     /// A silent input of the app's own. Headsets send mute gestures only to an
-    /// app capturing audio, and WebKit captures in another process.
-    fn capture() -> Result<Retained<AVAudioEngine>, String> {
+    /// app capturing audio, and WebKit captures in another process. An engine
+    /// opens the system default input, so none runs while the Huddle uses
+    /// another microphone: holding AirPods open would force their headset
+    /// profile.
+    fn capture(microphone: Option<&str>) -> Result<Option<Retained<AVAudioEngine>>, String> {
+        if microphone.is_some_and(|name| default_input().as_deref() != Some(name)) {
+            return Ok(None);
+        }
         // Never prompt from here: WebKit asked when the call joined, and an
         // undecided prompt would block the input node until answered.
         if unsafe { application()?.recordPermission() }
@@ -209,7 +289,7 @@ mod platform {
                 input.removeTapOnBus(0);
                 return Err(text(error));
             }
-            Ok(engine)
+            Ok(Some(engine))
         });
         attempt.unwrap_or_else(|error| Err(format!("{error:?}")))
     }
@@ -221,29 +301,47 @@ mod platform {
         }));
     }
 
-    fn restart_capture(token: u64, restart: u64) {
-        for _ in 0..10 {
-            std::thread::sleep(Duration::from_millis(150));
-            if RESTARTS.load(Ordering::SeqCst) != restart {
-                return;
+    /// Replaces the call's capture off the main thread. Engines start outside
+    /// the lock and are installed only if this is still the latest attempt for
+    /// the call holding the mute.
+    fn recapture(token: u64) {
+        let capture_id = CAPTURES.fetch_add(1, Ordering::SeqCst) + 1;
+        let current = move || CAPTURES.load(Ordering::SeqCst) == capture_id;
+        std::thread::spawn(move || {
+            for _ in 0..10 {
+                // Let a burst of device changes settle.
+                std::thread::sleep(Duration::from_millis(150));
+                let microphone = match HOLDER.lock().as_deref() {
+                    Ok(Some(held)) if held.token == token && current() => held.microphone.clone(),
+                    _ => return,
+                };
+                let result = capture(microphone.as_deref());
+                let Ok(mut holder) = HOLDER.lock() else {
+                    return;
+                };
+                let Some(held) = holder
+                    .as_mut()
+                    .filter(|held| held.token == token && current())
+                else {
+                    drop(holder);
+                    if let Ok(Some(engine)) = result {
+                        stop_capture(&engine);
+                    }
+                    return;
+                };
+                let failed = result.is_err();
+                let previous = std::mem::replace(&mut held.engine, result.ok().flatten());
+                drop(holder);
+                if let Some(previous) = previous {
+                    stop_capture(&previous);
+                }
+                if !failed {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(850));
             }
-            let Ok(mut holder) = HOLDER.lock() else {
-                return;
-            };
-            let Some(held) = holder.as_mut().filter(|held| held.token == token) else {
-                return;
-            };
-            if let Some(engine) = held.engine.take() {
-                stop_capture(&engine);
-            }
-            held.engine = capture().ok();
-            if held.engine.is_some() {
-                return;
-            }
-            drop(holder);
-            std::thread::sleep(Duration::from_millis(850));
-        }
-        eprintln!("headset mute gestures are unavailable after the input device changed");
+            eprintln!("headset mute gestures are unavailable: no input capture");
+        });
     }
 
     #[cfg(test)]
@@ -254,7 +352,7 @@ mod platform {
         fn the_button_and_the_system_mute_report_through_one_handler() {
             use std::sync::mpsc;
             let (sender, changes) = mpsc::channel();
-            super::start(1, move |muted| {
+            super::start(1, None, move |muted| {
                 let _ = sender.send(muted);
             })
             .unwrap();
@@ -281,11 +379,16 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    pub(super) fn start(_: u64, _: impl Fn(bool) + 'static) -> Result<(), String> {
+    pub(super) fn start(
+        _: u64,
+        _: Option<String>,
+        _: impl Fn(bool) + 'static,
+    ) -> Result<(), String> {
         Err("this platform has no app input mute".into())
     }
     pub(super) fn set(_: bool) -> Result<(), String> {
         Err("this platform has no app input mute".into())
     }
+    pub(super) fn device(_: u64, _: Option<String>) {}
     pub(super) fn stop(_: Option<u64>) {}
 }

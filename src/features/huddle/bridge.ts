@@ -28,8 +28,13 @@ export type HuddleBridge = {
   /** The OS input mute, where the host has one, so headset mute gestures and
    * the Huddle button stay in step. `start` resolves to a token, or null. */
   inputMute?: {
-    start(change: (muted: boolean) => void): Promise<number | null>;
+    /** `microphone` is the chosen input's label, or null for the default. */
+    start(
+      change: (muted: boolean) => void,
+      microphone: string | null,
+    ): Promise<number | null>;
     set(muted: boolean): Promise<void>;
+    device(token: number, microphone: string | null): Promise<void>;
     stop(token: number): Promise<void>;
   };
 };
@@ -54,12 +59,14 @@ export const nativeHuddles: HuddleBridge = {
   touch: (id) => invoke("huddle_touch", { id }),
   send: (id, samples) => invoke("huddle_pcm", { id, samples }),
   inputMute: {
-    start(change) {
+    start(change, microphone) {
       const changes = new Channel<boolean>();
       changes.onmessage = change;
-      return invoke("input_mute_start", { changes });
+      return invoke("input_mute_start", { changes, microphone });
     },
     set: (muted) => invoke("input_mute_set", { muted }),
+    device: (token, microphone) =>
+      invoke("input_mute_device", { token, microphone }),
     stop: (token) => invoke("input_mute_stop", { token }),
   },
 };

@@ -10,6 +10,7 @@ import { keypair, signed } from "../relay/testing";
 import { createOutbox } from "../relay/outbox";
 import { createChannelWrites } from "../relay/channel-writes";
 import { createRelaySession } from "../relay/session";
+import type { AudioSettingsState, HuddleAudioSettings } from "./audio-settings";
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
 import type { HuddleBridge, HuddleDestination, HuddleUpdate } from "./bridge";
 import { createHuddles, provideHuddleStatus } from "./service";
@@ -125,16 +126,18 @@ function harness(
   let receive = (_: HuddleUpdate) => {};
   let send = (_: number[]) => {};
   let headset = (_: boolean) => {};
+  const inputMute = {
+    start: vi.fn(async (fn: (muted: boolean) => void, _: string | null) => {
+      headset = fn;
+      return 7;
+    }),
+    set: vi.fn(async (_: boolean) => {}),
+    device: vi.fn(async (_: number, __: string | null) => {}),
+    stop: vi.fn(async (_: number) => {}),
+  };
   const bridge: HuddleBridge = {
     available: true,
-    inputMute: {
-      start: vi.fn(async (fn: (muted: boolean) => void) => {
-        headset = fn;
-        return 7;
-      }),
-      set: vi.fn(async () => {}),
-      stop: vi.fn(async () => {}),
-    },
+    inputMute,
     open: vi.fn(async (_id, _context, _room, fn) => {
       receive = fn;
     }),
@@ -154,6 +157,7 @@ function harness(
     publish,
     read,
     bridge,
+    inputMute,
     audio,
     openAudio,
     receive: (e: HuddleUpdate) => receive(e),
@@ -267,6 +271,73 @@ describe("Huddle lifetime", () => {
     expect(h.bridge.inputMute?.stop).toHaveBeenCalledWith(7);
     h.headset(true);
     expect(h.service.snapshot().muted).toBe(false);
+    await h.dispose();
+  });
+  it("ignores a stale system callback while its own mute is in flight", async () => {
+    const h = harness();
+    const started = deferred<number>();
+    let system = (_: boolean) => {};
+    h.inputMute.start.mockImplementationOnce((fn) => {
+      system = fn;
+      return started.promise;
+    });
+    await h.service.join(destination);
+    h.receive({ type: "connected", room: "room", participants: [] });
+    h.service.mute();
+    // The start's reset to unmuted echoes after the person muted.
+    system(false);
+    h.send([1]);
+    expect(h.service.snapshot().muted).toBe(true);
+    expect(h.audio.mute).not.toHaveBeenCalledWith(false);
+    expect(h.bridge.send).not.toHaveBeenCalled();
+    started.resolve(7);
+    await vi.waitFor(() =>
+      expect(h.inputMute.set).toHaveBeenLastCalledWith(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Once settled, headset gestures apply again.
+    system(false);
+    expect(h.service.snapshot().muted).toBe(false);
+    system(true);
+    expect(h.service.snapshot().muted).toBe(true);
+    await h.dispose();
+  });
+  it("tells the system mute which microphone the Huddle uses", async () => {
+    const h = harness();
+    let state: AudioSettingsState = {
+      inputs: [{ id: "usb", label: "USB Mic" }],
+      outputs: [],
+      input: "usb",
+      output: "",
+      outputSupported: false,
+      loading: false,
+      busy: false,
+    };
+    const listeners = new Set<() => void>();
+    const settings: HuddleAudioSettings = {
+      snapshot: () => state,
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
+      refresh: async () => {},
+      select: async () => {},
+      close() {},
+    };
+    h.openAudio.mockImplementationOnce(async () => ({ ...h.audio, settings }));
+    await h.service.join(destination);
+    h.receive({ type: "connected", room: "room", participants: [] });
+    expect(h.inputMute.start).toHaveBeenCalledWith(
+      expect.any(Function),
+      "USB Mic",
+    );
+    state = { ...state, input: "" };
+    for (const fn of listeners) fn();
+    await vi.waitFor(() =>
+      expect(h.inputMute.device).toHaveBeenCalledWith(7, null),
+    );
     await h.dispose();
   });
   it("leaves cleanly when releasing the system input mute fails", async () => {

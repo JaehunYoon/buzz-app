@@ -13,6 +13,7 @@
     "allow-input-mute-start",
     "allow-input-mute-set",
     "allow-input-mute-stop",
+    "allow-input-mute-device",
     "allow-pairing-account",
     "allow-pairing-start",
     "allow-pairing-status",
