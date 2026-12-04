@@ -58,6 +58,7 @@ export function Avatar({
   alt,
   fallback,
   fallbackContent,
+  decorativeInitial = false,
   fallbackSurface = "subtle",
   artworkSurface = "subtle",
   size = "default",
@@ -70,6 +71,8 @@ export function Avatar({
   alt: string;
   fallback: string;
   fallbackContent?: ReactNode;
+  /** Keep the decorative letter out of selectable chip text. */
+  decorativeInitial?: boolean;
   /** Neutral monograms, a stable categorical fill for a channel's identity,
    * or a quiet accent fill for an identity drawn as an icon. */
   fallbackSurface?:
@@ -93,7 +96,9 @@ export function Avatar({
   const renderArtwork = useContext(AvatarArtworkContext);
   const artwork = src ? renderArtwork?.(src) : undefined;
   const initial = Array.from(fallback.trim())[0]?.toUpperCase() || "?";
-  const content = fallbackContent ?? initial;
+  const content =
+    fallbackContent ??
+    (decorativeInitial ? <span data-avatar-initial={initial} /> : initial);
   return (
     <span
       className="buzz-avatar-status"

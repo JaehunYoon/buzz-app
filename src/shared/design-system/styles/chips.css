@@ -155,7 +155,12 @@
     vertical-align: text-top;
   }
 
-  /* A slow or failed picture shows the kind's icon, as a chip without one does. */
+  [data-avatar-initial]::before {
+    content: attr(data-avatar-initial);
+    font-size: 0.75em;
+  }
+
+  /* A slow or failed agent picture shows the kind's icon, as a chip without one does. */
   .inline-chip-avatar [data-avatar-fallback] svg {
     width: 0.8em;
     height: 0.8em;

@@ -729,7 +729,7 @@ it("waits for a preview to near its scroll pane, not the window", () => {
   }
 });
 
-it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon otherwise", () => {
+it("shows a mentioned profile's safe avatar in a preview chip and shows the initial otherwise", () => {
   const pictured = new Map<string, Profile>([
     [
       tomb,
@@ -758,6 +758,9 @@ it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon
     "https://example.org/tomb.png?small",
   );
   expect(unsafe?.querySelector("img")).toBeNull();
-  expect(unsafe?.querySelector("svg")).not.toBeNull();
+  expect(unsafe?.querySelector("[data-avatar-initial]")).toHaveAttribute(
+    "data-avatar-initial",
+    "M",
+  );
   expect(media).toHaveBeenCalledWith("https://example.org/tomb.png", "small");
 });
