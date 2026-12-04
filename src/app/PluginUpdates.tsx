@@ -472,7 +472,23 @@ export function PluginUpdates({
   // biome-ignore lint/correctness/useExhaustiveDependencies: a changed interval, another window's notice or the end of the wait admits again.
   useEffect(() => {
     if (!store) return;
-    const next = new Map<string, PluginUpdate>();
+    // A notice stays admitted while a refresh or a new store drops its
+    // candidate, until Later hides it or its release is installed.
+    const next = new Map<string, PluginUpdate>(
+      [...admitted].filter(([id, shown]) => {
+        const current = updates.find((update) => update.id === id);
+        const plugin = catalog?.plugins.find((p) => p.manifest.id === id);
+        return (
+          !current?.candidate &&
+          !store.hidden(shown) &&
+          !installs(
+            shown,
+            current?.installedRevision ?? plugin?.revision,
+            current ? current.installedPublisher : (plugin?.publisher ?? null),
+          )
+        );
+      }),
+    );
     const waiting: PluginUpdate[] = [];
     for (const update of updates) {
       if (!update.candidate || store.hidden(update)) continue;
@@ -488,7 +504,7 @@ export function PluginUpdates({
     if (!wait) return;
     const timer = setTimeout(() => setDue((count) => count + 1), wait);
     return () => clearTimeout(timer);
-  }, [store, updates, admitted, schedule, due]);
+  }, [store, updates, catalog, admitted, schedule, due]);
   // A failed check stays on its Settings row. A dismissed update stays in the
   // Profile menu and Settings. An update under review stays listed, so the
   // top-bar action keeps its shape and can take focus back.
@@ -644,7 +660,8 @@ const noticeKey = (update: PluginUpdate) =>
     update.candidate?.publisher ?? null,
   ]);
 /** A plugin's notice, once shown, takes its newer releases in place until
- * Later hides it; a release after Later waits for the next interval. */
+ * Later hides it or its release is installed; a release after either waits
+ * for the next interval. */
 const onScreen = (
   admitted: Admissions,
   store: Updates,
@@ -652,9 +669,19 @@ const onScreen = (
 ) => {
   const shown = admitted.get(update.id);
   return (
-    !!shown && (noticeKey(shown) === noticeKey(update) || !store.hidden(shown))
+    !!shown &&
+    !installs(shown, update.installedRevision, update.installedPublisher) &&
+    (noticeKey(shown) === noticeKey(update) || !store.hidden(shown))
   );
 };
+/** Whether the plugin now runs the release this notice offered. */
+const installs = (
+  shown: PluginUpdate,
+  revision: string | undefined,
+  publisher: string | null,
+) =>
+  revision === shown.candidate?.revision &&
+  publisher === (shown.candidate?.publisher ?? null);
 const sameAdmissions = (a: Admissions, b: Admissions) =>
   a.size === b.size && [...b].every(([id, update]) => a.get(id) === update);
 

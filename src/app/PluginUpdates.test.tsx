@@ -21,9 +21,14 @@ import {
 import {
   PluginUpdateAction,
   PluginUpdateFailure,
+  PluginUpdateNoticeSetting,
   PluginUpdates,
   PluginUpdatesMenu,
 } from "./PluginUpdates";
+import {
+  recordUpdateNotice,
+  setUpdateNoticeInterval,
+} from "../plugins/update-notice-preference";
 import { PluginMenu } from "./PluginMenu";
 import { ToastProvider } from "../shared/design-system/ui/Toast";
 import {
@@ -43,6 +48,8 @@ import { createPluginInstallRequests } from "../plugins/installer";
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  // The notice interval and the last notice time are saved per device.
+  localStorage.clear();
 });
 
 function fixture() {
@@ -401,6 +408,99 @@ it("stops scheduling during configuration recovery after pending discovery", asy
     view.unmount();
     visibility.mockRestore();
     snapshot.mockRestore();
+  }
+});
+
+/** Advances the clock, then lets a newly admitted toast mount. */
+async function after(ms: number) {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+}
+
+it("pops up a new update at most every 2 hours by default, then shows only the latest release", async () => {
+  vi.useFakeTimers();
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const f = fixture();
+  const release = (revision: string) =>
+    f.imports.checkGit.mockResolvedValue({
+      ...f.discovered,
+      candidates: [{ ...f.candidate, revision }],
+    });
+  const notices = () =>
+    screen.queryAllByRole("button", { name: "Update and reload" });
+  const view = f.mount();
+  try {
+    await after(0);
+    expect(notices()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    expect(notices()).toHaveLength(0);
+
+    release("newer");
+    await after(3_600_000);
+    expect(f.imports.checkGit).toHaveBeenCalledTimes(2);
+    expect(notices()).toHaveLength(0);
+    // The menu still offers the waiting update.
+    fireEvent.click(screen.getByRole("button", { name: "Profile" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Plugins/ }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(
+      screen.getByRole("menuitem", { name: "Update Notes" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+
+    release("newest");
+    await after(3_600_000);
+    expect(f.imports.checkGit).toHaveBeenCalledTimes(3);
+    expect(notices()).toHaveLength(1);
+    expect(f.installRequests.updates?.getSnapshot().candidates).toMatchObject([
+      { id: "example.notes", candidateRevision: "newest" },
+    ]);
+  } finally {
+    view.unmount();
+    visibility.mockRestore();
+  }
+});
+
+it("saves the update notice interval chosen in Manage plugins", async () => {
+  const user = userEvent.setup();
+  const setting = () =>
+    screen.getByRole("combobox", { name: "Update notices" });
+  const view = render(<PluginUpdateNoticeSetting />);
+  expect(setting()).toHaveTextContent("Every 2 hours");
+  await user.click(setting());
+  await user.click(await screen.findByRole("option", { name: "Every hour" }));
+  view.unmount();
+  render(<PluginUpdateNoticeSetting />);
+  expect(setting()).toHaveTextContent("Every hour");
+});
+
+it("keeps a release waiting after a reload until the saved interval ends", async () => {
+  vi.useFakeTimers();
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  setUpdateNoticeInterval("1h");
+  recordUpdateNotice(Date.now() - 30 * 60_000);
+  const f = fixture();
+  const notices = () =>
+    screen.queryAllByRole("button", { name: "Update and reload" });
+  const view = f.mount();
+  try {
+    await after(0);
+    expect(f.imports.checkGit).toHaveBeenCalledTimes(1);
+    expect(notices()).toHaveLength(0);
+    await after(30 * 60_000 - 4_000);
+    expect(notices()).toHaveLength(0);
+    await after(3_000);
+    expect(notices()).toHaveLength(1);
+  } finally {
+    view.unmount();
+    visibility.mockRestore();
   }
 });
 

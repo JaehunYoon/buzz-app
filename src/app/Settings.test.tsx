@@ -41,6 +41,8 @@ import type {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  // The plugin update notice interval and last notice time are saved per device.
+  localStorage.clear();
 });
 
 function refreshBackground() {
