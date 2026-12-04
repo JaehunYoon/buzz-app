@@ -374,9 +374,13 @@ test("a private source names the agent and waits for consent before sharing", as
   await expect(
     sidebar.getByRole("button", { name: "Planning", exact: true }),
   ).toHaveCount(0);
+  await expect(row).toHaveCount(0);
   await page.getByRole("button", { name: "Search Buzz", exact: true }).click();
   const search = page.getByRole("dialog", { name: "Search Buzz" });
-  await search.getByRole("combobox").fill("Retained planning answer");
+  const input = search.getByRole("combobox");
+  await expect(input).toBeFocused();
+  await page.keyboard.type(retained.content);
+  await expect(input).toHaveValue(retained.content);
   await search
     .getByRole("option", { name: /Retained planning answer/ })
     .click();
