@@ -20,6 +20,8 @@ import { BrowserService } from "../../features/browser/service";
 import type { BrowserPlatform } from "../../features/browser/platform";
 import type { BrowserViewProps } from "../../features/browser/api";
 import { DecisionsService } from "../../features/decisions/service";
+import { SpeechService } from "../../features/speech/service";
+
 import {
   AgentsService,
   type Agent,
@@ -204,6 +206,7 @@ it.each([undefined, "", "http://builderlab.example"])(
     provideApps(root);
     const cards = new SettingsCardsService(root);
     const decisions = new DecisionsService(root, localStorage);
+    new SpeechService(root, localStorage);
     const community = communityFixture(null);
     root.provide("relay", community.relay as never);
     root.provide("navigation", { open: vi.fn() } as never);
@@ -271,6 +274,7 @@ it("a build with neither NIP-FI nor the development broker has no Builderlab", a
   provideApps(root);
   const cards = new SettingsCardsService(root);
   const decisions = new DecisionsService(root, localStorage);
+  new SpeechService(root, localStorage);
   const community = communityFixture(null);
   root.provide("relay", community.relay as never);
   root.provide("navigation", { open: vi.fn() } as never);
@@ -331,6 +335,7 @@ it.each([undefined, false, true])(
     provideApps(root);
     const cards = new SettingsCardsService(root);
     new DecisionsService(root, localStorage);
+    new SpeechService(root, localStorage);
     const community = communityFixture(null);
     root.provide("relay", community.relay as never);
     root.provide("navigation", { open: vi.fn() } as never);
@@ -495,6 +500,7 @@ it.each([true, false])(
     provideApps(root);
     const cards = new SettingsCardsService(root);
     new DecisionsService(root, localStorage);
+    new SpeechService(root, localStorage);
     const community = communityFixture(null);
     root.provide("relay", community.relay as never);
     root.provide("navigation", { open: vi.fn() } as never);
@@ -660,6 +666,107 @@ it.each([true, false])(
   },
 );
 
+it("offers the selected community's own server sign-in for its communities", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ error: "missing" }, { status: 404 })),
+  );
+  const viewer = "01".repeat(32);
+  native.invoke.mockImplementation(async (command) => {
+    if (command === "nsec_backup_session" || command === "nsec_backup_retry")
+      return;
+    if (command === "identity_restore") return viewer;
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const build = fiBuild(async (url) => {
+    let result: unknown;
+    if (url.endsWith("/me"))
+      result = {
+        subject: "build-account",
+        expires_at: "2030",
+        capabilities: {},
+      };
+    else if (url.endsWith("/v1/buzz/known-communities/list"))
+      result = { communities: [] };
+    else if (url.endsWith("/nostr-identities/current"))
+      result = { identity: { pubkey_hex: viewer } };
+    else throw new Error(`Unexpected request ${url}`);
+    return reply(result);
+  });
+  const peer = federatedFixture("peer");
+  const authority = peer.service.snapshot().authority;
+  if (!authority) throw new Error("Missing fixture authority");
+  peer.publish({
+    authority: {
+      ...authority,
+      id: "peer",
+      identityOrigin: "https://peer.example",
+      communityHosts: ["*.peer.example"],
+    },
+  });
+  build.publish({ status: "signed-in", revision: "build:1" });
+  const root = new Context();
+  const runtime = new PluginRuntime(root, fiPlugin);
+  new HostService(root);
+  provideApps(root);
+  const cards = new SettingsCardsService(root);
+  new DecisionsService(root, localStorage);
+  new SpeechService(root, localStorage);
+  const community = communityFixture(null);
+  root.provide("relay", {
+    ...community.relay,
+    selected: () => "wss://team.peer.example",
+  } as never);
+  root.provide("navigation", { open: vi.fn() } as never);
+  root.provide("federatedIdentity", {
+    ...build.service,
+    forCommunity: (origin: string) =>
+      origin === "wss://team.peer.example" ? peer.service : build.service,
+  });
+  provideKnownCommunities(root, community.viewer);
+  provideAgents(root, community);
+  try {
+    runtime.reconcile([
+      {
+        manifest: { ...manifest, apiVersion: 1 },
+        source: "bundled",
+        revision: "bundled",
+        enabled: true,
+        previous: null,
+        reloadable: false,
+        error: null,
+      },
+    ]);
+    await waitFor(() => expect(cards.snapshot()).toHaveLength(1));
+    const Card = cards.snapshot()[0]?.component;
+    if (!Card) throw new Error("Missing Builderlab login card");
+    render(<Card active={() => true} />);
+    const user = userEvent.setup();
+    await user.click(
+      within(
+        await screen.findByRole("region", { name: "Communities" }),
+      ).getByRole("button", { name: /^Open / }),
+    );
+    // Signed in to the build's server, the peer community's server still asks.
+    expect(
+      await screen.findByText(
+        "Sign in to peer.example to manage its communities.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Sign in with peer.example" }),
+    ).toBeEnabled();
+    expect(build.forwarded().map(({ path }) => path)).not.toContain(
+      "/api/goose/v1/buzz/communities/list",
+    );
+  } finally {
+    cleanup();
+    await runtime.dispose();
+    await root.fiber.dispose();
+    await community.dispose();
+  }
+});
+
 it("signs in through the native NIP-FI session in an FI build, with no OAuth or token in the renderer", async () => {
   vi.stubEnv("VITE_BUZZ_FEDERATED_IDENTITY", "1");
   vi.stubEnv("VITE_BUZZ_LIVE", "0");
@@ -718,6 +825,7 @@ it("signs in through the native NIP-FI session in an FI build, with no OAuth or 
   const openApp = provideRecordedApps(root);
   const cards = new SettingsCardsService(root);
   const decisions = new DecisionsService(root, localStorage);
+  new SpeechService(root, localStorage);
   const community = communityFixture(null);
   root.provide("relay", community.relay as never);
   root.provide("federatedIdentity", identity.service);
@@ -995,6 +1103,7 @@ it.for([
   provideApps(root);
   const cards = new SettingsCardsService(root);
   const decisions = new DecisionsService(root, localStorage);
+  new SpeechService(root, localStorage);
   const community = communityFixture();
   root.provide("relay", community.relay as never);
   root.provide("navigation", { open: vi.fn() } as never);
@@ -1636,6 +1745,7 @@ it("opens Manage plugins from its agents' Activity tab while Agent Activity is o
   provideApps(root);
   new SettingsCardsService(root);
   new DecisionsService(root, localStorage);
+  new SpeechService(root, localStorage);
   const community = communityFixture(null);
   const activity = {
     status: "disabled",
@@ -1789,6 +1899,7 @@ it("uses one development-server login for the Settings account, hosting and remo
   const openApp = provideRecordedApps(root);
   const cards = new SettingsCardsService(root);
   const decisions = new DecisionsService(root, localStorage);
+  new SpeechService(root, localStorage);
   const community = communityFixture(null);
   root.provide("relay", community.relay as never);
   const navigation = { open: vi.fn() };

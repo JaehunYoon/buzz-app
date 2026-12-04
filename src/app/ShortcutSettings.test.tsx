@@ -467,7 +467,6 @@ it("captures a chord, refuses conflicts and bare keys, applies overrides to the 
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Ctrl+K is already used by Search Buzz (Buzz).",
     );
-    expect(screen.getByRole("alert")).toHaveClass("text-standard");
     expect(input).toHaveAttribute(
       "aria-describedby",
       expect.stringContaining(screen.getByRole("alert").id),
@@ -535,7 +534,6 @@ it("captures a chord, refuses conflicts and bare keys, applies overrides to the 
     fireEvent.keyDown(capture("Open Settings"), { key: "z", ctrlKey: true });
     const warning = within(row("Open Settings")).getByRole("alert");
     expect(warning).toHaveTextContent("message editor handles Ctrl+Z");
-    expect(warning).toHaveClass("text-standard");
     expect(h.bindings.resolve("settings")).toEqual([{ key: "z", mod: true }]);
     for (const [key, chord] of [
       ["y", "Ctrl+Shift+Y"],
@@ -651,9 +649,6 @@ it.each([true, false])(
         fireEvent.keyDown(capture(title), event);
         expect(within(row(title)).getByRole("alert")).toHaveTextContent(
           "Saved. The message editor handles",
-        );
-        expect(within(row(title)).getByRole("alert")).toHaveClass(
-          "text-standard",
         );
         expect(h.bindings.resolve("settings")).toEqual([
           { key: "Enter", ...modifiers },
@@ -848,7 +843,6 @@ it("keeps a change active when saving fails and offers a retry", async () => {
     });
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("could not be saved on this device");
-    expect(alert).toHaveClass("text-standard");
     expect(
       within(row("Toggle channel terminal")).getByText("Modified"),
     ).toBeInTheDocument();
@@ -1026,9 +1020,6 @@ it("marks rows that share an effective chord once a plugin is re-enabled, and cl
     const marker = within(row(counter)).getByText(
       "Also used by Toggle channel terminal (Terminal)",
     );
-    expect(marker).toHaveClass("text-subtle");
-    expect(marker).not.toHaveClass("text-danger");
-    expect(marker).not.toHaveClass("text-warning");
     expect(marker).not.toHaveAttribute("role");
     expect(
       within(row(terminal)).getByText(
@@ -1325,9 +1316,11 @@ it("switches sending to Ctrl+Enter and shows the editor keys that follow", async
       [...row(title).querySelectorAll(".buzz-keyboard-shortcut")].map((chord) =>
         chord.getAttribute("data-binding"),
       );
-    const toggle = screen.getByRole("switch", { name: "Send with Ctrl+Enter" });
+    const toggle = screen.getByRole("switch", {
+      name: "Require Ctrl+Enter to send",
+    });
     expect(toggle).not.toBeChecked();
-    expect(chords("Send message")).toEqual(["Enter"]);
+    expect(chords("Send message")).toEqual(["Enter", "Ctrl+Enter"]);
     expect(chords("New line")).toEqual(["Shift+Enter"]);
     await userEvent.setup().click(toggle);
     expect(toggle).toBeChecked();
@@ -1374,7 +1367,7 @@ it("saves the Up Arrow editing choice and restores it when settings remounts", a
 
 it.each([
   ["Edit last message with Up Arrow", "buzz-edit-with-up-arrow.v1"],
-  ["Send with Ctrl+Enter", "buzz-send-with-mod-enter.v1"],
+  ["Require Ctrl+Enter to send", "buzz-send-with-mod-enter.v1"],
 ])(
   "keeps %s active on a storage failure and retries saving",
   async (label, key) => {

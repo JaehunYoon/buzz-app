@@ -82,6 +82,14 @@
     /* Default emoji remain usable without storage. */
   }
   document.documentElement.dataset.emojiSize = emojiSize;
+  let avatarSize = "small";
+  try {
+    const value = localStorage.getItem("buzz-message-avatar-size.v1");
+    if (value === "medium" || value === "large") avatarSize = value;
+  } catch {
+    /* Default picture size remains usable without storage. */
+  }
+  document.documentElement.dataset.messageAvatarSize = avatarSize;
   let scale = 1;
   try {
     const value = Number(localStorage.getItem("buzz-font-scale.v1"));

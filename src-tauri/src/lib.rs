@@ -3,6 +3,8 @@ mod archive;
 #[cfg(test)]
 mod build_resources;
 mod federated_identity;
+mod update_channel_config;
+mod update_channels;
 use archive::relay_archive;
 mod browser;
 #[cfg(target_os = "macos")]
@@ -47,7 +49,9 @@ mod host_forward;
 mod host_mcp;
 mod host_process;
 mod host_request;
+mod managed;
 mod mesh_compute;
+mod private_folder;
 use mesh_compute::MeshHost;
 mod identity;
 mod native_mcp;
@@ -72,6 +76,7 @@ mod legacy_cli_shortcut;
 mod legacy_communities;
 mod local_skills;
 mod loopback;
+mod managed_unpack;
 #[cfg(target_os = "macos")]
 mod media_context_menu;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -97,11 +102,13 @@ use legacy_communities::legacy_communities;
 use local_skills::local_skills_list;
 use os_idle::get_os_idle_seconds;
 use repositories_folder::{repositories_folder_list, repositories_folder_validate};
+mod ffmpeg_install;
 mod relaunch;
 mod relay;
 mod relay_admin;
 mod saved_downloads;
 mod sign_out;
+mod speech;
 mod system_clock;
 use identity::{
     identity_create, identity_export, identity_import, identity_import_legacy,
@@ -847,6 +854,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay::media_cache_clear,
         relay::media_cache_forget,
         relay::media_cache_usage,
+        ffmpeg_install::install_ffmpeg,
         saved_downloads::media_download_status,
         saved_downloads::media_download_open,
         media_copy_image,
@@ -884,6 +892,26 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_host_delete_managed_file,
         plugin_host_upload,
         plugin_host_process_spawn,
+        managed::plugin_host_managed_install,
+        managed::plugin_host_managed_current,
+        managed::plugin_host_managed_use,
+        managed::plugin_host_managed_lock,
+        managed::plugin_host_managed_unlock,
+        host_files::transcripts::plugin_host_list_files,
+        host_files::transcripts::plugin_host_stat,
+        host_files::writes::plugin_host_write_file,
+        host_files::writes::plugin_host_copy_file,
+        host_files::writes::plugin_host_remove_file,
+        host_files::writes::plugin_host_delete_private,
+        host_files::writes::plugin_host_link,
+        host_files::plugin_host_read_link,
+        host_files::plugin_host_list_entries,
+        host_files::transcripts::plugin_host_read_file_page,
+        private_folder::plugin_host_platform,
+        private_folder::plugin_host_private_folder,
+        host_process::plugin_host_env_present,
+        host_process::plugin_host_env_folder,
+        host_process::plugin_host_proxy_environment,
         plugin_host_process_bind_agent,
         plugin_host_process_tool_credential,
         plugin_host_process_write,
@@ -950,6 +978,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         agent_state::app_agent_state_load,
         agent_state::app_agent_state_set,
         decisions::decide,
+        speech::speech_connect,
         title_bar_double_click,
         notification_show,
         #[cfg(target_os = "macos")]
@@ -969,6 +998,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         terminal_close,
         terminal_close_owner,
         update_restart,
+        update_channels::update_channels,
+        update_channels::update_channel_check,
         sign_out::sign_out,
         sign_out::sign_out_wipe_refusal
     ]
@@ -1032,6 +1063,7 @@ pub fn run() {
         .unwrap_or_else(|message| sign_out::exit_with(&message));
     let identity = IdentityHost::default();
     let identifier = context.config().identifier.clone();
+    let buzz_version = context.package_info().version.to_string();
     let builder = tauri::Builder::default();
     let builder = if !tauri::is_dev() {
         // Single instance comes first, as its documentation requires. Its deep-link
@@ -1146,7 +1178,10 @@ pub fn run() {
                 app.path()
                     .app_cache_dir()
                     .map(|path| path.join("upload-spools"))
-                    .map_err(|_| "Media preparation could not access temporary storage".to_owned()),
+                    .map_err(|error| {
+                        eprintln!("Media preparation could not access temporary storage: {error}");
+                        "Media preparation could not access temporary storage".to_owned()
+                    }),
             ));
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1165,6 +1200,12 @@ pub fn run() {
                 app.state::<federated_identity::FederatedIdentity>()
                     .inner()
                     .clone(),
+                // Packaged builds keep `devUrl` in their config but never load it.
+                app.config()
+                    .build
+                    .dev_url
+                    .as_ref()
+                    .filter(|_| tauri::is_dev()),
             ) {
                 Ok(stream) => {
                     app.manage(stream);
@@ -1298,6 +1339,7 @@ pub fn run() {
     };
     builder
         .manage(clipboard::Clipboard::default())
+        .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
         .manage(MeshHost::default())
         .manage(keep_awake::KeepAwake::default())
@@ -1317,6 +1359,7 @@ pub fn run() {
         .manage(Terminals::default())
         .manage(HostCalls::default())
         .manage(HostProcesses::default())
+        .manage(managed::ManagedLocks::default())
         .manage(host_files::ManagedFiles::default())
         .manage(HostMcpServers::default())
         .manage(HostForward::default())
@@ -1326,9 +1369,18 @@ pub fn run() {
         .manage(DeepLinks::default())
         // Plugin storage lives in this identifier's app data, so development
         // builds keep theirs apart from the installed app.
-        .manage(PluginManager(Manager::from_env(
-            dirs::data_dir().map(|dir| dir.join(&identifier)),
-        )))
+        .manage(PluginManager(
+            Manager::from_env(dirs::data_dir().map(|dir| dir.join(&identifier)))
+                // Dev and debug builds report tauri.conf.json's version, not the
+                // release they become, so they check no plugin's minBuzzVersion.
+                .map(|manager| {
+                    if tauri::is_dev() || cfg!(debug_assertions) {
+                        manager
+                    } else {
+                        manager.with_buzz_version(&buzz_version)
+                    }
+                }),
+        ))
         .invoke_handler({
             let application_commands = commands::<tauri::Wry>();
             let browser_commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -1371,6 +1423,8 @@ pub fn run() {
                 webview.state::<federated_identity::socket::Sockets>().clear();
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
+                webview.state::<managed::ManagedLocks>().page_load();
+                webview.state::<agent_env::AgentEnvs>().page_load();
                 webview.state::<HostMcpServers>().stop_all();
                 webview.state::<HostForward>().stop_all();
                 webview.state::<app_agents::AppAgentHost>().page_load();
@@ -1383,6 +1437,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); }
+            // The plugin updates its cached geometry here, for its next file save.
+            window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1406,6 +1462,8 @@ pub fn run() {
                 deep_links::focus_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                // The window-state plugin has just saved; record the scale it measured at.
+                window_state::save_scale(app);
                 shut_down(app);
                 #[cfg(target_os = "macos")]
                 relaunch::on_exit(app);

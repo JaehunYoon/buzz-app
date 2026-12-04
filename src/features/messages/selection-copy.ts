@@ -125,6 +125,16 @@ function serialize(
       : text(copyText, format);
   }
   if (!selectable) return "";
+  // Chrome the DOM marks rather than styles, such as a file card's second
+  // line: left out of a selection that runs into it, kept for one that starts
+  // inside it, as a triple-click on the line does. Only the live DOM is
+  // marked: pasted HTML, walked without a range, keeps all of its text.
+  if (
+    range &&
+    node.hasAttribute("data-copy-skip") &&
+    !node.contains(range.startContainer)
+  )
+    return "";
   // This module's own delimiter markup; the spoiler branch writes it afresh.
   if (node.hasAttribute("data-spoiler-delimiter")) return "";
   // SVG tag names keep their case.
@@ -373,6 +383,22 @@ export function copyDocument(
     paragraph.textContent = "***";
     rule.replaceWith(paragraph);
   }
+  if (mode === "document") {
+    for (const item of container.querySelectorAll("li")) {
+      const checkbox = item.querySelector<HTMLInputElement>(
+        ':scope > input[type="checkbox"]:first-child, :scope > p:first-child > input[type="checkbox"]:first-child',
+      );
+      if (!checkbox) continue;
+      item.setAttribute("data-buzz-checked", String(checkbox.checked));
+      const next = checkbox.nextSibling;
+      if (
+        next?.nodeType === Node.TEXT_NODE &&
+        next.textContent?.startsWith(" ")
+      )
+        (next as Text).deleteData(0, 1);
+      checkbox.remove();
+    }
+  }
   for (const input of container.querySelectorAll("input"))
     input.replaceWith(
       input.type === "checkbox" ? `[${input.checked ? "x" : " "}]` : "",
@@ -410,6 +436,9 @@ export function copyDocument(
             node: "list_item",
             getAttrs: (element) => ({
               spread: element.getAttribute("data-buzz-spread") === "true",
+              checked: element.hasAttribute("data-buzz-checked")
+                ? element.getAttribute("data-buzz-checked") === "true"
+                : null,
             }),
           },
         ]

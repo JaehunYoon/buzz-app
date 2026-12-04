@@ -4,6 +4,7 @@ import {
   writeJSON,
 } from "../../features/agent-protection/json-stream";
 import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
+import { until } from "./native";
 import {
   type Attribution,
   customHeaders,
@@ -24,6 +25,7 @@ import {
 // same pipe, as the SDK serves an in-process MCP server, so the process holds
 // no Buzz key.
 import { MESSAGE_TOOLS } from "../../buzz-mcp/session-tools";
+import { ContextMeter } from "../../features/agent-harness/context-meter";
 import { limited } from "../../features/agents/session-usage";
 import type {
   HostProcess,
@@ -42,7 +44,8 @@ export type ActivityReceipt = Readonly<{
   delivered?: () => void;
   /** Presentation destination; channel-shared sessions may handle several threads. */
   activityScope?: string;
-  step?: (tool: string, target?: string) => void;
+  step?: (tool: string, target?: string, origin?: "buzz") => void;
+  action?: (eventId: string) => void;
   acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
   accepted?: () => void;
   superseded?: () => void;
@@ -92,6 +95,11 @@ export type ClaudeLaunch = Readonly<{
   hook?: ClaudeHook;
   /** The agent it works for: the `buzz` it runs acts as that agent. */
   agent?: Readonly<{ pubkey: string; relay: string }>;
+  /** Whether the env it starts with sets custom headers (the host's
+   * presence-only check); absent where the host has none. */
+  inheritedHeaders?: () => Promise<boolean>;
+  /** The computer as `uname -sm` names it, for the protected release. */
+  platform?: () => Promise<string>;
 }>;
 
 /** Answers the in-process server's JSON-RPC for the conversation a process
@@ -103,6 +111,9 @@ export type ToolServer = (
   signal: AbortSignal,
   /** Checks the exact active work that issued a native tool request. */
   check?: () => void,
+  /** The session's context size when it called: the tokens of its last
+   * model call; undefined when unknown. */
+  contextTokens?: number,
 ) => Promise<unknown>;
 /** Its tools are `mcp__buzz__<name>`. */
 export const TOOL_SERVER = "buzz";
@@ -159,32 +170,17 @@ export const ENV: Readonly<Record<string, string | null>> = {
   CLAUDE_PID: null,
 };
 
-/** How long `claude.sh`'s inherited-headers check may take. */
+/** How long the inherited-headers check may take. */
 const INHERITED_CHECK_MS = 15_000;
 /** How long a turn or compaction waits on one attribution control call
  * before going on unattributed. */
 const ATTRIBUTION_CALL_MS = 5_000;
 
-/** Whether the env `spawn` starts Claude with sets its custom headers, from
- * `claude.sh`'s presence-only check; undefined when the check fails. */
-async function setsInheritedHeaders(spawn: Spawn) {
-  let answer = "";
-  try {
-    const check = await spawn("inherited-headers", {
-      env: ENV,
-      onStdout: (data) => {
-        answer += data;
-      },
-    });
-    const timer = setTimeout(() => void check.kill(), INHERITED_CHECK_MS);
-    const code = await check.exited;
-    clearTimeout(timer);
-    if (code !== 0) return undefined;
-  } catch {
-    return undefined;
-  }
-  const presence = answer.trim();
-  return presence === "set" ? true : presence === "unset" ? false : undefined;
+/** What `check` says of the env Claude starts with; undefined when it fails
+ * or there is none. */
+async function setsInheritedHeaders(check?: () => Promise<boolean>) {
+  if (!check) return undefined;
+  return until(check(), undefined, INHERITED_CHECK_MS).catch(() => undefined);
 }
 
 export class ClaudeProcess {
@@ -328,7 +324,9 @@ export class ClaudeProcess {
     launch.protection?.gate.assertAvailable();
     const security = launch.protection;
     const pinned =
-      security || launch.pinned ? await protectedRuntime(spawn) : undefined;
+      security || launch.pinned
+        ? await protectedRuntime(launch.platform)
+        : undefined;
     let claude: ClaudeProcess | undefined;
     const early: string[] = [];
     const earlyErrors: string[] = [];
@@ -485,7 +483,8 @@ export class ClaudeProcess {
     claude.protection = launch.protection;
     // Checked once, only when Buzz first attributes this process.
     let inherited: Promise<boolean | undefined> | undefined;
-    claude.inherited = () => (inherited ??= setsInheritedHeaders(spawn));
+    claude.inherited = () =>
+      (inherited ??= setsInheritedHeaders(launch.inheritedHeaders));
     claude.resuming = !!launch.resume;
     claude.protectedInstructions = launch.systemPrompt ?? "";
     for (const data of earlyErrors) claude.readError(data);
@@ -975,7 +974,10 @@ export class ClaudeProcess {
   // prompt text or tool-result user messages. Only the latest acknowledged
   // request gets steps; settling ends all requests, not just the latest one.
   private readonly receipts = new Map<string, ActivityReceipt>();
+  /** The session's context size, from its model calls' usage. */
+  private context = new ContextMeter();
   private readonly activeReceipts = new Map<string, ActivityReceipt>();
+  private readonly actions = new Set<string>();
   private handle(message: Message) {
     // The CLI may emit a tool callback before its asynchronous transcript write.
     // Keep native protocol evidence alongside persisted history, without replacing it.
@@ -985,8 +987,12 @@ export class ClaudeProcess {
       this.reviewOutput = message.structured_output;
       if (typeof message.result === "string") this.reviewText = message.result;
     }
-    if (typeof message.session_id === "string" && message.session_id)
+    if (typeof message.session_id === "string" && message.session_id) {
+      // Another session's calls say nothing of this one's size.
+      if (this.sessionId && message.session_id !== this.sessionId)
+        this.context = new ContextMeter();
       this.sessionId = message.session_id;
+    }
     if (message.type === "system" && message.subtype === "init") {
       this.began = true;
       // A picked model is not the session's own.
@@ -1085,10 +1091,35 @@ export class ClaudeProcess {
       return;
     }
     if (message.type === "assistant") {
+      // Each model call's usage, repeated on each of its content blocks. A
+      // subagent's calls have their own context.
+      if (!message.parent_tool_use_id) this.context.report(callSize(message));
+      const content = (message.message as { content?: unknown } | undefined)
+        ?.content;
+      // Child events can outlive the request that started them.
+      if (
+        !message.parent_tool_use_id &&
+        message.isReplay !== true &&
+        Array.isArray(content)
+      ) {
+        for (const block of content) {
+          const id =
+            block?.type === "tool_use" && typeof block.id === "string"
+              ? `tool:${block.id}`
+              : (block?.type === "text" || block?.type === "thinking") &&
+                  typeof message.uuid === "string"
+                ? `message:${message.uuid}`
+                : undefined;
+          if (typeof id !== "string" || !id || this.actions.has(id)) continue;
+          this.actions.add(id);
+          if (this.activeReceipts.size === 1 && !this.stopping)
+            this.activeReceipts.values().next().value?.action?.(id);
+        }
+      }
       const step = stepLabel(message);
       if (step)
         for (const receipt of this.activeReceipts.values())
-          receipt.step?.(step.tool, step.target);
+          receipt.step?.(step.tool, step.target, step.origin);
       return;
     }
     if (message.type !== "result") return;
@@ -1163,6 +1194,7 @@ export class ClaudeProcess {
             )
               throw new Error("The Claude turn has ended");
           },
+          this.context.tokens,
         ).catch((error) => ({
           jsonrpc: "2.0",
           id: (request.message as Message | undefined)?.id ?? 0,
@@ -1387,10 +1419,31 @@ export class ClaudeProcess {
   }
 }
 
-/** The last content block of an assistant message as the tool it names and its target. */
+/** A model call's size, from an assistant message's usage: everything it
+ * read, cached or not, and what it wrote. */
+export function callSize(message: Message) {
+  const usage = (message.message as { usage?: Record<string, unknown> })?.usage;
+  if (!usage) return undefined;
+  let total = 0;
+  for (const field of [
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "output_tokens",
+  ]) {
+    const value = usage[field];
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+      total += value;
+  }
+  return total;
+}
+
+/** The last content block of an assistant message as the tool it names and
+ * its target. `origin` marks a call to the `buzz` MCP server, the only place
+ * the server in `mcp__<server>__<tool>` survives. */
 export function stepLabel(
   message: Message,
-): { tool: string; target?: string } | undefined {
+): { tool: string; target?: string; origin?: "buzz" } | undefined {
   const content = (message.message as { content?: unknown } | undefined)
     ?.content;
   if (!Array.isArray(content)) return undefined;
@@ -1402,6 +1455,9 @@ export function stepLabel(
   if (block?.type === "tool_use" && typeof block.name === "string") {
     const tool = block.name.split("__").at(-1);
     if (!tool) return undefined;
+    const origin = block.name.startsWith("mcp__buzz__")
+      ? { origin: "buzz" as const }
+      : {};
     const input = block.input ?? {};
     const target = [
       "description",
@@ -1414,7 +1470,9 @@ export function stepLabel(
     ]
       .map((key) => input[key])
       .find((value): value is string => typeof value === "string" && !!value);
-    return target ? { tool, target: shortTarget(target) } : { tool };
+    return target
+      ? { tool, target: shortTarget(target), ...origin }
+      : { tool, ...origin };
   }
   if (block?.type === "thinking") return { tool: "Thinking" };
   if (block?.type === "text") return { tool: "Writing reply" };

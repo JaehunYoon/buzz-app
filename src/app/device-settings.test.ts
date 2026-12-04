@@ -28,13 +28,25 @@ it("offers appearance and the message and agent preferences, and nothing else", 
     { key: "appearance.vibe", value: "low", saved: true },
     { key: "conversations.message_density", value: "default", saved: true },
     { key: "conversations.emoji_size", value: "default", saved: true },
+    {
+      key: "conversations.profile_picture_size",
+      value: "small",
+      saved: true,
+    },
     { key: "conversations.thread_placement", value: "inline", saved: true },
+
+    {
+      key: "conversations.latest_agent_message",
+      value: "open",
+      saved: true,
+    },
     {
       key: "conversations.follow_up_behavior",
       value: "immediate",
       saved: true,
     },
     { key: "conversations.autocorrect", value: false, saved: true },
+    { key: "conversations.disable_live_formatting", value: false, saved: true },
     { key: "agents.remember_mentioned", value: true, saved: true },
     { key: "search.unread_first", value: true, saved: true },
   ]);
@@ -61,16 +73,20 @@ it("changes appearance as its own controls do: live, saved and announced", () =>
     "compact",
   );
   expect(document.documentElement.dataset.messageDensity).toBe("compact");
-  expect(listener).toHaveBeenCalledTimes(5);
+  expect(
+    set(settings, "conversations.profile_picture_size", "large").value,
+  ).toBe("large");
+  expect(document.documentElement.dataset.messageAvatarSize).toBe("large");
+  expect(listener).toHaveBeenCalledTimes(6);
   appearance.dispose();
   // Another window, or the next launch, reads what was saved.
   const next = createAppearance(window);
   expect(
     deviceSettings(next)
       .list()
-      .slice(0, 5)
+      .slice(0, 7)
       .map(({ value }) => value),
-  ).toEqual(["dark", 120, "cobalt", "high", "compact"]);
+  ).toEqual(["dark", 120, "cobalt", "high", "compact", "default", "large"]);
   next.dispose();
 });
 

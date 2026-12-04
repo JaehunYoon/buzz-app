@@ -16,7 +16,12 @@ import {
 import type { LiveCallbacks } from "./live";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { HeadPersistence, SavedHead } from "./persistence";
-import { diffPreview, rowProfileIds } from "./membership";
+import {
+  diffPreview,
+  rowProfileIds,
+  rowsProfileKey,
+  viewerMember,
+} from "./membership";
 
 const relay = keypair(),
   viewer = keypair(),
@@ -823,4 +828,49 @@ it("a catch-up head rereads the newest notices, and restarts the descent only wh
   } finally {
     owner.dispose();
   }
+});
+
+it("uses viewer membership without a peer roster and rejects stale or foreign viewer evidence", () => {
+  const membership = { pubkey: viewer.pubkey, joined: true };
+  expect(viewerMember({ viewerMembership: membership }, viewer.pubkey)).toBe(
+    true,
+  );
+  expect(viewerMember({ viewerMembership: membership }, pinky.pubkey)).toBe(
+    false,
+  );
+  expect(viewerMember({ viewerMembership: membership }, undefined)).toBe(false);
+  expect(viewerMember(undefined, viewer.pubkey)).toBe(false);
+  const retained = { members: [viewer.pubkey] };
+  expect(viewerMember(retained, viewer.pubkey)).toBe(true);
+  expect(
+    viewerMember(
+      { ...retained, viewerMembership: { ...membership, joined: false } },
+      viewer.pubkey,
+    ),
+  ).toBe(false);
+  expect(
+    viewerMember(
+      { ...retained, viewerMembership: { pubkey: pinky.pubkey, joined: true } },
+      viewer.pubkey,
+    ),
+  ).toBe(false);
+});
+
+it("keys the loaded rows by their profile demand, again after a row is replaced or trimmed", () => {
+  const [first, second] = foldMessages("a", relay.pubkey, [
+    message(viewer, "a", "hi", 10),
+    message(brain, "a", "yo", 11),
+  ]);
+  assert.exists(first);
+  assert.exists(second);
+  const key = (rows: Parameters<typeof rowsProfileKey>[0]) =>
+    [...new Set(rows.flatMap(rowProfileIds))].sort().join(":");
+  expect(rowsProfileKey([first, second])).toBe(key([first, second]));
+  expect(rowsProfileKey([first, second])).toBe(key([first, second]));
+  expect(rowsProfileKey([second])).toBe(brain.pubkey);
+  const replaced = { ...first, participants: [pinky.pubkey] };
+  expect(rowsProfileKey([replaced, second])).toBe(key([replaced, second]));
+  expect(rowsProfileKey([replaced, second])).not.toBe(
+    rowsProfileKey([first, second]),
+  );
 });

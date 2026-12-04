@@ -31,10 +31,12 @@ token or other secret in one**. Open-source builds leave them all unset.
 | `BUZZ_BUILDERLAB_APPS_DOMAIN` | The Apps cookie domain for in-app SSO, for Builderlab deployments other than the public one. Empty disables SSO. |
 | `BUZZ_BUILDERLAB_APPS_CONTROL_PLANE` | The Apps control plane origin, for deployments the built-in table doesn't list. |
 | `BUZZ_BUILD_MANAGED_PLUGINS_URL` | An `https` URL of a version 1 [managed plugin policy](managed-plugins.md#packaged-policy), used when no `managed-plugins.json` exists. |
+| `BUZZ_BUILD_INSTALL_ONLY_RECOMMENDATIONS` | JSON source/id selectors for [install-only plugin recommendations](managed-plugins.md#install-only-recommendations), including local and cached policies. |
 | `BUZZ_BUILD_REPOSITORY_ACCESS` | Default [repository access rules](repository-access.md#default-rules). |
 | `BUZZ_DATABRICKS_HOST` | An `https://` Databricks workspace URL passed to every bundled goose as `DATABRICKS_HOST`. Only the host; model and sign-in stay goose's. |
 | `BUZZ_MOBILE_APP_IOS_URL`, `BUZZ_MOBILE_APP_ANDROID_URL` | Store links shown with QR codes on the mobile Settings card, for people whose Builderlab account holds this device's backed-up key. |
 | `BUZZ_UPDATER_PUBLIC_KEY`, `BUZZ_UPDATER_ENDPOINT` | Release builds only. Both together turn on the updater; the release workflow sets them (see [releases](releases.md)). |
+| `BUZZ_UPDATER_CHANNELS` | Optional native release-build process input: a JSON array of `{ "id", "label", "endpoint" }` entries. Enables channel choice in Settings → Software updates. IDs use lowercase ASCII letters, digits and hyphens. IDs, labels and endpoints must be unique. Labels must be nonempty with no surrounding whitespace. Endpoints must be absolute HTTPS URLs without credentials or fragments. The list must include `BUZZ_UPDATER_ENDPOINT`, which selects the default for a fresh install. Requires `BUZZ_UPDATER_PUBLIC_KEY`; every channel uses that same signing key and app/data identity. Invalid configuration fails the native build. Unset or empty keeps the fixed-feed behavior. See [channel selection](releases.md#distributor-channel-selection). |
 
 **Development only:** `BUZZ_RELAY_URL`, `BUZZ_DEV_VIEWER`,
 `BUZZ_COMMUNITY_ALIASES`, `BUZZ_DEV_NOTIFICATIONS`, `BUZZ_DEV_OPEN_RELAY`,
@@ -82,7 +84,10 @@ descriptor is public routing data, version 2:
   incoming header matching these names or `reserved_prefixes` (up to 4) before
   adding its own.
 - `upstreams`: a base path per harness (`claude-code`, `goose`, `codex`, `pi`).
-  A harness without one keeps the user's own setup.
+  A harness without one keeps the user's own setup. `pi-databricks` is a
+  pass-through for Pi's Databricks provider: Pi sends that provider's own
+  requests, paths and model IDs under it. Without it, a Pi gateway turn on a
+  Databricks model fails.
 
 The shared validation cases are in
 `src/features/agents/gateway/descriptor-vectors.json`, and the request
@@ -159,6 +164,26 @@ A bundled plugin can replace the setup per launch with
 `ctx.agents.recommend(source)`, for example per team. Buzz waits up to five
 seconds for it, then falls back to `BUZZ_RECOMMENDED_AGENT`, so set both.
 
+A bundled plugin can also add **model routes**, such as "Auto Balanced", to the
+Claude Code, Codex and Goose Model menus with `ctx.agents.registerModelRouter(router)`.
+An agent on a route runs with `route:<id>` as its model, but no copy of its
+settings stores that. Its synced settings revision keeps the route beside
+`settings`, as `"modelRoute": "<id>"`, with an empty `model`, and its saved
+record keeps it beside `config` the same way. A catalog share keeps it as
+`model_route` and an exported snapshot as `modelRoute`, with no `model`. Older
+versions run the harness's default. A model saved by an older version takes
+the agent off the route. Before each turn it starts
+while idle in a conversation, Buzz asks `router.select` for one of the
+harness's models and a thinking level. A turn that steers a running one keeps
+its pick, and a failure or no answer within 30 seconds uses the route's
+fallback. The router can ask for the conversation's earlier messages
+(`request.history()`) and for what Buzz already holds about the turn
+(`request.context()`): what started it, the agent's instructions, skills and
+workspace, attached files, and the conversation's last routed pick with when
+that turn ended. Buzz runs no git or GitHub calls for either. The router can
+also choose the route new agents and Automatic agents use. See
+`src/features/agents/model-routes.ts`.
+
 ## Federated identity build input
 
 A build trusts a compiled list of sign-in servers. Each community is matched by
@@ -185,8 +210,8 @@ build lists for the same host or id takes precedence.
 
 **Adding servers.** Set `BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG` to one descriptor
 or a list. They come before the built-in server, and the first becomes the
-build's Builderlab (used for backup, known communities, hosted communities,
-Apps and Decisions). No two servers may share an id or a community host. For
+build's Builderlab (used for backup, known communities, Apps and
+Decisions). No two servers may share an id or a community host. For
 `just desktop`, single-quote the JSON in `.env.local`.
 
 ```json
@@ -210,8 +235,8 @@ Apps and Decisions). No two servers may share an id or a community host. For
 Changing either keeps saved sessions. The welcome screen's **Sign in with
 email** is this sign-in.
 
-Hosted agents follow the selected community: in a community another server
-covers, their calls use that server's session.
+Hosted agents and hosted communities follow the selected community: in a
+community another server covers, their calls use that server's session.
 
 The development broker (`tauri dev` with `BUZZ_DEV_VIEWER` pinned) compiles no
 sign-in servers unless you add some. Packaged builds always keep them.

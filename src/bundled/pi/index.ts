@@ -115,6 +115,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     protection: true,
     conversationFolders: true,
     conversationSections: true,
+    conversationAddsAttention: true,
+    skillFolders: ["~/.agents/skills"],
     notes: true,
     title: "Pi",
     icon: PiLogoIcon,

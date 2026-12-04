@@ -37,6 +37,13 @@ import { TranscriptPanel } from "../../features/agents/TranscriptPanel";
 import { AgentInstructions } from "../../features/agents/AgentInstructions";
 import { CreateModelChoices } from "../../features/agents/CreateModelChoices";
 import { ModelPicker } from "../../features/agents/ModelPicker";
+import {
+  activeRoute,
+  routeModel,
+  routeOf,
+  useInitialRoute,
+  useModelRoutes,
+} from "../../features/agents/model-routes";
 import { AISettings, runsOnDetails } from "../../features/agents/AISettings";
 import { CompactionField } from "../../features/agents/Compaction";
 import { withCompactAt } from "../../features/agents/compact-at";
@@ -89,7 +96,12 @@ import {
 } from "./rpc";
 import type { CodexRuntime, SavedConversation, SessionView } from "./runtime";
 import type { CodexSetup } from "./setup";
-import { type CodexTranscript, readTranscript, TURN_LIMIT } from "./transcript";
+import {
+  type CodexTranscript,
+  type RolloutFiles,
+  readTranscript,
+  TURN_LIMIT,
+} from "./transcript";
 import { VoicePreview } from "./VoicePreview";
 import {
   discoverPreviews,
@@ -755,6 +767,7 @@ export function createTabs(
   provider: CodexProvider,
   runtime: CodexRuntime,
   spawn: Spawn,
+  files: RolloutFiles,
   setup: CodexSetup,
   binding: (
     agent: AgentKey,
@@ -894,6 +907,12 @@ export function createTabs(
         : status?.state === "signed-out" || error === SIGN_IN_ERROR
           ? "login"
           : undefined;
+    useInitialRoute(
+      "codex",
+      !agent && !onRecommended(config),
+      current.model,
+      (model) => onChange(readConfig({ ...current, model, effort: "" })),
+    );
     const ready =
       !step &&
       !checking &&
@@ -905,7 +924,8 @@ export function createTabs(
     const handoff = useRef(false);
     // Setup's dialog and button leave once Codex is ready; focus they held
     // moves to the model field, not to the page. The field takes it once
-    // the models load, as it is disabled until then.
+    // the models load, as it is disabled until then. Its trigger can still be
+    // disabled when `checking` clears, and focus() skips a disabled control.
     useEffect(() => {
       const unfocused = () =>
         !document.activeElement || document.activeElement === document.body;
@@ -913,9 +933,21 @@ export function createTabs(
       else if (hadStep.current) handoff.current = unfocused();
       hadStep.current = Boolean(step);
       if (!handoff.current || checking) return;
-      handoff.current = false;
-      if (unfocused())
-        field.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+      const combobox =
+        field.current?.querySelector<HTMLButtonElement>('[role="combobox"]');
+      if (!combobox) return;
+      const take = () => {
+        if (combobox.disabled) return false;
+        handoff.current = false;
+        if (unfocused()) combobox.focus();
+        return true;
+      };
+      if (take()) return;
+      const enabled = new MutationObserver(() => {
+        if (take()) enabled.disconnect();
+      });
+      enabled.observe(combobox, { attributeFilter: ["disabled"] });
+      return () => enabled.disconnect();
     }, [step, checking]);
     if (bound)
       return (
@@ -943,6 +975,7 @@ export function createTabs(
       <div ref={field} className="contents">
         <CreateModelChoices
           {...props}
+          harness={bound ? undefined : "codex"}
           models={choices(data)}
           value={current.model}
           defaultModel={catalogModel(providerDefaults.model, data)?.model ?? ""}
@@ -1010,20 +1043,23 @@ export function createTabs(
       selected,
       data,
     );
+    const routed = Boolean(routeOf(current.model));
     return (
       <Select
         key={current.model || "inherited"}
         label="Thinking"
         valueLabel={
-          current.effort
-            ? undefined
-            : codexDefaultEffortLabel(effective.effort, selected)
+          routed
+            ? "Auto"
+            : current.effort
+              ? undefined
+              : codexDefaultEffortLabel(effective.effort, selected)
         }
-        valueSuffix={current.effort ? undefined : " · Default"}
+        valueSuffix={current.effort || routed ? undefined : " · Default"}
         variant="compact"
         value={current.effort}
         groups={[{ label: "", options: efforts }]}
-        disabled={disabled || checking || !selected}
+        disabled={routed || disabled || checking || !selected}
         onValueChange={(effort) => onChange(readConfig({ ...current, effort }))}
       />
     );
@@ -1301,6 +1337,7 @@ export function createTabs(
             );
           const transcript = await readTranscript(
             spawn,
+            files,
             { agent: { key: agent.key, name: agent.name }, ...conversation },
             signal,
             (pubkey) => runtime.name(agent.key, pubkey),
@@ -1418,7 +1455,8 @@ export function createTabs(
           { key: agent.key, name: agent.name },
           place,
           signal,
-          readConfig(agent.config).scope === "community",
+          readConfig(agent.config).scope === "community" &&
+            !conversation?.invocation,
         ),
       (channelId) => runtime.channelLabel(agent.key, channelId),
       readConfig(agent.config).scope,
@@ -1565,7 +1603,6 @@ export function createTabs(
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     const saved = readConfig(agent.config);
@@ -1603,6 +1640,10 @@ export function createTabs(
     }, [agent.config]);
     // Inert in a build that recommends nothing for Codex.
     const following = onRecommended(draft) && candidatesFor("codex").length > 0;
+    // The route Automatic runs on, while a plugin offers one.
+    useModelRoutes("codex");
+    // A remote target runs on its own models: no routes there.
+    const automaticRoute = bound ? undefined : activeRoute("codex", "", true);
     // A remote target runs Recommended on its own default.
     const resolved = bound ? null : provider.recommended();
     const effective = provider.resolve({ ...draft, effort: "" }, !!bound);
@@ -1689,6 +1730,7 @@ export function createTabs(
           </div>
         )}
         <ModelPicker
+          harness={bound ? undefined : "codex"}
           allowCustomModel={!!bound}
           models={choices(data)}
           value={draft.model}
@@ -1715,15 +1757,24 @@ export function createTabs(
         <Select
           label="Thinking"
           valueLabel={
-            draft.effort
-              ? undefined
-              : codexDefaultEffortLabel(effective.effort, selected)
+            routeOf(draft.model)
+              ? "Auto"
+              : draft.effort
+                ? undefined
+                : codexDefaultEffortLabel(effective.effort, selected)
           }
-          valueSuffix={draft.effort ? undefined : " · Default"}
+          valueSuffix={
+            draft.effort || routeOf(draft.model) ? undefined : " · Default"
+          }
           variant="preference"
           value={draft.effort}
           groups={[{ label: "", options: efforts }]}
-          disabled={checking || saving || !selected}
+          disabled={
+            Boolean(routeOf(draft.model)) || checking || saving || !selected
+          }
+          {...(routeOf(draft.model) && {
+            description: "Chosen for each conversation's turns",
+          })}
           onValueChange={(effort) =>
             setDraft(offRecommended({ ...draft, effort }))
           }
@@ -1760,6 +1811,7 @@ export function createTabs(
                   {...runsOnDetails(
                     { title: "Codex", icon: CodexLogoIcon },
                     resolved,
+                    automaticRoute,
                   )}
                   onChange={(on) =>
                     // Manual starts from the recommendation it ran on.
@@ -1767,7 +1819,14 @@ export function createTabs(
                       on
                         ? readConfig(withRecommended(draft))
                         : offRecommended(
-                            followRecommended(draft, draft, resolved),
+                            // Or from its Automatic route.
+                            automaticRoute
+                              ? {
+                                  ...draft,
+                                  model: routeModel(automaticRoute.id),
+                                  effort: "",
+                                }
+                              : followRecommended(draft, draft, resolved),
                           ),
                     )
                   }
@@ -1915,7 +1974,6 @@ export function createTabs(
             />
           )}
         <AgentSaveButton form={form} saving={saving} disabled={!changed} />
-        {settingsSection !== "identity" && settingsContent}
       </form>
     );
   }

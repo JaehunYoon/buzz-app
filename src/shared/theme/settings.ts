@@ -6,6 +6,8 @@ import {
   type Appearance,
   type ColorModePreference,
   type EmojiSize,
+  MESSAGE_AVATAR_SIZES,
+  type MessageAvatarSize,
   type MessageDensity,
 } from "./service";
 
@@ -69,6 +71,17 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       schema: { type: "string", enum: ["default", "large"] },
       read: () => ({ value: now().emojiSize, unsaved: now().emojiSizeError }),
       write: (value) => appearance.setEmojiSize(value as EmojiSize),
+      live,
+    },
+    {
+      key: "conversations.profile_picture_size",
+      description: "Size of people's profile pictures beside their messages.",
+      schema: { type: "string", enum: MESSAGE_AVATAR_SIZES },
+      read: () => ({
+        value: now().avatarSize,
+        unsaved: now().avatarSizeError,
+      }),
+      write: (value) => appearance.setAvatarSize(value as MessageAvatarSize),
       live,
     },
   ];

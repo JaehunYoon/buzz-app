@@ -10,8 +10,14 @@ import {
   type MouseEvent,
 } from "react";
 import { resolveMatch, type Contribution } from "../../plugins/contributions";
-import type { ContributionReader, LinkRenderer } from "./contracts";
+import type {
+  ContributionReader,
+  LinkRenderer,
+  LinkWritten,
+} from "./contracts";
 import { ContributionBoundary, contributionKey } from "./ContributionBoundary";
+import { LinkPanelMenuItem } from "./LinkPanelMenuItem";
+import type { Panels, RegisteredPanel } from "../panels/service";
 import {
   ContextMenuRoot,
   ContextMenuTrigger,
@@ -39,9 +45,12 @@ import {
   LinkChannelKindContext,
   LinkDescriptionContext,
   LinkAccessibleNameContext,
+  LinkDismissContext,
   LinkInteractiveContext,
   LinkLabelContext,
   LinkContentContext,
+  LinkSessionContext,
+  LinkMessageIdContext,
   LinkPreviewContext,
   LinkThreadTabContext,
   type LinkPreview,
@@ -54,7 +63,7 @@ import {
 import { namedChannel, useChannelReference } from "./channel-reference";
 import { useLinkedMessageByline } from "./linked-message";
 import { messageViewKey } from "../messages/view-key";
-import { soloChatLinkName } from "../solo/labels";
+import { linkedSoloChatName } from "../solo/labels";
 import styles from "./LinkPreview.module.css";
 import { writeClipboardText } from "../../shared/clipboard";
 
@@ -89,6 +98,7 @@ export function MessageLink({
   url,
   children,
   registry,
+  panels,
   onOpenLink,
   canOpenLink,
   label,
@@ -98,10 +108,13 @@ export function MessageLink({
   interactive = true,
   channelPrivate = false,
   channelSolo = false,
+  written = "bare",
+  source,
 }: {
   url: string;
   children?: ReactNode;
   registry: ContributionReader<LinkRenderer> | undefined;
+  panels?: Pick<Panels, "resolve" | "subscribe"> | undefined;
   onOpenLink(url: string): boolean;
   canOpenLink?: ((url: string) => boolean) | undefined;
   label?: string | undefined;
@@ -114,6 +127,10 @@ export function MessageLink({
   channelPrivate?: boolean;
   /** The joined list holds the destination as a Solo chat, confirmed or not. */
   channelSolo?: boolean;
+  written?: LinkWritten;
+  /** The link's address as written in the message and its position among links
+   * written that way; present only where `dismiss` may rewrite it. */
+  source?: Readonly<{ url: string; occurrence: number }> | undefined;
 }) {
   const active = useConversationPresentation();
   const renderers = useSyncExternalStore(
@@ -133,7 +150,8 @@ export function MessageLink({
   const trigger = useRef<HTMLAnchorElement>(null);
   // Entering the card hides the row's actions; keep its lift while it's open.
   const lift = useRef(previewGap);
-  const panelTarget = !safeLinkUrl(url) && !isBuzzLink(url) && !!canOpenLink;
+  const web = safeLinkUrl(url);
+  const panelTarget = !web && !isBuzzLink(url) && !!canOpenLink;
   const internal = isBuzzLink(url) || panelTarget;
   const parsed = internal ? parseBuzzLink(url) : null;
   const destination = parsed?.format === "legacy" ? parsed : undefined;
@@ -154,16 +172,10 @@ export function MessageLink({
   const channels = session?.channels;
   const chatName = useSyncExternalStore(
     channels?.subscribeList ?? subscribe,
-    () => {
-      if (!destination || destination.messageId || destination.threadRootId)
-        return "";
-      const channel = channels
-        ?.list()
-        .channels.find((item) => item.id === destination.channelId);
-      return channel?.channelType === "solo" && !channel.cached
-        ? soloChatLinkName(channel)
-        : "";
-    },
+    () =>
+      destination
+        ? linkedSoloChatName(destination, channels?.list().channels)
+        : "",
     () => "",
   );
   const named = referenced ? namedChannel(reference) : undefined;
@@ -204,7 +216,7 @@ export function MessageLink({
   // a Solo chat's title is not a channel name. The length is checked first:
   // it keeps the canonical-name scan, quadratic in whitespace, off an
   // arbitrary label.
-  const written =
+  const typedName =
     !channelSolo &&
     channelName?.startsWith("#") &&
     channelName !== `#${destination?.channelId.slice(0, 8)}` &&
@@ -213,9 +225,9 @@ export function MessageLink({
       ? children.slice(1)
       : "";
   const current =
-    written &&
-    [...written].length <= 120 &&
-    written === canonicalDetailsName(written)
+    typedName &&
+    [...typedName].length <= 120 &&
+    typedName === canonicalDetailsName(typedName)
       ? channelName
       : undefined;
   // Any other authored label is message text, so it stays; the lock marks it.
@@ -240,12 +252,25 @@ export function MessageLink({
       : (byline ?? (chatName || undefined) ?? channelName));
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<HTMLAnchorElement>();
+  const openingPanel = useRef<{ url: string; panel: RegisteredPanel }>(
+    undefined,
+  );
+  const changeMenuOpen = (next: boolean) => {
+    if (next) openingPanel.current = undefined;
+    setMenuOpen(next);
+  };
   const [copying, setCopying] = useState(false);
   const busy = useRef(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
   if (!active && menuOpen) setMenuOpen(false);
   if (!active && notice) setNotice(undefined);
   const external = /^https?:\/\//i.test(url);
+  const dismissLink = useContext(LinkDismissContext);
+  const messageId = useContext(LinkMessageIdContext);
+  const dismiss =
+    interactive && dismissLink && source
+      ? () => dismissLink({ ...source, written })
+      : undefined;
   const openThreadTab = useContext(LinkThreadTabContext);
   const thread =
     openThreadTab && destination?.messageId
@@ -335,7 +360,17 @@ export function MessageLink({
   };
   const anchor = (entry?: Contribution<LinkRenderer>) => {
     const Content = entry?.component;
-    const content = Content ? <Content url={url} /> : (shown ?? display ?? url);
+    const content = Content ? (
+      <Content
+        url={url}
+        written={written}
+        messageId={messageId}
+        interactive={interactive}
+        dismiss={dismiss}
+      />
+    ) : (
+      (shown ?? display ?? url)
+    );
     // Selection copy reads the authored label; empty marks a raw destination.
     const element = interactive ? (
       <a
@@ -380,7 +415,7 @@ export function MessageLink({
           ) {
             event.preventDefault();
             setMenuAnchor(trigger.current ?? undefined);
-            setMenuOpen(true);
+            changeMenuOpen(true);
           }
         }}
       />
@@ -484,7 +519,23 @@ export function MessageLink({
     );
     if (!menu) return linked;
     return (
-      <ContextMenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
+      <ContextMenuRoot
+        open={menuOpen}
+        onOpenChange={changeMenuOpen}
+        onOpenChangeComplete={(next) => {
+          if (next) return;
+          // Open after dismissal so the panel can take focus from the link.
+          const requested = openingPanel.current;
+          openingPanel.current = undefined;
+          if (
+            requested?.url === url &&
+            trigger.current?.isConnected &&
+            panels?.resolve(url) === requested.panel &&
+            canOpenLink?.(url)
+          )
+            openInternal();
+        }}
+      >
         {linked}
         <MenuPopup size="compact" anchor={menuAnchor} finalFocus={trigger}>
           {thread ? (
@@ -531,6 +582,16 @@ export function MessageLink({
             </MenuIcon>
             Copy link
           </MenuItem>
+          {external && web && panels && (
+            <LinkPanelMenuItem
+              panels={panels}
+              url={url}
+              canOpenLink={canOpenLink}
+              onOpen={(requested) => {
+                openingPanel.current = { url, panel: requested };
+              }}
+            />
+          )}
         </MenuPopup>
       </ContextMenuRoot>
     );
@@ -575,7 +636,11 @@ export function MessageLink({
                 <LinkAccessibleNameContext
                   value={interactive ? setAccessibleName : undefined}
                 >
-                  {result}
+                  <LinkSessionContext
+                    value={active && interactive ? host : undefined}
+                  >
+                    {result}
+                  </LinkSessionContext>
                 </LinkAccessibleNameContext>
               </LinkPreviewContext>
             </LinkDescriptionContext>

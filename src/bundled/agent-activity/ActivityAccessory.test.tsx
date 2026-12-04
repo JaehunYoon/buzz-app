@@ -34,6 +34,7 @@ import {
 import { TypingIndicator } from "../../features/messages/TypingIndicator";
 import {
   claimProfileTranscript,
+  profileTranscriptInvocation,
   profileTranscriptRequest,
 } from "../../features/profiles/target";
 import { createAgentActivity } from "../../features/agents/activity";
@@ -672,9 +673,10 @@ it("dismisses only that agent's error on this message, without changing other wo
       }),
     );
     expect(
-      screen.getByText("Provider unavailable after a long and detailed reason")
-        .parentElement,
-    ).toHaveAttribute("data-error");
+      screen
+        .getByText("Provider unavailable after a long and detailed reason")
+        .closest("[data-error]"),
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Dismiss error from Bubbles" }),
     ).toBeNull();
@@ -1483,6 +1485,62 @@ it("retries a failed local request from its row, before Dismiss, which begins it
   }
 });
 
+it("shows a mention's live work only where its turn is, and its failure on the mention until it has a reply", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const earlier = "e".repeat(64);
+  const shown = (replyCount: number) => (
+    <>
+      <div data-testid="channel">
+        <ActivityAccessory
+          {...f.props}
+          threadRootId={undefined}
+          message={{ ...f.props.message, replyCount }}
+          messageLayout="timeline"
+        />
+      </div>
+      <div data-testid="thread">
+        <ActivityAccessory {...f.props} messageLayout="thread" />
+      </div>
+    </>
+  );
+  const view = render(shown(0));
+  try {
+    let work!: ReturnType<typeof local.begin>;
+    act(() => {
+      work = local.begin(
+        {
+          scope: "test",
+          agent: A,
+          channelId: "c",
+          messageId: root,
+          threadRootId: root,
+          thread: true,
+        },
+        () => {},
+      );
+    });
+    // Live work is in the mention's thread; the channel shows its summary.
+    expect(screen.getByTestId("channel")).toBeEmptyDOMElement();
+    expect(screen.getByTestId("thread")).not.toBeEmptyDOMElement();
+    // Placed in an earlier thread, it leaves the mention's thread too.
+    act(() => work.placed(earlier));
+    expect(screen.getByTestId("thread")).toBeEmptyDOMElement();
+    // Its failure stays on the mention, where Retry is keyed.
+    act(() => work.finish({ ok: false, error: "Provider unavailable" }));
+    for (const id of ["channel", "thread"])
+      expect(
+        within(screen.getByTestId(id)).getByText("Couldn’t finish"),
+      ).toBeInTheDocument();
+    // Once the mention has a thread to open, the failure is only there.
+    view.rerender(shown(1));
+    expect(screen.getByTestId("channel")).toBeEmptyDOMElement();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
 it("says why a failed request could not be retried, keeping it to try again or dismiss", () => {
   const local = createLocalAgentActivity();
   const f = fixture(local);
@@ -1529,6 +1587,34 @@ it("says why a failed request could not be retried, keeping it to try again or d
     );
     expect(screen.queryByText("Provider unavailable")).toBeNull();
     expect(retry).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
+it("shows a long error's whole text under Details, and no Details for a short one", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const view = render(<ActivityAccessory {...f.props} />);
+  const begin = (agent: string) =>
+    local.begin({
+      scope: "test",
+      channelId: "c",
+      threadRootId: root,
+      messageId: root,
+      agent,
+    });
+  const long = `Provider unavailable: ${"x".repeat(500)} key=SENTINEL`;
+  try {
+    act(() => {
+      begin(A).finish({ ok: false, error: long });
+      begin(B).finish({ ok: false, error: "Provider unavailable" });
+    });
+    openBubble();
+    const details = screen.getAllByText("Details");
+    expect(details).toHaveLength(1);
+    expect(screen.getByText(long, { selector: "pre" })).toBeInTheDocument();
   } finally {
     view.unmount();
     f.dispose();
@@ -2107,6 +2193,155 @@ it("lets a thread root's live bubble replace that thread's indicator", () => {
   } finally {
     view.unmount();
     f.dispose();
+  }
+});
+
+it.each([true, false])(
+  "shows live subthread work with settled parent work and Stop enabled: %s",
+  async (stoppable) => {
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const { session, accessory, dispose } = threadParts(f);
+    const begin = (messageId: string) =>
+      local.begin({
+        scope: "test",
+        agent: A,
+        channelId: "c",
+        messageId,
+        threadRootId: root,
+        thread: true,
+      });
+    begin(root).finish({ ok: true });
+    const task = { ...f.props.message, id: next, threadRootId: root };
+    const work = begin(task.id);
+    work.routed({ root, parent: task.id });
+    work.step("Read", "notes.txt");
+    const stop = vi.fn(async () => {});
+    if (stoppable) work.interruptible(stop);
+    const tail = (threadRootId: string, canOpen = true) => (
+      <TypingIndicator
+        key={threadRootId}
+        session={session}
+        channelId="c"
+        threadRootId={threadRootId}
+        canOpenActivity={() => canOpen}
+        openActivity={f.props.open}
+        inFlow
+      />
+    );
+    const view = render(tail(root));
+    try {
+      for (const shownRoot of [root, task.id]) {
+        view.rerender(tail(shownRoot));
+        fireEvent.click(
+          screen.getByRole("button", { name: "Reading notes.txt" }),
+        );
+        expect(!!screen.queryByRole("button", { name: "Stop Blossom" })).toBe(
+          stoppable,
+        );
+        fireEvent.click(
+          screen.getByRole("button", { name: "View Blossom activity" }),
+        );
+        expect(f.props.open).toHaveBeenLastCalledWith(
+          `buzz:profile?agent=${A}&tab=activity`,
+          { rootId: task.id },
+        );
+        expect(
+          profileTranscriptInvocation(`buzz:profile?agent=${A}&tab=activity`),
+        ).toEqual({
+          channelId: "c",
+          rootId: task.id,
+        });
+      }
+      view.rerender(tail(task.id, false));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Reading notes.txt" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open thread for Blossom" }),
+      );
+      expect(f.props.open).toHaveBeenLastCalledWith(
+        `buzz://message?channel=c&id=${root}&thread=${root}`,
+        undefined,
+      );
+      view.rerender(tail("3".repeat(64)));
+      expect(
+        screen.queryByRole("button", { name: "Reading notes.txt" }),
+      ).toBeNull();
+      view.rerender(accessory(task));
+      const activity = `buzz:profile?agent=${A}&tab=activity`;
+      claimProfileTranscript(activity);
+      expect(
+        screen.getByRole("button", {
+          name: "View agent activity: Blossom, Reading notes.txt",
+        }),
+      ).toBeVisible();
+      openBubble();
+      expect(f.props.open).toHaveBeenLastCalledWith(activity);
+      expect(profileTranscriptInvocation(activity)).toEqual({
+        channelId: "c",
+        rootId: task.id,
+      });
+      if (stoppable) {
+        fireEvent.click(screen.getByRole("button", { name: "Stop Blossom" }));
+        await settle();
+        expect(stop).toHaveBeenCalledOnce();
+      }
+    } finally {
+      view.unmount();
+      dispose();
+    }
+  },
+);
+
+it("keeps Stop for a routed sibling when the first request's bubble is mounted", async () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const { accessory, tail, dispose } = threadParts(f);
+  const first = { ...f.props.message, id: next, threadRootId: root };
+  const siblingId = "3".repeat(64);
+  const stops = [vi.fn(async () => {}), vi.fn(async () => {})];
+  for (const [messageId, file, stop] of [
+    [first.id, "first.txt", stops[0]],
+    [siblingId, "sibling.txt", stops[1]],
+  ] as const) {
+    const work = local.begin({
+      scope: "test",
+      agent: A,
+      channelId: "c",
+      messageId,
+      threadRootId: root,
+      thread: true,
+    });
+    work.routed({ root, parent: messageId });
+    work.step("Read", file);
+    if (stop) work.interruptible(stop);
+  }
+  const view = render(
+    <ActivityIndicatorPresentation>
+      <TypingPresentation active>
+        {accessory(first)}
+        {tail}
+      </TypingPresentation>
+    </ActivityIndicatorPresentation>,
+  );
+  try {
+    expect(
+      screen.getByRole("button", {
+        name: "View agent activity: Blossom, Reading first.txt",
+      }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reading sibling.txt" }),
+    );
+    const chooser = within(screen.getByLabelText("Agents working now"));
+    fireEvent.click(chooser.getByRole("button", { name: "Stop Blossom" }));
+    await settle();
+    expect(stops[0]).not.toHaveBeenCalled();
+    expect(stops[1]).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    dispose();
   }
 });
 

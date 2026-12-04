@@ -46,6 +46,7 @@ import { CodexRuntime } from "./runtime";
 import type { Wire } from "./rpc";
 import type { PreviewHost } from "./voice-preview";
 import { CodexSetup } from "./setup";
+import { noAvatarSources } from "../../features/agents/avatar-testing";
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -139,8 +140,7 @@ function fixture({
   const logins: ReturnType<typeof deferred<number | null>>[] = [];
   const spawn = vi.fn(async (id: string, options?: HostProcessOptions) => {
     const exit = deferred<number | null>();
-    if (id === "read" || id === "read-from" || id === "rollout-stat") {
-      if (id === "rollout-stat") options?.onStdout?.("0 1:1 1");
+    if (id === "read" || id === "read-from") {
       return {
         write: async () => {},
         end: async () => {},
@@ -316,6 +316,7 @@ function fixture({
     provider,
     runtime,
     spawn,
+    noFiles,
     setup,
     async () => inspection ?? binding,
   );
@@ -417,6 +418,14 @@ it("lists saved conversations and shows one's Codex thread, or that Codex no lon
   expect(screen.queryByRole("alert")).toBeNull();
   expect(save).not.toHaveBeenCalled();
 });
+
+/** An empty rollout, so transcripts show app-server history only. */
+const noFiles = {
+  stat: async () => ({ size: 0, mtimeMs: 1, ctimeMs: 1, fileId: "1:1" }),
+  readFilePage: async () => {
+    throw new Error("No rollout in these tests");
+  },
+};
 
 function recordedTurn(id: string, count: number, startedAt = 1, live = false) {
   return {
@@ -1775,7 +1784,7 @@ it.each(["unrelated", "thinking", "model"])(
     const onSave = vi.fn(async (_input: NewAgent) => undefined);
     render(
       <AgentCreateDialog
-        agents={{} as Agents}
+        agents={noAvatarSources as unknown as Agents}
         types={[registeredType]}
         onCreated={vi.fn()}
         onClose={vi.fn()}
@@ -1855,7 +1864,7 @@ it("passes the real Codex Thinking choice through Create agent", async () => {
   });
   const view = render(
     <AgentCreateDialog
-      agents={{ create } as unknown as Agents}
+      agents={{ ...noAvatarSources, create } as unknown as Agents}
       types={[registeredType]}
       onCreated={vi.fn()}
       onClose={vi.fn()}
@@ -1916,7 +1925,7 @@ it("returns an unsupported Codex effort to Default after a successful catalog re
   });
   const view = render(
     <AgentCreateDialog
-      agents={{ create } as unknown as Agents}
+      agents={{ ...noAvatarSources, create } as unknown as Agents}
       types={[registeredType]}
       onCreated={vi.fn()}
       onClose={vi.fn()}
@@ -2463,6 +2472,7 @@ it("installs and signs in Buzz's copy of Codex from its provider settings", asyn
     provider,
     f.runtime,
     f.spawn,
+    noFiles,
     f.setup,
   );
   render(<ProviderDialogBody onClose={vi.fn()} />);
@@ -2595,6 +2605,7 @@ it.each(["Identity", "Settings"])(
       controlAttention: () => {},
       memberships: () => [],
       subscribe: () => () => {},
+      avatarSources: noAvatarSources.avatarSources,
     } as unknown as Agents;
     const type = {
       tabs: [
@@ -2821,8 +2832,13 @@ it("refreshes a mounted card after its agent receives an execution binding", asy
   const f = fixture({ installed: false });
   let binding: AgentExecutionBinding | undefined;
   const pending = deferred<AgentExecutionBinding | undefined>();
-  const tabs = createTabs(f.provider, f.runtime, f.spawn, f.setup, async () =>
-    binding ? pending.promise : undefined,
+  const tabs = createTabs(
+    f.provider,
+    f.runtime,
+    f.spawn,
+    noFiles,
+    f.setup,
+    async () => (binding ? pending.promise : undefined),
   );
   const agent = f.props().agent;
   const openSettings = vi.fn();
@@ -2862,7 +2878,14 @@ it("keeps a bound card focused through unrelated agent updates", async () => {
   const f = fixture();
   const binding = { provider: "test/guest" };
   const inspect = vi.fn(async () => binding);
-  const tabs = createTabs(f.provider, f.runtime, f.spawn, f.setup, inspect);
+  const tabs = createTabs(
+    f.provider,
+    f.runtime,
+    f.spawn,
+    noFiles,
+    f.setup,
+    inspect,
+  );
   const agent = { ...f.props().agent, executionBinding: binding };
   const props = {
     config: defaults,
@@ -2977,7 +3000,7 @@ it.each([true, false])(
     const agent = "a".repeat(64);
     const root = "e".repeat(64);
     const place = JSON.stringify(["channel", root]);
-    const prefix = `buzz.codex.sessions.v19:test:${agent}`;
+    const prefix = `buzz.codex.sessions.v21:test:${agent}`;
     const items = new Map([
       [
         prefix,
@@ -3065,7 +3088,7 @@ it.each([false, true])(
       JSON.stringify({ key: "old-session", intent: "existing" }),
     );
     await storage.set(
-      `buzz.codex.sessions.v19:test:${agent}:session:old-session`,
+      `buzz.codex.sessions.v21:test:${agent}:session:old-session`,
       JSON.stringify({
         [place]: { threadId: "old-thread", workspace: "/guest" },
       }),

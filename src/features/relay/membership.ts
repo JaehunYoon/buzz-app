@@ -1,6 +1,10 @@
-import type { ChannelMessage, MembershipChange } from "./contracts";
-import type { EventData } from "./events";
-import { objectBody } from "./body";
+import type {
+  ChannelMessage,
+  ChannelSummary,
+  MembershipChange,
+} from "./contracts.ts";
+import type { EventData } from "./events.ts";
+import { objectBody } from "./body.ts";
 
 /** Content rows retained by channel history/live windows, not the unread kind set. */
 export const CHANNEL_ROW_KINDS = [9, 40002, 40008, 40099, 48100, 48103];
@@ -63,6 +67,23 @@ export function rowProfileIds(row: ChannelMessage): readonly string[] {
       ];
 }
 
+const profileIdsByRow = new WeakMap<ChannelMessage, readonly string[]>();
+
+/** The sorted, joined profile demand of every row. Rows are immutable values, so
+ * each row's ids are read once and survive the list changing around it. */
+export function rowsProfileKey(rows: readonly ChannelMessage[]) {
+  const unique = new Set<string>();
+  for (const row of rows) {
+    let ids = profileIdsByRow.get(row);
+    if (!ids) {
+      ids = rowProfileIds(row);
+      profileIdsByRow.set(row, ids);
+    }
+    for (const id of ids) unique.add(id);
+  }
+  return [...unique].sort().join(":");
+}
+
 /** One line naming a diff row, whose content is a raw patch rather than prose. */
 export const diffPreview = (diff: NonNullable<ChannelMessage["diff"]>) =>
   `Diff: ${diff.filePath || "patch"}${diff.description ? ` — ${diff.description}` : ""}`;
@@ -76,4 +97,17 @@ export function messagePreview(
     if (row && !row.membership && !row.huddle)
       return row.diff ? diffPreview(row.diff) : row.content;
   }
+}
+
+/** Viewer-only membership. Legacy summaries may still carry only a signed roster.
+ * Explicit viewer evidence wins even when a retained peer roster disagrees. */
+export function viewerMember(
+  channel: Pick<ChannelSummary, "viewerMembership" | "members"> | undefined,
+  viewer: string | undefined,
+): boolean {
+  if (!channel || !viewer) return false;
+  const membership = channel.viewerMembership;
+  return membership
+    ? membership.pubkey === viewer && membership.joined
+    : !!channel.members?.includes(viewer);
 }

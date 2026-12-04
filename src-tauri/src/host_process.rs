@@ -261,9 +261,19 @@ impl HostProcesses {
                     if let Some(group) = group {
                         unsafe { libc::kill(-group, libc::SIGTERM) };
                     }
+                    // Windows has no SIGTERM. Stopping closed its input,
+                    // which an agent reads as its end; whatever is still
+                    // running after the grace period goes with its job.
+                    let ended = tokio::time::timeout(STOP_GRACE, child.wait()).await;
                     #[cfg(windows)]
-                    job.terminate(STOP_GRACE).await;
-                    match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                    let ended = match ended {
+                        Err(_) => {
+                            job.terminate(STOP_GRACE).await;
+                            tokio::time::timeout(STOP_GRACE, child.wait()).await
+                        }
+                        ended => ended,
+                    };
+                    match ended {
                         Ok(status) => status.ok(),
                         Err(_) => {
                             let _ = child.start_kill();
@@ -392,8 +402,8 @@ enum Stream {
 /// arguments. `env` adds variables (`null` removes one) to the app's own
 /// environment, less any Buzz identity: an agent's key never leaves the app.
 /// `secrets` names native-held secrets, each only for the processes it belongs
-/// to; a secret that is not saved is left unset. `agent-env`, the list saved
-/// for the local agent `env_agent`, is set before `env` so the harness's
+/// to; a secret that is not saved is left unset. `agent-env`, the device's list
+/// then the local agent `env_agent`'s, is set before `env` so the harness's
 /// variables win; the others are set after it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -414,6 +424,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     protected_agent: Option<ProtectedAgent>,
     secrets: Option<Vec<String>>,
     env_agent: Option<String>,
+    version: Option<String>,
 ) -> Result<u64, String> {
     // Any plugin process with either ID conservatively blocks managed deletion
     // app-wide, regardless of program/path. Attachment adapters use these IDs.
@@ -423,15 +434,11 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
         .transpose()?;
     let page = processes.page();
     let plugin = id.clone();
+    let grants_revision = revision.clone();
     let (declared, registry, policies) = with_manager(manager, move |manager| {
         let registry = manager.storage_root().to_path_buf();
         let policies = manager.managed_policy_paths();
-        manager
-            .host_grants(&id, &revision)?
-            .processes
-            .into_iter()
-            .find(|process| process.id == process_id)
-            .ok_or_else(|| "Process is not declared".into())
+        declared_process(&manager, &id, &grants_revision, &process_id)
             .map(|declared| (declared, registry, policies))
     })
     .await?;
@@ -439,6 +446,10 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
         return Err("Invalid process arguments".into());
     }
     let protected = protection.is_some();
+    // A version names which managed copy to run, so it only goes with one.
+    if version.is_some() != declared.managed.is_some() || (protected && version.is_some()) {
+        return Err("A version goes only with an unprotected managed process".into());
+    }
     if protected {
         if !cfg!(target_os = "macos") {
             return Err("Protected workers require macOS".into());
@@ -468,7 +479,7 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
         if let Some(store) = store {
             protected_program_path(&descriptor, || resources, &store)
         } else {
-            program_path(&descriptor, || resources, &launch_path)
+            program_path(&descriptor, || resources, &launch_path, version.as_deref())
         }
     })
     .await
@@ -533,13 +544,13 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
             &app.state(),
             &secrets,
             env_agent.as_deref(),
-            &plugin,
-            &declared.id,
+            &declared,
+            &revision,
             protected,
         )
         .await?
     } else {
-        Vec::new()
+        Default::default()
     };
     set_environment(
         &mut command,
@@ -570,23 +581,15 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
             }
         }
     }
-    for secret in secrets {
-        if secret == crate::agent_env::SECRET {
-            continue;
-        }
-        if secret != crate::claude_key::SECRET
-            || !crate::claude_key::may_have(&plugin, &declared.id)
-        {
-            return Err("That secret is not available to this process".into());
-        }
-        // The agent's own key outranks the shared one.
-        if agent_key(&agent_env).is_some() {
-            continue;
-        }
-        if let Some(key) = app.state::<crate::claude_key::ClaudeKey>().key().await? {
-            command.env(crate::claude_key::ENV, &*key);
-        }
-    }
+    grant_secrets(
+        &mut command,
+        &secrets,
+        &plugin,
+        &declared.id,
+        &agent_env,
+        &app.state(),
+    )
+    .await?;
     if let Some(mcp) = mcp {
         command.env(
             "BUZZ_AGENT_CONNECTION",
@@ -641,17 +644,97 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
 /// paths, plus the `login_shell` variables it forwards and then the agent's
 /// `agent_env`, less any Buzz identity these hold, plus the plugin's
 /// `environment` (`None` removes a variable), which wins over `agent_env`
-/// except for an Anthropic API key the agent's list sets.
+/// except for an Anthropic API key the agent's own list sets.
 /// `BUZZ_VERSION` is always this app's version, so a command can tell it runs
 /// under Buzz.
-fn set_environment(
+pub(crate) fn set_environment(
     command: &mut Command,
     login_shell: &[(std::ffi::OsString, std::ffi::OsString)],
-    agent_env: &[(std::ffi::OsString, std::ffi::OsString)],
+    agent_env: &crate::agent_env::Lists,
     path: &OsStr,
     environment: &HashMap<String, Option<String>>,
     version: &str,
 ) -> Result<(), String> {
+    remove_bundle_environment(command);
+    command.envs(login_shell.iter().cloned());
+    command.envs(agent_env.vars().cloned());
+    // Never pass on an identity the app was started with, even one the user
+    // asked their login shell or the agent list to forward.
+    for name in std::env::vars_os()
+        .map(|(name, _)| name)
+        .chain(login_shell.iter().map(|(name, _)| name.clone()))
+        .chain(agent_env.vars().map(|(name, _)| name.clone()))
+    {
+        if is_identity_variable(&name) {
+            command.env_remove(&name);
+        }
+    }
+    set_host_path(command, path);
+    for (name, value) in environment {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err("Invalid environment variable".into());
+        }
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    // An Anthropic key saved for the agent is one the person chose for it,
+    // unlike an inherited one or the device list's, which a harness may
+    // remove: Claude does when it uses the person's own setup.
+    if let Some((name, value)) = agent_env.own_key() {
+        command.env(name, value);
+    }
+    command.env("BUZZ_VERSION", version);
+    Ok(())
+}
+
+/// Sets the native-held `secrets` process `process_id` of `plugin` asks for,
+/// refusing any it may not have. `agent_env`'s lists are already set.
+pub(crate) async fn grant_secrets(
+    command: &mut Command,
+    secrets: &[String],
+    plugin: &str,
+    process_id: &str,
+    agent_env: &crate::agent_env::Lists,
+    shared: &crate::claude_key::ClaudeKey,
+) -> Result<(), String> {
+    for secret in secrets {
+        if secret == crate::agent_env::SECRET {
+            continue;
+        }
+        if secret != crate::claude_key::SECRET || !crate::claude_key::may_have(plugin, process_id) {
+            return Err("That secret is not available to this process".into());
+        }
+        let shared = match agent_env.key() {
+            Some(_) => None,
+            None => shared.key().await?,
+        };
+        set_claude_key(command, agent_env, shared.as_deref().map(|key| &**key));
+    }
+    Ok(())
+}
+
+/// Sets the Anthropic key for a launch granted `claude_key::SECRET`: the
+/// agent's own list's, then the device list's, then `shared`.
+fn set_claude_key(
+    command: &mut Command,
+    agent_env: &crate::agent_env::Lists,
+    shared: Option<&str>,
+) {
+    if let Some((name, value)) = agent_env.key() {
+        command.env(name, value);
+    } else if let Some(key) = shared {
+        command.env(crate::claude_key::ENV, key);
+    }
+}
+
+pub(crate) fn is_identity_variable(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_uppercase();
+    name.starts_with("BUZZ_") || name.starts_with("NOSTR_")
+}
+
+pub(crate) fn remove_bundle_environment(command: &mut Command) {
     // An AppImage's launcher points library, data and program paths into its
     // bundle for the app alone; a host program loading the bundle's older
     // OpenSSL fails. First, so nothing below can be undone by it.
@@ -665,49 +748,14 @@ fn set_environment(
             };
         }
     }
-    command.envs(login_shell.iter().cloned());
-    command.envs(agent_env.iter().cloned());
-    // Never pass on an identity the app was started with, even one the user
-    // asked their login shell or the agent list to forward.
-    for name in std::env::vars_os()
-        .map(|(name, _)| name)
-        .chain(login_shell.iter().map(|(name, _)| name.clone()))
-        .chain(agent_env.iter().map(|(name, _)| name.clone()))
-    {
-        let text = name.to_string_lossy();
-        if text.starts_with("BUZZ_") || text.starts_with("NOSTR_") {
-            command.env_remove(&name);
-        }
-    }
-    match bundle.and_then(|bundle| without_bundle_paths(path, &bundle)) {
-        Some(Some(kept)) => command.env("PATH", kept),
-        _ => command.env("PATH", path),
-    };
-    for (name, value) in environment {
-        if name.is_empty() || name.contains(['=', '\0']) {
-            return Err("Invalid environment variable".into());
-        }
-        match value {
-            Some(value) => command.env(name, value),
-            None => command.env_remove(name),
-        };
-    }
-    // An Anthropic key saved for the agent is one the person chose for it,
-    // unlike an inherited one, which a harness may remove.
-    if let Some((name, value)) = agent_key(agent_env) {
-        command.env(name, value);
-    }
-    command.env("BUZZ_VERSION", version);
-    Ok(())
 }
 
-/// The Anthropic API key in an agent's list, if it has one.
-fn agent_key(
-    agent_env: &[(std::ffi::OsString, std::ffi::OsString)],
-) -> Option<&(std::ffi::OsString, std::ffi::OsString)> {
-    agent_env
-        .iter()
-        .find(|(name, _)| name == crate::claude_key::ENV)
+pub(crate) fn set_host_path(command: &mut Command, path: &OsStr) {
+    match appimage_bundle().and_then(|bundle| without_bundle_paths(path, &bundle)) {
+        Some(Some(kept)) => command.env("PATH", kept),
+        Some(None) => command.env_remove("PATH"),
+        None => command.env("PATH", path),
+    };
 }
 
 /// The mounted or extracted AppImage this app runs from: `APPDIR` only when
@@ -1000,6 +1048,196 @@ pub(crate) fn verified_artifact(mut artifact: ProcessArtifact) -> Result<PathBuf
     verify_artifact(&artifact)
 }
 
+/// Whether `name` is set in the environment process `process_id` would start
+/// with, for a name its manifest lists in `managed.envPresence`. Built the
+/// way a spawn builds it, `envAgent`'s list included; never the value.
+#[tauri::command]
+pub(crate) async fn plugin_host_env_present<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    manager: tauri::State<'_, PluginManager>,
+    id: String,
+    revision: String,
+    process_id: String,
+    name: String,
+    env_agent: Option<String>,
+) -> Result<bool, String> {
+    let lookup = revision.clone();
+    let declared = with_manager(manager, move |manager| {
+        declared_process(&manager, &id, &lookup, &process_id)
+    })
+    .await?;
+    if !declared
+        .managed
+        .as_ref()
+        .is_some_and(|managed| managed.env_presence.contains(&name))
+    {
+        return Err("The variable is not declared".into());
+    }
+    let command = spawn_environment(&app, &declared, &revision, env_agent.as_deref()).await?;
+    Ok(env_present(&command, &name))
+}
+
+/// Whether a process started with `command` gets `name` with a value.
+pub(crate) fn env_present(command: &Command, name: &str) -> bool {
+    inherited(command, name).is_some_and(|value| !value.is_empty())
+}
+
+/// The folder `name` names in the environment a declared process would start
+/// with, when that is an absolute path, for a name its manifest lists in
+/// `managed.envFolders`, which only a bundled plugin declares.
+#[tauri::command]
+pub(crate) async fn plugin_host_env_folder<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    manager: tauri::State<'_, PluginManager>,
+    id: String,
+    revision: String,
+    process_id: String,
+    name: String,
+) -> Result<Option<String>, String> {
+    let lookup = revision.clone();
+    let declared = with_manager(manager, move |manager| {
+        declared_process(&manager, &id, &lookup, &process_id)
+    })
+    .await?;
+    if !folder_declared(&declared, &name) {
+        return Err("The variable is not declared".into());
+    }
+    let command = spawn_environment(&app, &declared, &revision, None).await?;
+    Ok(inherited(&command, &name)
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| std::path::Path::new(value).is_absolute()))
+}
+
+/// Whether `process` lists `name` in `managed.envFolders`.
+fn folder_declared(process: &HostProcess, name: &str) -> bool {
+    process
+        .managed
+        .as_ref()
+        .is_some_and(|managed| managed.env_folders.iter().any(|declared| declared == name))
+}
+
+/// A declared process's NO_PROXY and no_proxy, empty where unset, and whether
+/// it would start with a proxy, whose value (it may hold a password) is never
+/// returned.
+#[tauri::command]
+pub(crate) async fn plugin_host_proxy_environment<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    manager: tauri::State<'_, PluginManager>,
+    id: String,
+    revision: String,
+    process_id: String,
+    env_agent: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let lookup = revision.clone();
+    let declared = with_manager(manager, move |manager| {
+        declared_process(&manager, &id, &lookup, &process_id)
+    })
+    .await?;
+    let command = spawn_environment(&app, &declared, &revision, env_agent.as_deref()).await?;
+    Ok(proxy_environment(&command))
+}
+
+/// The proxy settings a process started with `command` gets.
+fn proxy_environment(command: &Command) -> serde_json::Value {
+    let value = |name: &str| {
+        inherited(command, name)
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let proxied = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|name| !value(name).is_empty());
+    serde_json::json!({
+        "lists": [value("NO_PROXY"), value("no_proxy")],
+        "proxied": proxied,
+    })
+}
+
+/// A variable as a process started with `command`'s environment gets it.
+fn inherited(command: &Command, name: &str) -> Option<std::ffi::OsString> {
+    match command
+        .as_std()
+        .get_envs()
+        // Windows names variables without regard to case.
+        .find(|(key, _)| {
+            if cfg!(windows) {
+                key.eq_ignore_ascii_case(name)
+            } else {
+                *key == OsStr::new(name)
+            }
+        }) {
+        Some((_, value)) => value.map(OsStr::to_owned),
+        None => std::env::var_os(name),
+    }
+}
+
+/// A command with the environment `declared` would spawn with, as
+/// `plugin_host_process_spawn` builds it.
+pub(crate) async fn spawn_environment<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    declared: &HostProcess,
+    revision: &str,
+    env_agent: Option<&str>,
+) -> Result<Command, String> {
+    load_login_shell_environment().await;
+    // Only a bundled process that gets the agent lists checks them, as a
+    // spawn passes them to no other.
+    let secrets = [crate::agent_env::SECRET.to_owned()];
+    let agent_env = if declared.agent_env && revision == "bundled" {
+        crate::agent_env::for_spawn(
+            &app.state(),
+            &app.state(),
+            &secrets,
+            env_agent,
+            declared,
+            revision,
+            false,
+        )
+        .await?
+    } else {
+        Default::default()
+    };
+    let mut command = Command::new("buzz-environment");
+    set_environment(
+        &mut command,
+        login_shell_environment(),
+        &agent_env,
+        &effective_path(),
+        &HashMap::new(),
+        &app.package_info().version.to_string(),
+    )?;
+    Ok(command)
+}
+
+/// Process `process_id` as the grants of plugin `id` at `revision` declare it.
+/// A managed copy is honored only in a bundled plugin (grants at revision
+/// "bundled" come from Buzz's own catalog), so an installed one can't replace
+/// the copy Buzz runs.
+pub(crate) fn declared_process(
+    manager: &buzzodz_plugins::Manager,
+    id: &str,
+    revision: &str,
+    process_id: &str,
+) -> buzzodz_plugins::Result<HostProcess> {
+    let process = manager
+        .host_grants(id, revision)?
+        .processes
+        .into_iter()
+        .find(|process| process.id == process_id)
+        .ok_or("Process is not declared")?;
+    if process.managed.is_some() && revision != "bundled" {
+        return Err("Only a bundled plugin can run a managed copy".into());
+    }
+    Ok(process)
+}
+
 /// A manifest may place an artifact under the user's home, written `~/…`.
 fn at_home(mut declared: HostProcess) -> Result<HostProcess, String> {
     if let Some(artifact) = &mut declared.artifact {
@@ -1016,9 +1254,15 @@ fn program_path(
     declared: &HostProcess,
     resources: impl FnOnce() -> Option<PathBuf>,
     path: &OsStr,
+    version: Option<&str>,
 ) -> Result<PathBuf, String> {
     if let Some(artifact) = &declared.artifact {
         return verify_artifact(artifact);
+    }
+    if let Some(managed) = &declared.managed {
+        let version = version.ok_or("A managed process needs a version")?;
+        let root = crate::managed::root(&managed.dir)?;
+        return crate::managed::program(&root, managed, &declared.program, version);
     }
     if !declared.bundled {
         return Ok(resolve_program(&declared.program, path));
@@ -1039,7 +1283,7 @@ fn protected_program_path(
     if !declared.bundled {
         return Err("Protected processes require a declared artifact or bundled executable".into());
     }
-    program_path(declared, resources, OsStr::new(""))
+    program_path(declared, resources, OsStr::new(""), None)
 }
 
 /// The rest of a path written `~/…`, or on Windows also `~\…`.

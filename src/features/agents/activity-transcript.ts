@@ -1,6 +1,8 @@
+import { isStableArray } from "../../shared/freeze-array.ts";
 /** Owner-only display projection of observer telemetry into turns and items.
  * Raw session retention is unchanged; this reads allowlisted ACP fields only. */
 import { isMessageTool } from "../../buzz-mcp/message-tools";
+import { namedToolTitle } from "../../buzz-mcp/tool-titles";
 import { readEventBody } from "../agent-harness/turn-records";
 import { terminalOutcome } from "./observer";
 import { freshTurnTriggers, turnTriggerIds } from "./turn-triggers";
@@ -21,7 +23,8 @@ type Base = { id: string; at: number };
 export type ToolDiff = { path: string; oldText?: string; newText: string };
 /** Tool names and inputs are adapter-specific, so they are shown as sent;
  * only ACP's standard `kind`, `status`, `locations` and content are read.
- * The exception is a Buzz message tool, recognized by a title of
+ * One exception is a Buzz tool, which is labeled with its title
+ * (`buzzToolTitle`). The other is a Buzz message tool, recognized by a title of
  * `buzz__<tool>` or `mcp__buzz__<tool>`: when it completes with a
  * `rawInput.text` and no `rawOutput.isError`, it is shown as the agent's
  * posted message instead of as a tool. Renaming those titles or fields in an
@@ -39,8 +42,10 @@ export type ToolItem = Base & {
   completedAt?: number;
   truncated: boolean;
   permission?: { options: string[]; outcome?: string };
-  /** Calls recorded while this script was executing, in recorded order. */
+  /** Calls recorded while this tool was executing, in recorded order. */
   children?: TranscriptItem[];
+  /** Heading above `children`; defaults to `"Calls recorded during this script"`. */
+  childrenLabel?: string;
 };
 export type TranscriptItem =
   | (Base & { type: "system"; sections: PromptSection[] })
@@ -101,6 +106,13 @@ const postsMessage = (title: string) => {
   const name = /^(?:mcp__)?buzz__(\w+)$/.exec(title.trim())?.[1];
   return !!name && isMessageTool(name);
 };
+/** The title of the Buzz tool a call's title names, for a call whose `kind`
+ * is not one of ACP's own. Only an exact Buzz tool name has one: any other
+ * tool keeps the title its adapter sent, and is never given a readable one. */
+export const buzzToolTitle = (tool: Pick<ToolItem, "title" | "kind">) => {
+  if (tool.kind && tool.kind !== "other") return undefined;
+  return namedToolTitle(tool.title);
+};
 const number = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 const eventId = (value: unknown) =>
@@ -138,7 +150,8 @@ export const sectionTitle = (tag: string) => TITLES.get(tag) ?? tag;
 
 /** A steer's section holds its event, or before exact records, a whole turn. */
 export const STEER = "new-message-arrived-while-you-were-working";
-const EVENT_TAGS = new Set(["buzz-event", STEER]);
+/** Sections whose body can be an event record. */
+export const EVENT_TAGS = new Set(["buzz-event", STEER]);
 
 /** Wrappers inside a base section's text: part of that text, not framing. */
 const INLINE = new Set(["owner-section", "plugin-section"]);
@@ -343,8 +356,9 @@ function configLabels(options: unknown) {
   });
 }
 
-// Snapshot record arrays are frozen and replaced on change, while indicators,
-// stop controls and previews read the same agent/channel on every tick.
+// Snapshot record arrays are published through publishStable and replaced on
+// change, while indicators, stop controls and previews read the same
+// agent/channel on every tick.
 const transcripts = new WeakMap<object, Map<string, Transcript>>();
 
 export function activityTranscript(
@@ -354,10 +368,10 @@ export function activityTranscript(
   name?: (pubkey: string) => string | undefined,
 ): Transcript {
   // The cache is per records, agent and channel, not per `name`.
-  if (name || !Object.isFrozen(records))
-    return buildTranscript(records, scope, name);
+  if (name) return buildTranscript(records, scope, name);
   let byScope = transcripts.get(records);
   if (!byScope) {
+    if (!isStableArray(records)) return buildTranscript(records, scope);
     byScope = new Map();
     transcripts.set(records, byScope);
   }

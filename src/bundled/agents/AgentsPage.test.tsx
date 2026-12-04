@@ -11,7 +11,10 @@ import {
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import closeRequest from "../../../src-tauri/src/close-request.js?raw";
-import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
+import {
+  noAvatarSources,
+  stubAvatarBrowserApis,
+} from "../../features/agents/avatar-testing";
 stubAvatarBrowserApis();
 import {
   act,
@@ -478,6 +481,7 @@ function setup(
       (_pubkey: string): ReturnType<Agents["memberships"]> => [],
     ),
     forget: vi.fn(),
+    removeFromBuzz: vi.fn(),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),
     leave: vi.fn(),
@@ -494,6 +498,8 @@ function setup(
     teamUpdateRequests: () => [],
     dismissTeamUpdate: vi.fn(),
     approveTeamUpdate: vi.fn(async () => {}),
+    registerAvatarSource: vi.fn(),
+    avatarSources: noAvatarSources.avatarSources,
     addedTabs: () =>
       linkTab
         ? [
@@ -526,11 +532,13 @@ function setup(
     controlAttention: () => {},
     recommend: () => {},
     gatewayHarnesses: () => {},
+    registerModelRouter: () => {},
     registerSessionRouter: () => {},
     registerExecution: () => {},
     bindExecution: async () => {},
     executionBinding: () => undefined,
     inspectExecution: async () => undefined,
+    startsProtected: async () => false,
     execution: async () => undefined,
     harness: {} as Agents["harness"],
     subscribeSteps: () => () => {},
@@ -738,6 +746,7 @@ it("opens memory Buzz links in their community and rejects a retired page's call
       scope: { viewer, communityOrigin: "https://relay.example" },
       channelId,
       messageId,
+      messageLink: true,
     });
     entryId = "another-page";
     await user.click(link);
@@ -2802,8 +2811,14 @@ it("makes a team of chosen agents and lists it with its members", async () => {
     screen.getByRole("textbox", { name: "Instructions" }),
     "Ada leads.",
   );
+  const memberOrder = () =>
+    screen
+      .getAllByRole("checkbox")
+      .map((box) => box.closest("label")?.textContent);
   await user.click(screen.getByRole("checkbox", { name: "Ada" }));
   await user.click(screen.getByRole("checkbox", { name: "Cy" }));
+  // Checking moves no row.
+  expect(memberOrder()).toEqual(["Ada", "Bo", "Cy"]);
   await user.click(screen.getByRole("button", { name: "Create team" }));
 
   expect(agents.saveTeam).toHaveBeenCalledWith({
@@ -2820,6 +2835,8 @@ it("makes a team of chosen agents and lists it with its members", async () => {
 
   await user.click(card);
   const form = screen.getByRole("form", { name: "Edit Crew" });
+  // Editing lists the team's members first.
+  expect(memberOrder()).toEqual(["Ada", "Cy", "Bo"]);
   expect(form).toHaveTextContent("Only on this Mac");
   // A move that fails while the editor is open shows at once.
   agents.teamSync.mockReturnValue({ local: "failed" });
@@ -3796,7 +3813,7 @@ it.each([
     );
     expect(agents.forget).toHaveBeenCalledWith(away);
     expect(agents.remove).not.toHaveBeenCalled();
-    expect(!!within(dialog).queryByText("Delete again to finish here.")).toBe(
+    expect(!!within(dialog).queryByText("Try deleting again to finish.")).toBe(
       again,
     );
   },
@@ -4227,10 +4244,16 @@ it("keeps the copy and delete rows in Settings, below the agent identity", async
   expect(
     within(identity).queryByRole("button", { name: "Delete agent" }),
   ).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Copy public key" }));
+  const copyKey = screen.getByRole("button", { name: "Copy public key" });
+  await user.click(copyKey);
   expect(copy).toHaveBeenCalledWith(expect.stringMatching(/^npub1/));
+  // The button shows the copy under the name it always has; its status says it.
+  await waitFor(() =>
+    expect(copyKey.querySelector(".tabler-icon-check")).not.toBeNull(),
+  );
+  expect(copyKey).toHaveAccessibleName("Copy public key");
   expect(
-    await screen.findByRole("button", { name: "Copied" }),
+    screen.getByText("Copied", { selector: '[role="status"]' }),
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Delete agent" }));
   const dialog = screen.getByRole("dialog", { name: "Delete Ada?" });
@@ -4242,12 +4265,13 @@ it("keeps the copy and delete rows in Settings, below the agent identity", async
   ).not.toBeInTheDocument();
   await user.click(screen.getByRole("tab", { name: "Settings" }));
   copy.mockRejectedValueOnce(new Error("Clipboard denied"));
-  await user.click(
-    screen.getByRole("button", { name: /Copied|Copy public key/ }),
-  );
+  const refused = screen.getByRole("button", { name: "Copy public key" });
+  await user.click(refused);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Could not copy the public key",
   );
+  // The line reports it: the button shows no check.
+  expect(refused.querySelector(".tabler-icon-copy")).not.toBeNull();
   copy.mockRestore();
 });
 

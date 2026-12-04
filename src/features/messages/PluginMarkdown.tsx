@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import {
   DOCUMENT_PROFILE,
   fitsDocumentRenderBudget,
@@ -8,15 +8,19 @@ import {
   MarkdownSource,
   sharedComponents,
 } from "../markdown/MarkdownDocument";
+import type { MarkdownImageOptions } from "../markdown/image-options";
 import { buzzLinkTarget } from "../navigation/buzz-links";
 import type { Navigation } from "../navigation/controller";
 import type { RelaySession } from "../relay/session";
 import { splitPartition } from "../relay/partition";
+import { openFromPanel, PanelPane } from "../panels/opening-pane";
 
 /** Host document rendering with optional local link handling before host navigation. */
 export type MarkdownProps = {
   content: string;
   session?: RelaySession | undefined;
+  /** Enables HTTPS images for this document. */
+  images?: MarkdownImageOptions | undefined;
   /** Heading roles: message by default, document for a page's hierarchy. */
   scale?: "message" | "document" | undefined;
   /** True handles the link locally; false falls through to the host. */
@@ -27,11 +31,14 @@ export type MarkdownProps = {
 export function PluginMarkdown({
   content,
   session,
+  images,
   scale = "message",
   openLink,
   navigation,
 }: MarkdownProps & { navigation?: Navigation | undefined }) {
   const plain = useMemo(() => !fitsDocumentRenderBudget(content), [content]);
+  // In a panel, the link opens from the pane the panel is in.
+  const pane = useContext(PanelPane);
   return plain ? (
     <MarkdownSource content={content} />
   ) : (
@@ -42,6 +49,7 @@ export function PluginMarkdown({
       scale={scale}
       capabilities={{
         session,
+        images,
         openLink: (url) => {
           if (openLink?.(url)) return true;
           const scope = session?.viewer
@@ -50,7 +58,7 @@ export function PluginMarkdown({
           if (!scope?.viewer || !navigation) return false;
           const target = buzzLinkTarget(url, scope);
           if (!target) return false;
-          void navigation.open(target);
+          openFromPanel(navigation, target, pane);
           return true;
         },
       }}

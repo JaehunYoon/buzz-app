@@ -1,11 +1,13 @@
-//! Environment variables a local agent starts with, saved for each agent.
-//! Native code owns them: each agent's list is kept in the OS credential store
-//! under Buzz's own item for that agent's pubkey, never synced, and no command
-//! returns a value. It is added to the processes of Buzz's harnesses that ask
-//! for it, name the agent and run a local, unprotected agent (`may_have`),
-//! after the login shell's and before the harness's own, so a harness's
-//! variable wins. A saved list reaches processes started after the save;
-//! running ones keep the list they started with until the agent restarts.
+//! Environment variables local agents start with: one list for every agent on
+//! this device, and one for each agent. Native code owns them: each list is
+//! kept in the OS credential store under Buzz's own item, never synced, and no
+//! command returns a value. They are added to the processes of Buzz's harnesses
+//! that ask for them and run a local, unprotected agent (a bundled plugin's
+//! process declared `agentEnv`, `for_spawn`): the device list, then the named
+//! agent's own, so its variable wins, after the login shell's and before the
+//! harness's own, so a harness's variable wins. A saved list reaches processes
+//! started after the save; running ones keep the list they started with until
+//! the agent restarts.
 //!
 //! Like the Claude key (`claude_key.rs`), a value reaches every command the
 //! agent runs, and this trusts installed plugin code.
@@ -18,6 +20,15 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
+/// The device list's item.
+#[cfg_attr(test, allow(dead_code))]
+const DEVICE_SERVICE: &str = if cfg!(debug_assertions) {
+    "xyz.block.buzz.desktop.agent-env.debug"
+} else {
+    "xyz.block.buzz.desktop.agent-env"
+};
+/// The device list's key among the lists; never an agent's pubkey.
+const DEVICE: &str = "default";
 /// Each agent's list, under its pubkey as the account.
 #[cfg_attr(test, allow(dead_code))]
 const AGENT_SERVICE: &str = if cfg!(debug_assertions) {
@@ -156,7 +167,7 @@ const PATHS: &[&str] = &[
     "HOME",
     // Claude Code's settings and conversations, which Buzz reads.
     "CLAUDE_CONFIG_DIR",
-    // Codex's home, which `codex.sh` links Buzz's shared state into.
+    // Codex's home, which Buzz links the user's shared state into.
     "CODEX_HOME",
     // Goose's config and sessions, which Buzz reads from another goose.
     "GOOSE_PATH_ROOT",
@@ -171,24 +182,43 @@ const PATHS: &[&str] = &[
     // Pi's conversation database.
     "XDG_DATA_HOME",
     "LOCALAPPDATA",
+    // Goose's config and sessions on Windows.
+    "APPDATA",
 ];
 
 /// The `secrets` name an agent launch asks for the list by.
 pub(crate) const SECRET: &str = "agent-env";
 
-/// Whether `process_id` of `plugin` runs a local agent: each harness's
-/// unprotected conversation process. Protected launches never get the list.
-pub(crate) fn may_have(plugin: &str, process_id: &str) -> bool {
-    matches!(
-        (plugin, process_id),
-        ("buzz.claude-code", "claude-sh")
-            | ("buzz.codex", "codex-sh")
-            | ("buzz.goose", "goose")
-            | ("buzz.pi", "pi-sh" | "node")
-    )
+type List = BTreeMap<String, String>;
+type Var = (OsString, OsString);
+
+/// The lists a process starts with, kept apart: the agent's own Anthropic key
+/// outranks its harness, the device list's doesn't (`host_process`).
+#[derive(Default)]
+pub(crate) struct Lists {
+    pub(crate) device: Vec<Var>,
+    pub(crate) own: Vec<Var>,
 }
 
-type List = BTreeMap<String, String>;
+impl Lists {
+    /// The device's variables, then the agent's, so its own win.
+    pub(crate) fn vars(&self) -> impl Iterator<Item = &Var> {
+        self.device.iter().chain(&self.own)
+    }
+    /// The Anthropic key the agent's own list sets.
+    pub(crate) fn own_key(&self) -> Option<&Var> {
+        anthropic_key(&self.own)
+    }
+    /// The Anthropic key a launch that needs one uses: the agent's own, then
+    /// the device's.
+    pub(crate) fn key(&self) -> Option<&Var> {
+        self.own_key().or_else(|| anthropic_key(&self.device))
+    }
+}
+
+fn anthropic_key(vars: &[Var]) -> Option<&Var> {
+    vars.iter().find(|(name, _)| name == crate::claude_key::ENV)
+}
 
 /// A row of a save: `value` replaces the saved value, or `None` keeps it.
 /// A saved name left out is deleted.
@@ -201,7 +231,8 @@ pub(crate) struct Row {
 #[derive(Serialize, Debug, PartialEq)]
 pub(crate) struct Status {
     names: Vec<String>,
-    /// Saved since Buzz started, so running agents may have the old list.
+    /// Saved since the main page loaded, so running agents may have the old
+    /// list.
     saved: bool,
 }
 
@@ -236,18 +267,10 @@ impl AgentEnv {
         *list = Some(read.clone());
         Ok(read)
     }
-    /// The variables a process starts with: none unless it runs a local
-    /// agent, and none when the store can't be read, which is logged
-    /// without values so the agent still starts.
-    pub(crate) async fn for_process(
-        &self,
-        plugin: &str,
-        process_id: &str,
-        protected: bool,
-    ) -> Vec<(OsString, OsString)> {
-        if protected || !may_have(plugin, process_id) {
-            return Vec::new();
-        }
+    /// The variables an authorized process (`for_spawn`) starts with: none
+    /// when the store can't be read, which is logged without values so the
+    /// agent still starts.
+    pub(crate) async fn for_process(&self) -> Vec<Var> {
         match self.load().await {
             Ok(list) => list
                 .iter()
@@ -266,9 +289,14 @@ impl AgentEnv {
         })
     }
     /// Replaces the list with `rows`. Nothing changes when a row is invalid
-    /// or the store can't be written.
+    /// or the store can't be written. The saved list is read only when a row
+    /// keeps its value, so a full save replaces a damaged one.
     pub(crate) async fn set(&self, rows: Vec<Row>) -> Result<(), String> {
-        let current = self.load().await?;
+        let current = if rows.iter().any(|row| row.value.is_none()) {
+            self.load().await?
+        } else {
+            List::new()
+        };
         let mut next = List::new();
         let mut seen = std::collections::HashSet::new();
         for row in rows {
@@ -424,7 +452,7 @@ pub(crate) fn eligible(agents: &[buzz_agent_controller::AppAgent], pubkey: &str)
 
 type Open = dyn Fn(&str) -> Box<dyn KeyStore> + Send + Sync;
 
-/// Every agent's own list, each read once.
+/// The device list and every agent's own, each read once.
 pub(crate) struct AgentEnvs {
     open: Box<Open>,
     lists: std::sync::Mutex<std::collections::HashMap<String, Arc<AgentEnv>>>,
@@ -444,31 +472,50 @@ impl AgentEnvs {
             turn: Mutex::new(()),
         }
     }
-    fn list(&self, pubkey: &str) -> Arc<AgentEnv> {
+    /// The list under `key`: `DEVICE` or an agent's pubkey.
+    fn list(&self, key: &str) -> Arc<AgentEnv> {
         let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
         lists
-            .entry(pubkey.to_owned())
-            .or_insert_with(|| Arc::new(AgentEnv::with((self.open)(pubkey))))
+            .entry(key.to_owned())
+            .or_insert_with(|| Arc::new(AgentEnv::with((self.open)(key))))
             .clone()
     }
-    /// The agent's variables for a process, as `AgentEnv::for_process`.
-    pub(crate) async fn for_process(
-        &self,
-        pubkey: &str,
-        plugin: &str,
-        process_id: &str,
-        protected: bool,
-    ) -> Vec<(OsString, OsString)> {
-        if agent_key(pubkey).is_err() {
-            return Vec::new();
-        }
-        self.list(pubkey)
-            .for_process(plugin, process_id, protected)
-            .await
+    /// The device's variables for a process, then `agent`'s, as
+    /// `AgentEnv::for_process`.
+    pub(crate) async fn for_process(&self, agent: Option<&str>) -> Lists {
+        let device = self.list(DEVICE).for_process().await;
+        let own = match agent.filter(|pubkey| agent_key(pubkey).is_ok()) {
+            Some(pubkey) => self.list(pubkey).for_process().await,
+            None => Vec::new(),
+        };
+        Lists { device, own }
     }
-    pub(crate) async fn status(&self, pubkey: &str) -> Result<Status, String> {
-        agent_key(pubkey)?;
-        self.list(pubkey).status().await
+    /// `agent`'s list, or without one the device's.
+    pub(crate) async fn status(&self, agent: Option<&str>) -> Result<Status, String> {
+        match agent {
+            Some(pubkey) => {
+                agent_key(pubkey)?;
+                self.list(pubkey).status().await
+            }
+            None => self.list(DEVICE).status().await,
+        }
+    }
+    /// A new main page has stopped every agent's processes, so none runs a
+    /// list from before its last save. The stored lists stay.
+    pub(crate) fn page_load(&self) {
+        for list in self
+            .lists
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+        {
+            list.saved.store(false, Ordering::Relaxed);
+        }
+    }
+    /// Saves the device list.
+    pub(crate) async fn set_device(&self, rows: Vec<Row>) -> Result<(), String> {
+        let _turn = self.turn.lock().await;
+        self.list(DEVICE).set(rows).await
     }
     /// Saves the agent's list if `eligible` still holds once it is this
     /// save's turn.
@@ -516,12 +563,17 @@ pub(crate) fn forget_registry(
     Ok(())
 }
 
-/// Each agent's own item in the OS credential store.
+/// The OS credential store item for `key`: the device list's, or an agent's
+/// under its pubkey.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn os_store(pubkey: &str) -> Box<dyn KeyStore> {
+pub(crate) fn os_store(key: &str) -> Box<dyn KeyStore> {
     Box::new(OsStore {
-        service: AGENT_SERVICE,
-        account: pubkey.to_owned(),
+        service: if key == DEVICE {
+            DEVICE_SERVICE
+        } else {
+            AGENT_SERVICE
+        },
+        account: key.to_owned(),
     })
 }
 
@@ -542,52 +594,59 @@ async fn eligible_here(
     .map_err(|_| "Agents are unavailable".to_string())?
 }
 
-/// The list a spawn gets: only a process that asks for it with `SECRET`,
-/// runs a local, unprotected agent (`may_have`) and names an agent that may
-/// have its own list here.
+/// The lists a spawn gets: only a process that asks for them with `SECRET`,
+/// unprotected, that a bundled plugin's validated manifest declares
+/// `agentEnv` (grants at `revision` "bundled" come from Buzz's own catalog,
+/// `host_grants`). Without `env_agent` it gets the device list alone; with
+/// one, that agent must be able to have its own list here. Decided before
+/// any list is read.
 pub(crate) async fn for_spawn(
     envs: &AgentEnvs,
     agents: &crate::app_agents::AppAgentHost,
     secrets: &[String],
     env_agent: Option<&str>,
-    plugin: &str,
-    process_id: &str,
+    declared: &buzzodz_plugins::HostProcess,
+    revision: &str,
     protected: bool,
-) -> Result<Vec<(OsString, OsString)>, String> {
+) -> Result<Lists, String> {
     if !secrets.iter().any(|s| s == SECRET) {
-        return Ok(Vec::new());
+        return Ok(Lists::default());
     }
-    if protected || !may_have(plugin, process_id) {
+    if protected || revision != "bundled" || !declared.agent_env {
         return Err("That secret is not available to this process".into());
     }
-    let Some(agent) = env_agent else {
-        return Ok(Vec::new());
-    };
-    if !eligible_here(agents, agent).await? {
-        return Err("That agent can't have environment variables of its own".into());
+    if let Some(agent) = env_agent {
+        if !eligible_here(agents, agent).await? {
+            return Err("That agent can't have environment variables of its own".into());
+        }
     }
-    Ok(envs.for_process(agent, plugin, process_id, protected).await)
+    Ok(envs.for_process(env_agent).await)
 }
 
 #[tauri::command]
 pub(crate) async fn agent_env_status(
     envs: tauri::State<'_, AgentEnvs>,
     agents: tauri::State<'_, crate::app_agents::AppAgentHost>,
-    agent: String,
+    agent: Option<String>,
 ) -> Result<Status, String> {
-    if !eligible_here(&agents, &agent).await? {
-        return Err("This agent can't have environment variables of its own".into());
+    if let Some(agent) = &agent {
+        if !eligible_here(&agents, agent).await? {
+            return Err("This agent can't have environment variables of its own".into());
+        }
     }
-    envs.status(&agent).await
+    envs.status(agent.as_deref()).await
 }
 
 #[tauri::command]
 pub(crate) async fn agent_env_set(
     envs: tauri::State<'_, AgentEnvs>,
     agents: tauri::State<'_, crate::app_agents::AppAgentHost>,
-    agent: String,
+    agent: Option<String>,
     rows: Vec<Row>,
 ) -> Result<(), String> {
+    let Some(agent) = agent else {
+        return envs.set_device(rows).await;
+    };
     let agents = agents.agents()?;
     let pubkey = agent.clone();
     envs.set(&agent, rows, move || {

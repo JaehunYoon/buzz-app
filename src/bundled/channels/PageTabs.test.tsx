@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { Context } from "@deepseek-ai/cordis";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import {
   act,
@@ -15,7 +16,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
+import { MessageMarkdown } from "../../features/messages/MessageMarkdown";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
+import { PanelsService } from "../../features/panels/service";
+import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { ConversationTab as Tab } from "./useChannelTabState";
 import {
@@ -24,6 +28,21 @@ import {
   type PageTabOptions,
   type PageTabTarget,
 } from "./PageTabs";
+
+const panelTarget = "example-plugin://task/123";
+const panelLinkMessage: ChannelMessage = {
+  id: "panel-link-message",
+  channelId: "alpha",
+  authorId: "author",
+  content: `[Open task](${panelTarget})`,
+  createdAt: 1,
+  mentions: [],
+  participants: [],
+  attachments: [],
+  reactions: [],
+  replyCount: 0,
+  emoji: [],
+};
 
 // The tab's own conversation has its mounted suite; this owner places it.
 vi.mock("./ConversationTab", () => ({
@@ -34,15 +53,21 @@ vi.mock("./ConversationTab", () => ({
     onResolvedRoot,
     parent,
     intro,
+    trailing,
+    canOpenLink,
+    openLink,
   }: {
     intro?: import("react").ReactNode;
+    trailing?: { content(state: object): import("react").ReactNode };
     tab: Tab;
     channel: { name: string };
     visit: boolean;
     onResolvedRoot?: (rootId: string) => void;
     parent?: { label: string; open(): void };
+    canOpenLink(target: string): boolean;
+    openLink(target: string): boolean;
   }) => (
-    <p
+    <div
       data-tab={tab.id}
       data-message={tab.messageId}
       data-reveal={tab.revealRequest}
@@ -52,6 +77,15 @@ vi.mock("./ConversationTab", () => ({
     >
       {intro}
       {tab.kind} in {channel.name}
+      {trailing?.content({ expanded: false, toggle() {} })}
+      {tab.messageId === panelLinkMessage.id && (
+        <MessageMarkdown
+          row={panelLinkMessage}
+          media={() => undefined}
+          canOpenLink={canOpenLink}
+          onOpenLink={openLink}
+        />
+      )}
       {!visit && " unvisited"}
       {onResolvedRoot && (
         <button type="button" onClick={() => onResolvedRoot("older")}>
@@ -63,7 +97,7 @@ vi.mock("./ConversationTab", () => ({
           {parent.label}
         </button>
       )}
-    </p>
+    </div>
   ),
 }));
 beforeEach(() => {
@@ -251,6 +285,9 @@ it.each(["archive", "guest"])(
     expect(page.open({ channelId, threadId: "root" })).toBe(true);
     expect(screen.getByText(`thread in ${channelId}`)).toBeVisible();
     expect(page.close({ channelId, threadId: "root" })).toBe(true);
+    // Under Inline, Open link opens as a click does, so only a pane
+    // setting opens its tab here.
+    setThreadPlacementPreference("side");
     expect(page.link(channelId, "root")).toBe(true);
     expect(screen.getByText(`thread in ${channelId}`)).toBeVisible();
   },
@@ -491,6 +528,100 @@ it("a workspace owns its main reader, intro, menu, and no initial detail", async
   );
   expect(source).toHaveBeenCalledOnce();
 });
+
+it("a workspace gives its trailing content to its main reader", () => {
+  const f = fixture();
+  cleanup();
+  render(
+    <ConversationWorkspace
+      id="task"
+      session={f.session}
+      scope="origin:viewer"
+      target={{ channelId: "alpha" }}
+      label="Task"
+      host={f.host}
+      trailing={{ restHeight: 100, content: () => <p>Decision card</p> }}
+    />,
+  );
+  expect(screen.getByText("Decision card")).toBeVisible();
+});
+
+it("updates links in the main reader when a panel is added or removed", async () => {
+  const f = fixture();
+  cleanup();
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const panels = new PanelsService(root);
+  try {
+    render(
+      <ConversationWorkspace
+        id="panel-links"
+        session={f.session}
+        scope="origin:viewer"
+        target={{ channelId: "alpha", messageId: panelLinkMessage.id }}
+        label="Task"
+        host={{ ...f.host, panels }}
+      />,
+    );
+    expect(screen.getByText("Open task")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
+    const plugin = root.extend({
+      pluginOwner: { id: "tasks", revision: "one" },
+    });
+    const fiber = plugin.plugin((ctx) => {
+      ctx.panels.register({
+        id: "task",
+        title: "Task details",
+        matches: (target) => target === panelTarget,
+        component: () => <p>Task details panel</p>,
+      });
+    });
+    await act(() => fiber.await());
+    fireEvent.click(screen.getByRole("link", { name: "Open task" }));
+    expect(await screen.findByText("Task details panel")).toBeVisible();
+    await act(() => fiber.dispose());
+    expect(screen.queryByText("Task details panel")).toBeNull();
+    expect(screen.getByText("Open task")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
+  } finally {
+    cleanup();
+    await root.fiber.dispose();
+  }
+});
+
+it.each([
+  ["channel", { channelId: "alpha" }, "conversation in alpha"],
+  ["thread", { channelId: "alpha", threadId: "root" }, "thread in alpha"],
+] as const)(
+  "a workspace docks its aside beside a %s reader",
+  (_, target, label) => {
+    const f = fixture();
+    cleanup();
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 1200, 600),
+    );
+    render(
+      <ConversationWorkspace
+        id="task"
+        session={f.session}
+        scope="origin:viewer"
+        target={target}
+        label="Task"
+        host={f.host}
+        aside={<aside aria-label="Task dashboard" />}
+        asideWidth={280}
+      />,
+    );
+    const reader = screen.getByText(label, { exact: false });
+    const aside = screen.getByRole("complementary", { name: "Task dashboard" });
+    expect(reader.parentElement?.nextElementSibling).toBe(aside.parentElement);
+    expect(aside.parentElement).toHaveStyle({ inlineSize: "280px" });
+    expect(screen.getByRole("tabpanel")).toContainElement(aside);
+  },
+);
 
 it.each([false, true])(
   "a workspace shows its header actions before the actions menu (menu=%s)",

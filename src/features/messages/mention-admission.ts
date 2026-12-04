@@ -25,9 +25,11 @@ export function allowsOutsideMentions(
   inviteAgents = false,
 ) {
   if (!channel) return false;
+  // A New message's roster is its recipients, not a closed list: its DM
+  // references anyone else, as a DM does.
   return channel.channelType === "solo"
     ? inviteAgents
-    : !roster && !inviteAgents;
+    : (!roster || channel.channelType === "dm") && !inviteAgents;
 }
 
 /**
@@ -72,8 +74,16 @@ export function pickedAgents(choices: { snapshot(): AgentRead }) {
   return kept && [...read.identities, ...kept];
 }
 
-/** Solo chats a New chat is about to start, by their reserved ids. */
+/** Solo chats and DMs a New chat or New message is about to start, by their
+ * reserved ids. */
 const startingChats = new Map<string, ChannelSummary>();
+
+function reserveMentions(chat: ChannelSummary) {
+  startingChats.set(chat.id, chat);
+  return () => {
+    if (startingChats.get(chat.id) === chat) startingChats.delete(chat.id);
+  };
+}
 
 /**
  * Reserve `channelId` for the Solo chat a New chat starts. Until that chat
@@ -84,20 +94,31 @@ export function reserveSoloMentions(
   session: ComposerSession,
   channelId: string,
 ) {
-  const chat: ChannelSummary = {
+  return reserveMentions({
     id: channelId,
     name: "",
     channelType: "solo",
     members: session.viewer ? [session.viewer] : [],
-  };
-  startingChats.set(channelId, chat);
-  return () => {
-    if (startingChats.get(channelId) === chat) startingChats.delete(channelId);
-  };
+  });
+}
+
+/**
+ * Reserve `channelId` for the DM a New message starts, so its first message
+ * mentions people as a DM's later ones do: the draft roster names the
+ * recipients, and anyone else from the directory is a reference. Returns the
+ * release.
+ */
+export function reserveDirectMessageMentions(channelId: string) {
+  return reserveMentions({
+    id: channelId,
+    name: "",
+    channelType: "dm",
+    members: [],
+  });
 }
 
 /** The destination a draft's mentions follow: its listed channel, else the
- * Solo chat a New chat reserved it for. */
+ * Solo chat or DM a New chat or New message reserved it for. */
 export function mentionChannel(session: ComposerSession, channelId: string) {
   return (
     session.channels.list().channels.find((c) => c.id === channelId) ??
@@ -113,8 +134,8 @@ export function startingChat(channelId: string) {
 /**
  * Which keys a draft may address in this destination, read once from current
  * state. The host owns this rule; the mentions plugin offers a subset of it and
- * owns its order and labels. Delivery checks membership again and asks before
- * addressing outside people.
+ * owns its order and labels. Delivery checks membership again; the draft
+ * decides what an outside person becomes.
  */
 export function mentionAdmission(
   session: ComposerSession,

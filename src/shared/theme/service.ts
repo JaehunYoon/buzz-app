@@ -46,6 +46,17 @@ export type EmojiSize = "default" | "large";
 export const EMOJI_SIZE_KEY = "buzz-emoji-size.v1";
 export const parseEmojiSize = (value: unknown): EmojiSize =>
   value === "large" ? "large" : "default";
+/** How large people's pictures appear beside their messages. */
+export type MessageAvatarSize = "small" | "medium" | "large";
+export const MESSAGE_AVATAR_SIZES: readonly MessageAvatarSize[] = [
+  "small",
+  "medium",
+  "large",
+];
+export const MESSAGE_AVATAR_SIZE_KEY = "buzz-message-avatar-size.v1";
+export const DEFAULT_MESSAGE_AVATAR_SIZE: MessageAvatarSize = "small";
+export const parseMessageAvatarSize = (value: unknown): MessageAvatarSize =>
+  value === "medium" || value === "large" ? value : DEFAULT_MESSAGE_AVATAR_SIZE;
 
 export interface AppearanceSnapshot {
   readonly preference: ColorModePreference;
@@ -62,6 +73,8 @@ export interface AppearanceSnapshot {
   readonly densityError: string | null;
   readonly emojiSize: EmojiSize;
   readonly emojiSizeError: string | null;
+  readonly avatarSize: MessageAvatarSize;
+  readonly avatarSizeError: string | null;
   readonly error: string | null;
 }
 
@@ -91,6 +104,8 @@ export function createAppearance(
     densityError: null,
     emojiSize: "default",
     emojiSizeError: null,
+    avatarSize: DEFAULT_MESSAGE_AVATAR_SIZE,
+    avatarSizeError: null,
   };
   let disposed = false;
   let paletteGuard = 0;
@@ -127,6 +142,7 @@ export function createAppearance(
     );
     root.dataset.messageDensity = state.density;
     root.dataset.emojiSize = state.emojiSize;
+    root.dataset.messageAvatarSize = state.avatarSize;
     root.style.setProperty("--buzz-text-scale", String(state.fontScale));
     // CSS owns the palette; browser chrome derives from the same canvas token.
     host.document
@@ -271,6 +287,24 @@ export function createAppearance(
     }
     notify();
   };
+  const restoreAvatarSize = () => {
+    try {
+      state = {
+        ...state,
+        avatarSize: parseMessageAvatarSize(
+          host?.localStorage.getItem(MESSAGE_AVATAR_SIZE_KEY),
+        ),
+        avatarSizeError: null,
+      };
+    } catch {
+      state = {
+        ...state,
+        avatarSizeError:
+          "Profile picture size could not be restored. Choose a size to try saving it again.",
+      };
+    }
+    notify();
+  };
   const onStorage = (event: StorageEvent) => {
     if (
       event.key !== APPEARANCE_KEY &&
@@ -280,6 +314,7 @@ export function createAppearance(
       event.key !== CONTRAST_KEY &&
       event.key !== DENSITY_KEY &&
       event.key !== EMOJI_SIZE_KEY &&
+      event.key !== MESSAGE_AVATAR_SIZE_KEY &&
       event.key !== LEGACY_BUBBLE_KEY &&
       event.key !== null
     )
@@ -295,6 +330,8 @@ export function createAppearance(
       if (event.key === null || event.key === DENSITY_KEY) restoreDensity();
       if (event.key === null || event.key === EMOJI_SIZE_KEY)
         restoreEmojiSize();
+      if (event.key === null || event.key === MESSAGE_AVATAR_SIZE_KEY)
+        restoreAvatarSize();
       if (
         event.key === null ||
         event.key === ACCENT_KEY ||
@@ -310,6 +347,8 @@ export function createAppearance(
       if (event.key === null || event.key === DENSITY_KEY) restoreDensity();
       if (event.key === null || event.key === EMOJI_SIZE_KEY)
         restoreEmojiSize();
+      if (event.key === null || event.key === MESSAGE_AVATAR_SIZE_KEY)
+        restoreAvatarSize();
       if (
         event.key === null ||
         event.key === ACCENT_KEY ||
@@ -325,6 +364,7 @@ export function createAppearance(
   restoreContrast();
   restoreDensity();
   restoreEmojiSize();
+  restoreAvatarSize();
   host?.addEventListener("storage", onStorage);
   systemScheme?.addEventListener("change", onSystemSchemeChange);
   return {
@@ -439,6 +479,20 @@ export function createAppearance(
           "This emoji size is active, but could not be saved on this device. Try again.";
       }
       state = { ...state, emojiSize, emojiSizeError };
+      notify();
+    },
+    setAvatarSize(value: MessageAvatarSize) {
+      if (disposed) return;
+      const avatarSize = parseMessageAvatarSize(value);
+      let avatarSizeError: string | null = null;
+      try {
+        if (!host) throw new Error("No browser storage");
+        host.localStorage.setItem(MESSAGE_AVATAR_SIZE_KEY, avatarSize);
+      } catch {
+        avatarSizeError =
+          "This profile picture size is active, but could not be saved on this device. Try again.";
+      }
+      state = { ...state, avatarSize, avatarSizeError };
       notify();
     },
     /** After `dispose`, setters change nothing. */

@@ -16,12 +16,14 @@ import styles from "./Channels.module.css";
 export const ChannelBody = memo(function ChannelBody({
   cached,
   intro,
+  trailing,
   latestRequest,
   viewer,
   revealMessageId,
   openThreadRootId,
   inlineTarget,
   marksRead,
+  offerMessageLinks,
   holding,
   onOpenThread,
   navigation,
@@ -30,6 +32,7 @@ export const ChannelBody = memo(function ChannelBody({
   onContentReady?(channelId: string): void;
   cached: boolean;
   intro?: ReactNode;
+  trailing?: ChannelTimelineProps["trailing"];
   latestRequest?: AbortSignal | undefined;
   viewer?: string | undefined;
   navigation?: PageNavigation | undefined;
@@ -39,6 +42,7 @@ export const ChannelBody = memo(function ChannelBody({
   inlineTarget?: ChannelTimelineProps["inlineTarget"];
   /** False: viewing rows marks nothing read. */
   marksRead?: boolean | undefined;
+  offerMessageLinks?: boolean | undefined;
   /** Show the loading notice instead of the list, as while a message is sought. */
   holding?: boolean | undefined;
   onOpenThread?:
@@ -127,6 +131,7 @@ export const ChannelBody = memo(function ChannelBody({
     <ConversationTimeline
       continuityKey={continuityKey}
       intro={intro}
+      trailing={trailing}
       latestRequest={latestRequest}
       viewer={viewer}
       window={window}
@@ -142,6 +147,7 @@ export const ChannelBody = memo(function ChannelBody({
       openThreadRootId={openThreadRootId}
       inlineTarget={inlineTarget}
       marksRead={marksRead}
+      offerMessageLinks={offerMessageLinks}
       navigation={navigation}
       chatPresentation={solo}
       historyControl={solo ? "scroll" : "button"}

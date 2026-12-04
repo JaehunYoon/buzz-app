@@ -1,3 +1,4 @@
+import { viewerMember } from "../relay/membership";
 import {
   REPLY_CORRELATION_MS,
   type LocalAgentSource,
@@ -81,7 +82,7 @@ export function notificationAuthorized(
           channel.id === target.channelId &&
           !channel.huddle &&
           !channel.metadataPending &&
-          channel.members?.includes(scope.viewer),
+          viewerMember(channel, scope.viewer),
       )
   );
 }
@@ -116,6 +117,7 @@ export function bindMessageNotifications(
     stopPreferences();
     stopActivity();
     notifications.revalidate();
+    notifications.revalidateDockBadge();
     session = relay.session;
     identity = next;
     if (
@@ -271,6 +273,7 @@ export function bindMessageNotifications(
     // consume the unread owner's one-shot evidence repair.
     const accessChanged = () => {
       notifications.revalidate();
+      notifications.revalidateDockBadge();
       if (
         owned.channels.list().status === "ready" &&
         owned.unread.sync().capability !== "unsupported"

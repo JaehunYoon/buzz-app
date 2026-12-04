@@ -70,7 +70,8 @@ test("landed pages keep reading ahead of a reader who stops at the top", async (
   page,
   app,
 }) => {
-  await open(page, app, { cold: true });
+  // Hold the opening's read: the top is then a short scroll away.
+  await open(page, app, { cold: true, hold: true });
   await expect(
     page.getByRole("dialog", {
       name: "Buzz is having trouble connecting",
@@ -104,8 +105,9 @@ test("landed pages keep reading ahead of a reader who stops at the top", async (
 });
 
 test.describe("past the history budget", () => {
-  // More rows than one window keeps (2,400).
-  test.use({ historyCounts: { alpha: 2700, beta: 20 } });
+  // More rows than one window keeps (2,400), short enough to mount around
+  // the reader at the sizes of the rows they replace.
+  test.use({ historyCounts: { alpha: 2700, beta: 20 }, shortMessages: true });
   test("paging older slides the window to the channel start, and Jump to latest returns", async ({
     page,
     app,
@@ -161,7 +163,7 @@ test.describe("past the history budget", () => {
   });
 });
 
-test("returning to the top continues history loading on wheel without a button", async ({
+test("returning to a read in flight continues history loading on wheel without a button", async ({
   page,
   app,
 }) => {
@@ -172,10 +174,11 @@ test("returning to the top continues history loading on wheel without a button",
       exact: true,
     }),
   ).toHaveCount(0);
-  await toOlder(page, app);
+  // Take the reader's read where it starts: the top can be a long scroll away.
+  await toOlder(page, app, { top: false });
   await settle(page);
   // Navigate away while a real cursor request is in flight, then return to the
-  // saved top before releasing it; this must remain an ordinary scroll journey.
+  // saved place before releasing it; this must remain an ordinary scroll journey.
   await page.getByRole("button", { name: "Beta", exact: true }).click();
   await expect(
     page.getByRole("textbox", { name: "Message #Beta", exact: true }),
@@ -186,7 +189,7 @@ test("returning to the top continues history loading on wheel without a button",
   ).toBeVisible();
   app.pending.shift().release();
   await settle(page);
-  await toOlder(page, app);
+  await toOlder(page, app, { top: false });
   app.pending.shift().release();
 });
 
@@ -514,12 +517,20 @@ test.describe("pages inside one second", () => {
         .poll(() => history(page).evaluate((e) => e.scrollHeight))
         .toBeGreaterThan(height);
       await expectAnchor(page, before);
+      // Linux WebKit animates a wheel over several frames, and any scroll
+      // write ends it there. A row measuring meanwhile moves nothing above
+      // the reader, so it must not cost them the rest of the wheel.
       const wheeled = await history(page).evaluateHandle((e) => {
         const state = { wheel: false };
-        e.addEventListener("wheel", () => (state.wheel = true), {
-          once: true,
-          passive: true,
-        });
+        e.addEventListener(
+          "wheel",
+          () => {
+            state.wheel = true;
+            const rows = e.querySelectorAll("[data-message-id]");
+            rows[rows.length - 1].style.paddingBottom = "10px";
+          },
+          { once: true, passive: true },
+        );
         return state;
       });
       await page.mouse.wheel(0, -40);

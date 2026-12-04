@@ -3,8 +3,8 @@ use crate::{
     access::{AccessRules, Transport},
     artifact_from_parts, err, hash, icon_revision,
     managed::{canonical_path, valid_commit, valid_reference},
-    Catalog, GitSource, InstallSource, Manager, Manifest, Release, ReloadSource, Result, UrlSource,
-    BASE64, LIMIT, MAX_ICON_BYTES, MAX_README_BYTES,
+    prepare_reload_artifact, Catalog, GitSource, InstallSource, Manager, Manifest, Release,
+    ReloadSource, Result, UrlSource, BASE64, LIMIT, MAX_ICON_BYTES, MAX_README_BYTES,
 };
 use base64::Engine as _;
 use nostr::event::Event;
@@ -279,63 +279,51 @@ pub fn prepare_upload(upload: FolderUpload) -> Result<PreparedImport> {
 
 /// Resolve the installed source natively; callers cannot supply an arbitrary path.
 pub fn prepare_saved_folder(manager: &Manager, id: &str) -> Result<PreparedImport> {
-    let plugin = manager
-        .catalog()?
-        .plugins
-        .into_iter()
-        .find(|plugin| plugin.manifest.id == id)
-        .ok_or("Plugin is not installed")?;
-    let Some(InstallSource::Folder(source)) = plugin.update_source else {
-        return Err("Plugin has no saved folder source".into());
-    };
-    let mut prepared = prepare_folder(&source.root)?;
-    if !prepared
-        .preview
-        .candidates
-        .iter()
-        .any(|candidate| candidate.path == source.path && candidate.manifest.id == id)
-    {
-        let prefix = if source.path == "." {
-            "Selected folder"
-        } else {
-            &source.path
-        };
-        return Err(prepared
-            .preview
-            .warnings
-            .iter()
-            .find(|warning| warning.starts_with(&format!("{prefix}:")))
-            .cloned()
-            .unwrap_or_else(|| {
-                "The saved folder no longer contains this plugin at its installed path.".into()
-            }));
-    }
-    prepared
-        .preview
-        .candidates
-        .retain(|candidate| candidate.path == source.path && candidate.manifest.id == id);
-    prepared.artifacts.retain(|path, _| path == &source.path);
+    let (source, release) = read_saved_folder(manager, id)?;
+    let mut prepared =
+        PreparedImport::new(source.root.display().to_string(), None, Some(source.root))?;
+    prepared.add(source.path, Ok(release))?;
     Ok(prepared)
 }
 
+/// No preview is retained, installed, or published to the native import slot.
 #[derive(Debug, Serialize)]
 pub struct UpdateCheck {
     pub revision: String,
     pub publisher: Option<String>,
 }
 
-/// No preview is retained, installed, or published to the native import slot.
 pub fn check_saved_folder(manager: &Manager, id: &str) -> Result<UpdateCheck> {
-    let prepared = prepare_saved_folder(manager, id)?;
-    prepared
-        .preview
-        .candidates
-        .first()
-        .map(|candidate| UpdateCheck {
-            revision: candidate.revision.clone(),
-            publisher: candidate.publisher.clone(),
-        })
-        .ok_or_else(|| "Saved source has no candidate".into())
+    let (_, release) = read_saved_folder(manager, id)?;
+    Ok(UpdateCheck {
+        revision: hash(&release.bytes),
+        publisher: release.publisher(),
+    })
+}
+
+fn read_saved_folder(manager: &Manager, id: &str) -> Result<(ReloadSource, Release)> {
+    let plugin = manager
+        .catalog()?
+        .plugins
+        .into_iter()
+        .find(|plugin| plugin.manifest.id == id)
+        .ok_or("Plugin is not installed")?;
+    let source = plugin
+        .update_source
+        .ok_or("Plugin has no saved folder source")?;
+    let InstallSource::Folder(folder) = &source else {
+        return Err("Plugin has no saved folder source".into());
+    };
+    let release = prepare_reload_artifact(&source)?;
+    let manifest = release
+        .validate()
+        .map_err(|reason| folder.read_error(reason))?;
+    if manifest.id != id {
+        return Err(folder.read_error(
+            "The saved folder no longer contains this plugin at its installed path.".into(),
+        ));
+    }
+    Ok((folder.clone(), release))
 }
 
 pub fn prepare_folder(directory: &Path) -> Result<PreparedImport> {
@@ -880,6 +868,7 @@ impl Git {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start Git: {e}. Install Git to load repositories."))?;
+        let mut poll = Duration::from_millis(5);
         let result = (|| loop {
             if self.retired.as_ref().is_some_and(|retired| retired()) {
                 return Err("Repository authorization retired".into());
@@ -908,7 +897,8 @@ impl Git {
                 }
                 return read_output(output, limit).map(|output| (true, output));
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(poll);
+            poll = (poll * 2).min(Duration::from_millis(50));
         })();
         if result.is_err() {
             // Stop the complete Git/SSH transport group, not just its parent, before cleanup.
@@ -1066,6 +1056,8 @@ impl Git {
         let mut args = vec![
             "-C",
             "repository",
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
             "fetch",
             "--no-tags",
             "--no-write-fetch-head",
@@ -1075,8 +1067,9 @@ impl Git {
             "origin",
         ];
         args.extend(oids);
-        // One request instead of one per file. Reading falls back to fetching each blob on
-        // demand, so only the reads themselves report a refusal.
+        // One request instead of one per file. Skip negotiation so Git does not advertise
+        // the already-cloned commit as `have`, which causes remotes to omit its missing
+        // blobs and fail connectivity checks. Reading still falls back to on-demand fetches.
         self.run(&args, LIMIT).is_ok()
     }
     fn read_plugins(
@@ -2574,13 +2567,223 @@ mod tests {
         assert!(bound
             .install(&manager, &bound.preview.token, "other")
             .is_err());
+        fs::remove_file(source.join("plugin.signature.json")).unwrap();
+        let expected = "dist: Incomplete signed plugin release pair";
+        assert_eq!(
+            check_saved_folder(&manager, "example.checked").unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            prepare_saved_folder(&manager, "example.checked")
+                .err()
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            manager.reload_live("example.checked").err().unwrap(),
+            expected
+        );
+
         fs::remove_file(source.join("plugin.js")).unwrap();
-        for name in ["plugin.artifact.json", "plugin.signature.json"] {
-            fs::remove_file(source.join(name)).unwrap();
-        }
+        fs::remove_file(source.join("plugin.artifact.json")).unwrap();
         let error = check_saved_folder(&manager, "example.checked").unwrap_err();
         assert!(error.contains("dist:"), "{error}");
         assert!(error.contains("plugin.js"), "{error}");
+    }
+
+    #[test]
+    fn saved_folder_checks_ignore_sibling_discovery_limits() {
+        let root = tempfile::tempdir().unwrap();
+        plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let pending = prepare_folder(root.path()).unwrap();
+        let installed = pending
+            .install(&manager, &pending.preview.token, "dist")
+            .unwrap();
+        let original = installed
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.checked")
+            .unwrap()
+            .revision
+            .clone();
+        for index in 0..MAX_PLUGINS {
+            plugin(
+                root.path(),
+                &format!("sibling-{index}"),
+                &format!("example.sibling{index}"),
+            );
+        }
+        assert!(prepare_folder(root.path()).is_err());
+        assert_eq!(
+            check_saved_folder(&manager, "example.checked")
+                .unwrap()
+                .revision,
+            original
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_folder_updates_require_the_original_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let source = plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let pending = prepare_folder(root.path()).unwrap();
+        pending
+            .install(&manager, &pending.preview.token, "dist")
+            .unwrap();
+        assert!(check_saved_folder(&manager, "example.checked").is_ok());
+
+        let moved = root.path().join("moved");
+        fs::rename(&source, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &source).unwrap();
+
+        assert!(check_saved_folder(&manager, "example.checked").is_err());
+        assert!(prepare_saved_folder(&manager, "example.checked").is_err());
+    }
+
+    #[test]
+    fn saved_folder_update_preview_ignores_siblings_and_installs_captured_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let source = plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let initial = prepare_folder(root.path()).unwrap();
+        initial
+            .install(&manager, &initial.preview.token, "dist")
+            .unwrap();
+        for index in 0..MAX_PLUGINS {
+            plugin(
+                root.path(),
+                &format!("sibling-{index}"),
+                &format!("example.sibling{index}"),
+            );
+        }
+        fs::write(
+            source.join("plugin.js"),
+            "export function activate() { /* changed */ }",
+        )
+        .unwrap();
+        sign(&source);
+        let revision = check_saved_folder(&manager, "example.checked")
+            .unwrap()
+            .revision;
+        let preview = prepare_saved_folder(&manager, "example.checked").unwrap();
+        assert_eq!(preview.preview.candidates.len(), 1);
+        assert_eq!(preview.preview.candidates[0].path, "dist");
+        assert_eq!(preview.preview.candidates[0].revision, revision);
+        fs::write(
+            source.join("plugin.js"),
+            "export function activate() { /* later */ }",
+        )
+        .unwrap();
+        sign(&source);
+        assert_ne!(
+            check_saved_folder(&manager, "example.checked")
+                .unwrap()
+                .revision,
+            revision
+        );
+        let installed = preview
+            .install(&manager, &preview.preview.token, "dist")
+            .unwrap();
+        let plugin = installed
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.checked")
+            .unwrap();
+        assert_eq!(plugin.revision, revision);
+        let Some(InstallSource::Folder(saved)) = &plugin.update_source else {
+            panic!("saved folder missing")
+        };
+        assert_eq!(saved.path, "dist");
+        assert_eq!(saved.root, root.path().canonicalize().unwrap());
+    }
+
+    #[test]
+    fn saved_folder_check_reports_signature_only_repair_without_scanning_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        let source = plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let pending = prepare_folder(root.path()).unwrap();
+        pending
+            .install(&manager, &pending.preview.token, "dist")
+            .unwrap();
+        // A legacy install may lack metadata even when its source is now signed.
+        let mut registry = manager.read().unwrap();
+        registry
+            .installed
+            .get_mut("example.checked")
+            .unwrap()
+            .current_signature = None;
+        manager.save(&registry).unwrap();
+        let installed = manager.catalog().unwrap();
+        let unsigned = installed
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.checked")
+            .unwrap();
+        assert!(unsigned.publisher.is_none());
+        let publisher = crate::sign_release(&source, TEST_SIGNING_KEY).unwrap();
+        for index in 0..MAX_PLUGINS {
+            plugin(
+                root.path(),
+                &format!("sibling-{index}"),
+                &format!("example.sibling{index}"),
+            );
+        }
+        let checked = check_saved_folder(&manager, "example.checked").unwrap();
+        assert_eq!(checked.revision, unsigned.revision);
+        assert_eq!(checked.publisher.as_deref(), Some(publisher.as_str()));
+        let captured = prepare_saved_folder(&manager, "example.checked").unwrap();
+        assert_eq!(captured.preview.candidates[0].publisher, checked.publisher);
+        assert!(manager
+            .catalog()
+            .unwrap()
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.checked")
+            .unwrap()
+            .publisher
+            .is_none());
+        fs::write(source.join("plugin.signature.json"), "{}").unwrap();
+        assert!(check_saved_folder(&manager, "example.checked").is_err());
+    }
+
+    #[test]
+    fn saved_folder_checks_confine_replaced_paths_and_validate_package_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let source = plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let pending = prepare_folder(root.path()).unwrap();
+        pending
+            .install(&manager, &pending.preview.token, "dist")
+            .unwrap();
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let escaped = plugin(outside.path(), "dist", "example.checked");
+            fs::remove_dir_all(&source).unwrap();
+            std::os::unix::fs::symlink(&escaped, &source).unwrap();
+            assert!(check_saved_folder(&manager, "example.checked").is_err());
+            assert!(prepare_saved_folder(&manager, "example.checked").is_err());
+            fs::remove_file(&source).unwrap();
+        }
+        plugin(root.path(), "dist", "example.changed");
+        assert!(check_saved_folder(&manager, "example.checked").is_err());
+        assert!(prepare_saved_folder(&manager, "example.checked").is_err());
+        // A signature is verified even during discovery, before owner review.
+        plugin(root.path(), "dist", "example.checked");
+        let key = nostr::key::SecretKey::generate().to_secret_hex();
+        crate::sign_release(&source, &key).unwrap();
+        fs::write(source.join("plugin.signature.json"), "{}").unwrap();
+        assert!(check_saved_folder(&manager, "example.checked").is_err());
+        assert!(prepare_saved_folder(&manager, "example.checked").is_err());
     }
 
     #[test]

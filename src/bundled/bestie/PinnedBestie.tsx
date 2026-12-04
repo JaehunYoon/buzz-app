@@ -25,8 +25,8 @@ import { bestieChat } from "./chat";
 import { BestieChooser } from "./BestieChooser";
 import { BestieConversation } from "./BestieConversation";
 
-/** Account-saved Besties use their canonical verified DM. No saved choice means
- * the caller keeps Riley's hosted setup page. */
+/** Account-saved Besties use their canonical verified DM. When no choice is
+ * saved, the caller renders the Bestie chooser instead. */
 export function PinnedBestie({
   relay,
   host,

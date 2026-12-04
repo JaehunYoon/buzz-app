@@ -15,11 +15,14 @@ import {
   type ReactNode,
 } from "react";
 import { sidebarTarget } from "../../features/channel-navigation/routes";
-import { RecoveryNotice } from "../../features/relay/RecoveryNotice";
 import { ChannelInventory } from "./ChannelInventory";
 import { SidebarBoundary } from "../../features/channel-navigation/SidebarBoundary";
 import { SidebarList } from "../../features/channel-navigation/SidebarList";
+import { SidebarTour } from "./SidebarTour";
 import { SidebarUnread } from "./SidebarUnread";
+import { SidebarSection } from "./SidebarSection";
+import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
+import { sidebarSectionTitle } from "./sidebar-sections";
 import { Button } from "../../shared/design-system/ui/Button";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
@@ -43,6 +46,8 @@ import {
   CommunityRefusalNotice,
   CommunitySignIn,
   issuerMayAnswerAgain,
+  CommunityRecoveryNotice,
+  SavedSignInTrouble,
 } from "../../features/federated-identity/CommunitySignIn";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
 import type { Membership } from "../../features/communities/service";
@@ -174,15 +179,15 @@ function ScopedSidebar({
           </div>
         </div>
       )}
-      {props.children && !restriction && (
-        <div className={styles.destinations}>{props.children}</div>
-      )}
     </>
   );
+  // Without a community the pages keep their Plugins card, as in one.
+  const [pagesOpen, setPagesOpen] = useState(true);
   return (
     <SidebarBoundary key={`${scope}:${connection.generation}`} header={header}>
       {session && inventory ? (
         <ChannelInventory
+          pages={props.children}
           relay={props.relay}
           navigator={props.navigator}
           agents={props.agents}
@@ -233,10 +238,12 @@ function ScopedSidebar({
                       {slots
                         .filter(
                           (slot) =>
-                            slot.scope === "team" &&
-                            (!restriction ||
-                              slot.source.component ===
-                                teamSidebarSource.component),
+                            (slot.scope === "team" &&
+                              (!restriction ||
+                                slot.source.component ===
+                                  teamSidebarSource.component)) ||
+                            slot.source.component ===
+                              soloSidebarSource.component,
                         )
                         .map((slot) => (
                           <SidebarSectionSlotView key={slot.key} slot={slot} />
@@ -264,6 +271,7 @@ function ScopedSidebar({
                       <props.Frame
                         scope={scope}
                         resizable
+                        cards
                         label="Sidebar"
                         header={header}
                         footer={footer}
@@ -277,8 +285,12 @@ function ScopedSidebar({
                         {/* Relay outages for every inventory recover through one
                     automatic owner; its one notice shows on every page. */}
                         {!connection.cached && (
-                          <RecoveryNotice
+                          <CommunityRecoveryNotice
                             recovery={connection.session.recovery}
+                            identity={communityIdentity(
+                              props.federatedIdentity,
+                              connection.origin,
+                            )}
                           />
                         )}
                         <LiveSignIn
@@ -301,7 +313,12 @@ function ScopedSidebar({
                         >
                           {teamContent}
                           {slots
-                            .filter((slot) => slot.scope === "solo")
+                            .filter(
+                              (slot) =>
+                                slot.scope === "solo" &&
+                                slot.source.component !==
+                                  soloSidebarSource.component,
+                            )
                             .map((slot) => (
                               <SidebarSectionSlotView
                                 key={slot.key}
@@ -312,6 +329,12 @@ function ScopedSidebar({
                         {after}
                       </props.Frame>
                       {dialogs}
+                      {!restriction && (
+                        <SidebarTour
+                          listRef={sidebar.list}
+                          ready={committedSlots?.generation === slotGeneration}
+                        />
+                      )}
                     </>
                   );
                 },
@@ -321,6 +344,7 @@ function ScopedSidebar({
         />
       ) : (
         <props.Frame
+          cards
           label="Sidebar"
           header={header}
           footer={footer}
@@ -329,47 +353,70 @@ function ScopedSidebar({
           }
         >
           <SidebarList>
+            {props.children && (
+              <SidebarSection
+                sectionKey={SIDEBAR_PAGES_SECTION}
+                title={sidebarSectionTitle(SIDEBAR_PAGES_SECTION)}
+                hideMoreActions
+                open={pagesOpen}
+                onToggle={setPagesOpen}
+              >
+                {props.children}
+              </SidebarSection>
+            )}
             {/* A connection retrying by itself is still connecting; only a
                   settled failure asks for Try again, right beside its notice. */}
-            {refused ? (
-              <CommunityRefusalNotice
-                // A refusal while connecting is the relay's about access.
-                refusal={connection.refusal ?? "access"}
-                identity={communityIdentity(
-                  props.federatedIdentity,
-                  connection.origin,
-                )}
-                retry={props.relay.tryAgain}
-                relay={connection.origin}
-                memberships={props.memberships}
-              />
-            ) : (
-              <div className={styles.connectionStatus}>
-                <p>
-                  {connection.status === "connecting" || connection.retrying
-                    ? "Connecting…"
-                    : connection.status === "error"
-                      ? "Couldn’t load channels."
-                      : "Choose a community to see channels."}
-                </p>
-                {connection.status === "error" && !connection.retrying && (
-                  <>
-                    <CommunitySignIn
+            <div className={styles.statusCard} data-sidebar-card="">
+              {refused ? (
+                <CommunityRefusalNotice
+                  // A refusal while connecting is the relay's about access.
+                  refusal={connection.refusal ?? "access"}
+                  identity={communityIdentity(
+                    props.federatedIdentity,
+                    connection.origin,
+                  )}
+                  retry={props.relay.tryAgain}
+                  relay={connection.origin}
+                  memberships={props.memberships}
+                  attempt={connection.generation}
+                />
+              ) : (
+                <div className={styles.connectionStatus}>
+                  <p>
+                    {connection.status === "connecting" || connection.retrying
+                      ? "Connecting…"
+                      : connection.status === "error"
+                        ? "Couldn’t load channels."
+                        : "Choose a community to see channels."}
+                  </p>
+                  {(connection.status === "connecting" ||
+                    connection.retrying) && (
+                    <SavedSignInTrouble
                       identity={communityIdentity(
                         props.federatedIdentity,
                         connection.origin,
                       )}
-                      error={connection.error}
-                      retry={props.relay.tryAgain}
-                      relay={connection.origin}
-                      memberships={props.memberships}
-                      asksAgain
                     />
-                    <Button onClick={props.relay.tryAgain}>Try again</Button>
-                  </>
-                )}
-              </div>
-            )}
+                  )}
+                  {connection.status === "error" && !connection.retrying && (
+                    <>
+                      <CommunitySignIn
+                        identity={communityIdentity(
+                          props.federatedIdentity,
+                          connection.origin,
+                        )}
+                        error={connection.error}
+                        retry={props.relay.tryAgain}
+                        relay={connection.origin}
+                        memberships={props.memberships}
+                        asksAgain
+                      />
+                      <Button onClick={props.relay.tryAgain}>Try again</Button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </SidebarList>
         </props.Frame>
       )}

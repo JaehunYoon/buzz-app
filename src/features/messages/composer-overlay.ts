@@ -12,6 +12,9 @@ import {
   useSyncExternalStore,
 } from "react";
 
+/** Extra scroll range under a conversation's Show more sheet. */
+export const detailsSheetOverlap = "--details-sheet-overlap";
+
 /** One view's composer dock, as the rows above it see it: the slot its form
  * sits in, which a sheet opened from a row is drawn inside, around it. */
 export type ComposerHandle = Readonly<{
@@ -100,12 +103,6 @@ export function ComposerScopeProvider({
 export type ComposerOverlayHost = Readonly<{
   dock: HTMLElement;
   composer: HTMLElement;
-}>;
-/** The view a row opened media from: its composer, and the thread the media
- * is in, whose comments the media sheet reads. */
-export type MediaReviewOrigin = Readonly<{
-  host: ComposerOverlayHost;
-  rootId: string;
 }>;
 
 /** `handle`'s composer, while it is on screen. */
