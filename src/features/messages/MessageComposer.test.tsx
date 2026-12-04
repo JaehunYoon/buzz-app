@@ -2116,6 +2116,8 @@ async function mountUploadComposer(
     /** Whether the relay has opened the Solo chats it made to everyone, as of
      * each read: their signed metadata then drops `private`. */
     soloOpened?: (chat: string) => boolean;
+    /** Awaited before the relay answers a read of a Solo chat it made. */
+    beforeSoloRead?: () => Promise<void> | undefined;
   } = {},
 ) {
   vi.stubGlobal(
@@ -2242,7 +2244,10 @@ async function mountUploadComposer(
             .filter((event) =>
               filters.some((filter) => filter.kinds?.includes(event.kind)),
             );
-          if (made.length) return made;
+          if (made.length) {
+            await options.beforeSoloRead?.();
+            return made;
+          }
         }
         if (filters.some((filter) => filter.kinds?.includes(0)))
           return [...profileEvents];
@@ -3513,6 +3518,9 @@ async function mountViewingOnlyHoney(
   options: NonNullable<Parameters<typeof mountUploadComposer>[0]> & {
     /** Send gates, asked as an ordinary send asks them. */
     gates?: readonly Contribution<SendGate>[];
+    /** Send gates a test changes while the composer runs: read afresh by
+     * every snapshot. */
+    liveGates?: { current: readonly Contribution<SendGate>[] };
     /** The display name of a plugin, by its id. */
     pluginName?: (id: string) => string | undefined;
     /** Honey is run only by an earlier Buzz on this machine until imported. */
@@ -3523,7 +3531,8 @@ async function mountViewingOnlyHoney(
     outside?: boolean;
   } = {},
 ) {
-  const { gates, pluginName, legacy, tuned, outside, ...mount } = options;
+  const { gates, liveGates, pluginName, legacy, tuned, outside, ...mount } =
+    options;
   const honey = keypair();
   const here = {
     key: honey.pubkey,
@@ -3636,7 +3645,14 @@ async function mountViewingOnlyHoney(
       inline: { snapshot: () => [], subscribe: () => () => {} },
       ...(gates
         ? { sendGates: { snapshot: () => gates, subscribe: () => () => {} } }
-        : {}),
+        : liveGates
+          ? {
+              sendGates: {
+                snapshot: () => liveGates.current,
+                subscribe: () => () => {},
+              },
+            }
+          : {}),
       ...(pluginName ? { pluginName } : {}),
     },
   });
@@ -4606,6 +4622,51 @@ describe("a Solo ask and the composer's send gates", () => {
     );
     await expect(release()).rejects.toThrow(/no longer waiting/);
     expect(questions(w)).toEqual([]);
+  });
+
+  it("stops, naming the plugin, and keeps the draft, when a send gate that doesn't take Solo questions becomes active while the chat is read from the relay", async () => {
+    const hold = vi.fn<SendGate["hold"]>(() => true);
+    const liveGates = { current: [] as readonly Contribution<SendGate>[] };
+    // The relay's reads of the chat wait for the test once it says so.
+    let waiting: Promise<void> | undefined;
+    let reads = 0;
+    const w = await mountViewingOnlyHoney({
+      liveGates,
+      pluginName: named,
+      beforeSoloRead: () => {
+        if (waiting) reads++;
+        return waiting;
+      },
+    });
+    // An ordinary Solo question first, so the chat it goes to exists.
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // The next ask waits on the relay's read of that chat.
+    const reading = deferred<void>();
+    waiting = reading.promise;
+    await w.ask("and the venue?");
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    // Its gate arrives while the read is out.
+    liveGates.current = [oldGate(hold)];
+    await act(async () => reading.resolve());
+    expect(
+      (
+        await screen.findAllByText(
+          "Team Notes can’t take Solo questions yet, so this wasn’t sent.",
+        )
+      )[0],
+    ).toBeVisible();
+    // Nothing was sent or handed on, and the draft is as it was.
+    expect(hold).not.toHaveBeenCalled();
+    expect(questions(w)).toHaveLength(1);
+    expect(created(w)).toBe(1);
+    expect(w.h.input()).toHaveValue("and the venue?@Honey ");
+    expect(
+      localStorage.getItem(
+        `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`,
+      ),
+    ).toBeNull();
   });
 
   it("doesn't ask a send gate that hasn't declared Solo questions: nothing is made or sent, the draft stays, and the plugin is named", async () => {

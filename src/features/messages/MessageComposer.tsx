@@ -4147,13 +4147,6 @@ function Composer({
               }
             }
             if (choice === "solo" && agent && relaySession) {
-              // A send gate that doesn't take Solo questions is never shown
-              // one: nothing is asked, and the draft stays as it is.
-              const unable = legacySoloGate(
-                extensions?.sendGates,
-                extensions?.pluginName,
-              );
-              if (unable) throw new Error(unable);
               // A question goes into an earlier ask's chat only if the
               // relay's roster and the chat's visibility, read now, still show
               // it private to you and the agent: this device's copy may be
@@ -4166,6 +4159,16 @@ function Composer({
                 channelId,
                 attempt.signal,
               );
+              // The gates as they are now, read once, after the last await:
+              // a plugin that became active while the relay was read is in
+              // it. The same snapshot decides whether every gate can take a
+              // Solo question and is who is handed it, with nothing awaited
+              // between, so no gate is skipped. One that doesn't take them
+              // is never shown the question: nothing is asked, and the draft
+              // stays as it is.
+              const sendGates = extensions?.sendGates?.snapshot();
+              const unable = legacySoloGate(sendGates, extensions?.pluginName);
+              if (unable) throw new Error(unable);
               // The ordinary send's final checks: a draft another window
               // replaced while the dialog was open is never asked.
               attempt.signal.throwIfAborted();
@@ -4351,11 +4354,7 @@ function Composer({
                       ? { pick: capturedRunPicks[agent.pubkey] }
                       : {}),
                   },
-                  soloGates(
-                    extensions?.sendGates,
-                    relaySession,
-                    extensions?.pluginName,
-                  ),
+                  soloGates(sendGates, relaySession, extensions?.pluginName),
                   // A chat an earlier ask started is an own Solo chat with the
                   // agent: with the Queue preference on, a question for it waits
                   // behind an agent still working there and follow-ups queued

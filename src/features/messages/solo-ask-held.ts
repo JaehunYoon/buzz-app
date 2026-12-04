@@ -1,4 +1,5 @@
-import type { ContributionReader, SendGate } from "../conversation/contracts";
+import type { SendGate } from "../conversation/contracts";
+import type { Contribution } from "../../plugins/contributions";
 import { viewRevision } from "../../shared/view-state";
 import type { RelaySession } from "../relay/session";
 import { composerToken } from "./composer-token";
@@ -423,27 +424,28 @@ const byKey = (a: { key: string }, b: { key: string }) =>
  * it could only be given it as a message, which a plugin can publish
  * without Buzz checking the chat again, and which an older Buzz can publish
  * with no check at all. So the question isn't asked, and the draft stays; this
- * says which plugin stopped it, or nothing when every gate can take it. */
+ * says which plugin stopped it, or nothing when every gate can take it.
+ * It reads the `gates` snapshot it is given, not the live list, so the caller
+ * can decide and hand the question over from one and the same snapshot. */
 export function legacySoloGate(
-  gates: ContributionReader<SendGate> | undefined,
+  gates: readonly Contribution<SendGate>[] | undefined,
   pluginName?: (id: string) => string | undefined,
 ) {
-  const old = [...(gates?.snapshot() ?? [])]
-    .sort(byKey)
-    .find((gate) => !gate.soloAsks);
+  const old = [...(gates ?? [])].sort(byKey).find((gate) => !gate.soloAsks);
   return old
     ? `${pluginName?.(old.pluginId) ?? old.pluginId} can’t take Solo questions yet, so this wasn’t sent.`
     : undefined;
 }
 
 /** The gates that take Solo questions, in the order gates are asked, each with
- * the plugin it belongs to. Call `legacySoloGate` first. */
+ * the plugin it belongs to, from the same `gates` snapshot `legacySoloGate`
+ * was given. */
 export function soloGates(
-  gates: ContributionReader<SendGate> | undefined,
+  gates: readonly Contribution<SendGate>[] | undefined,
   session: RelaySession,
   pluginName?: (id: string) => string | undefined,
 ): AskGate {
-  return [...(gates?.snapshot() ?? [])].sort(byKey).flatMap((gate) => {
+  return [...(gates ?? [])].sort(byKey).flatMap((gate) => {
     const soloAsks = gate.soloAsks;
     return soloAsks
       ? [
