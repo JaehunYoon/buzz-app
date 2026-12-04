@@ -1,6 +1,7 @@
 //! Packaged human relay access. Credentials stay with IdentityHost; redirects never carry auth.
 pub(crate) mod agent;
 mod huddle;
+use crate::failure_record::{self, Entry, Kind};
 use crate::federated_identity::{
     assertion::{Authorization, HEADER, SIGNED_OUT},
     FederatedIdentity,
@@ -1061,16 +1062,42 @@ pub(crate) async fn relay_http(
             return Err("Invalid outgoing signature".into());
         }
     }
-    let request = send(
-        host.inner(),
-        Some(fi.inner()),
-        url,
-        &method,
-        body,
-        signed_http(&method, &path),
-        MAX_RESPONSE,
+    let kind = if path == "/events" {
+        Kind::WindowSend
+    } else {
+        Kind::WindowRead
+    };
+    let request = record_request(
+        failure_record::log(),
+        kind,
+        send(
+            host.inner(),
+            Some(fi.inner()),
+            url,
+            &method,
+            body,
+            signed_http(&method, &path),
+            MAX_RESPONSE,
+        ),
     );
     cancellable(id.as_deref(), &method, &path, request).await
+}
+
+// Keep the recorder inside the cancellable future. A canceled read drops the
+// pending entry without recording a failure or a slow success.
+async fn record_request(
+    log: &failure_record::Log,
+    kind: Kind,
+    request: impl std::future::Future<Output = Result<RelayResponse>>,
+) -> Result<RelayResponse> {
+    let pending = log.begin(kind);
+    let result = request.await;
+    pending.finish(match &result {
+        Ok(response) => failure_record::reply(response.status, response.body.as_bytes())
+            .map(|outcome| Entry::new(kind, outcome).status(response.status)),
+        Err(error) => Some(Entry::new(kind, failure_record::error(error))),
+    });
+    result
 }
 
 /// Runs `request`, or for a read with an `id`, until `relay_http_cancel` names it.
@@ -1155,7 +1182,10 @@ async fn send(
     let community = url.clone();
     let result = async {
         let assertion = if authenticated {
-            evidence(host, fi, &url).await?
+            let pending = failure_record::begin(Kind::Auth);
+            let result = evidence(host, fi, &url).await;
+            pending.finish_result(&result);
+            result?
         } else {
             None
         };

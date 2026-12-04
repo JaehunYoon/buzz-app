@@ -1,5 +1,6 @@
 //! Only upgrade/frame transport. The renderer retains subscriptions and reconnects.
 use super::{config::canonical_relay, FederatedIdentity};
+use crate::failure_record;
 use crate::identity::IdentityHost;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -99,7 +100,11 @@ pub(crate) async fn relay_socket_connect(
         id.clone(),
         stop.clone(),
     );
+    let pending = failure_record::begin(failure_record::Kind::Connection);
     let result = tokio::select! { _ = stop.cancelled() => Err("Native socket canceled".into()), result = connect => result };
+    if !stop.is_cancelled() {
+        pending.finish(result.as_ref().err().map(|error| connect_failure(error)));
+    }
     let (mut socket, assertion, unsigned, cancel) = match result {
         Ok(Some(connection)) => connection,
         result => {
@@ -188,6 +193,22 @@ pub(crate) async fn relay_socket_connect(
         {
             host.reject_assertion(assertion).await;
         }
+        if !stop.is_cancelled() && !renew {
+            let closed = failure_record::Entry::new(
+                failure_record::Kind::Connection,
+                if refused.is_some() {
+                    failure_record::Outcome::Refused
+                } else if cancel.is_cancelled() {
+                    failure_record::Outcome::Auth
+                } else {
+                    failure_record::Outcome::Closed
+                },
+            );
+            failure_record::record(match &closing {
+                Some((code, _)) => closed.status(*code),
+                None => closed,
+            });
+        }
         let (code, reason) = match closing {
             Some((code, reason)) => (Some(code), Some(reason)),
             None => (None, None),
@@ -250,6 +271,17 @@ pub(crate) fn relay_socket_close(
         .remove(&id)
     {
         entry.stop.cancel();
+    }
+}
+
+/// The record of a native upgrade that failed, by its fixed error.
+fn connect_failure(error: &str) -> failure_record::Entry {
+    use failure_record::{Entry, Kind, Outcome};
+    match error {
+        "relay-unauthorized" => Entry::new(Kind::Connection, Outcome::Refused).status(401),
+        "relay-forbidden" => Entry::new(Kind::Connection, Outcome::Refused).status(403),
+        "relay-unavailable" => Entry::new(Kind::Connection, Outcome::Http).status(503),
+        error => Entry::new(Kind::Connection, failure_record::error(error)),
     }
 }
 

@@ -296,6 +296,54 @@ async fn native_http_signs_exact_bytes_and_never_follows_redirects() {
 }
 
 #[tokio::test]
+async fn native_http_records_only_the_failure_class_and_status() {
+    let log = failure_record::Log::default();
+    let request_body = r##"[{"#t":["fixture-filter"]}]"##;
+    for (status, body) in [
+        (503, "fixture body with https://example.test/"),
+        (503, "authorization unavailable\n"),
+        (429, "slow down"),
+    ] {
+        let (url, task) = fixture_server(format!(
+            "HTTP/1.1 {status} Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        let host = IdentityHost::fixture();
+        let response = record_request(
+            &log,
+            Kind::WindowRead,
+            send(
+                &host,
+                None,
+                url,
+                "POST",
+                Some(request_body.into()),
+                true,
+                MAX_RESPONSE,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!((response.status, response.body.as_str()), (status, body));
+        assert_eq!(task.join().unwrap().1, request_body);
+    }
+    let mut rows = log.snapshot();
+    for row in rows.as_array_mut().unwrap() {
+        let row = row.as_object_mut().unwrap();
+        assert!(row.remove("at").unwrap().is_u64());
+        assert!(row.remove("ms").unwrap().is_u64());
+    }
+    assert_eq!(
+        rows,
+        serde_json::json!([
+            {"kind": "window-read", "outcome": "http", "status": 503},
+            {"kind": "window-read", "outcome": "authorization-unavailable", "status": 503},
+            {"kind": "window-read", "outcome": "rate-limited", "status": 429}
+        ])
+    );
+}
+
+#[tokio::test]
 async fn memory_response_limit_rejects_before_generic_transport_budget() {
     // The advertised size alone must be rejected. A multi-megabyte server write
     // blocks the fixture thread after the client closes on this header.
@@ -4961,6 +5009,7 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
     let id = "22222222-2222-4222-8222-222222222222";
     let read = tokio::spawn(async move {
         let host = IdentityHost::fixture();
+        let log = failure_record::Log::default();
         let request = send(
             &host,
             None,
@@ -4970,11 +5019,15 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
             true,
             MAX_RESPONSE,
         );
-        cancellable(Some(id), "POST", "/query", request).await
+        let observed = record_request(&log, Kind::WindowRead, request);
+        let result = cancellable(Some(id), "POST", "/query", observed).await;
+        (result, log)
     });
     let mut stream = accepted.recv_timeout(Duration::from_secs(5)).unwrap();
     relay_http_cancel(id.into()).unwrap();
-    assert_eq!(read.await.unwrap().unwrap().status, CANCELLED_READ);
+    let (response, log) = read.await.unwrap();
+    assert_eq!(response.unwrap().status, CANCELLED_READ);
+    assert_eq!(log.snapshot(), serde_json::json!([]));
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
