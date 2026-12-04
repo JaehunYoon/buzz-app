@@ -370,7 +370,8 @@ export function foldMessages(
     if (cardRoom || event.kind === 48100 || event.kind === 48103) {
       const room = cardRoom ?? huddleRoom(event);
       const lifecycle = huddleLifecycleBody(event);
-      if (!cardRoom && typeof lifecycle?.card_id === "string") continue;
+      if (event.kind === 48100 && typeof lifecycle?.card_id === "string")
+        continue;
       if (!room || room === channelId) continue;
       // End authority is checked with matching starts when cards are collapsed.
       rows.push(
@@ -666,10 +667,16 @@ export function collapseHuddleCards(
   // The relay's automatic end may have no thread tags. Keep it as
   // lifecycle evidence without creating a second card in the timeline.
   const roomsWithCards = new Set<string>();
+  const cardLinkedEnds = new Set<string>();
   if (
     rows.some((row) => row.huddle?.state === "ended" && !starts.has(key(row)))
   ) {
     for (const event of events) {
+      if (event.kind === 48103) {
+        if (typeof huddleLifecycleBody(event)?.card_id === "string")
+          cardLinkedEnds.add(event.id);
+        continue;
+      }
       const cardId =
         event.kind === 48100 ? huddleLifecycleBody(event)?.card_id : undefined;
       const room =
@@ -683,7 +690,8 @@ export function collapseHuddleCards(
   const authorized = rows.filter((row) => {
     if (row.huddle?.state !== "ended") return true;
     const start = starts.get(key(row));
-    if (!start && roomsWithCards.has(key(row))) return false;
+    if (!start && (cardLinkedEnds.has(row.id) || roomsWithCards.has(key(row))))
+      return false;
     return (
       row.authorId === relayAuthor ||
       (start?.authorId === row.authorId && start.createdAt <= row.createdAt)

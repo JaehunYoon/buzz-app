@@ -384,6 +384,22 @@ it.each([false, true])(
       content: JSON.stringify({ ephemeral_channel_id: room }),
       tags: [["h", "a"]],
     });
+    const endContent = JSON.stringify({
+      ephemeral_channel_id: room,
+      card_id: card.id,
+    });
+    const creatorEnd = signed(alice, {
+      kind: 48103,
+      created_at: 4,
+      content: endContent,
+      tags: [["h", "a"]],
+    });
+    const unauthorizedEnd = signed(viewer, {
+      kind: 48103,
+      created_at: 5,
+      content: endContent,
+      tags: [["h", "a"]],
+    });
     const announcement = signed(alice, {
       kind: 48100,
       created_at: 2,
@@ -427,10 +443,33 @@ it.each([false, true])(
         end,
       ]).map((row) => row.id),
     ).toEqual(nested ? [root.id] : [root.id, card.id]);
+    const foldCard = (...ends: (typeof end)[]) =>
+      foldMessages("a", relay.pubkey, [card, announcement, ...ends], {
+        includeReplies: nested,
+      });
+    const activeRows = foldCard(unauthorizedEnd);
+    expect(activeRows.map((row) => row.id)).toEqual([card.id]);
+    expect(activeRows[0]?.huddle?.endedAt).toBeUndefined();
+    expect(foldCard(unauthorizedEnd, creatorEnd)).toEqual([
+      expect.objectContaining({
+        id: card.id,
+        huddle: expect.objectContaining({ endedAt: creatorEnd.created_at }),
+      }),
+    ]);
+    h.traffic.receive([unauthorizedEnd, creatorEnd]);
+    if (!nested)
+      expect(h.session.channels.window("a").rows.at(-1)?.huddle?.endedAt).toBe(
+        creatorEnd.created_at,
+      );
     h.traffic.receive([end]);
     expect(h.session.channels.window("a").rows.map((row) => row.id)).toEqual(
       nested ? [root.id] : [root.id, card.id],
     );
+    expect(
+      foldMessages("a", relay.pubkey, [
+        signed(relay, { ...end, content: endContent }),
+      ]),
+    ).toEqual([]);
   },
 );
 
