@@ -171,8 +171,13 @@ export type HostProcessOptions = Readonly<{
    * only for the processes it belongs to: `anthropic-api-key`
    * (`ANTHROPIC_API_KEY`) for Buzz's Claude, set after `env`, and `agent-env`,
    * the environment variables saved for every local agent, then those of the
-   * local agent `envAgent`, set before `env` so the harness's own win. */
-  secrets?: readonly ("anthropic-api-key" | "agent-env")[];
+   * local agent `envAgent`, set before `env`. `claude-review-oauth-token`
+   * is required when a configured build starts a contained Claude review. */
+  secrets?: readonly (
+    | "anthropic-api-key"
+    | "agent-env"
+    | "claude-review-oauth-token"
+  )[];
   /** The local agent (pubkey) whose own environment variables `agent-env`
    * adds. Native checks it is a local, unprotected agent here. */
   envAgent?: string;

@@ -33,7 +33,7 @@ import watchingManifest from "./watching/manifest.json";
 import * as watching from "./watching";
 import claudeCodeManifest from "./claude-code/manifest.json";
 import * as claudeCode from "./claude-code";
-import { leadsHarnesses as claudeLeadsHarnesses } from "./claude-code/auth";
+import { leadsHarnesses as claudeLeadsHarnesses } from "#buzz-claude-auth";
 import codexManifest from "./codex/manifest.json";
 import * as codex from "./codex";
 import gooseManifest from "./goose/manifest.json";

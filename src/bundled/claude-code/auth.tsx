@@ -15,7 +15,8 @@ import { ClaudeSettings, type ClaudeConnection } from "./ClaudeSettings";
 import { ApiKeyForm } from "../../features/settings/ApiKeyForm";
 import inlineStyles from "../../shared/InlineReference.module.css";
 import { deviceEnvNames, ownEnvNames } from "../agents/agent-env";
-import { ENV, type Spawn } from "./claude";
+import type { Spawn } from "./claude";
+import { readClaudeAuthStatus } from "./auth-status";
 import type { ClaudeNative } from "./native";
 import { PROCESS_LIMIT } from "./sessions";
 import type { ClaudeSetup } from "./setup";
@@ -39,37 +40,11 @@ export type Step = (
 ) => Promise<void>;
 type Env = Readonly<Record<string, string | null>>;
 
-/** How long `claude auth status` may take; it reads only local settings. */
-const STATUS_TIMEOUT_MS = 15_000;
 type Connection = Readonly<{ account?: string }>;
 
-/** The person's own Claude setup, which works without Buzz's key: what
- * `claude auth status` finds in `~/.claude`, its settings and the app's
- * environment, asked as every Claude starts (`ENV`) and without the key:
- * found, or undefined when it is signed out; throws when Claude cannot say,
- * such as before Buzz's copy is installed. Which setup it is stays Claude's
- * own, so nothing names it. It reads only local settings, so revoked
- * credentials still count until a turn fails. */
+/** The person's own setup, as Claude reports it without Buzz's key. */
 async function ownConnection(spawn: Spawn): Promise<Connection | undefined> {
-  let stdout = "";
-  const process = await spawn("claude", {
-    args: ["auth", "status", "--json"],
-    env: ENV,
-    onStdout: (text) => {
-      stdout += text;
-    },
-  });
-  const timer = setTimeout(() => void process.kill(), STATUS_TIMEOUT_MS);
-  try {
-    await process.end();
-    await process.exited;
-  } finally {
-    clearTimeout(timer);
-  }
-  // Signed out exits 1, still with its JSON.
-  const status = JSON.parse(stdout) as { loggedIn?: unknown } | null;
-  if (!status || typeof status !== "object")
-    throw new Error("Claude did not report its setup");
+  const { status } = await readClaudeAuthStatus(spawn);
   return status.loggedIn === true ? {} : undefined;
 }
 

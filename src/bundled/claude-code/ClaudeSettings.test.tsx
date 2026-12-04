@@ -637,7 +637,10 @@ it("discards replacement drafts when the page closes", async () => {
         key: (await setup.auth.check()) !== undefined,
       })}
       connect={CONNECT}
-      clearKey={() => setup.auth.clear()}
+      clearKey={() => {
+        if (!("clear" in setup.auth)) throw new Error("Expected API-key auth");
+        return setup.auth.clear();
+      }}
     />,
   );
   const input = await savedKey();

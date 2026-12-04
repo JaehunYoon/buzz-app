@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
@@ -188,6 +188,10 @@ export default defineConfig(async ({ command, mode }) => {
     ),
     process.env.BUZZ_DEFAULT_COMMUNITY_URL ?? "",
   );
+  const claudeAuth = process.env.BUZZ_BUILD_CLAUDE_AUTH_MODULE;
+  const authModule = claudeAuth ? resolve(claudeAuth) : undefined;
+  if (authModule && !statSync(authModule, { throwIfNoEntry: false })?.isFile())
+    throw new Error("BUZZ_BUILD_CLAUDE_AUTH_MODULE must name a local module");
   const plugins: PluginOption[] = [react()];
   if (command === "serve")
     plugins.push(
@@ -225,7 +229,25 @@ export default defineConfig(async ({ command, mode }) => {
     });
   return {
     plugins,
-    resolve: { alias: diffHighlighterAliases },
+    resolve: {
+      alias: [
+        ...(authModule
+          ? [
+              {
+                find: /^#buzz-claude-auth$/,
+                replacement: fileURLToPath(
+                  new URL(
+                    "src/bundled/claude-code/auth-selection.tsx",
+                    import.meta.url,
+                  ),
+                ),
+              },
+              { find: /^#buzz-claude-auth-policy$/, replacement: authModule },
+            ]
+          : []),
+        ...diffHighlighterAliases,
+      ],
+    },
     // The diff highlighting worker splits its grammars into chunks.
     worker: { format: "es" as const },
     define: {

@@ -66,6 +66,7 @@ use nsec_backup::{
 use nsec_backup_choice::{nsec_backup_choice, nsec_backup_set_choice};
 mod agent_env;
 mod claude_key;
+mod claude_review_credential;
 #[cfg(unix)]
 mod cli_link;
 mod clipboard;
@@ -972,6 +973,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         claude_key::claude_api_key_status,
         claude_key::claude_api_key_set,
         claude_key::claude_api_key_clear,
+        claude_review_credential::claude_review_credential_status,
+        claude_review_credential::claude_review_credential_set,
         jev::jev_classifier_status,
         jev::jev_classifier_set_key,
         jev::jev_classifier_clear_key,

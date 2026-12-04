@@ -32,6 +32,11 @@ fn main() {
     configure_nsec_backup();
     configure_federated_identity();
     configure_enterprise_auth();
+    println!("cargo:rerun-if-env-changed=BUZZ_BUILD_CLAUDE_AUTH_MODULE");
+    println!("cargo:rustc-check-cfg=cfg(buzz_claude_auth_module)");
+    if std::env::var_os("BUZZ_BUILD_CLAUDE_AUTH_MODULE").is_some_and(|path| !path.is_empty()) {
+        println!("cargo:rustc-cfg=buzz_claude_auth_module");
+    }
     // Release builds enable the updater only when both values are supplied; its
     // `plugins.updater` config comes from the same values via `tauri build --config`.
     println!("cargo:rerun-if-env-changed=BUZZ_UPDATER_PUBLIC_KEY");
@@ -289,6 +294,8 @@ fn main() {
             "claude_api_key_status",
             "claude_api_key_set",
             "claude_api_key_clear",
+            "claude_review_credential_status",
+            "claude_review_credential_set",
             "jev_classifier_status",
             "jev_classifier_set_key",
             "jev_classifier_clear_key",

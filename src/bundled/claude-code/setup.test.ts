@@ -1,3 +1,4 @@
+import { claudeAuthV1 } from "../../../tests/fixtures/claude-auth/policy";
 import { beforeEach, expect, it, vi } from "vitest";
 import type {
   HostProcess,
@@ -11,17 +12,23 @@ import manifest from "./manifest.json";
 import { PROTECTED_CLAUDE_ROOT, PROTECTED_CLAUDE_VERSION } from "./security";
 import { PROCESS_LIMIT } from "./sessions";
 import { ClaudeAuth, type Step } from "./auth";
+import { DistributorClaudeAuth } from "./auth-distributor";
 import { checkClaude, ClaudeSetup, MIN_VERSION } from "./setup";
 
 /** Native's Claude key store (`claude_key.rs`): whether a key is saved. */
-const nativeKey = vi.hoisted(() => ({ saved: true }));
+const nativeKey = vi.hoisted(() => ({ saved: true, reviewSaved: false }));
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
   invoke: async (command: string) =>
-    command === "claude_api_key_status" ? nativeKey.saved : null,
+    command === "claude_api_key_status"
+      ? nativeKey.saved
+      : command === "claude_review_credential_status"
+        ? nativeKey.reviewSaved
+        : null,
 }));
 beforeEach(() => {
   nativeKey.saved = true;
+  nativeKey.reviewSaved = false;
 });
 
 it("declares protected file reads through the bundled helper with a positional path", () => {
@@ -1228,4 +1235,74 @@ it("asks for no agent environment variables to install, use or sign in", async (
     "auth login",
   );
   expect(asked).toEqual([]);
+});
+
+it("runs distributor sign-in on the managed CLI and keeps the review credential separate", async () => {
+  const f = fakeSpawn();
+  const launches: Array<{
+    id: string;
+    options?: HostProcessOptions | undefined;
+  }> = [];
+  let signedIn = false;
+  const spawn: Spawn = async (id, options) => {
+    launches.push({ id, options });
+    if (options?.args?.[0] !== "auth") return f.spawn(id, options);
+    const login = options.args[1] === "login";
+    if (!login)
+      options.onStdout?.(
+        JSON.stringify({
+          loggedIn: signedIn,
+          ...(signedIn ? { account: "user@example.org" } : {}),
+        }),
+      );
+    return {
+      write: async () => {},
+      end: async () => {},
+      kill: async () => {},
+      exited: Promise.resolve(login || signedIn ? 0 : 1).then((code) => {
+        if (login) signedIn = true;
+        return code;
+      }),
+    };
+  };
+  const native = claudeNative(stepsHost(tmpdir(), spawn));
+  const auth = new DistributorClaudeAuth(claudeAuthV1, spawn, native);
+  const setup = new ClaudeSetup(spawn, vi.fn(), native, auth);
+
+  nativeKey.reviewSaved = true;
+  await setup.check();
+  expect(setup.snapshot().status?.state).toBe("signed-out");
+  await expect(auth.protectedReady()).resolves.toBe(false);
+
+  await setup.run("sign-in");
+  expect(setup.snapshot().status).toMatchObject({
+    state: "ready",
+    account: "user@example.org",
+  });
+  await expect(auth.protectedReady()).resolves.toBe(true);
+
+  const prompt = { system: "Review the change.", input: "Example change." };
+  nativeKey.reviewSaved = false;
+  await expect(
+    setup.review({ id: "opus" }, prompt, new AbortController().signal),
+  ).rejects.toThrow(claudeAuthV1.reviewNeeds);
+
+  nativeKey.reviewSaved = true;
+  await expect(
+    setup.review({ id: "opus" }, prompt, new AbortController().signal),
+  ).resolves.toMatchObject({ text: expect.any(String) });
+  const review = launches.filter(({ options }) =>
+    options?.secrets?.includes("claude-review-oauth-token"),
+  );
+  expect(review).toHaveLength(1);
+  expect(review[0]).toMatchObject({
+    id: "claude-protected-arm64",
+    options: {
+      protection: expect.any(Object),
+      env: {
+        CLAUDE_CONFIG_DIR: expect.stringMatching(/claude-code-review-home$/),
+      },
+      secrets: ["claude-review-oauth-token"],
+    },
+  });
 });

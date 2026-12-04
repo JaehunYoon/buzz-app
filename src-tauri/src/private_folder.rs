@@ -32,8 +32,8 @@ fn refuse_links(base: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Makes Buzz's private folder `name`, if needed, and returns its path.
-pub(crate) fn make(name: &str) -> Result<PathBuf, String> {
+/// Resolves a fixed private folder after checking its path for links.
+pub(crate) fn location(name: &str) -> Result<PathBuf, String> {
     if !valid_name(name) {
         return Err("Invalid private folder".into());
     }
@@ -44,8 +44,13 @@ pub(crate) fn make(name: &str) -> Result<PathBuf, String> {
         .ok_or("No data folder")?
         .to_path_buf();
     refuse_links(&base, &folder)?;
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    refuse_links(&base, &folder)?;
+    Ok(folder)
+}
+
+/// Makes Buzz's private folder `name`, if needed, and returns its path.
+pub(crate) fn make(name: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(location(name)?).map_err(|error| error.to_string())?;
+    let folder = location(name)?;
     restrict(&folder)?;
     Ok(folder)
 }

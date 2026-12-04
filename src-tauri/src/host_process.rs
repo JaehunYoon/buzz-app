@@ -581,15 +581,36 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
             }
         }
     }
-    grant_secrets(
-        &mut command,
-        &secrets,
-        &plugin,
-        &declared.id,
-        &agent_env,
-        &app.state(),
-    )
-    .await?;
+    if secrets
+        .iter()
+        .any(|secret| secret == crate::claude_review_credential::SECRET)
+    {
+        if secrets.len() != 1 {
+            return Err("A Claude review uses only its review credential".into());
+        }
+        crate::claude_review_credential::grant(
+            &mut command,
+            crate::claude_review_credential::Launch {
+                bundled: revision == "bundled",
+                protected_claude: claude_hooks,
+                agent: agent_credential == Some(true) || protected_agent.is_some() || mcp.is_some(),
+                config_home: environment
+                    .get("CLAUDE_CONFIG_DIR")
+                    .and_then(Option::as_deref),
+            },
+        )
+        .await?;
+    } else {
+        grant_secrets(
+            &mut command,
+            &secrets,
+            &plugin,
+            &declared.id,
+            &agent_env,
+            &app.state(),
+        )
+        .await?;
+    }
     if let Some(mcp) = mcp {
         command.env(
             "BUZZ_AGENT_CONNECTION",

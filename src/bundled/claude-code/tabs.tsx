@@ -88,7 +88,7 @@ import {
   type SavedConversation,
   modelName as resolvedModelName,
 } from "./runtime";
-import { Missing, PROTECTED_NEEDS, SignedIn, SignIn } from "./auth";
+import { Missing, PROTECTED_NEEDS, SignedIn, SignIn } from "#buzz-claude-auth";
 import type { ClaudeModel } from "./claude";
 import type { ClaudeSetup } from "./setup";
 import type { ClaudeDefaults } from "./defaults";

@@ -9,7 +9,7 @@ import { type ComponentType, createElement } from "react";
 import { pubkeyOf } from "../../features/agents/membership";
 import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
 import { withProviderWords } from "../../features/agents/failure-words";
-import { PROTECTED_NEEDS, refusedByBuzz } from "./auth";
+import { PROTECTED_NEEDS, refusedByBuzz } from "#buzz-claude-auth";
 import type { PluginModule } from "../../plugins/api";
 import { ClaudeLogoIcon } from "../../shared/design-system/icons";
 import { claudeRun, TYPE_ID } from "./run";

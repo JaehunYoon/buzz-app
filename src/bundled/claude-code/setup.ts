@@ -9,7 +9,7 @@ import type {
   HostRequest,
   HostResponse,
 } from "../../features/host/service";
-import { ClaudeAuth } from "./auth";
+import { createClaudeAuth } from "#buzz-claude-auth";
 import { ClaudeProcess, ENV, type ClaudeModel, type Spawn } from "./claude";
 import { type ClaudeNative, NOT_INSTALLED, until } from "./native";
 import { PROCESS_LIMIT, withRoom } from "./sessions";
@@ -138,7 +138,7 @@ const message = (error: unknown) =>
 
 export async function checkClaude(
   spawn: Spawn,
-  auth: ClaudeAuth,
+  auth: Pick<ReturnType<typeof createClaudeAuth>, "check">,
 ): Promise<ClaudeStatus> {
   let version: string;
   try {
@@ -277,7 +277,7 @@ export class ClaudeSetup {
     private readonly request?: Request,
     /** The host's typed calls; absent outside the desktop app. */
     private readonly native?: ClaudeNative,
-    readonly auth = new ClaudeAuth(spawn, native),
+    readonly auth = createClaudeAuth(spawn, native),
   ) {
     this.spawn = spawn && auth.authorize(spawn);
     // A saved or cleared key, or a changed own setup, changes it at once.

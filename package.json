@@ -7,6 +7,9 @@
   "engines": {
     "node": ">=24"
   },
+  "imports": {
+    "#buzz-claude-auth": "./src/bundled/claude-code/auth-default.ts"
+  },
   "scripts": {
     "dev": "vite --force",
     "dev:desktop": "vite --strictPort --force",

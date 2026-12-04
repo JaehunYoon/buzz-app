@@ -77,6 +77,7 @@ export type ClaudeLaunch = Readonly<{
   review?: Readonly<{
     home: string;
     env: Readonly<Record<string, string | null>>;
+    secret?: "claude-review-oauth-token";
   }>;
   /** Appended to Claude's own system prompt. */
   systemPrompt: string;
@@ -457,6 +458,7 @@ export class ClaudeProcess {
             }
           : {}),
       },
+      ...(launch.review?.secret ? { secrets: [launch.review.secret] } : {}),
       // Contained, so the host runs its verified copy, never the folder's.
       ...(pinned
         ? {
