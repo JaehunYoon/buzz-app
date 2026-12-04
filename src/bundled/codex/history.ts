@@ -48,7 +48,7 @@ async function conversationMessages(
           },
           { ...filter, "#e": [conversation.sourceRoot ?? root], limit: 50 },
         ]
-      : [{ ...filter, limit: 50 }],
+      : [{ ...filter, ...(!event && { top_level: true }), limit: 50 }],
   );
   const cutoff = event && {
     id: event.id,
