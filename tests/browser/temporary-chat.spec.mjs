@@ -17,6 +17,14 @@ test.use({
   historyCounts: { [source]: 0, [solo]: 1 },
 });
 
+async function liveTemporaryChatId(app) {
+  await expect.poll(() => app.report.soloStarts?.length ?? 0).toBe(1);
+  const id = app.report.soloStarts[0].tags.find(([key]) => key === "h")[1];
+  // The opening copy can render before the relay subscribes to the new chat.
+  await expect.poll(() => app.relay.hasRoute("primary", id)).toBe(true);
+  return id;
+}
+
 test("a temporary chat opens over its message, stays out of the sidebar and posts back", async ({
   page,
   app,
@@ -49,9 +57,8 @@ test("a temporary chat opens over its message, stays out of the sidebar and post
     .click();
   const sheet = page.getByRole("dialog", { name: "Temporary chat" });
   await expect(sheet).toBeVisible();
-  await expect.poll(() => app.report.soloStarts?.length ?? 0).toBe(1);
+  const chat = await liveTemporaryChatId(app);
   const [start] = app.report.soloStarts;
-  const chat = start.tags.find(([key]) => key === "h")[1];
   expect(start.tags).toContainEqual(["t", "buzz.unlisted"]);
   expect(start.tags).toContainEqual(["ttl", "604800"]);
   // The forwarded source is the chat's first message.
@@ -255,8 +262,7 @@ test("a temporary chat stacks on the inline thread it opens from, and its detail
   await expect(sheet).toBeVisible();
   // It stacks on the thread, which stays open under it.
   await expect(thread).toBeVisible();
-  await expect.poll(() => app.report.soloStarts?.length ?? 0).toBe(1);
-  const chat = app.report.soloStarts[0].tags.find(([key]) => key === "h")[1];
+  const chat = await liveTemporaryChatId(app);
   await expect(
     sheet.getByText("The rollback drill is still open"),
   ).toBeVisible();
@@ -357,9 +363,8 @@ test("a private source names the agent and waits for consent before sharing", as
   await expect(
     chat.getByText("Private planning decision", { exact: true }),
   ).toBeVisible();
-  expect(app.report.soloStarts).toHaveLength(1);
   // The viewer can still read their own chat after losing access to its source.
-  const chatId = app.report.soloStarts[0].tags.find(([key]) => key === "h")[1];
+  const chatId = await liveTemporaryChatId(app);
   const retained = app.soloAgentMessage(chatId, "Retained planning answer");
   await expect(
     chat.locator(`[data-message-id="${retained.id}"]`),
