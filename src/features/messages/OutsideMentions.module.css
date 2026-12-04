@@ -1,9 +1,8 @@
 /* People the draft names who aren't in the channel (mentions spec §7). */
 .strip {
+  composes: composerMeasure from "./ComposerMeasure.module.css";
   box-sizing: border-box;
   min-inline-size: 0;
-  /* The composer's own width, so the strip's edges line up with it. */
-  width: min(calc(100% - 2 * var(--space-4)), var(--buzz-message-width, 52rem));
   border: 0;
   display: flex;
   flex-direction: column;

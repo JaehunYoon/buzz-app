@@ -815,6 +815,7 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 }
 /* The existing editor owns text; this surface owns only composer layout. */
 .composer {
+  composes: composerMeasure from "./ComposerMeasure.module.css";
   --composer-gap: var(--space-4);
   box-sizing: border-box;
   min-width: 0;
@@ -826,7 +827,6 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   border-radius: calc(var(--radius-icon-button) + var(--space-1h) + 1px);
   box-shadow: var(--shadow-xs);
   padding: var(--space-3) var(--space-1h) var(--space-1h);
-  width: min(calc(100% - 2 * var(--space-4)), var(--buzz-message-width, 52rem));
   margin: 0 auto var(--space-4);
   display: flex;
   flex-shrink: 0;
@@ -849,10 +849,6 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .composer[data-chat-presentation] {
   margin-bottom: var(--space-3);
 }
-/* The composer spans the same full width as a compact list. */
-:where(html[data-message-density="compact"]) .composer {
-  width: calc(100% - 2 * var(--space-4));
-}
 .empty {
   padding: var(--space-8) var(--space-4);
   color: var(--text-subtle);
@@ -868,16 +864,13 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
     padding-block: var(--space-3);
   }
   .composer {
-    width: min(
-      calc(100% - 2 * var(--space-3)),
-      var(--buzz-message-width, 52rem)
-    );
     margin: 0 auto var(--space-3);
   }
 }
 /* In a view the composer sits in a dock, which takes its place in the layout
    and holds the sheets opened from the view's rows, drawn around it. */
 .composerDock {
+  composes: composerMeasureBesideAside from "./ComposerMeasure.module.css";
   --composer-radius: calc(var(--radius-icon-button) + var(--space-1h) + 1px);
   position: relative;
   z-index: 2;
@@ -885,23 +878,12 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   min-width: 0;
   align-self: stretch;
   flex-shrink: 0;
-  width: min(
-    calc(100% - var(--timeline-aside-width, 0px) - 2 * var(--space-4)),
-    var(--buzz-message-width, 52rem)
-  );
   margin: 0 auto var(--space-4);
   /* Beside a docked workspace aside, centered in the history's width. */
   inset-inline-start: calc(var(--timeline-aside-width, 0px) / -2);
 }
-:where(html[data-message-density="compact"]) .composerDock {
-  width: calc(100% - var(--timeline-aside-width, 0px) - 2 * var(--space-4));
-}
 @media (max-width: 40.625rem) {
   .composerDock {
-    width: min(
-      calc(100% - 2 * var(--space-3)),
-      var(--buzz-message-width, 52rem)
-    );
     margin: 0 auto var(--space-3);
   }
 }

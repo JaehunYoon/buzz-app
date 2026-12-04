@@ -55,7 +55,7 @@ function ownAgents(session: ComposerSession) {
   );
 }
 
-/** The session parts Undo needs, when this composer has them. */
+/** The session parts the Remove action needs, when this composer has them. */
 function undoSession(session: ComposerSession) {
   const relay = session as ComposerSession &
     Partial<Pick<RelaySession, "memberAdministration" | "agentActivity">>;
@@ -65,7 +65,7 @@ function undoSession(session: ComposerSession) {
 }
 
 /** An own agent joins without a switch only when the sender picked it in this
- * draft, and only where its toast can offer Undo. A prefilled follow-up, a
+ * draft, and only where its toast can offer Remove. A prefilled follow-up, a
  * seeded or restored draft and a plugin's mention don't pick it. */
 function joinsOnSend(
   person: MentionRecipient,
@@ -79,7 +79,7 @@ function joinsOnSend(
 export type OutsideDecision = {
   /** Keys sent as references. */
   references: readonly string[];
-  /** Offers Undo for the agents this send added, once its message is out. */
+  /** Offers Remove for the agents this send added, once its message is out. */
   announce(messageId: string, threadRootId: string): void;
   /** The message never went out: names the agents it added, without Undo. */
   release(): void;
@@ -87,7 +87,7 @@ export type OutsideDecision = {
 
 /**
  * Outside-channel mentions, decided in the draft (mentions spec §7). The
- * viewer's own agents here join when the message sends, with an Undo toast.
+ * viewer's own agents here join on send and get a toast with a Remove action.
  * Everyone else outside the channel is a reference unless the sender switched
  * them on in the strip above the composer; Enter never changes a switch.
  */
@@ -148,10 +148,9 @@ export function useOutsideMentions({
   const pointer = useRef(false);
   const id = useId();
 
-  // Undo needs the owner window's member roles and agent activity, which a
-  // detached composer (such as a huddle's) doesn't have; there own agents
-  // take a switch too.
-  // A DM add can't be undone, so there every agent takes a switch.
+  // Remove needs the owner window's member roles and agent activity. Detached
+  // composers, such as a huddle's, show a switch for the viewer's own agents.
+  // A DM add can't be removed, so there every agent takes a switch.
   const relay = undoSession(session);
   const undoable = !!relay && !dm;
   const own = members && canAdd ? ownAgents(session) : undefined;
@@ -238,8 +237,8 @@ export function useOutsideMentions({
   /**
    * At send, for the outside keys the draft addresses: adds the viewer's own
    * agents picked in this draft and the people switched on, each confirmed by
-   * the relay. Resolves with the keys that stay references, and the Undo toast
-   * to show once the message is out. Throws, keeping the draft, when an
+   * the relay. Returns the keys that stay references and a callback to show
+   * the Remove action after sending. Throws, keeping the draft, when an
    * addition fails or the draft or its switches change meanwhile.
    */
   async function prepare(
@@ -303,7 +302,7 @@ export function useOutsideMentions({
       .map((person) => person.pubkey);
     if (!join.length) return { references, announce() {}, release() {} };
     changed();
-    // Undo may only take back what this send granted: an agent someone else
+    // Remove applies only to agents this send added: an agent someone else
     // added meanwhile is already a member and gets no toast.
     const roster = agentsJoining.length
       ? (await session.channelWrites.refreshMembership(channelId)).members

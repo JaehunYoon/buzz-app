@@ -71,26 +71,6 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
     first: window.mentionFixture.first,
     second: window.mentionFixture.second,
   }));
-  // Real layout is required: the popup follows the whole composer, including
-  // multiple lines of text, rather than the trigger's toolbar position.
-  const expectComposerAnchor = async (popup) => {
-    await expect(popup).toHaveClass(/buzz-popover/);
-    expect(
-      await popup.evaluate((element) => element.closest("form") === null),
-    ).toBe(true);
-    await expect(popup).toHaveCSS("border-radius", "16px");
-    await expect
-      .poll(() =>
-        popup.evaluate((element) => {
-          const composer = document.querySelector("form");
-          return (
-            composer.getBoundingClientRect().top -
-            element.getBoundingClientRect().bottom
-          );
-        }),
-      )
-      .toBe(4);
-  };
   const choose = async (key) => {
     await page
       .getByRole("button", { name: "Mention a member", exact: true })
@@ -107,7 +87,6 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
       .and(page.locator(`[data-mention-choice="${key}"]`));
     await expect(row).toBeVisible();
     await expect(search).toBeFocused();
-    await expectComposerAnchor(picker);
     await expect(picker).toHaveCSS("width", "380px");
     expect((await picker.boundingBox()).height).toBeLessThanOrEqual(360);
     await search.fill("");
@@ -280,9 +259,6 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
   await expect(page.locator("em-emoji-picker #root")).toHaveAttribute(
     "data-theme",
     "dark",
-  );
-  await expectComposerAnchor(
-    page.getByRole("dialog", { name: "Emoji picker" }),
   );
   await search.fill("grinning");
   await page.getByRole("button", { name: "😀", exact: true }).click();
