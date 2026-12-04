@@ -483,7 +483,7 @@ export type CompletionEdit =
     }>
   | Readonly<{
       mentions: readonly Readonly<{ pubkey: string; name: string }>[];
-      /** One chip `@label` that notifies each of `mentions`, sent as the text
+      /** One chip `@label` that mentions each of `mentions`, sent as the text
        * `@label`. Kept only when it is letters, digits and spaces (a hyphen may
        * sit between two letters or digits) and no name in the draft reads as a
        * mention inside it; otherwise each of `mentions` is its own chip. In

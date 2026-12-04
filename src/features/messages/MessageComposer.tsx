@@ -22,6 +22,7 @@ import {
 import { accentButtonStyle } from "../../shared/theme/accent";
 import { restoreChatLinks } from "./composer-chat-cards";
 import { pastedFiles } from "./composer-clipboard";
+import { pastedMentionResolver } from "./pasted-mentions";
 import { chatLinkIds } from "./chat-cards";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import { TypingPresentation } from "../conversation/typing-presentation";
@@ -74,7 +75,7 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
-import { useNonmemberMentions } from "./useNonmemberMentions";
+import { useOutsideMentions } from "./useOutsideMentions";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { knownAgentPubkeys } from "../agents/known";
@@ -1478,8 +1479,15 @@ function Composer({
   const bringing = useBringAgents(session, agents, channelId, () => {
     if (permitted.current) input.current?.focus();
   });
-  const nonmembers = useNonmemberMentions(session, channelId, () => {
-    if (permitted.current) input.current?.focus();
+  const outside = useOutsideMentions({
+    session,
+    channelId,
+    channelName,
+    recipients: value.recipients,
+    sending: sending || admitting,
+    focusComposer: () => {
+      if (permitted.current) input.current?.focus();
+    },
   });
   const oldAgents = useOldAgentMentions(agents, () => {
     if (permitted.current) input.current?.focus();
@@ -2158,6 +2166,8 @@ function Composer({
     valueRef.current = next;
     updateDraft(next);
     input.current?.reset(next);
+    // A replaced draft keeps none of the outside-mention switches.
+    outside.reset();
     completion.invalidate();
     setLinkEdit(null);
     restoreSelection.current = undefined;
@@ -2676,7 +2686,14 @@ function Composer({
       return;
     }
     // Accepted but written as text: its current name overran the length limit.
-    return { name, reason: reason ?? "length" };
+    return {
+      name,
+      reason:
+        reason ??
+        (distinctRecipients(valueRef.current.recipients).length >= 32
+          ? "limit"
+          : "length"),
+    };
   }
   function resolvePendingMention(id: string) {
     const entry = pendingMentions.current.get(id);
@@ -3711,6 +3728,10 @@ function Composer({
       );
     const attempt = new AbortController();
     sendAttempt.current = attempt;
+    // Agents a send added are announced with Undo once its message is out; a
+    // send that stops before handing off its message still names them.
+    let releaseAdded = () => {};
+    let handedOff = false;
     try {
       if (captured !== typed && composerMarkdown(captured).length > 16000) {
         const groups = new Set(typed.recipients.map((item) => item.label));
@@ -3791,6 +3812,8 @@ function Composer({
         return;
       }
       let references: readonly string[] = [];
+      // Undo for the agents this send added, offered once the message is out.
+      let announceAdded = (_id: string, _root: string) => {};
       let recipients = distinctRecipients(capturedRecipients).map(
         (item) => item.pubkey,
       );
@@ -3857,7 +3880,7 @@ function Composer({
             if (brought === null) return;
             added = brought;
           }
-          const missing = people.filter(
+          const missing = captured.recipients.filter(
             (person) =>
               !channel.members?.includes(person.pubkey) &&
               !added.includes(person.pubkey),
@@ -3865,18 +3888,23 @@ function Composer({
           if (missing.length && channel?.channelType === "dm") {
             // Nobody can be added to a DM, so there is no choice to offer:
             // outside people become references without a prompt.
-            references = missing.map((person) => person.pubkey);
+            references = distinctRecipients(missing).map(
+              (person) => person.pubkey,
+            );
             recipients = recipients.filter((key) => !references.includes(key));
           } else if (missing.length) {
+            // The draft carries the decision: the viewer's own agents and
+            // the people switched on join first, everyone else is a reference.
             setSending(true);
             setError(undefined);
-            const decision = await nonmembers.prepare(
+            const decision = await outside.prepare(
               missing,
               attempt.signal,
               current,
             );
-            if (decision === null) return;
-            references = decision;
+            references = decision.references;
+            announceAdded = decision.announce;
+            releaseAdded = decision.release;
             recipients = recipients.filter((key) => !references.includes(key));
           }
         }
@@ -3946,9 +3974,13 @@ function Composer({
       // The reader keeps the reply this draft is aimed at beside the draft. A
       // send that lands once this composer is gone, where its reader cannot
       // hear of it, still answers that reply.
-      const answered = () => {
+      const answered = (sent: string) => {
         if (threadKey)
           retireReplyTarget(session, scope, threadKey, replyParentId);
+        announceAdded(
+          sent,
+          threadRootId ? (sourceRootId ?? threadRootId) : sent,
+        );
       };
       // Destination and content are fixed here; a background send never retargets.
       function publishNow(
@@ -4131,6 +4163,7 @@ function Composer({
             ? { row: forwarded.row, name: forwarded.name }
             : undefined,
         );
+        handedOff = true;
         return followUpQueue(host).submit(
           {
             ...message,
@@ -4145,7 +4178,7 @@ function Composer({
               return send.publish(recovery);
             },
             onSend: (id) => {
-              answered();
+              answered(id);
               if (live.current) onSend?.(id);
             },
           },
@@ -4172,6 +4205,7 @@ function Composer({
         // Name it as the sidebar does; a thread link opens the thread.
         const listed = channels().find((channel) => channel.id === channelId);
         const name = channelText({ ...listed, name: channelName });
+        handedOff = true;
         sendInBackground(
           session,
           recoveryKey,
@@ -4189,7 +4223,7 @@ function Composer({
             // Report a synchronous publication before the new row can render.
             const result = publish(uploaded);
             const sent = typeof result === "string" ? result : await result;
-            if (sent) answered();
+            if (sent) answered(sent);
             if (sent && live.current) onSend?.(sent);
           },
           (files, preparationError) => {
@@ -4281,6 +4315,8 @@ function Composer({
         const result = publish([], true);
         if (typeof result !== "string") setSending(true);
         id = typeof result === "string" ? result : await result;
+        if (id)
+          announceAdded(id, threadRootId ? (sourceRootId ?? threadRootId) : id);
       }
       // Nothing is saved for the remembered agents: this composer shows them
       // in memory, and any composer here, on any device, seeds them from the
@@ -4351,6 +4387,7 @@ function Composer({
       if (live.current && !attempt.signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
+      if (!handedOff) releaseAdded();
       admission.current = false;
       if (sendAttempt.current === attempt) {
         // A change saved elsewhere during an attempt that did not send is a
@@ -4527,7 +4564,6 @@ function Composer({
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
       {active && bringing.dialog}
-      {active && nonmembers.dialog}
       {active && oldAgents.dialog}
       {active && linkSharing.dialog}
       {!submission && !threadRootId && host && (
@@ -4553,6 +4589,7 @@ function Composer({
           announcementHost,
         )}
       <ComposerDockSlot dockRef={composerView ? dockRef : undefined}>
+        {active && !editing.target && !submission ? outside.strip : null}
         <form
           ref={form}
           className={styles.composer}
@@ -4817,6 +4854,7 @@ function Composer({
                 channelId={channelId}
                 extensions={extensions}
                 emoji={emojiCatalog.entries}
+                muted={editing.target || submission ? undefined : outside.muted}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {
@@ -4887,6 +4925,28 @@ function Composer({
                         agentChoices,
                         mentionRoster,
                       )
+                }
+                onPastedMentions={
+                  editing.target
+                    ? undefined
+                    : (chips) => {
+                        // Every handle shares one roster read. Pending chips already
+                        // provide send-waiting, cancellation, limits and refusal UI.
+                        const resolve = pastedMentionResolver(
+                          session,
+                          channelId,
+                          agentChoices,
+                          chips.map((chip) => chip.name),
+                          () => currentRoster.current,
+                        );
+                        for (const { id, name } of chips)
+                          pendingMentions.current.set(id, {
+                            resolve: (signal) => resolve(name, signal),
+                            ...(hasHumanMentionSelection()
+                              ? { explicit: true as const }
+                              : {}),
+                          });
+                      }
                 }
                 data-single-emoji={largeEmojiDraft || undefined}
                 data-emoji-images-only={

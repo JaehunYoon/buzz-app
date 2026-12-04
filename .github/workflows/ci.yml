@@ -18,7 +18,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Pull requests share a group per branch, so a new push cancels the old run.
+  # Every other run gets a group per event and commit: one group for all of
+  # main would let each merge cancel the run still waiting before it, and a
+  # manual run could replace a commit's push run, leaving commits untested.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.event_name, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -35,7 +39,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Lint and types
         run: ./bin/pnpm check
       # check already ran TypeScript; do not repeat pnpm build's typecheck.
@@ -59,7 +63,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Vitest shard
         env:
           # Bound contention between suites that sign and verify large fixtures.
@@ -83,7 +87,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Install pinned Pi test dependencies
         run: |
           source bin/activate-hermit
@@ -144,7 +148,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Tauri system libraries
         run: |
           # Azure package downloads can stall until the whole job expires:
@@ -285,7 +289,7 @@ jobs:
           persist-credentials: false
       - name: Trust this container workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           browsers: "true"
       # Preserve Chromium -> WebKit measurement dependencies; never shard or
@@ -346,7 +350,7 @@ jobs:
           persist-credentials: false
       - name: Trust this container workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           browsers: "true"
           browser-engine: chromium
@@ -380,7 +384,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: browser-fixture
@@ -458,7 +462,7 @@ jobs:
           persist-credentials: false
       - name: Trust this container workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           browsers: "true"
           browser-engine: ${{ matrix.engine }}
@@ -512,7 +516,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Install pinned WebKit
         run: ./bin/pnpm exec playwright install webkit
       - name: Recording journeys
@@ -547,7 +551,7 @@ jobs:
           # The merge commit's first parent is the base branch tip, so this
           # diff is exactly the pull request's change without a full clone.
           fetch-depth: 2
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Map changed hunks to tests
         id: select
         run: ./bin/node scripts/flake-check.mjs select HEAD^1 HEAD
@@ -566,7 +570,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Repeat changed Vitest tests
         env:
           # Match the JavaScript lane's worker contention.
@@ -611,7 +615,7 @@ jobs:
           persist-credentials: false
       - name: Trust this container workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           browsers: "true"
           browser-engine: ${{ matrix.engine }}

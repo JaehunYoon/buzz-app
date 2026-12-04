@@ -75,6 +75,8 @@ const TokenMarkdown = memo(function TokenMarkdown({
   );
 });
 
+const OUTSIDE = "not in this channel, won't be notified";
+
 /** Identity chip artwork from primitive props, so typing prose does not
  * re-render every mention in a long draft. */
 const TokenChip = memo(function TokenChip({
@@ -84,6 +86,7 @@ const TokenChip = memo(function TokenChip({
   avatar,
   qualifier,
   reveal,
+  muted,
 }: {
   kind: "agent" | "person";
   id: string;
@@ -91,6 +94,7 @@ const TokenChip = memo(function TokenChip({
   avatar: string | undefined;
   qualifier: string | undefined;
   reveal: boolean;
+  muted: boolean;
 }) {
   return (
     <InlineChip
@@ -110,6 +114,7 @@ const TokenChip = memo(function TokenChip({
             }
           : undefined
       }
+      muted={muted ? OUTSIDE : undefined}
       interactive={false}
     />
   );
@@ -119,10 +124,12 @@ const GroupChip = memo(function GroupChip({
   label,
   names,
   count,
+  muted,
 }: {
   label: string;
   names: string;
   count: number;
+  muted: boolean;
 }) {
   return (
     <InlineChip
@@ -133,6 +140,7 @@ const GroupChip = memo(function GroupChip({
         text: `· ${count}`,
         accessibleLabel: `${count} ${count === 1 ? "recipient" : "recipients"}: ${names}`,
       }}
+      muted={muted ? OUTSIDE : undefined}
       interactive={false}
     />
   );
@@ -146,6 +154,7 @@ export function RichComposerInput({
   channelId,
   extensions,
   emoji,
+  muted,
   ...input
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -154,6 +163,8 @@ export function RichComposerInput({
   channelId: string;
   extensions: ConversationExtensions | undefined;
   emoji: readonly CustomEmoji[];
+  /** Recipients outside the channel who would be sent as references. */
+  muted?: readonly string[] | undefined;
 }) {
   const gifDraftPreview = useGifDraftPreview(extensions?.tools);
   const directory = useReferenceDirectory(session);
@@ -427,6 +438,10 @@ export function RichComposerInput({
                   .map((item) => labels.get(item.pubkey) ?? item.name)
                   .join(", ")}
                 count={group.members.length}
+                muted={
+                  !!muted &&
+                  group.members.every((item) => muted.includes(item.pubkey))
+                }
               />
             ),
           };
@@ -458,6 +473,7 @@ export function RichComposerInput({
               )}
               qualifier={qualifier}
               reveal={!!mention && reveal.has(mention)}
+              muted={!!mention && !!muted?.includes(mention)}
             />
           ) : (
             <TokenMarkdown

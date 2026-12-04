@@ -42,6 +42,7 @@ export function InlineChip({
   face: suppliedFace,
   qualifier,
   interactive = true,
+  muted,
   onActivate,
   kindName,
 }: {
@@ -57,6 +58,12 @@ export function InlineChip({
    * surrounding interaction, such as a future editable document boundary.
    */
   interactive?: boolean;
+  /**
+   * A person or agent the message names without reaching them, such as
+   * someone outside the channel who won't be notified. Says why to readers
+   * who can't see the quieter chip.
+   */
+  muted?: string | undefined;
   /** An explicit owner-provided action; previews never imply a deep-open. */
   onActivate?: (address: ChipAddress) => void;
   /** The kind it is announced as, when its address kind's name doesn't fit. */
@@ -133,7 +140,7 @@ export function InlineChip({
   const accessibleName = face.loading
     ? `Resolving mention ${face.label}`
     : face.resolved
-      ? `${kind} ${face.label}${qualifier ? `, ${qualifier.accessibleLabel}` : ""}`
+      ? `${kind} ${face.label}${qualifier ? `, ${qualifier.accessibleLabel}` : ""}${muted ? `, ${muted}` : ""}`
       : `Unresolved ${kind.toLowerCase()}`;
   const state = face.loading
     ? "loading"
@@ -151,6 +158,7 @@ export function InlineChip({
         className="inline-chip"
         data-kind={address.kind}
         data-state={state}
+        data-muted={muted ? "" : undefined}
         aria-label={accessibleName}
         aria-busy={face.loading || undefined}
         role="img"
@@ -169,6 +177,7 @@ export function InlineChip({
           className="inline-chip"
           data-kind={address.kind}
           data-state={state}
+          data-muted={muted ? "" : undefined}
           aria-label={accessibleName}
           onClick={() => onActivate?.(address)}
         >

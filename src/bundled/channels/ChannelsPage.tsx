@@ -188,6 +188,10 @@ import styles from "./Channels.module.css";
 import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import type { CommunityReader } from "../../features/communities/service";
 import { avatarMedia } from "../../shared/avatar-source";
+import {
+  type FocusPublisher,
+  useConversationFocus,
+} from "./useConversationFocus";
 
 /** The open Solo conversation's Archive, published for the shortcut while its visit is live. */
 export type ArchiveShortcut = {
@@ -213,6 +217,7 @@ export function ChannelsPage({
   read,
   membership,
   seen,
+  focus,
 }: {
   extensions?: ConversationExtensions | undefined;
   chatMenus?: Conversation["chatMenus"] | undefined;
@@ -229,6 +234,8 @@ export function ChannelsPage({
   archive?: ArchiveShortcut | undefined;
   /** The open conversation's Mark as read, for the Escape shortcut. */
   read?: ReadShortcut | undefined;
+  /** Publishes the conversation in view for the `conversationFocus` service. */
+  focus?: FocusPublisher | undefined;
   companion?: ReactNode;
   /** Records one-time experiences, such as the inline thread intro. */
   seen?: Seen | undefined;
@@ -381,6 +388,7 @@ export function ChannelsPage({
           panels={panels}
           archive={archive}
           read={read}
+          focus={focus}
           companion={companion}
           agents={agents}
           communities={communities}
@@ -416,6 +424,7 @@ function ChannelWorkspace({
   communities,
   archive,
   read,
+  focus,
   membership,
   seen,
 }: {
@@ -435,6 +444,7 @@ function ChannelWorkspace({
   panels: Panels;
   archive?: ArchiveShortcut | undefined;
   read?: ReadShortcut | undefined;
+  focus?: FocusPublisher | undefined;
   seen?: Seen | undefined;
 }) {
   const messageDraft =
@@ -935,6 +945,16 @@ function ChannelWorkspace({
     currentId,
     "messages",
     navigator,
+  );
+  useConversationFocus(
+    focus,
+    navigation,
+    navigator,
+    viewer && scope.endsWith(`:${viewer}`)
+      ? { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) }
+      : undefined,
+    composingMessage ? undefined : currentId,
+    tabState,
   );
   const { settings, setSettings } = tabState;
   useEffect(() => {

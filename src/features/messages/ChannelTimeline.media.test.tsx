@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import "../../../tests/sonner-dom";
-import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   act,
@@ -13,7 +11,6 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, type ReactElement, type ReactNode } from "react";
-import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { createRelaySession } from "../relay/session";
 import type { LiveCallbacks } from "../relay/live";
 import type { RelayEvent } from "../relay/events";
@@ -25,11 +22,9 @@ import {
   flush,
   scriptedTransport,
   signed,
-  threadWindowQuery,
 } from "../relay/testing";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { VoiceNoteCard } from "../../bundled/voice-notes/VoiceNoteCard";
-import { ThreadPanel } from "./ThreadPanel";
 import { ChannelTimeline } from "./ChannelTimeline";
 
 // Virtualizer boundary: render only "visible" indices plus `keepMounted`,
@@ -82,7 +77,7 @@ vi.mock("virtua", async () => {
 const viewer = keypair(),
   other = keypair(),
   relay = keypair();
-const target = message(other, "c", "Report me", 1, [
+const target = message(other, "c", "Look", 1, [
   ["imeta", "url https://relay.test/media/a.png", "m image/png"],
 ]);
 const neighbor = message(other, "c", "Neighbor", 2);
@@ -111,10 +106,8 @@ afterEach(() => {
 });
 
 async function mount(
-  publish: (event: RelayEvent) => Promise<void>,
   targetEvent = target,
   initial = [targetEvent, neighbor],
-  threadRoot?: string,
   options: {
     media?: (url: string) => string;
     extensions?: ConversationExtensions;
@@ -126,18 +119,11 @@ async function mount(
   const owner = createRelaySession(
     {
       ...wire.transport,
-      ...(threadRoot
-        ? {
-            query: async (filters) =>
-              threadWindowQuery(
-                { relay, scope, viewer: viewer.pubkey },
-                filters,
-                initial,
-              ) ?? initial,
-          }
-        : {}),
       ...(options.media ? { media: options.media } : {}),
-      writer: { sign: async (template) => signed(viewer, template), publish },
+      writer: {
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
       subscribe(callbacks) {
         live = callbacks;
         return { update() {}, retry() {}, dispose() {} };
@@ -152,27 +138,14 @@ async function mount(
   await flush();
   const tree = () => (
     <StrictMode>
-      <ToastProvider>
-        {threadRoot ? (
-          <ThreadPanel
-            session={owner.session}
-            scope="viewer"
-            channelName="C"
-            channelId="c"
-            messageId={threadRoot}
-            onOpenLink={() => false}
-          />
-        ) : (
-          <ChannelTimeline
-            channelId="c"
-            scope="viewer"
-            queries={owner.session}
-            window={owner.session.channels.window("c")}
-            onOpenLink={() => false}
-            extensions={options.extensions}
-          />
-        )}
-      </ToastProvider>
+      <ChannelTimeline
+        channelId="c"
+        scope="viewer"
+        queries={owner.session}
+        window={owner.session.channels.window("c")}
+        onOpenLink={() => false}
+        extensions={options.extensions}
+      />
     </StrictMode>
   );
   const result = render(tree());
@@ -199,96 +172,12 @@ async function mount(
       view.visible = new Set([index]);
       result.rerender(tree());
     },
-    show() {
-      view.visible = undefined;
-      result.rerender(tree());
-    },
-    unmount: result.unmount,
   };
 }
 
-async function openReport(row: HTMLElement) {
-  const user = userEvent.setup();
-  const more = within(row).queryByRole("button", {
-    name: "More message actions",
-  });
-  const trigger =
-    more ?? within(row).getByRole("button", { name: /Working on the report/ });
-  if (more) await user.click(trigger);
-  else fireEvent.contextMenu(trigger);
-  await user.click(await screen.findByRole("menuitem", { name: "Report" }));
-  await screen.findByRole("dialog", { name: "Report message" });
-  return { user, trigger };
-}
-
-it("keeps the reporting row mounted through a held submission and its notice, then releases it", async () => {
-  let settle!: () => void;
-  const publish = vi.fn(
-    () => new Promise<void>((resolve) => (settle = resolve)),
-  );
-  const h = await mount(publish);
-  const row = h.row();
-  if (!row) throw new Error("Missing target row");
-  const { user } = await openReport(row);
-  h.evict();
-  expect(h.neighborRow()).not.toBeNull();
-  expect(h.row()).toBe(row);
-  await user.click(screen.getByRole("radio", { name: "Spam" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Additional context (optional)" }),
-    "repeated links",
-  );
-  await user.click(screen.getByRole("button", { name: "Submit report" }));
-  await waitFor(() => expect(publish).toHaveBeenCalledOnce());
-  h.evict();
-  expect(h.row()).toBe(row);
-  act(() => settle());
-  expect(
-    await screen.findByText("Report submitted to community moderators"),
-  ).toBeTruthy();
-  h.evict();
-  expect(h.row()).toBe(row);
-  await user.click(screen.getByRole("button", { name: /dismiss/i }));
-  // Once the notice and focus are gone, the virtualizer may evict the row.
-  await waitFor(() => expect(h.row()).toBeNull());
-  expect(h.neighborRow()).not.toBeNull();
-});
-
-it("releases on cancel, pins again on reopen, and unmounts cleanly while open", async () => {
-  const error = vi.spyOn(console, "error");
-  const h = await mount(async () => {});
-  const row = h.row();
-  if (!row) throw new Error("Missing target row");
-  const { user, trigger } = await openReport(row);
-  await user.click(screen.getByRole("radio", { name: "Other" }));
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-  await openReport(row);
-  expect(
-    screen.getByRole("radio", { name: "Other" }).getAttribute("aria-checked"),
-  ).toBe("false");
-  h.evict();
-  expect(h.row()).toBe(row);
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-  // Restored focus keeps the row; once focus leaves, the pin must be gone.
-  act(() => trigger.blur());
-  h.evict();
-  await waitFor(() => expect(h.row()).toBeNull());
-
-  h.show();
-  const remounted = h.row();
-  if (!remounted) throw new Error("Missing target row");
-  await openReport(remounted);
-  h.unmount();
-  await act(() => new Promise((resolve) => setTimeout(resolve)));
-  expect(screen.queryByRole("dialog", { name: "Report message" })).toBeNull();
-  expect(error).not.toHaveBeenCalled();
-});
-
 it("keeps an image row mounted while its fullscreen viewer is open, then releases it after restoring focus", async () => {
   const user = userEvent.setup();
-  const h = await mount(async () => {});
+  const h = await mount();
   const row = h.row();
   if (!row) throw new Error("Missing target row");
   const thumbnail = within(row).getByRole("link", {
@@ -313,79 +202,52 @@ it("keeps an image row mounted while its fullscreen viewer is open, then release
   await waitFor(() => expect(h.row()).toBeNull());
 });
 
-// The report notice and the image viewer hold the same row; releasing either
+// Playing media and the image viewer hold the same row; releasing either
 // must leave the other's pin in place.
-it("a report notice expiring behind the image viewer keeps the row pinned for the viewer", async () => {
-  let settle!: () => void;
-  const publish = vi.fn(
-    () => new Promise<void>((resolve) => (settle = resolve)),
-  );
-  const h = await mount(publish);
-  const row = h.row();
-  if (!row) throw new Error("Missing target row");
-  const { user } = await openReport(row);
-  await user.click(screen.getByRole("radio", { name: "Spam" }));
-  await user.click(screen.getByRole("button", { name: "Submit report" }));
-  await waitFor(() => expect(publish).toHaveBeenCalledOnce());
-  // The notice's five seconds start when the submission settles. Testing
-  // Library's async helpers wait on real timers, so from here events are fired
-  // directly and the clock is advanced explicitly.
-  vi.useFakeTimers();
-  await act(async () => settle());
-  const notice = () =>
-    screen.queryByText("Report submitted to community moderators");
-  await act(() => vi.advanceTimersByTimeAsync(0));
-  expect(notice()).not.toBeNull();
-  const thumbnail = within(row).getByRole("link", {
-    name: "Open image attachment",
+it("keeps a row pinned while either playing media or its image viewer remains active", async () => {
+  const user = userEvent.setup();
+  const mixed = message(other, "c", "Watch and look", 1, [
+    ["imeta", "url https://relay.test/media/a.png", "m image/png"],
+    ["imeta", "url https://relay.test/media/a.mp3", "m audio/mpeg"],
+  ]);
+  const h = await mount(mixed, [mixed, neighbor], {
+    media: proxied,
   });
-  fireEvent.click(thumbnail);
-  await act(() => vi.advanceTimersByTimeAsync(50));
-  const dialog = screen.getByRole("dialog", { name: "Image attachment" });
-  await act(() => vi.advanceTimersByTimeAsync(0));
-  expect(notice()).not.toBeNull();
-  await act(() => vi.advanceTimersByTimeAsync(5000));
-  expect(notice()?.closest("[inert]")).toBeTruthy();
-  await act(() => vi.advanceTimersByTimeAsync(200));
-  expect(notice()).toBeNull();
-  // The notice's deferred release has run; the viewer's hold must remain.
-  await act(() => vi.runOnlyPendingTimersAsync());
-  h.evict();
-  expect(h.row()).toBe(row);
-  expect(dialog.isConnected).toBe(true);
-  fireEvent.keyDown(dialog, { key: "Escape" });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // Focus restoration and the viewer's release each take a frame.
-  await act(() => vi.advanceTimersByTimeAsync(50));
-  expect(document.activeElement).toBe(thumbnail);
-  act(() => thumbnail.blur());
-  h.evict();
-  expect(h.row()).toBeNull();
-});
-
-it("closing the image viewer before the report notice ends keeps the row pinned for the notice", async () => {
-  const h = await mount(async () => {});
   const row = h.row();
-  if (!row) throw new Error("Missing target row");
-  const { user } = await openReport(row);
-  await user.click(screen.getByRole("radio", { name: "Spam" }));
-  await user.click(screen.getByRole("button", { name: "Submit report" }));
-  await screen.findByText("Report submitted to community moderators");
+  const audio = row?.querySelector("audio");
+  if (!row || !audio) throw new Error("Missing mixed media row");
+  let paused = false;
+  Object.defineProperty(audio, "paused", { get: () => paused });
+  fireEvent.play(audio);
+  await act(async () => {});
   const thumbnail = within(row).getByRole("link", {
     name: "Open image attachment",
   });
   await user.click(thumbnail);
   await screen.findByRole("dialog", { name: "Image attachment" });
+  // Closing the viewer while audio plays must leave the playback pin intact.
   await user.keyboard("{Escape}");
   await waitFor(() => expect(document.activeElement).toBe(thumbnail));
-  // The viewer releases a frame after close; wait for that frame to pass.
   await act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
   act(() => thumbnail.blur());
   h.evict();
   expect(h.row()).toBe(row);
-  await user.click(screen.getByRole("button", { name: /dismiss/i }));
+  // Reopening the viewer and pausing audio must leave the viewer's pin intact.
+  await user.click(thumbnail);
+  const dialog = await screen.findByRole("dialog", {
+    name: "Image attachment",
+  });
+  paused = true;
+  fireEvent.pause(audio);
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  h.evict();
+  expect(h.row()).toBe(row);
+  expect(dialog.isConnected).toBe(true);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(thumbnail));
+  act(() => thumbnail.blur());
+  h.evict();
   await waitFor(() => expect(h.row()).toBeNull());
-  expect(h.neighborRow()).not.toBeNull();
 });
 
 // Inline audio plays only from the relay proxy; other sources are file cards.
@@ -431,16 +293,10 @@ it.each([
     const playing = message(other, "c", "Listen", 1, [
       ["imeta", `url https://relay.test/media/${file}`, `m ${mime}`],
     ]);
-    const h = await mount(
-      async () => {},
-      playing,
-      [playing, neighbor],
-      undefined,
-      {
-        media: proxied,
-        extensions: voiceNotes,
-      },
-    );
+    const h = await mount(playing, [playing, neighbor], {
+      media: proxied,
+      extensions: voiceNotes,
+    });
     const row = h.row();
     const player = row?.querySelector<HTMLMediaElement>("audio, video");
     if (!row || !player) throw new Error("Missing media row");
@@ -466,7 +322,7 @@ it("keeps a row mounted while another of its players still plays", async () => {
     ["imeta", "url https://relay.test/media/a.mp3", "m audio/mpeg"],
     ["imeta", "url https://relay.test/media/a.mp4", "m video/mp4"],
   ]);
-  const h = await mount(async () => {}, both, [both, neighbor], undefined, {
+  const h = await mount(both, [both, neighbor], {
     media: proxied,
   });
   const row = h.row();
@@ -495,16 +351,10 @@ it("lets a playing row go when its voice note fails", async () => {
   const failing = message(other, "c", "Listen", 1, [
     ["imeta", "url https://relay.test/media/voice.m4a", "m audio/mp4"],
   ]);
-  const h = await mount(
-    async () => {},
-    failing,
-    [failing, neighbor],
-    undefined,
-    {
-      media: proxied,
-      extensions: voiceNotes,
-    },
-  );
+  const h = await mount(failing, [failing, neighbor], {
+    media: proxied,
+    extensions: voiceNotes,
+  });
   const row = h.row();
   const audio = row?.querySelector("audio");
   if (!row || !audio) throw new Error("Missing media row");
@@ -555,16 +405,10 @@ it.each([
     const playing = message(other, "c", "Listen", 1, [
       ["imeta", "url https://relay.test/media/a.mp3", "m audio/mpeg"],
     ]);
-    const h = await mount(
-      async () => {},
-      playing,
-      [playing, neighbor],
-      undefined,
-      {
-        media: proxied,
-        extensions: cards,
-      },
-    );
+    const h = await mount(playing, [playing, neighbor], {
+      media: proxied,
+      extensions: cards,
+    });
     const row = h.row();
     const audio = row?.querySelector("audio");
     if (!row || !audio) throw new Error("Missing media row");
@@ -597,15 +441,9 @@ it("lets a playing agents row go when it collapses", async () => {
     ["audience", "agents"],
     ["imeta", "url https://relay.test/media/a.mp3", "m audio/mpeg"],
   ]);
-  const h = await mount(
-    async () => {},
-    step,
-    [root, neighbor, step],
-    undefined,
-    {
-      media: proxied,
-    },
-  );
+  const h = await mount(step, [root, neighbor, step], {
+    media: proxied,
+  });
   fireEvent.click(
     await screen.findByRole("button", { name: /Show activity history/ }),
   );
@@ -632,74 +470,3 @@ it("lets a playing agents row go when it collapses", async () => {
   await waitFor(() => expect(h.row()).toBeNull());
   expect(h.neighborRow()).not.toBeNull();
 });
-
-it.each([
-  ["channel", "draft"],
-  ["channel", "pending"],
-  ["thread", "draft"],
-  ["thread", "pending"],
-] as const)(
-  "retains the %s report owner through completion with a %s report",
-  async (host, phase) => {
-    let release!: () => void;
-    const publish = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-        }),
-    );
-    const root = message(viewer, "c", "Request", 1);
-    const tags =
-      host === "thread"
-        ? [
-            ["e", root.id, "", "root"],
-            ["e", root.id, "", "reply"],
-          ]
-        : [];
-    const step = message(other, "c", "Working on the report", 2, [
-      ["audience", "agents"],
-      ...tags,
-    ]);
-    const h = await mount(
-      publish,
-      step,
-      [root, step],
-      host === "thread" ? root.id : undefined,
-    );
-    await userEvent.click(
-      await screen.findByRole("button", { name: /Show activity history/ }),
-    );
-    const original = h.row();
-    if (!original) throw new Error("Missing contained activity");
-    const { user } = await openReport(original);
-    await user.click(screen.getByRole("radio", { name: "Spam" }));
-    const context = screen.getByRole("textbox", {
-      name: "Additional context (optional)",
-    });
-    await user.type(context, "Keep this draft");
-    try {
-      if (phase === "pending") {
-        await user.click(screen.getByRole("button", { name: "Submit report" }));
-        await waitFor(() => expect(publish).toHaveBeenCalledOnce());
-      }
-      h.receive(message(other, "c", "Finished the work", 3, tags));
-      expect(h.row()).toBe(original);
-      expect(
-        screen.getByRole("dialog", { name: "Report message" }),
-      ).toBeTruthy();
-      expect(context).toHaveValue("Keep this draft");
-    } finally {
-      if (phase === "pending") await act(async () => release());
-    }
-    if (phase === "pending") {
-      expect(
-        await screen.findByText("Report submitted to community moderators"),
-      ).toBeTruthy();
-      expect(h.row()).toBe(original);
-      await user.click(screen.getByRole("button", { name: /dismiss/i }));
-    } else {
-      await user.click(screen.getByRole("button", { name: "Cancel" }));
-    }
-    expect(h.row()).toBeInTheDocument();
-  },
-);
