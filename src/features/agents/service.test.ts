@@ -20774,7 +20774,9 @@ it("binds run-only placement to the owner, community and just-created confirmed 
     );
     f.emit({ events: [theirs], channelId: channel });
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    expect(handle.workspaceOwnerRequired).toBeUndefined();
     expect(f.run.mock.calls[1]?.[0].agent.workspaces).toBeUndefined();
+    expect(f.run.mock.calls[1]?.[0].agent.workspaceOwnerRequired).toBe(true);
     const stale = await workspace.prepare("work", withOwner, "new-chat");
     f.connect(false);
     await expect(stale("new-chat")).rejects.toThrow();
