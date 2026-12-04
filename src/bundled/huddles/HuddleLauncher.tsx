@@ -417,9 +417,11 @@ function ActiveHuddle({
     available() &&
     huddles.snapshot().id === callId &&
     huddles.snapshot().phase === "connected";
-  // Existing Buzz channel links preserve membership checks. Joining remains an
-  // explicit headphone click in the destination, never automatic mic capture.
-  const link = `buzz://channel/${encodeURIComponent(context.channelId)}`;
+  // Buzz links open the originating conversation through its membership checks.
+  // Joining still requires the recipient to choose Join in that conversation.
+  const link = context.root
+    ? `buzz://message?${new URLSearchParams({ channel: context.channelId, id: context.root, thread: context.root })}`
+    : `buzz://channel/${encodeURIComponent(context.channelId)}`;
   return (
     <>
       <fieldset
