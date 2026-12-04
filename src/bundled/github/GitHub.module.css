@@ -596,3 +596,87 @@
   margin: 0;
   padding-inline-start: var(--space-6);
 }
+
+.linkCard {
+  display: grid;
+  gap: var(--space-1);
+  box-sizing: border-box;
+  width: 28rem;
+  max-width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-container);
+  background: var(--surface-inset);
+  color: var(--text-standard);
+  text-align: start;
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .linkCard:hover {
+    background: var(--affordance-subtle-hover);
+  }
+}
+html[data-keyboard-navigation] .linkCard:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.linkCardTitle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-body-sm);
+  line-height: var(--text-body-sm--line-height);
+  letter-spacing: var(--text-body-sm--letter-spacing);
+  overflow-wrap: anywhere;
+}
+.linkCardTitle > :first-child {
+  flex: 0 0 auto;
+  margin-top: var(--space-half);
+}
+.linkCardMeta,
+.linkCardConnect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+}
+.linkCardChecks[data-checks="failure"] {
+  color: var(--text-danger);
+}
+.linkCardChecks[data-checks="pending"] {
+  color: var(--text-warning);
+}
+.linkCardChecks[data-checks="success"] {
+  color: var(--text-success);
+}
+.linkCardLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.linkCardLabelDot {
+  flex: 0 0 auto;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--icon-subtle);
+}
+.linkCardConnect {
+  box-sizing: border-box;
+  width: 28rem;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-container);
+  background: var(--surface-inset);
+}
+.linkCardConnect > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}

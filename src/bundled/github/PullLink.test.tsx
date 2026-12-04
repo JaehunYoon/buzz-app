@@ -255,6 +255,7 @@ function renderers() {
       registerChatMenu: () => {},
       registerMessageAction: () => {},
       registerLink: register("buzz.github"),
+      registerLinkPreview: () => {},
     },
     relay: {},
     agents: { addTool: () => {} },

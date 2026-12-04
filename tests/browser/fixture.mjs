@@ -3389,14 +3389,15 @@ export const test = base.extend({
         failures?.splice(match, 1);
         return true;
       };
-      // Edge 403 pages (e.g. a VPN reconnecting) injected on relay reads.
+      // Edge 403 pages (e.g. a VPN reconnecting) injected on relay reads, and
+      // the 404 GitHub answers for a repository it hides.
       const githubFailures = [
         ...(report.githubFailures ?? []),
         ...(report.relayFailures ?? []),
       ];
       const injectedGitHubFailure = (message, index) => {
         if (
-          !/^Failed to load resource: the server responded with a status of 403/.test(
+          !/^Failed to load resource: the server responded with a status of (403|404)/.test(
             message,
           )
         )

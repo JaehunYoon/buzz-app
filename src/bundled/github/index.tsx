@@ -58,6 +58,7 @@ import { gitHubPulls } from "./service";
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
 import { stateIcons } from "./pull-state-view";
 import { GitHubLink } from "./GitHubLink";
+import { GitHubLinkCard } from "./GitHubLinkCard";
 import {
   ChatPullMessageAction,
   hasChatPullAction,
@@ -158,6 +159,22 @@ export const apply: PluginModule["apply"] = (ctx) => {
     order: -1,
     className: inlineStyles.link,
     component: ({ url }) => <GitHubLink url={url} states={states} />,
+  });
+  ctx.conversation.registerLinkPreview({
+    id: "github",
+    title: "GitHub",
+    matches: (url) => {
+      const kind = parseGitHubReference(url, { pullSubtargets: true })?.kind;
+      return kind === "pull" || kind === "issue";
+    },
+    component: ({ url, open }) => (
+      <GitHubLinkCard
+        url={url}
+        open={open}
+        states={states}
+        githubLinks={() => ctx.reflect.get("githubLinks")}
+      />
+    ),
   });
   ctx.conversation.registerMessageAction({
     id: "chat-pull-link",

@@ -21,3 +21,9 @@ Preview GitHub repositories, pull requests, issues, and commits without leaving 
    first. With the `gh` CLI signed in, add a comment at the end.
 3. Switch a pull request from **Summary** to **Changes** to read its diff.
 4. Choose **Open on GitHub** to see the full page.
+5. A pull request or issue link that `gh` and the public API can't read, such
+   as one in a private repository, gets a card below its message when you are
+   signed in to Builderlab: its title, state, author, labels and, for pull
+   requests, checks, read with your Builderlab account's GitHub connection.
+   Without that connection the card offers **Connect GitHub**. A link that
+   still can't be read stays a plain link.
