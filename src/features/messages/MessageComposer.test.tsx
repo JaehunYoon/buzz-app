@@ -5313,6 +5313,106 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(keptAt(w.h.scope, "draft:channel")).toEqual([]);
   });
 
+  it("follows the Queue setting: the new message waits behind a working agent and an earlier queued follow-up, stays kept until it is published, and is sent once", async () => {
+    localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+    const { w, behavior } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    strandRelease(w);
+    behavior.take = false;
+    const chat = chatOf(w);
+    const listeners = new Set<() => void>();
+    let activity = {
+      status: "unavailable",
+      records: [],
+      turns: [],
+      typing: [],
+      local: [
+        {
+          agent: w.honey.pubkey,
+          channelId: chat,
+          messageId: "previous",
+          state: "working",
+          scope: "scope",
+          threadRootId: "",
+          startedAt: 1,
+        },
+      ],
+    };
+    const choices = w.h.owner.session.agentChoices;
+    const selectable = {
+      ...choices.snapshot(),
+      complete: true,
+      selectable: [{ pubkey: w.honey.pubkey, name: "Honey" }],
+    };
+    const session = w.h.withSession({
+      // The host can ask the relay itself, and it has no record.
+      strongLookup: true,
+      snapshotRead: vi.fn(async () => []),
+      agentChoices: Object.create(choices, {
+        snapshot: { value: () => selectable },
+      }),
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    } as unknown as Partial<RelaySession>);
+    const earlier = {
+      channelId: chat,
+      text: "earlier follow-up",
+      recipients: [w.honey.pubkey],
+      attachments: [],
+      references: [],
+      picks: {},
+    };
+    followUpQueue(session).submit({
+      ...earlier,
+      message: earlier,
+      ...followUpMessage(session, earlier),
+    });
+    const order = () =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter(
+          (event) =>
+            event.kind === 9 &&
+            event.tags.some(([t, v]) => t === "h" && v === chat),
+        )
+        .map((event) =>
+          event.content.startsWith("earlier") ? "earlier" : "question",
+        );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    );
+    expect(await screen.findByText(/Queued your question/)).toBeVisible();
+    await act(async () => {});
+    // Nothing overtook the earlier follow-up, and the question is still kept.
+    expect(order()).toEqual([]);
+    expect(keptAt(w.h.scope, "draft:channel")).toHaveLength(1);
+    const done = async (messageId: string) => {
+      activity = {
+        ...activity,
+        local: [{ ...activity.local[0], messageId, state: "done" }] as never,
+      };
+      await act(async () => {
+        for (const listener of listeners) listener();
+      });
+    };
+    await done("previous");
+    await waitFor(() => expect(order()).toEqual(["earlier"]));
+    const first = session.outbox
+      ?.snapshot()
+      .find((entry) => entry.event.content === "earlier follow-up")?.event.id;
+    await done(first ?? "");
+    await waitFor(() => expect(order()).toEqual(["earlier", "question"]));
+    // Out of the list once the Outbox has saved it, and sent once.
+    await waitFor(() => expect(keptAt(w.h.scope, "draft:channel")).toEqual([]));
+    expect(order()).toEqual(["earlier", "question"]);
+  });
+
   it("takes an old stranded question the relay turns out to have out of the list, sending nothing", async () => {
     const { w } = await takeAsk();
     await screen.findByText(/waiting for Team Notes to send it/);

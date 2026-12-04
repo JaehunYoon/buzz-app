@@ -3680,15 +3680,22 @@ function Composer({
       channelName,
       gates: () => extensions?.sendGates?.snapshot(),
       pluginName: extensions?.pluginName,
+      // As for any ask: with Queue on, it waits behind earlier work in the chat.
+      queued: () => followUpBehaviorPreference() === "queue",
     })
       .then((result) => {
         setError(undefined);
+        if (result.status === "queued")
+          notify(
+            `Queued your question for ${item.agent} in your Solo chat. It’s sent when ${item.agent} is free.`,
+            "info",
+          );
         if (result.status === "settled")
           notify(
             `Your question to ${item.agent} had already reached the relay, so nothing was sent again.`,
             "success",
           );
-        else if (result.status === "sent")
+        else if (result.status === "sent" || result.status === "queued")
           void result.delivery().then(
             (outcome) => {
               if (outcome.status === "delivered")

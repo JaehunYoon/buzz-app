@@ -2688,6 +2688,24 @@ it("keeps the replacement recorded on the question until the Outbox has saved it
   expect(heldNow().transfer).toMatchObject({ eventId: made, saved: true });
 });
 
+it("refuses Send as a new message, sending nothing, while a replacement for the question waits in a queue in a window that is still open", async () => {
+  const q = await oldQuestion();
+  // The other window's queue holds its claim on the question for as long as the
+  // replacement waits there, and the platform frees it when that window goes.
+  let free = () => {};
+  const queued = navigator.locks.request(
+    `buzz-solo-ask-queued:${scope}:${itemNow()}`,
+    () => new Promise<void>((resolve) => (free = resolve)),
+  );
+  await expect(q.asNew()).rejects.toThrow(/already waiting/);
+  expect(q.win.published).toEqual([]);
+  expect(heldNow().replaced).toBeUndefined();
+  free();
+  await queued;
+  await expect(q.asNew()).resolves.toMatchObject({ status: "sent" });
+  expect(q.win.published).toHaveLength(1);
+});
+
 it("sends nothing when an Outbox entry for the original appears while the relay is asked", async () => {
   const q = await oldQuestion();
   q.relay.answer = async () => {

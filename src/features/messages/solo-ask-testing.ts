@@ -39,8 +39,18 @@ export function installWebLocks() {
       options: unknown,
       callback?: (lock: unknown) => unknown,
     ) {
-      const run = (callback ?? options) as () => unknown;
-      const next = (tails.get(name) ?? Promise.resolve()).then(run);
+      const run = (callback ?? options) as (lock?: unknown) => unknown;
+      // `ifAvailable`: the callback gets no lock, at once, while another holds
+      // the name.
+      if (
+        callback &&
+        (options as { ifAvailable?: boolean } | undefined)?.ifAvailable &&
+        tails.has(name)
+      )
+        return Promise.resolve(callback(null));
+      const next = (tails.get(name) ?? Promise.resolve()).then(() =>
+        run({ name }),
+      );
       const tail = next.catch(() => {});
       tails.set(name, tail);
       void tail.then(() => {

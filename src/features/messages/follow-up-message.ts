@@ -1,6 +1,7 @@
 import { resolveForward, type ResolvedForward } from "./resolve-forward";
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery } from "../relay/outbox";
+import type { EventData } from "../relay/events";
 import { ownSolo } from "../solo/labels";
 import { archivedMention } from "./mention-admission";
 import type { FollowUpMessage } from "./follow-up-storage";
@@ -13,6 +14,9 @@ export function followUpMessage(
   session: RelaySession,
   message: FollowUpMessage,
   source?: Pick<ResolvedForward, "row" | "name">,
+  /** Called with a Solo ask's event as the Outbox admits it, before it can be
+   * saved or sent. A throw queues nothing. */
+  prepared?: (event: EventData) => void,
 ) {
   return {
     ready() {
@@ -102,9 +106,21 @@ export function followUpMessage(
           }
           // A Solo ask is dispatched only while its chat stays private to
           // the viewer and the agent, in every attempt after this one too.
-          const held = message.soloAsk
+          const base = message.soloAsk
             ? soloAskHeld(session, message.channelId, message.soloAsk.agent)
             : undefined;
+          const held =
+            base && prepared
+              ? {
+                  ...base,
+                  prepared: {
+                    before(event: EventData) {
+                      base.prepared.before(event);
+                      prepared(event);
+                    },
+                  },
+                }
+              : base;
           if (message.tokens?.length || held)
             return signMessageTokens(message.tokens ?? [], () =>
               session.messages.send(

@@ -17,11 +17,14 @@ import {
   writeHandle,
 } from "./kept-questions";
 import type { OutgoingEvent } from "../relay/outbox";
+import { followUpMessage } from "./follow-up-message";
+import { followUpQueue, SendCancelled } from "./follow-up-queue";
 import { signMessageTokens } from "./message-tokens";
 import { soloAskDelivery } from "./solo-ask-delivery";
 import { retireSoloAskDeliveries } from "./solo-ask-provenance";
 import {
   type AskGate,
+  type AskQueue,
   askInSolo,
   type QuestionCustody,
   QuestionTakenBack,
@@ -795,6 +798,11 @@ export type NewAskSource = {
   /** The send gates as they are when this is called, read afresh each time. */
   gates: () => readonly Contribution<SendGate>[] | undefined;
   pluginName?: ((id: string) => string | undefined) | undefined;
+  /** Whether the person's follow-up setting is Queue, read once, right when the
+   * new message is sent: with it on, the new message waits in the chat's
+   * follow-up queue behind an agent still working there and follow-ups queued
+   * earlier, as an ordinary ask does. */
+  queued?: (() => boolean) | undefined;
 };
 
 /** Watches this window's Outbox for the entry of one kept event while the
@@ -837,10 +845,43 @@ export type NewAskResult =
   | { status: "settled" }
   | { status: "held" }
   | {
-      status: "sent";
+      /** `sent` went out at once; `queued` waits in the chat's follow-up
+       * queue and is sent when the queue publishes it. */
+      status: "sent" | "queued";
       channelId: string;
       delivery: () => Promise<QuestionOutcome>;
     };
+
+const QUEUED_ELSEWHERE =
+  "This question is already waiting in a follow-up queue in a window that is still open, so it wasn’t sent again. Remove it from that queue to send it another way.";
+
+/** Takes, without waiting, the lock that says a replacement for one kept
+ * question waits in a follow-up queue, which lives in one window's memory. The
+ * platform frees it when that window goes, so a window that is gone leaves
+ * nothing queued. Undefined while another holds it; otherwise the function that
+ * lets it go. */
+function holdQueued(
+  scope: string,
+  itemId: string,
+): Promise<(() => void) | undefined> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks) return Promise.reject(new Error(NO_LOCKS));
+  return new Promise((resolve, reject) => {
+    locks
+      .request(
+        `buzz-solo-ask-queued:${scope}:${itemId}`,
+        { ifAvailable: true },
+        (lock) => {
+          if (!lock) {
+            resolve(undefined);
+            return undefined;
+          }
+          return new Promise<void>((release) => resolve(() => release()));
+        },
+      )
+      .catch(reject);
+  });
+}
 
 /** The person's Send as a new message, for a question whose release Buzz can
  * verify (see `strandedRelease`), whose event is too old to retry, and which
@@ -892,6 +933,21 @@ export async function sendStrandedAsNew(
     throw new Error(NOT_PRIVATE);
   return withKeptLock(session.scope, draftKey, async () => {
     await settleTransfers(session, draftKey);
+    // A replacement already waiting in a queue, in this window or another that
+    // is still open, is the one new message this question gets.
+    const unqueue = await holdQueued(session.scope, itemId);
+    if (!unqueue) throw new Error(QUEUED_ELSEWHERE);
+    const lease = { handedOn: false };
+    try {
+      return await replace(unqueue, lease);
+    } finally {
+      if (!lease.handedOn) unqueue();
+    }
+  });
+  async function replace(
+    unqueue: () => void,
+    lease: { handedOn: boolean },
+  ): Promise<NewAskResult> {
     const item = find();
     const held = item?.held;
     if (!item || !held) throw new Error(GONE);
@@ -966,6 +1022,9 @@ export async function sendStrandedAsNew(
     const custody: QuestionCustody = {
       keep() {
         if (!find()) throw new QuestionTakenBack();
+        // A gate that passed it no longer holds it: its handle ends, for good,
+        // before the question waits anywhere.
+        if (takenByGate && !custody.revoke()) throw new Error(TAKEN_BACK);
       },
       hold(next) {
         if (!find()) throw new QuestionTakenBack();
@@ -1023,29 +1082,107 @@ export async function sendStrandedAsNew(
         if (takenByGate && !custody.revoke()) throw new Error(TAKEN_BACK);
         return true;
       },
-      prepared(event) {
-        const now = find()?.held;
-        if (!now) throw new QuestionTakenBack();
-        // Read under the lock: an event already recorded for this question is
-        // the one delivery it gets. Never a second one.
-        if (now.transfer) throw new Error(ON_ITS_WAY);
-        const at = Date.now();
-        if (
-          !markTransfer(session.scope, draftKey, itemId, {
-            at,
-            eventId: event.id,
-            event,
-          })
-        )
-          throw new Error(TAKEN_BACK);
-        replacement = event;
-        replacementAt = at;
-      },
+      prepared: (event) => record(event),
+    };
+    /** Saves the event just made as the question's one transfer, read back,
+     * before the Outbox can save or send it. */
+    function record(event: PreparedEvent) {
+      const now = find()?.held;
+      if (!now) throw new QuestionTakenBack();
+      // Read under the lock, or while the queue holds the question: an event
+      // already recorded for it is the one delivery it gets. Never a second.
+      if (now.transfer) throw new Error(ON_ITS_WAY);
+      const at = Date.now();
+      if (
+        !markTransfer(session.scope, draftKey, itemId, {
+          at,
+          eventId: event.id,
+          event,
+        })
+      )
+        throw new Error(TAKEN_BACK);
+      replacement = event;
+      replacementAt = at;
+    }
+    /** Once the Outbox has saved the entry for the replacement: marks it
+     * saved, and takes the question out of the list. Nothing before this
+     * deletes the kept copy. */
+    async function finish(eventId: string) {
+      await savedInOutbox(session, eventId);
+      markTransfer(session.scope, draftKey, itemId, {
+        at: replacementAt,
+        eventId,
+        saved: true,
+      });
+      const gone = keepQuestions(
+        session.scope,
+        draftKey,
+        (list) => list.filter((entry) => entry.id !== itemId),
+        { durable: true },
+      );
+      // Not removed: it stays marked as saved, so nothing can send it again,
+      // and it leaves once its delivery is confirmed or gone.
+      if (!gone) settleWhenConfirmed(session, draftKey, eventId);
+    }
+    /** The follow-up queue, as the composer uses it for an ordinary Solo ask,
+     * with the question kept: it is out of the list only once the queue has
+     * published it and the Outbox has saved its entry. The queue is only in
+     * memory, so a window that closes first leaves the question kept, sent
+     * nowhere, to send again. */
+    const queue: AskQueue = (message, onSend, onRemove) => {
+      const send = followUpMessage(session, message, undefined, (event) =>
+        record({
+          id: event.id,
+          pubkey: event.pubkey,
+          created_at: event.created_at,
+          kind: event.kind,
+          content: event.content,
+          tags: event.tags.map((tag) => [...tag]),
+        }),
+      );
+      const done = () => unqueue();
+      return followUpQueue(session).submit(
+        {
+          ...message,
+          memoryOnly: true,
+          beforeRelease: send.beforeRelease,
+          ready: send.ready,
+          // Published only while the question is still kept: put back in a
+          // draft, or discarded, from another window, it is not sent.
+          publish: (recovery) => {
+            if (!find()?.held) {
+              done();
+              throw new SendCancelled(
+                "This question was put back in a draft or discarded, so it wasn’t sent.",
+              );
+            }
+            return send.publish(recovery);
+          },
+          onSend: (id) => {
+            onSend(id);
+            // Out of the list only once the Outbox has saved the entry. If
+            // that can't be confirmed it stays kept, recorded, for Retry this
+            // delivery, which queues that same event.
+            void withKeptLock(session.scope, draftKey, () => finish(id))
+              .catch(() => {})
+              .finally(done);
+          },
+          // Taken out of the queue unsent: the question stays kept, as it
+          // was, to send again, put back or discard.
+          onRemove: (why) => {
+            done();
+            onRemove(why);
+          },
+        },
+        true,
+      );
     };
     // The gates as they are now, read once, after the last await.
     const sendGates = source.gates();
     const unable = legacySoloGate(sendGates, source.pluginName);
     if (unable) throw new Error(unable);
+    // The person's setting, read now, after the last await.
+    const useQueue = source.queued?.() === true;
     const agent = kept.held?.agent ?? named.agent;
     let asked: ReturnType<typeof askInSolo>;
     try {
@@ -1061,7 +1198,7 @@ export async function sendStrandedAsNew(
           ...(fields.picks[agent] ? { pick: fields.picks[agent] } : {}),
         },
         soloGates(sendGates, session, source.pluginName),
-        undefined,
+        useQueue ? queue : undefined,
         custody,
         destinationNow,
         // Never a new chat: this question belongs to the one it names.
@@ -1078,32 +1215,27 @@ export async function sendStrandedAsNew(
       throw error;
     }
     if (takenByGate) return { status: "held" } as const;
+    // Waiting in the chat's follow-up queue behind earlier work: still kept,
+    // and the queue holds the window's claim on it until it is published.
+    if (asked.queued) {
+      lease.handedOn = true;
+      return {
+        status: "queued",
+        channelId: asked.channelId,
+        delivery: asked.delivery,
+      } as const;
+    }
     // No gate took it: it went out. It leaves the list only once the Outbox
     // has saved its entry, so a window that closes before then, or another
     // that asks, finds that one delivery recorded on the question.
     if (!replacement) throw new Error(UNCONFIRMED);
-    const eventId = replacement.id;
-    await savedInOutbox(session, eventId);
-    markTransfer(session.scope, draftKey, itemId, {
-      at: replacementAt,
-      eventId,
-      saved: true,
-    });
-    const gone = keepQuestions(
-      session.scope,
-      draftKey,
-      (list) => list.filter((entry) => entry.id !== itemId),
-      { durable: true },
-    );
-    // Not removed: it stays marked as saved, so nothing can send it again, and
-    // it leaves once its delivery is confirmed or gone.
-    if (!gone) settleWhenConfirmed(session, draftKey, eventId);
+    await finish(replacement.id);
     return {
       status: "sent",
       channelId: asked.channelId,
       delivery: asked.delivery,
     } as const;
-  });
+  }
 }
 
 const byKey = (a: { key: string }, b: { key: string }) =>
