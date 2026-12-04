@@ -321,7 +321,10 @@ export class DiscoveryState {
    * it, or a removal. */
   revoke(id: string) {
     this.deny(id);
-    if (this.denied.has(id)) this.revokedIds.add(id);
+    if (this.denied.has(id)) {
+      this.revokedIds.add(id);
+      this.cached.delete(id);
+    }
   }
   /** The relay ended the viewer's access to this channel itself: it denied a
    * read of the channel, or its roster dropped the viewer. That settles the

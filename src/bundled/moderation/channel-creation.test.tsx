@@ -3,7 +3,12 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { communityRequest } from "../../features/communities/api";
 import { readPublicRelayInfo } from "../../features/communities/community-icon";
-import { saveChannelCreation, useChannelCreation } from "./channel-creation";
+import {
+  saveChannelCreation,
+  useChannelCreation,
+  useSharedChannelCreation,
+} from "./channel-creation";
+import type { CommunityMembership, MembershipSnapshot } from "./membership";
 
 vi.mock("../../features/communities/api", () => ({
   communityRequest: vi.fn(),
@@ -14,6 +19,61 @@ vi.mock("../../features/communities/community-icon", () => ({
 
 const readInfo = vi.mocked(readPublicRelayInfo);
 const settings = vi.mocked(communityRequest);
+
+it("offers shared creation while a restricted community's roster is unavailable", async () => {
+  readInfo.mockResolvedValue({ channel_creation: "maintainers" });
+  const roster: MembershipSnapshot = {
+    status: "ready",
+    members: null,
+    refreshing: false,
+  };
+  const membership = {
+    snapshot: () => roster,
+    subscribe: () => () => true,
+    ensure: vi.fn(() => () => {}),
+    refresh: vi.fn(async () => {}),
+    dispose: vi.fn(),
+  } satisfies CommunityMembership;
+  const { result } = renderHook(() =>
+    useSharedChannelCreation("missing-roster.example", membership),
+  );
+  await act(async () => {});
+  expect(membership.ensure).toHaveBeenCalled();
+  expect(result.current.allowed).toBe(true);
+});
+
+it("loads a roster only while shared creation depends on the viewer's role", async () => {
+  vi.useFakeTimers();
+  readInfo
+    .mockResolvedValueOnce({ channel_creation: "members" })
+    .mockResolvedValueOnce({ channel_creation: "maintainers" })
+    .mockResolvedValueOnce({ channel_creation: "members" });
+  const release = vi.fn();
+  const roster: MembershipSnapshot = {
+    status: "ready",
+    members: [{ pubkey: "a".repeat(64), role: "owner", grants: [] }],
+    refreshing: false,
+  };
+  const membership = {
+    snapshot: () => roster,
+    subscribe: () => () => true,
+    ensure: vi.fn(() => release),
+    refresh: vi.fn(async () => {}),
+    dispose: vi.fn(),
+  } satisfies CommunityMembership;
+  const { result } = renderHook(() =>
+    useSharedChannelCreation("conditional-roster.example", membership),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(result.current.allowed).toBe(true);
+  expect(membership.ensure).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000));
+  expect(result.current.allowed).toBe(false);
+  expect(membership.ensure).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000));
+  expect(result.current.allowed).toBe(true);
+  expect(release).toHaveBeenCalledTimes(1);
+});
 
 afterEach(() => {
   cleanup();

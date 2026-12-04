@@ -4,11 +4,11 @@ import { createCommunityMembership, canManageMembership } from "./membership";
 
 const relayKey = "f".repeat(64);
 const viewer = "a".repeat(64);
-const roster = (role: "owner" | "admin" | "member") => ({
+const roster = (role: "owner" | "admin" | "member", created_at = 1) => ({
   id: role.padEnd(64, "0"),
   kind: 13534,
   pubkey: relayKey,
-  created_at: 1,
+  created_at,
   content: "",
   sig: "",
   tags: [["member", viewer, role]],
@@ -138,30 +138,43 @@ it("restores the live listener when reacquired during the initial read", async (
   membership.dispose();
 });
 
-it("refreshes on authoritative live roster changes and releases the listener", async () => {
-  const { membership, live, role, read } = setup("member");
+it("applies authoritative live rosters without refetching", async () => {
+  const { membership, live, read } = setup("member");
   const release = membership.ensure();
-  await vi.waitFor(() => expect(membership.snapshot().refreshing).toBe(false));
-  role("admin");
+  await vi.waitFor(() => expect(membership.snapshot().status).toBe("ready"));
   for (const listener of live)
-    listener({ events: [{ ...roster("admin"), pubkey: viewer }] });
+    listener({ events: [{ ...roster("admin", 3), pubkey: viewer }] });
+  expect(membership.snapshot().role).toBe("member");
+  for (const listener of live) listener({ events: [roster("admin", 2)] });
+  expect(membership.snapshot().role).toBe("admin");
   expect(read).toHaveBeenCalledTimes(1);
-  for (const listener of live) listener({ events: [roster("admin")] });
-  await vi.waitFor(() => expect(membership.snapshot().role).toBe("admin"));
-  expect(read).toHaveBeenCalledTimes(2);
   release();
   expect(live.size).toBe(0);
   membership.dispose();
 });
 
-it("refreshes membership changes replayed after reconnect", async () => {
-  const { membership, replay, role, read } = setup("member");
+it("applies newer roster replay without allowing old reads or replays to restore a grant", async () => {
+  const { membership, replay, read } = setup("admin");
+  let finishRead: (events: ReturnType<typeof roster>[]) => void = () => {};
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishRead = resolve;
+      }),
+  );
   const release = membership.ensure();
-  await vi.waitFor(() => expect(membership.snapshot().status).toBe("ready"));
-  role("admin");
-  for (const listener of replay) listener({ events: [roster("admin")] });
-  await vi.waitFor(() => expect(membership.snapshot().role).toBe("admin"));
-  expect(read).toHaveBeenCalledTimes(2);
+  for (const listener of replay) {
+    listener({ events: [roster("member", 3)] });
+    listener({ events: [roster("admin", 2), roster("member", 3)] });
+  }
+  finishRead([roster("admin")]);
+  await Promise.resolve();
+  expect(membership.snapshot()).toMatchObject({
+    status: "ready",
+    role: "member",
+    refreshing: false,
+  });
+  expect(read).toHaveBeenCalledTimes(1);
   release();
   expect(replay.size).toBe(0);
   membership.dispose();

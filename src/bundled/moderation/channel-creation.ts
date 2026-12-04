@@ -128,16 +128,17 @@ export function useSharedChannelCreation(
   membership: CommunityMembership | undefined,
 ): { allowed: boolean; reason?: string } {
   const { policy } = useChannelCreation(community);
-  const self = useSyncExternalStore(
-    membership?.subscribe ?? subscribe,
-    () => membership?.snapshot().self,
+  const requiredMembership = policy === "maintainers" ? membership : undefined;
+  const roster = useSyncExternalStore(
+    requiredMembership?.subscribe ?? subscribe,
+    () => requiredMembership?.snapshot(),
   );
-  const ready = useSyncExternalStore(
-    membership?.subscribe ?? subscribe,
-    () => membership?.snapshot().status === "ready",
-  );
-  useEffect(() => membership?.ensure(), [membership]);
-  if (policy !== "maintainers" || !ready || maintainsCommunity(self))
+  useEffect(() => requiredMembership?.ensure(), [requiredMembership]);
+  if (
+    roster?.status !== "ready" ||
+    !roster.members ||
+    maintainsCommunity(roster.self)
+  )
     return { allowed: true };
   return {
     allowed: false,
