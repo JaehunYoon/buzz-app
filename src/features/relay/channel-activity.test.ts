@@ -81,6 +81,36 @@ it("keeps the last good projection on failure and never rolls back newer live ac
   expect(activity.last("quiet")).toBeUndefined();
 });
 
+it("never lets agents-audience coordination advance recency", async () => {
+  const agent = keypair();
+  const wire = deferredReader();
+  const activity = createChannelActivity(wire.read, vi.fn());
+  const quiet = [["audience", "agents"]];
+  activity.accept([message(agent, "alpha", "visible", 50)]);
+  activity.accept([message(agent, "alpha", "coordination", 90, quiet)]);
+  expect(activity.last("alpha")).toBe(50);
+
+  const empty = activity.refresh(["alpha", "empty"]);
+  await flush();
+  take(wire.pending).resolve([message(agent, "alpha", "visible", 50)]);
+  await empty;
+  activity.accept([message(agent, "empty", "coordination", 110, quiet)]);
+
+  const refresh = activity.refresh(["alpha", "empty", "fresh"]);
+  await flush();
+  take(wire.pending).resolve([
+    message(agent, "alpha", "coordination", 95, quiet),
+    message(agent, "empty", "coordination", 110, quiet),
+    message(agent, "fresh", "coordination", 70, quiet),
+  ]);
+  await refresh;
+  expect(activity.last("alpha")).toBe(50);
+  expect(activity.known("empty")).toBe(true);
+  expect(activity.last("empty")).toBeUndefined();
+  // With nothing known yet, the newest read event still places the channel.
+  expect(activity.last("fresh")).toBe(70);
+});
+
 it("authoritative absence clears unchanged recency but cache clear rejects late settlement", async () => {
   const peer = keypair();
   const wire = deferredReader();

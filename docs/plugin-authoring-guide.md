@@ -82,12 +82,12 @@ Each line is the main call. Read the types for every field.
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
-| `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink`, `registerLinkPreview` (a link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
+| `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, header? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
+| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
-| `notifications` | OS notifications | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })` |
+| `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive attention count; competing external owners leave the host dot in place. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
@@ -95,6 +95,34 @@ Each line is the main call. Read the types for every field.
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
 | `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`, and `Menu` (newer hosts: check `ui.Menu`). `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. Fall back to plain elements when missing. |
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
+
+One eligible plugin owner can replace the macOS Dock unread dot with a positive,
+bounded attention count. Host-shipped plugins take precedence. If none contribute,
+exactly one external plugin must contribute for its badges to be eligible.
+The lowest finite `order` wins across eligible badges, including badges from
+different host-shipped plugins. The contribution key breaks ties.
+Buzz displays `1` through `99` directly and shows `99+` for larger counts.
+When there is no positive plugin count, Buzz shows the ordinary dot for unread
+activity. The host owns permission, validation, ordered native writes,
+notification gates, and teardown. The host calls
+`count(allows)` after subscribing, when the plugin signals a change, and when
+notification gates change. Counts are scoped to the current viewer and selected
+community session, so Buzz also re-asks on viewer, community-session, relay
+readiness, and channel-access changes. Derive the count from current accessible
+session state, and apply `allows(target)` to each conversation before aggregating.
+The plugin owns and documents what its number means. Windows, Linux, and browsers
+accept the contribution but show no shell badge.
+
+Declare `notifications` in your plugin's `inject` list. In `apply`, check for
+`dockBadge` before registering your contribution. Older versions of Buzz can
+provide `notifications` without `dockBadge`, so the plugin should skip just the
+badge registration and continue its other setup.
+
+```ts
+if (typeof ctx.notifications?.dockBadge === "function") {
+  ctx.notifications.dockBadge({ id: "attention", count, subscribe });
+}
+```
 
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
@@ -157,6 +185,19 @@ reader, reporting each change. Without that control a floating aside stays
 closed. `onAsideFloatingChange` tells you whether it floats, for example to
 close it after a pick. Messages under the overlay are not marked read.
 
+Check `ctx.conversation.workspaceSlots?.replyHold === true` before passing
+`replyHold` to `ui.Workspace`. Use it while your page confirms that `target` is
+still the right destination, for example after opening from a saved copy. The
+workspace shows as usual and its composers take typing, but nothing in it
+sends until you clear the hold: no messages, no Send to channel and no typing
+indicator. Files and voice notes also wait for the release. Clear it once you confirm the target, with the
+confirmed `target` in the same render if it changed. Text typed in the main
+composer while held belongs to the workspace `id`, not to a conversation. On
+release, the host adds it to the confirmed target's draft, after any saved
+text. If you never release, it stays with that `id` only, so give each task
+or page its own `id`. On an older host, wait to mount the workspace until you
+confirm the target.
+
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 
 A contributed page can opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged.
@@ -215,6 +256,25 @@ host commits the audio at each pause and at the end. `status()` reports
 `ready`, `checking`, `unconfirmed` or `needs-setup`, and `Settings` is its
 sign-in or setup UI.
 
+## Add custom emoji without replacing an entry
+
+After the user confirms the name and image, check
+`session.emoji.addSupportsNoReplace === true` before calling
+`session.emoji.add(name, uploadedUrl, { replace: false })`. Older hosts omit
+the capability marker. Keep the add action unavailable on those hosts when
+replacement would be unsafe.
+
+The call uses the normal custom emoji upload and write permissions. It returns
+the normalized shortcode after the host receives publication acknowledgment.
+If the viewer's latest known set already contains that name, the call rejects
+with `code: "emoji_name_taken"` before signing. Other write errors can leave the
+outcome unconfirmed. Check the catalog before offering a retry.
+
+This guard applies to the viewer's own set in the current session. Checks for
+built-in and other members' names are advisory. Concurrent writers in other
+sessions or devices can still race. The ordinary two-argument `add` retains
+its existing replacement behavior.
+
 ## Migration writes
 
 Check `ctx.relay.snapshot().session.supportsMigrationWrites === true` before
@@ -270,6 +330,11 @@ Other grants (`mcp`, `managedFiles`, `publicImages`, `publicPages`, `agentHooks`
 - Use the `ui` controls for buttons, fields, switches, dialogs and action menus. Use `className="ui-card"` for a card, `var(--space-panel-inset)` and `var(--space-2)` for spacing, and inline styles for layout. Plain `h1`–`h3`, `p` and `button` get host styling.
 - Use host color tokens (`var(--...)`) so light and dark themes both work. Rely only on the `core` roles in `src/shared/design-system/tokens/registry.ts`; other custom properties, classes and `data-*` attributes are internal.
 - Avoid fixed widths; pages can be narrow.
+- A page's `badge` can opt its sidebar label into the unread-channel weight by
+  rendering `data-navigation-unread="true"` on an element. Remove the marker,
+  set it to `"false"`, or render nothing when read to restore the normal weight.
+  A count alone does not imply unread state. This changes only the sidebar
+  label's weight, not selected-row colors or badges on other surfaces.
 - The legacy `buzz.relay-notes/notes` page uses the host's Notes icon even when installed as an external plugin.
 - A canonical plugin page link can open beside a conversation if the named
   plugin registers a matching panel with `addressable: true`. Links fall back
@@ -296,6 +361,13 @@ Buzz's own sidebar row (`label`, `icon?`, `trailing?`, `destination`). Use
 dragged files like every other row. Draw anything else your own way with host
 tokens. A card is as tall as its body up to a limit, and a taller body
 scrolls inside the card.
+
+`header: false` draws no title row, so the body is the whole card. Such a
+card can't be collapsed and takes no `actions`; its `title` still names it to
+assistive technology and in the drag preview, and it is dragged by its body;
+a press in a text field, select or editable text edits it instead.
+It has no menu, so the keyboard can move its neighbours past it but not the
+card itself. An older host ignores `header` and draws the title row.
 
 `register` is a shorthand for a card whose body lists `rows` with `Row`.
 

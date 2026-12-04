@@ -680,7 +680,7 @@ const extensions: ConversationExtensions = {
 };
 
 it.each(["picker", "completion"])(
-  "offers selected recipients through %s and validates removed mentions on first send",
+  "offers selected recipients through %s and sends removed ones as references",
   async (path) => {
     const t = setup();
     const owner = t.create();
@@ -740,25 +740,14 @@ it.each(["picker", "completion"])(
     await t.user.keyboard("{Escape}");
     expect(composer()).toHaveTextContent("@Zoe");
     expect(t.openDirectMessage).not.toHaveBeenCalled();
-    await t.user.click(send());
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "no longer a channel member",
-    );
-    expect(t.publish).not.toHaveBeenCalled();
-    expect(composer()).toHaveTextContent("@Zoe");
-    await t.user.clear(composer());
-    const last = await choices();
-    await t.user.click(
-      last.getByRole(choiceRole, {
-        name: /^Avery/,
-      }),
-    );
+    // Someone no longer in To is outside the DM: a reference, as in a DM.
     await t.user.click(send());
     await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
     const sent = t.publish.mock.calls[0]?.[0];
-    expect(sent?.content).toBe("@Avery");
-    expect(sent?.tags.filter(([name]) => name === "p")).toEqual([
-      ["p", other.pubkey],
+    expect(sent?.content).toMatch(/^@Zoe/);
+    expect(sent?.tags.filter(([name]) => name === "p")).toEqual([]);
+    expect(sent?.tags.filter(([name]) => name === "mention")).toEqual([
+      ["mention", another.pubkey],
     ]);
   },
 );

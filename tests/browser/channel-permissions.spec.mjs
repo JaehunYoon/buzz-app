@@ -7,7 +7,7 @@ test.use({
   productionBroker: true,
   channelLifecycle: true,
   lifecycleRole: "guest",
-  channelWriteKinds: [9, 9007, 40100],
+  channelWriteKinds: [9, 9007, 40010, 40100],
   historyCounts: { alpha: 1, beta: 1 },
   // Follow taps need the complete read-state snapshot (NIP-RS startup gate).
   readState: true,
@@ -86,6 +86,16 @@ async function readPermalink(page, app, messageId, joined = false) {
     await expect(followAction).toHaveCount(0);
   }
   await page.keyboard.press("Escape");
+  if (!joined) {
+    await page
+      .getByRole("button", { name: "Channel actions", exact: true })
+      .click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "View pinned messages", exact: true }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+  }
 }
 
 function expectNotJoined(app) {

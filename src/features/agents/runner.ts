@@ -1,3 +1,4 @@
+import type { ArtifactSummaryFilter } from "../relay/artifact-summaries";
 import { interestPaused } from "./attention";
 import {
   hasInvocationIntent,
@@ -809,6 +810,7 @@ export type RunnerHost = {
         | "release"
         | "publish"
         | "query"
+        | "artifactSummaries"
         | "effectiveEdit"
         | "searchProfiles"
         | "upload"
@@ -3941,6 +3943,7 @@ export class AgentRunners {
             trigger,
             trigger.slug.replace(/^watch\//, ""),
             delivery.current,
+            { includeReview: !type.conversationAddsAttention },
           );
           if (text !== undefined) job.work?.requestText(text);
           return text;
@@ -4185,6 +4188,19 @@ export class AgentRunners {
           lifetime.throwIfAborted();
           return this.require().query(agent, filters);
         },
+        artifactSummaries: async (
+          filter: ArtifactSummaryFilter,
+          signal: AbortSignal,
+        ) => {
+          const active = AbortSignal.any([signal, lifetime]);
+          active.throwIfAborted();
+          const native = this.require();
+          if (!native.artifactSummaries)
+            throw new Error("Artifact summaries are unavailable.");
+          const summaries = await native.artifactSummaries(agent, filter);
+          active.throwIfAborted();
+          return summaries;
+        },
         effectiveEdit: async (id: string, channel: string) => {
           lifetime.throwIfAborted();
           return this.require().effectiveEdit(agent, id, channel);
@@ -4281,6 +4297,21 @@ export class AgentRunners {
           workspaces: {
             list: (signal?: AbortSignal) =>
               workspaces.list(
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            conversations: (
+              workspace: string,
+              includeArchived: boolean,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.conversations(
+                workspace,
+                includeArchived,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            locate: (channel: string, signal?: AbortSignal) =>
+              workspaces.locate(
+                channel,
                 AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
               ),
             defaults: (

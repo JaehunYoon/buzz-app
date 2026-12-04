@@ -108,11 +108,11 @@ export const contentFields = (
   };
 };
 
-/** The event a turn is for, then what it asks of the agent. Its signature and
- * transport tags stay out, and so does its channel, which `<context>` names. */
+/** The event a turn is for; its content is what it asks of the agent. Its
+ * signature and transport tags stay out, and so does its channel, which
+ * `<context>` names. */
 export const eventBody = (
   event: EventData & { sig?: string },
-  request: string,
   names?: AuthorNames,
 ) => {
   const shown = Object.fromEntries(
@@ -127,18 +127,32 @@ export const eventBody = (
           : value,
       ]),
   ) as EventData;
-  return `${quoted(withNames(shown, names))}\nRequest: ${quoted(request)}`;
+  return quoted(withNames(shown, names));
 };
 
 /** Who sent the event in an `eventBody`, and its request; undefined for any
- * other text. */
+ * other text. Older sessions follow the event with a `Request:` line, and
+ * older still escape a record that names its `author` and `npub`. */
 export function readEventBody(body: string) {
-  const match = /^(\{[^\n]*\})\nRequest: ("[^\n]*")$/.exec(body);
-  if (!match?.[1] || !match[2]) return undefined;
+  const match = /^(\{[^\n]*\})(?:\nRequest: ("[^\n]*"))?$/.exec(body);
+  if (!match?.[1]) return undefined;
   try {
-    const event: unknown = JSON.parse(match[1]);
-    const request: unknown = JSON.parse(match[2]);
-    const pubkey = (event as { pubkey?: unknown } | null)?.pubkey;
+    const event = JSON.parse(match[1]) as {
+      pubkey?: unknown;
+      kind?: unknown;
+      content?: unknown;
+      author?: unknown;
+      npub?: unknown;
+    } | null;
+    // An `author` or `npub` marks an escaped record from before exact records.
+    const request: unknown =
+      match[2] === undefined
+        ? typeof event?.kind === "number" &&
+          event.author === undefined &&
+          event.npub === undefined &&
+          event.content
+        : JSON.parse(match[2]);
+    const pubkey = event?.pubkey;
     return typeof pubkey === "string" && typeof request === "string"
       ? { pubkey, request }
       : undefined;

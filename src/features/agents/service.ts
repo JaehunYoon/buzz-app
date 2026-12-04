@@ -1,3 +1,4 @@
+import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -122,6 +123,11 @@ import {
 } from "./settings-proposal";
 import { nativeRelayInfo } from "../relay/native";
 import { AgentRunners, type Connection, TIMEOUT_LIMIT_MS } from "./runner";
+import {
+  workspaceLookups,
+  type WorkspaceInventory,
+  type WorkspaceSummary,
+} from "./workspace-lookup";
 import { CoreMemoryCache } from "./core-memory-cache";
 import {
   createAgentHooks,
@@ -683,6 +689,15 @@ export type Workspaces = Readonly<{
   list(
     signal: AbortSignal,
   ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+  conversations(
+    workspace: string,
+    includeArchived: boolean,
+    signal: AbortSignal,
+  ): Promise<WorkspaceInventory>;
+  locate(
+    channel: string,
+    signal: AbortSignal,
+  ): Promise<WorkspaceSummary | null>;
   /** As New chat for a Solo chat with `members`, or New channel. */
   defaults(
     workspace: string,
@@ -754,6 +769,7 @@ export type AgentHandle = Readonly<{
     options?: PublishOptions,
   ): Promise<RelayEvent>;
   /** Reads the community as the agent, seeing only what it may see. */
+  artifactSummaries?: ArtifactSummaryReader;
   query(filters: readonly object[]): Promise<RelayEvent[]>;
   effectiveEdit(id: string, channel: string): Promise<RelayEvent>;
   /** Finds profiles by `name` or `display_name`, as the agent, best match
@@ -794,6 +810,15 @@ export type AgentHandle = Readonly<{
     list(
       signal?: AbortSignal,
     ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+    conversations(
+      workspace: string,
+      includeArchived: boolean,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceInventory>;
+    locate(
+      channel: string,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceSummary | null>;
     defaults(
       workspace: string,
       chat: WorkspaceChat,
@@ -1199,6 +1224,8 @@ export type AgentType<Config = unknown> = {
   /** Checks Delivery.current() and signal after waits, immediately before each
    * prompt/steer handoff, then calls Delivery.accepted() at that handoff. */
   readonly supportsGuardedWake?: true;
+  /** Adds the current Attention review when building a conversation turn. */
+  conversationAddsAttention?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -3566,7 +3593,7 @@ export class AgentsService extends Service implements Agents {
                 "The requesting agent's community is no longer connected",
               );
           };
-          const list = async (signal: AbortSignal) => {
+          const readFiling = async (signal: AbortSignal) => {
             check(signal);
             if (!binding.session.snapshotRead || !binding.session.relayAuthor)
               throw new Error("Workspace authority is unavailable");
@@ -3580,10 +3607,30 @@ export class AgentsService extends Service implements Agents {
               !preferences.writable
             )
               throw new Error(state.error ?? "Workspaces are unavailable");
-            return (state.data?.sections ?? []).map(({ id, name }) => ({
+            return state.data ?? { sections: [], assignments: {} };
+          };
+          const list = async (signal: AbortSignal) =>
+            (await readFiling(signal)).sections.map(({ id, name }) => ({
               id,
               name,
             }));
+          const lookup = async (signal: AbortSignal) => {
+            const authority = binding.session.relayAuthor;
+            if (!native || !authority)
+              throw new Error("Workspace authority is unavailable");
+            const filing = await readFiling(signal);
+            return workspaceLookups(
+              filing,
+              agent.pubkey,
+              binding.viewer,
+              authority,
+              async (filters) => {
+                check(signal);
+                const events = await native.query(agent, filters);
+                check(signal);
+                return events;
+              },
+            );
           };
           const known = async (workspace: string, signal: AbortSignal) => {
             if (!(await list(signal)).some(({ id }) => id === workspace))
@@ -3633,10 +3680,17 @@ export class AgentsService extends Service implements Agents {
                 regionLabels(channelIdentity(metadata).labels).length > 0,
             };
           };
-          return { check, list, known, conversation };
+          return { check, list, known, conversation, lookup };
         };
         return {
           list: async (signal: AbortSignal) => operation().list(signal),
+          conversations: async (workspace, includeArchived, signal) =>
+            (await operation().lookup(signal)).conversations(
+              workspace,
+              includeArchived,
+            ),
+          locate: async (channel, signal) =>
+            (await operation().lookup(signal)).locate(channel),
           defaults: async (workspace, chat, signal) => {
             const { binding, check, known } = operation();
             await known(workspace, signal);
@@ -4852,6 +4906,7 @@ export class AgentsService extends Service implements Agents {
             signal,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             check: () => {
               handle.attention.enabled();
               if (reads().connection !== source.connection)
@@ -4876,7 +4931,8 @@ export class AgentsService extends Service implements Agents {
                 options.cwd === undefined ? undefined : { cwd: options.cwd },
               );
             },
-            memories: (slug) => reads().memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              reads().memoryListing(signal, slug, strong),
           });
           return (message) =>
             respond(
@@ -5428,6 +5484,7 @@ export class AgentsService extends Service implements Agents {
             check,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             // Where the agent's type reads them outside its turns, if it can.
             read: async (path) => {
               const current = this.agent(key);
@@ -5444,7 +5501,8 @@ export class AgentsService extends Service implements Agents {
                 );
               return bytes;
             },
-            memories: (slug) => source.memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              source.memoryListing(signal, slug, strong),
           });
           return (message) => {
             check();

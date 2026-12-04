@@ -2,6 +2,38 @@
 @import "./tab-drag.css";
 
 @layer components {
+  /* DropLine: one landing line for every list, card and tab drag. */
+  .buzz-drop-line {
+    position: absolute;
+    z-index: 1;
+    border-radius: var(--radius-pill);
+    background: var(--border-drop-line);
+    pointer-events: none;
+  }
+  .buzz-drop-line[data-orientation="horizontal"] {
+    inset-inline: var(--space-2);
+    height: var(--size-drop-line);
+  }
+  .buzz-drop-line[data-orientation="horizontal"][data-edge="before"] {
+    top: 0;
+    transform: translateY(-50%);
+  }
+  .buzz-drop-line[data-orientation="horizontal"][data-edge="after"] {
+    bottom: 0;
+    transform: translateY(50%);
+  }
+  .buzz-drop-line[data-orientation="vertical"] {
+    inset-block: var(--space-2);
+    width: var(--size-drop-line);
+  }
+  .buzz-drop-line[data-orientation="vertical"][data-edge="before"] {
+    inset-inline-start: 0;
+    transform: translateX(-50%);
+  }
+  .buzz-drop-line[data-orientation="vertical"][data-edge="after"] {
+    inset-inline-end: 0;
+    transform: translateX(50%);
+  }
   .buzz-loading-region {
     position: relative;
     min-width: 0;
@@ -382,7 +414,8 @@
         [data-icon-variant="chrome"],
         [data-icon-variant="avatar"],
         [data-icon-variant="media"],
-        [data-icon-variant="bare"]
+        [data-icon-variant="bare"],
+        [data-icon-variant="glyph"]
       ) {
       background: var(--interaction-hover);
     }
@@ -415,7 +448,8 @@
     [data-icon-variant="chrome"],
     [data-icon-variant="avatar"],
     [data-icon-variant="media"],
-    [data-icon-variant="bare"]
+    [data-icon-variant="bare"],
+    [data-icon-variant="glyph"]
   ) {
     background: var(--interaction-pressed);
   }
@@ -698,6 +732,26 @@
     height: var(--space-5);
   }
 
+  /* Glyph controls never fill: the icon carries the state, quiet at rest and
+     full strength on hover, press or keyboard focus. For actions inside a row
+     that has its own hover, so the two hovers don't stack. */
+  .buzz-button[data-icon-variant="glyph"] {
+    background: transparent;
+    color: var(--text-quiet-control);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .buzz-button[data-icon-variant="glyph"]:hover:not([data-disabled]) {
+      color: var(--text-standard);
+    }
+  }
+  .buzz-button[data-icon-variant="glyph"]:is(
+    :active,
+    :focus-visible,
+    [aria-expanded="true"]
+  ):not([data-disabled]) {
+    color: var(--text-standard);
+  }
+
   /* Buzz's existing composer and workspace treatments remain explicit. */
   .buzz-button[data-icon-variant="tint"] {
     background: var(--affordance-accent);
@@ -830,6 +884,7 @@
     overflow-y: auto;
     gap: var(--space-1);
     @apply floating-surface;
+    box-shadow: var(--shadow-popover);
     padding: var(--space-4);
     pointer-events: none;
     transform-origin: var(--transform-origin);
@@ -841,6 +896,23 @@
   .buzz-preview-card[data-destination],
   .buzz-preview-card[data-interactive] {
     pointer-events: auto;
+  }
+
+  /* A tip about a control reads like a Tooltip, a step larger so a sentence
+     stays easy to read; its text and controls take the prominent fill's
+     foreground. */
+  .buzz-preview-card[data-tone="inverse"] {
+    @apply text-body-sm;
+    --text-standard: var(--text-on-prominent);
+    display: block;
+    max-width: min(24rem, calc(100vw - 2rem), var(--available-width, 100vw));
+    border: 0;
+    border-radius: calc((1lh + 2 * var(--space-1)) / 2);
+    padding: var(--space-1) var(--space-3);
+    backdrop-filter: none;
+    background: var(--affordance-prominent);
+    color: var(--text-on-prominent);
+    box-shadow: var(--shadow-sm);
   }
 
   .buzz-preview-card[data-destination] {
@@ -939,6 +1011,14 @@
   .buzz-avatar[data-fallback-surface="categorical-amber"] {
     background: var(--surface-categorical-amber);
     color: var(--text-categorical-amber);
+  }
+
+  /* Cutout artwork may reveal its host surface; loading and error fallbacks
+     keep the normal avatar fill so initials remain legible. */
+  .buzz-avatar[data-artwork-surface="transparent"]:not(
+    :has([data-avatar-fallback])
+  ) {
+    background: transparent;
   }
 
   /* Matches reply-stack artwork inside its 24px slot and 1.5px ring. */
@@ -2062,7 +2142,14 @@
           overflow: visible;
         }
 
-        &.navigation-section-heading-actions > *,
+        &.navigation-section-heading-actions
+          > :is(
+            button,
+            a,
+            .buzz-button,
+            .buzz-split-button,
+            .navigation-section-heading-buttons
+          ),
         &.navigation-section-heading-buttons {
           pointer-events: auto;
         }
@@ -2294,7 +2381,7 @@
   }
   /* Let pointer travel settle before restoring the selected task's surface. */
   @media (prefers-reduced-motion: no-preference) {
-    :where(html:not([data-keyboard-navigation]) .buzz-sidebar-navigation)
+    :where(.buzz-sidebar-navigation)
       .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
         :has(> .navigation-card-row [aria-current="page"])
       ) {
@@ -2314,6 +2401,13 @@
         :has(> .navigation-card-row [aria-current="page"])
       ) {
       transition-delay: 0ms;
+    }
+    html[data-keyboard-navigation]
+      .buzz-sidebar-navigation
+      .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
+        :has(> .navigation-card-row [aria-current="page"])
+      ) {
+      transition: none;
     }
     .buzz-sidebar-navigation
       .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
@@ -2813,6 +2907,7 @@
     max-height: var(--available-height);
     overflow-y: auto;
     @apply floating-surface;
+    box-shadow: var(--shadow-popover);
     color: var(--text-standard);
   }
   .buzz-menu-popup[data-size="wide"] {
@@ -2915,6 +3010,7 @@
   }
   .buzz-popover-popup {
     @apply floating-surface;
+    box-shadow: var(--shadow-popover);
     --floating-inset: var(--space-3);
     width: 20rem;
     max-width: min(var(--available-width), calc(100vw - var(--space-4)));
@@ -2922,6 +3018,9 @@
     overflow-y: auto;
     padding: var(--space-3);
     color: var(--text-standard);
+  }
+  .buzz-popover-popup[data-elevation="overlay"] {
+    box-shadow: var(--shadow-overlay);
   }
   .buzz-popover-popup[data-size="compact"] {
     width: 14rem;
@@ -2956,6 +3055,9 @@
   }
   .buzz-popover-popup[data-size="wide"] {
     width: 24rem;
+  }
+  .buzz-popover-popup[data-size="fit"] {
+    width: max-content;
   }
   .buzz-popover-popup[data-padding="list"] .navigation-item {
     border-radius: var(--floating-inner-radius);
@@ -3112,6 +3214,7 @@
     max-height: var(--available-height);
     overflow-y: auto;
     @apply floating-surface;
+    box-shadow: var(--shadow-popover);
     color: var(--text-standard);
     z-index: var(--layer-popover);
     opacity: 1;
