@@ -211,7 +211,7 @@ export function retrySoloAsk(
 
 /** The chat and agent a saved Solo question names, read from the saved event
  * itself: its chat tag and its one mention. Undefined for anything else. */
-export function soloAskTarget(entry: {
+function soloAskTarget(entry: {
   event: { kind: number; tags: readonly (readonly string[])[] };
 }) {
   if (entry.event.kind !== 9) return undefined;
@@ -222,6 +222,33 @@ export function soloAskTarget(entry: {
   return chats.length === 1 && agents.length === 1 && chat && agent
     ? { chat, agent }
     : undefined;
+}
+
+/** The Retry for a held Outbox entry that is a Solo question to one of the
+ * viewer's own Solo chats, or undefined for any other held entry, which only
+ * its plugin may retry. The saved entry lost its privacy guard with the page
+ * that made it; Retry makes it again from the event's chat and agent, reads
+ * the chat as it is now, and resends the same signed event. It throws, sending
+ * nothing, when the chat has gained a reader, or lost the agent. */
+export function soloAskRetry(
+  session: Pick<RelaySession, "channels" | "channelWrites" | "viewer"> &
+    Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
+  entry: {
+    event: { id: string; kind: number; tags: readonly (readonly string[])[] };
+  },
+): (() => void) | undefined {
+  const target = soloAskTarget(entry);
+  const chat = target
+    ? session.channels.list().channels.find((item) => item.id === target.chat)
+    : undefined;
+  if (
+    !target ||
+    !chat ||
+    !eligibleSolo(chat, session.viewer) ||
+    !ownSolo(chat, session.viewer)
+  )
+    return undefined;
+  return () => retrySoloAsk(session, target.chat, target.agent, entry.event.id);
 }
 
 /** Your Solo chat with `agent` for asks from `channelId`: one you started,

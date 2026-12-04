@@ -4,7 +4,11 @@ import { useState, useSyncExternalStore } from "react";
 import type { RelayProfiler } from "../../features/relay/profiling";
 import { RelayTimings } from "./RelayTimings";
 import { PRODUCT_FEEDBACK_KIND } from "../../features/relay/product-feedback";
-import { HELD_RETRY_REFUSED, type Outbox } from "../../features/relay/outbox";
+import {
+  HELD_RETRY_REFUSED,
+  type Outbox,
+  type OutgoingEvent,
+} from "../../features/relay/outbox";
 import type { RelaySession } from "../../features/relay/session";
 import { isBatchAddition } from "../../features/channel-members/members";
 import { soloAdminSetup } from "../../features/relay/solo-admins";
@@ -26,12 +30,16 @@ export function OutboxStatus({
   profiling,
   memberAdditions,
   pins,
+  heldRetry,
 }: {
   outbox: Outbox;
   profiling: RelayProfiler;
   memberAdditions: Pick<RelaySession["memberAdditions"], "add">;
   /** Reads a pin list again after its command is refused as too old. */
   pins?: PinSource | undefined;
+  /** The Retry for a held entry that Buzz itself can make safe again, such as
+   * a Solo question; undefined for an entry only its plugin may retry. */
+  heldRetry?: ((item: OutgoingEvent) => (() => void) | undefined) | undefined;
 }) {
   const operations = useSyncExternalStore(
     outbox.subscribe,
@@ -148,9 +156,31 @@ export function OutboxStatus({
                 </span>
               )}{" "}
             {item.held &&
-              (item.delivery === "failed" || item.delivery === "unknown") && (
-                <span>{HELD_RETRY_REFUSED}</span>
-              )}{" "}
+              (item.delivery === "failed" || item.delivery === "unknown") &&
+              (() => {
+                const retryHeld = heldRetry?.(item);
+                return retryHeld ? (
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        retryHeld();
+                        setError(undefined);
+                      } catch (reason) {
+                        setError(
+                          reason instanceof Error
+                            ? reason.message
+                            : String(reason),
+                        );
+                      }
+                    }}
+                  >
+                    Retry
+                  </Button>
+                ) : (
+                  <span>{HELD_RETRY_REFUSED}</span>
+                );
+              })()}{" "}
             {refusedPinCommand(item) && (
               <RefusedPin source={pins} item={item} />
             )}{" "}

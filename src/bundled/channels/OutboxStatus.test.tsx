@@ -34,6 +34,8 @@ import {
   type PinSource,
 } from "../../features/relay/pins";
 import { OutboxStatus } from "./OutboxStatus";
+import { soloAskRetry } from "../../features/messages/solo-ask";
+import type { ChannelSummary } from "../../features/relay/contracts";
 
 afterEach(cleanup);
 const invitation = {
@@ -168,6 +170,137 @@ it("does not offer generic retry for a held send and says where to retry it", ()
   ).not.toBeInTheDocument();
   expect(screen.getByText(HELD_RETRY_REFUSED)).toBeVisible();
   expect(retry).not.toHaveBeenCalled();
+});
+
+/** A Solo question a gate released, saved in the Outbox as held and guarded,
+ * found again after the page that sent it closed: the privacy guard it had
+ * is gone with that page. */
+async function restoredSoloAsk(
+  chat: Partial<ChannelSummary> = {},
+  delivery: "unknown" | "failed" = "unknown",
+) {
+  const viewer = keypair();
+  const agent = keypair().pubkey;
+  const event = signed(viewer, {
+    kind: 9,
+    content: "Is launch still Thursday?",
+    tags: [
+      ["h", "solo-chat"],
+      ["p", agent],
+    ],
+  });
+  const storage = {
+    load: () => [{ event, signed: event, delivery, held: true, guarded: true }],
+    save: () => {},
+  } as unknown as Parameters<typeof createOutbox>[2];
+  const sign = vi.fn<RelayWriter["sign"]>(async (template) =>
+    signed(viewer, template),
+  );
+  const publish = vi.fn<RelayWriter["publish"]>(async () => {});
+  const { outbox } = createOutbox(viewer.pubkey, { sign, publish }, storage);
+  await outbox.ready();
+  const summary = {
+    id: "solo-chat",
+    name: "chat",
+    channelType: "solo",
+    creator: viewer.pubkey,
+    visibility: "private",
+    members: [viewer.pubkey, agent],
+    ...chat,
+  } as ChannelSummary;
+  const session = {
+    viewer: viewer.pubkey,
+    outbox,
+    channels: { list: () => ({ channels: [summary] }) },
+    channelWrites: { refreshMembership: async () => summary },
+  } as unknown as Parameters<typeof soloAskRetry>[0];
+  render(
+    <OutboxStatus
+      outbox={outbox}
+      profiling={createRelayProfiler()}
+      memberAdditions={{ add: vi.fn(async () => {}) }}
+      heldRetry={(item) => soloAskRetry(session, item)}
+    />,
+  );
+  fireEvent.click(screen.getByText("Outbox · 1 items"));
+  return { event, outbox, sign, publish, viewer, agent, summary };
+}
+
+it.each(["unknown", "failed"] as const)(
+  "retries a %s Solo question after a restart once, as the same signed event, from the Outbox's own Retry",
+  async (delivery) => {
+    const { event, outbox, sign, publish } = await restoredSoloAsk(
+      {},
+      delivery,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(publish).toHaveBeenCalledOnce());
+    expect(publish.mock.calls[0]?.[0].id).toBe(event.id);
+    // Never re-signed or made again: the one entry is the original.
+    expect(sign).not.toHaveBeenCalled();
+    expect(outbox.snapshot().map((item) => item.event.id)).toEqual([event.id]);
+    expect(outbox.snapshot()[0]).toMatchObject({ held: true, guarded: true });
+  },
+);
+
+it.each([
+  {
+    why: "a reader joined its chat",
+    chat: (agent: string, other: string, viewer: string) => ({
+      members: [viewer, agent, other],
+    }),
+    shown: /no longer private/,
+  },
+  {
+    why: "the agent left its chat",
+    chat: (_agent: string, other: string, viewer: string) => ({
+      members: [viewer, other],
+    }),
+    shown: /no longer private/,
+  },
+  {
+    why: "its chat was opened to everyone",
+    chat: () => ({ visibility: "open" as const }),
+    shown: /no longer private/,
+  },
+])(
+  "makes no send, and says why, when Retry is pressed after $why",
+  async ({ chat, shown }) => {
+    const { outbox, sign, publish, summary, viewer, agent } =
+      await restoredSoloAsk();
+    Object.assign(summary, chat(agent, "c".repeat(64), viewer.pubkey));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(shown);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(publish).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(outbox.snapshot()[0]).toMatchObject({
+      delivery: "unknown",
+      held: true,
+      guarded: true,
+    });
+  },
+);
+
+it("keeps refusing a plain Retry of a held Solo question, and offers it only for a Solo chat the viewer started", async () => {
+  const { outbox, publish } = await restoredSoloAsk();
+  // The same Outbox, retried the plain way: refused, and nothing changes.
+  const id = outbox.snapshot()[0]?.event.id ?? "";
+  expect(() => outbox.retry(id)).toThrow();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(publish).not.toHaveBeenCalled();
+  expect(outbox.snapshot()[0]).toMatchObject({
+    delivery: "unknown",
+    held: true,
+    guarded: true,
+  });
+  cleanup();
+  // A held message to a channel that is not a Solo chat of the viewer's is
+  // only for its plugin: no Retry, and the old guidance.
+  const other = await restoredSoloAsk({ channelType: "stream" });
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.getByText(HELD_RETRY_REFUSED)).toBeVisible();
+  expect(other.publish).not.toHaveBeenCalled();
 });
 
 it("does not show private feedback body or generic retry in the channel outbox", () => {

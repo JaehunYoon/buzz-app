@@ -20,6 +20,7 @@ import { soloSuccessor } from "../../features/channel-navigation/solo-successor"
 import { historyPanel, useConversationTabs } from "./useConversationTabs";
 import type { MessageLinkOrigin } from "../../features/messages/MessageRow";
 import { useComposerWrites } from "../../features/messages/composer-writes";
+import { soloAskRetry } from "../../features/messages/solo-ask";
 import { focusDock, useCoveredByDock } from "./useCoveredByDock";
 import tabStyles from "./ChannelTabs.module.css";
 import panelStyles from "../../features/panels/Panels.module.css";
@@ -2806,6 +2807,7 @@ function ChannelWorkspace({
               profiling={queries.profiling}
               memberAdditions={queries.memberAdditions}
               pins={queries}
+              heldRetry={(item) => soloAskRetry(queries, item)}
             />
           ) : (
             <RelayTimings profiling={queries.profiling} />

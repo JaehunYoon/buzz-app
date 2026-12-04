@@ -4007,7 +4007,12 @@ describe("a Solo ask and the composer's send gates", () => {
         ),
     );
   /** Asks Honey and lets the plugin's gate take the question. */
-  const takeAsk = async (options: { video?: boolean } = {}) => {
+  const takeAsk = async (
+    options: {
+      video?: boolean;
+      publish?: (event: RelayEvent, signal?: AbortSignal) => Promise<void>;
+    } = {},
+  ) => {
     const handoffs: SoloAskHandoff[] = [];
     let from: RelaySession | undefined;
     const readers: string[] = [];
@@ -4016,6 +4021,7 @@ describe("a Solo ask and the composer's send gates", () => {
       soloReaders: () => readers,
       soloOpened: () => opened,
       savedOutbox: true,
+      ...(options.publish ? { publish: options.publish } : {}),
       pluginName: named,
       gates: [
         gate((handoff, session) => {
@@ -4440,6 +4446,35 @@ describe("a Solo ask and the composer's send gates", () => {
     } finally {
       restore();
     }
+  });
+
+  it("shows a released question whose delivery wasn't confirmed as that same delivery, offers Retry of it, and never makes a second event", async () => {
+    let lost = true;
+    const { w, release } = await takeAsk({
+      publish: async (event) => {
+        if (event.kind === 9 && lost) throw new Error("Receipt lost");
+      },
+    });
+    const id = await release();
+    expect(await screen.findByText(/relay hasn’t confirmed it/)).toBeVisible();
+    // Not "Asked", and not taken out of the list: it is still that delivery.
+    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeDisabled();
+    lost = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/waiting for Team Notes|relay hasn’t/),
+      ).toBeNull(),
+    );
+    const posted = w.h.publish.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.kind === 9);
+    // The one event, published again.
+    expect(new Set(posted.map((event) => event.id))).toEqual(new Set([id]));
+    expect(posted.length).toBeGreaterThan(1);
   });
 
   it("puts a held question back into the draft once it has left the list for real, and never leaves it in both", async () => {
