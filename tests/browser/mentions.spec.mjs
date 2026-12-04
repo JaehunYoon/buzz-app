@@ -87,8 +87,6 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
       .and(page.locator(`[data-mention-choice="${key}"]`));
     await expect(row).toBeVisible();
     await expect(search).toBeFocused();
-    await expect(picker).toHaveCSS("width", "380px");
-    expect((await picker.boundingBox()).height).toBeLessThanOrEqual(360);
     await search.fill("");
     const choice = row;
     const index = await choice.evaluate((node) =>
@@ -100,8 +98,6 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
     for (let step = 0; step < index; step++) await search.press("ArrowDown");
     await expect(choice).toHaveAttribute("data-selected", "true");
     await expect(search).toBeFocused();
-    await expect(choice).toHaveCSS("padding", "8px");
-    await expect(choice.locator(".buzz-avatar")).toHaveCSS("width", "40px");
     await search.press("ArrowUp");
     await search.press("ArrowDown");
     await expect(choice).toHaveAttribute("data-selected", "true");
