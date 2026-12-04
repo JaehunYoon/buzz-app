@@ -150,3 +150,54 @@ it("reconciles an unconfirmed microphone transcript from the relay writer", asyn
     controller.abort();
   }
 });
+
+it("clears idle provider audio before committing speech and skips a silent final commit", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  try {
+    let buffered = 0;
+    const committed: number[] = [];
+    const speech = {
+      backend: () => "hosted",
+      subscribe: () => () => {},
+      listen(options: ListenOptions) {
+        options.onState?.("listening");
+        return {
+          clear: () => {
+            buffered = 0;
+          },
+          commit: () => {
+            committed.push(buffered);
+            buffered = 0;
+          },
+          stop: () => options.onState?.("idle"),
+          cancel() {},
+        };
+      },
+    } as unknown as Speech;
+    const transcript = startHostedHuddleTranscript(
+      speech,
+      () => ({}) as MediaStreamTrack,
+      { outbox: {} } as RelaySession,
+      "https://community.example",
+      { channelId: "design" },
+      controller.signal,
+      () => true,
+      () => true,
+      vi.fn(),
+    );
+    const input = (sample: number) => {
+      buffered += 20;
+      transcript?.input(Array(960).fill(sample));
+      vi.advanceTimersByTime(20);
+    };
+    for (let i = 0; i < 3000; i++) input(0);
+    for (let i = 0; i < 10; i++) input(0.05);
+    for (let i = 0; i < 35; i++) input(0);
+    await transcript?.finish();
+    expect(committed).toEqual([860]);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});

@@ -79,6 +79,8 @@ export type Listening = Readonly<{
   cancel(): void;
   /** Commits an utterance while a continuing call is listening. */
   commit?(): void;
+  /** Discards uncommitted audio while a continuing call is listening. */
+  clear?(): void;
 }>;
 
 /** Speech that stops producing text this long has paused: reported, and
@@ -109,6 +111,7 @@ const DELTA = "conversation.item.input_audio_transcription.delta";
 const COMPLETED = "conversation.item.input_audio_transcription.completed";
 const FAILED = "conversation.item.input_audio_transcription.failed";
 const COMMIT = JSON.stringify({ type: "input_audio_buffer.commit" });
+const CLEAR = JSON.stringify({ type: "input_audio_buffer.clear" });
 /** The provider's answer to a commit that had audio: its item. */
 const COMMITTED = "input_audio_buffer.committed";
 /** The answer to a commit with nothing new to transcribe; harmless. */
@@ -248,7 +251,8 @@ export function listenHosted(
     if (ended || ending) return;
     ending = true;
     stopMicrophone();
-    commit(stopped);
+    // The continuing call commits speech explicitly and only drains here.
+    if (!continuous) commit(stopped);
     wait(FINAL_MS, () => close(true));
     settle();
   };
@@ -380,6 +384,10 @@ export function listenHosted(
     ...(continuous && {
       commit: () => {
         if (!ending && !ended) commit(true);
+      },
+      clear: () => {
+        if (!ending && !ended && channel?.readyState === "open")
+          channel.send(CLEAR);
       },
     }),
   };

@@ -4,6 +4,7 @@ import type { RelaySession } from "../relay/session";
 import type { Listening, Speech } from "../speech/service";
 
 const sampleRate = 48_000;
+const idleClearMs = 1000;
 // Listening.stop() gives the provider one second to deliver the last transcript.
 const renewalLeadMs = 2_000;
 
@@ -38,11 +39,22 @@ export function startHostedHuddleTranscript(
   let silence = 0;
   let duration = 0;
   const flush = () => {
-    if (ready && voiced >= sampleRate * 0.12) connection?.commit?.();
+    if (ready) {
+      if (voiced >= sampleRate * 0.12) connection?.commit?.();
+      else connection?.clear?.();
+    }
     voiced = silence = duration = 0;
   };
-  const fail = (error: unknown) => {
+  // WebRTC delivers audio while idle, including silence from a muted track.
+  const idle = setInterval(() => {
+    if (ready && !voiced) connection?.clear?.();
+  }, idleClearMs);
+  const stopTimers = () => {
+    clearInterval(idle);
     clearTimeout(renewal);
+  };
+  const fail = (error: unknown) => {
+    stopTimers();
     healthy = ready = inputTrack.enabled = false;
     if (!signal.aborted) report(error);
   };
@@ -68,6 +80,7 @@ export function startHostedHuddleTranscript(
           () => {
             if (!active() || signal.aborted) return;
             renewing = true;
+            flush();
             ready = inputTrack.enabled = false;
             connection?.stop();
           },
@@ -188,7 +201,7 @@ export function startHostedHuddleTranscript(
   signal.addEventListener(
     "abort",
     () => {
-      clearTimeout(renewal);
+      stopTimers();
       inputTrack.enabled = false;
       unsubscribe();
       connection?.cancel();
@@ -209,12 +222,14 @@ export function startHostedHuddleTranscript(
       } else if (voiced) silence += frame.length;
       if (!voiced) return;
       duration += frame.length;
-      if (silence >= sampleRate * 0.65 || duration >= sampleRate * 19) flush();
+      // Leave up to one second of idle audio ahead of this utterance.
+      if (silence >= sampleRate * 0.65 || duration >= sampleRate * 18) flush();
     },
     flush,
     async finish() {
       finished = true;
-      clearTimeout(renewal);
+      stopTimers();
+      flush();
       if ((ready || renewing) && connection) {
         await new Promise<void>((resolve) => {
           stopping = resolve;
