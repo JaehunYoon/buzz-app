@@ -59,9 +59,6 @@ import {
 } from "../../../../src/shared/design-system/ui/RadioGroup";
 import { Checkbox } from "../../../../src/shared/design-system/ui/Checkbox";
 import avatarUrl from "../assets/avatar.png";
-import { PanelSwapPlaygrounds } from "./PanelSwapPlaygrounds";
-import { FlexWorkspace } from "../../../../src/shared/design-system/ui/FlexWorkspace";
-import { BentoSpecimen } from "./BentoSpecimen";
 import {
   CaretDownIcon,
   DotsThreeIcon,
@@ -2533,9 +2530,6 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
       <Checkbox size="sm" label="Compact unavailable" disabled />
     </SpecimenFrame>
   ),
-  "swap-workspace": PanelSwapPlaygrounds,
-  "flex-workspace": FlexWorkspace,
-  workspace: BentoSpecimen,
   button: ButtonSpecimen,
   "icon-button": IconButtonSpecimen,
   "split-button": SplitButtonSpecimen,

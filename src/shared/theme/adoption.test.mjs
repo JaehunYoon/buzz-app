@@ -79,7 +79,7 @@ test("production recipes and plugin examples are covered; swatches and tests are
     expect(isAdoptionSource(file)).toBe(true);
   for (const file of [
     "src/shared/design-system/styles/tokens.css",
-    "src/shared/design-system/styles/flex-workspace.css",
+    "src/shared/design-system/styles/globals.css",
     "src/example.test.ts",
   ])
     expect(isAdoptionSource(file)).toBe(false);

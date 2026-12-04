@@ -16,13 +16,7 @@ const isDocs = (path) =>
   path.includes("tests/fixtures/design-system/") ||
   path.includes("styles/design-components.css") ||
   path.includes("tokens/registry.ts") ||
-  /(?:BentoWorkspace|FlexWorkspace|MultiPanelSwapExperiment|SwapWorkspaceExperiment)\.tsx$/.test(
-    path,
-  ) ||
-  (/styles\/(?:bento|flex-workspace|multi-panel-swap|swap-workspace|globals)\.css$/.test(
-    path,
-  ) &&
-    path.includes("design-system/"));
+  (/styles\/globals\.css$/.test(path) && path.includes("design-system/"));
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {

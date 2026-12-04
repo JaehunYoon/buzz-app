@@ -1,7 +1,7 @@
 export type ComponentStatus = "core" | "proposed";
 
 /** Documentation location, independent from the source folder. */
-export type ComponentCollection = "components" | "product-ui";
+export type ComponentCollection = "components";
 
 /**
  * A Base UI part a component is built on. `name` is the export as documented;
@@ -369,55 +369,6 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
 
-  {
-    slug: "swap-workspace",
-    name: "Panel Swap",
-    purpose:
-      "Explore two-panel resizing, swapping, and tab grouping. Drag empty header space to rearrange: the panel follows the pointer, its neighbor moves after halfway, and release settles the layout. Drag a title onto another header to combine panels as tabs; a purple pill and insertion line show the destination while both panes stay in place. Release combines them in one layout update. Drag a combined tab toward an edge to separate it; a black directional cue shows the split. Edge cues also preview horizontal or vertical arrangements, applied on release. Widths and heights are remembered separately. Only movement animates; resizing and structural changes are immediate, with no timed hold or full-panel overlay.",
-    behavior:
-      "Pointer capture, live transforms, keyboard swapping, and Base UI separator semantics.",
-    variants: ["two panels"],
-    status: "proposed",
-    collection: "product-ui",
-    owner: "desktop-new Workspace",
-    source: "shared/design-system/ui/SwapWorkspaceExperiment.tsx",
-    baseUi: [
-      {
-        name: "Separator",
-        docs: "separator",
-        module: "@base-ui/react/separator",
-      },
-    ],
-    composes: ["panel", "button", "tabs"],
-  },
-  {
-    slug: "flex-workspace",
-    name: "Flex Layout",
-    purpose:
-      "Compare FlexLayout docking with the Dockview playground. Drag and resize blank panels using the library’s standard controls, with Buzz colors and rounded tabs. There are no custom drag handles or placement restrictions.",
-    behavior: "FlexLayout tabs, docking, and resizing.",
-    variants: ["native docking"],
-    status: "proposed",
-    collection: "product-ui",
-    owner: "desktop-new Workspace",
-    source: "shared/design-system/ui/FlexWorkspace.tsx",
-    baseUi: [],
-    composes: ["button"],
-  },
-  {
-    slug: "workspace",
-    name: "DocView",
-    purpose:
-      "Arrange panels with continuous resizing and purple edge-drop highlights. Navigation stays anchored at the upper left; a panel may sit below it. Only splits that leave both panels usable are offered. No presets or tab stacking.",
-    behavior: "Dockview pointer dragging and resize.",
-    variants: ["split-only"],
-    status: "proposed",
-    collection: "product-ui",
-    owner: "desktop-new Workspace",
-    source: "shared/design-system/ui/BentoWorkspace.tsx",
-    baseUi: [],
-    composes: ["panel-header"],
-  },
   {
     slug: "theme-picker",
     name: "ThemePicker",

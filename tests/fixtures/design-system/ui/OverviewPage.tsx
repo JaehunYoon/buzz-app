@@ -83,11 +83,6 @@ export function OverviewPage() {
                 "/design/design-guide",
                 "How to design, build, and contribute to the system.",
               ],
-              [
-                "Layout playgrounds",
-                "/design/components/workspace",
-                "Experimental page layouts to explore before adopting them in the app.",
-              ],
             ] as const
           ).map(([name, to, description]) => (
             <div key={name} className="flex flex-col gap-2">

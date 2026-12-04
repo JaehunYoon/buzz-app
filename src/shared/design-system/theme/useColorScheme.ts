@@ -25,11 +25,8 @@ function preferred(): ColorScheme {
  * caller an independent copy: the shell's toggle updated the shell's copy and
  * nothing else. `<html class="dark">` flipped, so anything reading the class
  * through CSS looked correct, and the defect stayed invisible until a consumer
- * needed the value in JavaScript. `DockWorkspace` is that consumer — dockview
- * takes its theme as a JS object, and it kept receiving the light one on a dark
- * page, which is the same class of bug as the vendor-white-sheet it replaced.
- * `ComponentAnatomy` had already hit this and worked around it locally by
- * observing the class with a `MutationObserver`.
+ * needed the value in JavaScript. `ComponentAnatomy` had already hit this and
+ * worked around it locally by observing the class with a `MutationObserver`.
  *
  * So the value lives in one module-level place and every caller subscribes to
  * it. Module-level state normally has to register teardown for a community

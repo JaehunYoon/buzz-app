@@ -1118,19 +1118,7 @@
   /* A panel is the default opaque reading surface over the dotted
      backdrop. A transparent border reserves its geometry; shadow-panel supplies
      the shared translucent contour and elevation above the shell. */
-  /* One set of declarations, two selectors.
-
-     A dockview group *is* a Panel — it is the movable, independently legible
-     surface on the backdrop — but dockview creates that element itself, so no
-     React component can wrap it in `<Panel>`. Adding its selector here is what
-     keeps Panel the single owner of the panel surface: restating the fill,
-     border, radius, and shadow in the workspace stylesheet would be a second
-     definition that drifts the first time one of them changes.
-
-     `:where()` keeps the vendor selector at zero specificity, so a Panel
-     variant can still override it without an escalation. */
   .panel,
-  :where(.bento-workspace .dv-groupview),
   :where([data-sidebar-cards] [data-sidebar-card]) {
     @apply interaction-panel;
     width: 100%;

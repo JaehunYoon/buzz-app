@@ -25,7 +25,7 @@ type NavItem = [label: string, to: string, children?: NavItem[]];
 type NavSection = { heading: string; items: NavItem[] };
 
 function componentNavItems(
-  collection: "components" | "product-ui",
+  collection: "components",
   parent?: string,
 ): NavItem[] {
   return COMPONENTS.filter(
@@ -72,10 +72,6 @@ const SECTIONS: NavSection[] = [
     items: [
       ["All components", "/design/components", componentNavItems("components")],
     ],
-  },
-  {
-    heading: "Layout playgrounds",
-    items: componentNavItems("product-ui"),
   },
 ];
 

@@ -51,10 +51,8 @@ const nonIconDependencies = new Set([
   "consola", // Runtime logging, not an icon catalog.
   "d3-scale", // Chart scales and ticks; marks are Buzz-rendered SVG.
   "diff", // Text line diffs for Canvas history, not an icon library.
-  "dockview-react",
   "echarts", // Chart marks; not an icon library.
   "emoji-mart",
-  "flexlayout-react",
   "gitdiff-parser", // Validates patch structure before rendering, not an icon library.
   "jsdom",
   "mdast", // Type-only module supplied by @types/mdast.

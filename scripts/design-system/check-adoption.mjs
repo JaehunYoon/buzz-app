@@ -4,14 +4,8 @@ import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import postcss from "postcss";
 
-// These styles are only used by the design viewer's layout experiments.
-const viewerStyles = new Set([
-  "bento.css",
-  "flex-workspace.css",
-  "multi-panel-swap.css",
-  "swap-workspace.css",
-  "globals.css",
-]);
+// This stylesheet is only used by the design viewer.
+const viewerStyles = new Set(["globals.css"]);
 const nativeRecipes = new Map([
   [
     "src/bundled/emoji/Emoji.module.css",
