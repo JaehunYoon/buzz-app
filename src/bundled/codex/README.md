@@ -144,9 +144,12 @@ no Buzz messages. Set `BUZZ_CODEX_TEST_MODEL` to override its model.
   connected to its ChatGPT sign-in. Protected agents and security reviews never
   get them.
 - The Activity tab shows conversation status and the latest command/output;
-  shared Agent Activity integration is deferred. Assistant text is not posted
-  automatically. Final Buzz sends finish normally, consume pending steering and
-  preserve background processes. A turn may end without posting.
+  shared Agent Activity integration is deferred. Agents ordinarily publish
+  replies through Buzz tools, and a turn may end without posting. For a typed
+  request handled by the active Huddle's Codex session in its originating
+  conversation, Buzz posts the final answer to that chat or thread if the agent
+  has not already sent a final reply. Final Buzz sends finish normally, consume
+  pending steering and preserve background processes.
 - Turns have a 29-minute deadline, RPC acknowledgements a 30-second deadline,
   and local bindings retain 200 sessions. An app-server crash fails all agents'
   current turns; the next mention reopens it.
