@@ -6387,6 +6387,9 @@ it.each(["readable", "one failed read"] as const)(
       .find((item) => item.recovery?.value === id);
     if (!persistedReceipt) throw new Error("The accepted row left no receipt");
     expect(persistedReceipt.delivery).toBe("accepted");
+    // The hold an earlier Send now saved for this row, which restore reads.
+    followUpStorage(scope).hold(id);
+    expect(localStorage.getItem(holdKey)).not.toBeNull();
     const getItem = Storage.prototype.getItem;
     let failed = false;
     const fault = vi
@@ -6442,6 +6445,11 @@ it.each(["readable", "one failed read"] as const)(
       if (failed)
         expect(alerts.join(" ")).toContain(
           "Check the conversation before choosing Send now.",
+        );
+      // A readable hold restores the row held, waiting for its own Send.
+      else
+        expect(alerts.join(" ")).toContain(
+          "Check the conversation, then Send when ready.",
         );
     } finally {
       fault.mockRestore();
