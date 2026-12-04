@@ -1,7 +1,14 @@
 import type { ContributionReader, SendGate } from "../conversation/contracts";
+import { viewRevision } from "../../shared/view-state";
 import type { RelaySession } from "../relay/session";
 import { composerToken } from "./composer-token";
-import { type KeptQuestion, keepQuestions, keptAt } from "./kept-questions";
+import {
+  heldLive,
+  type KeptQuestion,
+  keepQuestions,
+  keptAt,
+  keptViewKey,
+} from "./kept-questions";
 import { signMessageTokens } from "./message-tokens";
 import { type AskGate, soloAskBlocked, soloAskHeld } from "./solo-ask";
 
@@ -22,6 +29,10 @@ function draftKeyOf(handle: unknown) {
   }
 }
 
+const UNREADABLE =
+  "Buzz can’t read this device’s saved questions right now. Try again in a moment.";
+const EXPIRED =
+  "This question waited too long for the plugin to send it. It’s kept in the draft for you to copy or put back.";
 const GONE =
   "This question is no longer waiting to be sent. It was sent already, or taken back.";
 
@@ -34,6 +45,18 @@ const releasing = new Map<string, Promise<string>>();
  * from this account's and community's own saved questions. */
 function waiting(session: RelaySession, pluginId: string, handle: unknown) {
   const draftKey = draftKeyOf(handle);
+  // A list that can't be read, or makes no sense, is not an empty one: the
+  // question may be in it, so nothing is sent on a guess.
+  if (draftKey) {
+    const saved = viewRevision(session.scope, keptViewKey(draftKey));
+    if (saved === undefined) throw new Error(UNREADABLE);
+    if (saved !== null)
+      try {
+        JSON.parse(saved);
+      } catch {
+        throw new Error(UNREADABLE);
+      }
+  }
   const found: KeptQuestion | undefined = draftKey
     ? keptAt(session.scope, draftKey).find(
         (item) => item.held?.handle === handle,
@@ -42,6 +65,9 @@ function waiting(session: RelaySession, pluginId: string, handle: unknown) {
   if (!draftKey || !found?.held) throw new Error(GONE);
   if (found.held.gate !== pluginId)
     throw new Error("This question isn’t waiting for this plugin.");
+  // Expired, it is refused and never sent as an ordinary question: it stays
+  // kept, shown as not sent, for the person.
+  if (!heldLive(found.held)) throw new Error(EXPIRED);
   return { draftKey, item: found, held: found.held };
 }
 

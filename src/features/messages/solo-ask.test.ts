@@ -587,6 +587,7 @@ it("shows a gate a handoff, not a message, once the relay has made the chat, and
     agent: { pubkey: agent, name: "Bestie" },
     chat: kept.channelId,
     question,
+    expiresAt: expect.any(Number),
   });
   // Nothing in it is a message that `publish` could send.
   for (const field of ["text", "channelId", "recipients", "attachments"])
@@ -817,6 +818,64 @@ it.each([
     await expect(release()).resolves.toBe("event-1");
   },
 );
+
+it("refuses a question that waited more than 30 days for its plugin, sends nothing, and keeps it for the person to copy or put back", async () => {
+  const { f, release } = await takenQuestion();
+  const handoff = (keptAt(scope, draftKey)[0] as { held: { at: number } }).held;
+  const later = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(handoff.at + 30 * 24 * 60 * 60 * 1000 + 1);
+  try {
+    await expect(release()).rejects.toThrow("waited too long");
+    await expect(release()).rejects.toThrow("waited too long");
+  } finally {
+    later.mockRestore();
+  }
+  // Never downgraded to an ordinary send, and not lost.
+  expect(f.send).not.toHaveBeenCalled();
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+});
+
+it("tells a gate when its handle stops working, 30 days after it was given", async () => {
+  const f = fakeSession();
+  const hold = vi.fn<AskGateEntry["hold"]>(() => true);
+  await askInSolo(
+    f.session,
+    ask(),
+    gateOf(hold),
+    undefined,
+    custody(),
+  ).delivery();
+  const taken = (keptAt(scope, draftKey)[0] as { held: { at: number } }).held;
+  expect(hold.mock.calls[0]?.[0].expiresAt).toBe(
+    taken.at + 30 * 24 * 60 * 60 * 1000,
+  );
+});
+
+it("refuses a handle while this device's saved questions can't be read or make no sense, and works once they can be", async () => {
+  const { f, release } = await takenQuestion();
+  const read = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation((key: string) => {
+      if (key.includes("kept-questions")) throw new Error("Storage is gone.");
+      return null;
+    });
+  try {
+    await expect(release()).rejects.toThrow("Try again in a moment");
+  } finally {
+    read.mockRestore();
+  }
+  // Present but unreadable is not the same as empty either.
+  const storageKey = Object.keys(localStorage).find((key) =>
+    key.includes("kept-questions"),
+  ) as string;
+  const saved = localStorage.getItem(storageKey) as string;
+  localStorage.setItem(storageKey, "{not json");
+  await expect(release()).rejects.toThrow("Try again in a moment");
+  expect(f.send).not.toHaveBeenCalled();
+  localStorage.setItem(storageKey, saved);
+  await expect(release()).resolves.toBe("event-1");
+});
 
 it("refuses a handle in another account or community, whose questions are saved apart", async () => {
   const { f, handle } = await takenQuestion();

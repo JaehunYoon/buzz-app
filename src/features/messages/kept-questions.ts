@@ -9,6 +9,13 @@ import type { DraftPicks } from "./ComposerModels";
 import { type ComposerToken, composerToken } from "./composer-token";
 import { type MentionDraft, mentionDraft } from "./mention-draft";
 
+/** How long a plugin may keep a handle before it stops working: past this the
+ * plugin can't send the question, and it is shown as one that wasn't sent. */
+export const HELD_TTL = 30 * 24 * 60 * 60 * 1000;
+/** Whether a plugin may still send a held question. */
+export const heldLive = (held: { at: number }, now = Date.now()) =>
+  now - held.at < HELD_TTL;
+
 /** A kept question a send gate has taken, to publish later by asking the host
  * to release its handle. Everything needed to send it is here, on this
  * device, under the draft's kept questions: the plugin holds only `handle`.

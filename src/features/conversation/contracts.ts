@@ -403,8 +403,8 @@ export type SendGate = Readonly<{
  * has no destination to publish to and nothing `publish` accepts, only what
  * the gate needs to keep or refuse the question and, later, to name it.
  * - `handle`: opaque, unguessable, for this question and this plugin only.
- *   Valid only while the person hasn't put the question back in a draft or
- *   discarded it.
+ *   Valid until `expiresAt` (30 days), and only while the person hasn't put
+ *   the question back in a draft or discarded it.
  * - `agent`: who is asked. - `chat`: the Solo chat it will be sent to.
  * - `question`: its text as it will be sent, for a gate that refuses some. */
 export type SoloAskHandoff = Readonly<{
@@ -412,6 +412,7 @@ export type SoloAskHandoff = Readonly<{
   agent: Readonly<{ pubkey: string; name: string }>;
   chat: string;
   question: string;
+  expiresAt: number;
 }>;
 export type { OutgoingMessage };
 

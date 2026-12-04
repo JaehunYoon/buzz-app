@@ -29,6 +29,7 @@ const Component = () => null;
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const dispose of cleanups.splice(0)) await dispose();
+  vi.unstubAllGlobals();
 });
 function harness(module: PluginModule) {
   const root = new Context();
@@ -450,6 +451,13 @@ it("publishes a kept message for a plugin", async () => {
 });
 
 it("releases a Solo question only for the plugin whose gate took it", async () => {
+  // This file runs without a browser: a small saved-questions store stands in.
+  const saved = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => void saved.set(key, value),
+    removeItem: (key: string) => void saved.delete(key),
+  });
   const scope = "https://relay.example:viewer";
   const draftKey = "draft:channel";
   const held = (gate: string, handle: string) => ({

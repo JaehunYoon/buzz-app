@@ -192,6 +192,7 @@ import { AgentsContext, useSessionState } from "../agents/react";
 import { ComposerModels, type DraftPicks } from "./ComposerModels";
 import {
   type HeldQuestion,
+  heldLive,
   type KeptQuestion,
   keepQuestions,
   keptAt,
@@ -5909,7 +5910,7 @@ function Composer({
               .map((item) => (
                 <div key={item.id}>
                   <p role="status">
-                    {item.held
+                    {item.held && heldLive(item.held)
                       ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
                       : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
                     “{composerMarkdown(item.draft, { authored: true })}”

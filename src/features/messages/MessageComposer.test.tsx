@@ -4007,6 +4007,7 @@ describe("a Solo ask and the composer's send gates", () => {
       question: expect.stringMatching(
         /^are we still on for Thursday\?[\s\S]*buzz:\/\/channel\/channel/,
       ),
+      expiresAt: expect.any(Number),
     });
     // Not the source channel, where a plugin that publishes it would post it
     // for everyone there: the chat the user chose to ask in.

@@ -11,7 +11,7 @@ import type { ComposerToken } from "./composer-token";
 import type { RunPick } from "../relay/messages";
 import { signMessageTokens } from "./message-tokens";
 import type { SoloAskHandoff } from "../conversation/contracts";
-import type { HeldQuestion } from "./kept-questions";
+import { HELD_TTL, type HeldQuestion } from "./kept-questions";
 import type { FollowUpMessage } from "./follow-up-storage";
 
 /** A question for an agent that can't reply where it was written (Viewing
@@ -559,6 +559,7 @@ export function askInSolo(
           agent: { pubkey: ask.agent.pubkey, name: ask.agent.name },
           chat: channelId,
           question: text,
+          expiresAt: held.at + HELD_TTL,
         });
         if (answer === true) return true;
         if (typeof answer === "object" && answer?.refuse?.trim())
