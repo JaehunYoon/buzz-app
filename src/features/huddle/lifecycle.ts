@@ -141,6 +141,10 @@ export function huddleLifecycle(
   }
   return {
     startedAt: start?.created_at,
+    ...(start &&
+      huddleLifecycleBody(start)?.transcripts_in_origin === true && {
+        transcriptsInOrigin: true as const,
+      }),
     endedAt,
     participants: [...participants],
   };

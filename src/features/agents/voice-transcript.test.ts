@@ -59,3 +59,34 @@ it("updates one transcript during speech and gives the final edit a newer relay 
     vi.useRealTimers();
   }
 });
+
+it.each(["Hello", "Hello there"])(
+  "publishes the final transcript as a message after an unconfirmed partial (%s)",
+  async (text) => {
+    const id = "a".repeat(64);
+    const publish = vi
+      .fn<
+        (
+          event: AgentEventTemplate,
+        ) => Promise<{ id: string; created_at: number }>
+      >()
+      .mockRejectedValueOnce(
+        new Error(
+          `Agent event ${id} unconfirmed; it may or may not have been accepted`,
+        ),
+      )
+      .mockResolvedValueOnce({ id: "b".repeat(64), created_at: 2 });
+    const transcript = streamVoiceTranscript(
+      { channelId: "conversation" },
+      new AbortController().signal,
+      () => true,
+      publish,
+    );
+    transcript.append("Hello");
+    await expect(transcript.finish(text)).resolves.toBe("b".repeat(64));
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: 9, content: text }),
+    );
+  },
+);

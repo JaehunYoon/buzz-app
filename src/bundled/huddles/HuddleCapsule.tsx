@@ -1,4 +1,5 @@
 import { useHuddleRequestFocus } from "./useHuddleRequestFocus";
+import { useHuddleJoin } from "./HuddleJoinDialog";
 import { HuddleAudioSettings } from "./HuddleAudioSettings";
 import { LayoutGroup } from "motion/react";
 import { useId } from "react";
@@ -59,6 +60,10 @@ function HuddleCapsuleContent({
 }) {
   const call = useSyncExternalStore(huddles.subscribe, huddles.snapshot);
   const { session } = useSyncExternalStore(relay.subscribe, relay.snapshot);
+  const join = useHuddleJoin(
+    huddles,
+    `${call.destination?.scope}:${call.room}`,
+  );
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
     session.profiles.snapshot,
@@ -142,8 +147,19 @@ function HuddleCapsuleContent({
             data-huddle-join=""
             disabled={call.phase === "connecting"}
             onClick={() => {
-              focus.cancel.current?.focus({ preventScroll: true });
-              void huddles.join(destination, room);
+              join.ask(
+                destination,
+                room,
+                () => {
+                  const current = huddles.snapshot();
+                  return (
+                    current.phase === "incoming" &&
+                    current.room === room &&
+                    current.destination?.scope === destination.scope
+                  );
+                },
+                () => focus.cancel.current?.focus({ preventScroll: true }),
+              );
             }}
           >
             Join
@@ -159,6 +175,7 @@ function HuddleCapsuleContent({
             {call.phase === "connecting" ? "Cancel" : "Decline"}
           </Button>
         </span>
+        {call.phase === "incoming" && join.dialog}
       </fieldset>
     );
   }

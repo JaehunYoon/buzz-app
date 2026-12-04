@@ -299,19 +299,22 @@ or start a Huddle from a thread. Before starting, choose whether to turn on
 **Transcription** and where to **Post transcript to**. **Huddle only** sends
 speech to the private Huddle chat. **Original conversation** posts to the
 chat or thread where the Huddle started. The Huddle card still opens or joins
-the call. The Huddle ends when the last person leaves.
+the call. The Huddle ends when the last person leaves. Use **View** on an ended
+card to open private Huddle chat.
 
-Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. If the provider is unavailable, the call can continue without microphone transcription.
+Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. The Huddle card, conversation launcher, and compact incoming-call prompt offer a choice when Buzz can verify the room’s transcript destination. Joining from the separate incoming-call window leaves your microphone transcription off. If the provider is unavailable, the call can continue without microphone transcription.
 
 Voice-enabled Codex and Goose agents can join Huddles.
 Use the Huddle member controls to add people or agents already in the
-conversation. Each agent's **Huddle voice** setting picks its voice.
+conversation. **Huddle voice** in Codex agent settings picks that agent’s voice.
 In **Audio settings**, **Direct audio with local agents** uses a direct path for local microphone input and agent playback. The relay still carries audio for other participants. If you join from multiple devices, agents receive your microphone audio through the relay so they can hear all your devices.
 **Let agents hear each other** sends audio directly between local Codex agents in the same Huddle.
-**Show partial transcripts** updates each transcript message as you or an agent speaks. Turn it off to receive only finished transcripts.
-Work continuing in the Huddle uses the same Codex session. The voice model sees
-the current participants, recent chat messages, and new messages typed in that
-conversation. Codex Realtime provides agent audio, and replies from ordinary text turns appear in the chat. When you leave,
+In Huddle audio settings, **Show partial transcripts** controls live updates to your
+hosted microphone transcript and local Codex voice transcript while speech is in
+progress. Finished transcripts still post when the setting is off.
+Codex voice shares the session for the original conversation, according to the
+agent’s session scope. The voice model sees the current participants, recent chat
+messages, and new messages you type in that conversation. Codex Realtime provides agent audio, and replies from ordinary text turns appear in the chat. When you leave,
 unfinished Codex work in this conversation can continue in text. Use **Stop**
 on the work to cancel it.
 

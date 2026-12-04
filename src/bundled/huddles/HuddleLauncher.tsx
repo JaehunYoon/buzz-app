@@ -35,6 +35,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { ChannelMembersDialog } from "../channels/ChannelMembersDialog";
 import styles from "./Huddles.module.css";
+import { useHuddleJoin } from "./HuddleJoinDialog";
 import { writeClipboardText } from "../../shared/clipboard";
 
 type Props = Pick<ChannelLauncherProps, "available" | "openMembers"> & {
@@ -54,11 +55,12 @@ export function SoloHuddleMenu({
   channelId,
   root,
   onActivate,
+  agents,
   relay,
   huddles,
   showWindow,
 }: ChatMenuProps &
-  Pick<Props, "relay" | "huddles" | "showWindow" | "onActivate"> & {
+  Pick<Props, "relay" | "huddles" | "showWindow" | "onActivate" | "agents"> & {
     root?: string;
   }) {
   const connection = useRelayConnection(relay);
@@ -92,6 +94,7 @@ export function SoloHuddleMenu({
   return (
     <HuddleLauncher
       menu
+      {...(agents && { agents })}
       context={context}
       relay={relay}
       huddles={huddles}
@@ -104,7 +107,7 @@ export function SoloHuddleMenu({
 
 export function HuddleLauncher(props: Props) {
   const { context, available, huddles } = props;
-  useAgentsSnapshot(props.agents);
+  const agents = useAgentsSnapshot(props.agents);
   const call = useSyncExternalStore(huddles.subscribe, huddles.snapshot);
   const connection = useRelayConnection(props.relay);
   const incoming = useIncomingHuddle(
@@ -128,6 +131,7 @@ export function HuddleLauncher(props: Props) {
     context.channelId,
     context.root,
   ].join("\n");
+  const join = useHuddleJoin(huddles, target);
   const [confirming, setConfirming] = useState<string>();
   if (confirming && confirming !== target) setConfirming(undefined);
   const proceed = useRef<HTMLButtonElement>(null);
@@ -135,21 +139,28 @@ export function HuddleLauncher(props: Props) {
   const [transcriptTarget, setTranscriptTarget] =
     useState<Exclude<HuddleTranscription, "off">>("origin");
   const active = ["connecting", "connected", "leaving"].includes(call.phase);
-  const here =
-    call.phase === "connected" &&
+  const sameDestination =
     call.destination?.scope === context.scope &&
     call.destination.viewer === context.viewer &&
     call.destination.channelId === context.channelId &&
     call.destination.root === context.root;
+  const here = call.phase === "connected" && sameDestination;
   // Load archive evidence so an archived agent is never offered or invited.
   useAgentChoices(connection.session, false, true);
   const voiceAgent =
     props.agents && dmVoiceAgent(connection, context, props.agents);
+  const soloInvitees =
+    parent?.channelType === "solo" && props.agents && confirming
+      ? huddles.autoInvite(context)
+      : undefined;
+  const soloAgents = soloInvitees?.map(
+    (key) =>
+      agents?.running.find((agent) => agent.pubkey === key)?.name ?? "An agent",
+  );
   if (parent?.archived) return null;
   if (props.menu && active)
-    return here ||
-      (call.phase === "connecting" &&
-        call.destination?.channelId === context.channelId) ? (
+    return sameDestination &&
+      (call.phase === "connected" || call.phase === "connecting") ? (
       <MenuItem onClick={() => void huddles.leave()}>Leave huddle</MenuItem>
     ) : null;
   if (here && call.id)
@@ -176,8 +187,12 @@ export function HuddleLauncher(props: Props) {
     else if (active) {
       if (document.getElementById("huddle-capsule")) focusPlayer();
       else void props.showWindow().catch(() => {});
-    } else if (joinable) void huddles.join(context, incoming.id);
-    else if (transcription) void huddles.start({ ...context, transcription });
+    } else if (transcription) {
+      const destination = { ...context, transcription };
+      if (soloInvitees) void huddles.start(destination, soloInvitees);
+      else void huddles.start(destination);
+    } else if (joinable)
+      join.ask(context, incoming.id, available, props.onActivate);
     else setConfirming(target);
   };
   const close = () => setConfirming(undefined);
@@ -186,8 +201,10 @@ export function HuddleLauncher(props: Props) {
       title="Start a huddle?"
       description={
         voiceAgent
-          ? `Your microphone will turn on and ${voiceAgent.name} will join automatically.`
-          : "Your microphone will turn on."
+          ? `Your microphone will turn on and ${voiceAgent.name} will join automatically and hear your audio.`
+          : soloAgents?.length
+            ? `Your microphone will turn on. ${new Intl.ListFormat().format(soloAgents)} will join automatically and hear your audio.`
+            : "Your microphone will turn on."
       }
       initialFocus={proceed}
       onClose={close}
@@ -236,19 +253,14 @@ export function HuddleLauncher(props: Props) {
   if (props.menu)
     return (
       <>
-        <MenuItem
-          closeOnClick={false}
-          onClick={() => {
-            if (joinable) props.onActivate?.();
-            activate();
-          }}
-        >
+        <MenuItem closeOnClick={false} onClick={() => activate()}>
           <MenuIcon>
             <HeadphonesIcon size={16} />
           </MenuIcon>
           {context.root && !joinable ? "Start huddle in thread" : label}
         </MenuItem>
         {confirmation}
+        {join.dialog}
       </>
     );
   // Keep active/incoming calls visible; idle Solo calls live in Chat actions.
@@ -265,6 +277,7 @@ export function HuddleLauncher(props: Props) {
         onClick={() => activate()}
       />
       {confirmation}
+      {join.dialog}
     </span>
   );
 }
