@@ -1269,6 +1269,30 @@ it("moves an earlier build's single draft under its recipients", async () => {
   ).toBe("Legacy");
 });
 
+it("leaves this build's draft to nobody where it is, even beside saved recipients", async () => {
+  const t = setup();
+  const first = people[0];
+  if (!first) throw new Error("No people");
+  t.profiles.set(first.pubkey, { name: first.name });
+  // This build names whom each draft is for: Person 1 is chosen in To, but
+  // the kept draft is to nobody yet. A remount must not move it to them.
+  writeView(scope, "direct-message:new-draft", "To nobody yet");
+  writeView(scope, "direct-message:recipients", [
+    { pubkey: first.pubkey, name: first.name },
+  ]);
+  writeView(scope, "direct-message:draft-for", []);
+  t.mount();
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  await waitFor(() =>
+    expect(
+      mentionDraft(readView(scope, "direct-message:new-draft", null)).text,
+    ).toBe("To nobody yet"),
+  );
+  expect(
+    readView(scope, `direct-message:draft:${first.pubkey}`, null),
+  ).toBeNull();
+});
+
 it("addresses an earlier build's draft to nobody, or keeps it for a new message", async () => {
   const t = setup();
   const now = Date.now();
@@ -2932,6 +2956,59 @@ describe("channels in To", () => {
       expect(screen.getByRole("textbox")).toHaveTextContent("Later draft"),
     );
     expect(send()).toBeEnabled();
+  });
+
+  // A summary from the cache, or one still loading, may settle into a
+  // postable channel: until the list is complete it is waited for too.
+  it("waits for a draft's channel whose summary is still settling", async () => {
+    const t = withChannels();
+    writeView(scope, "direct-message:channel-draft:later", "Later draft");
+    const now = Date.now();
+    t.channels.channels.push({
+      id: "later",
+      name: "later",
+      channelType: "stream",
+      cached: true,
+    } as ChannelSummary);
+    const view = t.mount(undefined, undefined, now + 1, undefined, "later");
+    expect(
+      await screen.findByText(/^Finding the channel for this draft/),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const at = t.channels.channels.findIndex((item) => item.id === "later");
+    t.channels.channels[at] = {
+      id: "later",
+      name: "later",
+      channelType: "stream",
+    } as ChannelSummary;
+    view.readdress([], now + 1, "later");
+    expect(
+      await screen.findByRole("button", { name: "Remove later" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("Later draft"),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  // A message held for delivery keeps its recipients, so a channel looked
+  // up meanwhile can't hold up its Retry.
+  it("retries a held send while a draft's channel is looked up", async () => {
+    const t = withChannels();
+    const view = t.mount();
+    t.directMessages.delivery.mockReturnValue("unknown");
+    t.directMessages.delivered.mockRejectedValueOnce(
+      new Error("Delivery uncertain"),
+    );
+    await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+    await t.user.type(screen.getByRole("textbox"), "Held");
+    await t.user.click(send());
+    await screen.findByRole("button", { name: "Retry send" });
+    view.readdress([], Date.now() + 5, "later");
+    await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.messages.send).toHaveBeenCalledOnce();
+    expect(t.directMessages.delivered).toHaveBeenCalledTimes(2);
   });
 
   it("lets To choose elsewhere while a draft's channel is looked up, keeping both drafts", async () => {

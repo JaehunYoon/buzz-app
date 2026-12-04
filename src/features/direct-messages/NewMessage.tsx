@@ -295,11 +295,11 @@ export function NewMessage({
   const addressedTo = recipients.length > 0 || !!channel;
   // A channel this visit was opened for, still being looked up: until it is
   // taken, To may still show whoever came before, so nothing is sent.
-  const resolvingChannel = !!intent?.channel && untaken(scope, intent);
+  const lookingUpChannel = !!intent?.channel && untaken(scope, intent);
   // Choosing in To while a draft's channel is still looked up is the choice:
   // the lookup no longer addresses the page, so it can't take over later.
   function takeChoice() {
-    if (resolvingChannel && intent)
+    if (lookingUpChannel && intent)
       writeView(scope, "direct-message:addressed-at", intent.at);
   }
   const shownKey = useRef(draftKey);
@@ -421,6 +421,9 @@ export function NewMessage({
   const failed =
     pending && session.directMessages.delivery(pending.id) === "failed";
   const locked = !ready || !!busy || (!!pending && !failed);
+  // A message held for delivery keeps its recipients, so its Retry never
+  // waits on a lookup that can't readdress it.
+  const resolvingChannel = !pending && lookingUpChannel;
   const keeping = { session, scope, channel: draftChannel };
   // Attaching saves no text, so files alone get a record of their own, or
   // Drafts & sent would not list the draft.
@@ -481,7 +484,13 @@ export function NewMessage({
         if (!active) return;
         // Earlier builds kept the page's one draft under a single key; it
         // moves once to its recipients, unless they have a draft already.
-        const legacyFor = savedRecipients(scope, session.viewer);
+        // From this build that key holds the draft to nobody yet and the page
+        // names whom each draft is for, so only a legacy build's state moves
+        // (as drafts.ts newMessageRecipients reads it).
+        const legacyFor =
+          readView<unknown>(scope, NEW_MESSAGE_DRAFT_FOR, null) === null
+            ? savedRecipients(scope, session.viewer)
+            : [];
         if (legacyFor.length)
           try {
             moveDraft(
@@ -633,6 +642,12 @@ export function NewMessage({
   const intended = intent?.channel
     ? channels.find((item) => item.id === intent.channel)
     : undefined;
+  // A cached or still-loading summary may yet settle into a postable channel.
+  const intendedSettled =
+    !!intended &&
+    !intended.metadataPending &&
+    !intended.pending &&
+    !intended.cached;
   // Opened from a person, a channel, or a draft in Drafts & sent, the page
   // shows the draft to them, as if they were chosen in To. Only a choice
   // newer than the last one taken addresses it, so returning to a visit (Back, reload, closing Settings) keeps the
@@ -647,7 +662,7 @@ export function NewMessage({
     // A channel not listed yet is waited for, not skipped, until the list is
     // complete. Meanwhile Send is held, so it never reaches whoever the page
     // was addressed to before.
-    if (intent.channel && !intended && !channelsReady) {
+    if (intent.channel && !intendedSettled && !channelsReady) {
       // While it is looked up, To and the message box leave whoever came
       // before: their draft stays theirs, and no later choice can move it.
       if (
@@ -698,6 +713,7 @@ export function NewMessage({
     intent?.channel,
     intent?.at,
     !!intended,
+    intendedSettled,
     channelsReady,
   ]);
   async function send(
