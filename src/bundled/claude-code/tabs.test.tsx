@@ -3800,11 +3800,24 @@ it("can stage Claude over an unavailable source config, retry, and discard throu
     place: "here",
     type: sourceType.key,
     configProblem: "Source settings are unavailable",
+    configBase: {
+      instructions: "original-instructions",
+      settings: "original-settings",
+    },
   };
   const retype = vi
     .fn()
-    .mockRejectedValueOnce(new Error("Migration failed"))
-    .mockResolvedValue(undefined);
+    .mockImplementationOnce(async (_key, _type, _change, _base, onRevision) => {
+      onRevision?.("instructions", "saved-instructions");
+      throw new Error("Migration failed");
+    })
+    .mockImplementation(async (_key, _type, _change, base) => {
+      if (
+        base?.instructions !== "saved-instructions" ||
+        base?.settings !== "original-settings"
+      )
+        throw new Error("Settings changed before Save");
+    });
   const save = vi.fn();
   const agents = {
     previewRetype: () => ({
@@ -3854,13 +3867,17 @@ it("can stage Claude over an unavailable source config, retry, and discard throu
     "Staged Claude instructions",
   );
   await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(
+    await screen.findByRole("button", { name: "Change harness from Source" }),
+  ).toBeVisible();
   expect(retype).toHaveBeenLastCalledWith(
     source.key,
     target.key,
     {
       config: { ...DEFAULT_CONFIG, instructions: "Staged Claude instructions" },
     },
-    undefined,
+    { instructions: "saved-instructions", settings: "original-settings" },
+    expect.any(Function),
   );
   expect(save).not.toHaveBeenCalled();
 

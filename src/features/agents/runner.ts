@@ -2166,10 +2166,9 @@ export class AgentRunners {
   }
   /** Once the owner chose to resume them, gives the agent again the mention
    * turns the app left it working on, when its community is connected: each
-   * read again from the relay, as only its id was saved. Each stays saved
-   * until its new turn ends, so closing the app again first loses none; one
-   * the relay no longer has, or that was given meanwhile, is forgotten. A
-   * failed read leaves them for the next try. */
+   * read again from the relay, as only its id was saved. A queued mention
+   * stays saved until the harness that starts it takes over recovery. A
+   * failed read leaves the missing mentions for the next try. */
   private resumeTurns(runner: Runner) {
     const left = this.left[runner.key];
     const agent = this.host.ready(runner.key);
@@ -2266,15 +2265,12 @@ export class AgentRunners {
             epoch,
           });
         }
-        if (retry.length) {
-          this.left = {
-            ...this.left,
-            [runner.key]: Object.fromEntries(
-              retry.map((id) => [id, left[id] ?? ""]),
-            ),
-          };
-        }
-        // A turn's own run forgets it when it settles.
+        if (retry.length)
+          this.restoreInterrupted(
+            runner.key,
+            Object.fromEntries(retry.map((id) => [id, left[id] ?? ""])),
+          );
+        // The run handles recovery for mentions that make it onto the queue.
         const kept = new Set<string>();
         // Oldest first, as they were sent: a later correction stays last.
         const proven = (events.filter(hasEventProof) as RelayEvent[]).sort(
@@ -2304,19 +2300,18 @@ export class AgentRunners {
           ),
         );
         this.host.abandonFollowUps?.(agent, forgotten);
-        // A harness that can't resume saves none of its turns, so a stopped
-        // turn it takes as new is forgotten once queued.
-        this.unmark(runner.key, [
-          ...Object.keys(forgotten),
-          ...(runner.type?.resumes ? [] : kept),
-        ]);
+        this.unmark(runner.key, Object.keys(forgotten));
       },
       (error) => {
-        this.left = { ...this.left, [runner.key]: left };
+        this.restoreInterrupted(runner.key, left);
         if (!community.controller.signal.aborted)
           console.warn(`Agent ${agent.name} could not resume its turns`, error);
       },
     );
+  }
+  private restoreInterrupted(key: AgentKey, turns: InterruptedTurns) {
+    this.left = { ...this.left, [key]: { ...turns, ...this.left[key] } };
+    if (!this.resuming.has(key)) this.host.interrupted.changed();
   }
   private mark(key: AgentKey, id: string, entry: InterruptedTurns[string]) {
     return this.saveTurns(key, {
@@ -4519,6 +4514,8 @@ export class AgentRunners {
           ? (channel ?? "")
           : { channel: channel ?? "", placement: "pending" };
     if (resumable) this.mark(runner.key, resumable, entry(!!nativePlacement));
+    else if (trigger.type === "mention" && trigger.resumed)
+      this.unmark(runner.key, [trigger.event.id]);
     const beginTyping = () => {
       if (typing || !event || !channel) return;
       // Where the turn lives, when the run decided it; otherwise read the

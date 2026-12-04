@@ -1307,6 +1307,7 @@ it("saves a reviewed provider change with the destination settings", async () =>
     "test/relay",
     { config: { endpoint: "wss://relay.example" } },
     base,
+    expect.any(Function),
   );
   await user.clear(endpoint);
   await user.type(endpoint, "wss://custom.example");
@@ -1316,6 +1317,7 @@ it("saves a reviewed provider change with the destination settings", async () =>
     "test/relay",
     { config: { endpoint: "wss://custom.example" } },
     base,
+    expect.any(Function),
   );
   expect(
     screen.getByRole("button", { name: "Change harness from Relay" }),
@@ -4337,6 +4339,7 @@ it("opens provider setup before staging an unready provider, and leaves the swit
     target.key,
     { config: expect.anything() },
     undefined,
+    expect.any(Function),
   );
 });
 

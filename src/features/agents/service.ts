@@ -2197,6 +2197,7 @@ export type Agents = {
     type: string,
     change?: Readonly<{ config: unknown }>,
     base?: ConfigBase,
+    onRevision?: (side: Side, revision: string) => void,
   ): Promise<readonly (keyof Carry)[]>;
   /** Stops it for good, leaves its channels and archives it in its
    * community, and only then deletes its record, key and settings. When that
@@ -3256,7 +3257,7 @@ export class AgentsService extends Service implements Agents {
       interrupted: {
         read: () => readInterrupted(this.storage),
         write: (key, turns) => writeInterrupted(this.storage, key, turns),
-        changed: () => this.update(),
+        changed: () => this.update(true),
       },
       scope: (agent) => this.bindingOf(agent)?.scope,
       attentionShown: () => this.attentionShown(),
@@ -9900,7 +9901,7 @@ export class AgentsService extends Service implements Agents {
   // reconnects; one is retired only when its agent is deleted or its Remove
   // starts, and its run is aborted when the agent's type is replaced.
   /** Rebuilds the snapshot's rows; true when it notified. */
-  private update() {
+  private update(interruptedChanged = false) {
     let notified = false;
     const identities = this.identities.filter((identity) => !identity.deleted);
     const alive: Agent[] = [];
@@ -9977,6 +9978,7 @@ export class AgentsService extends Service implements Agents {
     if (
       !same(agents, this.state.agents) ||
       !same(running, this.state.running) ||
+      interruptedChanged ||
       !same(interrupted, this.state.interrupted) ||
       syncsTeams !== !!this.state.syncsTeams
     ) {

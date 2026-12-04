@@ -7196,6 +7196,68 @@ describe("an agent in several communities", () => {
       expect(store.state(instructionsSide).head?.id).toBe(savedInstructions.id);
     });
 
+    it.each([false, true])(
+      "retries a partial harness Save using its own instructions revision (external edit: %s)",
+      async (externalEdit) => {
+        const c = channels("home synced", "example/echo");
+        const f = await joined();
+        await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+        relayType(f);
+        const store = internals(f.service).configStore;
+        const subject = instructions(home);
+        const originalSettings = store.state(settings(home)).head?.id ?? null;
+        let base = {
+          settings: originalSettings,
+          instructions: store.state(subject).head?.id ?? null,
+        };
+        const saved = revision("Reviewed instructions");
+        const save = c.get(home)?.save;
+        if (!save) throw new Error("Missing home settings fixture");
+        save
+          .mockImplementationOnce(async () => {
+            store.applyRead(subject, store.capture(subject), {
+              kind: "head",
+              event: saved,
+            });
+            return { instructions: { status: "saved", head: saved } };
+          })
+          .mockRejectedValueOnce(new Error("Settings publication failed"));
+        const attempt = () =>
+          f.service.retype(
+            bot,
+            "other/relay",
+            { config: { instructions: "Reviewed instructions" } },
+            base,
+            (side, id) => {
+              base = { ...base, [side]: id };
+            },
+          );
+
+        await expect(attempt()).rejects.toThrow("Settings publication failed");
+        expect(base).toEqual({
+          instructions: saved.id,
+          settings: originalSettings,
+        });
+        expect(f.native.setType).not.toHaveBeenCalled();
+
+        if (externalEdit) {
+          const external = revision("Another device edited instructions");
+          store.applyRead(subject, store.capture(subject), {
+            kind: "head",
+            event: external,
+          });
+          await expect(attempt()).rejects.toThrow(/instructions changed/);
+          expect(save).toHaveBeenCalledTimes(2);
+          expect(store.state(subject).head?.id).toBe(external.id);
+          expect(f.native.setType).not.toHaveBeenCalled();
+        } else {
+          await attempt();
+          expect(save).toHaveBeenCalledTimes(3);
+          expect(f.service.find(bot)?.type).toBe("other/relay");
+        }
+      },
+    );
+
     it("keeps the Automatic mark and tag in the synced settings when it follows the recommended harness", async () => {
       vi.spyOn(console, "info").mockImplementation(() => {});
       setRuntimeRecommendation({
@@ -7891,6 +7953,151 @@ describe("an agent in several communities", () => {
     expect(f.resumed(f.relay)).toEqual([f.here.id, f.there.id].sort());
     expect(f.service.snapshot().interrupted).toEqual([]);
     expect(readInterrupted(f.storage)).toEqual({});
+  });
+
+  it.each([false, true])(
+    "reopens a queued Resume only if a later switch interrupted it again (%s)",
+    async (interruptedAgain) => {
+      const f = await answering();
+      const plain = vi.fn<NonNullable<AgentType<{ prompt: string }>["run"]>>(
+        async () => {},
+      );
+      f.ctx
+        .extend({
+          pluginOwner: Object.freeze({ id: "plain", revision: "one" }),
+        })
+        .agents.register<{ prompt: string }>({
+          id: "plain",
+          title: "Plain",
+          defaults: () => ({ config: { prompt: "" } }),
+          run: plain,
+        });
+      await f.service.retype(bot, "other/relay");
+      f.relay.mockImplementationOnce(
+        async ({ signal }) =>
+          new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+      );
+      const blocker = signedMention("Hold the home lane");
+      f.emit({ events: [blocker] });
+      await vi.waitFor(() => expect(f.relay).toHaveBeenCalledOnce());
+
+      f.service.resumeInterrupted();
+      await vi.waitFor(() => expect(f.resumed(f.relay)).toEqual([f.there.id]));
+      await settle();
+      expect(readInterrupted(f.storage)[bot]?.[f.here.id]).toBeDefined();
+
+      if (interruptedAgain)
+        plain.mockImplementationOnce(
+          async ({ signal }) =>
+            new Promise<void>((resolve) =>
+              signal.addEventListener("abort", () => resolve(), { once: true }),
+            ),
+        );
+      await f.service.retype(bot, "plain/plain");
+      await vi.waitFor(() => expect(f.resumed(plain)).toEqual([f.here.id]));
+      await settle();
+      expect(readInterrupted(f.storage)[bot]).toEqual({
+        [blocker.id]: expect.objectContaining({ switched: true }),
+      });
+      if (interruptedAgain) {
+        await f.service.retype(bot, "example/echo");
+        expect(readInterrupted(f.storage)[bot]?.[f.here.id]).toMatchObject({
+          switched: true,
+        });
+      }
+      await f.ctx.fiber.dispose();
+
+      const reopened = await setup({
+        storage: f.storage,
+        typeId: interruptedAgain ? "echo" : "plain",
+        resumes: interruptedAgain,
+        history: [f.here, blocker],
+        identities: [
+          {
+            pubkey: bot,
+            relay: "wss://relay.example.test",
+            owner: viewer,
+            name: "Echo",
+            deleted: false,
+            type: interruptedAgain ? "example/echo" : "example/plain",
+          },
+        ],
+      });
+      await vi.waitFor(() =>
+        expect(reopened.service.snapshot().interrupted).toHaveLength(1),
+      );
+      reopened.service.resumeInterrupted();
+      reopened.service.resumeInterrupted();
+      const recovered = interruptedAgain
+        ? [blocker.id, f.here.id].sort()
+        : [blocker.id];
+      await vi.waitFor(() =>
+        expect(f.resumed(reopened.run)).toEqual(recovered),
+      );
+      await settle();
+      expect(f.resumed(reopened.run)).toEqual(recovered);
+      expect(readInterrupted(reopened.storage)).toEqual({});
+    },
+  );
+
+  it("keeps a newer interruption when an earlier Resume read needs to retry", async () => {
+    const f = await answering();
+    await f.service.retype(bot, "other/relay");
+    const reading = runnerGate();
+    const failed = runnerGate();
+    const read = vi.mocked(f.session.readRemote);
+    const original = read.getMockImplementation();
+    if (!original) throw new Error("Missing relay read fixture");
+    read.mockImplementation(async (filters, options) => {
+      if (!filters[0]?.ids?.includes(f.here.id))
+        return original(filters, options);
+      reading.resolve();
+      await failed.promise;
+      throw new Error("Offline");
+    });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      f.service.resumeInterrupted();
+      await reading.promise;
+      await vi.waitFor(() => expect(f.resumed(f.relay)).toEqual([f.there.id]));
+      const later = signedMention("Started during recovery");
+      f.relay.mockImplementationOnce(async ({ workingUntil }) =>
+        workingUntil(new Promise<void>(() => {})),
+      );
+      f.emit({ events: [later] });
+      await vi.waitFor(() =>
+        expect(
+          f.relay.mock.calls.some(
+            ([{ trigger }]) =>
+              trigger.type === "mention" && trigger.event.id === later.id,
+          ),
+        ).toBe(true),
+      );
+      await f.service.retype(bot, "example/echo");
+      const beforeRetry = f.service.snapshot();
+      failed.resolve();
+      await vi.waitFor(() => expect(warning).toHaveBeenCalled());
+      await settle();
+      const home = f.service
+        .snapshot()
+        .interrupted.find(({ key }) => key === bot);
+      if (!home) throw new Error("Missing interruption on the home agent");
+      expect(f.service.snapshot()).not.toBe(beforeRetry);
+      expect(
+        f.service
+          .interruptedTurns(home)
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([f.here.id, later.id].sort());
+      expect(Object.keys(readInterrupted(f.storage)[bot] ?? {}).sort()).toEqual(
+        [f.here.id, later.id].sort(),
+      );
+    } finally {
+      failed.resolve();
+      warning.mockRestore();
+    }
   });
 
   it("collects mentions across repeated harness changes, and forgets them all on Don't resume", async () => {

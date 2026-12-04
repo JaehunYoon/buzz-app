@@ -90,13 +90,25 @@ export function useAgentSettingsHost({
   const pendingTypeSave = stagedType
     ? async (config: unknown = stagedType.config) => {
         if (!agents || !agent) return;
+        let saved = stagedType;
         await agents.retype(
           agent.key,
           stagedType.key,
           { config },
           stagedType.base,
+          (side, revision) => {
+            const previous = saved;
+            saved = {
+              ...previous,
+              base: { ...previous.base, [side]: revision },
+            };
+            const next = saved;
+            setPendingType((current) =>
+              current === previous ? next : current,
+            );
+          },
         );
-        setPendingType(undefined);
+        setPendingType((current) => (current === saved ? undefined : current));
       }
     : undefined;
   const showTypeControl =
