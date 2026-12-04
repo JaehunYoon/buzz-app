@@ -1,3 +1,4 @@
+import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -85,6 +86,9 @@ import type { TeamResult, TeamSent } from "./team-ops";
 import type { Expected, SnapshotRead } from "./agent-config-artifacts";
 import type { revertTemplate, SettingsCheck } from "./agent-config-history";
 import type { RevertOutcome } from "./AgentConfigHistory";
+import { PanelSubview } from "../panels/PanelSubview";
+import { AgentSaveButton } from "./AgentSaveButton";
+import { useOpenTranscript } from "./OpenedConversation";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { isBundledOwner } from "../../plugins/provenance";
 import {
@@ -119,6 +123,11 @@ import {
 } from "./settings-proposal";
 import { nativeRelayInfo } from "../relay/native";
 import { AgentRunners, type Connection, TIMEOUT_LIMIT_MS } from "./runner";
+import {
+  workspaceLookups,
+  type WorkspaceInventory,
+  type WorkspaceSummary,
+} from "./workspace-lookup";
 import { CoreMemoryCache } from "./core-memory-cache";
 import {
   createAgentHooks,
@@ -367,6 +376,10 @@ export type Agent<Config = unknown> = Readonly<{
   /** A hosted agent its provider made whose setup has not finished; `finish`
    * continues it. */
   unfinished?: true;
+  /** Why its last Delete stopped after it was archived (or its community
+   * archives nothing) and its provider couldn't remove it; `removeFromBuzz`
+   * then takes it out of Buzz without its provider. */
+  strandedError?: string;
   /** Imported, but whether it is still archived in its community could not
    * be checked; `unarchive` tries again. */
   archiveUnchecked?: true;
@@ -375,6 +388,8 @@ export type Agent<Config = unknown> = Readonly<{
   deleting?: true;
   /** Its Delete, or its Remove from this community, is running right now. */
   removing?: true;
+  /** The action currently running or offered for retry. */
+  removalAction?: "delete" | "leave";
   /** Why its last Delete or Remove did not finish in this session. */
   removeError?: string;
   protection?: ProtectionBinding;
@@ -677,6 +692,15 @@ export type Workspaces = Readonly<{
   list(
     signal: AbortSignal,
   ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+  conversations(
+    workspace: string,
+    includeArchived: boolean,
+    signal: AbortSignal,
+  ): Promise<WorkspaceInventory>;
+  locate(
+    channel: string,
+    signal: AbortSignal,
+  ): Promise<WorkspaceSummary | null>;
   /** As New chat for a Solo chat with `members`, or New channel. */
   defaults(
     workspace: string,
@@ -748,6 +772,7 @@ export type AgentHandle = Readonly<{
     options?: PublishOptions,
   ): Promise<RelayEvent>;
   /** Reads the community as the agent, seeing only what it may see. */
+  artifactSummaries?: ArtifactSummaryReader;
   query(filters: readonly object[]): Promise<RelayEvent[]>;
   effectiveEdit(id: string, channel: string): Promise<RelayEvent>;
   /** Finds profiles by `name` or `display_name`, as the agent, best match
@@ -788,6 +813,15 @@ export type AgentHandle = Readonly<{
     list(
       signal?: AbortSignal,
     ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+    conversations(
+      workspace: string,
+      includeArchived: boolean,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceInventory>;
+    locate(
+      channel: string,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceSummary | null>;
     defaults(
       workspace: string,
       chat: WorkspaceChat,
@@ -1036,6 +1070,10 @@ export type Delivery<Config = unknown> = Readonly<{
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */
   /** `origin` is "buzz" only for a call the harness knows is a Buzz tool. */
   step?(tool: string, target?: string, origin?: StepOrigin): void;
+  /** An identified real harness action on this request, not a replay or heartbeat.
+   * Keep the same opaque ID on replay; do not include arguments or results.
+   * A buffered action may retain its host-observed time, never a provider time. */
+  action?(eventId: string, observedAt?: number): void;
   /** The plugin declined this request; no work or successful outcome is implied.
    * A `refusal` shows its owner, on this device, why the agent didn't act. */
   ignored?(refusal?: MentionRefusal): void;
@@ -1189,6 +1227,8 @@ export type AgentType<Config = unknown> = {
   /** Checks Delivery.current() and signal after waits, immediately before each
    * prompt/steer handoff, then calls Delivery.accepted() at that handoff. */
   readonly supportsGuardedWake?: true;
+  /** Adds the current Attention review when building a conversation turn. */
+  conversationAddsAttention?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -1196,6 +1236,9 @@ export type AgentType<Config = unknown> = {
   /** Huddles supplies a running agent owned by the current viewer.
    * Full-duplex voice on the existing room conversation; abort closes the pipe. */
   voice?(seat: AgentVoiceSeat<Config>): Promise<AgentVoiceConnection>;
+  /** Whether `voice` can start on this device now; without it, always. A
+   * Huddle invites only an agent whose voice is ready. */
+  voiceReady?(): boolean;
   /** Whether saved local conversations may restart when base instructions are customized. */
   mayRestartForBaseInstructions?(
     agent: Pick<Agent, "key" | "owner" | "relay">,
@@ -1749,7 +1792,7 @@ const MODEL_FIELDS = ["model", "provider", "effort"] as const;
 /** Earlier thread messages a model router may read. */
 const ROUTE_HISTORY = 20;
 /** The most prompt text a model router is given. */
-const ROUTE_PROMPT_CHARS = 16_000;
+const ROUTE_PROMPT_CHARS = 48_000;
 /** Where a routed turn runs, as its router reads it. */
 type RoutePlace = Readonly<{
   /** The conversation as its harness keys the session. */
@@ -1977,6 +2020,18 @@ export type Agents = {
      * updates while working, View-activity focus, Markdown, file diffs and
      * prompt sections. Feature-detect on older hosts. */
     Transcript: typeof TranscriptPanel;
+    /** Renders the settings Save button in the agent panel's sticky footer
+     * and participates in its unsaved-changes guard. Feature-detect on older
+     * hosts. */
+    SaveButton?: typeof AgentSaveButton;
+    /** Opens a detail view in a local tab when hosted in a tabbed panel
+     * workspace, or an inline subview with back navigation otherwise.
+     * Feature-detect on older hosts. */
+    Subview?: typeof PanelSubview;
+    /** Coordinates opening and closing a conversation transcript inside
+     * `Subview`, including tabbed-host activation and `initialTranscript`
+     * close semantics. Feature-detect on older hosts. */
+    useOpenTranscript?: typeof useOpenTranscript;
   }>;
   /** Wakes an agent this copy of the app runs in one of its conversations,
    * as a mention there would, but with no message: the agent is told `text`
@@ -2165,6 +2220,11 @@ export type Agents = {
   /** Deletes the agent from a community Delete cannot reach without leaving
    * it there: it may stay in that community's channels. */
   forget(agent: AgentKey): Promise<void>;
+  /** Takes a hosted agent out of Buzz without its provider, as Delete does
+   * after its provider removes it: unshared, its record deleted and its setup
+   * dropped. Refused unless a Delete here archived it and its provider
+   * couldn't remove it, so its provider may still hold it. */
+  removeFromBuzz(agent: AgentKey): Promise<void>;
   /** The owner's agents on this device that the selected community can add:
    * each in one of its other communities, by its home there. */
   joinable(): readonly Agent[];
@@ -2491,6 +2551,7 @@ export function teamPrompt(
 }
 export { fromOwner, mentionAuthority } from "./owner-attestation";
 import type { MentionRefusal } from "./owner-attestation";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 /** What Agents needs of the communities: the viewer, the selected one, and
  * a connection to any joined one without selecting it. */
@@ -2587,7 +2648,7 @@ function listingsOf(events: readonly EventData[], viewer: string) {
       }),
     );
   }
-  return Object.freeze(listings);
+  return freezeArray(listings);
 }
 /** A picture as a record carries it: an HTTPS image URL, never inline data. */
 const recordPicture = (value: unknown) => {
@@ -2806,8 +2867,11 @@ export class AgentsService extends Service implements Agents {
   private unarchiving: Set<AgentKey>;
   /** Each Delete running, by pubkey, so pressing it again joins it. */
   private deleting = new Map<string, Promise<void>>();
-  /** Last Delete or Remove error per agent key or pubkey, cleared on retry. */
-  private removeErrors = new Map<string, string>();
+  private deleteErrors = new Map<string, string>();
+  private leaveErrors = new Map<AgentKey, string>();
+  /** Why each hosted agent's provider couldn't remove it after its Delete
+   * archived it, by session scope, then pubkey. */
+  private stranded = new Map<string, Map<string, string>>();
   /** The synced settings head each agent last tried to take its type from. */
   private followedType = new Map<string, string>();
   /** Agents whose type is changing here. No community attaches them
@@ -2934,9 +2998,9 @@ export class AgentsService extends Service implements Agents {
     this.records = readRecords(storage);
     void splitLegacyRecords(storage, this.records);
     void splitLegacyCheckpoints(storage);
-    this.unfinished = Object.freeze(readUnfinished(storage));
+    this.unfinished = freezeArray(readUnfinished(storage));
     this.unarchiving = readArchiveUnchecked(storage);
-    this.teamList = Object.freeze(readTeams(storage));
+    this.teamList = freezeArray(readTeams(storage));
     this.syncedTeams = new SyncedTeams(storage);
     this.teamMoves = new TeamMoves(storage);
     this.state = Object.freeze({
@@ -2945,7 +3009,7 @@ export class AgentsService extends Service implements Agents {
       agents: [],
       running: [],
       interrupted: [],
-      watchReadFailures: Object.freeze([]),
+      watchReadFailures: freezeArray([]),
       teams: this.teamList,
     });
     this.protection = new AgentProtectionService(
@@ -3529,7 +3593,7 @@ export class AgentsService extends Service implements Agents {
                 "The requesting agent's community is no longer connected",
               );
           };
-          const list = async (signal: AbortSignal) => {
+          const readFiling = async (signal: AbortSignal) => {
             check(signal);
             if (!binding.session.snapshotRead || !binding.session.relayAuthor)
               throw new Error("Workspace authority is unavailable");
@@ -3543,10 +3607,30 @@ export class AgentsService extends Service implements Agents {
               !preferences.writable
             )
               throw new Error(state.error ?? "Workspaces are unavailable");
-            return (state.data?.sections ?? []).map(({ id, name }) => ({
+            return state.data ?? { sections: [], assignments: {} };
+          };
+          const list = async (signal: AbortSignal) =>
+            (await readFiling(signal)).sections.map(({ id, name }) => ({
               id,
               name,
             }));
+          const lookup = async (signal: AbortSignal) => {
+            const authority = binding.session.relayAuthor;
+            if (!native || !authority)
+              throw new Error("Workspace authority is unavailable");
+            const filing = await readFiling(signal);
+            return workspaceLookups(
+              filing,
+              agent.pubkey,
+              binding.viewer,
+              authority,
+              async (filters) => {
+                check(signal);
+                const events = await native.query(agent, filters);
+                check(signal);
+                return events;
+              },
+            );
           };
           const known = async (workspace: string, signal: AbortSignal) => {
             if (!(await list(signal)).some(({ id }) => id === workspace))
@@ -3596,10 +3680,17 @@ export class AgentsService extends Service implements Agents {
                 regionLabels(channelIdentity(metadata).labels).length > 0,
             };
           };
-          return { check, list, known, conversation };
+          return { check, list, known, conversation, lookup };
         };
         return {
           list: async (signal: AbortSignal) => operation().list(signal),
+          conversations: async (workspace, includeArchived, signal) =>
+            (await operation().lookup(signal)).conversations(
+              workspace,
+              includeArchived,
+            ),
+          locate: async (channel, signal) =>
+            (await operation().lookup(signal)).locate(channel),
           defaults: async (workspace, chat, signal) => {
             const { binding, check, known } = operation();
             await known(workspace, signal);
@@ -3912,9 +4003,9 @@ export class AgentsService extends Service implements Agents {
         // Clear what is shown without reconciling, which would make new runners.
         this.state = Object.freeze({
           ...this.state,
-          agents: Object.freeze([]),
-          running: Object.freeze([]),
-          interrupted: Object.freeze([]),
+          agents: freezeArray([]),
+          running: freezeArray([]),
+          interrupted: freezeArray([]),
           syncsTeams: false,
         });
         this.notify();
@@ -3951,7 +4042,7 @@ export class AgentsService extends Service implements Agents {
     )
       throw new Error("Agent type skillFolders must be up to 8 folders");
     const skillFolders = folders
-      ? Object.freeze(folders.map((folder) => folder.trim()).filter(Boolean))
+      ? freezeArray(folders.map((folder) => folder.trim()).filter(Boolean))
       : undefined;
     const { remote } = type;
     if (
@@ -4138,13 +4229,13 @@ export class AgentsService extends Service implements Agents {
         !names.every((name) => typeof name === "string" && HARNESS.test(name))
       )
         throw new Error("it is not a list of harness names");
-      return Object.freeze([...new Set<string>(names)]);
+      return freezeArray([...new Set<string>(names)]);
     } catch (error) {
       console.warn(
         `Plugin ${given.plugin}'s gateway harnesses were not used, so none are enabled`,
         error instanceof Error ? error.message : error,
       );
-      return Object.freeze([]);
+      return freezeArray([]);
     } finally {
       clearTimeout(timer);
       disposed.signal.removeEventListener("abort", end);
@@ -4815,6 +4906,7 @@ export class AgentsService extends Service implements Agents {
             signal,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             check: () => {
               handle.attention.enabled();
               if (reads().connection !== source.connection)
@@ -4839,7 +4931,8 @@ export class AgentsService extends Service implements Agents {
                 options.cwd === undefined ? undefined : { cwd: options.cwd },
               );
             },
-            memories: (slug) => reads().memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              reads().memoryListing(signal, slug, strong),
           });
           return (message) =>
             respond(
@@ -5077,6 +5170,9 @@ export class AgentsService extends Service implements Agents {
   });
   readonly ui: NonNullable<Agents["ui"]> = Object.freeze({
     Transcript: TranscriptPanel,
+    SaveButton: AgentSaveButton,
+    Subview: PanelSubview,
+    useOpenTranscript,
   });
   readonly supportsGuardedWake = true as const;
   async deliverMention(
@@ -5388,6 +5484,7 @@ export class AgentsService extends Service implements Agents {
             check,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             // Where the agent's type reads them outside its turns, if it can.
             read: async (path) => {
               const current = this.agent(key);
@@ -5404,7 +5501,8 @@ export class AgentsService extends Service implements Agents {
                 );
               return bytes;
             },
-            memories: (slug) => source.memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              source.memoryListing(signal, slug, strong),
           });
           return (message) => {
             check();
@@ -5559,7 +5657,7 @@ export class AgentsService extends Service implements Agents {
     }
     const value: LocalAgentsSnapshot = Object.freeze({
       status: state.status,
-      agents: Object.freeze(
+      agents: freezeArray(
         identities
           .filter((identity) => !identity.deleted)
           .map(({ key, pubkey, name, relay, owner, picture, type, deleting }) =>
@@ -5577,7 +5675,7 @@ export class AgentsService extends Service implements Agents {
       ),
       ...(hosted.length
         ? {
-            hosted: Object.freeze(
+            hosted: freezeArray(
               hosted.map(({ pubkey, name, relay, owner, picture, type }) =>
                 Object.freeze({
                   pubkey,
@@ -6112,6 +6210,8 @@ export class AgentsService extends Service implements Agents {
       ...(setup.config !== undefined ? { config: setup.config } : {}),
       signal,
     });
+    // Live at its provider, it no longer offers what a failed Delete did.
+    this.strand(binding.scope, pubkey);
     const { picture } = setup;
     await this.writeListing(origin, binding, {
       pubkey,
@@ -7229,19 +7329,34 @@ export class AgentsService extends Service implements Agents {
   }
 
   /** A hosted agent shown now, its provider, and its community's live session. */
-  private hosted(pubkey: string, unfinished = false) {
+  private hosted(pubkey: string) {
+    const { agent, remote, origin, binding } = this.hostedListing(pubkey);
+    if (agent.unfinished) throw new Error("Finish the agent's setup first");
+    if (!remote) throw new Error("No such agent on this device");
+    return { agent, remote, origin, binding };
+  }
+  /** A hosted agent shown now, finished or not, and its provider when its
+   * type is installed: an unfinished setup's may not be. */
+  private hostedListing(pubkey: string) {
     const agent = this.state.agents.find(
       (entry) => entry.pubkey === pubkey && entry.place === "hosted",
     );
-    if (agent?.unfinished && !unfinished)
-      throw new Error("Finish the agent's setup first");
-    const remote =
-      agent && this.types().find((entry) => entry.key === agent.type)?.remote;
     const origin = agent && originOf(agent.relay);
     const binding = agent && this.bindingOf(agent);
-    if (!agent || !remote || !origin || !binding)
+    if (!agent || !origin || !binding)
       throw new Error("No such agent on this device");
+    const remote = this.types().find(
+      (entry) => entry.key === agent.type,
+    )?.remote;
     return { agent, remote, origin, binding };
+  }
+  private strand(scope: string, pubkey: string, error?: string) {
+    const stranded = this.stranded.get(scope) ?? new Map<string, string>();
+    if (error) stranded.set(pubkey, error);
+    else if (!stranded.delete(pubkey)) return;
+    if (stranded.size) this.stranded.set(scope, stranded);
+    else this.stranded.delete(scope);
+    this.update();
   }
 
   async retype(
@@ -7644,15 +7759,16 @@ export class AgentsService extends Service implements Agents {
   private isRemoving(key: AgentKey, pubkey: string) {
     return this.deleting.has(pubkey) || this.leaving.has(key);
   }
+  private removalActionOf(key: AgentKey, pubkey: string) {
+    if (this.deleting.has(pubkey)) return "delete";
+    if (this.leaving.has(key)) return "leave";
+    if (this.deleteErrors.has(pubkey)) return "delete";
+    if (this.leaveErrors.has(key)) return "leave";
+    return undefined;
+  }
   private removeErrorOf(key: AgentKey, pubkey: string) {
     if (this.isRemoving(key, pubkey)) return undefined;
-    return this.removeErrors.get(key) ?? this.removeErrors.get(pubkey);
-  }
-  private clearRemoveError(key: AgentKey, pubkey: string) {
-    this.removeErrors.delete(key);
-    this.removeErrors.delete(pubkey);
-    for (const row of this.identities)
-      if (row.pubkey === pubkey) this.removeErrors.delete(row.key);
+    return this.deleteErrors.get(pubkey) ?? this.leaveErrors.get(key);
   }
 
   async remove(key: AgentKey): Promise<void> {
@@ -7669,10 +7785,11 @@ export class AgentsService extends Service implements Agents {
       throw new Error("Delete it on the device that runs it");
     const running = this.deleting.get(pubkey);
     if (running) return running;
-    this.clearRemoveError(key, pubkey);
+    this.deleteErrors.delete(pubkey);
+    for (const row of this.liveRows(pubkey)) this.leaveErrors.delete(row.key);
     const work = (local ? this.removeLocal(pubkey) : this.removeHosted(pubkey))
       .catch((error: unknown) => {
-        this.removeErrors.set(
+        this.deleteErrors.set(
           pubkey,
           error instanceof Error ? error.message : String(error),
         );
@@ -7690,7 +7807,7 @@ export class AgentsService extends Service implements Agents {
   }
   /** Keeps its key until each community it is in confirms it left every
    * channel and was archived, so nothing can import it back meanwhile, here
-   * or in another copy of the app. The owner signs each step. */
+   * or in another copy of the app. The agent can sign its own channel departures. */
   private async removeLocal(pubkey: string) {
     const native = this.native;
     if (!native) throw new Error("Agents run only in the desktop app");
@@ -7716,13 +7833,14 @@ export class AgentsService extends Service implements Agents {
         }),
       ).values(),
     ];
-    const unfinished = `${identity.name} isn't deleted yet and may still be in some channels. It stays stopped; Delete it again to finish.`;
+    const unfinished = (detail?: string) =>
+      `Couldn't finish deleting ${identity.name}; it's stopped, but may still appear in some channels.${detail ? ` ${detail}` : ""} Try again.`;
     // Left its home, which keeps its config: that is archived first, so a
     // failure leaves it listed here to Delete again.
     if (!rows.some((row) => row.key === pubkey))
       await this.archiveHomeConfig(identity).catch((error: unknown) => {
         console.warn(`Agent ${identity.name} config was not archived`, error);
-        throw new Error(`${unfinished} Its home community isn't connected.`);
+        throw new Error(unfinished("Its home community isn't connected."));
       });
     // Its config channel can't be archived until its home's coordinator is
     // up, so nothing is removed before then.
@@ -7730,7 +7848,7 @@ export class AgentsService extends Service implements Agents {
       Object.keys(this.configBinding(identity)).length &&
       !this.communityConfigs.get(this.configHome(identity))
     )
-      throw new Error(`${unfinished} Its home community isn't connected.`);
+      throw new Error(unfinished("Its home community isn't connected."));
     const here = rows.filter((member) => originOf(member.relay) === shown);
     const left: Member[] = [];
     let offline = false;
@@ -7748,17 +7866,17 @@ export class AgentsService extends Service implements Agents {
     }
     if (left.length && rows.length === 1)
       throw new Error(
-        offline
-          ? `${unfinished} Its community isn't connected.`
-          : reason
-            ? `${unfinished} (${reason})`
-            : unfinished,
+        unfinished(offline ? "Its community isn't connected." : reason),
       );
     if (left.length) {
       // Shows it gone from the communities it did leave.
       await refresh();
       throw new Error(
-        `${unfinished} It is still in ${left.map(hostOf).join(", ")}.${reason ? ` (${reason})` : ""}`,
+        unfinished(
+          [`It is still in ${left.map(hostOf).join(", ")}.`, reason]
+            .filter(Boolean)
+            .join(" "),
+        ),
       );
     }
     for (const origin of this.listings.keys()) this.unlist(origin, pubkey);
@@ -7866,7 +7984,7 @@ export class AgentsService extends Service implements Agents {
         );
         return {
           status: "failed" as const,
-          reason: error instanceof Error ? error.message : String(error),
+          reason: departureDetail(error),
         };
       }
       await native.remove(member);
@@ -7912,9 +8030,9 @@ export class AgentsService extends Service implements Agents {
       await native.releaseRemoval(member);
     }
     await this.refresh();
-    this.removeErrors.delete(key);
+    this.leaveErrors.delete(key);
     if (!this.liveRows(member.pubkey).length) {
-      this.removeErrors.delete(member.pubkey);
+      this.deleteErrors.delete(member.pubkey);
       forgetDefaultAgent(member.pubkey);
     }
     // So the community's agent choices no longer offer it.
@@ -8007,10 +8125,10 @@ export class AgentsService extends Service implements Agents {
   leave(key: AgentKey): Promise<void> {
     const running = this.leaving.get(key);
     if (running) return running;
-    this.removeErrors.delete(key);
+    this.leaveErrors.delete(key);
     const work = this.leaveHere(key)
       .catch((error: unknown) => {
-        this.removeErrors.set(
+        this.leaveErrors.set(
           key,
           error instanceof Error ? error.message : String(error),
         );
@@ -8049,7 +8167,7 @@ export class AgentsService extends Service implements Agents {
     const departed = await this.depart(member);
     if (departed !== "done")
       throw new Error(
-        `${name} hasn't left ${hostOf(member)} yet and may still be in some of its channels. It stays stopped there; Remove it again to finish.${departed === "offline" ? " That community isn't connected." : departed.reason ? ` (${departed.reason})` : ""}`,
+        `Couldn't finish removing ${name} from ${hostOf(member)}; it's stopped there, but may still appear in some channels.${departed === "offline" ? " That community isn't connected." : departed.reason ? ` ${departed.reason}` : ""} Try again.`,
       );
     // Its home record keeps the agent's settings, but not what it paid
     // attention to there.
@@ -8090,57 +8208,123 @@ export class AgentsService extends Service implements Agents {
     )
       throw new Error("Delete it on the device that runs it");
     return this.exclusive(pubkey, async () => {
-      const { agent, remote, origin, binding } = this.hosted(pubkey, true);
+      const { agent, remote, origin, binding } = this.hostedListing(pubkey);
+      this.strand(binding.scope, pubkey);
       const { signal } = binding.controller;
-      // Only an owner proves ownership with a proof issued now. Its key is
-      // its provider's, so a profile that lacks one can't be republished.
-      const owner: OwnerConsent | undefined =
-        agent.owner === binding.viewer ? { issue: this.authorize } : undefined;
+      const owner = this.consent(agent, binding);
       // Archived before its provider removes it, which can't be undone, so
       // nothing offers it once it is gone. A retry finds it archived.
-      let archive: "archived" | "skipped";
+      let archive: "archived" | "skipped" | "unprofiled";
       try {
-        archive = await archiveAgent(binding.session, pubkey, signal, owner);
+        // An unfinished setup's provider may never have published its profile.
+        archive = await archiveAgent(
+          binding.session,
+          pubkey,
+          signal,
+          owner,
+          !!agent.unfinished,
+        );
       } catch (error) {
         console.warn(`Agent ${agent.name} was not archived`, error);
         throw new Error(
           error instanceof UnattestedProfile
-            ? `${agent.name} wasn't deleted: this community archives it only when its profile names you as its owner, and only its provider can publish that profile.`
-            : `${agent.name} wasn't deleted: Buzz couldn't archive it in this community. Delete it again.`,
+            ? `Couldn't delete ${agent.name} because this community can't verify that you own it. Ask a community admin to remove it.`
+            : `Couldn't delete ${agent.name} from this community. Try again.`,
         );
       }
       try {
+        // Only an unfinished setup is listed here without its provider.
+        if (!remote) throw new Error("its plugin isn't installed in this app");
         await remote.remove({ pubkey, community: agent.relay, signal });
       } catch (error) {
         console.warn(`Agent ${agent.name} was not removed`, error);
-        throw new Error(
+        const detail = message(error).replace(/\.$/, "");
+        // A disconnect aborts it; that is no failure of its provider's.
+        const strands =
+          !signal.aborted && this.bound.get(origin)?.binding === binding;
+        const next = strands
+          ? "Try deleting it again, or remove it from Buzz anyway."
+          : "Try deleting it again.";
+        const running = agent.unfinished ? "" : " It may still be running.";
+        const stranded =
           archive === "archived"
-            ? `${agent.name} is archived and hidden, but its provider couldn't remove it, so it may still be running. Delete it again.`
-            : `${agent.name} wasn't deleted: its provider couldn't remove it, so it may still be running. This community advertises no archive authority, so it wasn't archived. Delete it again.`,
-        );
+            ? `${agent.name} was hidden in this community, but couldn't be ${agent.unfinished ? "deleted remotely" : "shut down"}: ${detail}.${running} ${next}`
+            : `Couldn't delete ${agent.name}: ${detail}.${running} ${next}`;
+        if (strands) this.strand(binding.scope, pubkey, stranded);
+        throw new Error(stranded);
       }
-      // Before its record goes, so a failure leaves it listed to Delete again.
-      await unshare(binding.session, binding.viewer, pubkey, signal);
-      // An unfinished one may have published its profile before setup failed.
-      await removeRelayAgent(
-        binding.session,
-        binding.viewer,
-        pubkey,
-        signal,
-        owner,
-      );
-      this.unlist(origin, pubkey);
-      await this.writeUnfinished(
-        this.unfinished.filter((setup) => setup.pubkey !== pubkey),
-      );
-      try {
-        await handOnMainAgent(binding.session, pubkey);
-      } catch {
-        throw new Error(
-          `${agent.name} was deleted, but Buzz couldn't clear it as your Bestie. Open Bestie to choose another.`,
-        );
-      }
+      await this.dropHosted(agent, origin, binding, owner);
+      await this.handOnHosted(agent, binding);
     });
+  }
+  removeFromBuzz(key: AgentKey) {
+    const pubkey = pubkeyOf(key);
+    return this.exclusive(pubkey, async () => {
+      const { agent, origin, binding } = this.hostedListing(pubkey);
+      if (!this.stranded.get(binding.scope)?.has(pubkey))
+        throw new Error(`Delete ${agent.name} first`);
+      try {
+        await this.dropHosted(
+          agent,
+          origin,
+          binding,
+          this.consent(agent, binding),
+        );
+      } catch (error) {
+        console.warn(`Agent ${agent.name} was not removed from Buzz`, error);
+        throw new Error(
+          `${agent.name} wasn't removed from Buzz: ${message(error).replace(/\.$/, "")}. Try again.`,
+        );
+      }
+      await this.handOnHosted(agent, binding);
+    });
+  }
+  /** Only an owner proves ownership with a proof issued now. Its key is its
+   * provider's, so a profile that lacks one can't be republished. */
+  private consent(
+    agent: Pick<Agent, "owner">,
+    binding: Pick<Binding, "viewer">,
+  ): OwnerConsent | undefined {
+    return agent.owner === binding.viewer
+      ? { issue: this.authorize }
+      : undefined;
+  }
+  /** Takes a hosted agent its provider no longer holds out of its community
+   * and this device. Its record goes last, so a failure leaves it listed for
+   * Delete to be tried again. */
+  private async dropHosted(
+    agent: Agent,
+    origin: string,
+    binding: Binding,
+    owner: OwnerConsent | undefined,
+  ) {
+    const { pubkey } = agent;
+    const { signal } = binding.controller;
+    // Before its record goes, so a failure leaves it listed to Delete again.
+    await unshare(binding.session, binding.viewer, pubkey, signal);
+    // An unfinished one may have published its profile before setup failed.
+    await removeRelayAgent(
+      binding.session,
+      binding.viewer,
+      pubkey,
+      signal,
+      owner,
+      !!agent.unfinished,
+    );
+    this.unlist(origin, pubkey);
+    await this.writeUnfinished(
+      this.unfinished.filter((setup) => setup.pubkey !== pubkey),
+    );
+    this.strand(binding.scope, pubkey);
+  }
+  private async handOnHosted({ name, pubkey }: Agent, binding: Binding) {
+    try {
+      await handOnMainAgent(binding.session, pubkey);
+    } catch {
+      throw new Error(
+        `${name} was deleted, but Buzz couldn't clear it as your Bestie. Open Bestie to choose another.`,
+      );
+    }
   }
   private async exclusive<T>(pubkey: string, step: () => Promise<T>) {
     if (this.busy.has(pubkey))
@@ -8173,7 +8357,7 @@ export class AgentsService extends Service implements Agents {
         id: teamId,
         name: name.trim(),
         instructions,
-        members: Object.freeze([...new Set(members)]),
+        members: freezeArray([...new Set(members)]),
       });
       await this.changeSyncedTeam(home, team, {
         ...(opened?.revision
@@ -8192,7 +8376,7 @@ export class AgentsService extends Service implements Agents {
       id: id ?? crypto.randomUUID(),
       name: name.trim(),
       instructions,
-      members: Object.freeze([...new Set(members)]),
+      members: freezeArray([...new Set(members)]),
     });
     await this.writeTeams(
       id
@@ -8250,7 +8434,7 @@ export class AgentsService extends Service implements Agents {
       id,
       name: saved?.name ?? team.name,
       instructions: saved?.instructions ?? team.instructions,
-      members: Object.freeze([...new Set(members)]),
+      members: freezeArray([...new Set(members)]),
     });
     await this.writeTeams(
       saved
@@ -8583,7 +8767,7 @@ export class AgentsService extends Service implements Agents {
     });
   }
   private showTeams(teams: readonly Team[]) {
-    this.teamList = Object.freeze(teams);
+    this.teamList = freezeArray(teams);
     this.teamsChanged();
     return this.teamList;
   }
@@ -8614,7 +8798,7 @@ export class AgentsService extends Service implements Agents {
     });
   }
   private showUnfinished(unfinished: readonly Unfinished[]) {
-    this.unfinished = Object.freeze(unfinished);
+    this.unfinished = freezeArray(unfinished);
     this.update();
     return this.unfinished;
   }
@@ -8639,7 +8823,7 @@ export class AgentsService extends Service implements Agents {
         (row) => !edits?.has(row.pubkey),
       );
       const written = [...(edits?.values() ?? [])].filter((row) => !!row);
-      this.listings.set(origin, Object.freeze([...read, ...written]));
+      this.listings.set(origin, freezeArray([...read, ...written]));
       this.edits.delete(origin);
       // Listings read, config up and reconnect each start a run; `moving`
       // makes their overlap safe, on purpose.
@@ -8752,7 +8936,7 @@ export class AgentsService extends Service implements Agents {
     }
     const rest = listings.filter((entry) => entry.pubkey !== pubkey);
     if (row || rest.length !== listings.length)
-      this.listings.set(origin, Object.freeze(row ? [...rest, row] : rest));
+      this.listings.set(origin, freezeArray(row ? [...rest, row] : rest));
   }
   /** The selected community's agents that are not here: hosted ones, set up
    * or not, and ones on the viewer's other devices. */
@@ -8817,7 +9001,14 @@ export class AgentsService extends Service implements Agents {
     >,
   ): Agent {
     const removing = this.isRemoving(fields.pubkey, fields.pubkey);
+    const removalAction = this.removalActionOf(fields.pubkey, fields.pubkey);
     const removeError = this.removeErrorOf(fields.pubkey, fields.pubkey);
+    const origin = originOf(fields.relay);
+    const scope = origin && this.bound.get(origin)?.binding?.scope;
+    const strandedError =
+      fields.place === "hosted" && scope
+        ? this.stranded.get(scope)?.get(fields.pubkey)
+        : undefined;
     const prior = this.shown.get(fields.pubkey);
     if (
       prior &&
@@ -8831,11 +9022,14 @@ export class AgentsService extends Service implements Agents {
       prior.protectionRevision === fields.protectionRevision &&
       prior.protection === fields.protection &&
       prior.removing === (removing ? true : undefined) &&
-      prior.removeError === removeError
+      prior.removalAction === removalAction &&
+      prior.removeError === removeError &&
+      prior.strandedError === strandedError
     )
       return prior;
     const agent: Agent = Object.freeze({
       ...fields,
+      ...(strandedError ? { strandedError } : {}),
       // One not run here is keyed by its pubkey alone.
       key: fields.pubkey,
       attention: EMPTY,
@@ -8844,6 +9038,7 @@ export class AgentsService extends Service implements Agents {
       attentionEnabled: false,
       config: undefined,
       ...(removing && { removing: true }),
+      ...(removalAction && { removalAction }),
       ...(removeError && { removeError }),
     });
     this.shown.set(fields.pubkey, agent);
@@ -9101,6 +9296,7 @@ export class AgentsService extends Service implements Agents {
     const editor = this.editorConfig(identity, record.config as object);
     const executionBinding = this.executions.read(identity.key);
     const removeError = this.removeErrorOf(identity.key, identity.pubkey);
+    const removalAction = this.removalActionOf(identity.key, identity.pubkey);
     return Object.freeze({
       key: identity.key,
       pubkey: identity.pubkey,
@@ -9127,6 +9323,7 @@ export class AgentsService extends Service implements Agents {
       ...(this.isRemoving(identity.key, identity.pubkey) && {
         removing: true,
       }),
+      ...(removalAction && { removalAction }),
       ...(removeError ? { removeError } : {}),
     });
   }
@@ -9574,6 +9771,7 @@ export class AgentsService extends Service implements Agents {
   private unbind(origin: string) {
     const entry = this.bound.get(origin);
     this.forgetReload(entry?.binding?.session);
+    if (entry?.binding) this.stranded.delete(entry.binding.scope);
     this.bound.delete(origin);
     this.listings.delete(origin);
     this.edits.delete(origin);
@@ -9608,6 +9806,7 @@ export class AgentsService extends Service implements Agents {
       entry.binding?.scope !== live?.scope;
     if (changed) {
       this.forgetReload(entry.binding?.session);
+      if (entry.binding) this.stranded.delete(entry.binding.scope);
       entry.binding?.stopLive();
       entry.binding?.attending?.stop();
       entry.binding?.controller.abort();
@@ -9793,6 +9992,8 @@ export class AgentsService extends Service implements Agents {
             (this.isRemoving(identity.key, identity.pubkey)
               ? true
               : undefined) &&
+          prior.removalAction ===
+            this.removalActionOf(identity.key, identity.pubkey) &&
           prior.removeError ===
             this.removeErrorOf(identity.key, identity.pubkey)
           ? prior
@@ -9840,9 +10041,9 @@ export class AgentsService extends Service implements Agents {
     ) {
       this.state = Object.freeze({
         ...this.state,
-        agents: Object.freeze(agents),
-        running: Object.freeze(running),
-        interrupted: Object.freeze(interrupted),
+        agents: freezeArray(agents),
+        running: freezeArray(running),
+        interrupted: freezeArray(interrupted),
         syncsTeams,
       });
       this.notify();
@@ -10017,7 +10218,7 @@ export class AgentsService extends Service implements Agents {
     )
       this.state = Object.freeze({
         ...this.state,
-        watchReadFailures: Object.freeze(failures),
+        watchReadFailures: freezeArray(failures),
       });
     for (const listener of this.listeners) listener();
   }
@@ -10136,6 +10337,16 @@ function teamOutcome(result: TeamResult, name: (pubkey: string) => string) {
 const MOVING = "This team is moving to its community; try again shortly";
 /** A move found a different copy of the team already in its community. */
 class TeamConflict extends Error {}
+function departureDetail(error: unknown) {
+  const detail = message(error);
+  if (/cannot remove the last owner/i.test(detail))
+    return "It is the only owner of a channel. Transfer ownership first.";
+  if (/actor not authorized/i.test(detail))
+    return "This community didn’t allow it to leave a channel.";
+  if (/timeout|timed out|unconfirmed/i.test(detail))
+    return "This community didn’t confirm the change in time.";
+  return undefined;
+}
 function hostOf({ relay }: Pick<AgentIdentity, "relay">) {
   return originOf(relay) ? new URL(relay).host : relay;
 }

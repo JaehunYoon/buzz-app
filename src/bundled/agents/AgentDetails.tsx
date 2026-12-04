@@ -12,10 +12,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import {
-  usePanelTabHost,
-  usePanelTabTitle,
-} from "../../features/panels/PanelWorkspace";
+import { usePanelTabTitle } from "../../features/panels/PanelWorkspace";
 import {
   AgentSaveFooter,
   useAgentSaveState,
@@ -43,7 +40,6 @@ import {
   CheckIcon,
   CopyIcon,
   DotsThreeIcon,
-  XIcon,
 } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -144,7 +140,6 @@ export function AgentDetails({
 }) {
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
-  const tabbed = !!usePanelTabHost();
   const reducedMotion = useReducedMotion();
   const identityTransition = {
     duration:
@@ -314,16 +309,8 @@ export function AgentDetails({
         ),
       }}
     >
-      <div className={styles.build}>
+      <div className={styles.build} data-full-bleed="">
         <div ref={content} className={styles.detailsScroll}>
-          {!tabbed && (
-            <IconButton
-              aria-label="Close"
-              size="sm"
-              icon={<XIcon size={16} />}
-              onClick={onRemoved}
-            />
-          )}
           <motion.aside
             className={`${hero.hero} ${hero.panelHero} ${styles.identityCard}`}
             aria-label={`${agent.name} identity`}
@@ -353,7 +340,7 @@ export function AgentDetails({
                     }
             }
           >
-            <ProfileBackdrop src={backdrop}>
+            <ProfileBackdrop src={backdrop} panelArtwork>
               {pack && <PackedAgentAvatar avatar={pack} fit="cover" />}
             </ProfileBackdrop>
             <motion.div
@@ -589,13 +576,15 @@ export function AgentDetails({
                       <PreferenceRow
                         title="Remove from this community"
                         subtitle={
-                          agent.removing ? (
+                          agent.removing && agent.removalAction === "leave" ? (
                             "Removing from this community…"
-                          ) : agent.removeError ? (
+                          ) : agent.removalAction === "leave" &&
+                            agent.removeError ? (
                             <span role="alert" className="text-danger">
                               {agent.removeError}
                             </span>
-                          ) : agent.deleting ? (
+                          ) : agent.deleting &&
+                            agent.removalAction !== "delete" ? (
                             "Its Remove didn't finish, so it stays stopped here. Remove it again to finish."
                           ) : (
                             `Also in ${agents
@@ -621,7 +610,10 @@ export function AgentDetails({
                                 size="compact"
                                 variant="outline"
                                 aria-label="Remove from this community"
-                                loading={Boolean(agent.removing)}
+                                loading={
+                                  !!agent.removing &&
+                                  agent.removalAction === "leave"
+                                }
                                 disabled={Boolean(agent.removing)}
                                 onClick={open}
                               >
@@ -635,15 +627,17 @@ export function AgentDetails({
                     <PreferenceRow
                       title="Delete agent"
                       subtitle={
-                        agent.removing ? (
+                        agent.removing && agent.removalAction === "delete" ? (
                           "Deleting…"
-                        ) : !inSeveral(agents, agent) && agent.removeError ? (
+                        ) : agent.removalAction === "delete" &&
+                          agent.removeError ? (
                           <span role="alert" className="text-danger">
                             {agent.removeError}
                           </span>
                         ) : (
                           agent.deleting &&
-                          !inSeveral(agents, agent) &&
+                          (agent.removalAction === "delete" ||
+                            !inSeveral(agents, agent)) &&
                           "Its Delete didn't finish, so it stays stopped. Delete it again to finish."
                         )
                       }
@@ -657,7 +651,10 @@ export function AgentDetails({
                               size="compact"
                               variant="destructive"
                               aria-label="Delete agent"
-                              loading={Boolean(agent.removing)}
+                              loading={
+                                !!agent.removing &&
+                                agent.removalAction === "delete"
+                              }
                               disabled={Boolean(agent.removing)}
                               onClick={open}
                             >

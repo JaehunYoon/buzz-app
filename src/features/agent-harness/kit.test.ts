@@ -7,6 +7,7 @@ import { eventDto, type EventData, type RelayEvent } from "../relay/events";
 import type { RelayData } from "../relay/service";
 import { keypair, signed } from "../relay/testing";
 import { workspaceCanvas } from "../solo/workspace";
+import { ATTENTION_REVIEW } from "./attention-prompt";
 import { harnessKit } from "./kit";
 
 const self = "c".repeat(64);
@@ -256,6 +257,26 @@ describe("harnessKit.conversation", () => {
     ).toMatchObject({ key: `${channel}/${"1".repeat(64)}`, topLevel: false });
     expect(await kit.conversation(delivery(wake), "thread")).toBeUndefined();
   });
+});
+
+it("includes one Attention review for a delivered wake", async () => {
+  const { kit, agent, delivery } = setup();
+  Object.assign(agent, {
+    attention: { enabled: () => true, interests: () => [{}] },
+  });
+  const addressed = delivery({
+    type: "attention",
+    channel,
+    topLevel: true,
+    text: `Check the build\n\n${ATTENTION_REVIEW}`,
+    id: "w".repeat(64),
+    at: 200_000,
+  });
+  const conversation = await kit.conversation(addressed, "channel");
+  if (!conversation) throw new Error("Wake not admitted");
+  const { text } = await kit.turnPrompt(addressed, conversation);
+  expect(text).toContain("Check the build");
+  expect(text.match(/<attention>/g)).toHaveLength(1);
 });
 
 describe("a placed mention", () => {
@@ -589,6 +610,34 @@ describe("harnessKit.systemPrompt", () => {
     expect(text).toMatch(
       /<buzz-tools-unavailable>[\s\S]*final message is posted as your reply/,
     );
+  });
+
+  it("points a conversation in its own folder to workspace only when distinct from cwd", async () => {
+    const { kit, delivery } = setup();
+    const d = delivery({ type: "mention", event: message("1", "x") });
+    const distinct = await kit.systemPrompt(d, {
+      scope: "thread",
+      cwd: "/repo",
+      workspace: "/ws",
+      instructions: "",
+    });
+    expect(distinct).toContain(
+      "<workspace>\nCurrent working directory: /repo\n</workspace>",
+    );
+    expect(distinct).toContain(
+      "Your persistent workspace is at `/ws`, not in your working directory, which is this conversation's own folder:",
+    );
+
+    const same = await kit.systemPrompt(d, {
+      scope: "thread",
+      cwd: "/ws",
+      workspace: "/ws",
+      instructions: "",
+    });
+    expect(same).toContain(
+      "Your persistent workspace is in your working directory:",
+    );
+    expect(same).not.toContain("this conversation's own folder");
   });
 });
 

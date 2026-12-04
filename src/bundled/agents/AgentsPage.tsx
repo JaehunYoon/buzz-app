@@ -1,4 +1,8 @@
 import { AISettingsIcon } from "../../features/agents/AISettings";
+import {
+  splitChecked,
+  useCheckedAtOpen,
+} from "../../features/search/checked-first";
 import { candidatesFor, onAutomatic } from "../../features/agents/recommended";
 import { visibleTeams } from "../../features/agents/visible-teams";
 import { profileKey } from "../../features/profiles/target";
@@ -891,7 +895,7 @@ export function AgentsPage({
         }
       >
         <div className={styles.main}>
-          <Panel aria-label="Agents">
+          <Panel flat aria-label="Agents">
             <div className="flex h-full min-h-0 flex-col">
               <PanelHeader
                 title={
@@ -918,7 +922,7 @@ export function AgentsPage({
         {shared && tab === "marketplace" && (
           <aside className={styles.side}>
             {split.handle}
-            <Panel aria-label="Shared agent profile">
+            <Panel flat aria-label="Shared agent profile">
               <PanelWorkspace
                 value={shared.agent.id}
                 select={() => {}}
@@ -952,7 +956,7 @@ export function AgentsPage({
             hidden={tab !== "yours"}
           >
             {split.handle}
-            <Panel aria-label="Agent profile">
+            <Panel flat aria-label="Agent profile">
               <PanelWorkspace
                 focusOnMount={false}
                 adoptSelection={selected.pubkey}
@@ -1463,7 +1467,9 @@ function InventoryCard({
   const [error, setError] = useState("");
   const [sharing, setSharing] = useState(false);
   const removing = Boolean(agent.removing);
-  const leavingHere = inSeveral(service, agent);
+  const leavingHere =
+    agent.removalAction === "leave" ||
+    (!agent.removalAction && inSeveral(service, agent));
   const removeFailed =
     !removing && (Boolean(agent.removeError) || Boolean(agent.deleting));
   const editable =
@@ -1609,10 +1615,14 @@ function InventoryCard({
                   {(leavingHere ? leave : remove) && (
                     <Button
                       size="compact"
-                      variant="destructive"
+                      variant={agent.strandedError ? "outline" : "destructive"}
                       onClick={leavingHere ? leave : remove}
                     >
-                      {leavingHere ? "Retry remove" : "Retry delete"}
+                      {leavingHere
+                        ? "Retry remove"
+                        : agent.strandedError
+                          ? "Deletion options"
+                          : "Retry delete"}
                     </Button>
                   )}
                 </>
@@ -1745,7 +1755,7 @@ function AgentPeek({
       ) : (
         <>
           <p className="m-0 text-body-sm text-secondary">
-            Its provider made it, but its setup did not finish.
+            This agent was created, but setup didn&apos;t finish.
           </p>
           <Button
             variant="primary"
@@ -2804,6 +2814,16 @@ function TeamEditor({
         !listed.some((item) => item.pubkey === agent.pubkey),
     ),
   ];
+  // Members when the editor opened, or a revert last applied, list first;
+  // checking one moves no row.
+  const membersAtOpen = new Set(
+    useCheckedAtOpen(members, String(opened?.revision ?? "")),
+  );
+  const ordered = splitChecked(
+    choices,
+    membersAtOpen,
+    (agent) => agent.pubkey,
+  ).flat();
   // What Save gets: members among these choices, ones the team already has,
   // and agents here in other communities.
   const kept = members.filter(
@@ -2920,7 +2940,7 @@ function TeamEditor({
       <Section title="Members">
         {choices.length ? (
           <div className="grid gap-2">
-            {choices.map((agent) => (
+            {ordered.map((agent) => (
               <Checkbox
                 key={agent.pubkey}
                 label={agent.name}

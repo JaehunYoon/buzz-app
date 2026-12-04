@@ -447,8 +447,7 @@ it("falls back to owner-signed 9001 when self-removal is refused and confirms al
     agent.pubkey,
     new AbortController().signal,
     async (channelId) => {
-      if (channelId === first)
-        throw new Error("cannot leave channel as the last owner");
+      if (channelId === first) throw new Error("Agent signer is unavailable");
       fixture.channels[channelId] = (fixture.channels[channelId] ?? []).filter(
         (key) => key !== agent.pubkey,
       );
@@ -485,7 +484,8 @@ it("signs a fresh 9001 on retry after an explicit relay refusal and removes acro
   const refusedIds = new Set(
     (instance.session.outbox?.snapshot() ?? []).map(({ event }) => event.id),
   );
-  expect(refusedIds.size).toBe(3);
+  // A refusal in the first wave must not stop later channels being tried.
+  expect(refusedIds.size).toBe(Object.keys(channels).length);
   delete fixture.removal.fail;
 
   await removeAgentFromChannels(

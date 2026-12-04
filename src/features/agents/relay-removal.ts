@@ -1,6 +1,9 @@
 import type { EventData } from "../relay/events";
 import type { LocalEvents, Outbox } from "../relay/outbox";
-import type { IdentityAttest } from "../relay/identity-archives";
+import {
+  type IdentityAttest,
+  UnattestedProfile,
+} from "../relay/identity-archives";
 import type { RelaySession } from "../relay/session";
 
 type RemovalSession = Pick<
@@ -22,13 +25,16 @@ export type OwnerConsent = { issue: OwnerProof; attest?: IdentityAttest };
 /** Archives the agent unless a read started now finds it archived already, so
  * a retry goes on past it. Rejects unless the relay confirms the archive.
  * "skipped": the community advertises no archive authority, so nothing is
- * hidden by one there and Delete goes on without it. */
+ * hidden by one there and Delete goes on without it.
+ * "unprofiled": with `allowMissingProfile`, the relay has no profile of it,
+ * so it can't be archived by its owner and nothing of it is there to hide. */
 export async function archiveAgent(
   session: Pick<RelaySession, "archives">,
   pubkey: string,
   signal: AbortSignal,
   owner?: OwnerConsent,
-): Promise<"archived" | "skipped"> {
+  allowMissingProfile?: boolean,
+): Promise<"archived" | "skipped" | "unprofiled"> {
   const { archives } = session;
   if (!archives.supported) return "skipped";
   if (!archives.writable)
@@ -42,13 +48,23 @@ export async function archiveAgent(
   // An unfinished read says nothing, least of all "not archived".
   if (state === "unknown") throw new Error("Archive state is unknown");
   if (state === "not-archived")
-    await archives.request(
-      "archive",
-      pubkey,
-      signal,
-      owner?.issue,
-      owner?.attest,
-    );
+    try {
+      await archives.request(
+        "archive",
+        pubkey,
+        signal,
+        owner?.issue,
+        owner?.attest,
+      );
+    } catch (error) {
+      if (
+        allowMissingProfile &&
+        error instanceof UnattestedProfile &&
+        error.missingProfile
+      )
+        return "unprofiled";
+      throw error;
+    }
   return "archived";
 }
 
@@ -63,8 +79,9 @@ export async function removeRelayAgent(
   pubkey: string,
   signal: AbortSignal,
   owner?: OwnerConsent,
+  allowMissingProfile?: boolean,
 ): Promise<void> {
-  await archiveAgent(session, pubkey, signal, owner);
+  await archiveAgent(session, pubkey, signal, owner, allowMissingProfile);
   await deleteAgentRecord(session, viewer, pubkey, signal);
   try {
     await removeAgentFromChannels(session, pubkey, signal);
@@ -191,13 +208,16 @@ const SELF_REMOVE_CONCURRENCY = 4;
 /** Matches the outbox's 3-slot in-flight cap so queued 9001s don't expire
  * waiting for a slot when an agent is in many channels. */
 const OWNER_REMOVE_WAVE = 3;
+// Stop starting native writes early in the cleanup deadline. A write can
+// take another 20 seconds to settle, and the owner fallback still needs time.
+const SELF_REMOVE_START_WINDOW_MS = 15_000;
 
 /** Base Buzz `removeAgentFromAllChannels` over the relay's rosters for this
  * agent plus the viewer's loaded channels, skipping archived ones. When
  * `selfRemove` is given (a local agent whose key is here), the agent removes
  * itself first — which works on channels the owner isn't in and on DMs even
  * before the agent's profile is attested — falling back to owner-signed 9001
- * for any channel self-removal refuses (e.g. sole owner). Resolves only once a
+ * for any channel the agent could not leave. Resolves only once a
  * fresh relay read lists the agent in none of them; any refusal or unknown
  * outcome throws after every started channel operation has settled. */
 export async function removeAgentFromChannels(
@@ -216,24 +236,21 @@ export async function removeAgentFromChannels(
   );
   if (!pending.length) return;
   const outbox = session.outbox;
-  const confirmRemoved = async () => {
-    // Confirm every channel against its own fresh roster: a cached loaded
-    // roster may still list the agent after the relay removed it.
-    const remaining = session.channelWrites.listedChannels
-      ? await session.channelWrites.listedChannels(pending, pubkey, signal)
-      : (
-          await Promise.all(
-            pending.map(async (id) =>
-              (await session.channelWrites.listsMember(id, pubkey, signal))
-                ? id
-                : undefined,
-            ),
-          )
-        ).filter((id): id is string => id !== undefined);
-    if (remaining.length)
-      throw new Error(
-        `The relay did not confirm removal from ${remaining.length} channel${remaining.length === 1 ? "" : "s"}. Retry.`,
-      );
+  const confirmRemoved = async (refused?: ReadonlyMap<string, unknown>) => {
+    // A refused write may mean a previous attempt already removed the
+    // member. Confirm once from the fresh rosters, not the cached candidates.
+    const remaining = await session.channelWrites
+      .listedChannels(pending, pubkey, signal)
+      .catch((error: unknown) => {
+        signal.throwIfAborted();
+        throw refused?.values().next().value ?? error;
+      });
+    if (!remaining.length) return;
+    const refusedChannel = remaining.find((channel) => refused?.has(channel));
+    if (refusedChannel) throw refused?.get(refusedChannel);
+    throw new Error(
+      `The relay did not confirm removal from ${remaining.length} channel${remaining.length === 1 ? "" : "s"}. Retry.`,
+    );
   };
   const dismissStaleOutbox = async (ids: readonly string[]) => {
     if (!outbox) return;
@@ -257,19 +274,23 @@ export async function removeAgentFromChannels(
   };
 
   let ownerPending: readonly string[] = pending;
-  let firstSelfError: unknown;
+  const selfErrors = new Map<string, unknown>();
   if (selfRemove) {
-    const failed: string[] = [];
+    const removed = new Set<string>();
+    const admission = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(SELF_REMOVE_START_WINDOW_MS),
+    ]);
     let cursor = 0;
     const worker = async () => {
-      while (!signal.aborted) {
+      while (!admission.aborted) {
         const id = pending[cursor++];
         if (!id) return;
         try {
-          await selfRemove(id, signal);
+          await selfRemove(id, admission);
+          removed.add(id);
         } catch (error) {
-          if (firstSelfError === undefined) firstSelfError = error;
-          failed.push(id);
+          selfErrors.set(id, error);
         }
       }
     };
@@ -280,23 +301,23 @@ export async function removeAgentFromChannels(
       ),
     );
     signal.throwIfAborted();
-    if (!failed.length) {
+    ownerPending = pending.filter((id) => !removed.has(id));
+    if (!ownerPending.length) {
       await confirmRemoved();
       await dismissStaleOutbox(pending);
       return;
     }
-    ownerPending = failed;
   }
 
   if (!outbox?.supports(9001)) {
-    if (firstSelfError !== undefined) throw firstSelfError;
+    if (selfErrors.size) throw selfErrors.values().next().value;
     throw new Error("This community cannot remove agents from channels.");
   }
   await outbox.ready();
   signal.throwIfAborted();
   // Nothing new is signed or published for a cancelled Delete.
   const active = () => !signal.aborted;
-  const completed: string[] = [];
+  const refused = new Map<string, unknown>();
   for (let start = 0; start < ownerPending.length; start += OWNER_REMOVE_WAVE) {
     signal.throwIfAborted();
     const wave = ownerPending.slice(start, start + OWNER_REMOVE_WAVE);
@@ -350,14 +371,15 @@ export async function removeAgentFromChannels(
         ),
       ),
     );
+    signal.throwIfAborted();
     if (enqueueFailure !== undefined) throw enqueueFailure;
-    const failure = outcomes.find((outcome) => outcome.status === "rejected");
-    if (failure) throw failure.reason;
-    completed.push(...operations);
+    for (const [index, outcome] of outcomes.entries()) {
+      const channel = wave[index];
+      if (outcome.status === "rejected" && channel)
+        refused.set(channel, selfErrors.get(channel) ?? outcome.reason);
+    }
   }
-  await confirmRemoved();
-  // The rosters confirm the outcome; nothing is left for the outbox to retry.
-  await Promise.all(completed.map((id) => outbox.dismiss(id)));
+  await confirmRemoved(refused);
   await dismissStaleOutbox(pending);
 }
 

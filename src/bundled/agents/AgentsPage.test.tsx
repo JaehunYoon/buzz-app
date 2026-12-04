@@ -478,6 +478,7 @@ function setup(
       (_pubkey: string): ReturnType<Agents["memberships"]> => [],
     ),
     forget: vi.fn(),
+    removeFromBuzz: vi.fn(),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),
     leave: vi.fn(),
@@ -740,6 +741,7 @@ it("opens memory Buzz links in their community and rejects a retired page's call
       scope: { viewer, communityOrigin: "https://relay.example" },
       channelId,
       messageId,
+      messageLink: true,
     });
     entryId = "another-page";
     await user.click(link);
@@ -2804,8 +2806,14 @@ it("makes a team of chosen agents and lists it with its members", async () => {
     screen.getByRole("textbox", { name: "Instructions" }),
     "Ada leads.",
   );
+  const memberOrder = () =>
+    screen
+      .getAllByRole("checkbox")
+      .map((box) => box.closest("label")?.textContent);
   await user.click(screen.getByRole("checkbox", { name: "Ada" }));
   await user.click(screen.getByRole("checkbox", { name: "Cy" }));
+  // Checking moves no row.
+  expect(memberOrder()).toEqual(["Ada", "Bo", "Cy"]);
   await user.click(screen.getByRole("button", { name: "Create team" }));
 
   expect(agents.saveTeam).toHaveBeenCalledWith({
@@ -2822,6 +2830,8 @@ it("makes a team of chosen agents and lists it with its members", async () => {
 
   await user.click(card);
   const form = screen.getByRole("form", { name: "Edit Crew" });
+  // Editing lists the team's members first.
+  expect(memberOrder()).toEqual(["Ada", "Cy", "Bo"]);
   expect(form).toHaveTextContent("Only on this Mac");
   // A move that fails while the editor is open shows at once.
   agents.teamSync.mockReturnValue({ local: "failed" });
@@ -3686,22 +3696,41 @@ it("closes the dialog immediately on Delete, shows Deleting… on the card, and 
   const user = userEvent.setup();
   const ada = agent("Ada", 1);
   const { agents, show } = setup([ada]);
+  agents.memberships.mockReturnValue([
+    { key: ada.key, origin: "https://relay.example", connected: true },
+    {
+      key: `${ada.pubkey}@other.example`,
+      origin: "https://other.example",
+      connected: false,
+    },
+  ]);
   const failure =
     "Ada isn't deleted yet and may still be in some channels. (Actor not authorized)";
   let failDelete!: (error: Error) => void;
   agents.remove.mockImplementationOnce(
     () =>
       new Promise<void>((_resolve, reject) => {
-        show([{ ...ada, deleting: true, removing: true }]);
+        show([
+          { ...ada, deleting: true, removing: true, removalAction: "delete" },
+        ]);
         failDelete = (error) => {
-          show([{ ...ada, deleting: true, removeError: error.message }]);
+          show([
+            {
+              ...ada,
+              deleting: true,
+              removeError: error.message,
+              removalAction: "delete",
+            },
+          ]);
           reject(error);
         };
       }),
   );
-  await user.click(screen.getByRole("gridcell", { name: "Ada" }));
-  await user.click(screen.getByRole("tab", { name: "Settings" }));
-  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  await act(async () => {});
+  await user.click(screen.getByRole("button", { name: "Actions for Ada" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Delete agent" }),
+  );
   const dialog = await screen.findByRole("dialog", { name: "Delete Ada?" });
   await user.click(within(dialog).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -3714,11 +3743,14 @@ it("closes the dialog immediately on Delete, shows Deleting… on the card, and 
       "alert",
     ),
   ).toHaveTextContent(failure);
-  expect(
+  await user.click(
     within(screen.getByRole("gridcell", { name: /Ada/ })).getByRole("button", {
       name: "Retry delete",
     }),
-  ).toBeInTheDocument();
+  );
+  expect(
+    await screen.findByRole("dialog", { name: "Delete Ada?" }),
+  ).toBeVisible();
 });
 
 it("keeps a failed Remove from this community visible to retry here alone", async () => {
@@ -3742,7 +3774,9 @@ it("keeps a failed Remove from this community visible to retry here alone", asyn
   const failure = "Ada hasn't left relay.example yet.";
   agents.leave.mockImplementationOnce(async () => {
     leaving = true;
-    show([{ ...ada, deleting: true, removeError: failure }]);
+    show([
+      { ...ada, deleting: true, removeError: failure, removalAction: "leave" },
+    ]);
     throw new Error(failure);
   });
   // Ada's card shows her second community once the page next renders, as it
@@ -3821,7 +3855,7 @@ it.each([
     );
     expect(agents.forget).toHaveBeenCalledWith(away);
     expect(agents.remove).not.toHaveBeenCalled();
-    expect(!!within(dialog).queryByText("Delete again to finish here.")).toBe(
+    expect(!!within(dialog).queryByText("Try deleting again to finish.")).toBe(
       again,
     );
   },

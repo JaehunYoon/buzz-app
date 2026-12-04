@@ -69,6 +69,30 @@ it("closes the dialog immediately on confirm, shows deleting progress, surfaces 
   expect(remove).toHaveBeenCalledWith(agent.key);
 });
 
+it("offers Remove from Buzz anyway with the provider's error once its provider can't remove it", async () => {
+  const user = userEvent.setup();
+  const stranded =
+    "Ada was hidden in this community, but couldn't be shut down: Agent not found.";
+  const removeFromBuzz = vi.fn<Agents["removeFromBuzz"]>(async () => {});
+  const onRemoved = vi.fn();
+  render(
+    <AgentDelete
+      agents={{ removeFromBuzz, memberships: () => [] } as unknown as Agents}
+      agent={{ ...agent, place: "hosted", strandedError: stranded }}
+      onRemoved={onRemoved}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(stranded);
+  expect(screen.getByText(/without deleting it remotely/)).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: "Remove from Buzz anyway" }),
+  );
+  await vi.waitFor(() => expect(onRemoved).toHaveBeenCalledOnce());
+  expect(removeFromBuzz).toHaveBeenCalledWith(agent.key);
+});
+
 it("retries an unchecked archive state and shows what is left", async () => {
   const user = userEvent.setup();
   const unarchive = vi
