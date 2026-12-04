@@ -8,7 +8,7 @@ import type { ChannelSummary } from "../relay/contracts";
 import type { ListenOptions, Speech } from "../speech/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { keypair, signed } from "../relay/testing";
-import { createOutbox } from "../relay/outbox";
+import { createOutbox, PublishRejected } from "../relay/outbox";
 import { createChannelWrites } from "../relay/channel-writes";
 import { createRelaySession } from "../relay/session";
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
@@ -1234,6 +1234,76 @@ function remoteSpeech(available = true) {
       options?.continuous?.onItem("utterance", { final: "spoken words" }),
   };
 }
+
+it.each(["failed", "timed out"])(
+  "warns after hangup when final microphone transcription %s",
+  async (failure) => {
+    const room = "00000000-0000-4000-8000-000000000002";
+    const transcript = { channelId: destination.channelId };
+    const provider = remoteSpeech();
+    provider.listen.mockImplementation((options) => {
+      options.onState?.("listening");
+      return {
+        commit: provider.commit,
+        stop() {
+          if (failure === "timed out") return;
+          options.continuous?.onItem("utterance", { final: "Last words" });
+          options.onState?.("idle");
+        },
+        cancel() {},
+      };
+    });
+    const h = harness(
+      [
+        {
+          id: destination.channelId,
+          name: "Design",
+          members: [destination.viewer],
+        },
+        {
+          id: room,
+          name: "Huddle",
+          huddle: true,
+          parentChannelId: destination.channelId,
+          huddleTranscript: transcript,
+          members: [destination.viewer, botKey.pubkey],
+        },
+      ],
+      undefined,
+      provider.service,
+    );
+    try {
+      await h.service.join(destination, room, {
+        mode: "origin",
+        destination: transcript,
+      });
+      h.receive({
+        type: "connected",
+        room,
+        participants: [destination.viewer],
+      });
+      await vi.waitFor(() => expect(provider.listen).toHaveBeenCalledOnce());
+      h.publish.mockRejectedValueOnce(
+        new PublishRejected("Final transcript was rejected"),
+      );
+      vi.useFakeTimers();
+      const leaving = h.service.leave();
+      await vi.advanceTimersByTimeAsync(3000);
+      await leaving;
+      expect(h.bridge.close).toHaveBeenCalledOnce();
+      expect(h.publish).toHaveBeenCalledTimes(failure === "failed" ? 1 : 0);
+      expect(h.service.snapshot()).toMatchObject({
+        phase: "idle",
+        transcriptError: expect.any(String),
+      });
+      h.service.dismissTranscriptError();
+      expect(h.service.snapshot().transcriptError).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await h.dispose();
+    }
+  },
+);
 
 it.each([
   [undefined, undefined],

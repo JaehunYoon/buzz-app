@@ -70,6 +70,7 @@ type Attempt = {
   abort: AbortController;
   transcriptAbort: AbortController;
   finishingTranscript?: true;
+  finalTranscriptError?: string;
   audio?: HuddleAudio;
   hostedTranscript?: ReturnType<typeof startHostedHuddleTranscript>;
   opening?: Promise<void>;
@@ -235,12 +236,23 @@ export function createHuddles(
           try {
             await Promise.race([
               transcript,
-              new Promise<void>((resolve) => {
-                deadline = setTimeout(resolve, 3000);
+              new Promise<never>((_, reject) => {
+                deadline = setTimeout(
+                  () =>
+                    reject(
+                      new Error(
+                        "The microphone transcript did not finish before hangup.",
+                      ),
+                    ),
+                  3000,
+                );
               }),
             ]);
+          } catch (failure) {
+            previous.finalTranscriptError ??= message(failure);
           } finally {
             clearTimeout(deadline);
+            delete previous.finishingTranscript;
             previous.transcriptAbort.abort();
           }
         }
@@ -265,6 +277,7 @@ export function createHuddles(
               );
             },
           );
+        const transcriptError = previous.finalTranscriptError;
         update(
           error
             ? {
@@ -273,7 +286,9 @@ export function createHuddles(
                 error,
                 ...(failedRoom ? { room: failedRoom } : {}),
               }
-            : idle,
+            : transcriptError
+              ? { ...idle, transcriptError }
+              : idle,
         );
       } catch (failure) {
         update({ ...idle, phase: "error", error: message(failure) });
@@ -476,7 +491,9 @@ export function createHuddles(
     let transcriptLookupFailed = false;
     let transcriptLookupPending = false;
     const transcriptError = (error: unknown) => {
-      if (valid(attempt))
+      if (attempt.finishingTranscript)
+        attempt.finalTranscriptError ??= message(error);
+      else if (valid(attempt))
         update({ ...snapshot, transcriptError: message(error) });
     };
     const initializeTranscript = (roomId: string) => {
@@ -765,7 +782,7 @@ export function createHuddles(
       if (snapshot.phase !== "idle" && snapshot.phase !== "error") return;
       update({ ...idle, phase: "error", error });
     },
-    dismissTranscriptError(call: string) {
+    dismissTranscriptError(call?: string) {
       if (snapshot.id !== call || !snapshot.transcriptError) return;
       const { transcriptError: _previous, ...rest } = snapshot;
       update(rest);
