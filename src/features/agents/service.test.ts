@@ -121,6 +121,7 @@ import {
   readInterrupted,
   writeInterrupted,
 } from "./interrupted";
+import type { RunnerHost } from "./runner";
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
 import { memoryStorage } from "./test-fakes";
@@ -12129,6 +12130,65 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(resumedOf(second.run)).toEqual(["Echo, go on (resumed)"]);
     expect(delivery?.place).toEqual({ channel, topLevel: true });
     expect(delivery?.agent.notes?.(channel)).toEqual(["Answer up top."]);
+  });
+
+  it("retains the saved placement and notes when a switch stops Resume during startup", async () => {
+    const asked = mention();
+    const placement = { root: "a".repeat(64) };
+    const notes = ["Answer in the project thread."];
+    const storage = memoryStorage();
+    await writeInterrupted(storage, bot, {
+      [asked.id]: { channel, switched: true, mention: { placement, notes } },
+    });
+    const app = await setup({ storage, identities: [echo], history: [asked] });
+    const run = vi.fn<NonNullable<AgentType<Config>["run"]>>(async () => {});
+    app.ctx
+      .extend({ pluginOwner: Object.freeze({ id: "other", revision: "one" }) })
+      .agents.register<Config>({
+        id: "relay",
+        title: "Relay",
+        defaults: () => ({ config: { reply: "Done" } }),
+        resumes: true,
+        run,
+      });
+    const { host } = (
+      app.service as unknown as {
+        runners: { host: Pick<RunnerHost, "start"> };
+      }
+    ).runners;
+    const start = host.start.bind(host);
+    const entered = runnerGate();
+    const release = runnerGate();
+    const gate = vi
+      .spyOn(host, "start")
+      .mockImplementationOnce(async (agent) => {
+        entered.resolve();
+        await release.promise;
+        return start(agent);
+      });
+    try {
+      await settle();
+      app.service.resumeInterrupted();
+      await entered.promise;
+      expect(app.run).not.toHaveBeenCalled();
+      await app.service.retype(bot, "other/relay");
+      expect(readInterrupted(storage)[bot]?.[asked.id]).toMatchObject({
+        switched: true,
+        mention: { placement, notes },
+      });
+      release.resolve();
+      app.service.resumeInterrupted();
+      app.service.resumeInterrupted();
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      const delivery = run.mock.calls[0]?.[0];
+      expect(resumedOf(run)).toEqual(["Echo, go on (resumed)"]);
+      expect(delivery?.place).toEqual({ channel, ...placement });
+      expect(delivery?.agent.notes?.(channel)).toEqual(notes);
+      expect(app.run).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      gate.mockRestore();
+    }
   });
 
   it("hands the owner's top-level mention the place and note a plugin chose, and never asks about a thread reply or someone else's mention", async () => {
