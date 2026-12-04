@@ -6,6 +6,7 @@ import type {
   RegisteredAgentType,
 } from "../agents/service";
 import { MESSAGE_SOURCE_TAG, type ChannelSummary } from "../relay/contracts";
+import { forwardBody, forwardTag } from "../relay/forwarded-message";
 import type { LiveListener } from "../relay/incoming";
 import { keypair, signed } from "../relay/testing";
 import type { RelayData, RelaySnapshot } from "../relay/service";
@@ -73,6 +74,7 @@ function setup(owner = "owner") {
     room: "room",
     muted: false,
     participants: [owner, "stranger"],
+    launchConversation: { channelId: "parent" },
     destination: {
       viewer: owner,
       scope: "scope",
@@ -688,10 +690,25 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       ],
     });
   const typed = event("Typed in the Huddle thread", "typed", root);
+  const quote = {
+    id: "ee".repeat(32),
+    channelId: "origin",
+    authorId: typedSender.pubkey,
+    authorName: "John",
+    createdAt: 9,
+    content: "The release is paused.",
+  };
+  const forwarded = signed(typedSender, {
+    kind: 9,
+    created_at: 10,
+    content: forwardBody(quote, "Please discuss"),
+    tags: [["h", "parent"], ["e", root, "", "reply"], forwardTag(quote)],
+  });
   h.live({
     events: [
       typed,
       typed,
+      forwarded,
       event("A member’s typed message", "typed", root, keypair()),
       event("Already spoken", "huddle-transcript", root),
       event("Another thread", "typed", "ce".repeat(32)),
@@ -706,13 +723,13 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       }),
     ],
   });
-  expect(receive).toHaveBeenCalledExactlyOnceWith({
-    speaker: "John",
-    text: typed.content,
-  });
+  expect(receive.mock.calls).toEqual([
+    [{ speaker: "John", text: typed.content }],
+    [{ speaker: "John", text: forwarded.content }],
+  ]);
   stop();
   h.live({ events: [event("After stop", "typed", root)] });
-  expect(receive).toHaveBeenCalledTimes(1);
+  expect(receive).toHaveBeenCalledTimes(2);
 });
 
 it.each(["buzz.codex/codex", "buzz.goose/goose"] as const)(
@@ -736,6 +753,9 @@ it.each(["buzz.codex/codex", "buzz.goose/goose"] as const)(
       expect(f.seatArgs.get("a")).toMatchObject({
         conversation:
           type === "buzz.codex/codex" ? origin : { channelId: "room" },
+        ...(type === "buzz.codex/codex" && {
+          launchConversation: { channelId: "parent", root },
+        }),
         transcriptDestination: origin,
         ownerTranscriptDisabled: true,
       }),

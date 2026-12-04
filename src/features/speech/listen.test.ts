@@ -339,8 +339,14 @@ it("streams microphone updates before committing and leaves the borrowed track o
   expect(r.commits()).toBe(0);
   expect(r.close).not.toHaveBeenCalled();
 
+  listening.clear?.();
+  expect(r.channel.send).toHaveBeenCalledWith(
+    JSON.stringify({ type: "input_audio_buffer.clear" }),
+  );
   listening.commit?.();
+  listening.stop();
   expect(r.commits()).toBe(1);
+  expect(r.close).not.toHaveBeenCalled();
   r.receive({ type: COMMITTED, item_id: "a" });
   r.receive({ type: COMPLETED, item_id: "a", transcript: "Open design." });
   expect(onItem).toHaveBeenLastCalledWith("a", { final: "Open design." });
