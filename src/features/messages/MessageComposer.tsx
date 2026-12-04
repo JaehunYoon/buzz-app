@@ -4236,12 +4236,18 @@ function Composer({
         // like someone else's and skip the choice below. So wait for those
         // agents' checks, and no others. Meanwhile nothing is published and
         // the draft stays. A check that can't finish keeps the draft to
-        // send again, which checks again.
+        // send again, which checks again. Only a draft addressed to one
+        // person, however often tagged, can get that choice; one addressed
+        // to more keeps the ordinary channel flow and waits for nothing.
+        const addressed = new Set(
+          captured.recipients.map((person) => person.pubkey),
+        );
         const unheardHere = () => {
           const room = session.channels
             .list()
             .channels.find((item) => item.id === channelId);
           if (
+            addressed.size !== 1 ||
             !room?.members ||
             room.channelType === "dm" ||
             room.channelType === "solo"

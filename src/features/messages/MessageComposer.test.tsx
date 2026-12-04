@@ -3568,6 +3568,8 @@ async function mountViewingOnlyHoney(
     outside?: boolean;
     /** Honey's owner check waits for the test to settle it. */
     heldOwner?: boolean;
+    /** Kim, a person, is a member of the channel too. */
+    teammate?: boolean;
   } = {},
 ) {
   const {
@@ -3578,10 +3580,12 @@ async function mountViewingOnlyHoney(
     tuned,
     outside,
     heldOwner,
+    teammate,
     ...mount
   } = options;
   if (heldOwner) ownerVerifier.held = true;
   const honey = keypair();
+  const kim = keypair();
   const here = {
     key: honey.pubkey,
     pubkey: honey.pubkey,
@@ -3654,11 +3658,35 @@ async function mountViewingOnlyHoney(
         </button>
       ),
     },
+    ...(teammate
+      ? [
+          {
+            id: "teammate",
+            key: "test/teammate",
+            pluginId: "test",
+            revision: "1",
+            title: "Teammate tools",
+            component: (props: ComposerToolProps) => (
+              <button
+                type="button"
+                onClick={() =>
+                  props.insertMention({ pubkey: kim.pubkey, name: "Kim" })
+                }
+              >
+                Mention Kim
+              </button>
+            ),
+          },
+        ]
+      : []),
   ];
   const h = await mountUploadComposer({
     ...mount,
     agents,
-    members: outside ? [] : [honey.pubkey],
+    members: [
+      ...(outside ? [] : [honey.pubkey]),
+      ...(teammate ? [kim.pubkey] : []),
+    ],
     ...(outside ? {} : { guests: [honey.pubkey] }),
     soloChats: true,
     ...(outside ? { memberAdditions: true } : {}),
@@ -3732,6 +3760,7 @@ async function mountViewingOnlyHoney(
   return {
     h,
     honey,
+    kim,
     /** Opens the dialog; `choose` then asks in the Solo chat. */
     draft: async (text: string) => {
       await userEvent.type(h.input(), text);
@@ -3858,6 +3887,54 @@ it.each(["picked", "pasted"] as const)(
     expect(asked?.content).toContain("are we on Thursday?");
   },
 );
+
+it("posts to Honey and a teammate in the channel while Honey's owner proof is still checked", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true, teammate: true });
+  await userEvent.type(w.h.input(), "are we on Thursday?");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  await userEvent.click(screen.getByRole("button", { name: "Mention Kim" }));
+  fireEvent.click(w.h.send());
+  // Two people are addressed, so no Solo or membership choice applies and
+  // nothing waits for Honey's proof, which is never settled here.
+  await waitFor(() =>
+    expect(
+      w.h.publish.mock.calls.filter(([event]) => event.kind === 9),
+    ).toHaveLength(1),
+  );
+  expect(ownerVerifier.calls).toHaveLength(1);
+  expect(cantReply()).toBeNull();
+  const signed = w.h.sign.mock.calls
+    .map(([event]) => event)
+    .filter((event) => event.kind === 9);
+  expect(signed).toHaveLength(1);
+  expect(signed[0]?.tags).toContainEqual(["h", "channel"]);
+  expect(
+    signed[0]?.tags.filter(([name]) => name === "p").map(([, key]) => key),
+  ).toEqual(expect.arrayContaining([w.honey.pubkey, w.kim.pubkey]));
+});
+
+it("waits for the owner proof of Honey tagged twice, then offers the Solo ask", async () => {
+  const w = await mountViewingOnlyHoney({ heldOwner: true });
+  await userEvent.type(w.h.input(), "are we on Thursday?");
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  await userEvent.click(screen.getByRole("button", { name: "Mention Honey" }));
+  fireEvent.click(w.h.send());
+  // Two tags name one recipient, so Send waits for the proof.
+  await waitFor(() => expect(w.h.send()).toBeDisabled());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(cantReply()).toBeNull();
+  expect(messagesOut(w)).toEqual([]);
+  act(() => ownerVerifier.calls[0]?.resolve(w.h.viewerKey.pubkey));
+  await w.choose();
+  await waitFor(() => expect(messagesOut(w).length).toBeGreaterThan(0));
+  const asked = w.h.sign.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(asked?.tags.filter(([name]) => name === "p")).toEqual([
+    ["p", w.honey.pubkey],
+  ]);
+  expect(asked?.tags).not.toContainEqual(["h", "channel"]);
+});
 
 it("keeps today's flow when the checked proof names a different owner", async () => {
   const w = await mountViewingOnlyHoney({ heldOwner: true });
