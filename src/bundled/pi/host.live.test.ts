@@ -482,6 +482,8 @@ out.unstartedPlace = await pi.rpc("place", { agent, key: "chan/root" });
 const beforeRefusal = faux.state.callCount;
 out.standaloneRefusal = await pi.rpc("once", { ...turn("NO_MODEL", "do not submit"), model: "nope" }).catch((error) => ({ code: error.code, message: error.message }));
 out.standaloneRefusal.calls = faux.state.callCount - beforeRefusal;
+out.gatewayRefusal = await pi.rpc("once", { ...turn("NO_GATEWAY_MODEL", "do not submit"), gatewayTurn: {}, model: "nope" }).catch((error) => ({ code: error.code, message: error.message }));
+out.gatewayRefusal.calls = faux.state.callCount - beforeRefusal;
 failPlaces = true;
 out.addressedRefusal = await pi.rpc("deliver", turn("PLACES_FAILURE", "do not submit")).catch((error) => ({ code: error.code, message: error.message }));
 out.addressedRefusal.submissions = refusedSubmissions;
@@ -904,6 +906,11 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       code: "preflight",
       message: "Places storage failed",
       submissions: 0,
+    });
+    expect(out.gatewayRefusal).toEqual({
+      code: "preflight",
+      message: "Pi has no model nope from faux",
+      calls: 0,
     });
     expect(out.sourceFailure).toEqual({
       message: "Host stopped after acceptance",

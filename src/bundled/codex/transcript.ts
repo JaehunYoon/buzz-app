@@ -533,6 +533,8 @@ async function readWindow(
   };
 }
 
+export class MissingSavedWakeThread extends Error {}
+
 /** This experimental native format is only evidence for the exact operation
  * in the ledger. Leave unsupported, incomplete and oversized rollouts alone. */
 export async function savedWakeAdmission(
@@ -544,9 +546,20 @@ export async function savedWakeAdmission(
   input: string,
   signal: AbortSignal,
 ) {
-  const { thread } = await rpc.request<{
-    thread?: { id: string; path: string | null };
-  }>("thread/read", { threadId, includeTurns: false });
+  const { thread } = await rpc
+    .request<{ thread?: { id: string; path: string | null } }>("thread/read", {
+      threadId,
+      includeTurns: false,
+    })
+    .catch((error: unknown) => {
+      if (
+        error instanceof Error &&
+        (error.message === `thread not found: ${threadId}` ||
+          error.message === `no rollout found for thread id ${threadId}`)
+      )
+        throw new MissingSavedWakeThread(error.message, { cause: error });
+      throw error;
+    });
   const path = thread?.path;
   const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(home);
   const normalizedHome = windows ? home.replaceAll("\\", "/") : home;

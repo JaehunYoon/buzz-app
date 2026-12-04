@@ -32381,6 +32381,41 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("keeps the old timer producer from claiming after takeover and compaction", async () => {
+    const files = sharedFiles();
+    const delayed = gated(files.open());
+    const claim = runnerGate();
+    const earlier: string[] = [];
+    const later: string[] = [];
+    delayed.when((key) => (key.endsWith(".claim") ? claim.promise : undefined));
+    const first = await armed(
+      delayed.store,
+      receipted(Promise.resolve(), earlier),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await states(delayed.store)).toEqual(["prepared"]);
+    const second = await setup({
+      storage: files.open(),
+      identities: [echo],
+      answer: receipted(Promise.resolve(), later),
+      wakeReceipts: true,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(later).toEqual(["check in"]);
+      expect(await second.storage.scan(WAKE_PREFIX)).toEqual({});
+      claim.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(earlier).toEqual([]);
+      expect(later).toEqual(["check in"]);
+      expect(await second.storage.scan(WAKE_PREFIX)).toEqual({});
+    } finally {
+      claim.resolve();
+      await first.ctx.fiber.dispose();
+      await second.ctx.fiber.dispose();
+    }
+  });
+
   it("persists a revert to the local snapshot after refreshing the timer holder's record", async () => {
     const files = sharedFiles();
     const first = await armed(files.open());

@@ -668,7 +668,11 @@ const CUT_OFF = {
 };
 /** A turn an Interrupt withdrew while it waited for a run in the other mode. */
 const WITHDRAWN = Symbol("withdrawn");
-class PreflightRefusal extends Error {}
+class PreflightRefusal extends Error {
+  constructor(error) {
+    super(error instanceof Error ? error.message : String(error));
+  }
+}
 /** The diagnostic codes of the results Pi writes itself, for a tool call
  * that did not run, or did not finish because Pi stopped it. */
 const UNRUN = new Set([
@@ -2537,9 +2541,7 @@ export function serve({
       if (withdrawn?.()) return;
       apply = await accept?.();
     } catch (error) {
-      throw new PreflightRefusal(
-        error instanceof Error ? error.message : String(error),
-      );
+      throw new PreflightRefusal(error);
     }
     if (withdrawn?.()) return;
     apply?.();
@@ -3048,12 +3050,16 @@ export function serve({
         context,
       );
       // Without the gateway, as on main.
-      const bound =
-        gatewayTurn &&
-        (await bind(opened, turn, {
-          gatewayTurn,
-          conversation: conversation.id,
-        }));
+      let bound;
+      try {
+        if (gatewayTurn)
+          bound = await bind(opened, turn, {
+            gatewayTurn,
+            conversation: conversation.id,
+          });
+      } catch (error) {
+        throw new PreflightRefusal(error);
+      }
       opened.conversations.add(conversation.id);
       try {
         return await submit(opened, conversation, turn, false);

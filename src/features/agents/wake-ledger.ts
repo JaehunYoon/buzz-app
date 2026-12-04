@@ -672,7 +672,12 @@ export class WakeLedger {
       }
       if (!entry || entry.tombstone) return false;
       const held = entry.claim;
-      if (held) return held.state === "dispatching" && held.nonce === nonce;
+      if (held)
+        return (
+          held.state === "dispatching" &&
+          held.nonce === nonce &&
+          (await this.claimHasHead(agent, id, entry.record))
+        );
       if (stateOf(entry) !== "prepared") return false;
       const record = entry.record;
       if (record && "timer" in record && record.timer.revision !== revision)
@@ -690,7 +695,7 @@ export class WakeLedger {
                   : record.timer,
             }
           : undefined;
-      return this.writePart(agent, id, "claim", {
+      const claimed = await this.writePart(agent, id, "claim", {
         state: "dispatching",
         nonce,
         at: Date.now(),
@@ -705,7 +710,21 @@ export class WakeLedger {
         this.put(agent, { ...entry, claim: kept });
         return kept.state === "dispatching" && kept.nonce === nonce;
       });
+      return claimed && (await this.claimHasHead(agent, id, record));
     });
+  }
+  private async claimHasHead(agent: AgentKey, id: string, record?: WakeRecord) {
+    if (!record || !("timer" in record)) return true;
+    // The old holder can win an insert only after a completed timer's claim
+    // is removed. Compaction replaces or removes its head first.
+    const head = await this.storage.read(keyOf(agent, id));
+    if (readRecord(head)) return true;
+    const tombstone = readTombstone(head);
+    if (tombstone) this.put(agent, { id, tombstone });
+    else this.entries.get(agent)?.delete(id);
+    this.own.get(agent)?.delete(id);
+    await this.storage.set(keyOf(agent, id, "claim"), null);
+    return false;
   }
   /** Voids the occurrence before any dispatch: resolves whether it is
    * cancelled, false when a dispatch claimed it first. */

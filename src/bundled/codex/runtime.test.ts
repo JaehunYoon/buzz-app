@@ -5334,8 +5334,10 @@ describe("keyed plugin wakes", () => {
     "request storage",
     "native admission",
     "native completion",
+    "missing thread",
+    "missing rollout",
   ] as const)(
-    "leaves a claimed wake pending after a %s read failure",
+    "settles a claimed wake after a %s read failure",
     async (failure) => {
       peer = keyedPeer();
       const base = memoryStorage();
@@ -5424,6 +5426,15 @@ describe("keyed plugin wakes", () => {
           "thread/turns/list",
           "Completion read temporarily unavailable",
         );
+      const missing =
+        failure === "missing thread" || failure === "missing rollout";
+      if (missing)
+        f.failures.set(
+          "thread/read",
+          failure === "missing thread"
+            ? `thread not found: ${threadId}`
+            : `no rollout found for thread id ${threadId}`,
+        );
       const wake = keyed(f);
       try {
         await f.runtime.run({
@@ -5431,7 +5442,9 @@ describe("keyed plugin wakes", () => {
           recoveringWake: { session: threadId, payload: "[]" },
         });
         await vi.waitFor(() =>
-          expect(wake.dropWake).toHaveBeenCalledWith("pending"),
+          expect(wake.dropWake).toHaveBeenCalledWith(
+            missing ? "interrupted" : "pending",
+          ),
         );
         expect(wake.received).not.toHaveBeenCalled();
         expect(wake.dispatching).not.toHaveBeenCalled();
