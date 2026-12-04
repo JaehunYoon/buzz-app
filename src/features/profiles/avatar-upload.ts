@@ -80,22 +80,28 @@ export async function uploadAvatar(
 
 type AnimatedAvatarFiles = { poster: File; animation: File };
 
-function checkAvatarAnimation(width: number, height: number, frames: number) {
-  // A compact file can expand into a large decoded animation. Budget for a
-  // full canvas per frame, since frames may depend on the ones before them.
-  if (!width || !height || width > 512 || height > 512)
-    throw new Error(
-      "Choose an animated avatar up to 512 pixels wide and tall.",
-    );
-  if (width * height * frames > 16_777_216)
-    throw new Error("Choose an animated avatar with fewer frames.");
+function fitsAvatarAnimation(
+  width: number,
+  height: number,
+  frames: number,
+  bytes: number,
+) {
+  // Frames may depend on earlier ones, so budget a full canvas per frame.
+  return (
+    width > 0 &&
+    height > 0 &&
+    width <= 512 &&
+    height <= 512 &&
+    width * height * frames <= 16_777_216 &&
+    bytes <= ANIMATION_MAX
+  );
 }
 
 /** Prepare an animation and the still used in small avatars and reduced motion. */
 export async function readAnimatedAvatarImage(
   file: File,
   signal: AbortSignal,
-): Promise<AnimatedAvatarFiles | undefined> {
+): Promise<AnimatedAvatarFiles | "still-only" | undefined> {
   if (file.type !== "image/gif" && file.type !== "image/webp") return;
   if (!file.size || file.size > mediaByteLimit(file.type))
     throw new UploadError("size");
@@ -107,8 +113,9 @@ export async function readAnimatedAvatarImage(
   if (type === "image/gif") {
     const gif = readGif(bytes);
     if (gif.frames < 2) return;
-    checkAvatarAnimation(gif.width, gif.height, gif.frames);
-    clean = gif.blob;
+    if (!fitsAvatarAnimation(gif.width, gif.height, gif.frames, file.size))
+      return "still-only";
+    clean = gif.toBlob();
   } else {
     const chunks = webpChunks(bytes);
     const frames = chunks.filter(({ kind }) => kind === "ANMF").length;
@@ -122,22 +129,30 @@ export async function readAnimatedAvatarImage(
     );
     const width = 1 + (view.getUint32(4, true) & 0xff_ffff);
     const height = 1 + (view.getUint32(6, true) >>> 8);
-    checkAvatarAnimation(width, height, frames);
+    if (!fitsAvatarAnimation(width, height, frames, file.size))
+      return "still-only";
     clean = cleanWebp(bytes, true);
   }
-  if (clean.size > ANIMATION_MAX)
-    throw new Error("Choose an animated avatar under 3.5 MiB.");
+  const poster = await prepareAvatarStill(clean, signal);
+  return { poster, animation: new File([clean], file.name, { type }) };
+}
 
-  // A bitmap from an animated image is its default frame.
-  const image = await createImageBitmap(clean);
+/** Save an animated image's default frame as a regular avatar. */
+export async function prepareAvatarStill(
+  source: Blob,
+  signal: AbortSignal,
+): Promise<File> {
+  signal.throwIfAborted();
+  const image = await createImageBitmap(source);
   const canvas = document.createElement("canvas");
   try {
     signal.throwIfAborted();
-    canvas.width = image.width;
-    canvas.height = image.height;
+    const scale = Math.min(1, 512 / Math.max(image.width, image.height));
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not prepare the avatar preview.");
-    context.drawImage(image, 0, 0);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const poster = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
         (value) =>
@@ -148,10 +163,7 @@ export async function readAnimatedAvatarImage(
       ),
     );
     signal.throwIfAborted();
-    return {
-      poster: new File([poster], "avatar.png", { type: "image/png" }),
-      animation: new File([clean], file.name, { type }),
-    };
+    return new File([poster], "avatar.png", { type: "image/png" });
   } finally {
     image.close();
     canvas.width = 0;

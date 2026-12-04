@@ -36,6 +36,7 @@ import {
   avatarCropBox,
   uncropped,
   readAnimatedAvatarImage,
+  prepareAvatarStill,
   uploadAnimatedAvatar,
   uploadAvatar,
 } from "../../features/profiles/avatar-upload";
@@ -51,6 +52,7 @@ import {
   XIcon,
 } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import {
@@ -430,12 +432,12 @@ export function AgentAvatarPicker({
     },
     [localUrl],
   );
-  // Upload errors and the FFmpeg retry stay until the next upload or choice;
-  // a source's failure belongs to its pick and shows only while it is
-  // selected.
-  const [error, setError] = useState<string | { file: File; retry(): void }>(
-    "",
-  );
+  // Upload errors, the FFmpeg retry and the still-only offer stay until the
+  // next upload or choice; a source's failure belongs to its pick and shows
+  // only while it is selected.
+  const [error, setError] = useState<
+    string | { file: File; retry(): void } | { still: File }
+  >("");
   const sourceAlert =
     selection.kind === "source" && !selection.failed?.reported
       ? (selection.failed?.message ?? "")
@@ -736,7 +738,7 @@ export function AgentAvatarPicker({
       }
     },
   }));
-  const upload = async (file: File) => {
+  const upload = async (file: File, stillOnly = false) => {
     if (!community || pending.current || disabled) return;
     const request = new AbortController();
     pending.current = request;
@@ -745,10 +747,19 @@ export function AgentAvatarPicker({
     onBusyChange(true);
     setError("");
     try {
-      const parts =
-        (await readGloopieZip(file, request.signal)) ??
-        (await readAnimatedAvatarImage(file, request.signal));
+      const parts = stillOnly
+        ? undefined
+        : ((await readGloopieZip(file, request.signal)) ??
+          (await readAnimatedAvatarImage(file, request.signal)));
       request.signal.throwIfAborted();
+      if (parts === "still-only") {
+        kept.current = null;
+        setError({ still: file });
+        return;
+      }
+      const image = stillOnly
+        ? await prepareAvatarStill(file, request.signal)
+        : file;
       // A browser can unzip a Gloopie, leaving the picker with just its video.
       if (
         !parts &&
@@ -756,7 +767,7 @@ export function AgentAvatarPicker({
           /\.(webm|mp4)$/i.test(file.name))
       )
         throw new Error("Choose the Gloopie's ZIP, not the video inside it.");
-      const url = URL.createObjectURL(parts?.poster ?? file);
+      const url = URL.createObjectURL(parts?.poster ?? image);
       setLocal({ url });
       setReading(false);
       const onProgress = (sent: number, total: number) => {
@@ -770,13 +781,13 @@ export function AgentAvatarPicker({
             request.signal,
             onProgress,
           )
-        : await uploadAvatar(file, community, request.signal, onProgress);
+        : await uploadAvatar(image, community, request.signal, onProgress);
       // Uploads stay as chosen when painting would keep only an animation's
       // first frame, or when this browser can't decode them (HEIC outside
       // WebKit, which the host converts).
       const fixed =
         !!parts ||
-        (await animatedImage(file).catch(() => true)) ||
+        (await animatedImage(image).catch(() => true)) ||
         !(await decodes(url));
       if (request.signal.aborted) return;
       if (kept.current) URL.revokeObjectURL(kept.current.url);
@@ -1345,11 +1356,26 @@ export function AgentAvatarPicker({
           </p>
         )}
         {typeof error !== "string" ? (
-          <FfmpegInstall
-            file={error.file}
-            disabled={!!disabled}
-            retry={error.retry}
-          />
+          "still" in error ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="status" className="m-0 text-body-sm text-secondary">
+                This picture is too large to animate.
+              </p>
+              <Button
+                size="sm"
+                disabled={locked}
+                onClick={() => void upload(error.still, true)}
+              >
+                Use still picture
+              </Button>
+            </div>
+          ) : (
+            <FfmpegInstall
+              file={error.file}
+              disabled={!!disabled}
+              retry={error.retry}
+            />
+          )
         ) : (
           error && (
             <p role="alert" className="m-0 text-body-sm text-danger">

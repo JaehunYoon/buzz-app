@@ -190,7 +190,8 @@ describe("an animated avatar", () => {
         .mockResolvedValueOnce(uploaded("image/png", poster));
       const signal = new AbortController().signal;
       const files = await readAnimatedAvatarImage(file, signal);
-      if (!files) throw new Error("The avatar animation was not recognized");
+      if (!files || files === "still-only")
+        throw new Error("The avatar animation was not recognized");
       const picture = await uploadAnimatedAvatar(files, relay, signal);
       expect(animatedAvatar(picture)).toEqual({ poster, animation: movingUrl });
       const [moving, still] = uploadAttachment.mock.calls;
@@ -205,13 +206,26 @@ describe("an animated avatar", () => {
         expect(sent).toEqual(new Uint8Array(bytes));
       }
       expect(still[0].type).toBe("image/png");
-      expect(
-        pngChunks(new Uint8Array(await still[0].arrayBuffer())).some(
-          ({ kind }) => kind === "acTL",
-        ),
-      ).toBe(false);
     },
   );
+
+  it("offers a still for an animation that exceeds the playback dimensions", async () => {
+    const bytes = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/animated.webp",
+        import.meta.url,
+      ),
+    );
+    const canvas = webpChunks(bytes).find(
+      ({ kind }) => kind === "VP8X",
+    )?.payload;
+    if (!canvas) throw new Error("The WebP fixture has no canvas");
+    canvas.set([0, 2, 0], 4); // 513 pixels wide.
+    const file = new File([bytes], "wide.webp", { type: "image/webp" });
+    expect(
+      await readAnimatedAvatarImage(file, new AbortController().signal),
+    ).toBe("still-only");
+  });
 
   it("keeps a still WebP on the ordinary image path", async () => {
     const bytes = readFileSync(

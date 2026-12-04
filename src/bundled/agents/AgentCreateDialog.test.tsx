@@ -44,6 +44,7 @@ import {
   emojiAvatar,
   emojiAvatarScale,
   readAnimatedAvatarImage,
+  prepareAvatarStill,
   uploadAnimatedAvatar,
   uploadAvatar,
 } from "../../features/profiles/avatar-upload";
@@ -66,6 +67,7 @@ vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
   uploadAvatar: vi.fn(),
   uploadAnimatedAvatar: vi.fn(),
   readAnimatedAvatarImage: vi.fn(),
+  prepareAvatarStill: vi.fn(),
   emojiAvatar: vi.fn(),
   paintEmojiAvatar: vi.fn(),
   croppedAvatar: vi.fn(),
@@ -699,6 +701,37 @@ it.each(["zip", "webp"])(
     );
   },
 );
+
+it("keeps an oversized animation as a still when the user chooses it", async () => {
+  vi.mocked(readAnimatedAvatarImage).mockResolvedValueOnce("still-only");
+  vi.mocked(prepareAvatarStill).mockResolvedValueOnce(
+    new File(["poster"], "avatar.png", { type: "image/png" }),
+  );
+  const picture = "https://a.example/still.png";
+  vi.mocked(uploadAvatar).mockResolvedValueOnce(picture);
+  const { agents, dialog, user } = setup(
+    [echo],
+    undefined,
+    "https://a.example",
+  );
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  fireEvent.change(within(dialog).getByLabelText("Upload an image"), {
+    target: {
+      files: [new File(["animation"], "wide.webp", { type: "image/webp" })],
+    },
+  });
+  const useStill = await within(dialog).findByRole("button", {
+    name: "Use still picture",
+  });
+  await user.click(useStill);
+  await waitFor(() => expect(createButton()).toBeEnabled());
+  await user.click(createButton());
+  await waitFor(() =>
+    expect(agents.create).toHaveBeenCalledWith(
+      expect.objectContaining({ picture }),
+    ),
+  );
+});
 
 it("can cancel an avatar while its still preview is being prepared", async () => {
   let finish!: (

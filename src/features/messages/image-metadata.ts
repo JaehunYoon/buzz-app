@@ -192,14 +192,14 @@ function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   return output;
 }
 export function cleanGif(bytes: Uint8Array): Blob {
-  return readGif(bytes).blob;
+  return readGif(bytes).toBlob();
 }
 
 export function readGif(b: Uint8Array) {
   if (b.length < 13) throw invalid();
   let i = 13 + ((b[10] ?? 0) & 0x80 ? 3 << (((b[10] ?? 0) & 7) + 1) : 0);
   if (i > b.length) throw invalid();
-  const parts = [b.slice(0, i)];
+  const parts = [b.subarray(0, i)];
   const header = view(b);
   let width = header.getUint16(6, true);
   let height = header.getUint16(8, true);
@@ -217,9 +217,13 @@ export function readGif(b: Uint8Array) {
   while (i < b.length) {
     const start = i;
     if (b[i] === 0x3b) {
-      parts.push(b.slice(i, i + 1));
+      parts.push(b.subarray(i, i + 1));
       return {
-        blob: new Blob(parts, { type: "image/gif" }),
+        toBlob: () =>
+          new Blob(
+            parts.map((part) => part.slice()),
+            { type: "image/gif" },
+          ),
         width,
         height,
         frames,
@@ -241,14 +245,14 @@ export function readGif(b: Uint8Array) {
           11 +
           ((b[i + 9] ?? 0) & 0x80 ? 3 << (((b[i + 9] ?? 0) & 7) + 1) : 0),
       );
-      parts.push(b.slice(start, i));
+      parts.push(b.subarray(start, i));
     } else if (b[i] === 0x21) {
       const label = b[i + 1];
       i += 2;
       if (label === 0xf9) {
         if (b[i] !== 4 || i + 6 > b.length || b[i + 5] !== 0) throw invalid();
         i += 6;
-        parts.push(b.slice(start, i));
+        parts.push(b.subarray(start, i));
       } else if (label === 0xff) {
         if (b[i] !== 11 || i + 12 > b.length) throw invalid();
         const app = text(b, i + 1, i + 12);
@@ -257,7 +261,7 @@ export function readGif(b: Uint8Array) {
         if (["NETSCAPE2.0", "ANIMEXTS1.0"].includes(app)) {
           if (b[data] !== 3 || b[data + 1] !== 1 || data + 5 > b.length)
             throw invalid();
-          parts.push(b.slice(start, data + 4), new Uint8Array([0]));
+          parts.push(b.subarray(start, data + 4), new Uint8Array([0]));
         }
       } else i = blocks(i);
     } else throw invalid();
