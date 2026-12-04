@@ -2,7 +2,7 @@ import { hoverMessage } from "./message-actions.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
-import { open, end, settle, wheel } from "./timeline.mjs";
+import { open, end, settle, threadPages, wheel } from "./timeline.mjs";
 import {
   holdReadingFocus,
   releaseReadingFocus,
@@ -695,13 +695,27 @@ test("post-success membership loss removes the thread and live updates do not sn
     { ...app.exact.target, created_at: app.exact.target.created_at + 20 },
     "Edited",
   );
-  await expect(exact).toContainText("Edited");
+  // The edited reply is out of sight. A reply sent after the edit arrives
+  // after it, and its notice is all the reader sees of either.
+  app.append(
+    "primary",
+    "alpha",
+    "After the edit",
+    true,
+    false,
+    app.exact.root.id,
+  );
+  const jump = region.locator("button[data-jump-to-latest]");
+  await expect(jump).toHaveAccessibleName("1 new message");
   await settle(page, region);
   const edited = await geometry();
   expect(edited.max).toBeGreaterThan(reading.top);
   expect(edited.top).toBe(reading.top);
   await expect(exact).not.toBeInViewport();
   await expect(channelButton).toBeFocused();
+  await jump.click();
+  await expect(exact).toBeInViewport();
+  await expect(exact).toContainText("Edited");
   app.omitChannel("alpha");
   await openChannelDetails(page);
   await page.getByText("Diagnostics", { exact: true }).click();
@@ -1142,31 +1156,44 @@ liveTest(
     expect(await openTarget(page, target(app))).toEqual({ status: "opened" });
     const region = thread(page);
     await expectThreadWindowLoaded(region);
-    // Read back through the older windows, then stay midway through the
-    // retained range while the relay disconnects.
-    for (;;) {
-      const beforeCount = await region.locator("[data-message-id]").count();
-      if (beforeCount >= 81) break;
-      await region.evaluate((el) => {
-        el.scrollTop = 0;
-      });
-      await region.dispatchEvent("wheel", { deltaY: -1 });
-      await expect
-        .poll(() => region.locator("[data-message-id]").count())
-        .toBeGreaterThan(beforeCount);
-      await expect(region).toHaveAttribute("aria-busy", "false");
+    // Read back to the oldest reply, then stay midway through the retained
+    // range while the relay disconnects. An older page holds the reader's
+    // place, so each one takes another gesture to the top. WebKit sends no
+    // scrollend for a gesture a page lands in, so settle ends each one.
+    const oldest = `[data-message-id="${app.exact.replies[0].id}"]`;
+    await region.hover();
+    for (let gesture = 0; gesture < 40; gesture++) {
+      const [top, loaded] = await region.evaluate(
+        (el, row) => [el.scrollTop, !!el.querySelector(row)],
+        oldest,
+      );
+      if (top < 4 && loaded) break;
+      await page.mouse.wheel(0, -top - 100);
+      await settle(page, region);
     }
-    await expect(region.locator("[data-message-id]")).toHaveCount(81);
-    const readingRow = region.locator(
-      `[data-message-id="${app.exact.replies[40].id}"]`,
+    await expect(region.locator(oldest)).toBeInViewport();
+    expect(
+      threadPages(app, app.exact.root.id).map((filter) => filter.limit),
+    ).toEqual([10, 50, 50]);
+    await wheel(
+      page,
+      await region.evaluate((el) => (el.scrollHeight - el.clientHeight) / 2),
+      region,
     );
-    await readingRow.scrollIntoViewIfNeeded();
     const composer = page.getByRole("textbox", {
       name: "Reply to thread",
       exact: true,
     });
     await composer.fill("Preserve my thread draft");
     await settle(page, region);
+    const readingRow = region.locator(
+      `[data-message-id="${await region.evaluate((el) => {
+        const { top, height } = el.getBoundingClientRect();
+        return [...el.querySelectorAll("[data-message-id]")].find(
+          (row) => row.getBoundingClientRect().bottom > top + height / 2,
+        ).dataset.messageId;
+      })}"]`,
+    );
     const before = await region.evaluate((element) => element.scrollTop);
     const held = Promise.withResolvers();
     const seen = Promise.withResolvers();
@@ -1205,17 +1232,13 @@ liveTest(
         .toBe(true);
       publicationGate = undefined;
       pendingPublication.resolve();
-      await expect(region.locator("[data-message-id]")).toHaveCount(81);
+      await expect(readingRow).toBeInViewport();
       await expect(composer).toBeFocused();
       expect(await region.evaluate((element) => element.scrollTop)).toBeCloseTo(
         before,
         0,
       );
       held.resolve();
-      await expect(
-        region.locator(`[data-message-id="${missedReply.id}"]`),
-      ).toBeAttached();
-      await expect(region.locator("[data-message-id]")).toHaveCount(82);
       // The missed reply is new. Older context restored by the repair is not.
       await expect(
         region.getByRole("button", { name: "1 new message", exact: true }),
@@ -1232,6 +1255,11 @@ liveTest(
         0,
       );
       await expect(readingRow).toBeInViewport();
+      // The notice takes the reader to the reply the repair restored.
+      await region.locator("button[data-jump-to-latest]").click();
+      await expect(
+        region.locator(`[data-message-id="${missedReply.id}"]`),
+      ).toBeInViewport();
     } finally {
       publicationGate = undefined;
       pendingPublication.resolve();

@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { frames, open, settle, wheel } from "./timeline.mjs";
+import { frames, open, settle, threadPages, wheel } from "./timeline.mjs";
 import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools";
 import { animationsSettled } from "./animations.mjs";
 import { markAllRead } from "./reading.mjs";
@@ -309,7 +309,9 @@ test("thread preserves bottom and reading position through activity and composer
   const root = app.histories
     .get("primary/alpha")
     .find((row) => row.content.startsWith("Thread root"));
-  for (let i = 0; i < 30; i++) app.reply(root.id, false, false);
+  const replies = Array.from({ length: 30 }, () =>
+    app.reply(root.id, false, false),
+  );
   await open(page, app);
   await markAllRead(page);
   await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
@@ -344,7 +346,14 @@ test("thread preserves bottom and reading position through activity and composer
     animationsSettled(row.locator("[data-message-activity]"));
   const left = (row) =>
     expect(row.locator("[data-message-activity]")).toHaveCount(0);
-  await expect(history.locator("[data-message-id]")).toHaveCount(33);
+  // The first window leaves less than a screen above the reader, so one older
+  // page is read: its newest reply shows above the first ten.
+  await expect
+    .poll(() => threadPages(app, root.id).map((filter) => filter.limit))
+    .toEqual([10, 50]);
+  await expect(
+    history.locator(`[data-message-id="${replies.at(-11).id}"]`),
+  ).toBeInViewport();
   await expect.poll(gap).toBeLessThan(4);
   await settled();
 

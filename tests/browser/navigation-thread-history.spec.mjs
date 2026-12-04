@@ -4,9 +4,11 @@ import { test, expect } from "./fixture.mjs";
 import {
   activate,
   clickRow,
+  edge,
   expectAnchor,
   open,
   settle,
+  threadPages,
   upper,
   virtuaIdle,
 } from "./timeline.mjs";
@@ -164,10 +166,12 @@ for (const reading of [false, true]) {
     const root = app.histories
       .get("primary/alpha")
       .find((row) => row.content === "Thread root 0");
-    let last;
     // Root 0's oldest reply is a broadcast the channel timeline already holds,
     // so opening pages back until it reaches it and loads every reply.
-    for (let i = 0; i < 55; i++) last = app.reply(root.id, false, false);
+    const replies = Array.from({ length: 55 }, () =>
+      app.reply(root.id, false, false),
+    );
+    const last = replies.at(-1);
     await open(page, app, { cold: true });
     await markAllRead(page);
     const region = page.getByRole("region", {
@@ -181,11 +185,14 @@ for (const reading of [false, true]) {
     // for input readiness before activating the row trigger.
     await virtuaIdle(page);
     await activate(trigger);
-    // Paging back to the held broadcast reply loads its collapsed branch too.
-    await expect(region.locator("[data-message-id]")).toHaveCount(58);
+    // Paging back to the held broadcast reply reads every reply in two pages.
+    await expect
+      .poll(() => threadPages(app, root.id).map((filter) => filter.limit))
+      .toEqual([10, 50]);
+    // The older page has landed: its newest reply shows above the first ten.
     await expect(
-      region.getByText("Broadcast descendant", { exact: true }),
-    ).toHaveCount(0);
+      region.locator(`[data-message-id="${replies.at(-11).id}"]`),
+    ).toBeInViewport();
     await expect(region).toHaveAttribute("aria-busy", "false");
     await expect(
       region.locator(`[data-message-id="${last.id}"]`),
@@ -204,13 +211,10 @@ for (const reading of [false, true]) {
       position = await region.evaluate((el) => el.scrollTop);
     }
     const live = app.reply(root.id);
-    await expect(
-      region.locator(`[data-message-id="${live.id}"]`),
-    ).toBeVisible();
     if (reading) {
-      expect(await region.evaluate((el) => el.scrollTop)).toBe(position);
       const jumpToLatest = region.locator("button[data-jump-to-latest]");
       await expect(jumpToLatest).toHaveAccessibleName("1 new message");
+      expect(await region.evaluate((el) => el.scrollTop)).toBe(position);
       await jumpToLatest.focus();
       await page.keyboard.press("Space");
       await expect(region).toBeFocused();
@@ -257,14 +261,17 @@ for (const reading of [false, true]) {
         region.locator(`[data-message-id="${live.id}"]`),
       ).toBeInViewport();
     }
-    // Expansion changes visibility, not the loaded-history count.
+    // The oldest reply's branch loaded collapsed. Expanding it shows a reply
+    // the thread already holds: no further page is read.
+    await edge(page, -1, region);
+    await expect(
+      region.getByText("Broadcast descendant", { exact: true }),
+    ).toHaveCount(0);
     await region.getByRole("button", { name: /^View 1 reply/ }).click();
     await expect(
       region.getByText("Broadcast descendant", { exact: true }),
     ).toBeInViewport();
-    await expect(region.locator("[data-message-id]")).toHaveCount(
-      reading ? 61 : 60,
-    );
+    expect(threadPages(app, root.id)).toHaveLength(2);
   });
 }
 

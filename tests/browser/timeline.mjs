@@ -410,4 +410,11 @@ export async function clickRow(page, locator, scroller = history(page)) {
   await expect(locator).toBeInViewport({ ratio: 1 });
   await locator.click();
 }
+// The thread pages the relay was asked for, in order: the first window, then
+// one filter with `until` per older page. A thread's loaded history is what the
+// relay served for it, not the rows its panel has in the DOM.
+export const threadPages = (app, rootId) =>
+  app.report.queries
+    .map(({ filter }) => filter)
+    .filter((filter) => filter.thread_window && filter["#e"]?.[0] === rootId);
 export { activate } from "./navigation.mjs";

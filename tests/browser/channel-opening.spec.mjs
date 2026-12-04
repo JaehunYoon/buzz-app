@@ -1,7 +1,7 @@
 import { openChannelDetails } from "./channel-details.mjs";
 import { readFile } from "node:fs/promises";
 import { test, expect } from "./fixture.mjs";
-import { open } from "./timeline.mjs";
+import { open, threadPages } from "./timeline.mjs";
 
 test.use({
   productionBroker: true,
@@ -241,7 +241,7 @@ test.describe("large thread opening", () => {
       exact: true,
     });
     for (const phase of ["cold", "reopened"]) {
-      const timing = await trigger.evaluate(async (button) => {
+      const timing = await trigger.evaluate(async (button, first) => {
         const start = performance.now();
         button.click();
         let firstPaint;
@@ -268,9 +268,13 @@ test.describe("large thread opening", () => {
               });
             if (visible && firstPaint === undefined)
               firstPaint = performance.now() - start;
+            // Every reply is unread: traversal ends with the oldest on screen.
+            const oldest = panel
+              ?.querySelector(`[data-message-id="${first}"]`)
+              ?.getBoundingClientRect();
             if (
               !visible ||
-              rows.length !== 301 ||
+              !(oldest?.bottom > rect.top && oldest.top < rect.bottom) ||
               panel.textContent.includes("Loading thread…")
             )
               return requestAnimationFrame(check);
@@ -285,13 +289,18 @@ test.describe("large thread opening", () => {
           firstVisibleMs: firstPaint,
           fullTraversalPaintMs: performance.now() - start,
         };
-      });
+      }, app.presenceThread.replies[0].id);
       app.report.measurements.push({
         scenario: "300-author-thread",
         phase,
         ...timing,
       });
-      await expect(history.locator("[data-message-id]")).toHaveCount(301);
+      // 300 replies: a first window of 10, then six pages of 50. A reopened
+      // thread shows the replies it kept and reads the pages again behind them.
+      if (phase === "cold")
+        expect(threadPages(app, root.id).map((filter) => filter.limit)).toEqual(
+          [10, 50, 50, 50, 50, 50, 50],
+        );
       // Every reply is unread, so each opening starts at the first unread one.
       await expect(
         history.locator("[data-new-messages-boundary]"),

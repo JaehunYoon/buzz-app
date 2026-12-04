@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { open, end, edge, keyScroll } from "./timeline.mjs";
+import { open, end, edge, keyScroll, threadPages } from "./timeline.mjs";
 
 test.use({
   productionBroker: true,
@@ -140,12 +140,14 @@ for (const scope of ["channel", "thread"]) {
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
         .getByRole("button", { name: /^View thread:/ })
         .click();
-      // One nested descendant is collapsed; the root plus 32 direct replies mount.
+      // The first window and one older page bring every reply; the reader
+      // starts at the oldest unread ones.
       await expect(
         page
           .getByRole("region", { name: "Thread messages", exact: true })
-          .locator("[data-message-id]"),
-      ).toHaveCount(33);
+          .getByText("Unread reply 0", { exact: true }),
+      ).toBeInViewport();
+      expect(threadPages(app, root.id).map((f) => f.limit)).toEqual([10, 50]);
     } else {
       await end(page);
     }
@@ -308,7 +310,10 @@ for (const scope of ["channel", "thread"]) {
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
         .getByRole("button", { name: /^View thread:/ })
         .click();
-      await expect(history.locator("[data-message-id]")).toHaveCount(33);
+      await expect(
+        history.getByText("Unread reply 0", { exact: true }),
+      ).toBeInViewport();
+      expect(threadPages(app, root.id).map((f) => f.limit)).toEqual([10, 50]);
     }
     await edge(page, 1, history);
     // Created after the app's observers, so it reports each resize as painted.
