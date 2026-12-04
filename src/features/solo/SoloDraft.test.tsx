@@ -1279,6 +1279,15 @@ it.each([true, false])(
       <SoloDraft session={test.session} scope="test" onStarted={onStarted} />,
     );
     await user.click(screen.getByRole("textbox"));
+    // Only a complete agent read can call the person a reference.
+    const notice = screen.queryByRole("status", {
+      name: "People outside this chat",
+    });
+    if (complete)
+      expect(notice).toHaveTextContent(
+        "Pat isn't in this chat and won't be notified.",
+      );
+    else expect(notice).toBeNull();
     await user.keyboard("{Enter}");
     if (!complete) {
       // A partial agent read cannot tell that key from one of your agents.

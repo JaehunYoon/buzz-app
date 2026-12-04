@@ -146,6 +146,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
           "buzz.drafts-and-sent",
           "buzz.changesets",
           "buzz.performance-diagnostics",
+          "buzz.bitties",
         ].includes(plugin.manifest.id),
         plugin.manifest.id,
       );
@@ -198,6 +199,31 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     );
     await services.plugins.change("disable", performancePlugin);
     assert.equal(hasSnapshot(), false);
+
+    // Bitties is bundled but off: a profile that never chose starts without
+    // its picker tab, and turning it on in Settings adds the tab and keeps
+    // that choice.
+    const bittiesId = "buzz.bitties";
+    const hasBitties = () =>
+      services.agents
+        .avatarSources()
+        .some((source) => source.pluginId === bittiesId);
+    const savedBitties = () =>
+      JSON.parse(values.get("buzzodz.plugins.v1")).enabled[bittiesId];
+    assert.equal(hasBitties(), false);
+    assert.equal(savedBitties(), false);
+    await services.plugins.change("enable", bittiesId);
+    await vi.waitFor(() => assert.equal(hasBitties(), true));
+    assert.equal(
+      services.agents
+        .avatarSources()
+        .find((source) => source.pluginId === bittiesId).title,
+      "Bitties",
+    );
+    assert.equal(savedBitties(), true);
+    await services.plugins.change("disable", bittiesId);
+    assert.equal(hasBitties(), false);
+    assert.equal(savedBitties(), false);
 
     await services.plugins.change("enable", "buzz.reminders");
     await vi.waitFor(() =>

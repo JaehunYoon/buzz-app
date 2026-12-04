@@ -17,26 +17,8 @@ export function saveData(): boolean {
   }
 }
 
-/** Display URLs covered by a recent prepare intent, for warm/cold attribution.
- * Survives session recreation; entries expire. */
+/** Settled warm loads are not repeated within this TTL. */
 const INTENT_TTL_MS = 5 * 60_000;
-const intended = new Map<string, number>();
-function markIntended(url: string) {
-  intended.set(url, Date.now());
-  if (intended.size > 512) {
-    const oldest = [...intended.keys()][0];
-    if (oldest) intended.delete(oldest);
-  }
-}
-export function wasIntended(url: string): boolean {
-  const at = intended.get(url);
-  if (at === undefined) return false;
-  if (Date.now() - at > INTENT_TTL_MS) {
-    intended.delete(url);
-    return false;
-  }
-  return true;
-}
 /** Opening frames captured by video previews, so a remounted virtualized row
  * reuses its poster instead of seeking and re-encoding. Bounded by encoded
  * size; disposing session media (cache clear, access purge, teardown) forgets
@@ -238,7 +220,6 @@ export function createMediaPreparation() {
       for (const url of queue) pending.delete(url);
       queue = [];
       for (const url of [...new Set(urls)].slice(0, 24)) {
-        markIntended(url);
         if (pending.has(url) || isSettled(url)) continue;
         pending.add(url);
         queue.push(url);
@@ -250,7 +231,6 @@ export function createMediaPreparation() {
     warm(urls: readonly string[]) {
       if (disposed || saveData() || typeof Image === "undefined") return;
       for (const url of [...new Set(urls)]) {
-        markIntended(url);
         if (pending.has(url) || isSettled(url) || queue.includes(url)) continue;
         if (queue.length >= 48) break;
         pending.add(url);
