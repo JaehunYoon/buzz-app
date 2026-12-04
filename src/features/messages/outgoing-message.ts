@@ -4,7 +4,12 @@ import type { MentionPicks } from "../relay/messages";
 import type { RelaySession } from "../relay/session";
 import { composerToken } from "./composer-token";
 import { signMessageTokens } from "./message-tokens";
-import { soloAskBlocked, soloAskHeld } from "./solo-ask";
+import {
+  heldSoloAsk,
+  releaseSoloAsk,
+  soloAskBlocked,
+  soloAskHeld,
+} from "./solo-ask";
 
 /** A message the composer is about to publish, after its prompts and uploads.
  * Plain JSON, so a send gate can save it and hand it to `publish` later.
@@ -74,10 +79,17 @@ export async function publishOutgoing(
 ) {
   // A held Solo ask is published later, by a plugin, possibly after its chat
   // opened up to someone else: the roster and the chat's visibility are read
-  // again first.
-  if (message.soloAsk) {
-    const agent = message.soloAsk.agent;
-    if (typeof agent !== "string") throw new Error("This message is invalid.");
+  // again first. The plugin may publish a copy of the message that no longer
+  // says it is an ask, so the host also knows it by what it wrote down when
+  // it handed the question to the gate (see `holdSoloAsk`).
+  const written = heldSoloAsk(session.scope, message);
+  const agent = written?.agent ?? message.soloAsk?.agent;
+  if (message.soloAsk && typeof message.soloAsk.agent !== "string")
+    throw new Error("This message is invalid.");
+  if (agent !== undefined) {
+    // An ask is a message to its chat, never a reply in a thread.
+    if (message.threadRootId)
+      throw new Error("This question can’t be sent as a reply.");
     const chat = await session.channelWrites.refreshMembership(
       message.channelId,
       { metadata: true },
@@ -91,9 +103,10 @@ export async function publishOutgoing(
     return valid;
   });
   // Held, every delivery of the question rechecks its chat, Retry included.
-  const held = message.soloAsk
-    ? soloAskHeld(session, message.channelId, message.soloAsk.agent)
-    : undefined;
+  const held =
+    agent === undefined
+      ? undefined
+      : soloAskHeld(session, message.channelId, agent);
   const publish = () =>
     message.threadRootId
       ? session.messages.reply(
@@ -117,5 +130,9 @@ export async function publishOutgoing(
           message.picks,
           ...(held ? [held] : []),
         );
-  return tokens.length ? signMessageTokens(tokens, publish) : publish();
+  const id = tokens.length ? signMessageTokens(tokens, publish) : publish();
+  // Handed to the outbox, where every delivery is checked again: no longer
+  // waiting for a plugin to publish it.
+  if (agent !== undefined) releaseSoloAsk(session.scope, message);
+  return id;
 }

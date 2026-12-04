@@ -4020,6 +4020,155 @@ describe("a Solo ask and the composer's send gates", () => {
     },
   );
 
+  it.each([
+    { change: "another reader", reader: true },
+    { change: "been opened to everyone, with the same roster", reader: false },
+  ])(
+    "won't publish a kept question a plugin rebuilt without soloAsk once its Solo chat has $change, and does not use the question up",
+    async ({ reader }) => {
+      const kept: OutgoingMessage[] = [];
+      let from: RelaySession | undefined;
+      const readers: string[] = [];
+      let opened = false;
+      const w = await mountViewingOnlyHoney({
+        soloReaders: () => readers,
+        soloOpened: () => opened,
+        gates: [
+          gate((message, session) => {
+            kept.push(message);
+            from = session;
+            return true;
+          }),
+        ],
+      });
+      await w.ask("are we still on for Thursday?");
+      await waitFor(() => expect(kept).toHaveLength(1));
+      await waitFor(() => expect(created(w)).toBe(1));
+      const session = from as RelaySession;
+      // The plugin saved only the fields it knows, and builds the message
+      // again from them: nothing says it was an ask.
+      const { channelId, text, recipients, references, attachments, picks } =
+        kept[0] as OutgoingMessage;
+      const rebuilt: OutgoingMessage = {
+        channelId,
+        text,
+        recipients,
+        references,
+        attachments,
+        picks,
+      };
+      if (reader) readers.push(keypair().pubkey);
+      else opened = true;
+      await expect(publishOutgoing(session, rebuilt)).rejects.toThrow(
+        /no longer private/,
+      );
+      await act(async () => {});
+      expect(questions(w)).toEqual([]);
+      // The refusal doesn't use the question up: the plugin still holds it,
+      // and each later try is checked the same way.
+      await expect(publishOutgoing(session, rebuilt)).rejects.toThrow(
+        /no longer private/,
+      );
+      expect(questions(w)).toEqual([]);
+    },
+  );
+
+  it("publishes a kept question a plugin rebuilt without soloAsk while its Solo chat is private, once", async () => {
+    const kept: OutgoingMessage[] = [];
+    let from: RelaySession | undefined;
+    const readers: string[] = [];
+    const w = await mountViewingOnlyHoney({
+      soloReaders: () => readers,
+      gates: [
+        gate((message, session) => {
+          kept.push(message);
+          from = session;
+          return true;
+        }),
+      ],
+    });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(kept).toHaveLength(1));
+    await waitFor(() => expect(created(w)).toBe(1));
+    const session = from as RelaySession;
+    const { channelId, text, recipients, references, attachments, picks } =
+      kept[0] as OutgoingMessage;
+    const rebuilt: OutgoingMessage = {
+      channelId,
+      text,
+      recipients,
+      references,
+      attachments,
+      picks,
+    };
+    await publishOutgoing(session, rebuilt);
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+    // Published, it is no longer a question waiting for a plugin: the same
+    // words sent again are an ordinary message, even once the chat is shared.
+    readers.push(keypair().pubkey);
+    await publishOutgoing(session, rebuilt);
+    await waitFor(() => expect(questions(w)).toHaveLength(2));
+  });
+
+  it("publishes an ordinary plugin message into a Solo ask chat that has been shared, and a rebuilt ask that no gate kept", async () => {
+    const kept: OutgoingMessage[] = [];
+    let from: RelaySession | undefined;
+    const readers: string[] = [];
+    const w = await mountViewingOnlyHoney({
+      soloReaders: () => readers,
+      gates: [
+        gate((message, session) => {
+          kept.push(message);
+          from = session;
+          return true;
+        }),
+      ],
+    });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(kept).toHaveLength(1));
+    await waitFor(() => expect(created(w)).toBe(1));
+    const session = from as RelaySession;
+    const { channelId, recipients, references, attachments, picks } =
+      kept[0] as OutgoingMessage;
+    readers.push(keypair().pubkey);
+    // Not the question: another message to the same chat is the plugin's own.
+    await publishOutgoing(session, {
+      channelId,
+      text: "Reminder: standup at ten",
+      recipients,
+      references,
+      attachments,
+      picks,
+    });
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+  });
+
+  it("won't publish a kept question rebuilt as a thread reply", async () => {
+    const kept: OutgoingMessage[] = [];
+    let from: RelaySession | undefined;
+    const w = await mountViewingOnlyHoney({
+      gates: [
+        gate((message, session) => {
+          kept.push(message);
+          from = session;
+          return true;
+        }),
+      ],
+    });
+    await w.ask("are we still on for Thursday?");
+    await waitFor(() => expect(kept).toHaveLength(1));
+    await waitFor(() => expect(created(w)).toBe(1));
+    const message = kept[0] as OutgoingMessage;
+    await expect(
+      publishOutgoing(from as RelaySession, {
+        ...message,
+        soloAsk: undefined as never,
+        threadRootId: "f".repeat(64),
+      }),
+    ).rejects.toThrow(/can’t be sent as a reply/);
+    expect(questions(w)).toEqual([]);
+  });
+
   it("makes the chat before asking a gate, and gives the question back to the draft when the gate refuses it", async () => {
     const hold = vi.fn<SendGate["hold"]>(() => ({
       refuse: "Messages with secrets can’t be sent.",

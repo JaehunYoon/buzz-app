@@ -8,6 +8,7 @@ import type { ComposerToken } from "./composer-token";
 import {
   type AskGate,
   askInSolo,
+  heldSoloAsk,
   QuestionNotSent,
   refreshedSoloAskChat,
   soloAskMessage,
@@ -534,6 +535,59 @@ it("shows a gate the question addressed to the chat once the relay has made it, 
   expect(f.send).not.toHaveBeenCalled();
   // The next ask continues that chat.
   expect(askInSolo(f.session, ask()).channelId).toBe(kept.channelId);
+});
+
+it("writes down a question a gate keeps, so the host knows it again by its chat and words, and not one the gate refuses", async () => {
+  const f = fakeSession();
+  const kept = askInSolo(f.session, ask(), () => true);
+  await expect(kept.delivery()).resolves.toEqual({ status: "held" });
+  const text = soloAskMessage(ask(), scope) as string;
+  // A plugin's copy may add to the words; another message in that chat is not
+  // the question.
+  expect(heldSoloAsk(scope, { channelId: kept.channelId, text })).toEqual({
+    agent,
+  });
+  expect(
+    heldSoloAsk(scope, { channelId: kept.channelId, text: `${text} (edited)` }),
+  ).toEqual({ agent });
+  expect(
+    heldSoloAsk(scope, { channelId: kept.channelId, text: "Something else" }),
+  ).toBeUndefined();
+  expect(heldSoloAsk(scope, { channelId: bar, text })).toBeUndefined();
+  // Saved on this device, not in memory: another page, or a restart, still
+  // knows it.
+  expect(
+    heldSoloAsk(`${scope}:other`, { channelId: kept.channelId, text }),
+  ).toBeUndefined();
+  // A gate that refuses it keeps nothing to be known by.
+  const g = fakeSession();
+  const refused = askInSolo(g.session, ask({ channelId: bar }), () => ({
+    refuse: "No.",
+  }));
+  await refused.delivery().catch(() => {});
+  expect(
+    heldSoloAsk(scope, {
+      channelId: refused.channelId,
+      text: soloAskMessage(ask({ channelId: bar }), scope) as string,
+    }),
+  ).toBeUndefined();
+});
+
+it("doesn't show a gate a question it can't write down, as the host could not know it again when a plugin publishes it", async () => {
+  const f = fakeSession();
+  await askInSolo(f.session, ask()).ready;
+  const hold = vi.fn<AskGate>(() => true);
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Storage is full.", "QuotaExceededError");
+  });
+  try {
+    expect(() => askInSolo(f.session, ask(), hold)).toThrow(
+      "couldn’t be saved on this device",
+    );
+  } finally {
+    full.mockRestore();
+  }
+  expect(hold).not.toHaveBeenCalled();
 });
 
 it("sends nothing when a gate refuses a question for a new chat, and keeps the empty chat for the next ask", async () => {

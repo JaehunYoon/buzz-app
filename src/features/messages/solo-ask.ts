@@ -182,6 +182,88 @@ export function soloAskHeld(
   };
 }
 
+/** A Solo ask a send gate kept, written down by the host when the gate was
+ * handed it. A plugin publishes it later with its own copy of the message,
+ * which may have lost `soloAsk`; the host knows it by where it goes and what
+ * it says. */
+type HeldAsk = { channelId: string; agent: string; text: string; at: number };
+const HELD_ASKS_KEY = "held-solo-asks";
+const HELD_ASKS_LIMIT = 100;
+/** Past this, a question nothing ever published is forgotten. */
+const HELD_ASKS_TTL = 30 * 24 * 60 * 60 * 1000;
+
+function heldAsks(scope: string, now = Date.now()): HeldAsk[] {
+  const saved = readView<unknown>(scope, HELD_ASKS_KEY, []);
+  return (Array.isArray(saved) ? saved : []).filter(
+    (item): item is HeldAsk =>
+      !!item &&
+      typeof item.channelId === "string" &&
+      typeof item.agent === "string" &&
+      typeof item.text === "string" &&
+      typeof item.at === "number" &&
+      now - item.at < HELD_ASKS_TTL,
+  );
+}
+
+/** Writes down, on this device, a question that is about to be given to a
+ * send gate. False when it can't be saved, or too many wait: then the gate
+ * is not asked, since a question the host could not recognise later would be
+ * published unchecked. */
+export function holdSoloAsk(
+  scope: string,
+  message: Pick<OutgoingMessage, "channelId" | "text"> & { agent: string },
+): boolean {
+  const now = Date.now();
+  const kept = heldAsks(scope, now);
+  if (kept.length >= HELD_ASKS_LIMIT) return false;
+  return writeView(scope, HELD_ASKS_KEY, [
+    ...kept,
+    {
+      channelId: message.channelId,
+      agent: message.agent,
+      text: message.text,
+      at: now,
+    },
+  ]);
+}
+
+/** The agent a held ask was for, if `message` is that question: addressed to
+ * the same chat and carrying its words (a plugin may add to them). A message
+ * that is not one is not a Solo ask, whatever else is in its chat. */
+export function heldSoloAsk(
+  scope: string,
+  message: Pick<OutgoingMessage, "channelId" | "text">,
+): { agent: string } | undefined {
+  const found = heldAsks(scope).find(
+    (item) =>
+      item.channelId === message.channelId &&
+      typeof message.text === "string" &&
+      message.text.includes(item.text),
+  );
+  return found && { agent: found.agent };
+}
+
+/** Takes one held ask off the list: the gate did not keep it, or it was
+ * published. A question published again is checked no longer. */
+export function releaseSoloAsk(
+  scope: string,
+  message: Pick<OutgoingMessage, "channelId" | "text">,
+) {
+  const kept = heldAsks(scope);
+  const index = kept.findIndex(
+    (item) =>
+      item.channelId === message.channelId &&
+      typeof message.text === "string" &&
+      message.text.includes(item.text),
+  );
+  if (index < 0) return;
+  writeView(
+    scope,
+    HELD_ASKS_KEY,
+    kept.filter((_, at) => at !== index),
+  );
+}
+
 /** Your Solo chat with `agent` for asks from `channelId`: one you started,
  * still open and private to the two of you, that records this source
  * channel. */
@@ -526,9 +608,26 @@ export function askInSolo(
     soloAsk: { agent: ask.agent.pubkey },
   };
   const consult = () => {
+    if (!gate) return undefined;
+    // Written down before the gate sees it: a plugin that keeps the question
+    // may publish a copy that no longer says it is an ask, and the host must
+    // still know it then. Not asked when that can't be saved.
+    if (
+      !holdSoloAsk(session.scope, {
+        channelId,
+        text,
+        agent: ask.agent.pubkey,
+      })
+    )
+      return {
+        refuse: "This question couldn’t be saved on this device.",
+      };
     try {
-      return gate?.(message);
+      const answer = gate(message);
+      if (answer !== true) releaseSoloAsk(session.scope, message);
+      return answer;
     } catch (error) {
+      releaseSoloAsk(session.scope, message);
       return {
         refuse: error instanceof Error ? error.message : "Not sent.",
       };
