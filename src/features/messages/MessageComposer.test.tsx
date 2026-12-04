@@ -116,7 +116,7 @@ import {
 } from "./reply-hold";
 import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
 import { releaseHeldAsk } from "./solo-ask-held";
-import { reachableText } from "./solo-ask-testing";
+import { installWebLocks, reachableText } from "./solo-ask-testing";
 import { attachmentDraft } from "./attachment-draft";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
@@ -2101,6 +2101,9 @@ async function mountUploadComposer(
     soloChats?: boolean;
     /** The relay takes member additions (kind 9000). */
     memberAdditions?: boolean;
+    /** The Outbox saves its entries as a device does, for a restart or
+     * another window to read back. */
+    savedOutbox?: boolean;
     defaultMention?: MessageComposerProps["defaultMention"];
     requireMention?: boolean;
     /** The channel is a generated huddle room, as a legacy room's metadata shows. */
@@ -2169,6 +2172,17 @@ async function mountUploadComposer(
           filters.some((filter) => filter.ids?.length)
         )
           return publish.mock.calls
+            .map(([event]) => event)
+            .filter((event) =>
+              filters.some((filter) => filter.ids?.includes(event.id)),
+            );
+        // A grant the relay was sent is recorded.
+        if (
+          filters.some(
+            (filter) => filter.kinds?.includes(9000) && filter.ids?.length,
+          )
+        )
+          return adminPublish.mock.calls
             .map(([event]) => event)
             .filter((event) =>
               filters.some((filter) => filter.ids?.includes(event.id)),
@@ -2320,7 +2334,27 @@ async function mountUploadComposer(
           }
         : {}),
     },
-    { outboxStorage: { load: () => [], save() {} } },
+    {
+      outboxStorage: !options.savedOutbox
+        ? { load: () => [], save() {} }
+        : (() => {
+            // Saved as a real device saves: what a restart, or another window,
+            // would read back.
+            const saved = new Map<string, OutgoingEvent>();
+            return {
+              load: () =>
+                [...saved.values()].map((item) => structuredClone(item)),
+              save(
+                operations: readonly OutgoingEvent[],
+                options?: { retired?: readonly string[] },
+              ) {
+                for (const id of options?.retired ?? []) saved.delete(id);
+                for (const item of operations)
+                  saved.set(item.event.id, structuredClone(item));
+              },
+            };
+          })(),
+    },
   );
   const other = { members: [] as string[], time: 1700000000 };
   /** Changes membership of an unrelated channel; losing it revokes access. */
@@ -3981,6 +4015,7 @@ describe("a Solo ask and the composer's send gates", () => {
     const w = await mountViewingOnlyHoney({
       soloReaders: () => readers,
       soloOpened: () => opened,
+      savedOutbox: true,
       pluginName: named,
       gates: [
         gate((handoff, session) => {
@@ -4272,6 +4307,7 @@ describe("a Solo ask and the composer's send gates", () => {
     const refusal = deferred<void>();
     let creates = 0;
     const w = await mountViewingOnlyHoney({
+      savedOutbox: true,
       gates: [gate(hold)],
       publish: async (event) => {
         if (event.kind !== 9007 || creates++) return;
@@ -4322,6 +4358,101 @@ describe("a Solo ask and the composer's send gates", () => {
     await waitFor(() => expect(published()).toHaveLength(1));
     expect(published()[0]?.tags).toContainEqual(["h", confirmed]);
     expect(published()[0]?.content).toContain("are we still on for Thursday?");
+  });
+
+  /** Storage that refuses to change the kept questions. */
+  const refuseKeptWrites = () => {
+    const set = Storage.prototype.setItem;
+    const remove = Storage.prototype.removeItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.includes("kept-questions")) throw new Error("quota");
+      return set.call(this, key, value);
+    });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key.includes("kept-questions")) throw new Error("quota");
+      return remove.call(this, key);
+    });
+  };
+
+  it.each(["Discard question", "Put back in draft"])(
+    "keeps a held question visibly waiting, with its handle still good, when %s can't be saved on this device",
+    async (button) => {
+      const { w, release } = await takeAsk();
+      await screen.findByText(/waiting for Team Notes to send it/);
+      await waitFor(() => expect(w.h.input()).toHaveValue(""));
+      refuseKeptWrites();
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect(
+        await screen.findByText(/wasn’t taken back\. It still waits/),
+      ).toBeVisible();
+      // Still shown as waiting, and the draft holds nothing of it.
+      expect(
+        screen.getByText(/waiting for Team Notes to send it/),
+      ).toBeVisible();
+      expect(w.h.input()).toHaveValue("");
+      vi.restoreAllMocks();
+      // The plugin's handle was not revoked in memory only.
+      await release();
+      await waitFor(() =>
+        expect(
+          w.h.publish.mock.calls.filter(([event]) => event.kind === 9),
+        ).toHaveLength(1),
+      );
+    },
+  );
+
+  it("takes a held question back only while holding the lock that a release holds, so the two never both happen", async () => {
+    const restore = installWebLocks();
+    try {
+      const { w, release } = await takeAsk();
+      await screen.findByText(/waiting for Team Notes to send it/);
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Discard question" }));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      // Waiting on the lock: nothing was discarded.
+      expect(
+        screen.getByText(/waiting for Team Notes to send it/),
+      ).toBeVisible();
+      free();
+      await lock;
+      await waitFor(() =>
+        expect(screen.queryByText(/waiting for Team Notes/)).toBeNull(),
+      );
+      // Discarded for real: the plugin's handle no longer sends anything.
+      await expect(release()).rejects.toThrow(/no longer waiting/);
+      expect(
+        w.h.publish.mock.calls.filter(([event]) => event.kind === 9),
+      ).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("puts a held question back into the draft once it has left the list for real, and never leaves it in both", async () => {
+    const { w, release } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/waiting for Team Notes/)).toBeNull(),
+    );
+    await expect(release()).rejects.toThrow(/no longer waiting/);
   });
 
   it("keeps the video time and thread link in the held question for the person, and shows a gate none of it", async () => {

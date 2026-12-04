@@ -3,16 +3,24 @@ import { viewRevision } from "../../shared/view-state";
 import type { RelaySession } from "../relay/session";
 import { composerToken } from "./composer-token";
 import {
+  type HeldQuestion,
   heldLive,
   type KeptQuestion,
   keepQuestions,
   keptAt,
   keptViewKey,
+  parseKept,
   readHandle,
   writeHandle,
 } from "./kept-questions";
+import type { OutgoingEvent } from "../relay/outbox";
 import { signMessageTokens } from "./message-tokens";
-import { type AskGate, soloAskBlocked, soloAskHeld } from "./solo-ask";
+import {
+  type AskGate,
+  retrySoloAsk,
+  soloAskBlocked,
+  soloAskHeld,
+} from "./solo-ask";
 
 /** A handle names one question a plugin's send gate took. It is only a random
  * id: nothing in it says which draft, channel or thread the question came
@@ -74,14 +82,149 @@ function waiting(session: RelaySession, pluginId: string, handle: unknown) {
   return { draftKey, item: found, held: found.held };
 }
 
+const NO_LOCKS =
+  "This browser can’t make sure another window isn’t sending this question too, so Buzz won’t send it from here. It stays kept: copy it or put it back in your draft.";
+const UNCONFIRMED =
+  "Buzz couldn’t confirm that this device saved the question for sending. It stays kept; try again in a moment.";
+const TAKEN_BACK = "Couldn’t update this device’s saved copy of the question.";
+
+/** Runs `run` while holding an exclusive Web Lock on one draft's kept
+ * questions (`buzz-solo-ask:<scope>:<draft key>`), as the follow-up queue
+ * locks a chat. Every release, Put back and Discard of a held question takes
+ * it, so only one window at a time reads the list, decides, and changes it.
+ * With no Web Locks it refuses, so nothing is sent or taken back without
+ * one. */
+export function withKeptLock<T>(
+  scope: string,
+  draftKey: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks) return Promise.reject(new Error(NO_LOCKS));
+  return locks.request(`buzz-solo-ask:${scope}:${draftKey}`, run);
+}
+
+/** The Outbox entry `eventId`, from this window's own operations or, failing
+ * that, the shared saved journal (`mine` is false: another window owns it).
+ * Undefined when the Outbox holds none. Throws when that can't be told. */
+async function outboxEntry(
+  session: Pick<RelaySession, "outbox">,
+  eventId: string,
+): Promise<{ entry: OutgoingEvent; mine: boolean } | undefined> {
+  const outbox = session.outbox;
+  if (!outbox) throw new Error(UNCONFIRMED);
+  const live = outbox.snapshot().find((item) => item.event.id === eventId);
+  if (live) return { entry: live, mine: true };
+  if (!outbox.withRecoveryJournal) throw new Error(UNCONFIRMED);
+  const saved = await outbox.withRecoveryJournal(
+    `solo-ask:${eventId}`,
+    async (journal) =>
+      (await journal.read()).find((item) => item.event.id === eventId),
+  );
+  return saved ? { entry: saved, mine: false } : undefined;
+}
+const confirmed = (entry: OutgoingEvent) =>
+  entry.delivery === "accepted" || entry.delivery === "seen";
+
+/** Settles every held question of the draft that a release began to hand on,
+ * for a window that finds it after a crash, a reload or a delivery that has
+ * moved on. Call it only under `withKeptLock`.
+ * - Nothing handed on (no entry id, or no entry the Outbox ever saved): it
+ *   waits for its plugin again, to be released once.
+ * - An entry the relay confirmed, or one the Outbox saved and has since
+ *   retired: it leaves the list, and is never sent again.
+ * - Any other entry, sending, unconfirmed or not sent: the question stays,
+ *   shown with that same delivery, for inspection or Retry of that event. */
+export async function settleTransfers(
+  session: Pick<RelaySession, "scope" | "outbox">,
+  draftKey: string,
+) {
+  const marked = keptAt(session.scope, draftKey).filter(
+    (item) => item.held?.transfer,
+  );
+  if (!marked.length) return;
+  const outcome = new Map<string, "wait" | "leave" | "keep">();
+  for (const item of marked) {
+    const transfer = item.held?.transfer;
+    const found = transfer?.eventId
+      ? await outboxEntry(session, transfer.eventId)
+      : undefined;
+    outcome.set(
+      item.id,
+      !found
+        ? transfer?.saved
+          ? "leave"
+          : "wait"
+        : confirmed(found.entry)
+          ? "leave"
+          : "keep",
+    );
+  }
+  keepQuestions(
+    session.scope,
+    draftKey,
+    (kept) =>
+      kept.flatMap((item) => {
+        const decided = outcome.get(item.id);
+        if (!decided || decided === "keep" || !item.held) return [item];
+        if (decided === "leave") return [];
+        return [{ ...item, held: { ...item.held, transfer: undefined } }];
+      }),
+    { durable: true },
+  );
+}
+
+/** Waits until the saved Outbox journal holds the entry made for a release,
+ * so a window that closes right after still finds the question's delivery. */
+async function savedInOutbox(
+  session: Pick<RelaySession, "outbox">,
+  eventId: string,
+) {
+  const outbox = session.outbox;
+  if (!outbox?.withRecoveryJournal) throw new Error(UNCONFIRMED);
+  await outbox.ready();
+  await outbox.withRecoveryJournal(`solo-ask:${eventId}`, async (journal) => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      await journal.flush();
+      if ((await journal.read()).some((item) => item.event.id === eventId))
+        return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(UNCONFIRMED);
+  });
+}
+
+/** Takes a released question out of the list once the relay has confirmed it,
+ * or its entry is gone, in a window that is still open to see it. A window
+ * that closes first leaves it for the next one to settle. */
+function settleWhenConfirmed(
+  session: Pick<RelaySession, "scope" | "outbox">,
+  draftKey: string,
+  eventId: string,
+) {
+  const outbox = session.outbox;
+  if (!outbox) return;
+  const stop = outbox.subscribe(() => {
+    const entry = outbox.snapshot().find((item) => item.event.id === eventId);
+    if (entry && !confirmed(entry)) return;
+    stop();
+    void withKeptLock(session.scope, draftKey, () =>
+      settleTransfers(session, draftKey),
+    ).catch(() => {});
+  });
+}
+
 /** Sends a question a plugin's send gate took, when the plugin releases its
  * handle. The question is Buzz's, not the plugin's: it is read from this
  * device's saved questions, checked again against the Solo chat's visibility
  * and roster as read from the relay now, and handed to the outbox guarded, so
- * every delivery of it, Retry included, is checked again. It is taken out of
- * keeping before it is sent and put back if it can't be, so two releases
- * can't deliver it twice, and a refusal leaves it for the person to see, copy,
- * put back in a draft or discard. */
+ * every delivery of it, Retry included, is checked again. Two windows
+ * releasing one handle send it once: the list is read, decided and changed
+ * only under an exclusive Web Lock on its draft, and it stays in the list,
+ * marked as being handed on, until the Outbox has saved its entry, so a
+ * window that closes midway leaves either the waiting question or its
+ * delivery, never neither and never two. A refusal leaves it for the person to
+ * see, copy, put back in a draft or discard. */
 export function releaseHeldAsk(
   session: RelaySession,
   pluginId: string,
@@ -97,7 +240,8 @@ export function releaseHeldAsk(
   return run;
 }
 /** What each handle sent in this page, so a release repeated after it finished
- * returns the same event instead of reading as a question taken back. */
+ * returns the same event instead of reading as a question taken back. Another
+ * window that releases it after it was sent finds it gone and is refused. */
 const sent = new Map<string, string>();
 
 async function release(
@@ -110,55 +254,100 @@ async function release(
   const first = waiting(session, pluginId, handle);
   // An ask is a message to its Solo chat, never a reply in a thread; the
   // chat and agent are the ones written down, not anything the plugin says.
+  // The relay is read before the lock, so no window waits on it, and the
+  // Outbox checks the chat again before each delivery.
   const chat = await session.channelWrites.refreshMembership(first.held.chat, {
     metadata: true,
   });
   const blocked = soloAskBlocked(session, chat, first.held.agent);
   if (blocked) throw new Error(blocked);
-  // The read took time: the person may have taken the question back, or
-  // another release got here first. Nothing waits between this check and
-  // taking it out of keeping.
-  const { draftKey, item, held } = waiting(session, pluginId, handle);
-  const tokens = (held.tokens ?? []).map((token) => {
-    const valid = composerToken(token);
-    if (!valid) throw new Error("This message has an invalid chip.");
-    return valid;
+  return withKeptLock(session.scope, first.draftKey, async () => {
+    // Another window may have been handing it on, or died doing so.
+    await settleTransfers(session, first.draftKey);
+    // Read again under the lock: if another window sent it, it is gone.
+    const { draftKey, item, held } = waiting(session, pluginId, handle);
+    // A handing on that is still open: the Outbox has this question's entry,
+    // so what is left is that same delivery. Retried when it didn't land,
+    // never made again.
+    const open = held.transfer?.eventId;
+    if (open) {
+      const found = await outboxEntry(session, open);
+      if (
+        found?.mine &&
+        (found.entry.delivery === "unknown" ||
+          found.entry.delivery === "failed")
+      ) {
+        retrySoloAsk(session, held.chat, held.agent, open);
+        return open;
+      }
+      // Sending, or owned by another window: it is on its way, once.
+      return open;
+    }
+    const tokens = (held.tokens ?? []).map((token) => {
+      const valid = composerToken(token);
+      if (!valid) throw new Error("This message has an invalid chip.");
+      return valid;
+    });
+    const mark = (transfer: HeldQuestion["transfer"]) => {
+      const saved = keepQuestions(session.scope, draftKey, (kept) =>
+        kept.map((entry) =>
+          entry.id === item.id && entry.held
+            ? { ...entry, held: { ...entry.held, transfer } }
+            : entry,
+        ),
+      );
+      // Read back from storage, not from page memory.
+      const stored = parseKept(
+        viewRevision(session.scope, keptViewKey(draftKey)),
+      ).find((entry) => entry.id === item.id);
+      return (
+        saved &&
+        JSON.stringify(stored?.held?.transfer ?? null) ===
+          JSON.stringify(transfer ?? null)
+      );
+    };
+    const startedAt = Date.now();
+    if (!mark({ at: startedAt })) {
+      mark(undefined);
+      throw new Error(TAKEN_BACK);
+    }
+    let eventId: string;
+    try {
+      const guard = soloAskHeld(session, held.chat, held.agent);
+      eventId = signMessageTokens(tokens, () =>
+        session.messages.send(
+          held.chat,
+          held.text,
+          [held.agent],
+          [],
+          undefined,
+          [],
+          held.picks,
+          guard,
+        ),
+      );
+    } catch (error) {
+      // Not handed on: still waiting for the plugin.
+      mark(undefined);
+      throw error;
+    }
+    // In the same task as the send, before anything can save the Outbox
+    // entry: a window that dies after this finds the entry's id.
+    if (!mark({ at: startedAt, eventId })) {
+      void session.outbox?.dismiss(eventId).catch(() => {});
+      mark(undefined);
+      throw new Error(TAKEN_BACK);
+    }
+    // Marked as saved only once the Outbox has saved the entry. If that can't
+    // be confirmed it stays marked as it is: the entry is looked for again.
+    await savedInOutbox(session, eventId);
+    mark({ at: startedAt, eventId, saved: true });
+    // It stays in the list, with its delivery, until the relay confirms it:
+    // a delivery that doesn't land can then still be retried from it.
+    settleWhenConfirmed(session, draftKey, eventId);
+    sent.set(`${session.scope}\n${pluginId}\n${handle}`, eventId);
+    return eventId;
   });
-  const claimed = keepQuestions(session.scope, draftKey, (kept) =>
-    kept.filter((entry) => entry.id !== item.id),
-  );
-  const putBack = () => {
-    keepQuestions(session.scope, draftKey, (kept) => [...kept, item]);
-    // Taking the question out ended its handle's index: it waits again.
-    writeHandle(session.scope, handle, { draftKey, item: item.id });
-  };
-  if (!claimed) {
-    putBack();
-    throw new Error(
-      "Couldn’t update this device’s saved copy of the question.",
-    );
-  }
-  try {
-    const guard = soloAskHeld(session, held.chat, held.agent);
-    const event = signMessageTokens(tokens, () =>
-      session.messages.send(
-        held.chat,
-        held.text,
-        [held.agent],
-        [],
-        undefined,
-        [],
-        held.picks,
-        guard,
-      ),
-    );
-    sent.set(`${session.scope}\n${pluginId}\n${handle}`, event);
-    return event;
-  } catch (error) {
-    // Not sent: kept again, still waiting for the plugin.
-    putBack();
-    throw error;
-  }
 }
 
 const byKey = (a: { key: string }, b: { key: string }) =>

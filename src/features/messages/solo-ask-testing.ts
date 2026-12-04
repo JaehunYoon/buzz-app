@@ -26,3 +26,49 @@ export function reachableText(value: unknown): string {
   visit(value);
   return parts.join("\n");
 }
+
+/** Exclusive Web Locks for a test environment that has none, shared by every
+ * module instance in the page the way a browser's are by every window of an
+ * origin: one holder per name, the others wait their turn. Returns what puts
+ * the environment back. */
+export function installWebLocks() {
+  const tails = new Map<string, Promise<unknown>>();
+  const locks = {
+    request(
+      name: string,
+      options: unknown,
+      callback?: (lock: unknown) => unknown,
+    ) {
+      const run = (callback ?? options) as () => unknown;
+      const next = (tails.get(name) ?? Promise.resolve()).then(run);
+      const tail = next.catch(() => {});
+      tails.set(name, tail);
+      void tail.then(() => {
+        if (tails.get(name) === tail) tails.delete(name);
+      });
+      return next;
+    },
+  };
+  const before = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", {
+    value: locks,
+    configurable: true,
+  });
+  return () => {
+    if (before) Object.defineProperty(navigator, "locks", before);
+    else Reflect.deleteProperty(navigator, "locks");
+  };
+}
+
+/** A browser with no Web Locks. Returns what puts the environment back. */
+export function removeWebLocks() {
+  const before = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", {
+    value: undefined,
+    configurable: true,
+  });
+  return () => {
+    if (before) Object.defineProperty(navigator, "locks", before);
+    else Reflect.deleteProperty(navigator, "locks");
+  };
+}

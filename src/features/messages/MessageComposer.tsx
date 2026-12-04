@@ -237,9 +237,16 @@ import { channelText } from "../channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
+import type { OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
-import { legacySoloGate, mintHandle, soloGates } from "./solo-ask-held";
+import {
+  legacySoloGate,
+  mintHandle,
+  settleTransfers,
+  soloGates,
+  withKeptLock,
+} from "./solo-ask-held";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import {
   joinOffer,
@@ -249,6 +256,7 @@ import {
 import { guestKeys, useChannelRoles } from "../channel-members/guests";
 import {
   askInSolo,
+  retrySoloAsk,
   QuestionNotSent,
   QuestionTakenBack,
   refreshedSoloAskChat,
@@ -518,6 +526,7 @@ export type MessageComposerProps = {
 };
 
 /** Safe to retarget through ordinary props; callers do not own internal remount keys. */
+const NO_OUTBOX_ITEMS: readonly OutgoingEvent[] = [];
 export function MessageComposer(
   props: MessageComposerProps & {
     evidenceOwner?: typeof hostComposerProvenance;
@@ -3446,10 +3455,80 @@ function Composer({
     },
     () => keptAt(scope, draftKey),
   );
-  const dropQuestion = (id: string) =>
-    keepQuestions(scope, draftKey, (kept) =>
-      kept.filter((item) => item.id !== id),
+  /** Takes a question out of the list; false when it couldn't be saved. A
+   * question a plugin holds is only ever taken out for real (`durable`): when
+   * storage refuses, the list stays as it is saved, so nothing is hidden here
+   * that another window, or the plugin, can still send. */
+  const dropQuestion = (id: string, durable = false) =>
+    keepQuestions(
+      scope,
+      draftKey,
+      (kept) => kept.filter((item) => item.id !== id),
+      { durable },
     );
+  const UNSAVED_TAKE_BACK =
+    "Couldn’t update this device’s saved copy of the question, so it wasn’t taken back. It still waits for its plugin, shown below.";
+  // The outbox entries the kept questions may name, to show their delivery.
+  const watchesOutbox = keptQuestion.some((item) => item.held?.transfer);
+  const outboxItems = useSyncExternalStore(
+    (listener) =>
+      watchesOutbox
+        ? (host?.outbox?.subscribe(listener) ?? (() => {}))
+        : () => {},
+    () =>
+      (watchesOutbox ? host?.outbox?.snapshot() : undefined) ?? NO_OUTBOX_ITEMS,
+  );
+  // A question a plugin's gate holds can be released from another window at
+  // any moment, so putting it back or discarding it takes the same lock as the
+  // release, settles any handing on that was cut short, and reads the list
+  // again: what is gone was sent, or taken back, and is never put back as well.
+  function takeBackHeld(
+    item: KeptQuestion,
+    take: (current: KeptQuestion) => void,
+  ) {
+    if (!item.held) {
+      take(item);
+      return;
+    }
+    void withKeptLock(scope, draftKey, async () => {
+      await settleTransfers({ scope, outbox: host?.outbox }, draftKey);
+      const current = keptAt(scope, draftKey).find(
+        (entry) => entry.id === item.id,
+      );
+      if (!current) {
+        setError(
+          "This question was sent already, or taken back, so it can’t be put back.",
+        );
+        return;
+      }
+      take(current);
+    }).catch((error: unknown) =>
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Couldn’t take this question back.",
+      ),
+    );
+  }
+  // A handing on cut short by a closed window or a failed save is settled
+  // when its question is next shown: delivered or pending delivery, or waiting
+  // for its plugin again.
+  // Again whenever a delivery moves on: confirmed, or its entry dismissed. A
+  // delivery still sending, unconfirmed or failed stays as it is.
+  const settleable = keptQuestion.some((item) => {
+    const eventId = item.held?.transfer?.eventId;
+    if (!item.held?.transfer) return false;
+    const entry = eventId
+      ? outboxItems.find((candidate) => candidate.event.id === eventId)
+      : undefined;
+    return !entry || entry.delivery === "accepted" || entry.delivery === "seen";
+  });
+  useEffect(() => {
+    if (!settleable) return;
+    void withKeptLock(scope, draftKey, () =>
+      settleTransfers({ scope, outbox: host?.outbox }, draftKey),
+    ).catch(() => {});
+  }, [settleable, scope, draftKey, host]);
   // A question this page is handing on from another connection (replaced
   // since) is no longer pending: nothing there is going to ask it in time, so
   // it shows as a question that wasn't sent, to copy or put back. The old
@@ -3477,6 +3556,9 @@ function Composer({
     editingDisabled || conflict || storageFailed || sendPending;
   // Only into a draft with nothing in it: whatever is there is never replaced.
   function restoreQuestion(item: KeptQuestion) {
+    takeBackHeld(item, putBack);
+  }
+  function putBack(item: KeptQuestion) {
     if (restoreBlocked) {
       setError(
         "Wait for this draft to finish saving, then put the question back.",
@@ -3490,6 +3572,12 @@ function Composer({
       setError(
         "This draft has something in it. Clear it to put the question back, or copy the question.",
       );
+      return;
+    }
+    // A question a plugin holds leaves the list first, and for real: a draft
+    // that held it while the plugin could still send it would ask it twice.
+    if (item.held && !dropQuestion(item.id, true)) {
+      setError(UNSAVED_TAKE_BACK);
       return;
     }
     cancelDraftSave();
@@ -3509,11 +3597,18 @@ function Composer({
         replyTarget(session, scope, threadKey) === undefined
       )
         setReplyTarget(session, scope, threadKey, item.aimedAt);
-      dropQuestion(item.id);
-    } else
+      if (!item.held) dropQuestion(item.id);
+    } else {
+      // Taken back from its plugin already: it stays kept as an ordinary
+      // question that wasn't sent, never to be released.
+      if (item.held) {
+        const { held: _held, ...plain } = item;
+        keepQuestions(scope, draftKey, (kept) => [...kept, plain]);
+      }
       setError(
         "Couldn’t save the draft on this device. The question stays kept below.",
       );
+    }
   }
   async function send(human = false) {
     if (
@@ -5930,32 +6025,86 @@ function Composer({
             !submission &&
             keptQuestion
               .filter((item) => item.pending !== pageId)
-              .map((item) => (
-                <div key={item.id}>
-                  <p role="status">
-                    {item.held && heldLive(item.held)
-                      ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
-                      : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
-                    “{composerMarkdown(item.draft, { authored: true })}”
-                  </p>
-                  <Button
-                    type="button"
-                    disabled={restoreBlocked}
-                    onClick={() => restoreQuestion(item)}
-                  >
-                    Put back in draft
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={() => void copyQuestion(item.draft)}
-                  >
-                    Copy question
-                  </Button>
-                  <Button type="button" onClick={() => dropQuestion(item.id)}>
-                    Discard question
-                  </Button>
-                </div>
-              ))}
+              .map((item) => {
+                // A question handed on is shown with its delivery, read from
+                // the Outbox entry made for it.
+                const eventId = item.held?.transfer?.eventId;
+                const delivery = eventId
+                  ? outboxItems.find((entry) => entry.event.id === eventId)
+                      ?.delivery
+                  : undefined;
+                const retryable =
+                  delivery === "unknown" || delivery === "failed";
+                return (
+                  <div key={item.id}>
+                    <p role="status">
+                      {item.held?.transfer
+                        ? delivery === "unknown"
+                          ? `Your question to ${item.agent} was sent by ${item.held.gateName}, but the relay hasn’t confirmed it, and it isn’t in this draft: `
+                          : delivery === "failed"
+                            ? `Your question to ${item.agent} wasn’t delivered, and it isn’t in this draft: `
+                            : `Your question to ${item.agent} is being sent by ${item.held.gateName}, and isn’t in this draft: `
+                        : item.held && heldLive(item.held)
+                          ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
+                          : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
+                      “{composerMarkdown(item.draft, { authored: true })}”
+                    </p>
+                    {retryable && item.held && eventId && (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            if (!host)
+                              throw new Error(
+                                "Message delivery is unavailable.",
+                              );
+                            retrySoloAsk(
+                              host,
+                              item.held?.chat ?? "",
+                              item.held?.agent ?? "",
+                              eventId,
+                            );
+                            setError(undefined);
+                          } catch (failure) {
+                            setError(
+                              failure instanceof Error
+                                ? failure.message
+                                : "Couldn’t retry this question.",
+                            );
+                          }
+                        }}
+                      >
+                        Retry
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      disabled={restoreBlocked || !!item.held?.transfer}
+                      onClick={() => restoreQuestion(item)}
+                    >
+                      Put back in draft
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={() => void copyQuestion(item.draft)}
+                    >
+                      Copy question
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={!!item.held?.transfer}
+                      onClick={() =>
+                        takeBackHeld(item, (current) => {
+                          if (!dropQuestion(current.id, !!current.held))
+                            setError(UNSAVED_TAKE_BACK);
+                        })
+                      }
+                    >
+                      Discard question
+                    </Button>
+                  </div>
+                );
+              })}
           {editing.retryable && (
             <>
               <p role="status">Your edit is still in the outbox.</p>

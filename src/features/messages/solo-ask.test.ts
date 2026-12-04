@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChannelSummary } from "../relay/contracts";
 import { SOLO_LABEL, SOLO_NAMED_LABEL } from "../solo/labels";
 import { ChatNotStarted } from "../relay/channel-writes";
@@ -9,7 +9,11 @@ import { draftCoordinates } from "../../shared/view-state";
 import { keepQuestions, keptAt } from "./kept-questions";
 import { mentionDraft } from "./mention-draft";
 import { mintHandle, releaseHeldAsk } from "./solo-ask-held";
-import { reachableText } from "./solo-ask-testing";
+import {
+  installWebLocks,
+  reachableText,
+  removeWebLocks,
+} from "./solo-ask-testing";
 import {
   type AskGate,
   type AskGateEntry,
@@ -30,7 +34,15 @@ const viewer = "a".repeat(64),
 const foo = "11111111-1111-4111-8111-111111111111",
   bar = "22222222-2222-4222-8222-222222222222";
 const scope = `https://one.example:${viewer}`;
-afterEach(() => localStorage.clear());
+let restoreLocks = () => {};
+beforeEach(() => {
+  restoreLocks = installWebLocks();
+});
+afterEach(() => {
+  restoreLocks();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
 
 function fakeSession({
   available = true,
@@ -735,6 +747,79 @@ it("throws at once when a gate refuses a question for a chat that already exists
   expect(f.send).not.toHaveBeenCalled();
 });
 
+type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";
+type OutboxEntry = {
+  event: { id: string; kind: number; tags: string[][] };
+  delivery: Delivery;
+};
+/** The Outbox as a release sees it: this window's operations, and the saved
+ * journal every window of the community shares. `persist: false` is a window
+ * that dies before its entry is saved. */
+function fakeOutbox(journal: Map<string, OutboxEntry>, persist = () => true) {
+  const live = new Map<string, OutboxEntry>();
+  const listeners = new Set<() => void>();
+  const changed = () => {
+    for (const listener of [...listeners]) listener();
+  };
+  const outbox = {
+    snapshot: () => [...live.values()],
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    observeDismiss: () => () => {},
+    ready: async () => {},
+    withRecoveryJournal: async (
+      _key: string,
+      run: (journal: object) => Promise<unknown>,
+    ) =>
+      run({
+        flush: async () => {},
+        read: async () => [...journal.values()],
+        adopt: () => {},
+      }),
+    retry: vi.fn((id: string) => {
+      const entry = live.get(id);
+      if (entry) live.set(id, { ...entry, delivery: "sending" });
+      changed();
+    }),
+    dismiss: vi.fn(async (id: string) => {
+      live.delete(id);
+      journal.delete(id);
+      changed();
+    }),
+  };
+  return {
+    outbox,
+    live,
+    /** The window made an entry; it is saved, unless it died first. */
+    add(id: string, delivery: Delivery = "sending") {
+      const entry = { event: { id, kind: 9, tags: [] }, delivery };
+      live.set(id, entry);
+      if (persist()) journal.set(id, entry);
+      changed();
+    },
+    /** The window restarts: what it knows is what the journal saved. */
+    restore() {
+      live.clear();
+      for (const [id, entry] of journal) live.set(id, entry);
+    },
+    set(id: string, delivery: Delivery) {
+      const entry = live.get(id);
+      if (!entry) return;
+      live.set(id, { ...entry, delivery });
+      if (journal.has(id)) journal.set(id, { ...entry, delivery });
+      changed();
+    },
+    /** The entry is retired once the relay confirmed it. */
+    retire(id: string) {
+      live.delete(id);
+      journal.delete(id);
+      changed();
+    },
+  };
+}
+
 /** A question a gate took, and the way to release it from `f`'s session. */
 async function takenQuestion() {
   const f = fakeSession();
@@ -754,11 +839,20 @@ async function takenQuestion() {
   Object.assign(f.session.channelWrites, {
     refreshMembership: async () => chat as ChannelSummary,
   });
+  const journal = new Map<string, OutboxEntry>();
+  const ob = fakeOutbox(journal);
+  Object.assign(f.session, { outbox: ob.outbox });
   let sent = 0;
-  f.send.mockImplementation(() => `event-${++sent}` as never);
+  f.send.mockImplementation(() => {
+    const id = `event-${++sent}`;
+    ob.add(id);
+    return id as never;
+  });
   return {
     f,
     chat: chat as ChannelSummary,
+    ob,
+    journal,
     handle: handoffs[0]?.handle as string,
     release: (handle?: string, as = plugin) =>
       releaseHeldAsk(
@@ -769,8 +863,48 @@ async function takenQuestion() {
   };
 }
 
-it("sends a question a gate took when it releases the handle, into its Solo chat, guarded like any ask, and takes it out of keeping", async () => {
-  const { f, chat, release } = await takenQuestion();
+/** A second window of the same community: a fresh copy of the release code,
+ * with its own Outbox over the same saved journal, and the same saved
+ * questions and Web Locks as any window of one browser. */
+async function otherWindow(
+  taken: Awaited<ReturnType<typeof takenQuestion>>,
+  { persist = () => true }: { persist?: () => boolean } = {},
+) {
+  vi.resetModules();
+  const held = await import("./solo-ask-held");
+  const kept = await import("./kept-questions");
+  const ob = fakeOutbox(taken.journal, persist);
+  ob.restore();
+  const published: string[] = [];
+  let made = 0;
+  const session = {
+    ...taken.f.session,
+    outbox: ob.outbox,
+    messages: {
+      send: vi.fn(() => {
+        const id = `window-event-${++made}`;
+        published.push(id);
+        ob.add(id);
+        return id as never;
+      }),
+    },
+  };
+  return {
+    ob,
+    published,
+    session,
+    keptAt: kept.keptAt,
+    release: (handle = taken.handle, as = plugin) =>
+      held.releaseHeldAsk(session as never, as, handle),
+    settle: () =>
+      held.withKeptLock(scope, draftKey, () =>
+        held.settleTransfers(session as never, draftKey),
+      ),
+  };
+}
+
+it("sends a question a gate took when it releases the handle, into its Solo chat, guarded like any ask, and takes it out of keeping once the relay has it", async () => {
+  const { f, chat, ob, release } = await takenQuestion();
   await expect(release()).resolves.toBe("event-1");
   expect(f.send).toHaveBeenCalledExactlyOnceWith(
     chat.id,
@@ -782,7 +916,14 @@ it("sends a question a gate took when it releases the handle, into its Solo chat
     {},
     { hold: expect.any(Function), active: expect.any(Function) },
   );
-  expect(keptAt(scope, draftKey)).toEqual([]);
+  // Handed over and saved, but not yet taken by the relay: still kept, so a
+  // Retry can find the question's chat and agent.
+  expect(keptAt(scope, draftKey)[0]?.held?.transfer).toMatchObject({
+    eventId: "event-1",
+    saved: true,
+  });
+  ob.set("event-1", "accepted");
+  await vi.waitFor(() => expect(keptAt(scope, draftKey)).toEqual([]));
 });
 
 it("delivers a question once however often, or at once, it is released", async () => {
@@ -792,6 +933,91 @@ it("delivers a question once however often, or at once, it is released", async (
   await expect(release()).resolves.toBe("event-1");
   expect(f.send).toHaveBeenCalledOnce();
 });
+
+it("delivers a question once when two windows release its handle at the same time, and the second gets the same event", async () => {
+  const a = await takenQuestion();
+  const b = await otherWindow(a);
+  const both = await Promise.all([a.release(), b.release()]);
+  expect(both[0]).toBe("event-1");
+  expect(both[1]).toBe("event-1");
+  expect(a.f.send).toHaveBeenCalledOnce();
+  expect(b.published).toEqual([]);
+  // One saved entry, one delivery.
+  expect([...a.journal.keys()]).toEqual(["event-1"]);
+});
+
+it("returns the same event to a window that releases after another one sent it, until the relay confirms it, and then finds the question gone", async () => {
+  const a = await takenQuestion();
+  await a.release();
+  const b = await otherWindow(a);
+  await expect(b.release()).resolves.toBe("event-1");
+  expect(b.published).toEqual([]);
+  a.ob.set("event-1", "accepted");
+  await vi.waitFor(() => expect(keptAt(scope, draftKey)).toEqual([]));
+  await expect(b.release()).rejects.toThrow("no longer waiting");
+  expect(b.published).toEqual([]);
+  expect(a.f.send).toHaveBeenCalledOnce();
+});
+
+it("sends nothing, and keeps the question as it is, when this browser has no Web Locks", async () => {
+  const { f, release } = await takenQuestion();
+  const before = JSON.stringify(keptAt(scope, draftKey));
+  removeWebLocks();
+  await expect(release()).rejects.toThrow(/another window isn’t sending/);
+  expect(f.send).not.toHaveBeenCalled();
+  expect(JSON.stringify(keptAt(scope, draftKey))).toBe(before);
+});
+
+it("waits for its plugin again, and is sent once, when a window died before the Outbox saved the entry it made", async () => {
+  const a = await takenQuestion();
+  // The window's entry is never saved: it closes first.
+  const dying = await otherWindow(a, { persist: () => false });
+  await expect(dying.release()).rejects.toThrow(/couldn’t confirm/);
+  expect(dying.published).toHaveLength(1);
+  expect(keptAt(scope, draftKey)[0]?.held?.transfer?.saved).toBeUndefined();
+  // The next window finds a mark with no saved entry: still the plugin's.
+  const next = await otherWindow(a);
+  await expect(next.release()).resolves.toBe("window-event-1");
+  expect(next.published).toEqual(["window-event-1"]);
+  expect(a.f.send).not.toHaveBeenCalled();
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+  expect(keptAt(scope, draftKey)[0]?.held?.transfer).toMatchObject({
+    eventId: "window-event-1",
+    saved: true,
+  });
+});
+
+it.each([
+  { state: "accepted", leaves: true, retries: false },
+  { state: "sending", leaves: false, retries: false },
+  { state: "unknown", leaves: false, retries: true },
+  { state: "failed", leaves: false, retries: true },
+] as const)(
+  "after the window that sent it closed, a $state delivery is read from the Outbox: it leaves only when accepted, otherwise the same delivery stays for Retry and no new event is made",
+  async ({ state, leaves, retries }) => {
+    const a = await takenQuestion();
+    await a.release();
+    a.ob.set("event-1", state);
+    // The window closes; a new one starts from what was saved.
+    const next = await otherWindow(a);
+    await next.settle();
+    expect(keptAt(scope, draftKey)).toHaveLength(leaves ? 0 : 1);
+    if (leaves) {
+      await expect(next.release()).rejects.toThrow("no longer waiting");
+    } else {
+      await expect(next.release()).resolves.toBe("event-1");
+      expect(next.ob.outbox.retry).toHaveBeenCalledTimes(retries ? 1 : 0);
+      if (retries)
+        expect(next.ob.outbox.retry).toHaveBeenCalledWith(
+          "event-1",
+          expect.any(Function),
+          expect.any(Function),
+        );
+    }
+    expect(next.published).toEqual([]);
+    expect(a.f.send).toHaveBeenCalledOnce();
+  },
+);
 
 it.each([{ change: "another reader", members: (m: string[]) => [...m, twin] }])(
   "won't send a question whose chat has $change, keeps it for the person, and sends it once the chat is private again",
@@ -856,7 +1082,7 @@ it("refuses a question that waited more than 30 days for its plugin, sends nothi
 });
 
 it("gives a gate a handle that is only random, and finds the question again from an index saved with the account and community", async () => {
-  const { f, handle, release } = await takenQuestion();
+  const { f, handle, ob, release } = await takenQuestion();
   // A random id: nothing of the draft, channel or thread it came from.
   expect(handle).toMatch(
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
@@ -868,9 +1094,10 @@ it("gives a gate a handle that is only random, and finds the question again from
     draftKey,
     item: keptAt(scope, draftKey)[0]?.id,
   });
-  // Released, the index ends with the question.
+  // Released, the index ends with the question once the relay has it.
   await release();
-  expect(localStorage.getItem(indexKey)).toBeNull();
+  ob.set("event-1", "accepted");
+  await vi.waitFor(() => expect(localStorage.getItem(indexKey)).toBeNull());
   expect(f.send).toHaveBeenCalledOnce();
 });
 
@@ -993,11 +1220,16 @@ it("still releases a question after a restart, from a new connection that knows 
   // A new page and a new connection: nothing in memory but the saved question.
   const second = fakeSession();
   const chat = first.chat;
+  const again = fakeOutbox(first.journal);
+  Object.assign(second.session, { outbox: again.outbox });
   second.channels.push(chat);
   Object.assign(second.session.channelWrites, {
     refreshMembership: async () => chat,
   });
-  second.send.mockImplementation(() => "event-after-restart" as never);
+  second.send.mockImplementation(() => {
+    again.add("event-after-restart");
+    return "event-after-restart" as never;
+  });
   await expect(
     releaseHeldAsk(second.session as never, plugin, first.handle),
   ).resolves.toBe("event-after-restart");

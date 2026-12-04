@@ -36,6 +36,17 @@ export type HeldQuestion = {
   /** The model and effort chosen for the agent's run. */
   picks: MentionPicks;
   at: number;
+  /** Set while the question is being handed to the Outbox by a release, under
+   * the lock on its kept list, and cleared or ended with the question. `at` is
+   * when the release began and `eventId` the Outbox entry made for it, saved
+   * in the same task as the send. A reload that finds one settles it: an
+   * `eventId` the Outbox holds is that delivery, whatever state it is in: the
+   * question stays, shown with it, until the relay confirms it. `saved` is set
+   * once the Outbox has saved that entry: an entry missing after that was
+   * retired, so the question is never sent again. Without `saved`, an entry
+   * the Outbox doesn't hold was never handed on, so the question waits again,
+   * to be released once. */
+  transfer?: { at: number; eventId?: string; saved?: true } | undefined;
 };
 
 /** A question a refused Solo chat could not give back to its draft, because
@@ -141,6 +152,21 @@ function heldQuestion(value: unknown): HeldQuestion | undefined {
     return undefined;
   const chips = (tokens ?? []).map(composerToken);
   if (chips.some((chip) => !chip)) return undefined;
+  const marked = (value as { transfer?: unknown }).transfer;
+  const transfer =
+    marked &&
+    typeof marked === "object" &&
+    typeof (marked as { at?: unknown }).at === "number"
+      ? {
+          at: (marked as { at: number }).at,
+          ...(typeof (marked as { eventId?: unknown }).eventId === "string"
+            ? { eventId: (marked as { eventId: string }).eventId }
+            : {}),
+          ...((marked as { saved?: unknown }).saved === true
+            ? { saved: true as const }
+            : {}),
+        }
+      : undefined;
   return {
     handle,
     gate,
@@ -151,6 +177,7 @@ function heldQuestion(value: unknown): HeldQuestion | undefined {
     ...(chips.length ? { tokens: chips as ComposerToken[] } : {}),
     picks: picks as MentionPicks,
     at,
+    ...(transfer ? { transfer } : {}),
   };
 }
 export function parseKept(revision: string | null | undefined) {
@@ -205,10 +232,16 @@ function forgetKept(scope: string, draftKey: string) {
     return false;
   }
 }
+/** Saves what `change` makes of the draft's kept questions. A write that
+ * storage refuses is kept in this page's memory over what storage still holds,
+ * unless `durable`: a change that must be real, like taking a held question
+ * back from its plugin, leaves the list exactly as saved when it can't be
+ * written, so nothing is hidden here that another window can still send. */
 export function keepQuestions(
   scope: string,
   draftKey: string,
   change: (kept: readonly KeptQuestion[]) => readonly KeptQuestion[],
+  { durable = false }: { durable?: boolean } = {},
 ) {
   const before = keptAt(scope, draftKey);
   const next = change(before);
@@ -225,7 +258,8 @@ export function keepQuestions(
   }
   // What storage refused stays here, over whatever it still holds.
   if (saved) keptUnsaved.delete(id);
-  else keptUnsaved.set(id, { purge: viewScopePurgeToken(scope), kept: next });
+  else if (!durable)
+    keptUnsaved.set(id, { purge: viewScopePurgeToken(scope), kept: next });
   for (const listener of keptListeners) listener();
   return saved;
 }

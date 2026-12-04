@@ -183,6 +183,47 @@ export function soloAskHeld(
   };
 }
 
+/** Retries the Solo question the Outbox holds as `eventId`: the same event, never a
+ * new one. A saved entry's privacy guard is lost with the page that made it,
+ * so it is made again from the chat and agent the question was sent to, and
+ * the chat is read as it is now before anything is attempted; each delivery
+ * then checks it again, as the first did. Throws, retrying nothing, when the
+ * chat is no longer private to the viewer and the agent. */
+export function retrySoloAsk(
+  session: Pick<RelaySession, "channels" | "channelWrites" | "viewer"> &
+    Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
+  chat: string,
+  agent: string,
+  eventId: string,
+) {
+  const outbox = session.outbox;
+  if (!outbox) throw new Error("Message delivery is unavailable.");
+  const summary = session.channels
+    .list()
+    .channels.find((item) => item.id === chat);
+  const reason = summary
+    ? soloAskBlocked(session, summary, agent)
+    : "This Solo chat is no longer available, so the question wasn’t sent.";
+  if (reason) throw new Error(reason);
+  const guard = soloAskHeld(session, chat, agent);
+  outbox.retry(eventId, guard.active, guard.hold);
+}
+
+/** The chat and agent a saved Solo question names, read from the saved event
+ * itself: its chat tag and its one mention. Undefined for anything else. */
+export function soloAskTarget(entry: {
+  event: { kind: number; tags: readonly (readonly string[])[] };
+}) {
+  if (entry.event.kind !== 9) return undefined;
+  const chats = entry.event.tags.filter(([name]) => name === "h");
+  const agents = entry.event.tags.filter(([name]) => name === "p");
+  const chat = chats[0]?.[1];
+  const agent = agents[0]?.[1];
+  return chats.length === 1 && agents.length === 1 && chat && agent
+    ? { chat, agent }
+    : undefined;
+}
+
 /** Your Solo chat with `agent` for asks from `channelId`: one you started,
  * still open and private to the two of you, that records this source
  * channel. */
