@@ -1,12 +1,17 @@
+import { ChannelCopyLinkMenuItem } from "../../bundled/channels/ChannelCopyLinkMenuItem";
+import { useLifecycleOffer } from "../../bundled/channels/useLifecycleOffer";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { isAskWorkspace } from "../solo/ask-workspace";
 import { NewWorkspace } from "../solo/NewWorkspace";
 import {
-  MenuGroup,
-  MenuGroupLabel,
+  MenuIcon,
   MenuItem,
   MenuPopup,
   MenuRoot,
+  MenuSeparator,
+  MenuSubmenu,
+  MenuSubmenuPopup,
+  MenuSubmenuTrigger,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -19,8 +24,11 @@ import {
 } from "react";
 import { avatarMedia } from "../../shared/avatar-source";
 import {
+  ArchiveIcon,
   CaretLeftIcon,
+  DotsThreeIcon,
   FolderSimpleIcon,
+  SidebarRightIcon,
 } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -57,6 +65,8 @@ export function AskConversation({
   firstSend,
   onBack,
   onOpenChat,
+  onOpenSidePane,
+  onArchive,
   onOpenLink,
 }: {
   session: RelaySession;
@@ -67,6 +77,8 @@ export function AskConversation({
   firstSend: boolean;
   onBack(): void;
   onOpenChat(): void;
+  onOpenSidePane?: (() => void) | undefined;
+  onArchive?: ((channel: ChannelSummary) => void) | undefined;
   onOpenLink(url: string): boolean;
 }) {
   const preferences = session.sidebarPreferences;
@@ -78,7 +90,7 @@ export function AskConversation({
     sidebar.data?.sections?.filter(({ id }) => !isAskWorkspace(id)) ?? [];
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [moving, setMoving] = useState(false);
-  const moveTrigger = useRef<HTMLButtonElement>(null);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
   const notify = useToastNotification();
   const moveToWorkspace = async (id: string) => {
     setMoving(true);
@@ -216,44 +228,69 @@ export function AskConversation({
             onOpenLink={onOpenLink}
           />
         </div>
-        <div className="ms-2 shrink-0">
+        <div className="ms-2 flex shrink-0 items-center gap-1">
           <MenuRoot modal={false}>
             <MenuTrigger
               render={
                 <IconButton
-                  ref={moveTrigger}
-                  aria-label="Move chat to workspace"
+                  ref={actionsTrigger}
+                  aria-label="Chat actions"
+                  title="Chat actions"
                   variant="glass"
                   shape="round"
                   size="sm"
+                  icon={<DotsThreeIcon size={16} aria-hidden="true" />}
+                />
+              }
+            />
+            <MenuPopup aria-label="Chat actions" align="end">
+              {onOpenSidePane && (
+                <MenuItem onClick={onOpenSidePane}>
+                  <MenuIcon>
+                    <SidebarRightIcon size={14} />
+                  </MenuIcon>
+                  Open chat in side panel
+                </MenuItem>
+              )}
+              <MenuSubmenu>
+                <MenuSubmenuTrigger
                   disabled={
                     !preferences.writable ||
                     moving ||
                     !isAskWorkspace(sidebar.data?.assignments[channel.id])
                   }
-                  icon={<FolderSimpleIcon size={16} aria-hidden="true" />}
-                />
-              }
-            />
-            <MenuPopup aria-label="Move chat to workspace" align="end">
-              <MenuGroup>
-                <MenuGroupLabel>Move to workspace</MenuGroupLabel>
-                {workspaces.map(({ id, name }) => (
-                  <MenuItem key={id} onClick={() => void moveToWorkspace(id)}>
-                    {name}
+                >
+                  <MenuIcon>
+                    <FolderSimpleIcon size={14} />
+                  </MenuIcon>
+                  Move to workspace
+                </MenuSubmenuTrigger>
+                <MenuSubmenuPopup aria-label="Move to workspace">
+                  {workspaces.map(({ id, name }) => (
+                    <MenuItem key={id} onClick={() => void moveToWorkspace(id)}>
+                      {name}
+                    </MenuItem>
+                  ))}
+                  <MenuItem onClick={() => setCreatingWorkspace(true)}>
+                    New workspace
                   </MenuItem>
-                ))}
-                <MenuItem onClick={() => setCreatingWorkspace(true)}>
-                  New workspace
-                </MenuItem>
-              </MenuGroup>
+                </MenuSubmenuPopup>
+              </MenuSubmenu>
+              <ChannelCopyLinkMenuItem channelId={channel.id} />
+              {onArchive && !channel.cached && !channel.readOnly && (
+                <ArchiveAskChat
+                  session={session}
+                  channel={channel}
+                  onArchive={() => onArchive(channel)}
+                />
+              )}
             </MenuPopup>
           </MenuRoot>
           {creatingWorkspace && (
             <NewWorkspace
               session={session}
               moveConversation
-              finalFocus={moveTrigger}
+              finalFocus={actionsTrigger}
               close={() => setCreatingWorkspace(false)}
               create={(section) =>
                 preferences.createAndAssign(channel.id, section)
@@ -343,6 +380,30 @@ export function AskConversation({
         </LayoutGroup>
       </div>
     </div>
+  );
+}
+
+function ArchiveAskChat({
+  session,
+  channel,
+  onArchive,
+}: {
+  session: RelaySession;
+  channel: ChannelSummary;
+  onArchive(): void;
+}) {
+  const offer = useLifecycleOffer(session, channel);
+  if (!session.channelLifecycle.available || !offer?.canArchive) return null;
+  return (
+    <>
+      <MenuSeparator />
+      <MenuItem onClick={onArchive}>
+        <MenuIcon>
+          <ArchiveIcon size={14} />
+        </MenuIcon>
+        Archive chat
+      </MenuItem>
+    </>
   );
 }
 
