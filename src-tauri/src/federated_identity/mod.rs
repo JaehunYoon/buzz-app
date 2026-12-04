@@ -115,6 +115,25 @@ fn denial_reason(record: &Record) -> endings::Reason {
     }
 }
 
+/// Why a retired session ended, kept until a removal of its record wins
+/// (`State::ending`).
+#[derive(Clone)]
+struct Ended {
+    /// The ended session's record.
+    revision: String,
+    reason: endings::Reason,
+    failure: Option<&'static str>,
+}
+impl Ended {
+    fn of(session: &Session, reason: endings::Reason, failure: Option<&'static str>) -> Self {
+        Self {
+            revision: session.record.revision.clone(),
+            reason,
+            failure,
+        }
+    }
+}
+
 // No Debug, no IPC serialization. Only the secure store serializes this record.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -185,6 +204,14 @@ struct State {
     /// `operation` (`recheck`, a refused assertion), reports one that is no
     /// longer stored, so `cleanup_failed` drops it.
     removed: Option<String>,
+    /// Why a session this copy retired, or a restore found ended, ended,
+    /// until a removal of its record wins. Only the copy whose removal wins
+    /// records an ending (`Snapshot::endings`): one every running copy sees
+    /// (an expiry, the server ending it) or two see differently (one signs
+    /// out, the next request of the other is denied) is one entry. Dropped
+    /// once its record is found gone or replaced: the copy that removed it
+    /// recorded it, and a replaced record is a new sign-in.
+    ending: Option<Ended>,
     /// Completed restore attempts, shared by callers queued on operation. A
     /// sign-out ends every attempt begun before it.
     restore_attempt: u64,
@@ -405,6 +432,7 @@ impl FederatedIdentity {
                 restored: false,
                 ended: false,
                 removed: None,
+                ending: None,
                 restore_attempt: 0,
                 restore_retry_at: None,
                 closed: false,
@@ -901,11 +929,26 @@ impl FederatedIdentity {
     /// Buzz copy may already have ended or replaced it: its refusal marker
     /// stays, so it can't restore here, and the newer session is left alone.
     async fn remove_retired(&self, session: Arc<Session>, revision: &str) {
+        let record = session.record.revision.clone();
         match self.remove(session).await {
-            Err(failure) if failure.code != "session-changed" => {
-                self.cleanup_failed(revision, failure.code)
+            Ok(()) => self.ending_settled(&record, true),
+            Err(failure) if failure.code == "session-changed" => {
+                self.ending_settled(&record, false)
             }
-            _ => {}
+            Err(failure) => self.cleanup_failed(revision, failure.code),
+        }
+    }
+    /// The stored session `record` is gone. This copy records why it ended
+    /// when its own removal won (`removed`); a copy that removed or
+    /// replaced it first recorded its own.
+    fn ending_settled(&self, record: &str, removed: bool) {
+        let mut state = self.state();
+        let Some(ended) = state.ending.take_if(|ended| ended.revision == record) else {
+            return;
+        };
+        if removed {
+            self.note_ending(&mut state, ended.reason, ended.failure);
+            self.publish(&state);
         }
     }
     async fn verify(&self, record: &Record) -> Result<Option<String>, Failure> {
@@ -972,7 +1015,7 @@ impl FederatedIdentity {
             self.signal(SessionChange::Expired);
             let reason = denial_reason(&session.record);
             let code = (reason == endings::Reason::EndedByServer).then_some(failure.code);
-            self.note_ending(&mut state, reason, code);
+            state.ending = Some(Ended::of(&session, reason, code));
             self.retire_state(
                 &mut state,
                 Status::ReauthenticationRequired,
@@ -1014,7 +1057,10 @@ impl FederatedIdentity {
             });
             let session = if expired {
                 self.signal(SessionChange::Expired);
-                self.note_ending(&mut state, endings::Reason::Expired, None);
+                state.ending = state
+                    .session
+                    .as_deref()
+                    .map(|session| Ended::of(session, endings::Reason::Expired, None));
                 self.retire_state(
                     &mut state,
                     Status::ReauthenticationRequired,
@@ -1046,7 +1092,17 @@ impl FederatedIdentity {
         // A session known to have ended, whose record could not be removed.
         // Read after the flag is cleared: `ended` keeps a removal that fails
         // in between, which the snapshot's flag then reports.
-        let ended = self.state().ended;
+        let (ended, pending) = {
+            let state = self.state();
+            (state.ended, state.ending.clone())
+        };
+        // Why the stored session ended: as this copy saw it, when it did.
+        let known = |session: &Session, reason, failure| {
+            pending
+                .clone()
+                .filter(|ended| ended.revision == session.record.revision)
+                .unwrap_or_else(|| Ended::of(session, reason, failure))
+        };
         // Removing a stored session that has ended can fail. The end still
         // stands, and the failed removal is reported beside it as cleanup:
         // the record keeps its refusal mark (or is denied again), so it is
@@ -1055,8 +1111,9 @@ impl FederatedIdentity {
         // The record is gone: none is stored, this restore removed it, or it
         // was replaced before this restore could.
         let mut gone = false;
-        // Why a stored session was not restored, for `Snapshot::endings`.
-        let mut reason = None;
+        // The ending of a stored session found ended, whose removal this
+        // restore won (`gone`) or tried and failed (`cleanup`).
+        let mut ending = None;
         let result = async {
             let (raw, refusal) = match self.storage(|store| store.load()).await {
                 Ok(loaded) => loaded,
@@ -1093,15 +1150,13 @@ impl FederatedIdentity {
                 issued_at: 0,
             });
             if refused {
+                let found = known(&session, endings::Reason::AlreadyEnded, None);
                 cleanup = self
                     .remove_ended(session)
                     .await
                     .inspect_err(|_| gone = true)?;
                 gone = cleanup.is_none();
-                // An end this copy saw was recorded when it happened.
-                if gone && !ended {
-                    reason = Some(endings::Reason::AlreadyEnded);
-                }
+                ending = Some(found);
                 return Ok(None);
             }
             let checked = self.verify(&session.record).await;
@@ -1119,13 +1174,18 @@ impl FederatedIdentity {
                 Err(failure) if failure.session_denied => {
                     // After the check, as `recheck` and a refused assertion
                     // take it: a session that expired while the server was
-                    // asked has expired, not been ended by the server.
-                    reason = Some(denial_reason(&session.record));
+                    // asked has expired, not been ended by the server. One
+                    // this copy saw end first keeps that reason (a sign-out
+                    // whose removal failed, then denied).
+                    let reason = denial_reason(&session.record);
+                    let code = (reason == endings::Reason::EndedByServer).then_some(failure.code);
+                    let found = known(&session, reason, code);
                     cleanup = self
                         .remove_ended(session)
                         .await
                         .inspect_err(|_| gone = true)?;
                     gone = cleanup.is_none();
+                    ending = Some(found);
                     Err(failure)
                 }
                 Err(failure) => Err(failure),
@@ -1147,6 +1207,10 @@ impl FederatedIdentity {
         // Cancellation is a completed attempt too: queued callers must not
         // verify its old stored record before sign-out finishes cleanup.
         state.restore_attempt += 1;
+        // Whatever this restore's revision became: the removal happened.
+        if self.settle_ending(&mut state, ending, gone) && state.snapshot.revision != revision {
+            self.publish(&state);
+        }
         if state.snapshot.revision != revision || state.closed {
             return revision;
         }
@@ -1163,20 +1227,12 @@ impl FederatedIdentity {
                 self.reread_signed_out(&mut state);
             }
             Ok(None) => {
-                if let Some(reason) = reason {
-                    self.note_ending(&mut state, reason, None);
-                }
                 state.snapshot.status = Status::SignedOut;
                 state.snapshot.failure = None;
             }
             Err(failure) => {
                 if failure.session_denied {
                     self.signal(SessionChange::Expired);
-                    if let Some(reason) = reason {
-                        let code =
-                            (reason == endings::Reason::EndedByServer).then_some(failure.code);
-                        self.note_ending(&mut state, reason, code);
-                    }
                 }
                 state.snapshot.status = if failure.session_denied {
                     Status::ReauthenticationRequired
@@ -1217,6 +1273,24 @@ impl FederatedIdentity {
         }
         self.publish(&state);
         revision
+    }
+    /// Settles the ending a restore found (`ending`): recorded once the
+    /// restore's own removal of its record won, so the record is `gone`,
+    /// and kept until one wins when that removal failed. A record found gone
+    /// or replaced drops any ending kept for it. Whether one was recorded.
+    fn settle_ending(&self, state: &mut State, ending: Option<Ended>, gone: bool) -> bool {
+        if !gone {
+            if ending.is_some() {
+                state.ending = ending;
+            }
+            return false;
+        }
+        state.ending = None;
+        let Some(ended) = ending else {
+            return false;
+        };
+        self.note_ending(state, ended.reason, ended.failure);
+        true
     }
     /// Removes a stored session that has ended. Its failure code when the
     /// removal failed, for `Snapshot::cleanup`; a record another copy
@@ -1604,10 +1678,10 @@ impl FederatedIdentity {
             if expected.is_some_and(|expected| state.snapshot.revision != expected) {
                 return None;
             }
-            if state.session.is_some() {
-                self.note_ending(&mut state, endings::Reason::SignedOut, None);
-            }
             let session = self.retire_state(&mut state, Status::SignedOut, None);
+            if let Some(session) = &session {
+                state.ending = Some(Ended::of(session, endings::Reason::SignedOut, None));
+            }
             // In the retirement's lock: no restore can take the new revision
             // and still be admitted on an older attempt.
             state.restore_attempt += 1;
@@ -1667,20 +1741,27 @@ impl FederatedIdentity {
             Ok(())
         } else {
             // Also retries an incomplete deletion or sign-out during restore.
-            self.storage(|store| {
-                if let Some(raw) = store.read()? {
+            let removed = self
+                .storage(|store| {
+                    let Some(raw) = store.read()? else {
+                        return Ok(None);
+                    };
                     let record: Record =
                         serde_json::from_slice(&raw).map_err(|_| "storage-corrupt")?;
                     // Replaced or removed since the read: by another copy,
                     // whose record stays, or by a removal still pending.
                     match store.remove(&raw, &record.revision) {
-                        Err("session-changed") => {}
-                        removed => removed?,
+                        Err("session-changed") => Ok(None),
+                        removed => removed.map(|()| Some(record.revision.clone())),
                     }
+                })
+                .await;
+            // A kept ending of the record this removal won is recorded now.
+            removed.map(|removed| {
+                if let Some(record) = removed {
+                    self.ending_settled(&record, true);
                 }
-                Ok(())
             })
-            .await
         };
         if let Err(failure) = result {
             self.cleanup_failed(&revision, failure.code);

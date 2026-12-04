@@ -2016,10 +2016,13 @@ async fn each_sign_out_is_remembered_across_a_restart_until_erased() {
     let first = open(store.clone());
     // Signed in and out twice: two endings, not one.
     for _ in 0..2 {
+        // Saved, as a sign-in saves it before installing it.
+        let session = record();
+        *store.raw.lock().unwrap() = Some(session.raw.clone());
         {
             let mut state = first.state();
             state.restored = true;
-            first.install_session(&mut state, record());
+            first.install_session(&mut state, session);
         }
         first.sign_out(None).await;
     }
@@ -2069,8 +2072,11 @@ async fn each_ending_says_only_what_is_known_about_it() {
         state.snapshot.status = Status::SignedIn;
         state.snapshot.revision.clone()
     };
-    let owner = host(Arc::new(Memory::default()));
-    let revision = signed_in(&owner, expired());
+    let store = Arc::new(Memory::default());
+    let session = expired();
+    *store.raw.lock().unwrap() = Some(session.raw.clone());
+    let owner = host(store);
+    let revision = signed_in(&owner, session);
     // A granted call got 401; the check finds the lifetime over locally.
     owner.recheck(&revision).await;
     assert_eq!(reasons(&owner), [endings::Reason::Expired]);
@@ -2098,6 +2104,126 @@ async fn each_ending_says_only_what_is_known_about_it() {
     let restarted = host(store);
     assert!(restarted.restore().await.status == Status::SignedOut);
     assert_eq!(reasons(&restarted), [endings::Reason::AlreadyEnded]);
+}
+
+/// Two running copies of Buzz on one profile: one secure store and one
+/// list of endings, each with its own state, signed in to `session`.
+fn two_copies(
+    store: &Arc<Memory>,
+    base: &str,
+    marker: &std::path::Path,
+    session: &Arc<Session>,
+) -> [(FederatedIdentity, String); 2] {
+    *store.raw.lock().unwrap() = Some(session.raw.clone());
+    [(); 2].map(|()| {
+        let copy = marked(store.clone(), base.into(), marker);
+        let revision = {
+            let mut state = copy.state();
+            state.restored = true;
+            state.session = Some(session.clone());
+            state.snapshot.status = Status::SignedIn;
+            state.snapshot.revision.clone()
+        };
+        (copy, revision)
+    })
+}
+/// The reasons saved beside `marker`, which every copy shares.
+fn saved_reasons(marker: &std::path::Path) -> Vec<endings::Reason> {
+    endings::load(Some(&marker.with_extension("endings")))
+        .iter()
+        .map(|ending| ending.reason)
+        .collect()
+}
+fn denied() -> (u16, serde_json::Value) {
+    (401, serde_json::json!({"error": "session_expired"}))
+}
+
+/// Each copy holding a session sees its lifetime end, from its own
+/// timer; only the one whose removal of the record wins records it.
+#[tokio::test]
+async fn an_expiry_every_copy_sees_is_one_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    let mut session = record();
+    let expired = Arc::get_mut(&mut session).unwrap();
+    expired.record.expires_at = "2000-01-01T00:00:00Z".into();
+    expired.raw = Zeroizing::new(serde_json::to_vec(&expired.record).unwrap());
+    for (copy, _) in two_copies(&store, UNREACHABLE, &marker, &session) {
+        assert!(copy.restore().await.status == Status::ReauthenticationRequired);
+    }
+    assert!(store.raw.lock().unwrap().is_none());
+    assert_eq!(saved_reasons(&marker), [endings::Reason::Expired]);
+}
+
+/// The server ends a session two copies hold: each finds out from its own
+/// request (a 401 checked again, an assertion refused), and it is one
+/// entry.
+#[tokio::test]
+async fn a_session_the_server_ended_for_every_copy_is_one_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    let (base, server) = adapter_with_status(vec![denied(), denied()]).await;
+    let [(first, revision), (second, _)] = two_copies(&store, &base, &marker, &record());
+    first.recheck(&revision).await;
+    second.discovered("wss://relay.example", true);
+    let identity = crate::identity::IdentityHost::fixture();
+    let url = url::Url::parse("https://relay.example/events").unwrap();
+    let refused = second.assertion_for_relay(&identity, &url).await;
+    assert_eq!(refused.err().as_deref(), Some("reauthentication-required"));
+    server.await.unwrap();
+    for copy in [&first, &second] {
+        assert!(copy.snapshot().status == Status::ReauthenticationRequired);
+    }
+    assert_eq!(saved_reasons(&marker), [endings::Reason::EndedByServer]);
+}
+
+/// Signing out in both copies is one sign-out.
+#[tokio::test]
+async fn a_sign_out_in_every_copy_is_one_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    for (copy, _) in two_copies(&store, UNREACHABLE, &marker, &record()) {
+        assert!(copy.sign_out(None).await.status == Status::SignedOut);
+    }
+    assert_eq!(saved_reasons(&marker), [endings::Reason::SignedOut]);
+}
+
+/// One copy signs out and revokes the session; the other copy's next
+/// request is then denied by the server. That is the same ending, a
+/// sign-out, in one entry: in two copies, and in one copy whose removal
+/// of the record failed before the server denied it.
+#[tokio::test]
+async fn a_sign_out_the_server_then_denies_is_one_sign_out() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    let (base, server) = adapter_with_status(vec![denied()]).await;
+    let [(first, _), (second, revision)] = two_copies(&store, &base, &marker, &record());
+    first.sign_out(None).await;
+    second.recheck(&revision).await;
+    server.await.unwrap();
+    assert!(second.snapshot().status == Status::ReauthenticationRequired);
+    assert_eq!(saved_reasons(&marker), [endings::Reason::SignedOut]);
+    // One copy: the removal can't even mark the record refused, so the
+    // next restore checks it, the server denies it, and that removal wins.
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    let (base, server) = adapter_with_status(vec![denied()]).await;
+    let [(owner, _), _] = two_copies(&store, &base, &marker, &record());
+    store.contended.store(true, Ordering::SeqCst);
+    assert!(owner.sign_out(None).await.cleanup);
+    assert!(store.refusal.lock().unwrap().is_none());
+    assert!(saved_reasons(&marker).is_empty());
+    store.contended.store(false, Ordering::SeqCst);
+    owner.state().restored = false;
+    assert!(owner.restore().await.status == Status::ReauthenticationRequired);
+    server.await.unwrap();
+    assert!(store.raw.lock().unwrap().is_none());
+    assert_eq!(saved_reasons(&marker), [endings::Reason::SignedOut]);
 }
 
 /// A saved sign-in that runs out of time while the server is asked about

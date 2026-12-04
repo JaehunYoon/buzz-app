@@ -646,7 +646,7 @@ impl FederatedIdentity {
                             let reason = super::denial_reason(&session.record);
                             let code = (reason == super::endings::Reason::EndedByServer)
                                 .then_some(failure.code);
-                            self.note_ending(&mut state, reason, code);
+                            state.ending = Some(super::Ended::of(&session, reason, code));
                             let retired = self.retire_state(
                                 &mut state,
                                 Status::ReauthenticationRequired,

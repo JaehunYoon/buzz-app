@@ -5,7 +5,9 @@
 //!
 //! Every Buzz copy on a profile shares the list. Each change reads the list
 //! on disk, adds to it and replaces it under a lock the other copies take
-//! too, so no copy writes over entries another added since it started.
+//! too, so no copy writes over entries another added since it started. A
+//! session every copy sees end is one entry: only the copy whose removal of
+//! its saved record wins adds it (`State::ending`).
 
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
@@ -28,7 +30,8 @@ pub(crate) enum Reason {
     SignedOut,
     /// Buzz found the session already ending: its record was marked for
     /// removal, by another copy of Buzz or before a restart, whether by a
-    /// sign-out, an expiry or the server. Which one is not known.
+    /// sign-out, an expiry or the server, and the removal never finished.
+    /// Which one is not known.
     AlreadyEnded,
     /// A saved sign-in could not be checked (network, clock or storage); it
     /// was kept, and checked again.
