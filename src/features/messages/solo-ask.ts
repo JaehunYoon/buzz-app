@@ -10,7 +10,8 @@ import { messageCopyLink } from "./message-copy";
 import type { ComposerToken } from "./composer-token";
 import type { RunPick } from "../relay/messages";
 import { signMessageTokens } from "./message-tokens";
-import type { OutgoingMessage } from "./outgoing-message";
+import type { SoloAskHandoff } from "../conversation/contracts";
+import type { HeldQuestion } from "./kept-questions";
 import type { FollowUpMessage } from "./follow-up-storage";
 
 /** A question for an agent that can't reply where it was written (Viewing
@@ -180,88 +181,6 @@ export function soloAskHeld(
         session.channels.list().channels.find((item) => item.id === channelId),
       ),
   };
-}
-
-/** A Solo ask a send gate kept, written down by the host when the gate was
- * handed it. A plugin publishes it later with its own copy of the message,
- * which may have lost `soloAsk`; the host knows it by where it goes and what
- * it says. */
-type HeldAsk = { channelId: string; agent: string; text: string; at: number };
-const HELD_ASKS_KEY = "held-solo-asks";
-const HELD_ASKS_LIMIT = 100;
-/** Past this, a question nothing ever published is forgotten. */
-const HELD_ASKS_TTL = 30 * 24 * 60 * 60 * 1000;
-
-function heldAsks(scope: string, now = Date.now()): HeldAsk[] {
-  const saved = readView<unknown>(scope, HELD_ASKS_KEY, []);
-  return (Array.isArray(saved) ? saved : []).filter(
-    (item): item is HeldAsk =>
-      !!item &&
-      typeof item.channelId === "string" &&
-      typeof item.agent === "string" &&
-      typeof item.text === "string" &&
-      typeof item.at === "number" &&
-      now - item.at < HELD_ASKS_TTL,
-  );
-}
-
-/** Writes down, on this device, a question that is about to be given to a
- * send gate. False when it can't be saved, or too many wait: then the gate
- * is not asked, since a question the host could not recognise later would be
- * published unchecked. */
-export function holdSoloAsk(
-  scope: string,
-  message: Pick<OutgoingMessage, "channelId" | "text"> & { agent: string },
-): boolean {
-  const now = Date.now();
-  const kept = heldAsks(scope, now);
-  if (kept.length >= HELD_ASKS_LIMIT) return false;
-  return writeView(scope, HELD_ASKS_KEY, [
-    ...kept,
-    {
-      channelId: message.channelId,
-      agent: message.agent,
-      text: message.text,
-      at: now,
-    },
-  ]);
-}
-
-/** The agent a held ask was for, if `message` is that question: addressed to
- * the same chat and carrying its words (a plugin may add to them). A message
- * that is not one is not a Solo ask, whatever else is in its chat. */
-export function heldSoloAsk(
-  scope: string,
-  message: Pick<OutgoingMessage, "channelId" | "text">,
-): { agent: string } | undefined {
-  const found = heldAsks(scope).find(
-    (item) =>
-      item.channelId === message.channelId &&
-      typeof message.text === "string" &&
-      message.text.includes(item.text),
-  );
-  return found && { agent: found.agent };
-}
-
-/** Takes one held ask off the list: the gate did not keep it, or it was
- * published. A question published again is checked no longer. */
-export function releaseSoloAsk(
-  scope: string,
-  message: Pick<OutgoingMessage, "channelId" | "text">,
-) {
-  const kept = heldAsks(scope);
-  const index = kept.findIndex(
-    (item) =>
-      item.channelId === message.channelId &&
-      typeof message.text === "string" &&
-      message.text.includes(item.text),
-  );
-  if (index < 0) return;
-  writeView(
-    scope,
-    HELD_ASKS_KEY,
-    kept.filter((_, at) => at !== index),
-  );
 }
 
 /** Your Solo chat with `agent` for asks from `channelId`: one you started,
@@ -475,13 +394,24 @@ export type QuestionCustody = {
    * failed): send nothing, and the question stays kept, where it can be
    * copied or put back. */
   claim(): boolean;
+  /** Marks the kept question as taken by a plugin's send gate, saving it
+   * durably with everything needed to send it, before that plugin is told
+   * of it, and returns what was saved, handle included. Throws
+   * `QuestionTakenBack` when it was taken back meanwhile, and another error
+   * when it can't be saved: then the plugin is not asked. A later `keep` or
+   * `claim` ends it, which is how a plugin that passes loses it. */
+  hold(held: Omit<HeldQuestion, "handle" | "at">): HeldQuestion;
 };
 
-/** What a send gate answers for a message: it keeps it, refuses it, or lets it
- * through (see `SendGate`). */
-export type AskGate = (
-  message: OutgoingMessage,
-) => boolean | Readonly<{ refuse: string }>;
+/** A send gate that takes Solo questions (see `SendGate.soloAsks`), in the
+ * order gates are asked: the plugin it belongs to, and its answer for the
+ * handoff it is shown. */
+export type AskGateEntry = Readonly<{
+  plugin: string;
+  name: string;
+  hold(handoff: SoloAskHandoff): boolean | Readonly<{ refuse: string }>;
+}>;
+export type AskGate = readonly AskGateEntry[];
 
 /**
  * Asks `ask.agent` in your Solo chat with it for this channel: the one an
@@ -500,11 +430,12 @@ export type AskGate = (
  * confirmed chat stays, empty, for the next ask to continue. Either way the
  * gate was never shown a question for a chat that does not exist.
  *
- * `gate` sees the question as it would go out: addressed to the Solo chat it
- * is asked in (the chat's id is known before it exists), never to the source
- * channel, where nothing here may publish it. A refusal sends nothing. When it
- * keeps the question, nothing is sent from here; the chat is there for a
- * message the gate publishes later to land in.
+ * `gate` is asked about the question in turn, with a handoff that names the
+ * Solo chat it is asked in (the chat's id is known before it exists) and a
+ * handle, never a message: what it is shown can't be published. A refusal
+ * sends nothing. When one keeps the question, nothing is sent from here: the
+ * question stays on this device, held for that plugin, which sends it later
+ * by releasing the handle, into the chat made for it.
  */
 export function askInSolo(
   session: Pick<
@@ -604,43 +535,42 @@ export function askInSolo(
     throw new Error(
       "This chat couldn’t be saved on this device. Your draft is kept.",
     );
-  const message: OutgoingMessage = {
-    channelId,
-    text,
-    recipients: [ask.agent.pubkey],
-    references: [],
-    attachments: [],
-    picks,
-    ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
-    // A plugin that keeps it publishes it later, only into a chat that is
-    // still private to you and the agent.
-    soloAsk: { agent: ask.agent.pubkey },
-  };
+  // Gates that take Solo questions are asked about it one at a time. Each
+  // gets its own handle, saved with the question on this device before the
+  // gate hears of it, so a release can never come before there is something
+  // to release. A gate that passes loses its handle.
+  const gates = gate ?? [];
   const consult = () => {
-    if (!gate) return undefined;
-    // Written down before the gate sees it: a plugin that keeps the question
-    // may publish a copy that no longer says it is an ask, and the host must
-    // still know it then. Not asked when that can't be saved.
-    if (
-      !holdSoloAsk(session.scope, {
-        channelId,
-        text,
-        agent: ask.agent.pubkey,
-      })
-    )
-      return {
-        refuse: "This question couldn’t be saved on this device.",
-      };
-    try {
-      const answer = gate(message);
-      if (answer !== true) releaseSoloAsk(session.scope, message);
-      return answer;
-    } catch (error) {
-      releaseSoloAsk(session.scope, message);
-      return {
-        refuse: error instanceof Error ? error.message : "Not sent.",
-      };
+    for (const entry of gates) {
+      try {
+        if (!custody)
+          return { refuse: "This question couldn’t be saved on this device." };
+        const held = custody.hold({
+          gate: entry.plugin,
+          gateName: entry.name,
+          chat: channelId,
+          agent: ask.agent.pubkey,
+          text,
+          ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
+          picks,
+        });
+        const answer = entry.hold({
+          handle: held.handle,
+          agent: { pubkey: ask.agent.pubkey, name: ask.agent.name },
+          chat: channelId,
+          question: text,
+        });
+        if (answer === true) return true;
+        if (typeof answer === "object" && answer?.refuse?.trim())
+          return { refuse: answer.refuse };
+      } catch (error) {
+        if (error instanceof QuestionTakenBack) throw error;
+        return {
+          refuse: error instanceof Error ? error.message : "Not sent.",
+        };
+      }
     }
+    return undefined;
   };
   // Watched from the moment the question exists: a question the outbox no
   // longer holds would otherwise read as delivered.
@@ -691,8 +621,11 @@ export function askInSolo(
     );
     const delivered = ready.then(async (): Promise<QuestionOutcome> => {
       // Out of keeping only now, with the chat made: until then the draft's
-      // other window, or a restart, can still take the question back.
-      if (custody) {
+      // other window, or a restart, can still take the question back. With
+      // gates to ask, the question stays kept while they are, marked as held
+      // by the one that takes it, and is taken out once none does.
+      const takeOut = () => {
+        if (!custody) return;
         let claimed: boolean;
         try {
           claimed = custody.claim();
@@ -705,15 +638,23 @@ export function askInSolo(
           );
         }
         if (!claimed) throw new QuestionTakenBack();
-      }
+      };
+      if (!gates.length) takeOut();
       try {
         const answer = consult();
-        if (answer && answer !== true) throw new Error(answer.refuse);
-        // A gate that keeps the question owns it, and publishes it into the
-        // confirmed chat itself.
+        // A gate that keeps the question owns what becomes of it: it is kept
+        // here, held for that plugin, which releases it into the confirmed
+        // chat.
         if (answer === true) return { status: "held" };
+        if (gates.length) takeOut();
+        if (answer) throw new Error(answer.refuse);
         return await follow(sendNow())();
       } catch (error) {
+        if (
+          error instanceof QuestionNotSent ||
+          error instanceof QuestionTakenBack
+        )
+          throw error;
         throw new QuestionNotSent(
           error instanceof Error ? error.message : "The question wasn’t sent.",
         );
@@ -731,6 +672,8 @@ export function askInSolo(
   }
   // A chat that already exists was confirmed by an earlier ask, so the gate
   // sees the question now: a refusal throws, creating and sending nothing.
+  // Kept first, so a gate that takes it has something durable to hold.
+  if (gates.length) custody?.keep();
   const answer = consult();
   if (answer && answer !== true) throw new Error(answer.refuse);
   if (answer === true)
@@ -741,6 +684,9 @@ export function askInSolo(
       ready: Promise.resolve(),
       delivery: () => Promise.resolve({ status: "held" }),
     };
+  // No gate took it: it is no longer held, and goes on as any question does.
+  if (gates.length && !queue && custody && !custody.claim())
+    throw new QuestionTakenBack();
   // The chat may have follow-ups queued, or an agent still working: the
   // question joins that queue, behind them, as any send to the chat does.
   // What becomes of a question that waits: the queue publishes it, lets it

@@ -357,6 +357,8 @@ export type ConversationExtensions = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
   sendGates?: ContributionReader<SendGate>;
+  /** The display name of plugin `id`, when it is known. */
+  pluginName?: ((id: string) => string | undefined) | undefined;
 }>;
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the
@@ -369,16 +371,47 @@ export type ConversationExtensions = Readonly<{
  * reason, a promise or a throw, passes to the next gate, and the host
  * publishes the message now when no gate decides. A message with a pasted
  * forward is never offered to gates: it publishes at once, and can't be
- * refused. A question for an agent that can't reply where it was written,
- * asked in the viewer's Solo chat with it instead, is offered as that chat's
- * message: its `channelId` is the Solo chat, which the host makes if a gate
- * keeps the message, and it has no thread. */
+ * refused.
+ *
+ * A question for an agent that can't reply where it was written, asked in the
+ * viewer's Solo chat with it instead, is never offered to `hold` as a
+ * message. A gate takes such questions only by declaring `soloAsks`; Buzz
+ * asks no other gate about one, and instead tells the person which plugin
+ * can't take it yet and keeps their draft. `soloAsks.hold` gets a handoff
+ * with an opaque `handle` and what a gate needs to decide, and answers as
+ * `hold` does. When it answers true, Buzz keeps the question itself, on this
+ * device and out of the plugin's reach, shows the person that it is waiting
+ * for the plugin, and the plugin sends it later by calling
+ * `Conversation.releaseSoloAsk(session, handle)`. */
 export type SendGate = Readonly<{
   id: string;
   hold(
     message: OutgoingMessage,
     session: RelaySession,
   ): boolean | Readonly<{ refuse: string }>;
+  /** Takes Solo questions (see above). `version` is the handoff's version;
+   * 1 is the only one. A gate without it is never asked about one. */
+  soloAsks?: Readonly<{
+    version: 1;
+    hold(
+      handoff: SoloAskHandoff,
+      session: RelaySession,
+    ): boolean | Readonly<{ refuse: string }>;
+  }>;
+}>;
+/** What a gate that takes Solo questions is shown. It is not a message: it
+ * has no destination to publish to and nothing `publish` accepts, only what
+ * the gate needs to keep or refuse the question and, later, to name it.
+ * - `handle`: opaque, unguessable, for this question and this plugin only.
+ *   Valid only while the person hasn't put the question back in a draft or
+ *   discarded it.
+ * - `agent`: who is asked. - `chat`: the Solo chat it will be sent to.
+ * - `question`: its text as it will be sent, for a gate that refuses some. */
+export type SoloAskHandoff = Readonly<{
+  handle: string;
+  agent: Readonly<{ pubkey: string; name: string }>;
+  chat: string;
+  question: string;
 }>;
 export type { OutgoingMessage };
 

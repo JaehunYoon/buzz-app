@@ -16,6 +16,8 @@ declare module "@deepseek-ai/cordis" {
       /** Whether plugin `id` is on: it is starting, is active, or failed to
        * start. A plugin that is on can become active without the user. */
       on?(id: string): boolean;
+      /** The display name plugin `id` declares, while it is known. */
+      name?(id: string): string | undefined;
     };
   }
 }

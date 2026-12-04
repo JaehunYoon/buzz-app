@@ -46,6 +46,7 @@ import type {
   WorkspaceSlots,
 } from "./contracts";
 import { PluginMarkdown, type MarkdownProps } from "../messages/PluginMarkdown";
+import { releaseHeldAsk } from "../messages/solo-ask-held";
 import {
   publishOutgoing,
   type OutgoingMessage,
@@ -127,6 +128,16 @@ export type Conversation = {
    * would have sent, and resolves to its event id. It doesn't repeat the
    * composer's checks. Rejects when the session can't send it. */
   publish(session: RelaySession, message: OutgoingMessage): Promise<string>;
+  /** Sends a Solo question that this plugin's send gate took (see
+   * `SendGate.soloAsks`), by the handle it was given, and resolves to the
+   * event id. Buzz checks again that its Solo chat is still private to the
+   * viewer and the agent, and sends it once: a second call with the same
+   * handle gives the same id. Rejects, sending nothing, when the handle is
+   * unknown, expired or used up, belongs to another plugin or account, or the
+   * person took the question back; and when the chat is no longer private.
+   * The question stays with Buzz after a rejection, so the plugin may try
+   * again until the person discards it. */
+  releaseSoloAsk(session: RelaySession, handle: string): Promise<string>;
   ui: {
     /** Host member picker, with optional plugin-owned actions, settings and link. */
     MembersDialog: ComponentType<ChannelMembersDialogProps>;
@@ -447,11 +458,28 @@ export class ConversationService extends Service implements Conversation {
       typeof value.hold !== "function"
     )
       throw new Error("A send gate needs an id and hold function");
+    if (
+      value.soloAsks !== undefined &&
+      (value.soloAsks?.version !== 1 ||
+        typeof value.soloAsks.hold !== "function")
+    )
+      throw new Error(
+        "A send gate's soloAsks needs version 1 and a hold function",
+      );
     this.sendGateEntries.register(this.ctx, value);
   }
   publish(session: RelaySession, message: OutgoingMessage) {
     return publishOutgoing(session, message);
   }
+  releaseSoloAsk(session: RelaySession, handle: string) {
+    const owner = this.ctx.pluginOwner;
+    if (!owner)
+      return Promise.reject(
+        new Error("Only an installed plugin can send a question it kept."),
+      );
+    return releaseHeldAsk(session, owner.id, handle);
+  }
+  pluginName = (id: string) => this.ctx.pluginStatus.name?.(id);
   registerAttachment(value: AttachmentRenderer) {
     validate(value);
     if (typeof value.matches !== "function")

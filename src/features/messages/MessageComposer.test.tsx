@@ -66,6 +66,7 @@ import type {
   ComposerAnnotatorProps,
   InlineRenderer,
   SendGate,
+  SoloAskHandoff,
 } from "../conversation/contracts";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../conversation/completion";
 import { bundledContribution } from "../../plugins/provenance";
@@ -109,6 +110,7 @@ import {
   useReplyHold,
 } from "./reply-hold";
 import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
+import { releaseHeldAsk } from "./solo-ask-held";
 import { attachmentDraft } from "./attachment-draft";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
@@ -3460,6 +3462,8 @@ async function mountViewingOnlyHoney(
   options: NonNullable<Parameters<typeof mountUploadComposer>[0]> & {
     /** Send gates, asked as an ordinary send asks them. */
     gates?: readonly Contribution<SendGate>[];
+    /** The display name of a plugin, by its id. */
+    pluginName?: (id: string) => string | undefined;
     /** Honey is run only by an earlier Buzz on this machine until imported. */
     legacy?: { port(...args: unknown[]): void };
     /** Honey offers a model and effort to choose for its next run. */
@@ -3468,7 +3472,7 @@ async function mountViewingOnlyHoney(
     outside?: boolean;
   } = {},
 ) {
-  const { gates, legacy, tuned, outside, ...mount } = options;
+  const { gates, pluginName, legacy, tuned, outside, ...mount } = options;
   const honey = keypair();
   const here = {
     key: honey.pubkey,
@@ -3582,6 +3586,7 @@ async function mountViewingOnlyHoney(
       ...(gates
         ? { sendGates: { snapshot: () => gates, subscribe: () => () => {} } }
         : {}),
+      ...(pluginName ? { pluginName } : {}),
     },
   });
   await act(() =>
@@ -3918,13 +3923,25 @@ describe("from a thread while replying to a message", () => {
 describe("a Solo ask and the composer's send gates", () => {
   const root = "a".repeat(64),
     parent = "b".repeat(64);
-  const gate = (hold: SendGate["hold"]): Contribution<SendGate> => ({
+  type SoloHold = NonNullable<SendGate["soloAsks"]>["hold"];
+  /** A gate that takes Solo questions (and passes ordinary messages). */
+  const gate = (hold: SoloHold): Contribution<SendGate> => ({
     id: "g",
     key: "t/g",
     pluginId: "t",
     revision: "1",
+    hold: () => false,
+    soloAsks: { version: 1, hold },
+  });
+  /** A gate from before Solo questions: it declares nothing. */
+  const oldGate = (hold: SendGate["hold"]): Contribution<SendGate> => ({
+    id: "old",
+    key: "t/old",
+    pluginId: "t",
+    revision: "1",
     hold,
   });
+  const named = (id: string) => (id === "t" ? "Team Notes" : undefined);
   const created = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
     w.h.sign.mock.calls.filter(([event]) => event.kind === 9007).length;
   const questions = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
@@ -3935,242 +3952,169 @@ describe("a Solo ask and the composer's send gates", () => {
           ([name, value]) => name === "h" && value === "channel",
         ),
     );
-
-  it("hands a gate the question addressed to its Solo chat, and a message it keeps lands there, not in the channel", async () => {
-    const kept: OutgoingMessage[] = [];
+  /** Asks Honey and lets the plugin's gate take the question. */
+  const takeAsk = async (options: { video?: boolean } = {}) => {
+    const handoffs: SoloAskHandoff[] = [];
     let from: RelaySession | undefined;
-    const hold = vi.fn<SendGate["hold"]>((message, session) => {
-      kept.push(message);
-      from = session;
-      return true;
+    const readers: string[] = [];
+    let opened = false;
+    const w = await mountViewingOnlyHoney({
+      soloReaders: () => readers,
+      soloOpened: () => opened,
+      pluginName: named,
+      gates: [
+        gate((handoff, session) => {
+          handoffs.push(handoff);
+          from = session;
+          return true;
+        }),
+      ],
+      ...(options.video
+        ? {
+            threadRootId: root,
+            replyParentId: parent,
+            mediaTimeSeconds: 83,
+            mediaTargetUrl: `https://relay.example.test/media/${"c".repeat(64)}.mp4`,
+          }
+        : {}),
     });
-    const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
-    await w.ask("are we still on for Thursday?");
-    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
-    // The plugin owns the message now, so the draft is cleared as sent.
+    await w.ask(
+      options.video ? "what happens here?" : "are we still on for Thursday?",
+    );
+    await waitFor(() => expect(handoffs).toHaveLength(1));
+    await waitFor(() => expect(created(w)).toBe(1));
+    const handoff = handoffs[0] as SoloAskHandoff;
+    return {
+      w,
+      handoff,
+      share: (reader: boolean) => {
+        if (reader) readers.push(keypair().pubkey);
+        else opened = true;
+      },
+      release: (handle = handoff.handle) =>
+        releaseHeldAsk(from as RelaySession, "t", handle),
+    };
+  };
+
+  it("hands a gate that takes Solo questions a handoff that is no message, and holds the question for it beside the draft until it releases the handle", async () => {
+    const { w, handoff, release } = await takeAsk();
+    // The plugin owns the question's sending now, so the draft is cleared.
     await waitFor(() => expect(w.h.input()).toHaveValue(""));
-    const [message] = kept;
-    // Not the source channel, where a plugin that publishes it would post it
-    // for everyone there: the chat the user chose to ask in.
-    expect(message?.channelId).not.toBe("channel");
-    expect(message).toMatchObject({
-      text: expect.stringMatching(
+    expect(handoff).toEqual({
+      handle: expect.any(String),
+      agent: { pubkey: w.honey.pubkey, name: "Honey" },
+      chat: expect.any(String),
+      question: expect.stringMatching(
         /^are we still on for Thursday\?[\s\S]*buzz:\/\/channel\/channel/,
       ),
-      recipients: [w.honey.pubkey],
-      references: [],
-      attachments: [],
     });
-    expect(message).not.toHaveProperty("threadRootId");
-    expect(message).not.toHaveProperty("parentId");
-    // The gate keeps the question, so nothing is sent, but its chat is made
-    // for the message to land in.
+    // Not the source channel, where a plugin that publishes it would post it
+    // for everyone there: the chat the user chose to ask in.
+    expect(handoff.chat).not.toBe("channel");
+    // Nothing in it is a message `publish` could send.
+    for (const field of [
+      "text",
+      "channelId",
+      "recipients",
+      "attachments",
+      "picks",
+    ])
+      expect(handoff).not.toHaveProperty(field);
+    // The chat is made for the question to land in; nothing is sent, and the
+    // person sees who has it, with ways to take it back.
     await waitFor(() => expect(created(w)).toBe(1));
     expect(questions(w)).toEqual([]);
     expect(screen.queryByText(/^Asked Honey/)).toBeNull();
     const create = w.h.sign.mock.calls.find(([e]) => e.kind === 9007)?.[0];
-    expect(create?.tags).toContainEqual(["h", message?.channelId]);
-    // Published later, as a plugin does with what it kept.
-    await publishOutgoing(from as RelaySession, message as OutgoingMessage);
+    expect(create?.tags).toContainEqual(["h", handoff.chat]);
+    expect(
+      await screen.findByText(/waiting for Team Notes to send it/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeVisible();
+    // Released later by the plugin: it lands in the Solo chat, not the channel.
+    await release();
     const published = () =>
       w.h.sign.mock.calls
         .map(([event]) => event)
         .filter((event) => event.kind === 9);
     await waitFor(() => expect(published()).toHaveLength(1));
     const posted = published();
-    expect(posted[0]?.tags).toContainEqual(["h", message?.channelId]);
+    expect(posted[0]?.tags).toContainEqual(["h", handoff.chat]);
     expect(posted[0]?.tags).not.toContainEqual(["h", "channel"]);
     expect(posted[0]?.content).toContain("are we still on for Thursday?");
+    expect(screen.queryByText(/waiting for Team Notes/)).toBeNull();
   });
 
   it.each([
     { change: "another reader", reader: true },
     { change: "been opened to everyone, with the same roster", reader: false },
   ])(
-    "won't publish a question a gate kept once its Solo chat has $change",
+    "won't send a question a gate took once its Solo chat has $change, and keeps it, waiting, for the person",
     async ({ reader }) => {
-      const kept: OutgoingMessage[] = [];
-      let from: RelaySession | undefined;
-      const readers: string[] = [];
-      let opened = false;
-      const w = await mountViewingOnlyHoney({
-        soloReaders: () => readers,
-        soloOpened: () => opened,
-        gates: [
-          gate((message, session) => {
-            kept.push(message);
-            from = session;
-            return true;
-          }),
-        ],
-      });
-      await w.ask("are we still on for Thursday?");
-      await waitFor(() => expect(kept).toHaveLength(1));
-      await waitFor(() => expect(created(w)).toBe(1));
-      const message = kept[0] as OutgoingMessage;
-      const session = from as RelaySession;
-      // The chat changes while the plugin holds the question.
-      if (reader) readers.push(keypair().pubkey);
-      else opened = true;
-      await expect(publishOutgoing(session, message)).rejects.toThrow(
-        /no longer private/,
-      );
+      const { w, share, release } = await takeAsk();
+      share(reader);
+      await expect(release()).rejects.toThrow(/no longer private/);
       await act(async () => {});
+      expect(questions(w)).toEqual([]);
+      // Still there to see, copy, put back or discard, and each later try is
+      // checked the same way.
+      expect(
+        await screen.findByText(/waiting for Team Notes to send it/),
+      ).toBeVisible();
+      await expect(release()).rejects.toThrow(/no longer private/);
       expect(questions(w)).toEqual([]);
     },
   );
 
-  it.each([
-    { change: "another reader", reader: true },
-    { change: "been opened to everyone, with the same roster", reader: false },
-  ])(
-    "won't publish a kept question a plugin rebuilt without soloAsk once its Solo chat has $change, and does not use the question up",
-    async ({ reader }) => {
-      const kept: OutgoingMessage[] = [];
-      let from: RelaySession | undefined;
-      const readers: string[] = [];
-      let opened = false;
-      const w = await mountViewingOnlyHoney({
-        soloReaders: () => readers,
-        soloOpened: () => opened,
-        gates: [
-          gate((message, session) => {
-            kept.push(message);
-            from = session;
-            return true;
-          }),
-        ],
-      });
-      await w.ask("are we still on for Thursday?");
-      await waitFor(() => expect(kept).toHaveLength(1));
-      await waitFor(() => expect(created(w)).toBe(1));
-      const session = from as RelaySession;
-      // The plugin saved only the fields it knows, and builds the message
-      // again from them: nothing says it was an ask.
-      const { channelId, text, recipients, references, attachments, picks } =
-        kept[0] as OutgoingMessage;
-      const rebuilt: OutgoingMessage = {
-        channelId,
-        text,
-        recipients,
-        references,
-        attachments,
-        picks,
-      };
-      if (reader) readers.push(keypair().pubkey);
-      else opened = true;
-      await expect(publishOutgoing(session, rebuilt)).rejects.toThrow(
-        /no longer private/,
-      );
-      await act(async () => {});
-      expect(questions(w)).toEqual([]);
-      // The refusal doesn't use the question up: the plugin still holds it,
-      // and each later try is checked the same way.
-      await expect(publishOutgoing(session, rebuilt)).rejects.toThrow(
-        /no longer private/,
-      );
-      expect(questions(w)).toEqual([]);
-    },
-  );
-
-  it("publishes a kept question a plugin rebuilt without soloAsk while its Solo chat is private, once", async () => {
-    const kept: OutgoingMessage[] = [];
-    let from: RelaySession | undefined;
-    const readers: string[] = [];
-    const w = await mountViewingOnlyHoney({
-      soloReaders: () => readers,
-      gates: [
-        gate((message, session) => {
-          kept.push(message);
-          from = session;
-          return true;
-        }),
-      ],
-    });
-    await w.ask("are we still on for Thursday?");
-    await waitFor(() => expect(kept).toHaveLength(1));
-    await waitFor(() => expect(created(w)).toBe(1));
-    const session = from as RelaySession;
-    const { channelId, text, recipients, references, attachments, picks } =
-      kept[0] as OutgoingMessage;
-    const rebuilt: OutgoingMessage = {
-      channelId,
-      text,
-      recipients,
-      references,
-      attachments,
-      picks,
-    };
-    await publishOutgoing(session, rebuilt);
-    await waitFor(() => expect(questions(w)).toHaveLength(1));
-    // Published, it is no longer a question waiting for a plugin: the same
-    // words sent again are an ordinary message, even once the chat is shared.
-    readers.push(keypair().pubkey);
-    await publishOutgoing(session, rebuilt);
-    await waitFor(() => expect(questions(w)).toHaveLength(2));
-  });
-
-  it("publishes an ordinary plugin message into a Solo ask chat that has been shared, and a rebuilt ask that no gate kept", async () => {
-    const kept: OutgoingMessage[] = [];
-    let from: RelaySession | undefined;
-    const readers: string[] = [];
-    const w = await mountViewingOnlyHoney({
-      soloReaders: () => readers,
-      gates: [
-        gate((message, session) => {
-          kept.push(message);
-          from = session;
-          return true;
-        }),
-      ],
-    });
-    await w.ask("are we still on for Thursday?");
-    await waitFor(() => expect(kept).toHaveLength(1));
-    await waitFor(() => expect(created(w)).toBe(1));
-    const session = from as RelaySession;
-    const { channelId, recipients, references, attachments, picks } =
-      kept[0] as OutgoingMessage;
-    readers.push(keypair().pubkey);
-    // Not the question: another message to the same chat is the plugin's own.
-    await publishOutgoing(session, {
-      channelId,
-      text: "Reminder: standup at ten",
-      recipients,
-      references,
-      attachments,
-      picks,
-    });
-    await waitFor(() => expect(questions(w)).toHaveLength(1));
-  });
-
-  it("won't publish a kept question rebuilt as a thread reply", async () => {
-    const kept: OutgoingMessage[] = [];
-    let from: RelaySession | undefined;
-    const w = await mountViewingOnlyHoney({
-      gates: [
-        gate((message, session) => {
-          kept.push(message);
-          from = session;
-          return true;
-        }),
-      ],
-    });
-    await w.ask("are we still on for Thursday?");
-    await waitFor(() => expect(kept).toHaveLength(1));
-    await waitFor(() => expect(created(w)).toBe(1));
-    const message = kept[0] as OutgoingMessage;
-    await expect(
-      publishOutgoing(from as RelaySession, {
-        ...message,
-        soloAsk: undefined as never,
-        threadRootId: "f".repeat(64),
-      }),
-    ).rejects.toThrow(/can’t be sent as a reply/);
+  it("takes a question back from the plugin when the person puts it back in the draft", async () => {
+    const { w, release } = await takeAsk();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Put back in draft" }),
+    );
+    await waitFor(() =>
+      expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
+    );
+    await expect(release()).rejects.toThrow(/no longer waiting/);
+    await act(async () => {});
     expect(questions(w)).toEqual([]);
   });
 
+  it("takes a question back from the plugin when the person discards it", async () => {
+    const { w, release } = await takeAsk();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Discard question" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/waiting for Team Notes/)).toBeNull(),
+    );
+    await expect(release()).rejects.toThrow(/no longer waiting/);
+    expect(questions(w)).toEqual([]);
+  });
+
+  it("doesn't ask a send gate that hasn't declared Solo questions: nothing is made or sent, the draft stays, and the plugin is named", async () => {
+    const hold = vi.fn<SendGate["hold"]>(() => true);
+    const w = await mountViewingOnlyHoney({
+      gates: [oldGate(hold)],
+      pluginName: named,
+    });
+    await w.ask("are we still on for Thursday?");
+    expect(
+      (
+        await screen.findAllByText(
+          "Team Notes can’t take Solo questions yet, so this wasn’t sent.",
+        )
+      )[0],
+    ).toBeVisible();
+    expect(hold).not.toHaveBeenCalled();
+    expect(created(w)).toBe(0);
+    expect(questions(w)).toEqual([]);
+    expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
+  });
+
   it("makes the chat before asking a gate, and gives the question back to the draft when the gate refuses it", async () => {
-    const hold = vi.fn<SendGate["hold"]>(() => ({
+    const hold = vi.fn<SoloHold>(() => ({
       refuse: "Messages with secrets can’t be sent.",
     }));
     const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
@@ -4190,10 +4134,12 @@ describe("a Solo ask and the composer's send gates", () => {
     );
     expect(questions(w)).toEqual([]);
     expect(screen.queryByText(/^Asked Honey/)).toBeNull();
+    // Nothing is left held for the plugin.
+    expect(screen.queryByText(/waiting for/)).toBeNull();
   });
 
-  it("asks once, in one new chat, when the gates let it through", async () => {
-    const hold = vi.fn<SendGate["hold"]>(() => false);
+  it("asks once, in one new chat, when the gates let it through, and the handle a gate that passed saw releases nothing", async () => {
+    const hold = vi.fn<SoloHold>(() => false);
     const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
     await w.ask("are we still on for Thursday?");
     await waitFor(() => expect(questions(w)).toHaveLength(1));
@@ -4203,14 +4149,14 @@ describe("a Solo ask and the composer's send gates", () => {
       await screen.findByText("Asked Honey in your Solo chat from #General."),
     ).toBeVisible();
     expect(questions(w)).toHaveLength(1);
+    expect(screen.queryByText(/waiting for/)).toBeNull();
   });
 
-  it("asks a gate only once the relay has made the chat: a refused chat gives it nothing, and a retry's held question lands once in the confirmed chat", async () => {
-    // The plugin keeps every question it is shown, and publishes it later.
-    const kept: OutgoingMessage[] = [];
+  it("asks a gate only once the relay has made the chat: a refused chat gives it nothing, and a retry's held question is released once into the confirmed chat", async () => {
+    const handoffs: SoloAskHandoff[] = [];
     let from: RelaySession | undefined;
-    const hold = vi.fn<SendGate["hold"]>((message, session) => {
-      kept.push(message);
+    const hold = vi.fn<SoloHold>((handoff, session) => {
+      handoffs.push(handoff);
       from = session;
       return true;
     });
@@ -4233,7 +4179,7 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(questions(w)).toEqual([]);
     await act(async () => refusal.resolve());
     // The chat was refused and withdrawn: the question is not lost, and the
-    // plugin never saw a copy of it.
+    // plugin never saw it.
     await screen.findAllByText(/so the question wasn’t sent\./);
     await waitFor(() =>
       expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
@@ -4241,23 +4187,21 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(hold).not.toHaveBeenCalled();
     expect(screen.queryByText(/^Asked Honey/)).toBeNull();
     // Asking again starts a new chat; once the relay has it, the plugin is
-    // shown the question and keeps it.
+    // shown the question and takes it.
     fireEvent.click(w.h.send());
     await w.choose();
     await waitFor(() => expect(hold).toHaveBeenCalledOnce());
     expect(created(w)).toBe(2);
-    const [message] = kept;
     const confirmed = w.h.sign.mock.calls
       .map(([event]) => event)
       .filter((event) => event.kind === 9007)
       .at(-1)
       ?.tags.find(([name]) => name === "h")?.[1];
-    expect(message?.channelId).toBe(confirmed);
+    expect(handoffs[0]?.chat).toBe(confirmed);
     expect(questions(w)).toEqual([]);
-    expect(screen.queryByText(/^Asked Honey/)).toBeNull();
-    // The plugin publishes what it kept: exactly one question reaches the
-    // confirmed chat, and none the refused one.
-    await publishOutgoing(from as RelaySession, message as OutgoingMessage);
+    // Released: exactly one question reaches the confirmed chat, and none the
+    // refused one.
+    await releaseHeldAsk(from as RelaySession, "t", handoffs[0]?.handle ?? "");
     const published = () =>
       w.h.publish.mock.calls
         .map(([event]) => event)
@@ -4272,30 +4216,17 @@ describe("a Solo ask and the composer's send gates", () => {
   });
 
   it("hands a gate the question as sent: with its video time and thread link, but no thread of its own", async () => {
-    const url = `https://relay.example.test/media/${"c".repeat(64)}.mp4`;
-    const hold = vi.fn<SendGate["hold"]>(() => true);
-    const w = await mountViewingOnlyHoney({
-      gates: [gate(hold)],
-      threadRootId: root,
-      replyParentId: parent,
-      mediaTimeSeconds: 83,
-      mediaTargetUrl: url,
-    });
-    await w.ask("what happens here?");
-    await waitFor(() => expect(hold).toHaveBeenCalledOnce());
-    const message = hold.mock.calls[0]?.[0];
-    // The Solo chat has no thread to reply in, so nothing of the source
-    // thread is left for a plugin to publish into.
-    expect(message?.channelId).not.toBe("channel");
-    expect(message).not.toHaveProperty("threadRootId");
-    expect(message).not.toHaveProperty("parentId");
-    expect(message).not.toHaveProperty("mediaTarget");
-    expect(message?.text).toMatch(/^⏱ 1:23 — what happens here\?/);
+    const { handoff } = await takeAsk({ video: true });
+    expect(handoff.question).toMatch(/^⏱ 1:23 — what happens here\?/);
     // The question still names the message it was aimed at.
-    expect(message?.text).toContain(
+    expect(handoff.question).toContain(
       `buzz://message?channel=channel&id=${parent}&thread=${root}`,
     );
-    expect(message?.recipients).toEqual([w.honey.pubkey]);
+    // The Solo chat has no thread to reply in, so nothing of the source
+    // thread is left in what a plugin is shown.
+    expect(handoff.chat).not.toBe("channel");
+    for (const field of ["threadRootId", "parentId", "mediaTarget"])
+      expect(handoff).not.toHaveProperty(field);
   });
 });
 

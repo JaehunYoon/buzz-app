@@ -4,8 +4,32 @@ import {
   viewScopePurgeToken,
   writeView,
 } from "../../shared/view-state";
+import type { MentionPicks } from "../relay/messages";
 import type { DraftPicks } from "./ComposerModels";
+import { type ComposerToken, composerToken } from "./composer-token";
 import { type MentionDraft, mentionDraft } from "./mention-draft";
+
+/** A kept question a send gate has taken, to publish later by asking the host
+ * to release its handle. Everything needed to send it is here, on this
+ * device, under the draft's kept questions: the plugin holds only `handle`.
+ * Bound to the account and community by where it is saved, and to the one
+ * plugin that took it by `gate`. */
+export type HeldQuestion = {
+  handle: string;
+  /** The id of the plugin whose send gate took it. */
+  gate: string;
+  /** Its display name, for telling the person who is holding the question. */
+  gateName: string;
+  /** The Solo chat the question is for, and the agent it asks. */
+  chat: string;
+  agent: string;
+  /** The message as it is sent, with the link to where it came from. */
+  text: string;
+  tokens?: readonly ComposerToken[] | undefined;
+  /** The model and effort chosen for the agent's run. */
+  picks: MentionPicks;
+  at: number;
+};
 
 /** A question a refused Solo chat could not give back to its draft, because
  * the draft holds something newer. It is kept on this device under that
@@ -25,6 +49,10 @@ export type KeptQuestion = {
    * restart, shows it as a question that wasn't sent. Taking it out of this
    * list, by putting it back or discarding it, withdraws it from that page. */
   pending?: string | undefined;
+  /** A plugin's send gate has taken the question and sends it by releasing
+   * `held.handle`. Until then it is shown as waiting for that plugin, and
+   * putting it back in a draft or discarding it takes it back from the plugin. */
+  held?: HeldQuestion | undefined;
 };
 export const noKept: readonly KeptQuestion[] = [];
 export const keptViewKey = (draftKey: string) => `kept-questions:${draftKey}`;
@@ -41,6 +69,40 @@ const keptParsed = new Map<
   string,
   { revision: string | null | undefined; kept: readonly KeptQuestion[] }
 >();
+/** What a saved `held` says, or nothing when it can't be read: a question
+ * that isn't readable as held is still kept, to copy or put back. */
+function heldQuestion(value: unknown): HeldQuestion | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { handle, gate, gateName, chat, agent, text, tokens, picks, at } =
+    value as Record<string, unknown>;
+  if (
+    typeof handle !== "string" ||
+    !handle ||
+    typeof gate !== "string" ||
+    typeof gateName !== "string" ||
+    typeof chat !== "string" ||
+    typeof agent !== "string" ||
+    typeof text !== "string" ||
+    typeof at !== "number" ||
+    !picks ||
+    typeof picks !== "object" ||
+    (tokens !== undefined && !Array.isArray(tokens))
+  )
+    return undefined;
+  const chips = (tokens ?? []).map(composerToken);
+  if (chips.some((chip) => !chip)) return undefined;
+  return {
+    handle,
+    gate,
+    gateName,
+    chat,
+    agent,
+    text,
+    ...(chips.length ? { tokens: chips as ComposerToken[] } : {}),
+    picks: picks as MentionPicks,
+    at,
+  };
+}
 export function parseKept(revision: string | null | undefined) {
   if (!revision) return noKept;
   try {
@@ -48,11 +110,10 @@ export function parseKept(revision: string | null | undefined) {
     if (!Array.isArray(list)) return noKept;
     const kept = list.flatMap((item: unknown): KeptQuestion[] => {
       if (!item || typeof item !== "object") return [];
-      const { id, agent, draft, picks, aimedAt, pending } = item as Record<
-        string,
-        unknown
-      >;
+      const { id, agent, draft, picks, aimedAt, pending, held } =
+        item as Record<string, unknown>;
       if (typeof id !== "string" || typeof agent !== "string") return [];
+      const taken = heldQuestion(held);
       return [
         {
           id,
@@ -63,6 +124,7 @@ export function parseKept(revision: string | null | undefined) {
             : {}),
           ...(typeof aimedAt === "string" && aimedAt ? { aimedAt } : {}),
           ...(typeof pending === "string" && pending ? { pending } : {}),
+          ...(taken ? { held: taken } : {}),
         },
       ];
     });

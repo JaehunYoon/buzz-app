@@ -2,6 +2,9 @@ import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
+import { keepQuestions } from "../messages/kept-questions";
+import { mentionDraft } from "../messages/mention-draft";
+import { mintHandle } from "../messages/solo-ask-held";
 import { SettingsCardsService } from "../settings/service";
 import { PanelsService } from "../panels/service";
 import { ChannelMembersDialog } from "../../bundled/channels/ChannelMembersDialog";
@@ -390,6 +393,18 @@ it("registers a send gate with only an id and hold, and withdraws it with its pl
         ctx.conversation.registerSendGate({ id: "gate" } as never),
       ).toThrow("id and hold function");
       ctx.conversation.registerSendGate({ id: "gate", hold: () => false });
+      // A gate takes Solo questions only by declaring it, in a version Buzz knows.
+      for (const soloAsks of [
+        { version: 2, hold: () => false },
+        { version: 1 },
+      ])
+        expect(() =>
+          ctx.conversation.registerSendGate({
+            id: "solo",
+            hold: () => false,
+            soloAsks,
+          } as never),
+        ).toThrow("soloAsks");
     },
   });
   h.runtime.reconcile([h.plugin]);
@@ -431,6 +446,53 @@ it("publishes a kept message for a plugin", async () => {
     undefined,
     [],
     {},
+  );
+});
+
+it("releases a Solo question only for the plugin whose gate took it", async () => {
+  const scope = "https://relay.example:viewer";
+  const draftKey = "draft:channel";
+  const held = (gate: string, handle: string) => ({
+    id: `question-${handle}`,
+    agent: "Honey",
+    draft: mentionDraft("Is launch Thursday?"),
+    held: {
+      handle,
+      gate,
+      gateName: gate,
+      chat: "chat",
+      agent: "a".repeat(64),
+      text: "Is launch Thursday?",
+      picks: {},
+      at: Date.now(),
+    },
+  });
+  const mine = mintHandle(draftKey);
+  const other = mintHandle(draftKey);
+  let release: ConversationService["releaseSoloAsk"] | undefined;
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      release = ctx.conversation.releaseSoloAsk.bind(ctx.conversation);
+    },
+  });
+  keepQuestions(scope, draftKey, () => [
+    held(h.plugin.manifest.id, mine),
+    held("another.plugin", other),
+  ]);
+  const refresh = vi.fn(async () => {
+    throw new Error("Read the chat.");
+  });
+  const session = { scope, channelWrites: { refreshMembership: refresh } };
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await expect(release?.(session as never, other)).rejects.toThrow(
+    "isn’t waiting for this plugin",
+  );
+  expect(refresh).not.toHaveBeenCalled();
+  // Its own question goes on to the checks that come before any send.
+  await expect(release?.(session as never, mine)).rejects.toThrow(
+    "Read the chat.",
   );
 });
 

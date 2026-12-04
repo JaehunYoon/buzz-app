@@ -54,6 +54,7 @@ export class PluginRuntime {
           : undefined;
       },
       on: (id) => id in this.states,
+      name: (id) => this.entries.get(id)?.plugin.manifest.name,
       subscribe: this.subscribe,
       settled: () =>
         !configuring() &&

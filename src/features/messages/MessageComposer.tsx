@@ -191,6 +191,7 @@ import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { AgentsContext, useSessionState } from "../agents/react";
 import { ComposerModels, type DraftPicks } from "./ComposerModels";
 import {
+  type HeldQuestion,
   type KeptQuestion,
   keepQuestions,
   keptAt,
@@ -237,6 +238,7 @@ import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
+import { legacySoloGate, mintHandle, soloGates } from "./solo-ask-held";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import {
   joinOffer,
@@ -4036,6 +4038,13 @@ function Composer({
               }
             }
             if (choice === "solo" && agent && relaySession) {
+              // A send gate that doesn't take Solo questions is never shown
+              // one: nothing is asked, and the draft stays as it is.
+              const unable = legacySoloGate(
+                extensions?.sendGates,
+                extensions?.pluginName,
+              );
+              if (unable) throw new Error(unable);
               // A question goes into an earlier ask's chat only if the
               // relay's roster and the chat's visibility, read now, still show
               // it private to you and the agent: this device's copy may be
@@ -4125,6 +4134,40 @@ function Composer({
                     );
                   }
                 },
+                hold(held: Omit<HeldQuestion, "handle" | "at">) {
+                  // Gone from the list: put back in a draft or discarded.
+                  if (!stillKept()) throw new QuestionTakenBack();
+                  const taken = {
+                    ...held,
+                    handle: mintHandle(draftKey),
+                    at: Date.now(),
+                  };
+                  keepQuestions(scope, draftKey, (kept) =>
+                    kept.map((item) =>
+                      item.id === pendingId
+                        ? { ...item, pending: undefined, held: taken }
+                        : item,
+                    ),
+                  );
+                  // Read back from storage, not from page memory: the plugin
+                  // is told of it only once this device has it.
+                  const stored = parseKept(
+                    viewRevision(scope, keptViewKey(draftKey)),
+                  ).find((item) => item.id === pendingId);
+                  if (stored?.held?.handle !== taken.handle) {
+                    keepQuestions(scope, draftKey, (kept) =>
+                      kept.map((item) =>
+                        item.id === pendingId
+                          ? { ...item, held: undefined, pending: pageId }
+                          : item,
+                      ),
+                    );
+                    throw new Error(
+                      "Couldn’t save this question on this device, so it wasn’t asked. Your draft is kept.",
+                    );
+                  }
+                  return taken;
+                },
                 claim() {
                   // Gone from the list: put back in a draft or discarded.
                   if (!stillKept()) return false;
@@ -4164,12 +4207,11 @@ function Composer({
                       ? { pick: capturedRunPicks[agent.pubkey] }
                       : {}),
                   },
-                  (message) =>
-                    heldBySendGate(
-                      extensions?.sendGates,
-                      message,
-                      relaySession,
-                    ),
+                  soloGates(
+                    extensions?.sendGates,
+                    relaySession,
+                    extensions?.pluginName,
+                  ),
                   // A chat an earlier ask started is an own Solo chat with the
                   // agent: with the Queue preference on, a question for it waits
                   // behind an agent still working there and follow-ups queued
@@ -5867,8 +5909,10 @@ function Composer({
               .map((item) => (
                 <div key={item.id}>
                   <p role="status">
-                    Your question to {item.agent} wasn’t sent, and isn’t in this
-                    draft: “{composerMarkdown(item.draft, { authored: true })}”
+                    {item.held
+                      ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
+                      : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
+                    “{composerMarkdown(item.draft, { authored: true })}”
                   </p>
                   <Button
                     type="button"
