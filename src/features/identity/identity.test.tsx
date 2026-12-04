@@ -7071,6 +7071,62 @@ it.each(HELD)(
   },
 );
 
+/**
+ * The launch after Replace restarted Buzz for the account linked to `owned`,
+ * by `nativeRelay`'s invite link, with the restart's sign-in held in the browser.
+ */
+function inviteAfterReplace() {
+  const relay = nativeRelay(keypair());
+  localStorage.setItem(
+    AFTER_RESTART,
+    JSON.stringify({ at: Date.now(), expected: owned.pubkey }),
+  );
+  const held = heldSignIn();
+  const first = firstRunWithLinks({
+    launch: [osInvite(relay.origin)],
+    connect: held.connect,
+    servers: hostingServers,
+  });
+  return { relay, ...held, ...first };
+}
+
+it("an invite link that launches Buzz after Replace's restart leaves that restart's sign-in expecting its key, so another account still stops", async () => {
+  const { relay, signedIn, connect, identity } = inviteAfterReplace();
+  // The restart's sign-in started first; the link offered in the same
+  // commit doesn't take its place.
+  expect(await waitingHeading()).toBeVisible();
+  expect(connect).toHaveBeenCalledTimes(1);
+  // An account with no linked key: not the one the restart was for.
+  await act(async () => signedIn.resolve(credential));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "You signed in to a different Builderlab account than the one whose key Buzz restarted to restore.",
+  );
+  expect(commands()).not.toContain("identity_create");
+  expect(identity.snapshot().status).toBe("missing");
+  expect(claims(relay)).toEqual([]);
+  // The link was never taken, so leaving that account opens on it.
+  await userEvent.click(
+    screen.getByRole("button", { name: "Use a different account" }),
+  );
+  expect(await invitedHeading("relay.example.com:8443")).toBeVisible();
+});
+
+it("Cancel on the sign-in after Replace's restart keeps an invite link that launched Buzz meanwhile, and opens on it", async () => {
+  const { relay, signedIn } = inviteAfterReplace();
+  const user = userEvent.setup();
+  await waitingHeading();
+  await user.click(cancelWaiting());
+  expect(await invitedHeading("relay.example.com:8443")).toBeVisible();
+  // Signing in from there sets up and lands on the link's join.
+  await user.click(screen.getByRole("button", { name: SIGN_IN }));
+  await act(async () => signedIn.resolve(credential));
+  expect(
+    await screen.findByRole("heading", { name: "Join Community" }),
+  ).toBeVisible();
+  expect(screen.getByText("relay.example.com:8443")).toBeVisible();
+  expect(claims(relay)).toEqual([]);
+});
+
 it("a typed address is not named when the sign-in after Replace's restart reached another account, which only leaving is left for", async () => {
   const relay = nativeRelay(keypair());
   localStorage.setItem(

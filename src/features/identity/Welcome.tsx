@@ -455,7 +455,18 @@ export function Welcome({
     () =>
       invites.firstRun?.handle((link) => {
         if (!resting) {
-          if (progress.status !== "idle" || auth.status !== "signed-out")
+          // Setup or a sign-in under way now, read live: this render may not
+          // show it yet, as a Replace restart's sign-in starts in the same
+          // commit as this handler is registered, and the link offered then
+          // must not clear the key that sign-in expects.
+          const started =
+            setup.snapshot().status !== "idle" ||
+            login.snapshot().status !== "signed-out";
+          if (
+            progress.status !== "idle" ||
+            auth.status !== "signed-out" ||
+            started
+          )
             return finding === link.community && inviteCode === link.code;
           if (!noIdentity) return false;
           // The link starts first run over, as returning to the landing
@@ -477,6 +488,7 @@ export function Welcome({
       }),
     [
       invites.firstRun,
+      setup,
       login,
       noIdentity,
       resting,
