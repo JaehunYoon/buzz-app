@@ -120,7 +120,7 @@ async function relayAttentionSetup(
   const changes: { pubkey: string; role: string }[] = [];
   let added: object | undefined;
   let status = "confirmed";
-  let uncertain = false;
+  let uncertain: false | "lost" | "applied" = false;
   attested.set(bot, viewer);
   const followers = new Set<(events: readonly RelayEvent[]) => void>();
   const ownerWrites: RelayEvent[] = [];
@@ -193,12 +193,11 @@ async function relayAttentionSetup(
           ) => {
             changes.push(change);
             added = change;
-            // A change whose result the relay did not confirm: not applied.
+            // A change whose result the relay did not confirm, applied or not.
             status = uncertain ? "uncertain" : "confirmed";
-            if (uncertain) {
-              uncertain = false;
-              return;
-            }
+            const lost = uncertain === "lost";
+            uncertain = false;
+            if (lost) return;
             members =
               change.role === "remove"
                 ? members.filter((key) => key !== change.pubkey)
@@ -323,9 +322,10 @@ async function relayAttentionSetup(
       roles[pubkey] = role;
       if (!members.includes(pubkey)) members = [...members, pubkey];
     },
-    /** The next roster change's result is unknown, and it did not apply. */
-    uncertain() {
-      uncertain = true;
+    /** The next roster change's result is unknown; it did not apply,
+     * unless `applied`. */
+    uncertain(applied = false) {
+      uncertain = applied ? "applied" : "lost";
     },
     finds: () =>
       (f.session.channels.findLabeled as ReturnType<typeof vi.fn>).mock.calls
@@ -1671,7 +1671,7 @@ it("keeps attention here until the agent is in its channel, and adds it on the n
   });
   f.uncertain();
   await expect(f.service.migrateAttention(bot)).rejects.toThrow(
-    "The agent could not join its attention channel",
+    "The agent is not in its attention channel yet",
   );
   expect(f.service.find(bot)?.attentionStorage).toBeUndefined();
   expect(f.roster()).toEqual([viewer]);
@@ -1682,6 +1682,16 @@ it("keeps attention here until the agent is in its channel, and adds it on the n
     migrated: true,
   });
   expect(f.ownerWrites).toHaveLength(written);
+  expect(f.roster()).toEqual([viewer, bot]);
+  expect(f.service.find(bot)?.attentionStorage).toBe("relay");
+});
+
+it("switches when an add whose result is unknown shows in Find", async () => {
+  const f = await relayAttentionSetup({ device: deviceHere() });
+  f.uncertain(true);
+  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
+    migrated: true,
+  });
   expect(f.roster()).toEqual([viewer, bot]);
   expect(f.service.find(bot)?.attentionStorage).toBe("relay");
 });

@@ -10015,7 +10015,9 @@ export class AgentsService extends Service implements Agents {
         identity.pubkey,
         controller.signal,
       );
-      if (added.status !== "confirmed")
+      // An add whose result is unknown (its session reset meanwhile, say)
+      // may still have landed: the Find below decides.
+      if (added.status === "failed")
         throw new Error(
           `The agent could not join its attention channel: ${added.error ?? "its result is unknown"}`,
         );
