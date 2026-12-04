@@ -24,11 +24,7 @@ import { useListedChannel } from "../relay/listed-channel";
 import { AgentsContext } from "../agents/react";
 import { Switch } from "../../shared/design-system/ui/Switch";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
-import {
-  BellSlashIcon,
-  LockIcon,
-  UsersPlusIcon,
-} from "../../shared/design-system/icons";
+import { BellSlashIcon, UsersPlusIcon } from "../../shared/design-system/icons";
 import styles from "./OutsideMentions.module.css";
 
 const UNDO_MS = 10_000;
@@ -216,7 +212,7 @@ export function useOutsideMentions({
         "success",
         relay
           ? {
-              label: "Undo",
+              label: "Remove",
               timeout: UNDO_MS,
               onClick: () => {
                 undoAgentAdd(
@@ -417,7 +413,7 @@ export function useOutsideMentions({
           >
             <span className={styles.icon} aria-hidden="true">
               {on ? (
-                dm || isPrivate ? (
+                dm ? (
                   <LockIcon size={16} />
                 ) : (
                   <UsersPlusIcon size={16} />
@@ -431,27 +427,11 @@ export function useOutsideMentions({
                 <>
                   <strong>{person.name}</strong> will be added to this {place}{" "}
                   when you send.
-                  {dm ? (
-                    <span className={styles.warning}>
-                      {" "}
-                      It will see the DM's full history.
-                    </span>
-                  ) : isPrivate ? (
-                    <span className={styles.warning}>
-                      {" "}
-                      This channel is private, so they'll see its full history.
-                    </span>
-                  ) : null}
-                </>
-              ) : canAdd ? (
-                <>
-                  <strong>{person.name}</strong> isn't in this {place} and won't
-                  be notified.
                 </>
               ) : (
                 <>
                   <strong>{person.name}</strong> isn't in this {place} and won't
-                  be notified. You can't add members here.
+                  be notified.
                 </>
               )}
             </span>
@@ -462,7 +442,7 @@ export function useOutsideMentions({
                   pointer.current = true;
                 }}
               >
-                <label htmlFor={control}>Add when I send</label>
+                <label htmlFor={control}>Add</label>
                 <Switch
                   id={control}
                   aria-label={`Add ${person.name} when I send`}
@@ -476,6 +456,21 @@ export function useOutsideMentions({
           </div>
         );
       })}
+      {/* Said once for the strip, not on every row. */}
+      {!canAdd ? (
+        <p className={styles.note}>
+          {dm
+            ? "You can't add agents to this DM."
+            : "You can't add people to this channel."}
+        </p>
+      ) : (dm || isPrivate) &&
+        outside.some((person) => chosen.includes(person.pubkey)) ? (
+        <p className={`${styles.note} ${styles.warning}`}>
+          {dm
+            ? "Any agent you add will see the DM's full history."
+            : "This channel is private, so anyone you add will see its full history."}
+        </p>
+      ) : null}
     </fieldset>
   ) : null;
 

@@ -424,7 +424,7 @@ must never add anyone.
 
 | Outside key | Shown before sending | On send |
 | --- | --- | --- |
-| The viewer's own agent, picked in this draft, when the viewer can add members and Undo is available | Nothing; its chip looks like any mention | Add it. Wait until the relay confirms membership. Then send with it as a recipient. Once the message is out, show "Added *name* to *channel*" with Undo. |
+| The viewer's own agent, picked in this draft, when the viewer can add members and Undo is available | Nothing; its chip looks like any mention | Add it. Wait until the relay confirms membership. Then send with it as a recipient. Once the message is out, show "Added *name* to *channel*" with Remove. |
 | Anyone else, including the viewer's own agent from a prefilled follow-up, a seeded draft or a plugin, when the viewer can add members | A muted chip and a row above the composer: "*name* isn't in this channel and won't be notified", with an "Add when I send" switch, off | Off: a reference. Nobody is added or notified. On: add them, wait until the relay confirms membership, then send with them as recipients. |
 | Anyone, without add-member permission | A muted chip and the same row, which says "You can't add members here" and has no switch | A reference. |
 

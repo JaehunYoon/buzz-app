@@ -12803,7 +12803,10 @@ for (const channelType of ["stream", "forum"] as const)
       });
       // Without permission there is nothing to switch on, only the notice.
       expect(outsideNotice()).toHaveTextContent(
-        "Honey isn't in this channel and won't be notified. You can't add members here.",
+        "Honey isn't in this channel and won't be notified.",
+      );
+      expect(outsideNotice()).toHaveTextContent(
+        "You can't add people to this channel.",
       );
       expect(screen.queryByRole("switch")).toBeNull();
       fireEvent.submit(screen.getByRole("form"));
@@ -12931,7 +12934,10 @@ it("reaches each outside person's switch by keyboard: Space toggles it, Enter ne
   expect(toggle).toHaveFocus();
   // Switched on, the chip reads as a mention and the strip warns about history.
   expect(outsideNotice()).toHaveTextContent(
-    "Honey will be added to this channel when you send. This channel is private, so they'll see its full history.",
+    "Honey will be added to this channel when you send.",
+  );
+  expect(outsideNotice()).toHaveTextContent(
+    "This channel is private, so anyone you add will see its full history.",
   );
   expect(
     within(h.input()).getByRole("img", { name: "Person Honey" }),

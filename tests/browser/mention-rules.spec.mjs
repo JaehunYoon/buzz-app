@@ -119,9 +119,10 @@ test("without add permission, an outside person is named in the strip and sent a
   const outside = page.getByRole("group", {
     name: "People outside this channel",
   });
-  await expect(outside).toHaveText(
-    "Outside Person isn't in this channel and won't be notified. You can't add members here.",
+  await expect(outside).toContainText(
+    "Outside Person isn't in this channel and won't be notified.",
   );
+  await expect(outside).toContainText("You can't add people to this channel.");
   await expect(outside.getByRole("switch")).toHaveCount(0);
   await input.pressSequentially("hello");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -195,7 +196,10 @@ test("in a private channel, Enter twice sends outside people as references, and 
   await expect(two).toBeChecked();
   await expect(two).toBeFocused();
   await expect(outside).toContainText(
-    "Outside Two will be added to this channel when you send. This channel is private, so they'll see its full history.",
+    "Outside Two will be added to this channel when you send.",
+  );
+  await expect(outside).toContainText(
+    "This channel is private, so anyone you add will see its full history.",
   );
   // Switched on, the chip reads as an ordinary mention again.
   const chips = input.locator(".inline-chip");
@@ -214,7 +218,7 @@ test("in a private channel, Enter twice sends outside people as references, and 
   await expect(outside).toHaveCount(0);
 });
 
-test("the viewer's own agent joins on send with an Undo toast, and is notified", async ({
+test("the viewer's own agent joins on send with a Remove toast, and is notified", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/mentions.html?nonmember-admission&add");
@@ -241,7 +245,7 @@ test("the viewer's own agent joins on send with an Undo toast, and is notified",
   // hash, as the sidebar shows it.
   const toast = page.getByRole("dialog");
   await expect(toast).toHaveAccessibleName("Added Scout to General");
-  await expect(toast.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect(toast.getByRole("button", { name: "Remove" })).toBeVisible();
 });
 
 // Nobody can be added to a DM, so there is no choice to ask about.

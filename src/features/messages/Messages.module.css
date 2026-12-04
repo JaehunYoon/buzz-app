@@ -912,6 +912,12 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   width: auto;
   margin: 0;
 }
+/* The outside-mentions strip fills the dock too, so it lines up with the
+   composer under it. */
+.composerDock > [data-outside-mentions] {
+  width: auto;
+  margin-inline: 0;
+}
 .composer[data-editing] {
   overflow: hidden;
 }
@@ -3399,6 +3405,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --mention-fill: initial;
   --mention-hover: initial;
   --mention-text: initial;
+  --mention-muted-text: initial;
   --message-icon-subtle: initial;
   --message-icon-success: initial;
   --message-icon-categorical-purple: initial;
@@ -3436,6 +3443,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --mention-fill: var(--affordance-mention-own);
   --mention-hover: var(--affordance-mention-own-hover);
   --mention-text: var(--text-mention-own);
+  --mention-muted-text: var(--text-metadata-own);
   /* Only reactions on your bubble take its ink and overlay. Reactions outside
      it, under an emoji-only message, or under a table-only one, keep the panel's. */
   --reaction-surface: var(--affordance-reaction-own);
@@ -3484,6 +3492,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --mention-fill: initial;
   --mention-hover: initial;
   --mention-text: initial;
+  --mention-muted-text: initial;
   --message-icon-subtle: initial;
   --message-icon-success: initial;
   --message-icon-categorical-purple: initial;
