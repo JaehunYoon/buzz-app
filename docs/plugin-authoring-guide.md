@@ -83,7 +83,7 @@ Each line is the main call. Read the types for every field.
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, header? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`. a link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
+| `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction`, `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
@@ -256,6 +256,25 @@ host commits the audio at each pause and at the end. `status()` reports
 `ready`, `checking`, `unconfirmed` or `needs-setup`, and `Settings` is its
 sign-in or setup UI.
 
+## Add custom emoji without replacing an entry
+
+After the user confirms the name and image, check
+`session.emoji.addSupportsNoReplace === true` before calling
+`session.emoji.add(name, uploadedUrl, { replace: false })`. Older hosts omit
+the capability marker. Keep the add action unavailable on those hosts when
+replacement would be unsafe.
+
+The call uses the normal custom emoji upload and write permissions. It returns
+the normalized shortcode after the host receives publication acknowledgment.
+If the viewer's latest known set already contains that name, the call rejects
+with `code: "emoji_name_taken"` before signing. Other write errors can leave the
+outcome unconfirmed. Check the catalog before offering a retry.
+
+This guard applies to the viewer's own set in the current session. Checks for
+built-in and other members' names are advisory. Concurrent writers in other
+sessions or devices can still race. The ordinary two-argument `add` retains
+its existing replacement behavior.
+
 ## Migration writes
 
 Check `ctx.relay.snapshot().session.supportsMigrationWrites === true` before
@@ -351,6 +370,15 @@ It has no menu, so the keyboard can move its neighbours past it but not the
 card itself. An older host ignores `header` and draws the title row.
 
 `register` is a shorthand for a card whose body lists `rows` with `Row`.
+
+When `sidebarSections.soloRegionCards === true`, a plugin that registered a
+non-composing Solo region with `soloNavigation.registerSource` can pass its
+returned handle as `registerCard({ id, title, icon?, soloRegion })`. Buzz
+renders that source's native Solo region body, header actions, workspace and
+conversation controls, reveal, and recovery inside the movable card frame
+instead of a separate Solo region section. The handle must belong to the same
+plugin, its card `title` must match the source's title so reveal and recovery
+name the same section, and `component`, `actions`, and `header` are omitted.
 
 ## Solo draft titles
 

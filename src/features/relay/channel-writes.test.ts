@@ -14,6 +14,7 @@ import {
   signed,
 } from "./testing";
 import { createRelaySession } from "./session";
+import { matchesEvent } from "./projection";
 import { PublishRejected } from "./outbox";
 import { acceptPublish } from "./transport";
 import { canAddMembers } from "../channel-members/members";
@@ -25,23 +26,20 @@ it("keeps verified Solo chat roster reads available for sends without member-add
     relay = keypair();
   const id = "11111111-1111-4111-8111-111111111111";
   const current = roster(relay, id, [viewer.pubkey]);
-  const query = vi.fn(
-    async (filters: readonly { kinds?: readonly number[] }[]) =>
-      filters.some((filter) => filter.kinds?.includes(39000))
-        ? [
-            current,
-            signed(relay, {
-              kind: 39000,
-              content: "",
-              tags: [
-                ["d", id],
-                ["t", "stream"],
-                ["private"],
-                ["t", SOLO_LABEL],
-              ],
-            }),
-          ]
-        : [current],
+  const events = [
+    current,
+    metadata(relay, id, "Work", 1_700_000_000, [
+      ["t", "stream"],
+      ["private"],
+      ["t", SOLO_LABEL],
+    ]),
+  ];
+  const query = vi.fn(async (filters: readonly ReadFilter[]) =>
+    filters.flatMap((filter) =>
+      events
+        .filter((event) => matchesEvent(event, filter))
+        .slice(0, filter.limit),
+    ),
   );
   const owner = createRelaySession({
     viewer: viewer.pubkey,
@@ -74,6 +72,83 @@ it("keeps verified Solo chat roster reads available for sends without member-add
         filters.some((filter) => filter.kinds?.includes(39002)),
       ),
     ).toBe(true);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it.each([
+  "unarchived",
+  "archived",
+  "missing metadata",
+  "missing roster",
+  "removed member",
+  "denied read",
+])("refreshes membership against current channel state: %s", async (state) => {
+  const viewer = keypair(),
+    relay = keypair();
+  const id = "11111111-1111-4111-8111-111111111111";
+  const current = roster(relay, id, [viewer.pubkey]);
+  const channelMetadata = (archived: boolean, time: number) =>
+    metadata(relay, id, "Work", time, [
+      ["t", "stream"],
+      ["private"],
+      ["archived", String(archived)],
+    ]);
+  let records = [
+    current,
+    channelMetadata(state === "unarchived", 1_700_000_000),
+  ];
+  let denied = false;
+  const publish = vi.fn();
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    media: () => undefined,
+    query: async (filters) => {
+      if (denied) throw new Error("Channel read denied");
+      return filters.flatMap((filter) =>
+        records
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      );
+    },
+    writer: {
+      kinds: [9, 9007],
+      sign: async (template) => signed(viewer, template),
+      publish,
+    },
+  });
+  try {
+    owner.session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(owner.session.channels.list().status).toBe("ready"),
+    );
+    expect(!!owner.session.channels.get?.(id)?.archived).toBe(
+      state === "unarchived",
+    );
+    records = [
+      ...(state === "missing roster"
+        ? []
+        : [
+            state === "removed member"
+              ? roster(relay, id, [], 1_700_000_001)
+              : current,
+          ]),
+      ...(state === "missing metadata"
+        ? []
+        : [channelMetadata(state === "archived", 1_700_000_001)]),
+    ];
+    denied = state === "denied read";
+    const refresh = owner.session.channelWrites.refreshMembership(id);
+    if (state === "unarchived") {
+      await expect(refresh).resolves.toMatchObject({
+        id,
+        members: [viewer.pubkey],
+      });
+      expect(owner.session.channels.get?.(id)?.archived).toBeFalsy();
+    } else await expect(refresh).rejects.toThrow();
+    expect(publish).not.toHaveBeenCalled();
   } finally {
     owner.dispose();
   }

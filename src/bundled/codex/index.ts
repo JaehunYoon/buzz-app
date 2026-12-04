@@ -3,6 +3,7 @@ import { CODEX_HOOK_EVENTS } from "./hook-bridge";
 import { repositoriesContext } from "../../features/communities/repositories";
 import { communityDestination } from "../../features/communities/destination";
 import { relayPartition } from "../../features/relay/partition";
+import type { RelayData } from "../../features/relay/service";
 import { isTauri } from "@tauri-apps/api/core";
 import { pubkeyOf } from "../../features/agents/membership";
 import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
@@ -141,12 +142,83 @@ export const apply: PluginModule["apply"] = (ctx) => {
   /** A Codex agent is running, so Buzz's copy is needed; unknown until the
    * agents have loaded. */
   let needed: boolean | undefined;
+  const watchChannels = (relay: RelayData) => {
+    const observed = new Map<string, Map<string, boolean>>();
+    const channelList = () => {
+      const snapshot = relay.snapshot();
+      return snapshot.status === "ready"
+        ? snapshot.session.channels
+        : undefined;
+    };
+    let channels = channelList();
+    let discoveryRevision = channels?.discoveryRevision?.();
+    const changed = () => {
+      const revision = channels?.discoveryRevision?.();
+      if (revision !== undefined && revision === discoveryRevision) return;
+      discoveryRevision = revision;
+      let listed: Set<string> | undefined;
+      let notify = false;
+      const current = new Map<string, boolean>();
+      // Only the channels a subscriber's last listing depended on can
+      // affect the list when discovery changes.
+      for (const reads of observed.values()) {
+        for (const [id, before] of reads) {
+          let readable = current.get(id);
+          if (readable === undefined) {
+            readable = !!channels?.get?.(id);
+            if (!readable) {
+              listed ??= new Set(channels?.list().channels.map(({ id }) => id));
+              readable = listed.has(id);
+            }
+            current.set(id, readable);
+          }
+          if (before === readable) continue;
+          reads.set(id, readable);
+          notify = true;
+        }
+      }
+      if (notify) runtime.notifySessions();
+    };
+    let off = channels?.subscribeList(changed);
+    const offRelay = relay.subscribe(() => {
+      const next = channelList();
+      if (channels === next) return;
+      off?.();
+      channels = next;
+      discoveryRevision = channels?.discoveryRevision?.();
+      off = channels?.subscribeList(changed);
+      runtime.notifySessions();
+    });
+    return {
+      observed,
+      stop() {
+        offRelay();
+        off?.();
+      },
+    };
+  };
+  const relays = new Map<RelayData, ReturnType<typeof watchChannels>>();
   // Agents that stop running stop their turns, and the last one stops the
   // server; switching communities or a reconnect does not.
   const sync = () => {
     const snapshot = ctx.agents.snapshot();
     if (snapshot.status === "loading") return;
     const running = snapshot.running.filter((agent) => agent.type === typeKey);
+    const current = new Map(
+      running.map(({ key }) => [key, ctx.agents.relay(key)]),
+    );
+    const currentRelays = new Set(current.values());
+    for (const [relay, watch] of relays) {
+      if (currentRelays.has(relay)) {
+        for (const key of watch.observed.keys())
+          if (current.get(key) !== relay) watch.observed.delete(key);
+      } else {
+        watch.stop();
+        relays.delete(relay);
+      }
+    }
+    for (const relay of currentRelays)
+      if (relay && !relays.has(relay)) relays.set(relay, watchChannels(relay));
     runtime.sync(running);
     // Once loaded, and when the first Codex agent runs, the copy is brought
     // up to date; that is also when a first copy is downloaded.
@@ -183,6 +255,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     clearInterval(timer);
     offAgents();
     offProvider();
+    for (const watch of relays.values()) watch.stop();
+    relays.clear();
     providerController.dispose();
     runtime.dispose();
     setup.dispose();
@@ -339,23 +413,26 @@ export const apply: PluginModule["apply"] = (ctx) => {
     },
     sessions: {
       list: (key) => {
+        const relay = ctx.agents.relay(key);
+        const watch = relay && relays.get(relay);
+        const observed = watch && new Map<string, boolean>();
+        const conversations = runtime.conversations(key, observed);
+        if (watch && observed) watch.observed.set(key, observed);
         const views = new Map(
           runtime.sessions(key).map((view) => [view.key, view.status]),
         );
-        return runtime
-          .conversations(key)
-          .map(({ key, channelId, root, community, at }) => {
-            const status = views.get(key);
-            return {
-              channelId,
-              ...(community ? { community } : {}),
-              ...(root && { root }),
-              ...(at !== undefined && { at }),
-              ...(status && { status }),
-            };
-          });
+        return conversations.map(({ key, channelId, root, community, at }) => {
+          const status = views.get(key);
+          return {
+            channelId,
+            ...(community ? { community } : {}),
+            ...(root && { root }),
+            ...(at !== undefined && { at }),
+            ...(status && { status }),
+          };
+        });
       },
-      subscribe: runtime.subscribe,
+      subscribe: runtime.subscribeSessions,
     },
     tabs: [
       {

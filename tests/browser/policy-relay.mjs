@@ -351,33 +351,48 @@ export function policyRelay({
           );
         }
         if (filters.length === 2 && filters[0].kinds?.includes(39000)) {
-          // Exact channel authority lookup, distinct from sidebar preferences.
+          // Both discovery and the write preflight read metadata and membership.
           const ids = filters[0]["#d"];
           expect(Array.isArray(ids)).toBe(true);
           expect(ids.length).toBeGreaterThan(0);
           expect(ids.length).toBeLessThanOrEqual(128);
           expect(new Set(ids).size).toBe(ids.length);
-          // A chat being started reads its authority strongly.
-          const strong = filters[0].consistency
-            ? { consistency: "strong" }
-            : {};
-          expect(filters).toEqual([
-            {
-              kinds: [39000],
-              authors: [relayAuthor],
-              "#d": ids,
-              limit: ids.length + 1,
-              ...strong,
-            },
-            {
-              kinds: [39002],
-              authors: [relayAuthor],
-              "#d": ids,
-              "#p": [viewer],
-              limit: ids.length + 1,
-              ...strong,
-            },
-          ]);
+          if (!filters[1]["#p"]) {
+            // A write checks the latest metadata and roster for one channel.
+            expect(ids).toHaveLength(1);
+            expect(filters).toEqual(
+              [39000, 39002].map((kind) => ({
+                kinds: [kind],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: 1,
+                consistency: "strong",
+              })),
+            );
+          } else {
+            // Discovery scopes the roster to the viewer. Starting a chat
+            // requests the same lookup with strong consistency.
+            const strong = filters[0].consistency
+              ? { consistency: "strong" }
+              : {};
+            expect(filters).toEqual([
+              {
+                kinds: [39000],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: ids.length + 1,
+                ...strong,
+              },
+              {
+                kinds: [39002],
+                authors: [relayAuthor],
+                "#d": ids,
+                "#p": [viewer],
+                limit: ids.length + 1,
+                ...strong,
+              },
+            ]);
+          }
           const community = communityOf(url);
           for (const filter of filters)
             report.queries.push({ community, filter, at: performance.now() });

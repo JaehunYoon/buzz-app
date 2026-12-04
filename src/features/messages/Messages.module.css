@@ -951,6 +951,11 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   width: 100%;
   padding-inline: var(--space-1);
 }
+/* A channel draft can grow to half the window; thread composers share their
+   container with the replies, so they keep the editor's default cap. */
+.composer:not([data-thread]) {
+  --composer-input-max-height: max(12rem, 50vh);
+}
 .composer .composerInput [data-placeholder]::before {
   color: var(--text-metadata);
 }

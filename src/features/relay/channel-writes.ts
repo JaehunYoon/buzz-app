@@ -327,27 +327,29 @@ export function createChannelWrites(
     if (!relayAuthor) throw new Error("Channel membership is unavailable.");
     // A chat this device is starting has no roster until its create lands.
     await starts.get(id);
+    // Archive state is metadata, not roster state. Refresh both so a missed
+    // archive or unarchive notification cannot leave this preflight stale.
     const events = await reader.read(
-      [
-        {
-          kinds: [39002],
-          authors: [relayAuthor],
-          "#d": [id],
-          limit: 1,
-          consistency: "strong",
-        },
-      ],
+      [39000, 39002].map((kind) => ({
+        kinds: [kind],
+        authors: [relayAuthor],
+        "#d": [id],
+        limit: 1,
+        consistency: "strong" as const,
+      })),
       { signal, fresh: true, priority: "foreground" },
     );
     const channel =
       channels.list().channels.find((item) => item.id === id) ??
       channels.get?.(id);
     if (
-      !events.some(
-        (event) =>
-          event.kind === 39002 &&
-          event.pubkey === relayAuthor &&
-          event.tags.some(([name, value]) => name === "d" && value === id),
+      ![39000, 39002].every((kind) =>
+        events.some(
+          (event) =>
+            event.kind === kind &&
+            event.pubkey === relayAuthor &&
+            event.tags.some(([name, value]) => name === "d" && value === id),
+        ),
       ) ||
       !channel?.members ||
       channel.archived

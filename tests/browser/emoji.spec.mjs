@@ -1111,7 +1111,7 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
     await draft().fill(":broken: :nosource:");
     await expect(draft()).toContainText(":broken: :nosource:");
     await expect(draft()).not.toHaveCSS("color", "rgba(0, 0, 0, 0)");
-    const longDraft = `:party: ${"long text ".repeat(160)}`;
+    const longDraft = `:party: ${"long text ".repeat(600)}`;
     await draft().fill(longDraft);
     await expect(draft()).toHaveJSProperty("value", longDraft);
     await expect(draft()).toContainText("long text long text");
