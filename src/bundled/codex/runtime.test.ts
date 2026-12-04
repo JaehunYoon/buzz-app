@@ -15326,6 +15326,7 @@ it.each([
 
 it.each([
   ["threaded stream", false, false],
+  ["stream Huddle card subthread", false, false],
   ["threaded stream", true, false],
   ["threaded DM", false, false],
   ["threaded DM", true, false],
@@ -15339,6 +15340,15 @@ it.each([
     const d = f.delivery("finish this");
     const dm = where.endsWith("DM");
     const topLevel = where === "top-level DM";
+    const card =
+      where === "stream Huddle card subthread" ? "d".repeat(64) : undefined;
+    if (card && d.trigger.type === "mention") {
+      d.trigger.event.tags = [
+        ["h", "channel"],
+        ["e", root, "", "root"],
+        ["e", card, "", "reply"],
+      ];
+    }
     if (dm) {
       f.snapshot.session.channels.list = () => ({
         status: "ready",
@@ -15400,7 +15410,15 @@ it.each([
         expect(f.publish).toHaveBeenCalledWith(
           expect.objectContaining({
             content: "Copper orchard.",
-            tags: expect.arrayContaining([["h", "channel"]]),
+            tags: expect.arrayContaining([
+              ["h", "channel"],
+              ...(card
+                ? [
+                    ["e", root, "", "root"],
+                    ["e", card, "", "reply"],
+                  ]
+                : []),
+            ]),
           }),
         );
       await connected.close();

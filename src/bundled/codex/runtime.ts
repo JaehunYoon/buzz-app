@@ -5273,7 +5273,20 @@ export class CodexRuntime {
           isHuddleReply(reply) &&
           reply.finalDelivery !== true
         ) {
-          const published = await this.publish(reply, textReply);
+          const reference = reply.event && threadReference(reply.event);
+          // The Huddle card's subthread shares the enclosing thread's session.
+          const destination =
+            !reply.sourceRoot &&
+            reference &&
+            reference.rootId === reply.replyRoot &&
+            reference.parentId !== reference.rootId
+              ? {
+                  ...reply,
+                  sourceRoot: reference.rootId,
+                  replyRoot: reference.parentId,
+                }
+              : reply;
+          const published = await this.publish(destination, textReply);
           await this.recordHuddleMessage(
             reply,
             entry,
