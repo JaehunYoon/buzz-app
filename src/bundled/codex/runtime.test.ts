@@ -12691,6 +12691,57 @@ it.each([
   },
 );
 
+it("stops a preparing typed Huddle turn without interrupting the spoken turn", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("typed request");
+  const { config } = scoped(d, "channel");
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel", root },
+  });
+  const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+  const work = vi.fn<Delivery["workingUntil"]>();
+  const preparing = deferred<void>();
+  const core = deferred<undefined>();
+  f.core.mockImplementationOnce(() => {
+    preparing.resolve();
+    return core.promise;
+  });
+  const notify = (method: string) =>
+    f.emit({
+      method,
+      params: {
+        threadId: "thread-1",
+        turn: { id: "spoken", status: "completed" },
+      },
+    });
+  try {
+    await f.runtime.run({ ...d, config, interruptible, workingUntil: work });
+    await preparing.promise;
+    notify("turn/started");
+    await interruptible.mock.lastCall?.[0]();
+    let outcome: unknown;
+    void work.mock.lastCall?.[0].then((value) => {
+      outcome = value;
+    });
+    await vi.waitFor(() =>
+      expect(outcome).toEqual({ ok: true, stopped: true }),
+    );
+    expect(f.sent.some((wire) => wire.method === "turn/interrupt")).toBe(false);
+    core.resolve(undefined);
+    notify("turn/completed");
+    await connection.close();
+    expect(f.starts()).toHaveLength(0);
+    expect(f.publish).not.toHaveBeenCalled();
+  } finally {
+    core.resolve(undefined);
+    notify("turn/completed");
+    f.runtime.dispose();
+    await connection.close();
+  }
+});
+
 it("rejects Huddle speech before dispatching a preparing community turn", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});
   const f = fixture();
