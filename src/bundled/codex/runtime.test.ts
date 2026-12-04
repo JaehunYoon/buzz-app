@@ -12595,71 +12595,101 @@ it("starts a preparing community turn on a new app-server when Huddle speech wil
   }
 });
 
-it("keeps the Huddle connected when speech arrives before room text dispatches", async () => {
-  vi.stubGlobal("RTCPeerConnection", class {});
-  const f = fixture();
-  const d = f.delivery("typed in the Huddle conversation");
-  const { config } = scoped(d);
-  if (d.trigger.type !== "mention") throw new Error("Expected a mention");
-  d.trigger.event.tags = [["h", "channel"]];
-  const ended = vi.fn();
-  vi.spyOn(f.snapshot.session.channels, "list").mockReturnValue({
-    status: "ready",
-    channels: [{ id: "channel", name: "DM", channelType: "dm" }],
-  });
-  const connection = await join(f, d, {
-    conversation: { channelId: "channel" },
-    ended,
-    resumeOnClose: () => true,
-  });
-  const preparing = deferred<void>();
-  const core = deferred<string | null | undefined>();
-  f.core.mockImplementationOnce(() => {
-    preparing.resolve();
-    return core.promise;
-  });
-  try {
-    await f.runtime.run({ ...d, config });
-    await preparing.promise;
-    const notify = (method: string, id: string) =>
-      f.emit({
-        method,
-        params: { threadId: "thread-1", turn: { id, status: "completed" } },
-      });
-    notify("turn/started", "first-spoken");
-    expect(ended).not.toHaveBeenCalled();
-    core.resolve(undefined);
-    const reply = await f.tool(
-      "send",
-      { text: "spoken response", audience: "everyone" },
-      -1,
-      { threadId: "thread-1", turnId: "first-spoken" },
-    );
-    expect(reply?.result).toMatchObject({ success: true });
-    expect(f.starts()).toHaveLength(0);
-    notify("turn/completed", "first-spoken");
-    notify("turn/started", "second-spoken");
-    const followup = await f.tool(
-      "send",
-      { text: "continued speech", audience: "everyone" },
-      -1,
-      { threadId: "thread-1", turnId: "second-spoken" },
-    );
-    expect(followup?.result).toMatchObject({ success: true });
-    expect(f.starts()).toHaveLength(0);
-    notify("turn/completed", "second-spoken");
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    expect(inputText(f.starts()[0])).toContain(
-      "typed in the Huddle conversation",
-    );
-    await f.complete(0, "");
-    expect(ended).not.toHaveBeenCalled();
-  } finally {
-    core.resolve(undefined);
-    f.runtime.dispose();
-    await connection.close();
-  }
-});
+it.each([
+  ["community", "dm"],
+  ["community", "stream"],
+  ["channel", "stream"],
+  ["thread", "stream"],
+] as const)(
+  "keeps the Huddle connected when speech arrives before room text dispatches (%s, %s)",
+  async (sessionScope, channelType) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("typed in the Huddle conversation");
+    const { config } = scoped(d, sessionScope);
+    if (d.trigger.type !== "mention") throw new Error("Expected a mention");
+    if (channelType === "dm") d.trigger.event.tags = [["h", "channel"]];
+    const ended = vi.fn();
+    vi.spyOn(f.snapshot.session.channels, "list").mockReturnValue({
+      status: "ready",
+      channels: [{ id: "channel", name: "Conversation", channelType }],
+    });
+    const connection = await join(f, d, {
+      config,
+      conversation: {
+        channelId: "channel",
+        ...(channelType === "stream" && { root }),
+      },
+      ended,
+      resumeOnClose: () => true,
+    });
+    const preparing = deferred<void>();
+    const core = deferred<string | null | undefined>();
+    f.core.mockImplementationOnce(() => {
+      preparing.resolve();
+      return core.promise;
+    });
+    try {
+      await f.runtime.run({ ...d, config });
+      await preparing.promise;
+      const notify = (method: string, id: string) =>
+        f.emit({
+          method,
+          params: { threadId: "thread-1", turn: { id, status: "completed" } },
+        });
+      notify("turn/started", "first-spoken");
+      expect(ended).not.toHaveBeenCalled();
+      core.resolve(undefined);
+      const reply = await f.tool(
+        "send",
+        { text: "spoken response", audience: "everyone" },
+        -1,
+        { threadId: "thread-1", turnId: "first-spoken" },
+      );
+      expect(reply?.result).toMatchObject({ success: true });
+      expect(f.starts()).toHaveLength(0);
+      const final = (turnId: string, text: string) =>
+        f.emit({
+          method: "item/completed",
+          params: {
+            threadId: "thread-1",
+            turnId,
+            item: { type: "agentMessage", text, phase: "final_answer" },
+          },
+        });
+      final("first-spoken", "Spoken final");
+      notify("turn/completed", "first-spoken");
+      notify("turn/started", "second-spoken");
+      const followup = await f.tool(
+        "send",
+        { text: "continued speech", audience: "everyone" },
+        -1,
+        { threadId: "thread-1", turnId: "second-spoken" },
+      );
+      expect(followup?.result).toMatchObject({ success: true });
+      expect(f.starts()).toHaveLength(0);
+      notify("turn/completed", "second-spoken");
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      expect(inputText(f.starts()[0])).toContain(
+        "typed in the Huddle conversation",
+      );
+      final("turn-1", "Typed final");
+      notify("turn/completed", "turn-1");
+      await vi.waitFor(() =>
+        expect(
+          f.publish.mock.calls.map(
+            ([event]) => (event as { content: string }).content,
+          ),
+        ).toEqual(["spoken response", "continued speech", "Typed final"]),
+      );
+      expect(ended).not.toHaveBeenCalled();
+    } finally {
+      core.resolve(undefined);
+      f.runtime.dispose();
+      await connection.close();
+    }
+  },
+);
 
 it("rejects Huddle speech before dispatching a preparing community turn", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});

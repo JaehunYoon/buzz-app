@@ -2537,13 +2537,12 @@ export class CodexRuntime {
           // Realtime can start while room text is still preparing. Finish the
           // spoken turn before dispatching that text on the shared thread.
           const preparingText =
-            inOrigin &&
-            settings.scope === "community" &&
             active &&
             !active.finished &&
             !active.stopped &&
             !active.threadId &&
-            matchesHuddleOrigin(active.reply, channelId, root)
+            (settings.scope !== "community" ||
+              (inOrigin && matchesHuddleOrigin(active.reply, channelId, root)))
               ? active
               : undefined;
           if (
@@ -5008,8 +5007,7 @@ export class CodexRuntime {
           : loaded.updates;
       // The seat owns the subscription. The typed follower can claim its
       // native turn only once the typed request is about to be sent.
-      if (!seat || adopted !== undefined || settings.scope !== "community")
-        active.threadId = threadId;
+      if (!seat || adopted !== undefined) active.threadId = threadId;
       active.gateway = gatewayMark(request.gateway);
       notice =
         seat && request.gateway
