@@ -137,6 +137,7 @@ export function startHostedHuddleTranscript(
                     kinds: [9],
                     "#h": [destination.channelId],
                     limit: 1,
+                    consistency: "strong" as const,
                   },
                 ];
                 // The ordinary read projects optimistic outbox messages.

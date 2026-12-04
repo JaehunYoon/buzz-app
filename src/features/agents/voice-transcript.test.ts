@@ -159,3 +159,41 @@ it("cancels a buffered partial when partial transcripts are switched off and sti
     vi.useRealTimers();
   }
 });
+
+it("corrects an unconfirmed partial edit even when the final repeats the acknowledged text", async () => {
+  vi.useFakeTimers({ now: 1000 });
+  try {
+    const id = "a".repeat(64);
+    let visible = "";
+    let latest = -1;
+    const transcript = streamVoiceTranscript(
+      { channelId: "conversation" },
+      new AbortController().signal,
+      () => true,
+      async (event) => {
+        const created_at = Math.floor(Date.now() / 1000);
+        if (event.kind === 9 || created_at > latest) {
+          visible = event.content;
+          latest = event.kind === 9 ? -1 : created_at;
+        }
+        if (event.content === "Hello there")
+          throw new Error(
+            `Agent event ${"b".repeat(64)} unconfirmed; it may or may not have been accepted`,
+          );
+        return { id, created_at };
+      },
+      async () => true,
+    );
+    transcript.append("Hello");
+    await vi.advanceTimersByTimeAsync(0);
+    transcript.append(" there");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible).toBe("Hello there");
+    const done = transcript.finish("Hello");
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(done).resolves.toBe(id);
+    expect(visible).toBe("Hello");
+  } finally {
+    vi.useRealTimers();
+  }
+});

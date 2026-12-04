@@ -53,12 +53,23 @@ export function streamVoiceTranscript(
         if (!allowed()) return;
         const text = line.text;
         if (line.id) {
-          const edit = await publish({
-            kind: 40003,
-            content: text,
-            tags: [channelTag, ["e", line.id]],
-          });
-          line.editAt = edit.created_at;
+          try {
+            const edit = await publish({
+              kind: 40003,
+              content: text,
+              tags: [channelTag, ["e", line.id]],
+            });
+            line.editAt = edit.created_at;
+          } catch (error) {
+            // The relay may have accepted this edit. Write the final text at
+            // a later timestamp even if it matches the last confirmed text.
+            delete line.sent;
+            line.editAt = Math.max(
+              line.editAt ?? 0,
+              Math.floor(Date.now() / 1000),
+            );
+            throw error;
+          }
         } else {
           try {
             line.id = (await start(text)).id;

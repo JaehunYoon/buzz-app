@@ -1359,6 +1359,7 @@ export class AgentRunners {
                   kinds: [9],
                   "#h": [destination.channelId],
                   limit: 1,
+                  consistency: "strong",
                 },
               ]);
               return events.some((event) => event.id === id);
