@@ -2802,7 +2802,75 @@ it("saves nothing for a row whose relay session is disposed before its save take
   expect(h.queue.snapshot()).toEqual([]);
 });
 
-it("treats a Remove of a row still being saved as a finished send", async () => {
+it("keeps the draft of a row whose chat is retired while the roster cleanup's Remove still waits on the row", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  const id = h.enqueue({ ...dmMessage, text: "Draft to keep" });
+  const outcome = h.admission()?.then(
+    () => "queued",
+    (error: unknown) => (error instanceof Error ? error.message : error),
+  );
+  // Another holder has the row's lock, so the cleanup's Remove waits with the
+  // row still listed.
+  const rowGate = deferredVoid();
+  const holder = followUpStorage(scope).lock(id, () => rowGate.promise);
+  // Access is revoked while the save waits for the chat lock.
+  h.roster("ready", false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(h.queue.snapshot()).toHaveLength(1);
+  gate.resolve();
+  await busy;
+  // The save must not land: the cleanup is about to delete the row, and a
+  // saved row would retire the draft first.
+  await expect(outcome).resolves.toBe(
+    "This chat is no longer available for sending.",
+  );
+  rowGate.resolve();
+  await holder;
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  expect(followUpStorage(scope).load()).toEqual([]);
+});
+
+it("never loses both the row and its draft when the roster cleanup's Remove awaits the delivery receipt", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  // The receipt lookup is what the cleanup's Remove awaits for a row that
+  // reads absent.
+  const receipt = deferredVoid();
+  Object.assign(h.session, {
+    outbox: {
+      ...h.session.outbox,
+      recovery: async () => {
+        await receipt.promise;
+        return undefined;
+      },
+    },
+  });
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  const id = h.enqueue({ ...dmMessage, text: "Draft or row" });
+  const outcome = h.admission()?.then(
+    () => "queued",
+    (error: unknown) => (error instanceof Error ? error.message : error),
+  );
+  // Access is revoked while the save waits for the chat lock.
+  h.roster("ready", false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  gate.resolve();
+  await busy;
+  const submitted = await outcome;
+  receipt.resolve();
+  await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  await releasesSettled(scope);
+  // A queued submit retires the draft, so the row must outlive the cleanup;
+  // otherwise the submit has to reject and keep the draft.
+  const draftKept = submitted !== "queued";
+  expect(draftKept || followUpStorage(scope).has(id)).toBe(true);
+});
+
+it("drops a Remove of a row still being saved without saying it left elsewhere", async () => {
   const h = fixture(scope, [], false, true);
   await h.owner.ready;
   const gate = deferredVoid();
@@ -2811,6 +2879,8 @@ it("treats a Remove of a row still being saved as a finished send", async () => 
   const admission = h.admission();
   h.queue.remove(id);
   await vi.waitFor(() => expect(h.queue.snapshot()).toEqual([]));
+  // The user cancelled their own row; nothing else sent or removed it.
+  expect(h.queue.notices().get("chat")?.removals).toBeUndefined();
   gate.resolve();
   await busy;
   await expect(admission).resolves.toBeUndefined();

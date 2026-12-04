@@ -1617,8 +1617,12 @@ function createQueue(session: RelaySession) {
             // Remove ended the row. Without that record the row left another
             // way, even when it still looked queued here, and even if a
             // later click has saved the request again.
+            // A row still being admitted has no saved record, yet it was not
+            // sent or removed elsewhere: this click cancels it, so it says
+            // nothing.
             if (
               !storage.has(id) &&
+              !admitting.has(id) &&
               (handedOff || gone || !storage.honored(id))
             ) {
               // Only a row seen handed off, or with a delivery receipt, is
@@ -1850,6 +1854,11 @@ function createQueue(session: RelaySession) {
           // A session disposed while this waited (its community was left and
           // its data purged) saves nothing: the row would return in that data.
           if (disposed) throw unavailable();
+          // Access revoked while this waited: the roster cleanup's Remove may
+          // still be waiting on a receipt, so the row is still listed. Saving
+          // it would let the composer retire the draft just before cleanup
+          // deletes the row; fail instead so the draft is kept.
+          if (!chatAvailable(entry.channelId)) throw unavailable();
           // Another window may have taken the last slot since the check above.
           if (
             message.dmAgent &&
