@@ -228,6 +228,12 @@ export function readRecords(storage: AgentStore): Record<string, AgentRecord> {
   return records;
 }
 
+/** Whether this device stores a record for `key`, as against the type's
+ * defaults kept in memory until a save. */
+export function hasRecord(storage: AgentStore, key: AgentKey): boolean {
+  return storage.get(recordKey(key)) !== null || key in legacyRecords(storage);
+}
+
 function parsed(text: string | null): unknown {
   try {
     return JSON.parse(text ?? "null");

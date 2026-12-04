@@ -308,6 +308,7 @@ import {
 import { agentKey, pubkeyOf, type AgentKey } from "./membership";
 import {
   readArchiveUnchecked,
+  hasRecord,
   readRecords,
   recordKey,
   recordText,
@@ -343,9 +344,7 @@ import {
   mirrored,
   ownerSender,
   pendingSet,
-  moveAttention,
-  sameRecord,
-  type MoveSnapshot,
+  moveAttention as moveAttentionSet,
   publishChanges,
   readOnce,
   relayAttention,
@@ -2034,31 +2033,6 @@ export type Agents = {
    * device only while such a plugin is on; with none, it is off for every
    * agent. */
   controlAttention(): void;
-  /** Moves the agent's attention from this device to its community
-   * (Rollout 3): publishes each object, reads the set back and compares
-   * it. The agent switches only when they are the same; otherwise it stays
-   * on this device and the result lists what differs. It also deletes, as the
-   * owner, each object in `prune` that only the community holds or could
-   * not read: pass the `heads` of the result the owner confirmed, so nothing
-   * added or changed since is deleted. With `adopt` (the owner chose the
-   * community's), again the `heads` of the result confirmed, it publishes
-   * only objects the community lacks, then switches to the community's set
-   * as it is, which becomes the agent's attention here too: the community's
-   * versions replace this device's. It is refused while the community holds
-   * objects it can't read. A choice whose heads are not those of the last
-   * refusal is asked again. */
-  migrateAttention(
-    agent: AgentKey,
-    options?: Readonly<{
-      prune?: Readonly<Record<string, string>>;
-      adopt?: Readonly<Record<string, string>>;
-    }>,
-  ): Promise<AttentionMigration>;
-  /** Moves the agent's attention back to this device as its community holds
-   * it now, from the copy this session keeps current. Rejects while that copy
-   * is not current (not read yet, or its read reports a problem) or the
-   * community holds objects it can't read. */
-  revertAttention(agent: AgentKey): Promise<void>;
   /** Adds a tool to every agent session in the app, beside the Buzz tools.
    * The tool acts as the agent, like the rest of a trusted plugin's code
    * acts as its owner. A session lists
@@ -3146,9 +3120,9 @@ export class AgentsService extends Service implements Agents {
   >();
   /** Agents whose relay attention has shown a complete set in this session. */
   private readonly attentionLive = new Set<AgentKey>();
-  /** By agent: what its owner saw when its last move was refused, which a
-   * choice is checked against. */
-  private readonly attentionRefusals = new Map<AgentKey, MoveSnapshot>();
+  /** By agent: the binding its move to the community was last tried on,
+   * once per binding. */
+  private readonly attentionMoves = new Map<AgentKey, Binding>();
   /** By agent: the set its move wrote and read back, which its relay
    * attention runs until its own first sync. */
   private readonly attentionVerified = new Map<AgentKey, AttentionSet>();
@@ -4199,10 +4173,12 @@ export class AgentsService extends Service implements Agents {
           this.update();
           this.notify();
         }),
-        // Startup's end lets agents on Automatic follow their harness.
+        // Startup's end lets agents on Automatic follow their harness, and
+        // moves local attention to its community.
         this.ctx.pluginStatus.subscribe(() => {
           for (const identity of this.identities)
             if (!identity.deleted) this.followRecommendedHarness(identity);
+          this.moveAttention(this.state.running);
         }),
         // A new state object, so views reading `addedTabs()` render again.
         this.tabContributions.subscribe(() => {
@@ -9884,38 +9860,70 @@ export class AgentsService extends Service implements Agents {
       return mirrored(saved, shown.set);
     });
   }
-  async migrateAttention(
-    key: AgentKey,
-    options: Readonly<{
-      /** "Use this device's", confirmed on the last refusal: its heads. */
-      prune?: Readonly<Record<string, string>>;
-      /** "Use the community's", confirmed on the last refusal: its heads. */
-      adopt?: Readonly<Record<string, string>>;
-    }> = {},
-  ): Promise<AttentionMigration> {
+  /** Moves the agent's attention from this device to its community, once
+   * per binding for each agent this copy holds, after startup (NIP-AP
+   * "Turning relay storage on"). A move that stops leaves it here; it is
+   * tried again in the next session. */
+  private moveAttention(running: readonly Agent[]) {
+    if (!(this.ctx.pluginStatus.settled?.() ?? true)) return;
+    for (const agent of running) {
+      const binding = this.bindingOf(agent);
+      const { session } = binding ?? {};
+      if (
+        !binding ||
+        !session ||
+        agent.attentionStorage === "relay" ||
+        !hasRecord(this.storage, agent.key) ||
+        // Only the copy that holds the agent moves it, so two never do.
+        !runnersOf(this).runs(agent.key) ||
+        this.attentionMoves.get(agent.key) === binding ||
+        // A community that can't store attention keeps it here, quietly.
+        !session.artifactSync ||
+        (session.artifactSyncMaxEvents ?? 0) < HEAD_LIMIT ||
+        !attentionChannels(binding)
+      )
+        continue;
+      this.attentionMoves.set(agent.key, binding);
+      void this.migrateAttention(agent.key).then(
+        (result) => {
+          if (!result.migrated)
+            console.warn(
+              `Agent ${agent.key} attention stays on this device: its community's set came back different`,
+              result,
+            );
+        },
+        (error) =>
+          console.warn(
+            `Agent ${agent.key} attention stays on this device`,
+            error,
+          ),
+      );
+    }
+  }
+  /** Moves the agent's attention from this device to its community: this
+   * device's set wins over what the community holds. It publishes each
+   * object, reads the set back and compares it, and switches only when they
+   * are the same; otherwise the agent stays on this device and the result
+   * lists what differs. */
+  async migrateAttention(key: AgentKey): Promise<AttentionMigration> {
     let result: AttentionMigration | undefined;
     await this.change(key, async (stored) => {
       // Read once its turn comes: the community may have rebound meanwhile.
       const identity = this.liveMember(key);
-      // A membership with no saved record yet has its default one.
-      const saved = stored ?? (identity && this.recordOf(identity));
-      if (!saved) throw new Error("No such agent on this device");
+      if (!identity) throw new Error("No such agent on this device");
+      // With no saved record, its type's defaults would replace the
+      // community's set: there is nothing here to move.
+      const saved = stored;
+      if (!saved || !hasRecord(this.storage, key))
+        throw new Error("This agent has no attention saved on this device");
       // Already moved, for example by an earlier call this one queued behind.
-      // An agent that lost its channel since (taken out, or the channel
-      // deleted) moves again from the copy here, which the move checks
-      // against the community's set, and is added back.
-      if (
-        saved.attentionStorage === "relay" &&
-        !this.relayAttention.get(key)?.relay.lost()
-      ) {
+      if (saved.attentionStorage === "relay") {
         result = {
           migrated: true,
           different: [],
           extra: [],
           kept: [],
           skipped: [],
-          heads: {},
-          names: {},
         };
         return saved;
       }
@@ -9939,20 +9947,14 @@ export class AgentsService extends Service implements Agents {
         throw new Error(
           `This community can't store attention: its sync limit is under ${HEAD_LIMIT} records`,
         );
-      // Every choice replaces this device's unreadable records, which the
-      // owner has not seen, so they are fixed or removed first.
+      // The move writes this device's set over the community's, so a record
+      // here it can't read would replace the community's unseen: it stays
+      // until it is fixed or removed.
       const skipped = Object.keys(saved.skipped ?? {});
       if (skipped.length)
         throw new Error(
           `Fix or remove its unreadable attention first: ${skipped.join(", ")}`,
         );
-      const use = options.adopt
-        ? "community"
-        : options.prune
-          ? "device"
-          : undefined;
-      const shown = options.adopt ?? options.prune;
-      const seen = this.attentionRefusals.get(key);
       // An agent with no recorded owner has no attention channel: check
       // before the channel is made or written to.
       if (!(await channels.owns(identity.pubkey, controller.signal)))
@@ -9975,7 +9977,7 @@ export class AgentsService extends Service implements Agents {
           `The agent could not leave its attention channel for the move: ${left.error ?? "its result is unknown"}`,
         );
       // A move that stops puts back an agent it took out, as an admin if it
-      // was one, so a runtime that reads the channel keeps reading it.
+      // was one.
       const rejoin = async () => {
         if (!left.removed) return;
         const back = await channels.addMember(
@@ -9990,17 +9992,12 @@ export class AgentsService extends Service implements Agents {
             back.error,
           );
       };
-      let outcome: Awaited<ReturnType<typeof moveAttention>>;
+      let outcome: Awaited<ReturnType<typeof moveAttentionSet>>;
       try {
-        outcome = await moveAttention(
+        outcome = await moveAttentionSet(
           { read, send: ownerSender(artifacts, controller.signal) },
           () => readOnce((filter) => session.artifacts.sync(filter), channel),
           saved.attention,
-          // A choice applies only to the refusal it was made on: the one
-          // whose heads it names. Otherwise it is asked again.
-          use && seen && shown && sameRecord(shown, seen.heads)
-            ? { use, snapshot: seen }
-            : undefined,
         );
       } catch (error) {
         await rejoin();
@@ -10008,11 +10005,9 @@ export class AgentsService extends Service implements Agents {
       }
       result = { ...outcome.found, migrated: outcome.moved };
       if (!outcome.moved) {
-        this.attentionRefusals.set(key, outcome.snapshot);
         await rejoin();
         return saved;
       }
-      this.attentionRefusals.delete(key);
       // Only now, with the set written and read back, may the agent read it
       // (Turning relay storage on, step 4).
       const added = await channels.addMember(
@@ -10036,17 +10031,8 @@ export class AgentsService extends Service implements Agents {
           "The agent is not in its attention channel yet; move its attention again",
         );
       // Its runtime keeps running the set it read back until its own first
-      // sync, so nothing is held or dropped across the switch. A repair
-      // starts a new read the same way: the running one may follow a
-      // deleted channel, or none, until its backoff ends.
+      // sync, so nothing is held or dropped across the switch.
       this.attentionVerified.set(key, outcome.set);
-      const running = this.relayAttention.get(key);
-      if (running) {
-        running.relay.dispose();
-        this.relayAttention.delete(key);
-        this.attentionLive.delete(key);
-        this.attentionWritten.delete(key);
-      }
       this.attentionMoved.set(
         key,
         Object.fromEntries(
@@ -10072,39 +10058,6 @@ export class AgentsService extends Service implements Agents {
       signal,
     );
     return found.id;
-  }
-  async revertAttention(key: AgentKey) {
-    await this.change(key, async (saved) => {
-      // Its attention is on this device already: nothing to move back.
-      if (saved?.attentionStorage !== "relay") return saved as AgentRecord;
-      // `attention` mirrors the community's set while this session's read of
-      // it is live. A live set that arrived just now may not be mirrored
-      // yet, so read the set once more and keep that as the device's.
-      const relay = this.relayAttention.get(key)?.relay;
-      if (!relay)
-        throw new Error(
-          "This agent's attention is on its community; connect to read it",
-        );
-      const problem = relay.problem();
-      if (problem) throw new Error(problem);
-      if (!this.attentionLive.has(key))
-        throw new Error(
-          "Its attention is still loading from its community; try again once it has loaded",
-        );
-      const fresh = mirrored(saved, await relay.read());
-      const skipped = Object.keys(fresh.skipped ?? {});
-      if (skipped.length)
-        throw new Error(
-          `Fix or remove its unreadable attention in its community first: ${skipped.join(", ")}`,
-        );
-      // Only once it moves back, in its turn: a refused revert keeps what a
-      // move queued ahead of it just set.
-      this.attentionRefusals.delete(key);
-      this.attentionVerified.delete(key);
-      this.attentionMoved.delete(key);
-      const { attentionStorage: _, ...rest } = fresh;
-      return rest;
-    });
   }
   /** The relay head of `slug` in the agent's attention, when it is on the
    * relay: this device's own write until the live set shows it. */
@@ -11019,6 +10972,7 @@ export class AgentsService extends Service implements Agents {
     this.announce();
     runnersOf(this).catchUp(false);
     this.attend(running);
+    this.moveAttention(running);
     for (const [origin, config] of this.communityConfigs)
       void config.attach(
         running
