@@ -73,7 +73,7 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
-import { useNonmemberMentions } from "./useNonmemberMentions";
+import { useOutsideMentions } from "./useOutsideMentions";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { knownAgentPubkeys } from "../agents/known";
@@ -1466,8 +1466,15 @@ function Composer({
   const bringing = useBringAgents(session, agents, channelId, () => {
     if (permitted.current) input.current?.focus();
   });
-  const nonmembers = useNonmemberMentions(session, channelId, () => {
-    if (permitted.current) input.current?.focus();
+  const outside = useOutsideMentions({
+    session,
+    channelId,
+    channelName,
+    recipients: value.recipients,
+    sending: sending || admitting,
+    focusComposer: () => {
+      if (permitted.current) input.current?.focus();
+    },
   });
   const oldAgents = useOldAgentMentions(agents, () => {
     if (permitted.current) input.current?.focus();
@@ -2146,6 +2153,8 @@ function Composer({
     valueRef.current = next;
     updateDraft(next);
     input.current?.reset(next);
+    // A replaced draft keeps none of the outside-mention switches.
+    outside.reset();
     completion.invalidate();
     setLinkEdit(null);
     restoreSelection.current = undefined;
@@ -3664,6 +3673,10 @@ function Composer({
       ownSoloConversation &&
       !threadRootId &&
       followUpBehaviorPreference() === "queue";
+    // Agents a send added are announced with Undo once its message is out; a
+    // send that stops before handing off its message still names them.
+    let releaseAdded = () => {};
+    let handedOff = false;
     try {
       const tokens = draftTokens(captured);
       messageTokenTags(tokens);
@@ -3736,6 +3749,8 @@ function Composer({
         return;
       }
       let references: readonly string[] = [];
+      // Undo for the agents this send added, offered once the message is out.
+      let announceAdded = (_id: string, _root: string) => {};
       let recipients = capturedRecipients.map((item) => item.pubkey);
       let declinedImports: readonly string[] = [];
       if (soloConversation || ownSoloConversation) {
@@ -3810,15 +3825,18 @@ function Composer({
             references = missing.map((person) => person.pubkey);
             recipients = recipients.filter((key) => !references.includes(key));
           } else if (missing.length) {
+            // The draft carries the decision: the viewer's own agents and
+            // the people switched on join first, everyone else is a reference.
             setSending(true);
             setError(undefined);
-            const decision = await nonmembers.prepare(
+            const decision = await outside.prepare(
               missing,
               attempt.signal,
               current,
             );
-            if (decision === null) return;
-            references = decision;
+            references = decision.references;
+            announceAdded = decision.announce;
+            releaseAdded = decision.release;
             recipients = recipients.filter((key) => !references.includes(key));
           }
         }
@@ -3887,9 +3905,13 @@ function Composer({
       // The reader keeps the reply this draft is aimed at beside the draft. A
       // send that lands once this composer is gone, where its reader cannot
       // hear of it, still answers that reply.
-      const answered = () => {
+      const answered = (sent: string) => {
         if (threadKey)
           retireReplyTarget(session, scope, threadKey, replyParentId);
+        announceAdded(
+          sent,
+          threadRootId ? (sourceRootId ?? threadRootId) : sent,
+        );
       };
       // Destination and content are fixed here; a background send never retargets.
       function publishNow(
@@ -4072,6 +4094,7 @@ function Composer({
             ? { row: forwarded.row, name: forwarded.name }
             : undefined,
         );
+        handedOff = true;
         return followUpQueue(host).submit(
           {
             ...message,
@@ -4086,7 +4109,7 @@ function Composer({
               return send.publish(recovery);
             },
             onSend: (id) => {
-              answered();
+              answered(id);
               if (live.current) onSend?.(id);
             },
           },
@@ -4112,6 +4135,7 @@ function Composer({
         // Name it as the sidebar does; a thread link opens the thread.
         const listed = channels().find((channel) => channel.id === channelId);
         const name = channelText({ ...listed, name: channelName });
+        handedOff = true;
         sendInBackground(
           session,
           recoveryKey,
@@ -4128,7 +4152,7 @@ function Composer({
             // Report a synchronous publication before the new row can render.
             const result = publish(uploaded);
             const sent = typeof result === "string" ? result : await result;
-            if (sent) answered();
+            if (sent) answered(sent);
             if (sent && live.current) onSend?.(sent);
           },
           (files, preparationError) => {
@@ -4220,6 +4244,8 @@ function Composer({
         const result = publish([], true);
         if (typeof result !== "string") setSending(true);
         id = typeof result === "string" ? result : await result;
+        if (id)
+          announceAdded(id, threadRootId ? (sourceRootId ?? threadRootId) : id);
       }
       // Nothing is saved for the remembered agents: this composer shows them
       // in memory, and any composer here, on any device, seeds them from the
@@ -4290,6 +4316,7 @@ function Composer({
       if (live.current && !attempt.signal.aborted)
         setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
+      if (!handedOff) releaseAdded();
       admission.current = false;
       if (sendAttempt.current === attempt) {
         // A change saved elsewhere during an attempt that did not send is a
@@ -4466,7 +4493,6 @@ function Composer({
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
       {active && bringing.dialog}
-      {active && nonmembers.dialog}
       {active && oldAgents.dialog}
       {active && linkSharing.dialog}
       {!submission && !threadRootId && host && (
@@ -4492,6 +4518,7 @@ function Composer({
           announcementHost,
         )}
       <ComposerDockSlot dockRef={composerView ? dockRef : undefined}>
+        {active && !editing.target && !submission ? outside.strip : null}
         <form
           ref={form}
           className={styles.composer}
@@ -4756,6 +4783,7 @@ function Composer({
                 channelId={channelId}
                 extensions={extensions}
                 emoji={emojiCatalog.entries}
+                muted={editing.target || submission ? undefined : outside.muted}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {
