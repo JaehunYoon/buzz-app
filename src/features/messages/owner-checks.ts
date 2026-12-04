@@ -9,18 +9,21 @@ const MAX_ROUNDS = 4;
 type OwnerChecked = { waited: boolean; unfinished: readonly string[] };
 type Pending = { key: string; check: Promise<void> };
 
+type Keys = readonly string[] | (() => readonly string[]);
+
 function pendingChecks(
   profiles: Pick<ProfileQueries, "ownerPending">,
-  keys: readonly string[],
+  keys: Keys,
 ): Pending[] {
-  return keys.flatMap((key) => {
+  return (typeof keys === "function" ? keys() : keys).flatMap((key) => {
     const check = profiles.ownerPending?.(key);
     return check ? [{ key, check }] : [];
   });
 }
 
 /** Waits for the owner checks still running for `keys`' profile heads, and no
- * others, until none is pending: `profiles.owner` then reflects each head's
+ * others, until none is pending. A function is read again each round, so a
+ * key that comes to need a check during the wait is waited for too. Then `profiles.owner` then reflects each head's
  * proof. With none pending it answers at once, not in a promise, so a send
  * with nothing to check runs as before. `onWait` runs once, before the first
  * wait. `waited` says whether there was one. `unfinished` lists the keys
@@ -28,7 +31,7 @@ function pendingChecks(
  * checks again. Rejects with the signal's reason once it aborts. */
 export function ownerChecks(
   profiles: Pick<ProfileQueries, "ownerPending">,
-  keys: readonly string[],
+  keys: Keys,
   signal: AbortSignal,
   options: { onWait?: () => void; timeoutMs?: number } = {},
 ): OwnerChecked | Promise<OwnerChecked> {
@@ -41,7 +44,7 @@ export function ownerChecks(
 
 async function waitFor(
   profiles: Pick<ProfileQueries, "ownerPending">,
-  keys: readonly string[],
+  keys: Keys,
   signal: AbortSignal,
   timeoutMs = OWNER_CHECK_TIMEOUT_MS,
   first: Pending[],

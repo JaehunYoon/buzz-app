@@ -55,6 +55,38 @@ it("waits only for the keys asked about, and for a newer head's check after the 
   expect(new Set(asked)).toEqual(new Set(["a", "b"]));
 });
 
+it("waits for a key that comes to need a check during the wait", async () => {
+  const a = deferred();
+  const b = deferred();
+  let keys = ["a"];
+  const pending = new Map([
+    ["a", a.promise],
+    ["b", b.promise],
+  ]);
+  let settled = false;
+  const done = ownerChecks(
+    {
+      ownerPending: (key) =>
+        key === "a" && settled ? undefined : pending.get(key),
+    },
+    () => keys,
+    new AbortController().signal,
+  );
+  // While "a" is checked, "b" becomes one Send must ask about.
+  keys = ["a", "b"];
+  settled = true;
+  a.resolve();
+  let result: unknown;
+  void Promise.resolve(done).then((value) => {
+    result = value;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(result).toBeUndefined();
+  pending.delete("b");
+  b.resolve();
+  await expect(done).resolves.toEqual({ waited: true, unfinished: [] });
+});
+
 it("names the keys whose check could not finish", async () => {
   const a = deferred();
   const b = deferred();

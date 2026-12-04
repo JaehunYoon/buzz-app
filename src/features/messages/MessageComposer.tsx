@@ -4257,11 +4257,12 @@ function Composer({
               : [],
           );
         };
-        const people = unheardHere();
-        const checking = people.length
+        // Read again each round: an agent the roster turns into one that
+        // can't reply while Send waits is waited for too.
+        const checking = unheardHere().length
           ? ownerChecks(
               session.profiles,
-              people.map((person) => person.pubkey),
+              () => unheardHere().map((person) => person.pubkey),
               attempt.signal,
               {
                 onWait: () => {
@@ -4276,7 +4277,7 @@ function Composer({
           throw new Error(
             `Buzz couldn’t confirm who owns ${[
               ...new Set(
-                people
+                captured.recipients
                   .filter((person) =>
                     checked.unfinished.includes(person.pubkey),
                   )
