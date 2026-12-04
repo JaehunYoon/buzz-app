@@ -452,6 +452,12 @@ test("a click on the held Team row lands on it while the row still slides", asyn
   await heldThroughSlide(page, "5", "click");
 });
 
+test("a click after typing outside the list lands on the held Team row without a pointer move", async ({
+  page,
+}) => {
+  await heldThroughSlide(page, "5", "still");
+});
+
 test("a drag that starts on the held Team row during a slide ends the hold", async ({
   page,
 }) => {
@@ -528,7 +534,15 @@ async function heldThroughSlide(page, row, press) {
   expect(Math.abs((await top()) - box.y)).toBeLessThanOrEqual(1);
 
   // A key pressed outside the list, as in the composer, keeps the hold.
-  await page.keyboard.press("Shift");
+  if (press) {
+    // The user types in a field outside the list, as in the composer.
+    await page.evaluate(() => {
+      const field = document.createElement("textarea");
+      document.body.append(field);
+      field.focus();
+    });
+    await page.keyboard.type("a");
+  } else await page.keyboard.press("Shift");
   await settle(page);
   await expect(sidebar.locator("[data-pointer-held]")).toHaveCount(1);
   expect(await under()).toBe(row);
@@ -545,7 +559,7 @@ async function heldThroughSlide(page, row, press) {
     await page.mouse.up();
     return;
   }
-  if (press === "click") {
+  if (press === "click" || press === "still") {
     // The slide goes on between the press and the release. The click still
     // lands on the row that the press began on.
     await sidebar.evaluate((viewport) => {
@@ -560,9 +574,11 @@ async function heldThroughSlide(page, row, press) {
       );
     });
     await page.mouse.down();
-    // Team still treats a move of this length as a click.
-    await page.mouse.move(point.x, point.y + 6, { steps: 3 });
-    await expect(dragging).toHaveCount(0);
+    if (press === "click") {
+      // Team still treats a move of this length as a click.
+      await page.mouse.move(point.x, point.y + 6, { steps: 3 });
+      await expect(dragging).toHaveCount(0);
+    }
     await sidebar.evaluate((viewport) => {
       for (const moved of viewport.querySelectorAll("[data-moving]")) {
         for (const slide of moved.getAnimations()) slide.currentTime = 110;

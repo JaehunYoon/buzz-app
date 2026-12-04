@@ -107,7 +107,13 @@ function Sidebar({
     >
       {draggable ? (
         <DraggableChannel channelId={`row-${id}`} sectionKey="fixture">
-          <div style={{ height: 40 }}>Row {id}</div>
+          {/* A real row is a button, and a press moves focus to it. */}
+          <button
+            type="button"
+            style={{ display: "block", width: "100%", height: 40 }}
+          >
+            Row {id}
+          </button>
         </DraggableChannel>
       ) : (
         `Row ${id}`

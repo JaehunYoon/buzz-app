@@ -336,6 +336,9 @@ export function sidebarScrollAnchor(
         // The row can still slide before the button comes up. The click
         // must land on the row that the press began on.
         press = { x: event.clientX, y: event.clientY };
+        // The press moves focus to its row. The mouse has the list again,
+        // so that focus must not end the hold.
+        keyboard = false;
         return;
       }
       dragged();
