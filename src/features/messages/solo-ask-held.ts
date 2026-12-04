@@ -283,9 +283,7 @@ async function release(
   // chat and agent are the ones written down, not anything the plugin says.
   // The relay is read before the lock, so no window waits on it, and the
   // Outbox checks the chat again before each delivery.
-  const chat = await session.channelWrites.refreshMembership(first.held.chat, {
-    metadata: true,
-  });
+  const chat = await session.channelWrites.refreshMembership(first.held.chat);
   const blocked = soloAskBlocked(session, chat, first.held.agent);
   if (blocked) throw new Error(blocked);
   return withKeptLock(session.scope, first.draftKey, async () => {
@@ -568,9 +566,7 @@ export async function retryStrandedAsk(
   const first = find();
   if (!first) throw new Error(GONE);
   if (!first.held?.transfer) throw new Error(NOT_VERIFIED);
-  const chat = await session.channelWrites.refreshMembership(first.held.chat, {
-    metadata: true,
-  });
+  const chat = await session.channelWrites.refreshMembership(first.held.chat);
   const blocked = chat
     ? soloAskBlocked(session, chat, first.held.agent)
     : "This Solo chat is no longer available, so the question wasn’t sent.";
@@ -875,9 +871,7 @@ export async function sendStrandedAsNew(
   const early = legacySoloGate(source.gates(), source.pluginName);
   if (early) throw new Error(early);
   const named = first.held;
-  const chat = await session.channelWrites.refreshMembership(named.chat, {
-    metadata: true,
-  });
+  const chat = await session.channelWrites.refreshMembership(named.chat);
   const blocked = chat
     ? soloAskBlocked(session, chat, named.agent)
     : "This Solo chat is no longer available, so the question wasn’t sent.";

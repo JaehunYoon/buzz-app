@@ -39,6 +39,7 @@ import {
 import type {
   Agent,
   AgentHandle,
+  AgentSessions,
   AgentVoiceSeat,
   Delivery,
 } from "../../features/agents/service";
@@ -411,6 +412,44 @@ function fixture(
   // The owner's view, with no channel an own Solo chat unless a test does so.
   const soloChannels = new Set<string>();
   const huddleChannels = new Set<string>();
+  const hiddenChannels = new Set<string>();
+  const relayListeners = new Set<() => void>();
+  let lastActivityAt = 0;
+  const channelView = () => {
+    const listeners = new Set<() => void>();
+    let discoveryRevision = 0;
+    const summary = () => ({
+      id: "channel",
+      name: "test",
+      ...(lastActivityAt > 0 && { lastActivityAt }),
+      ...(huddleChannels.has("channel")
+        ? {
+            description: huddleDescription(
+              "00000000-0000-0000-0000-000000000001",
+            ),
+          }
+        : {}),
+      channelType: soloChannels.has("channel") ? "solo" : "stream",
+    });
+    return {
+      notify: (discoveryChanged = false) => {
+        if (discoveryChanged) discoveryRevision++;
+        for (const listener of listeners) listener();
+      },
+      queries: {
+        discoveryRevision: () => discoveryRevision,
+        subscribeList: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        list: () => ({
+          status: "ready",
+          channels: hiddenChannels.has("channel") ? [] : [summary()],
+        }),
+      },
+    };
+  };
+  let channels = channelView();
   const snapshot = {
     status: "ready",
     scope: scope as string | undefined,
@@ -427,25 +466,7 @@ function fixture(
       },
       read,
       agentMemories: { open: memoryOpen, read: memoryRead },
-      channels: {
-        list: () => ({
-          status: "ready",
-          channels: [
-            {
-              id: "channel",
-              name: "test",
-              ...(huddleChannels.has("channel")
-                ? {
-                    description: huddleDescription(
-                      "00000000-0000-0000-0000-000000000001",
-                    ),
-                  }
-                : {}),
-              channelType: soloChannels.has("channel") ? "solo" : "stream",
-            },
-          ],
-        }),
-      },
+      channels: channels.queries,
       channelWrites: { startingCanvas: () => undefined },
       canvas: {
         available: false,
@@ -461,7 +482,13 @@ function fixture(
       },
     },
   };
-  const relay = { snapshot: () => snapshot } as unknown as RelayData;
+  const relay = {
+    snapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      relayListeners.add(listener);
+      return () => relayListeners.delete(listener);
+    },
+  } as unknown as RelayData;
   const local = {
     get length() {
       return storage.size;
@@ -620,6 +647,7 @@ function fixture(
     runtime.run(delivery);
   let pluginDispose = () => {};
   let voicePlugin: ((seat: AgentVoiceSeat) => Promise<unknown>) | undefined;
+  let pluginSessions: AgentSessions | undefined;
   if (plugin) {
     vi.stubGlobal("localStorage", local);
     vi.stubGlobal("navigator", { platform: "MacIntel" });
@@ -641,9 +669,11 @@ function fixture(
         register: (type: {
           run: typeof runPlugin;
           voice: typeof voicePlugin;
+          sessions: AgentSessions;
         }) => {
           runPlugin = type.run;
           voicePlugin = type.voice;
+          pluginSessions = type.sessions;
         },
       },
       effect: (effect: () => () => void) => {
@@ -788,6 +818,20 @@ function fixture(
     complete,
     interrupt,
     snapshot,
+    pluginSessions,
+    hiddenChannels,
+    notifyChannels: () => channels.notify(true),
+    recordChannelActivity: () => {
+      lastActivityAt++;
+      channels.notify();
+    },
+    replaceChannelSession: () => {
+      const previous = channels;
+      channels = channelView();
+      snapshot.session = { ...snapshot.session, channels: channels.queries };
+      for (const listener of relayListeners) listener();
+      return previous.notify;
+    },
     soloChannels,
     huddleChannels,
     exits,
@@ -1366,7 +1410,7 @@ it("keeps an agent's two communities' threads apart, each under its membership's
   await f.complete(0, "HERE");
   await vi.waitFor(() => expect(f.runtime.sessions(elsewhere)).toHaveLength(1));
   const saved = (key: string) =>
-    f.storage.get(`buzz.codex.sessions.v20:${scope}:${key}`);
+    f.storage.get(`buzz.codex.sessions.v21:${scope}:${key}`);
   expect(saved(pubkey)).toBeTruthy();
   expect(saved(elsewhere)).toBeTruthy();
   expect(f.runtime.conversations(pubkey)).toHaveLength(1);
@@ -5879,6 +5923,57 @@ it.each([false, true])(
   },
 );
 
+it.each(["local", "target"])(
+  "delivers %s command notices to activity without rebuilding the session list",
+  async (location) => {
+    const guest = location === "target" ? fixture() : undefined;
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      guest && (async () => guestTarget(guest)),
+    );
+    const process = guest ?? f;
+    const acknowledged = vi.fn();
+    await f.runtime.run({ ...f.delivery("first"), acknowledged });
+    await vi.waitFor(() => expect(acknowledged).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey).at(-1)?.status).toBe("Working"),
+    );
+    const started = process.starts()[0];
+    if (!started) throw new Error("Expected started turn");
+    const threadId = (started.params as { threadId: string }).threadId;
+    const step = (command: string) =>
+      process.emit({
+        method: "item/started",
+        params: { threadId, item: { type: "commandExecution", command } },
+      });
+    const notified = vi.fn();
+    const listed = vi.fn();
+    f.runtime.subscribe(notified);
+    f.runtime.subscribeSessions(listed);
+    step("ls");
+    expect(notified).toHaveBeenCalledOnce();
+    expect(f.runtime.sessions(pubkey).at(-1)).toMatchObject({
+      status: "Working",
+      detail: "ls",
+    });
+    step("pwd");
+    expect(notified).toHaveBeenCalledTimes(2);
+    expect(f.runtime.sessions(pubkey).at(-1)?.detail).toBe("pwd");
+    // A listing shows statuses and saved conversations, not details.
+    expect(listed).not.toHaveBeenCalled();
+    await process.complete(0, "done");
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey).at(-1)?.status).not.toBe("Working"),
+    );
+    expect(listed).toHaveBeenCalled();
+  },
+);
+
 it.each([
   { outcome: "accepted", dm: false },
   { outcome: "rejected", dm: false },
@@ -6312,7 +6407,7 @@ it("lists readable saved conversations newest first from storage, and moves a st
   const channel = JSON.stringify(["channel", "channel"]);
   const elsewhere = JSON.stringify(["unlisted", root]);
   f.storage.set(
-    `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+    `buzz.codex.sessions.v21:${scope}:${pubkey}`,
     JSON.stringify({
       [channel]: { threadId: "before-timestamps", workspace: "/w" },
       [thread]: { threadId: "older", workspace: "/w", at: 1 },
@@ -6344,11 +6439,68 @@ it("lists readable saved conversations newest first from storage, and moves a st
   expect(latest?.at).toBeGreaterThan(2);
   const stored = Object.keys(
     JSON.parse(
-      f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
+      f.storage.get(`buzz.codex.sessions.v21:${scope}:${pubkey}`) ?? "{}",
     ),
   );
   expect(stored.at(-1)).toBe(latest?.key);
   await f.complete();
+});
+
+it("updates subscribed sessions for channel access changes and ignores message activity", () => {
+  const f = fixture([], undefined, true);
+  const sessions = f.pluginSessions;
+  if (!sessions) throw new Error("Expected Codex session registration");
+  f.storage.set(
+    `buzz.codex.sessions.v21:${scope}:${pubkey}`,
+    JSON.stringify({
+      [JSON.stringify(["channel", root])]: {
+        threadId: "saved",
+        workspace: "/w",
+      },
+    }),
+  );
+  const visible = [{ channelId: "channel", root }];
+  try {
+    expect(sessions.list(pubkey)).toEqual(visible);
+    const observed = vi.fn(() => sessions.list(pubkey));
+    sessions.subscribe(observed);
+    const channelList = vi.spyOn(f.snapshot.session.channels, "list");
+    const channelSummary = vi.fn(() => undefined);
+    Object.assign(f.snapshot.session.channels, { get: channelSummary });
+    f.recordChannelActivity();
+    expect(observed).not.toHaveBeenCalled();
+    expect(channelList).not.toHaveBeenCalled();
+    expect(channelSummary).not.toHaveBeenCalled();
+    f.hiddenChannels.add("channel");
+    f.notifyChannels();
+    expect(observed).toHaveReturnedWith([]);
+    observed.mockClear();
+    channelList.mockClear();
+    channelSummary.mockClear();
+    f.recordChannelActivity();
+    expect(observed).not.toHaveBeenCalled();
+    expect(channelList).not.toHaveBeenCalled();
+    expect(channelSummary).not.toHaveBeenCalled();
+    f.hiddenChannels.delete("channel");
+    f.notifyChannels();
+    expect(observed).toHaveReturnedWith(visible);
+    observed.mockClear();
+    f.hiddenChannels.add("channel");
+    f.notifyChannels();
+    expect(observed).toHaveReturnedWith([]);
+    observed.mockClear();
+    f.hiddenChannels.delete("channel");
+    const notifyOldSession = f.replaceChannelSession();
+    expect(observed).toHaveReturnedWith(visible);
+    observed.mockClear();
+    f.hiddenChannels.add("channel");
+    notifyOldSession();
+    expect(observed).not.toHaveBeenCalled();
+    f.notifyChannels();
+    expect(observed).toHaveReturnedWith([]);
+  } finally {
+    f.pluginDispose();
+  }
 });
 
 it("always offers the attention tools, on search, keeps the thread when attention goes off, and says so in the turn", async () => {
@@ -6592,7 +6744,7 @@ it("offers the tools plugins add, runs them as the agent here, and starts a new 
     1,
   );
   const saved = JSON.parse(
-    f.storage.get(`buzz.codex.sessions.v20:${scope}:${pubkey}`) ?? "{}",
+    f.storage.get(`buzz.codex.sessions.v21:${scope}:${pubkey}`) ?? "{}",
   );
   expect(Object.values(saved)).toEqual([
     expect.objectContaining({ tools: expect.any(String) }),
@@ -8759,7 +8911,7 @@ describe("voice seats", () => {
   it("ends a seat on a thread from before sections were kept once the owner changes one, and goes on in a fresh thread", async () => {
     const f = await seated({}, (f) =>
       f.storage.set(
-        `buzz.codex.sessions.v20:${scope}:${pubkey}`,
+        `buzz.codex.sessions.v21:${scope}:${pubkey}`,
         JSON.stringify({
           [JSON.stringify(["channel", "channel"])]: {
             threadId: "kept",
@@ -9375,12 +9527,19 @@ it("gives each conversation a durable target key and rotates only its New sessio
   const first = f.delivery("first");
   const otherRoot = "e".repeat(64);
   expect(await f.runtime.listConversations(pubkey)).toEqual([]);
+  let listed: string[] = [];
+  f.runtime.subscribeSessions(() => {
+    listed = f.runtime.conversations(pubkey).map((row) => row.root ?? "");
+  });
   await f.runtime.run(first);
   await vi.waitFor(() => expect(guests[0]?.starts()).toHaveLength(1));
   await f.runtime.run(f.delivery("second conversation", otherRoot));
   await vi.waitFor(() => expect(guests[1]?.starts()).toHaveLength(1));
   expect(f.runtime.conversations(pubkey).map(({ root }) => root)).toEqual(
     expect.arrayContaining([root, otherRoot]),
+  );
+  await vi.waitFor(() =>
+    expect(listed).toEqual(expect.arrayContaining([root, otherRoot])),
   );
   const calls = execution.mock.calls as unknown as [
     string,
@@ -9416,6 +9575,7 @@ it("gives each conversation a durable target key and rotates only its New sessio
     ),
   );
   await f.runtime.session(agent, { channelId: "channel", root }, "new");
+  expect(listed).toEqual([otherRoot]);
   await f.runtime.run(f.delivery("after new"));
   await vi.waitFor(() => expect(guests[2]?.starts()).toHaveLength(1));
   expect(calls[2]?.[1]).toMatchObject({ intent: "new" });
@@ -9446,7 +9606,16 @@ it("gives each conversation a durable target key and rotates only its New sessio
     undefined,
     execution,
   );
+  expect(await restored.runtime.listConversations(pubkey)).toEqual([]);
+  let restoredRoots: (string | undefined)[] = [];
+  restored.runtime.subscribeSessions(() => {
+    restoredRoots = restored.runtime
+      .conversations(pubkey)
+      .map((row) => row.root);
+  });
   for (const [key, value] of saved) restored.storage.set(key, value);
+  await restored.runtime.listConversations(pubkey);
+  expect(restoredRoots).toEqual(expect.arrayContaining([root, otherRoot]));
   await restored.runtime.run(restored.delivery("after restart"));
   await vi.waitFor(() => expect(guests[3]?.starts()).toHaveLength(1));
   expect(calls[3]?.[1]).toMatchObject({
@@ -9615,7 +9784,7 @@ it("retries a refused first turn but requires New when an accepted remote rollou
 it("resumes the durably saved thread even when the host cache has no thread", async () => {
   const conversation = JSON.stringify(["channel", root]);
   const key = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
-  const savedKey = `buzz.codex.sessions.v20:${scope}:${pubkey}:session:durable-session`;
+  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`;
   const durable = new Map([
     [key, JSON.stringify({ key: "durable-session", intent: "existing" })],
     [
@@ -9688,7 +9857,7 @@ it.each([
         JSON.stringify({ key: "durable-session", intent: "existing" }),
       ],
       [
-        `buzz.codex.sessions.v20:${scope}:${pubkey}:session:durable-session`,
+        `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`,
         JSON.stringify({
           [conversation]: { threadId: "kept", workspace: "/guest/project" },
         }),
@@ -9809,7 +9978,7 @@ it("keeps restored history when the next turn is refused after a lost first resp
     `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`,
     JSON.stringify({ key: "restored", intent: "existing" }),
   );
-  const savedKey = `buzz.codex.sessions.v20:${scope}:${pubkey}:session:restored`;
+  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:restored`;
   f.storage.set(
     savedKey,
     JSON.stringify({
@@ -10156,7 +10325,7 @@ it("keeps thread session context and defers its admission during New", async () 
 
 describe("a thread that keeps the base sections it started with", () => {
   const conversation = JSON.stringify(["channel", root]);
-  const bindings = `buzz.codex.sessions.v20:${scope}:${pubkey}`;
+  const bindings = `buzz.codex.sessions.v21:${scope}:${pubkey}`;
   const current = composeBase({ scope: "thread", place: "thread" });
   const context = (wire: Wire | undefined) =>
     Object.values(
@@ -14945,4 +15114,58 @@ it("keeps the first observation of an item batched with the native start reply",
     now.mockRestore();
     await f.runtime.dispose();
   }
+});
+
+it("lists an execution agent's conversations from one storage scan until agent storage changes", async () => {
+  const conversation = JSON.stringify(["channel", root]);
+  const pointer = `buzz.codex.sessions.execution.v1:${scope}:${pubkey}:${conversation}`;
+  const savedKey = `buzz.codex.sessions.v21:${scope}:${pubkey}:session:durable-session`;
+  const thread = (threadId: string) =>
+    JSON.stringify({
+      [conversation]: { threadId, workspace: "/guest/project" },
+    });
+  const store = fileStore(
+    new Map([
+      [pointer, JSON.stringify({ key: "durable-session", intent: "existing" })],
+      [savedKey, thread("kept")],
+    ]),
+    async () => {},
+  );
+  let scans = 0;
+  const counted = Object.freeze({
+    ...store,
+    keys: () => {
+      scans++;
+      return store.keys();
+    },
+  });
+  const guest = fixture();
+  const f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => guestTarget(guest),
+    counted,
+  );
+  const threads = () =>
+    f.runtime.conversations(pubkey).map(({ threadId }) => threadId);
+  expect(threads()).toEqual(["kept"]);
+  expect(threads()).toEqual(["kept"]);
+  expect(threads()).toEqual(["kept"]);
+  expect(scans).toBe(1);
+  await counted.set(savedKey, thread("changed"));
+  expect(threads()).toEqual(["changed"]);
+  expect(scans).toBe(2);
+  await counted.set(pointer, null);
+  expect(threads()).toEqual([]);
+  await counted.add(
+    pointer,
+    JSON.stringify({ key: "durable-session", intent: "existing" }),
+  );
+  expect(threads()).toEqual(["changed"]);
+  expect(threads()).toEqual(["changed"]);
+  expect(scans).toBe(4);
 });

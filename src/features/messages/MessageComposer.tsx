@@ -115,6 +115,7 @@ import { channelIcon } from "../channels/channel-icon";
 import { channelIconClass } from "../../shared/inline-reference";
 import { useVoiceCapture } from "./useVoiceCapture";
 import { ComposerAttachments } from "./ComposerAttachments";
+import { ComposerLinkPreviews } from "./ComposerLinkPreviews";
 import {
   attachmentDraft,
   attachmentDraftCount,
@@ -5521,6 +5522,7 @@ function Composer({
           className={styles.composer}
           data-composer-surface=""
           data-message-composer=""
+          data-thread={!!threadRootId || undefined}
           data-chat-presentation={chatPresentation || undefined}
           data-file-drag={dragging || undefined}
           data-editing={!!editing.target || undefined}
@@ -5726,6 +5728,27 @@ function Composer({
                           setError(undefined);
                       }
                 }
+              />
+            )}
+            {!editing.target && (
+              <ComposerLinkPreviews
+                text={draft}
+                current={() => valueRef.current.text}
+                registry={extensions?.linkPreviews}
+                settings={extensions?.settings}
+                onOpenLink={(url) => onOpenLink?.(url) ?? false}
+                replace={({ start, end, text }) => {
+                  const replaced = !!input.current?.insertText(
+                    text,
+                    undefined,
+                    { start, end },
+                    undefined,
+                    false,
+                  );
+                  // The removed card took focus with it.
+                  if (replaced) input.current?.focus();
+                  return replaced;
+                }}
               />
             )}
             <ComposerLinkMenu

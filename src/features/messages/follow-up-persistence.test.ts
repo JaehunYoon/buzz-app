@@ -156,13 +156,11 @@ function fixture(
   // The relay has opened the chat to everyone, which only its signed metadata
   // says: a roster read alone shows the same two people.
   let opened = false;
-  const refresh = vi.fn(
-    async (_id?: string, options?: { metadata?: boolean }) => {
-      if (opened && options?.metadata)
-        channel = { ...channel, visibility: "open" };
-      return channel;
-    },
-  );
+  // Every membership read carries the chat's signed metadata with its roster.
+  const refresh = vi.fn(async (_id?: string) => {
+    if (opened) channel = { ...channel, visibility: "open" };
+    return channel;
+  });
   const messages = createMessages(
     owner.outbox,
     viewer,

@@ -4,6 +4,15 @@ import {
   createArtifactIncrementalReader,
 } from "./artifact-incremental-reader";
 import {
+  artifactSummaryCapability,
+  createArtifactSummaryReader,
+} from "./artifact-summaries";
+import {
+  ArtifactFrameTooLarge,
+  artifactFrameLimit,
+  signArtifactWithinFrame,
+} from "./artifact-event-limits";
+import {
   verifiedProfileAuthority,
   verifiedProfileDiscovery,
 } from "./verified-profile";
@@ -510,6 +519,7 @@ export async function connectNativeTransport(
     | { sync?: { version?: unknown } }
     | undefined;
   const artifactSync = artifacts?.sync?.version === 1;
+  const artifactFrameBytes = artifactFrameLimit(info);
   const transport = await connectSignedTransport(
     nativeRelaySigner(origin),
     origin,
@@ -568,6 +578,20 @@ export async function connectNativeTransport(
   return {
     ...transport,
     observeRefusal,
+    ...(artifactSummaryCapability(info)
+      ? {
+          artifactSummaries: createArtifactSummaryReader(
+            (filter, signal, priority) =>
+              admitSignedRequest(
+                origin,
+                transport.viewer,
+                () => nativeRelayRequest(origin, "/query", [filter], signal),
+                signal,
+                priority,
+              ),
+          ),
+        }
+      : {}),
     ...(artifactIncrementalCapability(info)
       ? {
           artifactIncremental: createArtifactIncrementalReader(
@@ -667,7 +691,19 @@ export async function connectNativeTransport(
             async sign(event: EventTemplate, signal: AbortSignal) {
               if (event.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              const signed = await writer.sign(event, signal);
+              const signed = await signArtifactWithinFrame(
+                event,
+                artifactFrameBytes,
+                async (candidate) => {
+                  try {
+                    return await writer.sign(candidate, signal);
+                  } catch (error) {
+                    if (error === "Relay event is too large")
+                      throw new ArtifactFrameTooLarge();
+                    throw error;
+                  }
+                },
+              );
               if (
                 signed.kind !== ARTIFACT_KIND ||
                 signed.pubkey !== transport.viewer

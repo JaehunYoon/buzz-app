@@ -12,7 +12,13 @@ import {
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
+import { ByteLru } from "../../features/relay/budget";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
+import { MAX_MARKDOWN_LENGTH } from "../../features/relay/message-content";
+import {
+  parseGfm,
+  type MarkdownNode,
+} from "../../features/markdown/parse-cache";
 import {
   panelOpening,
   type PanelOpening,
@@ -37,7 +43,10 @@ import {
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { parseBuzzLink } from "../../features/navigation/buzz-links";
 import { useIdentityNames } from "../../features/identity-names/react";
-import { plainText } from "../../features/markdown/plain-text";
+import {
+  gfmPlainText,
+  PREVIEW_SOURCE_LIMIT,
+} from "../../features/markdown/plain-text";
 import { dmLabel } from "../inbox/dm-label";
 import { ConversationTab } from "./ConversationTab";
 import { TabSlot, useTabNodes } from "./TabHosts";
@@ -60,6 +69,82 @@ import {
   type useChannelTabState,
 } from "./useChannelTabState";
 import tabStyles from "./ChannelTabs.module.css";
+
+function threadTabLabelSource(content: string) {
+  const end = /[\uD800-\uDBFF]/.test(content.charAt(PREVIEW_SOURCE_LIMIT - 1))
+    ? PREVIEW_SOURCE_LIMIT - 1
+    : PREVIEW_SOURCE_LIMIT;
+  const prefix = content.slice(0, end);
+  if (content.length <= PREVIEW_SOURCE_LIMIT || !prefix.includes("]("))
+    return { content: prefix, truncated: content.length > end };
+
+  const bounded = content.slice(0, MAX_MARKDOWN_LENGTH);
+  const parsed = parseGfm(bounded);
+  if (parsed.tooDeep) return { content: prefix, truncated: true };
+  // Micromark omits a leading BOM from AST offsets.
+  const sourceOffset = content.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const pending: { node: MarkdownNode; formattingEnd: number }[] = [
+    { node: parsed.tree as unknown as MarkdownNode, formattingEnd: 0 },
+  ];
+  let sourceEnd: number | undefined;
+  while (pending.length) {
+    const current = pending.pop();
+    if (!current) continue;
+    const { node, formattingEnd } = current;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (
+      (node.type === "link" || node.type === "linkReference") &&
+      typeof start === "number" &&
+      typeof end === "number"
+    ) {
+      const linkStart = start + sourceOffset;
+      const linkEnd = end + sourceOffset;
+      if (
+        linkStart < PREVIEW_SOURCE_LIMIT &&
+        linkEnd > PREVIEW_SOURCE_LIMIT &&
+        linkEnd <= bounded.length
+      ) {
+        sourceEnd = Math.max(linkEnd, formattingEnd);
+        break;
+      }
+    }
+    const nextFormattingEnd =
+      (node.type === "emphasis" ||
+        node.type === "strong" ||
+        node.type === "delete") &&
+      typeof end === "number"
+        ? Math.max(formattingEnd, end + sourceOffset)
+        : formattingEnd;
+    for (let index = (node.children?.length ?? 0) - 1; index >= 0; index--) {
+      const child = node.children?.[index];
+      if (child)
+        pending.push({ node: child, formattingEnd: nextFormattingEnd });
+    }
+  }
+  return sourceEnd === undefined
+    ? { content: prefix, truncated: true }
+    : {
+        content: content.slice(0, sourceEnd),
+        truncated: sourceEnd < content.length,
+      };
+}
+
+// Long roots with an early link can miss the parse cache's entry budget;
+// reuse their generated label when either pane rerenders the tab.
+const threadTabLabelCache = new ByteLru<string>(500, 1024 * 1024);
+
+function threadTabLabelText(content: string) {
+  const cached = threadTabLabelCache.get(content);
+  if (cached !== undefined) return cached;
+  const source = threadTabLabelSource(content);
+  const text = gfmPlainText(source.content, {
+    limit: 80,
+    truncated: source.truncated,
+  });
+  threadTabLabelCache.set(content, text, 100 + content.length + text.length);
+  return text;
+}
 
 /** The content-tab families whose visits follow explicit dismissal. */
 export const historyPanel = (entry: PanelOpening) =>
@@ -824,7 +909,7 @@ export function useConversationTabs({
     const root = queries.channels
       .window(tab.channelId)
       .rows.find((row) => row.id === rootId);
-    const text = root && plainText(root.content, { limit: 80 });
+    const text = threadTabLabelText(root?.content ?? "");
     return text || (name ? `Thread · ${name}` : "Thread");
   }
   // The current conversation's own threads are already in its channel.

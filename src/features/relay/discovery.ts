@@ -109,6 +109,9 @@ export class DiscoveryState {
    * last result: catch-up repeats lookups that change nothing. Every field
    * `get` reads must be counted. */
   private changes = 0;
+  get revision() {
+    return this.changes;
+  }
   private readonly changed = () => {
     this.changes++;
   };

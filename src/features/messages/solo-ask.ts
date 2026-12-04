@@ -178,9 +178,7 @@ export function soloAskHeld(
       : "This Solo chat is no longer available, so the question wasn’t sent.";
   return {
     async hold() {
-      const chat = await session.channelWrites.refreshMembership(channelId, {
-        metadata: true,
-      });
+      const chat = await session.channelWrites.refreshMembership(channelId);
       const reason = blocked(chat);
       if (reason) throw new Error(reason);
     },
@@ -349,7 +347,7 @@ export async function refreshedSoloAskChat(
     )
       return chat;
     refreshed.add(chat.id);
-    await session.channelWrites.refreshMembership(chat.id, { metadata: true });
+    await session.channelWrites.refreshMembership(chat.id);
     signal?.throwIfAborted();
   }
 }

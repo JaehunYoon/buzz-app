@@ -304,6 +304,11 @@
   line-height: var(--text-body-sm--line-height);
   letter-spacing: var(--text-body-sm--letter-spacing);
 }
+.timestampWithPin {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+}
 .byline time {
   color: var(--text-subtle);
   font-size: var(--text-caption);
@@ -945,6 +950,11 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   min-width: 0;
   width: 100%;
   padding-inline: var(--space-1);
+}
+/* A channel draft can grow to half the window; thread composers share their
+   container with the replies, so they keep the editor's default cap. */
+.composer:not([data-thread]) {
+  --composer-input-max-height: max(12rem, 50vh);
 }
 .composer .composerInput [data-placeholder]::before {
   color: var(--text-metadata);
@@ -4665,12 +4675,16 @@ html[data-keyboard-navigation]
 }
 
 .pinnedMarker {
-  composes: sentFromThread;
-}
-.pinnedMarker > span {
   display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+  flex: none;
+  align-self: center;
+  color: var(--text-subtle);
+}
+.relayedHeader > .pinnedMarker {
+  position: relative;
+}
+.message:not([data-viewer-message]) .byline > .pinnedMarker:only-child {
+  margin-inline-start: auto;
 }
 
 /* A thread sheet's own reply box has taken the composer's place. */

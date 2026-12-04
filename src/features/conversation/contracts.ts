@@ -189,19 +189,26 @@ export type LinkPreviewProps = Readonly<{
    * link is no longer there as drawn. */
   dismiss?: (() => Promise<void>) | undefined;
 }>;
+/** What a renderer that sets `drafts` gets: `messageId` is absent while the
+ * card previews a link in the composer's draft, which no message holds yet. */
+export type DraftLinkPreviewProps = Omit<LinkPreviewProps, "messageId"> &
+  Readonly<{ messageId?: string | undefined }>;
 /** Whether a link preview renderer can draw its cards. */
 export type LinkPreviewStatus = "checking" | "ready" | "needs-setup";
 /** A card below a message for one of its links. The lowest `order` among
  * matches draws it, so a plugin can claim its own URLs ahead of the default
  * web card; a component that renders nothing leaves the link without a card.
- * Links written `<url>`, in code, or naming an attachment get no card. */
+ * Links written `<url>`, in code, or naming an attachment get no card.
+ *
+ * With `drafts`, the card also previews the link while it is still in the
+ * composer, so the author can remove it before sending. A card for a link
+ * whose winning renderer doesn't set it waits until the message is sent. */
 export type LinkPreviewRenderer = Readonly<{
   id: string;
   title: string;
   matches(url: string): boolean;
   /** Claim strength when several renderers match a URL; see `MatchOrder`. */
   order?: MatchOrder | undefined;
-  component: ComponentType<LinkPreviewProps>;
   /** Side-effect free, like a decision provider's `status()`. While it is
    * `checking` the link has no card; while it is `needs-setup` the host draws
    * a card that opens `settings`. Absent means always `ready`. Needs
@@ -211,7 +218,17 @@ export type LinkPreviewRenderer = Readonly<{
   subscribe?: ((listener: () => void) => () => void) | undefined;
   /** The id of a Settings card this plugin registers, where setup happens. */
   settings?: string | undefined;
-}>;
+}> &
+  (
+    | Readonly<{
+        drafts?: false | undefined;
+        component: ComponentType<LinkPreviewProps>;
+      }>
+    | Readonly<{
+        drafts: true;
+        component: ComponentType<DraftLinkPreviewProps>;
+      }>
+  );
 /** Presentation for a fenced code block, chosen by its info-string language.
  * The host retains the frame and copy action; failure or removal restores the code. */
 /** Renders a language-tagged fenced code block in conversations. To also reject
