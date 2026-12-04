@@ -145,9 +145,12 @@ async function askAndOffer({ context, sender, delivery, endpoints }) {
   return {
     receiver,
     restore,
-    // First chat: the relay confirms the chat. Queued: the typing lapses.
+    // First chat: the relay confirms the chat. Queued: the agent stops typing,
+    // and the question is released once its typing lapses.
     deliver: () =>
-      queue ? undefined : sender.evaluate(() => window.confirmReviewChat()),
+      queue
+        ? sender.evaluate(() => window.agentDone())
+        : sender.evaluate(() => window.confirmReviewChat()),
   };
 }
 

@@ -6978,6 +6978,39 @@ describe("a Solo question the relay refused to start a chat for", () => {
     }
   });
 
+  it("checks the draft again once the lock is granted, so a draft written while Put back waited is never replaced", async () => {
+    const restore = installWebLocks();
+    try {
+      const relay = refusing();
+      const w = await mountViewingOnlyHoney({ publish: relay.publish });
+      await w.ask("first question");
+      await waitFor(() => expect(w.h.input()).toHaveValue(""));
+      asFromAnotherPage(keptKey(w));
+      w.h.remount();
+      const putBack = await screen.findByRole("button", {
+        name: "Put back in draft",
+      });
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      fireEvent.click(putBack);
+      // Something is written in the draft while Put back waits.
+      w.h.fill("a newer draft");
+      free();
+      await lock;
+      expect(
+        await screen.findByText(/This draft has something in it/),
+      ).toBeVisible();
+      expect(w.h.input()).toHaveValue("a newer draft");
+      expect(localStorage.getItem(keptKey(w))).toContain("first question");
+    } finally {
+      restore();
+    }
+  });
+
   it("doesn't send a question that another window put back in its draft while the chat was starting", async () => {
     const start = deferred<void>();
     const w = await mountViewingOnlyHoney({

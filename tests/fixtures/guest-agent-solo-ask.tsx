@@ -544,18 +544,25 @@ if (chips) {
   );
 }
 live?.state({ status: "connected", routes: [] });
-// The agent typing in the Solo chat an earlier ask made: a question queued for
-// it (the Queue preference) waits until the typing lapses.
+// The agent typing in the Solo chat an earlier ask made, until `agentDone()`: a
+// question queued for it (the Queue preference) waits until the typing lapses.
+let typingTimer: ReturnType<typeof setInterval> | undefined;
+const typeOnce = () =>
+  live?.receive([
+    signed(agent, {
+      kind: 20002,
+      content: "",
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [["h", soloChat]],
+    }),
+  ]);
 Object.assign(window, {
-  agentTyping: () =>
-    live?.receive([
-      signed(agent, {
-        kind: 20002,
-        content: "",
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [["h", soloChat]],
-      }),
-    ]),
+  agentTyping: () => {
+    typeOnce();
+    clearInterval(typingTimer);
+    typingTimer = setInterval(typeOnce, 2_000);
+  },
+  agentDone: () => clearInterval(typingTimer),
 });
 // Someone else's agent is never the viewer's Bestie.
 if (!other && !forged) setDefaultAgent(owner.session.scope, agent.pubkey);

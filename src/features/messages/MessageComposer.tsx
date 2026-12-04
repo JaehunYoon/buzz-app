@@ -3819,8 +3819,13 @@ function Composer({
   const restoreBlocked =
     editingDisabled || conflict || storageFailed || sendPending;
   // Only into a draft with nothing in it: whatever is there is never replaced.
+  // Put back can wait on the kept-question lock: it runs this render's checks
+  // of the draft, or a later one's, once the lock is granted, never the ones
+  // from when it was pressed.
+  const latestPutBack = useRef(putBack);
+  latestPutBack.current = putBack;
   function restoreQuestion(item: KeptQuestion) {
-    takeBackHeld(item, putBack);
+    takeBackHeld(item, (current) => latestPutBack.current(current));
   }
   function putBack(item: KeptQuestion) {
     if (restoreBlocked) {
