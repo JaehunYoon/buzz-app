@@ -189,6 +189,10 @@ export function joinOffer(
   >,
   channel: ChannelSummary,
   agent: UnheardAgent,
+  /** Whether the captured draft is still the one being sent. Checked, with
+   * cancellation, right before the role change is published: a draft another
+   * window replaced or retired meanwhile must not change who can post. */
+  draftCurrent?: () => boolean,
 ): ((signal: AbortSignal) => Promise<void>) | undefined {
   if (!agent.own) return undefined;
   if (agent.reason === "not-in-channel")
@@ -217,8 +221,15 @@ export function joinOffer(
       {
         refresh: roles.refresh,
         snapshot: roles.snapshot,
-        // An abandoned send publishes nothing it hasn't already.
-        run: (id, change) => run(id, change, signal, () => !signal.aborted),
+        // An abandoned send, or one whose draft was replaced, publishes
+        // nothing it hasn't already.
+        run: (id, change) =>
+          run(
+            id,
+            change,
+            signal,
+            () => !signal.aborted && (draftCurrent?.() ?? true),
+          ),
       },
       channel.id,
       agent.pubkey,

@@ -23,7 +23,14 @@ afterEach(() => {
 
 async function channel(
   viewerRole: string,
-  { refuse = false }: { refuse?: boolean } = {},
+  {
+    refuse = false,
+    signing,
+  }: {
+    refuse?: boolean;
+    /** Runs while the role change is being signed. */
+    signing?: () => void;
+  } = {},
 ) {
   let clock = 100;
   const record = (kind: number, tags: string[][]) =>
@@ -55,8 +62,10 @@ async function channel(
         filters.some((filter) => matchesEvent(event, filter)),
       ),
     memberAdministration: {
-      sign: async (template) =>
-        finalizeEvent(template, new Uint8Array(32).fill(2)),
+      sign: async (template) => {
+        signing?.();
+        return finalizeEvent(template, new Uint8Array(32).fill(2));
+      },
       publish: async (event) => {
         if (refuse)
           throw new PublishRejected(
@@ -120,6 +129,20 @@ it("neither re-adds nor confirms an agent removed while the dialog was open", as
     "Membership or permissions changed.",
   );
   expect(published).toEqual([]);
+});
+
+it("publishes no role change once the draft it was for was replaced while it was signing", async () => {
+  let draft = true;
+  const { session, summary, published } = await channel("owner", {
+    // Another window replaces the draft while the change is being signed.
+    signing: () => {
+      draft = false;
+    },
+  });
+  const join = joinOffer(session, summary, pollen, () => draft);
+  await expect(join?.(new AbortController().signal)).rejects.toThrow();
+  expect(published).toEqual([]);
+  expect([...guestKeys(listed(session))]).toEqual([agent]);
 });
 
 it("keeps the agent Viewing only and rejects when the relay refuses", async () => {

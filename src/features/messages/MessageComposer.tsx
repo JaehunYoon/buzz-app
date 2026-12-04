@@ -4062,12 +4062,25 @@ function Composer({
             !capturedAttachments.length &&
             !captured.forward &&
             !!relaySession?.channelWrites.available;
+          // Whether the captured draft is still the one being sent: the
+          // dialog checks it, and so does the role change, right before it
+          // is published.
+          const draftCurrent = () =>
+            valueRef.current === captured &&
+            sameAttachmentSelection(
+              attachments.store.snapshot(),
+              capturedAttachments,
+            ) &&
+            // A draft another window saved meanwhile is never sent, so
+            // nothing may change who can post for it either.
+            viewRevision(scope, draftKey) === savedRevision &&
+            permitted.current;
           const join =
             single &&
             agent?.own &&
             !elsewhere &&
             (agent.reason === "viewing-only" || solo)
-              ? joinOffer(session, here, agent)
+              ? joinOffer(session, here, agent, draftCurrent)
               : undefined;
           if (solo || join) {
             setSending(true);
@@ -4078,16 +4091,7 @@ function Composer({
                 channel: here.name,
                 solo,
                 join,
-                current: () =>
-                  valueRef.current === captured &&
-                  sameAttachmentSelection(
-                    attachments.store.snapshot(),
-                    capturedAttachments,
-                  ) &&
-                  // A draft another window saved meanwhile is never sent, so
-                  // nothing may change who can post for it either.
-                  viewRevision(scope, draftKey) === savedRevision &&
-                  permitted.current,
+                current: draftCurrent,
               },
               attempt.signal,
             );
