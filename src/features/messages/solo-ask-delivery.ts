@@ -1,4 +1,9 @@
-import { clearView, viewRevision, writeView } from "../../shared/view-state";
+import {
+  clearView,
+  listScopedViews,
+  viewRevision,
+  writeView,
+} from "../../shared/view-state";
 
 /** Buzz's own record that it sent a Solo question: the evidence that lets the
  * Outbox offer Retry for a held entry. A held entry is a plugin's until Buzz
@@ -18,6 +23,10 @@ type Delivery = {
   viewer: string;
   chat: string;
   agent: string;
+  /** When it was saved (ms). Not read by anything that decides a Retry; it
+   * only tells a clean-up that a young record may belong to an entry another
+   * window has yet to save. */
+  at?: number;
 };
 
 /** Saves the record for `eventId`, read back before it is trusted. */
@@ -29,7 +38,14 @@ export function recordSoloAskDelivery(
   agent: string,
 ) {
   if (!viewer || !eventId) return false;
-  const record: Delivery = { eventId, scope, viewer, chat, agent };
+  const record: Delivery = {
+    eventId,
+    scope,
+    viewer,
+    chat,
+    agent,
+    at: Date.now(),
+  };
   return (
     writeView(scope, deliveryViewKey(eventId), record) &&
     viewRevision(scope, deliveryViewKey(eventId)) === JSON.stringify(record)
@@ -69,4 +85,25 @@ export function forgetSoloAskDelivery(scope: string, eventId: string) {
   } catch {
     // A leftover record names an event nothing holds.
   }
+}
+
+const DELIVERY_PREFIX = "solo-ask-delivery:";
+/** The records of this account's and community's sends that are saved on this
+ * device, with when each was saved (undefined for one saved before that was
+ * kept). `complete` is false when storage could not be read through. */
+export function listSoloAskDeliveries(scope: string) {
+  const { entries, complete } = listScopedViews(scope, DELIVERY_PREFIX);
+  return {
+    complete,
+    records: entries.flatMap(({ key, revision }) => {
+      let at: number | undefined;
+      try {
+        const value = (JSON.parse(revision) as { at?: unknown } | null)?.at;
+        if (typeof value === "number") at = value;
+      } catch {
+        // A record that can't be read still names an id to look at.
+      }
+      return [{ eventId: key.slice(DELIVERY_PREFIX.length), at }];
+    }),
+  };
 }

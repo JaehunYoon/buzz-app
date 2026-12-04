@@ -18,7 +18,8 @@ import {
 } from "./kept-questions";
 import type { OutgoingEvent } from "../relay/outbox";
 import { signMessageTokens } from "./message-tokens";
-import { forgetSoloAskDelivery, soloAskDelivery } from "./solo-ask-delivery";
+import { soloAskDelivery } from "./solo-ask-delivery";
+import { retireSoloAskDeliveries } from "./solo-ask-provenance";
 import {
   type AskGate,
   retrySoloAsk,
@@ -182,13 +183,17 @@ export async function settleTransfers(
       }),
     { durable: true },
   );
-  // A delivery that ended has nothing left to retry.
+  // A delivery that ended has nothing left to retry. Its record ends only
+  // when the Outbox, as its journal saved it, shows nothing that can be
+  // retried (see `retireSoloAskDeliveries`).
   if (saved)
-    for (const item of marked) {
-      const eventId = item.held?.transfer?.eventId;
-      if (eventId && outcome.get(item.id) === "leave")
-        forgetSoloAskDelivery(session.scope, eventId);
-    }
+    await retireSoloAskDeliveries(
+      session,
+      marked.flatMap((item) => {
+        const eventId = item.held?.transfer?.eventId;
+        return eventId && outcome.get(item.id) === "leave" ? [eventId] : [];
+      }),
+    );
 }
 
 /** Waits until the saved Outbox journal holds the entry made for a release,

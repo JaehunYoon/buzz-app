@@ -652,7 +652,18 @@ export function createOutbox(
           ? "seen"
           : item.delivery === "failed"
             ? "failed"
-            : "unknown",
+            : // The relay's acceptance of a Solo question is durable: a guarded,
+              // held kind 9 that the journal records as accepted comes back
+              // accepted, which offers no Retry, as it was before the reload.
+              // The record's shape is unchanged; every other entry still
+              // returns as unknown.
+              item.delivery === "accepted" &&
+                signed &&
+                item.event.kind === 9 &&
+                item.held &&
+                item.guarded
+              ? "accepted"
+              : "unknown",
       ...(item.error ? { error: clip(item.error) } : {}),
     });
   }

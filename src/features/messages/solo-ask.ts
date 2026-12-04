@@ -10,11 +10,7 @@ import { messageCopyLink } from "./message-copy";
 import type { ComposerToken } from "./composer-token";
 import type { RunPick } from "../relay/messages";
 import { signMessageTokens } from "./message-tokens";
-import {
-  forgetSoloAskDelivery,
-  recordSoloAskDelivery,
-  soloAskDelivery,
-} from "./solo-ask-delivery";
+import { recordSoloAskDelivery, soloAskDelivery } from "./solo-ask-delivery";
 import type { SoloAskHandoff } from "../conversation/contracts";
 import type { HeldQuestion } from "./kept-questions";
 import type { FollowUpMessage } from "./follow-up-storage";
@@ -740,14 +736,7 @@ export function askInSolo(
         question,
         () => discarded,
         session.lifetimeSignal,
-      )
-        .then((outcome) => {
-          // Nothing is left to retry once the relay took it or it was removed.
-          if (outcome.status === "delivered" || outcome.status === "dismissed")
-            forgetSoloAskDelivery(session.scope, question);
-          return outcome;
-        })
-        .finally(() => stop?.());
+      ).finally(() => stop?.());
   };
   // Every delivery of the question, its retries included, rechecks that the
   // chat is still private to you and the agent.

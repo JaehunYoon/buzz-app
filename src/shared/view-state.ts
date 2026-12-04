@@ -426,6 +426,45 @@ export function clearViewScope(scope: string) {
   }
 }
 
+/** Every key saved under `scope` that starts with `prefix`, with its saved
+ * text. `complete` is false when storage could not be walked to the end, so a
+ * caller that must not act on a partial answer can tell. */
+export function listScopedViews(
+  scope: string,
+  prefix: string,
+): Readonly<{
+  entries: readonly Readonly<{ key: string; revision: string }>[];
+  complete: boolean;
+}> {
+  const storagePrefix = "buzz-view.v1:";
+  const entries: { key: string; revision: string }[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const storageKey = localStorage.key(i);
+      if (!storageKey?.startsWith(storagePrefix)) continue;
+      let pair: unknown;
+      try {
+        pair = JSON.parse(storageKey.slice(storagePrefix.length));
+      } catch {
+        continue;
+      }
+      if (
+        !Array.isArray(pair) ||
+        pair.length !== 2 ||
+        pair[0] !== scope ||
+        typeof pair[1] !== "string" ||
+        !pair[1].startsWith(prefix)
+      )
+        continue;
+      const revision = localStorage.getItem(storageKey);
+      if (revision !== null) entries.push({ key: pair[1], revision });
+    }
+  } catch {
+    return { entries, complete: false };
+  }
+  return { entries, complete: true };
+}
+
 /** Forgets one key in every scope where it holds `value`, as when the thing it
  * names is deleted. */
 export function clearViewValue(key: string, value: unknown) {
