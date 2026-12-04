@@ -1239,6 +1239,10 @@ it("asks for no agent environment variables to install, use or sign in", async (
 
 it("runs distributor sign-in on the managed CLI and keeps the review credential separate", async () => {
   const f = fakeSpawn();
+  const steps = scripted({
+    "claude --version": { stdout: `${MIN_VERSION} (Claude Code)\n` },
+    review: { stdout: `${REVIEW_HOME}\n` },
+  });
   const launches: Array<{
     id: string;
     options?: HostProcessOptions | undefined;
@@ -1246,6 +1250,11 @@ it("runs distributor sign-in on the managed CLI and keeps the review credential 
   let signedIn = false;
   const spawn: Spawn = async (id, options) => {
     launches.push({ id, options });
+    if (
+      id === "review" ||
+      (id === "claude" && options?.args?.[0] === "--version")
+    )
+      return steps.spawn(id, options);
     if (options?.args?.[0] !== "auth") return f.spawn(id, options);
     const login = options.args[1] === "login";
     if (!login)

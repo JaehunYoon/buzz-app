@@ -69,8 +69,8 @@ Only a configured macOS build can save a separate review OAuth credential.
 The module submits it through `saveReviewCredential`. Buzz keeps one private
 line in `~/Library/Application Support/Buzz/claude-code-review-home/token`.
 The host passes it to the verified, contained Claude review in
-`CLAUDE_CODE_OAUTH_TOKEN`. Review credentials do not grant protected agent
-admission. You can map host errors to the feedback your UI already uses.
+`CLAUDE_CODE_OAUTH_TOKEN`. Protected agent admission depends on the account
+reported by the CLI. You can map host errors to the feedback your UI already uses.
 
 Use the V1 export for as long as your build supports it. New V1 fields have
 defaults and remain optional. A change that removes or renames a field, or
@@ -81,7 +81,7 @@ makes a new field required, needs a new version.
 Keep both build paths during rollout. Use your existing overlay for app
 revisions that lack `auth-contract.ts`. For revisions with the V1 contract,
 pass the module to the desktop build and omit the auth source and manifest
-overlays. A V1 build does not need a shell process for review credentials.
+overlays. V1 uses the native host to supply review credentials.
 Use the same app data folder and keep the review file and Claude sign-in in
 place across upgrades and rollbacks. An older build that uses the same private
 one-line review file can read credentials saved by V1, and vice versa.
