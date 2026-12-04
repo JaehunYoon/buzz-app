@@ -5274,18 +5274,24 @@ export class CodexRuntime {
           reply.finalDelivery !== true
         ) {
           const reference = reply.event && threadReference(reply.event);
-          // The Huddle card's subthread shares the enclosing thread's session.
-          const destination =
+          const destination = { ...reply };
+          if (
+            !reference &&
+            !reply.sourceRoot &&
+            reply.replyRoot === reply.event?.id
+          ) {
+            // The rootless conversation reads the DM timeline.
+            delete destination.replyRoot;
+          } else if (
             !reply.sourceRoot &&
             reference &&
             reference.rootId === reply.replyRoot &&
             reference.parentId !== reference.rootId
-              ? {
-                  ...reply,
-                  sourceRoot: reference.rootId,
-                  replyRoot: reference.parentId,
-                }
-              : reply;
+          ) {
+            // The Huddle card's subthread shares the enclosing thread's session.
+            destination.sourceRoot = reference.rootId;
+            destination.replyRoot = reference.parentId;
+          }
           const published = await this.publish(destination, textReply);
           await this.recordHuddleMessage(
             reply,

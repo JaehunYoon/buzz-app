@@ -15406,6 +15406,10 @@ it.each([
       );
       expect(f.publish).toHaveBeenCalledTimes(elsewhere ? 0 : 1);
       expect(output).not.toHaveBeenCalled();
+      if (topLevel) {
+        const event = f.publish.mock.calls[0]?.[0] as EventData | undefined;
+        expect(event?.tags.filter(([name]) => name === "e")).toEqual([]);
+      }
       if (!elsewhere)
         expect(f.publish).toHaveBeenCalledWith(
           expect.objectContaining({
