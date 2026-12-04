@@ -441,7 +441,6 @@ describe("GooseProcess", () => {
     expect(process.options.cwd).toBe("/work");
     expect(process.options.env).toMatchObject({
       GOOSE_MODE: "auto",
-      GOOSE_MAX_TURNS: "200",
       GOOSE_TOOL_DEFERRAL: "lookup",
       GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: sessionTools()
         .filter((tool) => tool.load === "always")

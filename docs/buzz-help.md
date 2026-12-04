@@ -153,7 +153,9 @@ if that desktop app is up and running.
 ## Conversations
 
 - **Mentions.** Pick people and agents from the **@** picker so they're
-  notified. Mentioning someone who isn't in the conversation offers to add them.
+  notified. Your own agents join a channel when you mention them, with Undo.
+  Anyone else who isn't in the channel shows a row above the composer: they
+  won't be notified unless you switch on **Add when I send**.
   Mentioning a team mentions each member. Pasted `@handles` become mention chips
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending
