@@ -30550,6 +30550,50 @@ describe("saved wakes", () => {
     await second.ctx.fiber.dispose();
   });
 
+  it.each([false, true])(
+    "reconciles a receipt saved while recovery marks the wake interrupted (completed %s)",
+    async (completed) => {
+      const first = await start("keyed", memoryStorage(), async (delivery) => {
+        await delivery.dispatching?.({ payload: "input" });
+        delivery.workingUntil(never());
+      });
+      void first.plugin.agents.wake(bot, wake, guard);
+      await vi.waitFor(() =>
+        expect(wakeStates(first.storage)).resolves.toEqual([
+          { occurrence: wake.occurrence, state: "dispatching" },
+        ]),
+      );
+      const { base, store, when } = gated(crashed(first.storage));
+      await first.ctx.fiber.dispose();
+      const writer = new WakeLedger(base);
+      const [saved] = await writer.load(bot);
+      if (!saved) throw new Error("Expected the saved wake");
+      const written = deferred<void>();
+      when(async (key) => {
+        if (!key.endsWith(`${saved.id}.outcome`)) return;
+        when(undefined);
+        await writer.accept(bot, saved.id);
+        if (completed) await writer.complete(bot, saved.id);
+        written.resolve();
+      });
+      const second = await start("keyed", store);
+      try {
+        await written.promise;
+        await settle();
+        expect(second.service.interruptedWakes(bot)).toEqual([]);
+        expect(
+          second.service.unfinishedWakes(bot).map((entry) => entry.id),
+        ).toEqual(completed ? [] : [saved.id]);
+        expect(
+          base.keys().some((key) => key.endsWith(`${saved.id}.left`)),
+        ).toBe(!completed);
+        expect(second.run).not.toHaveBeenCalled();
+      } finally {
+        await second.ctx.fiber.dispose();
+      }
+    },
+  );
+
   it.each(["dispatching", "accepted"] as const)(
     "recovers later prepared wakes while retrying a failed %s recovery write",
     async (state) => {

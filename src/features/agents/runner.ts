@@ -4081,8 +4081,22 @@ export class AgentRunners {
     try {
       if (state === "dispatching" || state === "prepared")
         await wakes.interrupt(runner.key, entry.id);
-      else if (state === "accepted" && !entry.left)
+      const held = wakes.entry(runner.key, entry.id);
+      if (!held || stateOf(held) !== "accepted" || held.left) return;
+      // The prior holder may have saved its receipt or finished the turn
+      // since discovery read the wake.
+      await wakes.refreshOccurrence(runner.key, entry.id);
+      const saved = wakes.entry(runner.key, entry.id);
+      if (
+        saved &&
+        stateOf(saved) === "accepted" &&
+        !saved.left &&
+        !this.inflight.has(entry.id) &&
+        this.runners.get(runner.key) === runner &&
+        this.runs(runner.key)
+      ) {
         await wakes.leave(runner.key, entry.id);
+      }
     } catch (error) {
       console.warn("A saved wake's recovery status was not saved", error);
       runner.wakeRecovery.set(entry.id, Date.now() + CATCH_UP_WAIT_MS);
