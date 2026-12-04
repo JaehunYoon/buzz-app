@@ -1,6 +1,7 @@
 import type { ProfileQueries } from "../relay/profile-directory";
 
-/** How long Send waits for agents' owner checks before it keeps the draft. */
+/** How long Send waits, in all, for agents' owner checks before it keeps the
+ * draft. */
 export const OWNER_CHECK_TIMEOUT_MS = 10_000;
 // A newer profile head brings its own check; a stream of them gives up.
 const MAX_ROUNDS = 4;
@@ -45,12 +46,20 @@ async function waitFor(
   timeoutMs = OWNER_CHECK_TIMEOUT_MS,
   first: Pending[],
 ): Promise<OwnerChecked> {
+  // One deadline for the whole wait, however many heads replace each other.
+  const deadline = Date.now() + timeoutMs;
   let pending = first;
-  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+  for (let round = 0; ; round += 1) {
     if (round) {
       signal.throwIfAborted();
       pending = pendingChecks(profiles, keys);
       if (!pending.length) return { waited: true, unfinished: [] };
+      // Only checks still running count as unfinished. Reading them may have
+      // started them, so their outcome is observed though no one waits.
+      if (round >= MAX_ROUNDS) {
+        for (const item of pending) item.check.catch(() => {});
+        return { waited: true, unfinished: pending.map((item) => item.key) };
+      }
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stop: (() => void) | undefined;
@@ -58,7 +67,10 @@ async function waitFor(
       const outcome = await Promise.race([
         Promise.allSettled(pending.map((item) => item.check)),
         new Promise<"timeout">((resolve) => {
-          timer = setTimeout(() => resolve("timeout"), timeoutMs);
+          timer = setTimeout(
+            () => resolve("timeout"),
+            Math.max(0, deadline - Date.now()),
+          );
         }),
         new Promise<"aborted">((resolve) => {
           stop = () => resolve("aborted");
@@ -81,5 +93,4 @@ async function waitFor(
       if (stop) signal.removeEventListener("abort", stop);
     }
   }
-  return { waited: true, unfinished: pending.map((item) => item.key) };
 }

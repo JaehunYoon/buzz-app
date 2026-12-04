@@ -85,6 +85,72 @@ it("gives up after the timeout, naming the keys still being checked", async () =
   await expect(done).resolves.toEqual({ waited: true, unfinished: ["a"] });
 });
 
+it("gives up on a stream of newer heads, naming only keys still being checked", async () => {
+  // Each read finds a newer head with a check that settles at once; "b"'s
+  // single check settles in the first round.
+  let bAsked = 0;
+  const profiles = {
+    ownerPending: (key: string) =>
+      key === "a" || !bAsked++ ? Promise.resolve() : undefined,
+  };
+  await expect(
+    ownerChecks(profiles, ["a", "b"], new AbortController().signal),
+  ).resolves.toEqual({ waited: true, unfinished: ["a"] });
+});
+
+it("observes a check it reads only to give up, so its failure is never unhandled", async () => {
+  let asked = 0;
+  const late = deferred();
+  // Four heads that settle, then a fifth whose check it doesn't wait for.
+  const profiles = {
+    ownerPending: () => (asked++ < 4 ? Promise.resolve() : late.promise),
+  };
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  try {
+    await expect(
+      ownerChecks(profiles, ["a"], new AbortController().signal),
+    ).resolves.toEqual({ waited: true, unfinished: ["a"] });
+    late.reject(new Error("check failed"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    process.off("unhandledRejection", unhandled);
+  }
+});
+
+it("checks once more after the last round, so a settled stream reads checked", async () => {
+  let asked = 0;
+  // Four heads in a row, then none: the fourth round's check settles.
+  const profiles = {
+    ownerPending: () => (asked++ < 4 ? Promise.resolve() : undefined),
+  };
+  await expect(
+    ownerChecks(profiles, ["a"], new AbortController().signal),
+  ).resolves.toEqual({ waited: true, unfinished: [] });
+});
+
+it("keeps one deadline across newer heads", async () => {
+  vi.useFakeTimers();
+  // The first head's check settles after 600 ms; the next never does.
+  const settled = new Promise<void>((resolve) => setTimeout(resolve, 600));
+  let asked = 0;
+  const done = ownerChecks(
+    { ownerPending: () => (asked++ ? deferred().promise : settled) },
+    ["a"],
+    new AbortController().signal,
+    { timeoutMs: 1_000 },
+  );
+  let result: unknown;
+  void Promise.resolve(done).then((value) => {
+    result = value;
+  });
+  await vi.advanceTimersByTimeAsync(999);
+  expect(result).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(result).toEqual({ waited: true, unfinished: ["a"] });
+});
+
 it("rejects with the attempt's reason once it aborts", async () => {
   const attempt = new AbortController();
   const done = ownerChecks(
