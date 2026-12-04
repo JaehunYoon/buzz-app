@@ -429,6 +429,8 @@ export interface ChannelQueries {
   readOfficial?(options?: {
     signal?: AbortSignal | undefined;
   }): Promise<OfficialChannels>;
+  /** Recheck the metadata of held read-only Official previews. */
+  refreshOfficialPreviews?(signal: AbortSignal): Promise<void>;
   /** The official channels as last read; never reads. */
   officialChannels?(): OfficialChannels;
   /** Changes when access or cache invalidates the held Official results. */

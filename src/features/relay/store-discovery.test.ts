@@ -2244,6 +2244,106 @@ it("holds the official set from bounded reads: complete replaces, a full page me
   });
 });
 
+it("refreshes held unjoined Official metadata while joined rows keep their live updates", async () => {
+  const h = setup();
+  const open = (
+    id: string,
+    name: string,
+    version: number,
+    extra: string[][] = [],
+  ) =>
+    metadata(relay, id, name, version, [
+      ["public"],
+      ["L", "buzz.community"],
+      ["l", "official", "buzz.community"],
+      ...extra,
+    ]);
+  const joined = open("joined", "Joined", 20);
+  const preview = open("preview", "Preview", 21);
+  const unmarked = open("unmarked", "Unmarked", 22);
+  h.channels.ensureList();
+  (await h.next(39002)).respond([roster(relay, "joined", [viewer.pubkey], 19)]);
+  (await h.next(39000)).respond([joined]);
+  await h.settled();
+
+  const read = h.channels.readOfficial?.();
+  (await h.next(39000)).respond([joined, preview, unmarked]);
+  (await h.next(39000)).respond([preview, unmarked]);
+  await read;
+  const held = () => h.channels.officialChannels?.().channels ?? [];
+  expect(held()).toHaveLength(3);
+
+  h.emit([open("joined", "Joined renamed", 23)]);
+  expect(held().find(({ id }) => id === "joined")?.name).toBe("Joined renamed");
+
+  const refresh = h.channels.refreshOfficialPreviews;
+  assert.exists(refresh);
+  const signal = new AbortController().signal;
+  const first = refresh(signal);
+  const exact = await h.next(39000);
+  expect(new Set(exact.filters[0]?.["#d"])).toEqual(
+    new Set(["preview", "unmarked"]),
+  );
+  exact.respond([
+    open("preview", "Preview renamed", 24),
+    metadata(relay, "unmarked", "Unmarked", 25, [["public"]]),
+  ]);
+  await first;
+  expect(held().find(({ id }) => id === "preview")).toMatchObject({
+    name: "Preview renamed",
+    readOnly: true,
+    viewerMembership: { joined: false },
+  });
+  expect(held().some(({ id }) => id === "unmarked")).toBe(false);
+
+  const second = refresh(signal);
+  const remaining = await h.next(39000);
+  expect(remaining.filters[0]?.["#d"]).toEqual(["preview"]);
+  remaining.respond([
+    open("preview", "Preview renamed", 26, [["archived", "true"]]),
+  ]);
+  await second;
+  expect(held().map(({ id }) => id)).toEqual(["joined"]);
+  expect(h.channels.list().channels.map(({ id }) => id)).toEqual(["joined"]);
+  expect(h.pending).toHaveLength(0);
+});
+
+it("restores a held Official row's membership from a complete read of the same roster", async () => {
+  const h = setup();
+  const id = "14000000-0000-4000-8000-000000000010";
+  const channel = metadata(relay, id, "Official", 20, [
+    ["public"],
+    ["L", "buzz.community"],
+    ["l", "official", "buzz.community"],
+  ]);
+  const member = roster(relay, id, [viewer.pubkey], 19);
+  h.channels.ensureList();
+  (await h.next(39002)).respond([member]);
+  (await h.next(39000)).respond([channel]);
+  await h.settled();
+
+  h.channels.refreshList?.();
+  (await h.next(39002)).respond([]);
+  await vi.waitFor(() => expect(h.channels.list().channels).toEqual([]));
+
+  const read = h.channels.readOfficial?.();
+  (await h.next(39000)).respond([channel]);
+  const exact = await h.next(39000);
+  expect(exact.filters[1]).toMatchObject({ kinds: [39002], "#d": [id] });
+  exact.respond([channel]);
+  await read;
+  const held = () => h.channels.officialChannels?.().channels[0];
+  expect(held()).toMatchObject({ viewerMembership: { joined: false } });
+
+  h.emit([member]);
+  expect(held()).toMatchObject({ viewerMembership: { joined: false } });
+  h.channels.refreshList?.();
+  (await h.next(39002)).respond([member]);
+  await vi.waitFor(() => expect(h.channels.list().channels).toHaveLength(1));
+  expect(held()).toMatchObject({ viewerMembership: { joined: true } });
+  expect(held()?.readOnly).not.toBe(true);
+});
+
 it("finds an official channel the capped directory scan never reached", async () => {
   const h = setup({ publicDirectoryPage: 2, maxPublicDirectory: 10 });
   h.channels.ensureList();

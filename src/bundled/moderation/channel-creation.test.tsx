@@ -111,6 +111,24 @@ it("revalidates a changed policy while the creation controls stay mounted", asyn
   expect(result.current.policy).toBe("members");
 });
 
+it("revalidates creation policy after the wall clock moves backwards", async () => {
+  vi.useFakeTimers();
+  readInfo
+    .mockResolvedValueOnce({ channel_creation: "maintainers" })
+    .mockResolvedValueOnce({ channel_creation: "members" })
+    .mockResolvedValueOnce({ channel_creation: "maintainers" });
+  const { result } = renderHook(() =>
+    useChannelCreation("clock-shift.example"),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(result.current.policy).toBe("maintainers");
+  vi.setSystemTime(Date.now() - 60 * 60_000);
+  await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000));
+  expect(result.current.policy).toBe("members");
+  await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000));
+  expect(result.current.policy).toBe("maintainers");
+});
+
 it("confirms an accepted setting with a read started after any older request", async () => {
   let finishOlder!: (info: Record<string, unknown>) => void;
   const older = new Promise<Record<string, unknown>>((resolve) => {

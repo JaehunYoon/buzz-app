@@ -2503,7 +2503,10 @@ export function createChannelStore(
     }
     // Only a complete viewer-scoped roster read proves absence; capped reads and live traffic never revoke by omission.
     if (complete && started) {
-      discovery.retain(complete, started);
+      const restored = discovery.retain(complete, started);
+      heldOfficialRosterChanged ||= restored.some((id) =>
+        officialSet?.ids.has(id),
+      );
       coverage = undefined;
     }
     const confirmed = list.channels.filter(
@@ -3698,6 +3701,29 @@ export function createChannelStore(
       throw new DOMException("Stale member counts", "AbortError");
     return { counts: answer, failed };
   }
+  let nextOfficialPreview = 0;
+  async function refreshOfficialPreviews(signal: AbortSignal) {
+    const generation = epoch;
+    const previews = officialChannels().channels.filter(
+      (channel) => channel.viewerMembership?.joined === false,
+    );
+    if (!previews.length) return;
+    const start = nextOfficialPreview % previews.length;
+    const count = Math.min(previews.length, OFFICIAL_CHANNEL_LIMIT);
+    const tail = previews.slice(start, start + count);
+    const ids = [...tail, ...previews.slice(0, count - tail.length)].map(
+      ({ id }) => id,
+    );
+    nextOfficialPreview = (start + count) % previews.length;
+    for (let offset = 0; offset < ids.length; offset += RESOLVE_BATCH) {
+      if (generation !== epoch) return;
+      signal.throwIfAborted();
+      await resolve(ids.slice(offset, offset + RESOLVE_BATCH), {
+        priority: "background",
+        signal,
+      });
+    }
+  }
   function officialChannels(): OfficialChannels {
     return officialSet?.generation === epoch
       ? officialSet.snapshot
@@ -4571,6 +4597,7 @@ export function createChannelStore(
     anyChannel,
     readMemberCounts,
     readOfficial,
+    refreshOfficialPreviews,
     officialChannels,
     officialGeneration: () => epoch,
     subscribeOfficial: (listener: Listener) =>

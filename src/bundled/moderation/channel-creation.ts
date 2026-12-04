@@ -44,7 +44,7 @@ function loadChannelCreation(
     !fresh &&
     entry.snapshot &&
     !entry.snapshot.error &&
-    Date.now() < entry.snapshot.nextReadAt
+    performance.now() < entry.snapshot.nextReadAt
   )
     return Promise.resolve(true);
   entry.read = readPublicRelayInfo(community, AbortSignal.timeout(12_000), {
@@ -54,7 +54,7 @@ function loadChannelCreation(
       (info) => {
         entry.snapshot = {
           value: channelCreationFromInfo(info),
-          nextReadAt: Date.now() + TTL,
+          nextReadAt: performance.now() + TTL,
         };
         return true;
       },
@@ -63,7 +63,7 @@ function loadChannelCreation(
         entry.snapshot = {
           ...(value === undefined ? {} : { value }),
           error: "Could not read who can create channels.",
-          nextReadAt: Date.now() + TTL,
+          nextReadAt: performance.now() + TTL,
         };
         return false;
       },
@@ -108,7 +108,7 @@ export function useChannelCreation(community: string | undefined) {
     if (!community || !snapshot) return;
     const timer = setTimeout(
       () => void loadChannelCreation(community),
-      Math.max(0, snapshot.nextReadAt - Date.now()),
+      Math.max(0, Math.ceil(snapshot.nextReadAt - performance.now())),
     );
     return () => clearTimeout(timer);
   }, [community, snapshot]);

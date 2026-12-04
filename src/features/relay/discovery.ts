@@ -371,7 +371,8 @@ export class DiscoveryState {
   retain(
     ids: ReadonlySet<string>,
     started: ReadonlyMap<string, RelayEvent>,
-  ): boolean {
+  ): string[] {
+    const restored: string[] = [];
     let changed = !this.complete;
     this.complete = true;
     // Keep the last signed version: an old replay cannot undo authoritative loss.
@@ -386,6 +387,7 @@ export class DiscoveryState {
         if (this.absent.delete(id)) {
           this.denied.delete(id);
           this.changedSavedChannels.add(id);
+          restored.push(id);
         }
       } else if (!this.denied.has(id)) {
         this.denied.add(id);
@@ -394,7 +396,7 @@ export class DiscoveryState {
       }
     }
     if (changed) this.accessRevision++;
-    return changed;
+    return restored;
   }
   denyAll() {
     this.accessRevision++;

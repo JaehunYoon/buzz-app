@@ -74,9 +74,9 @@ export function readPublicRelayInfo(
     return Promise.reject(error);
   }
   let entry = relayInfo.get(key);
-  if (fresh || !entry || Date.now() - entry.at >= RELAY_INFO_TTL) {
+  if (fresh || !entry || performance.now() - entry.at >= RELAY_INFO_TTL) {
     const read = fetchPublicRelayInfo(key);
-    const created = { at: Date.now(), read };
+    const created = { at: performance.now(), read };
     entry = created;
     relayInfo.set(key, created);
     read.catch(() => {
