@@ -2816,6 +2816,36 @@ it.each([
   },
 );
 
+it("refuses, with the question kept, and makes no new chat, when the chat gains a reader while the click waits on the relay", async () => {
+  const q = await oldQuestion();
+  const was = { members: q.a.chat.members, visibility: q.a.chat.visibility };
+  // Private when the click began; shared by the time the relay has answered.
+  q.relay.answer = async () => {
+    Object.assign(q.a.chat, { members: [...(q.a.chat.members ?? []), twin] });
+    return [];
+  };
+  // Where a new chat would be started, the window can sign its first message.
+  Object.assign(q.win.session.messages, {
+    sendInput: () => ({ kind: 9, content: "", tags: [] }),
+  });
+  const chats = q.a.f.channels.length;
+  const starts = q.a.f.start.mock.calls.length;
+  await expect(q.asNew()).rejects.toThrow("no longer private");
+  // No chat was made, nothing was queued or sent, and the question is kept,
+  // to ask again once the chat is private again.
+  expect(q.a.f.start).toHaveBeenCalledTimes(starts);
+  expect(q.a.f.channels).toHaveLength(chats);
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+  Object.assign(q.a.chat, was);
+  await expect(q.asNew()).resolves.toMatchObject({
+    status: "sent",
+    channelId: q.a.chat.id,
+  });
+  expect(q.win.published).toHaveLength(1);
+});
+
 it("refuses Send as a new message while a plugin's send gate can't take Solo questions, asking the relay nothing and changing nothing", async () => {
   const q = await oldQuestion();
   const before = JSON.stringify(keptAt(scope, draftKey));

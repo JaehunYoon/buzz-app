@@ -596,6 +596,10 @@ export function askInSolo(
    * that was not read may be shared. Left out, the chat is looked for here
    * from what this device holds. */
   destination?: ChannelSummary | null,
+  /** Refuse, creating and sending nothing, when `destination` is not the chat
+   * the question can go to, instead of making a new chat. For a question that
+   * belongs to one chat already. */
+  onlyThere?: boolean,
 ): {
   channelId: string;
   reused: boolean;
@@ -620,6 +624,10 @@ export function askInSolo(
         destination && found?.id === destination.id
         ? found
         : undefined;
+  if (!existing && onlyThere)
+    throw new Error(
+      "This Solo chat is no longer private to you and the agent, so the question wasn’t sent.",
+    );
   // A chat an earlier ask is still starting can still be refused, and a
   // refusal withdraws every question queued behind it; only the draft it
   // came from could take one back. So a later ask waits, its draft kept.

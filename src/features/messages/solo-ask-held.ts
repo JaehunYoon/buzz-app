@@ -937,6 +937,23 @@ export async function sendStrandedAsNew(
       // Waiting for its plugin: not Buzz's to send.
       throw new Error(NOT_VERIFIED);
     }
+    // The chat can change while the relay was asked or the lock was waited
+    // for. Read it again from the relay, with the checks made before the lock;
+    // a chat that is no longer the question's refuses it, kept. Nothing after
+    // this waits, so the chat asked for is the chat just read.
+    const chatNow = await session.channelWrites.refreshMembership(named.chat);
+    const blockedNow = chatNow
+      ? soloAskBlocked(session, chatNow, named.agent)
+      : "This Solo chat is no longer available, so the question wasn’t sent.";
+    if (blockedNow) throw new Error(blockedNow);
+    const destinationNow = await refreshedSoloAskChat(
+      session,
+      named.agent,
+      source.channelId,
+      signal,
+    );
+    if (!destinationNow || destinationNow.id !== named.chat)
+      throw new Error(NOT_PRIVATE);
     const current = find();
     if (!current?.held) throw new Error(GONE);
     const { handle: _dead, ...fields } = current.held;
@@ -1031,7 +1048,9 @@ export async function sendStrandedAsNew(
         soloGates(sendGates, session, source.pluginName),
         undefined,
         custody,
-        destination,
+        destinationNow,
+        // Never a new chat: this question belongs to the one it names.
+        true,
       );
     } catch (error) {
       // Nothing was sent. A gate that refused it no longer holds it: its
