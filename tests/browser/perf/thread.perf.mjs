@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { test, expect, repeats, timeline } from "./runner.mjs";
+import { threadHistory } from "./thread-corpus.mjs";
 import { anchor, expectAnchor, settle, virtuaIdle } from "../timeline.mjs";
 
 // Browser-only: rich content reflows while the real dock animates. The existing
@@ -194,50 +195,49 @@ for (const phase of ["open", "close", "reopen"])
         name: "Reply to thread",
         exact: true,
       });
+      // Reported, never asserted: a build may mount any part of what it loaded.
+      const mounted = () =>
+        history.evaluate((element) => ({
+          mountedRows: element.querySelectorAll("[data-message-id]").length,
+          mountedImages: element.querySelectorAll(
+            '[aria-label="Open image attachment"]',
+          ).length,
+          mountedVideos: element.querySelectorAll("video").length,
+        }));
       async function open() {
+        const asked = app.report.queries.length;
         await trigger.click();
         await expect(history).not.toHaveAttribute("data-positioning");
-        await expect(history.locator("[data-message-id]")).toHaveCount(101);
-        await expect(
-          history.getByRole("link", {
-            name: "Open image attachment",
-            exact: true,
-          }),
-        ).toHaveCount(15);
-        await expect(
-          history.getByRole("button", { name: /^View 1 reply/ }),
-        ).toHaveCount(20);
-        // Dwell observes visible replies. The thread-wide frontier stays behind
-        // the oldest reply, so reopening also pages back to the unread line.
+        // Every reply is unread and dwell reads only the visible ones, so each
+        // opening lands on the unread line above the oldest reply.
+        expect(
+          threadHistory(app, root, replies, asked).complete,
+          "the relay was asked for every page of the thread",
+        ).toBe(true);
         await expect(
           history.locator("[data-new-messages-boundary]"),
         ).toBeInViewport();
+        // Ready is what the reader sees there: an image and a video, loaded.
+        // Media further down the thread is not waited for.
         await expect
           .poll(() =>
             history.evaluate((element) => {
               const bounds = element.getBoundingClientRect();
-              return [...element.querySelectorAll("img")].every((image) => {
-                const box = image.getBoundingClientRect();
-                return (
-                  box.bottom <= bounds.top ||
-                  box.top >= bounds.bottom ||
-                  (image.complete && image.naturalWidth > 0)
-                );
-              });
+              const shown = (selector) =>
+                [...element.querySelectorAll(selector)].filter((node) => {
+                  const box = node.getBoundingClientRect();
+                  return box.bottom > bounds.top && box.top < bounds.bottom;
+                });
+              return (
+                shown('[aria-label="Open image attachment"]').length > 0 &&
+                shown("video").length > 0 &&
+                shown("img, video").every((media) =>
+                  media.tagName === "VIDEO"
+                    ? media.readyState >= 2 && media.videoWidth > 0
+                    : media.complete && media.naturalWidth > 0,
+                )
+              );
             }),
-          )
-          .toBe(true);
-        await expect
-          .poll(() =>
-            history
-              .locator("video")
-              .evaluateAll(
-                (videos) =>
-                  videos.length === 10 &&
-                  videos.every(
-                    (video) => video.readyState >= 2 && video.videoWidth > 0,
-                  ),
-              ),
           )
           .toBe(true);
         await transitions(dock);
@@ -300,7 +300,7 @@ for (const phase of ["open", "close", "reopen"])
         work: {
           phase,
           replyCount,
-          mountedRows: 101,
+          ...(phase === "close" ? await mounted() : {}),
           participants: 12,
           agentParticipants: 8,
           collapsedNestedReplies: 20,
@@ -313,7 +313,8 @@ for (const phase of ["open", "close", "reopen"])
           channelBefore,
         },
       });
-      if (phase === "close") {
+      if (phase !== "close") Object.assign(sample.work, await mounted());
+      else {
         sample.work.channelAtEnd = await channelGeometry();
         await virtuaIdle(page, channel);
         sample.work.channelAfterCheck = await channelGeometry();

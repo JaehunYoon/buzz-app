@@ -4,14 +4,15 @@ import {
   populateThread,
   THREAD_CHANNEL,
   THREAD_REPLIES,
+  threadHistory,
 } from "./thread-corpus.mjs";
 import { hoverMessage } from "../message-actions.mjs";
 import { settle } from "../timeline.mjs";
 
-// Browser-only: scrolling the thread history once every reply the strict window
-// holds is loaded. Rendering and
-// scroll cost at that scale need a real engine; frame intervals reproduce the
-// compositing stalls only in WebKit (docs/performance.md#thread-scrolling).
+// Browser-only: scrolling the thread history once the relay has served every
+// reply. Rendering and scroll cost at that scale need a real engine; frame
+// intervals reproduce the compositing stalls only in WebKit
+// (docs/performance.md#thread-scrolling).
 test.use({
   productionBroker: true,
   readState: true,
@@ -21,7 +22,6 @@ test.use({
 });
 
 const historySelector = '[aria-label="Thread messages"]';
-const topLevel = ":scope > [data-thread-rows] > ol > li[data-layout]";
 // Upward is positive in Chromium's gesture distance, negative in wheel deltas.
 const gestures = {
   "thread-scroll-fling": [[6000, 6000]],
@@ -52,27 +52,28 @@ const history = (page) =>
   page.getByRole("region", { name: "Thread messages", exact: true });
 
 // Every reply is unread, so opening pages back to the first unread reply, the
-// oldest: the whole thread is loaded once the opening is positioned.
-async function loadHistory(page, app) {
+// oldest. Loaded is the relay having been asked for that page and the reader
+// seeing the reply, whatever rows a build mounts.
+async function loaded(page, app, root) {
   const element = history(page);
   await expect(element).not.toHaveAttribute("data-positioning");
-  const expected =
-    THREAD_REPLIES - app.inboxWindow.replies.filter(isNested).length;
-  await expect(element.locator(topLevel)).toHaveCount(expected);
+  expect(
+    threadHistory(app, root).complete,
+    "the relay was asked for every page of the thread",
+  ).toBe(true);
+  await expect(
+    element.locator(`[data-message-id="${app.inboxWindow.replies[0].id}"]`),
+  ).toBeInViewport();
   await settle(page, element);
-  return expected;
 }
-const isNested = (event) =>
-  event.tags.some(([name, , , marker]) => name === "e" && marker === "root");
-// Thread pages the relay was asked for.
-const threadReads = (app) =>
-  app.report.queries.filter(({ filter }) => filter.thread_window).length;
 
 for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
   for (let i = 1; i <= repeats; i++)
     test(`${name} sample ${i}`, async ({ page, app, perf, browserName }) => {
       test.setTimeout(180_000);
-      const { ids, reply } = await openThread(page, app, perf);
+      const { root, ids, reply } = await openThread(page, app, perf);
+      const element = history(page);
+      const mountedRows = () => element.locator("[data-message-id]").count();
       if (name === "thread-scroll-open") {
         const sample = await perf.measure(THREAD_CHANNEL, {
           click:
@@ -82,16 +83,24 @@ for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
           timeoutMs: 60_000,
           work: { replies: THREAD_REPLIES },
         });
-        await loadHistory(page, app);
+        expect(
+          await element.getAttribute("data-positioning"),
+          "the measured opening had finished",
+        ).toBeNull();
+        await loaded(page, app, root);
+        sample.work.mountedRows = await mountedRows();
         await perf.save(sample);
         return;
       }
       await reply.click();
-      const element = history(page);
-      const loaded = await loadHistory(page, app);
-      await element.evaluate((node) => {
-        node.scrollTop = node.scrollHeight;
-      });
+      await loaded(page, app, root);
+      // To the latest reply, as a reader goes there.
+      await element.locator("[data-jump-to-latest]").click();
+      await expect(
+        element.locator(
+          `[data-message-id="${app.inboxWindow.replies.at(-1).id}"]`,
+        ),
+      ).toBeInViewport();
       await settle(page, element);
       // A press in the empty right gutter sets pointer modality, as clicking
       // into a conversation does; the wheel then runs mid-pane, over replies.
@@ -115,7 +124,7 @@ for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
         speed: 1000,
       });
       await settle(page, element);
-      const requestsBefore = threadReads(app);
+      const pagesBefore = threadHistory(app, root).pages;
       const before = await element.evaluate((node) => node.scrollTop);
       const sample = await perf.measure(THREAD_CHANNEL, {
         selector: historySelector,
@@ -140,7 +149,7 @@ for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
         work: {
           engine: browserName,
           gestures: gestures[name],
-          topLevelReplies: loaded,
+          replies: THREAD_REPLIES,
           scrollTopBefore: before,
         },
       });
@@ -159,16 +168,17 @@ for (const name of ["thread-scroll-open", ...Object.keys(gestures)])
       });
       Object.assign(sample.work, {
         wheels,
-        mountedRows: await element.locator("[data-message-id]").count(),
-        olderReadsDuring: threadReads(app) - requestsBefore,
+        mountedRows: await mountedRows(),
+        olderReadsDuring: threadHistory(app, root).pages - pagesBefore,
       });
       await perf.save(sample);
       expect(wheels, "real wheel input").toBeGreaterThan(0);
       expect(sample.work.olderReadsDuring, "history was already loaded").toBe(
         0,
       );
+      // By the replies passed, not by pixels: scroll offsets are a build's own.
       expect(
-        sample.metrics.scrollTopRangePx,
+        new Set(frames.flatMap((frame) => frame.rows.map(([id]) => id))).size,
         "the gestures traverse history",
-      ).toBeGreaterThan(5000);
+      ).toBeGreaterThan(10);
     });

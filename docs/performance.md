@@ -54,6 +54,11 @@ errors before trusting a number.
 A case that can't finish its work (paging stalls, or the expected messages
 never arrive) fails instead of reporting a fast time.
 
+Thread cases know history is loaded from the pages the relay was asked for and
+from the reply the reader lands on being in view, not from how many rows are in
+the DOM. A sample's `work.mountedRows` reports that count, so builds that mount
+different numbers of rows run the same case.
+
 ## Metrics
 
 | Metric | Meaning |
@@ -88,7 +93,8 @@ the two commits, collect a new baseline.
 ## Thread scrolling
 
 `thread-scroll` scrolls a 460-reply weekly-update thread from 40 authors, with
-every page loaded first. Chromium scrolls threads off the main thread, so its
+every page loaded first: the thread is unread, so opening it pages back to its
+oldest reply. Chromium scrolls threads off the main thread, so its
 frame spacing stays smooth even when compositing is slow; read its counters
 instead. `--browser webkit` shows those stalls in frame spacing, but has no
 counters, CPU throttling or real gesture timing. Neither shows trackpad momentum
