@@ -175,7 +175,7 @@ import {
 } from "./recommended";
 import { projectTemplateId, workspaceCanvas } from "../solo/workspace";
 import { relayPartition } from "../relay/partition";
-import { Receipts } from "../../bundled/bestie/updates";
+import { agentViewKey, readView, writeView } from "../../shared/view-state";
 
 /** The tag that the echo type's default watch matches. */
 const DEPLOY = ["t", "deploy"];
@@ -7516,7 +7516,9 @@ describe("an agent in several communities", () => {
     expect(service.find(bot)?.attention).toEqual({});
   });
 
-  it("forgets Bestie's update records in each community it leaves, and keeps other agents'", async () => {
+  /** A storage for the view state of agents, which this environment lacks.
+   * `refuse` decides which removals fail. */
+  const viewStorage = (refuse: (key: string) => boolean = () => false) => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", {
       get length() {
@@ -7525,33 +7527,59 @@ describe("an agent in several communities", () => {
       key: (index: number) => [...saved.keys()][index] ?? null,
       getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => void saved.set(key, value),
-      removeItem: (key: string) => void saved.delete(key),
+      removeItem: (key: string) => {
+        if (!refuse(key)) saved.delete(key);
+      },
     });
+  };
+  const noted = (scope: string, key: string) => {
+    writeView(scope, agentViewKey(key, "notes"), "kept");
+    return () => readView(scope, agentViewKey(key, "notes"), null);
+  };
+
+  it("forgets what this device keeps about it in each community it leaves, and keeps other agents'", async () => {
+    viewStorage();
     const { service, select } = await joined();
     select("https://relay.example.test");
     const here = relayPartition("https://relay.example.test", viewer);
     const there = relayPartition("https://other.example.test", viewer);
-    const record = (scope: string, key: string) => {
-      new Receipts(scope, key).hide("dream.nightly", 3, false);
-      return () => new Receipts(scope, key).hidden("dream.nightly", 3);
-    };
-    const bothHere = record(here, bot);
-    const away1 = record(there, away);
-    const others = record(there, "d".repeat(64));
+    const bothHere = noted(here, bot);
+    const away1 = noted(there, away);
+    const others = noted(there, "d".repeat(64));
+    const unowned = () => readView(there, "notes", null);
+    writeView(there, "notes", "kept");
     // Removing it from one community forgets only that one's.
     await service.leave(away);
-    expect(away1()).toBe(false);
-    expect(bothHere()).toBe(true);
+    expect(away1()).toBeNull();
+    expect(bothHere()).toBe("kept");
     // Delete, while another community is shown, leaves every membership.
     select("https://other.example.test");
     await service.join(bot);
-    record(there, away);
+    noted(there, away);
     await vi.waitFor(() => expect(service.memberships(bot)).toHaveLength(2));
     await service.remove(away);
     expect(service.memberships(bot)).toEqual([]);
-    expect(bothHere()).toBe(false);
-    expect(new Receipts(there, away).hidden("dream.nightly", 3)).toBe(false);
-    expect(others()).toBe(true);
+    expect(bothHere()).toBeNull();
+    expect(readView(there, agentViewKey(away, "notes"), null)).toBeNull();
+    expect(others()).toBe("kept");
+    expect(unowned()).toBe("kept");
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps a membership whose saved view state can't be cleared, so removing it can be tried again", async () => {
+    let refusing = true;
+    viewStorage((key) => refusing && key.includes(`agent:${away}:`));
+    const { service, select } = await joined();
+    select("https://relay.example.test");
+    const there = relayPartition("https://other.example.test", viewer);
+    const kept = noted(there, away);
+    await expect(service.leave(away)).rejects.toThrow();
+    expect(kept()).toBe("kept");
+    expect(service.memberships(bot).map((row) => row.key)).toContain(away);
+    refusing = false;
+    await service.leave(away);
+    expect(kept()).toBeNull();
+    expect(service.memberships(bot).map((row) => row.key)).not.toContain(away);
     vi.unstubAllGlobals();
   });
 

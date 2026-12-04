@@ -16,12 +16,7 @@ import {
   withWordsKept,
 } from "./features";
 import type { FeatureAgents } from "./save";
-import { readView, writeView } from "../../shared/view-state";
-import {
-  LEGACY_RECEIPTS,
-  legacyReceiptsOf,
-  receiptsKey,
-} from "./receipts-store";
+import { agentViewKey, readView, writeView } from "../../shared/view-state";
 
 /** The most an Interest's instructions can be, as Attention checks them. */
 export const INTEREST_LIMIT = 16_384;
@@ -61,8 +56,9 @@ type Stored = {
 };
 
 /** The receipts and hidden updates of one agent in one community, on this
- * device. They are kept in the community's view scope, which removing the
- * community from this device clears. Each read is from storage, so two tabs
+ * device. They are kept in the community's view scope under the agent's
+ * membership, which removing the agent or the community from this device
+ * clears, Bestie running or not. Each read is from storage, so two tabs
  * agree. */
 export class Receipts {
   readonly key: string;
@@ -70,7 +66,8 @@ export class Receipts {
     readonly scope: string,
     agent: string,
   ) {
-    this.key = receiptsKey(agent);
+    // Removing the agent from the community forgets it there too.
+    this.key = agentViewKey(agent, "bestie.updates.v1");
   }
   private read(): Stored {
     const stored = readView<Partial<Stored> | null>(this.scope, this.key, null);
@@ -149,22 +146,20 @@ export class Receipts {
       this.write({ version: 1, receipts: [], hidden: {} });
   }
   /** Saves what an earlier build kept under its own key, unless this store
-   * already holds something. Whether it can be removed. */
+   * already holds something or this device can't save it. */
   adopt(stored: unknown) {
     const old = stored as Partial<Stored> | null;
-    if (old?.version !== 1 || !Array.isArray(old.receipts)) return true;
+    if (old?.version !== 1 || !Array.isArray(old.receipts)) return;
     const current = this.read();
-    if (current.receipts.length || Object.keys(current.hidden).length)
-      return true;
+    if (current.receipts.length || Object.keys(current.hidden).length) return;
     try {
       this.write({
         version: 1,
         receipts: old.receipts,
         hidden: old.hidden ?? {},
       });
-      return true;
     } catch {
-      return false;
+      // Its Undo is lost: the copy goes below all the same.
     }
   }
   /** Forgets the feature's receipts and hidden update, as when it is turned
@@ -185,30 +180,35 @@ export class Receipts {
   }
 }
 
+/** Where builds before the view scope kept receipts:
+ * `buzz.bestie.updates.v1:<scope>:<agent>`. */
+const LEGACY_KEY = "buzz.bestie.updates.v1:";
 /** Moves receipts an earlier build kept outside the view scope into it, each
- * under its own scope and agent, so removing its community from this device
- * clears them too. Nothing of another viewer or community is dropped. */
+ * under its own scope and agent, so removing the agent or its community from
+ * this device clears them too. Only Bestie knows the old keys, so each goes
+ * even when its move can't be saved: it holds whole Interests. Another
+ * viewer's or community's move is its own. */
 export function adoptLegacyReceipts() {
   const keys: string[] = [];
   try {
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index);
-      if (key?.startsWith(LEGACY_RECEIPTS)) keys.push(key);
+      if (key?.startsWith(LEGACY_KEY)) keys.push(key);
     }
   } catch {
     return;
   }
   for (const key of keys) {
-    const legacy = legacyReceiptsOf(key);
-    if (!legacy) continue;
+    const rest = key.slice(LEGACY_KEY.length);
+    // Scopes may hold ":"; agent keys never do.
+    const at = rest.lastIndexOf(":");
     let stored: unknown = null;
     try {
       stored = JSON.parse(localStorage.getItem(key) ?? "null");
     } catch {}
-    // One that can't be moved stays where it is, and removing its
-    // community from this device removes it there.
-    if (new Receipts(legacy.scope, legacy.agent).adopt(stored))
-      localStorage.removeItem(key);
+    if (at >= 0)
+      new Receipts(rest.slice(0, at), rest.slice(at + 1)).adopt(stored);
+    localStorage.removeItem(key);
   }
 }
 

@@ -928,7 +928,6 @@ it("leave still forgets the community when a store will not clear, and logs and 
   ).toBeNull();
   expect(failures).toEqual([
     { store: "view state", error: denied },
-    { store: "Bestie update records", error: denied },
     { store: "channel setups", error: denied },
   ]);
   expect(warn).toHaveBeenCalledWith(

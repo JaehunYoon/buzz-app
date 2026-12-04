@@ -871,18 +871,14 @@ it("moves an earlier build's receipts into their own community and viewer, so le
   ).toBe(true);
 });
 
-it("keeps an earlier build's receipts where they are when this device can't save the move, and removing the community still clears them", async () => {
-  const origin = "wss://relay.example";
-  const viewer = "b".repeat(64);
-  const legacy = (who: string) =>
-    `buzz.bestie.updates.v1:${relayPartition(origin, who)}:${"a".repeat(64)}`;
+it("drops an earlier build's receipts when this device can't save the move, so no full text stays where only Bestie would look", () => {
+  const key = `buzz.bestie.updates.v1:${relayPartition("wss://relay.example", "b".repeat(64))}:${"a".repeat(64)}`;
   const old = JSON.stringify({
     version: 1,
     receipts: [],
     hidden: { [dream.id]: { version: 3 } },
   });
-  localStorage.setItem(legacy(viewer), old);
-  localStorage.setItem(legacy("c".repeat(64)), old);
+  localStorage.setItem(key, old);
   const setItem = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation(() => {
@@ -890,12 +886,13 @@ it("keeps an earlier build's receipts where they are when this device can't save
     });
   adoptLegacyReceipts();
   setItem.mockRestore();
-  expect(localStorage.getItem(legacy(viewer))).toBe(old);
-  // The full text an earlier build kept goes with its community, and only
-  // for that viewer.
-  expect(await purgeCommunityDeviceState(origin, viewer)).toEqual([]);
-  expect(localStorage.getItem(legacy(viewer))).toBeNull();
-  expect(localStorage.getItem(legacy("c".repeat(64)))).toBe(old);
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(
+    new Receipts(
+      relayPartition("wss://relay.example", "b".repeat(64)),
+      "a".repeat(64),
+    ).hidden(dream.id, 3),
+  ).toBe(false);
 });
 
 it("clears all of an agent's receipts and hidden updates in one community", () => {

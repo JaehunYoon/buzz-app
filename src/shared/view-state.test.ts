@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  agentViewKey,
+  clearAgentView,
   clearView,
   clearViewScope,
   conflictDraftKey,
@@ -271,4 +273,33 @@ it("records the write phase when a subscriber fails after storage accepts a draf
     stop();
     vi.unstubAllGlobals();
   }
+});
+
+it("forgets one agent's view state in one scope, and nothing of another agent, scope or key", () => {
+  const agent = "a".repeat(64);
+  const guest = `${agent}@other.example`;
+  writeView("one", agentViewKey(agent, "updates"), { saved: 1 });
+  writeView("one", agentViewKey(agent, "notes"), "kept");
+  writeView("one", agentViewKey(guest, "updates"), "guest");
+  writeView("one", agentViewKey("b".repeat(64), "updates"), "other agent");
+  writeView("two", agentViewKey(agent, "updates"), "other scope");
+  writeView("one", `draft:${agent}`, "unowned");
+  clearAgentView("one", agent);
+  expect(readView("one", agentViewKey(agent, "updates"), null)).toBeNull();
+  expect(readView("one", agentViewKey(agent, "notes"), null)).toBeNull();
+  expect(readView("one", agentViewKey(guest, "updates"), null)).toBe("guest");
+  expect(readView("one", agentViewKey("b".repeat(64), "updates"), null)).toBe(
+    "other agent",
+  );
+  expect(readView("two", agentViewKey(agent, "updates"), null)).toBe(
+    "other scope",
+  );
+  expect(readView("one", `draft:${agent}`, null)).toBe("unowned");
+});
+
+it("says so when an agent's view state stays", () => {
+  const agent = "a".repeat(64);
+  writeView("one", agentViewKey(agent, "updates"), "kept");
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {});
+  expect(() => clearAgentView("one", agent)).toThrow();
 });

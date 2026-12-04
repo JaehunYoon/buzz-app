@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { RelaySession } from "../relay/session";
 import { useChannelTabState } from "../../bundled/channels/useChannelTabState";
-import { readView, writeView } from "../../shared/view-state";
+import { agentViewKey, readView, writeView } from "../../shared/view-state";
 import { purgeCommunityDeviceState } from "./device-state";
 import { localCommunityNameKey } from "./names";
 import { repositoriesKey } from "./repositories";
@@ -77,6 +77,9 @@ it("forgets every store partitioned to the left community and viewer, and nothin
   localStorage.setItem(localCommunityNameKey(origin, other), "Other account");
   writeView(scope, "draft:general", "unsent");
   writeView(scope, "channel", "general");
+  // What a feature keeps about an agent goes too, whether or not it runs.
+  writeView(scope, agentViewKey("a".repeat(64), "updates"), { saved: 1 });
+  writeView(`${kept}:${viewer}`, agentViewKey("a".repeat(64), "updates"), 1);
   writeView(`${kept}:${viewer}`, "draft:general", "another community");
   writeView(`${origin}:${other}`, "draft:general", "another viewer");
   // A scope that merely extends the left one is a different partition.
@@ -105,6 +108,12 @@ it("forgets every store partitioned to the left community and viewer, and nothin
   expect(localStorage.getItem(follows(`${kept}:${viewer}`))).toBe("[]");
   expect(readView(scope, "draft:general", "")).toBe("");
   expect(readView(scope, "channel", "")).toBe("");
+  expect(readView(scope, agentViewKey("a".repeat(64), "updates"), null)).toBe(
+    null,
+  );
+  expect(
+    readView(`${kept}:${viewer}`, agentViewKey("a".repeat(64), "updates"), 0),
+  ).toBe(1);
   expect(readView(`${kept}:${viewer}`, "draft:general", "")).toBe(
     "another community",
   );
@@ -131,7 +140,6 @@ it("clears the remaining stores when one is unavailable and reports each failure
   const failures = await purgeCommunityDeviceState(origin, viewer);
   expect(failures).toEqual([
     { store: "view state", error: denied },
-    { store: "Bestie update records", error: denied },
     { store: "channel setups", error: denied },
   ]);
   expect(localStorage.getItem(reactions(scope))).toBeNull();
@@ -139,10 +147,6 @@ it("clears the remaining stores when one is unavailable and reports each failure
   // naming the store and the community it belongs to.
   expect(warn.mock.calls).toEqual([
     [`Couldn't clear view state for ${origin} on this device`, denied],
-    [
-      `Couldn't clear Bestie update records for ${origin} on this device`,
-      denied,
-    ],
     [`Couldn't clear channel setups for ${origin} on this device`, denied],
   ]);
 });

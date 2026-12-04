@@ -457,6 +457,41 @@ export function clearViewValue(key: string, value: unknown) {
   for (const scope of scopes) changed(scope, key);
 }
 
+/** A view key that belongs to one agent membership, for what a feature keeps
+ * on this device about that agent in one community. Removing the membership
+ * forgets every such key in its scope (`clearAgentView`), and removing the
+ * community forgets the whole scope, whether or not the feature that wrote
+ * it still runs. Agent keys hold no ":". */
+export const agentViewKey = (agent: string, name: string) =>
+  `agent:${agent}:${name}`;
+
+/** Forgets every key `agentViewKey` made for `agent` in `scope`, as when that
+ * membership is removed, and throws if one stays. */
+export function clearAgentView(scope: string, agent: string) {
+  // Where there is no storage, nothing was saved.
+  if (typeof localStorage === "undefined") return;
+  const prefix = agentViewKey(agent, "");
+  const keys: string[] = [];
+  for (let index = 0; index < localStorage.length; index++) {
+    const storageKey = localStorage.key(index);
+    if (!storageKey?.startsWith("buzz-view.v1:")) continue;
+    let pair: unknown;
+    try {
+      pair = JSON.parse(storageKey.slice("buzz-view.v1:".length));
+    } catch {
+      continue;
+    }
+    if (
+      Array.isArray(pair) &&
+      pair[0] === scope &&
+      typeof pair[1] === "string" &&
+      pair[1].startsWith(prefix)
+    )
+      keys.push(pair[1]);
+  }
+  if (keys.length) clearView(scope, ...keys);
+}
+
 /** Recovery callers must confirm cleanup before retiring their durable operation. */
 export function clearView(scope: string, ...keys: string[]) {
   const removed: RemovedView[] = [];
