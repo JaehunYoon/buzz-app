@@ -383,7 +383,13 @@ async function addOneMember(
     check();
     intent.confirmed = true;
   };
-  if (pending?.guarded && !channel()?.members?.includes(pubkey))
+  // A caller with its own live condition retries its own invitation: the
+  // condition is checked again right before it publishes.
+  if (
+    pending?.guarded &&
+    !intent.admit &&
+    !channel()?.members?.includes(pubkey)
+  )
     throw new Error(
       "Retry this invitation from the agent’s profile so its eligibility can be checked.",
     );
@@ -513,11 +519,35 @@ async function addOneMember(
   if (expired)
     throw new Error("This addition expired. Add them again to send a new one.");
 
+  // The caller's condition, held by the Outbox through signing and every
+  // delivery attempt: an abandoned or replaced draft publishes nothing, even
+  // when it changes after the last check above. Without one, as before, the
+  // invitation is the person's own explicit request.
+  const admit = intent.admit;
+  let refusal: unknown;
+  const active = admit
+    ? () => {
+        try {
+          signal.throwIfAborted();
+          admit();
+          return true;
+        } catch (error) {
+          refusal ??= error;
+          return false;
+        }
+      }
+    : undefined;
   const send = () => {
     check();
-    const id = pending?.event.id ?? outbox.send(invitation(), recovery);
-    if (pending?.delivery === "failed" || pending?.delivery === "unknown")
-      outbox.retry(id);
+    const id =
+      pending?.event.id ??
+      (active
+        ? outbox.send(invitation(), recovery, active)
+        : outbox.send(invitation(), recovery));
+    if (pending?.delivery === "failed" || pending?.delivery === "unknown") {
+      if (active) outbox.retry(id, active);
+      else outbox.retry(id);
+    }
     return id;
   };
   const resume = async () => {
@@ -534,23 +564,30 @@ async function addOneMember(
     });
     return id;
   };
-  const id =
-    intent.batchReceipt === undefined
-      ? await resume()
-      : await withMigrationBatch(
-          outbox,
-          sharedJournal,
-          intent.batchReceipt,
-          intent.migration,
-          channelId,
-          [pubkey],
-          () => {
-            if (channel()?.members?.includes(pubkey))
-              throw new Error("Membership changed during retry. Try again.");
-            return resume();
-          },
-        );
-  return confirmAddition(id);
+  try {
+    const id =
+      intent.batchReceipt === undefined
+        ? await resume()
+        : await withMigrationBatch(
+            outbox,
+            sharedJournal,
+            intent.batchReceipt,
+            intent.migration,
+            channelId,
+            [pubkey],
+            () => {
+              if (channel()?.members?.includes(pubkey))
+                throw new Error("Membership changed during retry. Try again.");
+              return resume();
+            },
+          );
+    return await confirmAddition(id);
+  } catch (error) {
+    // The Outbox reports a publish it was told not to make only as a failed
+    // delivery; the caller's own reason is the one worth showing.
+    if (refusal !== undefined) throw refusal;
+    throw error;
+  }
 
   function invitation() {
     const role = additionRole(

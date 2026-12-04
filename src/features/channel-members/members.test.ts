@@ -79,6 +79,13 @@ function setup(
   let failSave = false;
   let failAcknowledgement = false;
   let roleGate: { entered(): void; held: Promise<void> } | undefined;
+  let signGate: { entered(): void; held: Promise<void> } | undefined;
+  const signHeld = async () => {
+    const gate = signGate;
+    signGate = undefined;
+    gate?.entered();
+    await gate?.held;
+  };
   const published: RelayEvent[] = [];
   const publish = vi.fn(async (event: RelayEvent) => {
     if (fail) throw unknown ? new Error(fail) : new PublishRejected(fail);
@@ -110,7 +117,10 @@ function setup(
         },
         writer: {
           kinds: [9, 9000, 9007],
-          sign: async (template) => signed(viewer, template),
+          sign: async (template) => {
+            await signHeld();
+            return signed(viewer, template);
+          },
           publish: async (event) => {
             await publish(event);
           },
@@ -260,6 +270,19 @@ function setup(
         entered = resolve;
       });
       roleGate = { entered, held };
+      return { release, started };
+    },
+    /** Holds the next signature until released, as a slow signer does. */
+    holdSigning: () => {
+      let release!: () => void;
+      let entered!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      signGate = { entered, held };
       return { release, started };
     },
     setRolesAvailable: (value: boolean) => {
@@ -586,6 +609,51 @@ it("publishes no invitation once the caller's own check refuses, up to right bef
   ).rejects.toThrow();
   await later.session.memberAdditions.add(later.id, later.person.pubkey);
   expect(later.publish).toHaveBeenCalledOnce();
+});
+
+it("publishes no invitation when the draft is abandoned or replaced while it signs", async () => {
+  const t = setup();
+  await t.ready();
+  const signing = t.holdSigning();
+  let current = true;
+  const added = t.session.memberAdditions.add(t.id, t.person.pubkey, {
+    admit: () => {
+      if (!current) throw new Error("The draft changed.");
+    },
+  });
+  const outcome = added.then(
+    () => "added",
+    (error: Error) => error.message,
+  );
+  await signing.started;
+  // Every check up to the write passed; the draft goes away while signing.
+  current = false;
+  signing.release();
+  expect(await outcome).not.toBe("added");
+  expect(t.publish).not.toHaveBeenCalled();
+});
+
+it("publishes no invitation on a retry whose draft was replaced after the last check", async () => {
+  const t = setup();
+  await t.ready();
+  t.setFail("Relay unavailable");
+  await expect(
+    t.session.memberAdditions.add(t.id, t.person.pubkey, { admit: () => {} }),
+  ).rejects.toThrow();
+  t.setFail("");
+  t.publish.mockClear();
+  // The draft is replaced once the retry is under way: after every check the
+  // addition makes itself, before its signed invitation reaches the relay.
+  const retrying = () =>
+    t.session.outbox?.snapshot()[0]?.delivery === "sending";
+  await expect(
+    t.session.memberAdditions.add(t.id, t.person.pubkey, {
+      admit: () => {
+        if (retrying()) throw new Error("The draft changed.");
+      },
+    }),
+  ).rejects.toThrow("The draft changed.");
+  expect(t.publish).not.toHaveBeenCalled();
 });
 
 it.each([false, true])(
