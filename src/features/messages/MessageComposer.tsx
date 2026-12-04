@@ -284,6 +284,10 @@ const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
   channels: [],
 };
 const noSubscription = () => () => {};
+/** Asking in a Solo chat needs Web Locks, so one window at a time hands a
+ * question on or puts it back. */
+const NO_EXCLUSIVE_ASK =
+  "Asking in a Solo chat needs a newer system web view (on a Mac, macOS 12.3 or later), so nothing was sent. Your draft is unchanged.";
 const noAgents: readonly string[] = [];
 const cannotOpen = () => false;
 
@@ -4530,6 +4534,14 @@ function Composer({
               }
             }
             if (choice === "solo" && agent && relaySession) {
+              // Only one window may hand a question on or put it back, and
+              // only Web Locks can say which across windows (WKWebView before
+              // macOS 12.3 has none). Without them nothing is read or asked,
+              // and the draft stays as it is. The offer itself stays: without
+              // it this send would go to the channel, where the agent can't
+              // reply.
+              if (typeof navigator === "undefined" || !navigator.locks)
+                throw new Error(NO_EXCLUSIVE_ASK);
               // A question goes into an earlier ask's chat only if the
               // relay's roster and the chat's visibility, read now, still show
               // it private to you and the agent: this device's copy may be

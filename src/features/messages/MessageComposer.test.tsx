@@ -123,7 +123,11 @@ import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
 import { releaseHeldAsk } from "./solo-ask-held";
 import { keepQuestions, keptAt } from "./kept-questions";
 import { recordSoloAskDelivery } from "./solo-ask-delivery";
-import { installWebLocks, reachableText } from "./solo-ask-testing";
+import {
+  installWebLocks,
+  reachableText,
+  removeWebLocks,
+} from "./solo-ask-testing";
 import { attachmentDraft } from "./attachment-draft";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
@@ -3873,6 +3877,30 @@ async function mountViewingOnlyHoney(
         ),
   };
 }
+
+it("asks nothing in a Solo chat where Web Locks don't exist, and leaves the draft as it is", async () => {
+  const w = await mountViewingOnlyHoney();
+  const restore = removeWebLocks();
+  try {
+    await w.ask("are we on Thursday?");
+    expect(
+      await screen.findByText(
+        /Asking in a Solo chat needs a newer system web view/,
+      ),
+    ).toBeVisible();
+    // Nothing made, sent or kept: the question is still the draft.
+    expect(w.h.owner.session.outbox?.snapshot() ?? []).toEqual([]);
+    expect(w.question()).toBeUndefined();
+    expect(w.h.input()).toHaveValue("are we on Thursday?@Honey ");
+    expect(
+      localStorage.getItem(
+        `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`,
+      ),
+    ).toBeNull();
+  } finally {
+    restore();
+  }
+});
 
 it("offers a Solo ask for one agent tagged twice, and asks it once", async () => {
   const w = await mountViewingOnlyHoney();
