@@ -2731,9 +2731,14 @@ export function EditableInput({
             // its native caret remains there, even with a scrollport focused.
             // Keep the saved editor caret, but release its native ownership.
             // A selected range stays available to copy or format after blur.
+            // When the window itself loses focus (another app comes forward),
+            // the editor stays the active element and keeps its caret: the
+            // browser restores it on return, and since prosemirror-view 1.43
+            // a click on the still-focused editor doesn't put it back.
             const selection = editor.dom.ownerDocument.getSelection();
             if (
               webKit() &&
+              !editor.hasFocus() &&
               selection?.isCollapsed &&
               editor.dom.contains(selection.anchorNode)
             )

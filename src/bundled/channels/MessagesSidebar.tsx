@@ -18,6 +18,7 @@ import { sidebarTarget } from "../../features/channel-navigation/routes";
 import { ChannelInventory } from "./ChannelInventory";
 import { SidebarBoundary } from "../../features/channel-navigation/SidebarBoundary";
 import { SidebarList } from "../../features/channel-navigation/SidebarList";
+import { SidebarTour } from "./SidebarTour";
 import { SidebarUnread } from "./SidebarUnread";
 import { SidebarSection } from "./SidebarSection";
 import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
@@ -237,10 +238,12 @@ function ScopedSidebar({
                       {slots
                         .filter(
                           (slot) =>
-                            slot.scope === "team" &&
-                            (!restriction ||
-                              slot.source.component ===
-                                teamSidebarSource.component),
+                            (slot.scope === "team" &&
+                              (!restriction ||
+                                slot.source.component ===
+                                  teamSidebarSource.component)) ||
+                            slot.source.component ===
+                              soloSidebarSource.component,
                         )
                         .map((slot) => (
                           <SidebarSectionSlotView key={slot.key} slot={slot} />
@@ -310,7 +313,12 @@ function ScopedSidebar({
                         >
                           {teamContent}
                           {slots
-                            .filter((slot) => slot.scope === "solo")
+                            .filter(
+                              (slot) =>
+                                slot.scope === "solo" &&
+                                slot.source.component !==
+                                  soloSidebarSource.component,
+                            )
                             .map((slot) => (
                               <SidebarSectionSlotView
                                 key={slot.key}
@@ -321,6 +329,12 @@ function ScopedSidebar({
                         {after}
                       </props.Frame>
                       {dialogs}
+                      {!restriction && (
+                        <SidebarTour
+                          listRef={sidebar.list}
+                          ready={committedSlots?.generation === slotGeneration}
+                        />
+                      )}
                     </>
                   );
                 },

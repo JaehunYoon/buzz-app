@@ -86,8 +86,10 @@ if that desktop app is up and running.
   or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
-  same. Cards that plugins add start at the bottom. Drag any card to move it,
-  or its bottom edge to choose how many rows it shows.
+  same. Cards that plugins add, including extra Solo sections, start at the
+  bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
+  menu. Plugin cards and extra Solo sections keep their position on this device.
+  Drag a card's bottom edge to choose how many rows it shows.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you
@@ -123,7 +125,8 @@ if that desktop app is up and running.
   with your account, or enter your private key. None of these create a new
   identity, and a sign-in to an account with no identity yet asks before making
   one. **Join with an invite link** joins a community by its invite link or
-  address.
+  address. If the browser tab stays open after you sign in, **Return to Buzz**
+  on it brings Buzz to the front.
 - **Find an old identity on your Mac.** If Buzz has not found the old app, choose
   **Find my Buzz identity on this Mac**. Buzz checks only when you click and uses
   the identity it finds to sign you in. Your Mac may ask you to allow access.
@@ -160,13 +163,17 @@ if that desktop app is up and running.
   written as `<https://…>` gets no preview. A preview plugin can offer a × that
   removes one link's preview for everyone on your own message or your agent's;
   Buzz rewrites that link to `<…>`, and the message isn't marked edited.
+  Previews that support drafts appear above the message box once you pause
+  typing; their × sends the link as `<…>`.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
-  menu adds it to the pin list, up to 250; the pin button in the header lists
-  them. Solo chats have no pins.
+  menu adds it to the pin list, up to 250. Open **Channel actions → View
+  pinned messages** to see the Pinned tab. The header pin appears when the
+  channel has pins or the tab is open. The pin beside a message's timestamp
+  opens the same tab. Solo chats have no pins.
   Anyone who can post can pin or unpin any message. Forum posts can't be
   pinned. A community that doesn't take pins refuses them, and Buzz says so.
   Agents pin with the `pin` tool.
@@ -246,6 +253,9 @@ if that desktop app is up and running.
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in
   **Settings → Agent setup → Harness defaults**.
+- **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
+  you filed the current conversation in and list the conversations it can read
+  in one of your workspaces. Ask from a chat with your local agent.
 - **Claude Code** runs from Buzz's own copy, which Buzz downloads, checks and
   updates on macOS, Windows and Linux. Windows needs nothing installed beyond
   Buzz: no Git for Windows or bash.
@@ -510,6 +520,11 @@ differently signed build. On Linux, unlock a secret service such as GNOME
 Keyring.
 
 ### Notifications aren't appearing (macOS)
+
+An enabled plugin can supply a number for the Dock badge. The plugin's
+description explains what the number counts. When no plugin supplies a positive
+count, the Dock shows a dot if you have unread activity. Buzz still owns badge
+permission.
 
 Buzz shows the system permission prompt the first time you are in the app with
 a community and the Buzz window is in front. It asks this way only once on a

@@ -43,8 +43,11 @@ export const sidebarCollisions: CollisionDetection = (args) => {
           data.current.accepts.includes(args.active.data.current?.rowKind),
       ),
     });
+  const scope = args.active.data.current?.groupScope;
   const groups = args.droppableContainers
-    .filter(({ data }) => data.current?.group)
+    .filter(
+      ({ data }) => data.current?.group && data.current?.groupScope === scope,
+    )
     .sort((a, b) => a.data.current?.groupIndex - b.data.current?.groupIndex);
   const pointer = args.pointerCoordinates;
   const hit = pointerWithin({ ...args, droppableContainers: groups })[0];
@@ -449,16 +452,19 @@ export function useSidebarSectionDrag({
   reorderable,
   groupIndex,
   headerless = false,
+  groupScope,
 }: {
   sectionKey: string;
   reorderable: boolean;
   groupIndex: number;
   /** Dragged by its whole body: a press in one of its fields edits it. */
   headerless?: boolean;
+  /** Limits card drops to sibling cards in the same container. */
+  groupScope?: string | undefined;
 }) {
   const drag = useDraggable({
     id: sectionKey,
-    data: { group: true, groupIndex, headerless },
+    data: { group: true, groupIndex, headerless, groupScope },
     disabled: !reorderable,
   });
   const suppressClick = useRef(false);

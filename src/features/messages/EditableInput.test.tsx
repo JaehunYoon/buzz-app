@@ -264,7 +264,7 @@ describe("blurred native selection", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each(["MacIntel", "Linux x86_64"])(
-    "releases a WebKit caret while retaining its last native position on %s",
+    "releases a WebKit caret on blur, but not on window blur, retaining its native position on %s",
     (platform) => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
       vi.spyOn(navigator, "vendor", "get").mockReturnValue(
@@ -273,9 +273,14 @@ describe("blurred native selection", () => {
       const h = mount("message");
       const node = h.input.querySelector("p")?.firstChild;
       if (!node) throw new Error("Editor text unavailable");
+      act(() => h.input.focus());
       // Blur can precede the selectionchange which would adopt this caret.
       document.getSelection()?.collapse(node, 2);
+      // Another app coming forward blurs the editor but leaves it active,
+      // and the caret must survive the return.
       act(() => fireEvent.blur(h.input));
+      expect(document.getSelection()?.rangeCount).toBe(1);
+      act(() => h.input.blur());
       expect(document.getSelection()?.rangeCount).toBe(0);
       expect([h.input.selectionStart, h.input.selectionEnd]).toEqual([2, 2]);
       act(() => h.input.focus());
@@ -289,7 +294,7 @@ describe("blurred native selection", () => {
     );
     const h = mount("message");
     act(() => h.input.setSelectionRange(1, 4));
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.toString()).toBe("ess");
     expect([h.input.selectionStart, h.input.selectionEnd]).toEqual([1, 4]);
   });
@@ -302,7 +307,7 @@ describe("blurred native selection", () => {
     const other = document.createTextNode("other surface");
     document.body.append(other);
     document.getSelection()?.collapse(other, 2);
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.anchorNode).toBe(other);
     expect(document.getSelection()?.anchorOffset).toBe(2);
     other.remove();
@@ -312,7 +317,7 @@ describe("blurred native selection", () => {
     vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
     const h = mount("message");
     act(() => h.input.setSelectionRange(2, 2));
-    act(() => fireEvent.blur(h.input));
+    act(() => h.input.blur());
     expect(document.getSelection()?.rangeCount).toBe(1);
   });
 });

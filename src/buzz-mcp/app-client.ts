@@ -154,6 +154,22 @@ export function appClient(
           check();
           return result;
         },
+        conversations: async (workspace: string, includeArchived: boolean) => {
+          check();
+          const result = await workspaces.conversations(
+            workspace,
+            includeArchived,
+            signal,
+          );
+          check();
+          return result;
+        },
+        locate: async (channel: string) => {
+          check();
+          const result = await workspaces.locate(channel, signal);
+          check();
+          return result;
+        },
         defaults: async (workspace: string, chat: WorkspaceChat) => {
           check();
           const result = await workspaces.defaults(

@@ -225,6 +225,7 @@ function CardContents({
     </p>
   );
   const Body = entry.component;
+  if (!Body) return null;
   const body = (
     <Card value={state}>
       {/* A tall body scrolls inside its card instead of pushing the cards

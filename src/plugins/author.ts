@@ -31,6 +31,10 @@ export type {
   Pages,
   QuickView,
   QuickViewProps,
+  SearchSupplement,
+  SearchSupplementItem,
+  SearchSupplementRequest,
+  SearchSupplementResult,
 } from "../features/pages/service";
 export type { Seen } from "../features/seen/service";
 export type {
@@ -215,6 +219,7 @@ export type {
   NotificationInput,
   NotificationCategoryDescriptor,
   NotificationGate,
+  NotificationDockBadge,
 } from "../features/notifications/service";
 
 export type { VoiceRecording } from "../features/relay/voice-media";

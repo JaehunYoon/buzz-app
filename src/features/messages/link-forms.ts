@@ -101,6 +101,18 @@ export function angleLink(
   source: string,
   link: LinkTarget,
 ): string | undefined {
+  const edit = angleLinkEdit(source, link);
+  return (
+    edit &&
+    `${source.slice(0, edit.start)}${edit.text}${source.slice(edit.end)}`
+  );
+}
+
+/** The one replacement `angleLink` makes, for an editor that applies it in place. */
+export function angleLinkEdit(
+  source: string,
+  link: LinkTarget,
+): Readonly<{ start: number; end: number; text: string }> | undefined {
   const match = parsedLinks(source).find(
     (item) =>
       item.url === link.url &&
@@ -120,7 +132,7 @@ export function angleLink(
   const target = /^[a-z][a-z\d+.-]*:/i.test(text) ? text : match.url;
   return /[\s<>]/.test(target)
     ? undefined
-    : `${source.slice(0, match.start)}<${target}>${source.slice(match.end)}`;
+    : { start: match.start, end: match.end, text: `<${target}>` };
 }
 
 /** The link in `source` that begins at `at` and opens `url`, as `angleLink`

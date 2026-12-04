@@ -15,6 +15,11 @@ import {
   type Contribution,
 } from "../../plugins/contributions.ts";
 import { sidebarRowsCard } from "./SidebarRowsCard";
+import type { SoloRegionHandle } from "./solo-navigation-contract";
+import {
+  soloRegionHandleToken,
+  type SoloRegionHandleToken,
+} from "./solo-navigation-handle";
 
 export type SidebarSectionRow = Readonly<{
   id: string;
@@ -70,27 +75,50 @@ export type SidebarCardBodyProps = Readonly<{
 
 /**
  * A sidebar card. The host draws its frame: title, icon, header actions,
- * collapse, drag and order, and a Retry when the body fails. The body is the
- * plugin's own component. A body taller than the card's limit scrolls inside
- * the card.
+ * collapse, drag and order, and a Retry when the body fails. Either supply
+ * `component` to draw the body yourself, or pass `soloRegion` with a handle
+ * returned by `soloNavigation.registerSource` from the same plugin to host
+ * that Solo region's native frame, actions and controls in a movable card.
+ * A Solo-region card uses the same title as its source, including for reveal.
  *
  * With `header: false` the body is the whole card: no title row, so nothing
  * to collapse it with and no header actions. The title still names the card
  * to assistive technology and wherever the host lists it, and the card is
  * dragged by its body.
  */
-export type SidebarCardContribution = Readonly<{
-  id: string;
-  title: string;
-  /** Shown before the title; a card without one shows its title alone. */
-  icon?: ReactNode;
-  actions?: readonly SidebarSectionAction[];
-  /** False draws no title row. Absent on older hosts, which draw one. */
-  header?: false;
-  component: ComponentType<SidebarCardBodyProps>;
-}>;
+export type SidebarCardContribution =
+  | Readonly<{
+      id: string;
+      title: string;
+      /** Shown before the title; a card without one shows its title alone. */
+      icon?: ReactNode;
+      actions?: readonly SidebarSectionAction[];
+      /** False draws no title row. Absent on older hosts, which draw one. */
+      header?: false;
+      component: ComponentType<SidebarCardBodyProps>;
+      soloRegion?: never;
+    }>
+  | Readonly<{
+      id: string;
+      title: string;
+      /** Shown before the title; defaults to the Solo region source's icon. */
+      icon?: ReactNode;
+      /** Host-owned Solo region frame for a source registered by this same plugin. */
+      soloRegion: SoloRegionHandle;
+      actions?: never;
+      header?: never;
+      component?: never;
+    }>;
 
 export type RegisteredSidebarCard = Contribution<SidebarCardContribution>;
+
+/** Host-internal token when a registered card hosts a plugin's own Solo region. */
+export function soloRegionCardToken(
+  card: Pick<SidebarCardContribution, "soloRegion">,
+): SoloRegionHandleToken | undefined {
+  return soloRegionHandleToken(card.soloRegion);
+}
+
 export type SidebarSections = Readonly<{
   version: 1;
   /** Every card, from either `register` or `registerCard`. */
@@ -99,6 +127,8 @@ export type SidebarSections = Readonly<{
   register: (section: SidebarSectionContribution) => void;
   /** Absent on older hosts. */
   registerCard?: (card: SidebarCardContribution) => void;
+  /** `registerCard` accepts `{ soloRegion }` for a plugin's own Solo region handle. */
+  soloRegionCards?: true;
   registerContext?: (context: SidebarContext) => void;
   contextSnapshot?: () => readonly RegisteredSidebarContext[];
   contextSubscribe?: (listener: () => void) => () => void;
@@ -147,9 +177,11 @@ function validActions(actions: unknown) {
 
 export class SidebarSectionsService extends Service implements SidebarSections {
   private readonly cards;
+  private readonly hostedRegions = new Set<object>();
   private readonly sources;
   private readonly contexts;
   readonly version = 1 as const;
+  readonly soloRegionCards = true as const;
 
   constructor(ctx: Context) {
     super(ctx, "sidebarSections");
@@ -205,10 +237,52 @@ export class SidebarSectionsService extends Service implements SidebarSections {
       typeof card.id !== "string" ||
       !idPattern.test(card.id) ||
       typeof card.title !== "string" ||
-      !card.title.trim() ||
-      !isComponent(card.component) ||
-      !validActions(card.actions)
+      !card.title.trim()
     )
+      throw new Error("A sidebar card needs an id, title and component");
+    if ("soloRegion" in card && card.soloRegion !== undefined) {
+      if (
+        card.component !== undefined ||
+        card.actions !== undefined ||
+        card.header !== undefined
+      )
+        throw new Error(
+          "A Solo region sidebar card cannot also set component, actions or header",
+        );
+      const token = soloRegionHandleToken(card.soloRegion);
+      if (!token)
+        throw new Error(
+          "A sidebar card's soloRegion must come from soloNavigation.registerSource",
+        );
+      if (!this.ctx.pluginOwner || this.ctx.pluginOwner.id !== token.pluginId)
+        throw new Error(
+          "A sidebar card can only host its own plugin's Solo region",
+        );
+      if (token.composeWorkspaces)
+        throw new Error(
+          "A sidebar card cannot host a workspace-composing Solo region",
+        );
+      if (card.title !== token.title)
+        throw new Error(
+          "A Solo region sidebar card must use the same title as its source",
+        );
+      if (this.hostedRegions.has(token.identity))
+        throw new Error("This Solo region already has a sidebar card");
+      const release = this.ctx.effect(() => {
+        this.hostedRegions.add(token.identity);
+        return () => {
+          this.hostedRegions.delete(token.identity);
+        };
+      });
+      try {
+        this.cards.register(this.ctx, card);
+      } catch (error) {
+        release();
+        throw error;
+      }
+      return;
+    }
+    if (!isComponent(card.component) || !validActions(card.actions))
       throw new Error("A sidebar card needs an id, title and component");
     if (card.header !== undefined && card.header !== false)
       throw new Error("A sidebar card's header must be false or left out");

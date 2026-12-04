@@ -340,6 +340,8 @@ export function createChannelStore(
         };
         /** `ids` names the channels that lost access when known; omitted means any. */
         revokeAccess(commit: () => void, ids?: readonly string[]): void;
+        /** Discard evidence of an abandoned pending chat before publishing the list. */
+        abandonAccess?(commit: () => void): void;
         previewAccessRestored?(): void;
         /** A complete roster read applied. A replica can lag, so a channel it
          * left out may still list the viewer; `unlisted` asks the writer. */
@@ -456,6 +458,7 @@ export function createChannelStore(
         options.maxDiscoveryBytes,
       )
     : null;
+  let publishedDiscoveryRevision = discovery?.revision ?? 0;
   // Restored metadata needs confirmation independently of roster progress/retries.
   const pendingMetadata = new Set<string>();
   /** A `confirmMetadata` read is in flight; one that failed left its
@@ -588,8 +591,10 @@ export function createChannelStore(
     const sameChannels =
       channels.length === list.channels.length &&
       channels.every((channel, index) => channel === list.channels[index]);
+    const discoveryRevision = discovery?.revision ?? 0;
     if (
       !discoveryChanged &&
+      discoveryRevision === publishedDiscoveryRevision &&
       sameChannels &&
       next.status === list.status &&
       next.coverage === list.coverage &&
@@ -599,12 +604,13 @@ export function createChannelStore(
       return;
     list = Object.freeze({
       ...next,
-      channels: sameChannels ? list.channels : freezeArray(channels),
+      channels: sameChannels ? list.channels : publishStable(channels),
     });
     if (!sameChannels)
       directory.protect(
         list.channels.flatMap((channel) => channel.participants ?? []),
       );
+    publishedDiscoveryRevision = discoveryRevision;
     notify(listListeners);
   }
   /** A head read replaces a detached segment: its rows and floor go with it.
@@ -760,10 +766,13 @@ export function createChannelStore(
     state.snapshot = idleWindow(state.channelId);
     notify(windowListeners.get(state.channelId));
   }
-  function trim() {
+  function trim(protectedWindow?: WindowState) {
     while (windows.size > maxWindows) {
       const oldest = [...windows.values()].find(
-        (state) => !prepared || !windowListeners.get(state.channelId)?.size,
+        (state) =>
+          !prepared ||
+          (state !== protectedWindow &&
+            !windowListeners.get(state.channelId)?.size),
       );
       if (!oldest) break; // Never discard a mounted reader's anchor for speculation.
       evict(oldest);
@@ -799,7 +808,9 @@ export function createChannelStore(
       generation: 0,
     };
     windows.set(channelId, state);
-    trim();
+    // A reader can ensure its window before attaching its listener. Keep the
+    // new window through insertion so live demand can find it.
+    trim(state);
     return state;
   }
   const authorized = (id: string) => discovery?.canAccess(id) ?? false;
@@ -4326,6 +4337,7 @@ export function createChannelStore(
   }
   const queries: ChannelQueries = Object.freeze({
     list: () => list,
+    discoveryRevision: () => publishedDiscoveryRevision,
     get: (id: string) => {
       const channel = discovery?.get(id);
       const metadataCached = savedMetadata(id);
@@ -4358,10 +4370,16 @@ export function createChannelStore(
       setList({ ...list, channels: discovery.channels() }, true);
     },
     abandon(channelId: string) {
+      const wasAuthorized = authorized(channelId);
       if (!discovery?.abandon(channelId)) return;
-      const state = windows.get(channelId);
-      if (state && !authorized(channelId)) evict(state);
-      setList({ ...list, channels: discovery.channels() }, true);
+      const commit = () => {
+        const state = windows.get(channelId);
+        if (state && !authorized(channelId)) evict(state);
+        setList({ ...list, channels: discovery.channels() }, true);
+      };
+      if (wasAuthorized && !authorized(channelId) && transport?.abandonAccess)
+        transport.abandonAccess(commit);
+      else commit();
     },
     resolve,
     searchPublic,

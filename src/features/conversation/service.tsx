@@ -545,6 +545,8 @@ export class ConversationService extends Service implements Conversation {
       throw new Error(
         "A link preview renderer order must be a number or function",
       );
+    if (value.drafts !== undefined && typeof value.drafts !== "boolean")
+      throw new Error("A link preview renderer's drafts must be a boolean");
     if (value.status !== undefined || value.subscribe !== undefined) {
       if (
         typeof value.status !== "function" ||
