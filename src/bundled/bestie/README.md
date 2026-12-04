@@ -184,9 +184,11 @@ are there.
   `mem/lessons`, after a new record is saved and, for an existing one, before
   a quiet review stops, and keeps the rest of `core` as it is. If an edit of
   yours saves first, the lessons stay and a later review adds the line. It never changes a standing rule itself: a lesson broken
-  twice more becomes a suggestion, which Bestie raises once in your private DM
-  in an ordinary reply, after checking that conversation for whether it was
-  discussed, and applies only if you agree. Off removes the Interest and the
+  twice more becomes a suggestion. Bestie brings it up only in a reply it
+  already owes you in your DM while no one else is in it, after reading that
+  DM back to the suggestion's date, and leaves it out if you discussed it there
+  or the history doesn't settle it. It quotes the exact edit and makes it only
+  if you agree to that edit. Off removes the Interest and the
   timer only, so what it learned stays.
 
   Builds of #3674 before it kept its link in `core` added a Lessons section,

@@ -490,9 +490,19 @@ it("has Self-review's steps add the core link once, keep the rest of core, and w
   // the owner: once, privately, and applied only with their yes.
   expect(LESSONS_LINK).toMatch(/^- \[\[mem\/lessons\]\]: /);
   expect(LESSONS_LINK).toContain("before I retry something that failed");
-  expect(LESSONS_LINK).toContain("raise it once in my DM with my owner");
-  expect(LESSONS_LINK).toContain("only if they agree");
-  expect(new TextEncoder().encode(LESSONS_LINK).length).toBeLessThan(400);
+  expect(LESSONS_LINK).toContain(
+    "only in a reply I already owe in my DM with my owner",
+  );
+  expect(LESSONS_LINK).toContain("while no one else is in it");
+  expect(LESSONS_LINK).toContain(
+    "after reading that DM back to the suggestion's date",
+  );
+  expect(LESSONS_LINK).toContain(
+    "leave it out if they discussed it there or I can't tell",
+  );
+  expect(LESSONS_LINK).toContain("Quote the exact edit");
+  expect(LESSONS_LINK).toContain("only if they agree to that edit");
+  expect(new TextEncoder().encode(LESSONS_LINK).length).toBeLessThan(520);
 });
 
 it("reads a check-in as off unless its Interest and its timer are both there", () => {

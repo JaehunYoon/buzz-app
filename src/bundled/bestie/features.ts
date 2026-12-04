@@ -166,7 +166,7 @@ export const dream: Feature = {
 /** The line Self-review adds to core, which every turn in its community
  * carries, when it first writes mem/lessons: where the lessons are, when to
  * read them, and how a change they suggest reaches the owner. */
-export const LESSONS_LINK = `- [[mem/lessons]]: lessons from my own repeated mistakes, kept by Self-review. Read it before I retry something that failed and before work like something I was corrected on. If it suggests a change to a standing rule, raise it once in my DM with my owner while no one else is in it, unless that DM already discussed it, and make the change only if they agree.`;
+export const LESSONS_LINK = `- [[mem/lessons]]: lessons from my own repeated mistakes, kept by Self-review. Read it before I retry something that failed and before work like something I was corrected on. If it has a suggested change to a standing rule, bring it up only in a reply I already owe in my DM with my owner while no one else is in it, after reading that DM back to the suggestion's date; leave it out if they discussed it there or I can't tell. Quote the exact edit, and make it only if they agree to that edit.`;
 
 /** The daily pass over the agent's own recent work, for mistakes it repeats.
  * Like the other check-ins it is an Interest and a timer alone, so it adds
