@@ -621,3 +621,37 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   dispose();
   await vi.waitFor(() => expect(order).toContain("end a"));
 });
+
+it.each(["signed roster", "connected peers"] as const)(
+  "retires the parent-bound Codex seat when a room-only guest appears in the %s",
+  async (source) => {
+    const f = setup();
+    f.call({ participants: ["owner"] });
+    f.room({ members: ["owner", "a"] });
+    f.agents([{ ...agent("a"), type: "buzz.codex/codex" }]);
+    f.types([
+      { key: "buzz.codex/codex", voice: f.voice },
+    ] as unknown as RegisteredAgentType[]);
+    f.start();
+    await vi.waitFor(() =>
+      expect(f.seatArgs.get("a")?.conversation.channelId).toBe("parent"),
+    );
+    const parent = required(f.seatArgs.get("a"));
+    const original = required(f.connections.get("a"));
+    if (source === "signed roster") {
+      f.room({ members: ["owner", "a", "guest"] });
+    } else {
+      required(f.callbacks.get("a"))({
+        type: "participants",
+        participants: ["owner", "guest"],
+      });
+    }
+    await parent.output(Array<number>(960).fill(0));
+    expect(f.bridge.send).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(f.seatArgs.get("a")?.conversation.channelId).toBe("room"),
+    );
+    expect(parent.signal.aborted).toBe(true);
+    expect(original.close).toHaveBeenCalledOnce();
+  },
+);
