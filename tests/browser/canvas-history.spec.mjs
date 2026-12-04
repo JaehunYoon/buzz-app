@@ -190,9 +190,24 @@ test("Canvas restores a revision directly from the diff", async ({
   await dialog.getByRole("button", { name: "Markdown source" }).click();
   await versions.click();
   await olderVersion.click();
-  await confirmation
-    .getByRole("button", { name: "Restore", exact: true })
-    .click();
+  // Another editor saves while the confirmation is open.
+  head = app.sign({
+    kind: 40100,
+    content: "# Concurrent notes",
+    tags: [["h", "alpha"]],
+    created_at: 1700000002,
+  });
+  events.unshift(head);
+  const confirmRestore = confirmation.getByRole("button", {
+    name: "Restore",
+    exact: true,
+  });
+  await confirmRestore.click();
+  await expect(confirmation.getByRole("alert")).toContainText("Canvas changed");
+  await expect(preview).toContainText("# Concurrent notes");
+  expect(writes).toHaveLength(0);
+  // The publish handler verifies the retry's expected-revision tag.
+  await confirmRestore.click();
   await expect(confirmation).toHaveCount(0);
   await expect(
     view.getByRole("heading", { name: "Earlier notes" }),
@@ -205,7 +220,7 @@ test("Canvas restores a revision directly from the diff", async ({
   ).toHaveCount(0);
   await versions.click();
   await expect(revisionMenu.getByText(/Restored version from/)).toBeVisible();
-  await expect(revisionMenu.getByRole("menuitem")).toHaveCount(4);
+  await expect(revisionMenu.getByRole("menuitem")).toHaveCount(5);
   await page.keyboard.press("Escape");
   await page.evaluate(() => {
     localStorage.setItem("buzz-appearance.v1", "dark");
@@ -213,7 +228,7 @@ test("Canvas restores a revision directly from the diff", async ({
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await openCanvasHistory(dialog);
-  await expect(dialog.getByRole("radio")).toHaveCount(3);
+  await expect(dialog.getByRole("radio")).toHaveCount(4);
   await dialog.screenshot({
     path: testInfo.outputPath("canvas-history-narrow.png"),
   });
