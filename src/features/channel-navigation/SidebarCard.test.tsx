@@ -46,16 +46,17 @@ function makeEntry(
   id: string,
   rows: SidebarSectionContribution["rows"],
   select: SidebarSectionContribution["select"] = () => target,
-): RegisteredSidebarCard {
+): Extract<RegisteredSidebarCard, { component: unknown }> {
+  const base = sidebarRowsCard({
+    version: 1,
+    id,
+    title: id === "good" ? "Good section" : "Broken section",
+    icon: "★",
+    rows,
+    select,
+  });
   return {
-    ...sidebarRowsCard({
-      version: 1,
-      id,
-      title: id === "good" ? "Good section" : "Broken section",
-      icon: "★",
-      rows,
-      select,
-    }),
+    ...(base as Extract<typeof base, { component: unknown }>),
     key: `fixture/${id}`,
     pluginId: "fixture",
     revision: "one",
@@ -499,8 +500,8 @@ it("draws a plugin's own card body in the host frame, with host rows", async () 
   };
   const card = (
     id: string,
-    component: RegisteredSidebarCard["component"],
-  ): RegisteredSidebarCard => ({
+    component: NonNullable<RegisteredSidebarCard["component"]>,
+  ): Extract<RegisteredSidebarCard, { component: unknown }> => ({
     id,
     title: id,
     icon: "C",

@@ -123,6 +123,7 @@ import { useChatConversions } from "../../features/solo/conversion";
 import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
 import { UnreadOptions } from "./UnreadBadge";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
+import { OpenPinnedMessagesContext } from "../../features/messages/use-pins";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
 import { placeExactOpening } from "../../features/conversation/exact-opening";
 import { flushSync } from "react-dom";
@@ -3155,6 +3156,45 @@ function ChannelWorkspace({
       {current && <LayerReader channelId={current.id} />}
     </div>
   );
+  const pinsPanel = available.find(
+    (panel) => panel.key === "buzz.channels/pins",
+  );
+  const openPinnedMessages = useCallback(
+    (channelId: string, trigger: HTMLElement) => {
+      const connection = relay.snapshot();
+      if (
+        !pinsPanel ||
+        !drawerContext ||
+        channelId !== drawerContext.channelId ||
+        connection.status !== "ready" ||
+        connection.scope !== drawerContext.scope ||
+        connection.session !== queries ||
+        !panels.snapshot().includes(pinsPanel) ||
+        !mounted.current ||
+        destination.current.navigation?.signal.aborted
+      )
+        return;
+      panelTrigger.current = trigger;
+      open(
+        {
+          panel: pinsPanel,
+          channelId,
+          target: channelId,
+          channelContext: drawerContext,
+        },
+        true,
+        "side",
+      );
+    },
+    [drawerContext, open, panelTrigger, panels, pinsPanel, queries, relay],
+  );
+  const pinnedMessages = useMemo(
+    () =>
+      pinsPanel && drawerContext
+        ? { channelId: drawerContext.channelId, open: openPinnedMessages }
+        : undefined,
+    [drawerContext, openPinnedMessages, pinsPanel],
+  );
   const workspace = (
     <div
       data-channel-workspace={currentId ?? ""}
@@ -3640,7 +3680,9 @@ function ChannelWorkspace({
             navigation={navigator}
             renderDialog
           >
-            {workspace}
+            <OpenPinnedMessagesContext value={pinnedMessages}>
+              {workspace}
+            </OpenPinnedMessagesContext>
           </ForwardMessageProvider>
         </ConversationChannel>
       </LayerAddressContext>

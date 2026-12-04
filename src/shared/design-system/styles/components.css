@@ -898,6 +898,23 @@
     pointer-events: auto;
   }
 
+  /* A tip about a control reads like a Tooltip, a step larger so a sentence
+     stays easy to read; its text and controls take the prominent fill's
+     foreground. */
+  .buzz-preview-card[data-tone="inverse"] {
+    @apply text-body-sm;
+    --text-standard: var(--text-on-prominent);
+    display: block;
+    max-width: min(24rem, calc(100vw - 2rem), var(--available-width, 100vw));
+    border: 0;
+    border-radius: calc((1lh + 2 * var(--space-1)) / 2);
+    padding: var(--space-1) var(--space-3);
+    backdrop-filter: none;
+    background: var(--affordance-prominent);
+    color: var(--text-on-prominent);
+    box-shadow: var(--shadow-sm);
+  }
+
   .buzz-preview-card[data-destination] {
     cursor: pointer;
     color: inherit;
@@ -994,6 +1011,14 @@
   .buzz-avatar[data-fallback-surface="categorical-amber"] {
     background: var(--surface-categorical-amber);
     color: var(--text-categorical-amber);
+  }
+
+  /* Cutout artwork may reveal its host surface; loading and error fallbacks
+     keep the normal avatar fill so initials remain legible. */
+  .buzz-avatar[data-artwork-surface="transparent"]:not(
+    :has([data-avatar-fallback])
+  ) {
+    background: transparent;
   }
 
   /* Matches reply-stack artwork inside its 24px slot and 1.5px ring. */
@@ -2117,7 +2142,14 @@
           overflow: visible;
         }
 
-        &.navigation-section-heading-actions > *,
+        &.navigation-section-heading-actions
+          > :is(
+            button,
+            a,
+            .buzz-button,
+            .buzz-split-button,
+            .navigation-section-heading-buttons
+          ),
         &.navigation-section-heading-buttons {
           pointer-events: auto;
         }
@@ -2349,7 +2381,7 @@
   }
   /* Let pointer travel settle before restoring the selected task's surface. */
   @media (prefers-reduced-motion: no-preference) {
-    :where(html:not([data-keyboard-navigation]) .buzz-sidebar-navigation)
+    :where(.buzz-sidebar-navigation)
       .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
         :has(> .navigation-card-row [aria-current="page"])
       ) {
@@ -2369,6 +2401,13 @@
         :has(> .navigation-card-row [aria-current="page"])
       ) {
       transition-delay: 0ms;
+    }
+    html[data-keyboard-navigation]
+      .buzz-sidebar-navigation
+      .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
+        :has(> .navigation-card-row [aria-current="page"])
+      ) {
+      transition: none;
     }
     .buzz-sidebar-navigation
       .navigation-card:is([data-tone="tonal"], [data-tone="inset"]):where(
@@ -2979,6 +3018,9 @@
     overflow-y: auto;
     padding: var(--space-3);
     color: var(--text-standard);
+  }
+  .buzz-popover-popup[data-elevation="overlay"] {
+    box-shadow: var(--shadow-overlay);
   }
   .buzz-popover-popup[data-size="compact"] {
     width: 14rem;

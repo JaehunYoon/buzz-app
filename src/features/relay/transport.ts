@@ -1,5 +1,13 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
+import {
+  ArtifactFrameTooLarge,
+  signArtifactWithinFrame,
+} from "./artifact-event-limits";
+import {
+  createArtifactSummaryReader,
+  type ArtifactSummaryReader,
+} from "./artifact-summaries";
 import type { VerifiedProfileAuthority } from "./verified-profile";
 import type { ReminderHost } from "./reminders";
 import {
@@ -121,6 +129,7 @@ export interface ReadTransport {
     listener: (kind: CommunityRefusal) => void,
   ) => () => void;
   readonly artifactIncremental?: ArtifactIncrementalReader;
+  readonly artifactSummaries?: ArtifactSummaryReader;
   readonly projectGit?: RepoGit;
   readonly readAgentMemories?: MemoryReader;
   /** Session-scoped owner proof, not an arbitrary signing capability. */
@@ -637,6 +646,8 @@ export async function connectBrokerTransport(
     searchSort?: boolean;
     searchFrom?: boolean;
     artifactSync?: boolean;
+    artifactSummaries?: boolean;
+    artifactFrameBytes?: number;
     sidebarPreferenceWrites?: boolean;
     sidebarSectionRemoval?: boolean;
     sidebarSectionOrder?: boolean;
@@ -697,7 +708,11 @@ export async function connectBrokerTransport(
       body: JSON.stringify(template),
       signal,
     });
-    if (!result.ok) throw new Error(`Signing failed (${result.status})`);
+    if (!result.ok) {
+      if (template.kind === ARTIFACT_KIND && result.status === 413)
+        throw new ArtifactFrameTooLarge();
+      throw new Error(`Signing failed (${result.status})`);
+    }
     const event = eventDto(await result.json());
     recordServerTiming(result, profiling, event.id);
     return event;
@@ -1010,6 +1025,23 @@ export async function connectBrokerTransport(
     ...(session.searchSort === true ? { searchSort: true as const } : {}),
     ...(session.searchFrom === true ? { searchFrom: true as const } : {}),
     ...(session.artifactSync === true ? { artifactSync: true as const } : {}),
+    ...(session.artifactSummaries === true
+      ? {
+          artifactSummaries: createArtifactSummaryReader(
+            (filter, signal, priority) =>
+              fetch(`${endpoint}/query`, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Buzz-Read-Priority": priority,
+                },
+                body: JSON.stringify([filter]),
+                signal,
+              }),
+          ),
+        }
+      : {}),
     ...(session.channelKit
       ? {
           channelKit: {
@@ -1450,7 +1482,16 @@ export async function connectBrokerTransport(
             async sign(template: EventTemplate, signal: AbortSignal) {
               if (template.kind !== ARTIFACT_KIND)
                 throw new Error("Not an artifact");
-              const event = await sign(template, signal);
+              // Leave space for the frame wrapper under the browser host cap.
+              const limit = Math.min(
+                session.artifactFrameBytes ?? 65536,
+                65536,
+              );
+              const event = await signArtifactWithinFrame(
+                template,
+                limit,
+                (candidate) => sign(candidate, signal),
+              );
               if (
                 event.kind !== ARTIFACT_KIND ||
                 event.pubkey !== session.viewer

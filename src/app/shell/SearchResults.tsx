@@ -907,7 +907,7 @@ export function SearchResults({
     [deviceIndex, searchKey],
   );
   const mergeRef = useRef<DeviceMerge>(undefined);
-  // With the setting off there is no merge, and the relay's hits show as on main.
+  // Without the device index, or when sorted newest first, there is no merge.
   const nextMerge =
     deviceFirst &&
     nextDeviceMerge(mergeRef.current, {
