@@ -3781,7 +3781,9 @@ export class CodexRuntime {
         try {
           await entry.after;
           // A rerun waits for the retired Huddle seat to let go of the lane.
-          while (await this.execute(request, key, current, entry, next, continuation))
+          while (
+            await this.execute(request, key, current, entry, next, continuation)
+          )
             await current.voice?.rejectedSpeechClosing;
         } catch (error) {
           request.failActivity(message(error));
