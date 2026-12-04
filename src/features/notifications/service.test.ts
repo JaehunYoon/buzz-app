@@ -1389,3 +1389,31 @@ it("plugin display text is flattened and bounded, with the category text as fall
   expect(Array.from(rich.body)).toHaveLength(200);
   expect(shown[1]).toMatchObject({ title: "Buzz", body: "New updates" });
 });
+
+it("reminds at most weekly when the system denies an alert, and not before it has asked", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const start = new Date("2026-12-01T09:00:00Z").getTime();
+    vi.setSystemTime(start);
+    const t = setup({ permission: "default" });
+    await t.submit("not-asked");
+    await flush();
+    expect(t.service.snapshot().reminder).toBe(false);
+    t.permission("denied");
+    await t.submit("first");
+    await flush();
+    expect(t.service.snapshot().reminder).toBe(true);
+    t.service.dismissReminder();
+    vi.setSystemTime(start + 6 * 24 * 60 * 60 * 1000);
+    await t.submit("same-week");
+    await flush();
+    expect(t.service.snapshot().reminder).toBe(false);
+    vi.setSystemTime(start + 7 * 24 * 60 * 60 * 1000);
+    await t.submit("next-week");
+    await flush();
+    expect(t.service.snapshot().reminder).toBe(true);
+    expect(t.platform.show).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

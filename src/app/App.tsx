@@ -39,6 +39,7 @@ import { AppOverlays } from "../features/pages/AppOverlays";
 import { QuickViews } from "../features/pages/QuickViews";
 import { InterruptedNotice } from "../features/agents/InterruptedNotice";
 import { ShellNotices } from "../features/notices/ShellNotices";
+import { MissedAlertsNotice } from "../features/notifications/MissedAlertsNotice";
 import {
   Activity,
   useCallback,
@@ -1068,6 +1069,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             relay={services.relay}
           />
           <InterruptedNotice agents={services.agents} />
+          <MissedAlertsNotice notifications={services.notifications} />
           <ShellNotices notices={services.notices} plugins={plugins} />
           <MediaMenuDownloadNotice />
           <CreationReview agents={services.agents} />
