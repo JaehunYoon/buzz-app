@@ -3482,6 +3482,10 @@ function Composer({
   // any moment, so putting it back or discarding it takes the same lock as the
   // release, settles any handing on that was cut short, and reads the list
   // again: what is gone was sent, or taken back, and is never put back as well.
+  // A release that won the lock leaves the question with its delivery, which
+  // can no longer be taken back: the record is left as the release made it, and
+  // the person is pointed to that delivery, shown with the question and in the
+  // Outbox.
   function takeBackHeld(
     item: KeptQuestion,
     take: (current: KeptQuestion) => void,
@@ -3498,6 +3502,12 @@ function Composer({
       if (!current) {
         setError(
           "This question was sent already, or taken back, so it can’t be put back.",
+        );
+        return;
+      }
+      if (current.held?.transfer) {
+        setError(
+          `Your question to ${current.agent} is already on its way, sent by ${current.held.gateName}, so it can’t be taken back. Its delivery is shown with the question here, and in the Outbox.`,
         );
         return;
       }

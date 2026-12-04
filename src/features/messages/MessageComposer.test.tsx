@@ -4825,6 +4825,69 @@ describe("a Solo ask and the composer's send gates", () => {
     }
   });
 
+  it("takes nothing back, and shows the existing delivery, when Put back and Discard were waiting on the lock that a release won", async () => {
+    const restore = installWebLocks();
+    try {
+      // The relay hasn't confirmed the delivery, so it stays shown.
+      const { w, release } = await takeAsk({
+        publish: async (event) => {
+          if (event.kind === 9) throw new Error("Receipt lost");
+        },
+      });
+      await screen.findByText(/waiting for Team Notes to send it/);
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      // The release asks for the lock first; both take-backs queue behind it.
+      const released = release();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Discard question" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      // Neither has run: nothing is decided while the lock is held.
+      expect(
+        screen.getByText(/waiting for Team Notes to send it/),
+      ).toBeVisible();
+      free();
+      await lock;
+      const id = await released;
+      // The release won. Neither take-back happened: the question is still
+      // kept, with the one delivery, shown, and the draft holds nothing of it.
+      const alerts = await screen.findAllByText(/already on its way/);
+      expect(alerts[0]).toHaveTextContent(/in the Outbox/);
+      expect(
+        await screen.findByText(/relay hasn’t confirmed it/),
+      ).toBeVisible();
+      expect(w.h.input()).toHaveValue("");
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeDisabled();
+      const posted = w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === 9);
+      expect(new Set(posted.map((event) => event.id))).toEqual(new Set([id]));
+      const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+      expect(
+        (
+          JSON.parse(localStorage.getItem(keptList) ?? "[]") as {
+            held?: { transfer?: { eventId?: string } };
+          }[]
+        ).map((item) => item.held?.transfer?.eventId),
+      ).toEqual([id]);
+    } finally {
+      restore();
+    }
+  });
+
   it("shows a released question whose delivery wasn't confirmed as that same delivery, offers Retry of it, and never makes a second event", async () => {
     let lost = true;
     const { w, release } = await takeAsk({
