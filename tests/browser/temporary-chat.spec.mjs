@@ -1,5 +1,6 @@
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
+import { clickRow } from "./timeline.mjs";
 
 const source = "11111111-1111-4111-8111-111111111111";
 const solo = "33333333-3333-4333-8333-333333333333";
@@ -272,16 +273,21 @@ test("a temporary chat stacks on the inline thread it opens from, and its detail
   const detailsRow = sheet.locator(`[data-message-id="${details.id}"]`);
   await expect(detailsRow).toBeVisible();
   await page.mouse.move(0, 0);
-  // The latest long agent reply opens expanded by default.
-  await detailsRow
-    .getByRole("button", { name: "Show less", exact: true })
-    .click();
-  await detailsRow
-    .getByRole("button", { name: "Show more", exact: true })
-    .click();
-  await expect(
-    detailsRow.getByRole("button", { name: "Show less", exact: true }),
-  ).toHaveAttribute("aria-expanded", "true");
+  // The latest reply starts open. Folding it changes the scrolling list's height.
+  const history = sheet.getByRole("region", {
+    name: "Channel message history",
+  });
+  const less = detailsRow.getByRole("button", {
+    name: "Show less",
+    exact: true,
+  });
+  const more = detailsRow.getByRole("button", {
+    name: "Show more",
+    exact: true,
+  });
+  await clickRow(page, less, history);
+  await clickRow(page, more, history);
+  await expect(less).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("dialog")).toHaveCount(2);
   // Posting back from a temporary chat over an already-open inline thread
   // closes only the chat and puts the text right into the thread's reply box.
