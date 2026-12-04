@@ -1,4 +1,5 @@
-import type { EventData } from "../relay/events";
+import { readEventPages } from "../relay/event-pages";
+import type { EventData, ReadFilter } from "../relay/events";
 import type { RelaySession } from "../relay/session";
 import { huddleLifecycleBody, huddleRoom } from "./lifecycle";
 
@@ -52,17 +53,45 @@ export function recentHuddles(
     .filter((room) => room.startedAt <= now && room.startedAt + 3600 > now)
     .sort((a, b) => b.startedAt - a.startedAt);
 }
+export const huddleDiscoveryFilters = (
+  parent: string,
+): readonly ReadFilter[] => {
+  const since = Math.floor(Date.now() / 1000) - 3600;
+  return [
+    { kinds: [48100], "#h": [parent], since, limit: 30 },
+    { kinds: [48103], "#h": [parent], since, limit: 100 },
+  ];
+};
+
+/** Live discovery can supply the head it already observed. An end needs the
+ * same coverage as its start or a closed room can appear to be active. */
+export async function readHuddleDiscovery(
+  session: RelaySession,
+  parent: string,
+  signal: AbortSignal,
+  observed?: readonly EventData[],
+) {
+  const filters = huddleDiscoveryFilters(parent);
+  const read = (page: readonly ReadFilter[]) =>
+    session.read(page, { signal, priority: "foreground", fresh: true });
+  const head = observed ?? (await read(filters));
+  const pages = await Promise.all(
+    filters.map((filter) =>
+      readEventPages(
+        read,
+        filter,
+        head.filter((event) => filter.kinds?.includes(event.kind)),
+      ),
+    ),
+  );
+  return pages.flat();
+}
+
 export async function discoverHuddles(
   session: RelaySession,
   parent: string,
   signal: AbortSignal,
 ) {
-  const events = await session.read(
-    [
-      { kinds: [48100], "#h": [parent], limit: 30 },
-      { kinds: [48103], "#h": [parent], limit: 100 },
-    ],
-    { signal, priority: "foreground", fresh: true },
-  );
+  const events = await readHuddleDiscovery(session, parent, signal);
   return recentHuddles(events, parent, session.relayAuthor);
 }

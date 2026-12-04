@@ -336,6 +336,42 @@ it("direct start joins the newest discovered room, or creates one if none exists
     await h.dispose();
   }
 });
+it("finds a thread Huddle behind a page of newer calls", async () => {
+  const h = harness();
+  const creator = keypair();
+  const root = "a".repeat(64);
+  const room = "00000000-0000-4000-8000-000000000002";
+  const now = Math.floor(Date.now() / 1000);
+  const target = signed(creator, {
+    kind: 48100,
+    created_at: now - 80,
+    tags: [["h", destination.channelId]],
+    content: JSON.stringify({ ephemeral_channel_id: room, thread_root: root }),
+  });
+  const newer = Array.from({ length: 30 }, (_, index) => ({
+    ...target,
+    id: (index + 1).toString(16).padStart(64, "0"),
+    created_at: now - index,
+    content: JSON.stringify({
+      ephemeral_channel_id: `00000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`,
+    }),
+  }));
+  h.read.mockImplementation(async ([filter]) =>
+    filter?.before_id ? [target] : newer,
+  );
+  try {
+    await h.service.start({ ...destination, root });
+    expect(h.bridge.open).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { ...destination, root },
+      room,
+      expect.any(Function),
+    );
+  } finally {
+    await h.dispose();
+  }
+});
+
 it("does not connect to a discovered Huddle when Start confirmed a transcription choice", async () => {
   const h = harness();
   h.read.mockResolvedValueOnce([

@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import type { RelaySession } from "../relay/session";
-import { recentHuddles } from "./discovery";
+import {
+  huddleDiscoveryFilters,
+  readHuddleDiscovery,
+  recentHuddles,
+} from "./discovery";
+import type { EventData } from "../relay/events";
 import { huddleLifecycle } from "./lifecycle";
 
 /** Incoming room evidence belongs to the viewed conversation, not the local call. */
@@ -17,21 +22,59 @@ export function useIncomingHuddle(
   }>();
   useEffect(() => {
     if (!session) return;
+    const filters = huddleDiscoveryFilters(parent);
     const view = session.observe([
-      { kinds: [48100], "#h": [parent], limit: 30 },
-      { kinds: [48101, 48102, 48103], "#h": [parent], limit: 200 },
+      ...filters,
+      { kinds: [48101, 48102], "#h": [parent], limit: 200 },
     ]);
+    const abort = new AbortController();
+    let extra: readonly EventData[] = [];
+    let scanned: string | undefined;
+    let loading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
       clearTimeout(timer);
       const snapshot = view.snapshot();
+      const tail = filters.map((filter) => {
+        const matching = snapshot.events.filter((event) =>
+          filter.kinds?.includes(event.kind),
+        );
+        return matching.length >= filter.limit
+          ? matching.at(-1)?.id
+          : undefined;
+      });
+      const cursor = tail.join(":");
+      if (
+        snapshot.status === "ready" &&
+        tail.some(Boolean) &&
+        !loading &&
+        cursor !== scanned
+      ) {
+        scanned = cursor;
+        loading = true;
+        void readHuddleDiscovery(session, parent, abort.signal, snapshot.events)
+          .then(
+            (events) => {
+              if (abort.signal.aborted) return;
+              extra = events;
+              update();
+            },
+            () => {},
+          )
+          .finally(() => {
+            loading = false;
+          });
+      }
+      const events = [
+        ...new Map(
+          [...snapshot.events, ...extra].map((event) => [event.id, event]),
+        ).values(),
+      ];
       const now = Date.now() / 1000;
       // A failed finite refresh does not invalidate verified live evidence.
-      const room = recentHuddles(
-        snapshot.events,
-        parent,
-        session.relayAuthor,
-      ).find((candidate) => candidate.root === root);
+      const room = recentHuddles(events, parent, session.relayAuthor).find(
+        (candidate) => candidate.root === root,
+      );
       setState({
         session,
         parent,
@@ -39,7 +82,7 @@ export function useIncomingHuddle(
         room: room && {
           id: room.id,
           participants: huddleLifecycle(
-            snapshot.events,
+            events,
             room.id,
             parent,
             session.relayAuthor,
@@ -53,6 +96,7 @@ export function useIncomingHuddle(
     update();
     void view.refresh();
     return () => {
+      abort.abort();
       clearTimeout(timer);
       stop();
       view.dispose();
