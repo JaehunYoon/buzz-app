@@ -842,10 +842,6 @@ export type NewAskResult =
       delivery: () => Promise<QuestionOutcome>;
     };
 
-/** Questions this page sent as a new message whose saved copy could not be
- * removed, so a second press here never sends them again. */
-const sentAgain = new Set<string>();
-
 /** The person's Send as a new message, for a question whose release Buzz can
  * verify (see `strandedRelease`), whose event is too old to retry, and which
  * the relay was just asked about. Also for a question already replaced (a
@@ -861,7 +857,12 @@ const sentAgain = new Set<string>();
  * (see `markReplaced`) before anything else, so the original can never be sent
  * from this question again, and the new message goes through the same gates and
  * guard as any ask. A refusal there leaves the question kept, with its draft,
- * `aimedAt` and picks as they were. At most one new message is made. */
+ * `aimedAt` and picks as they were. When no gate takes it, the new event is
+ * recorded on the kept question (`held.transfer`, read back) before the Outbox
+ * can save it, and the question leaves the list only once the Outbox has saved
+ * its entry. So a later press under the lock, in this window or another, finds
+ * that one delivery and sends nothing, and a window that dies midway leaves it
+ * for Retry this delivery. At most one new message is made. */
 export async function sendStrandedAsNew(
   session: RelaySession,
   draftKey: string,
@@ -872,8 +873,7 @@ export async function sendStrandedAsNew(
   const find = () =>
     keptAt(session.scope, draftKey).find((i) => i.id === itemId);
   const first = find();
-  if (!first?.held || sentAgain.has(`${session.scope}\n${itemId}`))
-    throw new Error(GONE);
+  if (!first?.held) throw new Error(GONE);
   const early = legacySoloGate(source.gates(), source.pluginName);
   if (early) throw new Error(early);
   const named = first.held;
@@ -959,7 +959,10 @@ export async function sendStrandedAsNew(
     const { handle: _dead, ...fields } = current.held;
     const kept = current;
     let takenByGate = false;
-    let removed = false;
+    // The replacement event, once it is recorded on the kept question and so
+    // owned by the Outbox's entry for it that is about to be saved.
+    let replacement: PreparedEvent | undefined;
+    let replacementAt = Date.now();
     const custody: QuestionCustody = {
       keep() {
         if (!find()) throw new QuestionTakenBack();
@@ -1014,17 +1017,29 @@ export async function sendStrandedAsNew(
       },
       claim() {
         if (!find()) return false;
-        const saved = keepQuestions(
-          session.scope,
-          draftKey,
-          (list) => list.filter((entry) => entry.id !== itemId),
-          { durable: true },
-        );
-        if (!saved) throw new Error(TAKEN_BACK);
-        // A gate that passed it no longer holds it.
-        takenByGate = false;
-        removed = true;
+        // A gate that passed it no longer holds it: its handle ends, for good,
+        // and the question stays kept, as the replacement, until the Outbox
+        // has saved the event made for it (see `prepared`).
+        if (takenByGate && !custody.revoke()) throw new Error(TAKEN_BACK);
         return true;
+      },
+      prepared(event) {
+        const now = find()?.held;
+        if (!now) throw new QuestionTakenBack();
+        // Read under the lock: an event already recorded for this question is
+        // the one delivery it gets. Never a second one.
+        if (now.transfer) throw new Error(ON_ITS_WAY);
+        const at = Date.now();
+        if (
+          !markTransfer(session.scope, draftKey, itemId, {
+            at,
+            eventId: event.id,
+            event,
+          })
+        )
+          throw new Error(TAKEN_BACK);
+        replacement = event;
+        replacementAt = at;
       },
     };
     // The gates as they are now, read once, after the last await.
@@ -1056,30 +1071,33 @@ export async function sendStrandedAsNew(
       // Nothing was sent. A gate that refused it no longer holds it: its
       // handle ends, and the question is Buzz's again, replaced as before.
       if (takenByGate && find()) custody.revoke();
-      // If it was taken out of keeping first, it is kept again, as it was.
-      if (removed && !find())
-        keepQuestions(session.scope, draftKey, (list) => [...list, kept], {
-          durable: true,
-        });
+      // An event recorded for it that the ask couldn't hand over stays on the
+      // kept question: Retry this delivery sends that same event, never
+      // another.
       if (error instanceof QuestionTakenBack) throw new Error(GONE);
       throw error;
     }
     if (takenByGate) return { status: "held" } as const;
-    // No gate took it: it went out, and leaves the list.
-    if (!removed && find()) {
-      const saved = keepQuestions(
-        session.scope,
-        draftKey,
-        (list) => list.filter((entry) => entry.id !== itemId),
-        { durable: true },
-      );
-      if (!saved) {
-        sentAgain.add(`${session.scope}\n${itemId}`);
-        throw new Error(
-          "The question was sent, but this device couldn’t update its saved copy. It is shown again after a reload: don’t send it again.",
-        );
-      }
-    }
+    // No gate took it: it went out. It leaves the list only once the Outbox
+    // has saved its entry, so a window that closes before then, or another
+    // that asks, finds that one delivery recorded on the question.
+    if (!replacement) throw new Error(UNCONFIRMED);
+    const eventId = replacement.id;
+    await savedInOutbox(session, eventId);
+    markTransfer(session.scope, draftKey, itemId, {
+      at: replacementAt,
+      eventId,
+      saved: true,
+    });
+    const gone = keepQuestions(
+      session.scope,
+      draftKey,
+      (list) => list.filter((entry) => entry.id !== itemId),
+      { durable: true },
+    );
+    // Not removed: it stays marked as saved, so nothing can send it again, and
+    // it leaves once its delivery is confirmed or gone.
+    if (!gone) settleWhenConfirmed(session, draftKey, eventId);
     return {
       status: "sent",
       channelId: asked.channelId,

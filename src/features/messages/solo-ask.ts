@@ -1,4 +1,5 @@
 import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
+import type { EventData } from "../relay/events";
 import type { Outbox, OutgoingEvent } from "../relay/outbox";
 import type { ChannelDetailsCapability } from "../relay/channel-details";
 import type { RelaySession } from "../relay/session";
@@ -12,7 +13,7 @@ import type { RunPick } from "../relay/messages";
 import { signMessageTokens } from "./message-tokens";
 import { recordSoloAskDelivery, soloAskDelivery } from "./solo-ask-delivery";
 import type { SoloAskHandoff } from "../conversation/contracts";
-import type { HeldQuestion } from "./kept-questions";
+import type { HeldQuestion, PreparedEvent } from "./kept-questions";
 import type { FollowUpMessage } from "./follow-up-storage";
 
 /** A question for an agent that can't reply where it was written (Viewing
@@ -541,6 +542,13 @@ export type QuestionCustody = {
    * (not only in this page's memory). False when that can't be saved: the gate
    * may still hold a good handle, so the question stays held by it. */
   revoke(): boolean;
+  /** For a question Buzz sends itself from its kept copy, with no queue: called
+   * with the event just made, after Buzz's record of sending it is saved and
+   * before the Outbox can save or send it. It saves the event on the kept
+   * question, durably and read back, so every later look, in this window or
+   * another, finds that one delivery. Throws when that can't be saved: then
+   * nothing is queued. */
+  prepared?(event: PreparedEvent): void;
 };
 
 /** A send gate that takes Solo questions (see `SendGate.soloAsks`), in the
@@ -751,6 +759,24 @@ export function askInSolo(
   // Every delivery of the question, its retries included, rechecks that the
   // chat is still private to you and the agent.
   const held = soloAskHeld(session, channelId, ask.agent.pubkey);
+  const guard = custody?.prepared
+    ? {
+        ...held,
+        prepared: {
+          before(event: EventData) {
+            held.prepared.before(event);
+            custody.prepared?.({
+              id: event.id,
+              pubkey: event.pubkey,
+              created_at: event.created_at,
+              kind: event.kind,
+              content: event.content,
+              tags: event.tags.map((tag) => [...tag]),
+            });
+          },
+        },
+      }
+    : held;
   const sendNow = () =>
     signMessageTokens(ask.tokens ?? [], () =>
       session.messages.send(
@@ -761,7 +787,7 @@ export function askInSolo(
         undefined,
         [],
         picks,
-        held,
+        guard,
       ),
     );
   if (!existing) {

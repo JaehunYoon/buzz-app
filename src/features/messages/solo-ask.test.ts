@@ -49,9 +49,12 @@ let restoreLocks = () => {};
 /** Events the second windows of a test have made, across its windows. */
 let windowEvents = 0;
 let madeCount = 0;
+/** Events a test's windows make are dated now, as a new send's is, not long ago. */
+let freshEvents = false;
 beforeEach(() => {
   windowEvents = 0;
   madeCount = 0;
+  freshEvents = false;
   restoreLocks = installWebLocks();
 });
 afterEach(() => {
@@ -1007,7 +1010,10 @@ function outboxSend(
     const made = {
       pubkey: viewer,
       // Each real event of a test is a different one, as a new send's is.
-      created_at: real ? 1_700_000_000 + ++madeCount : 1,
+      created_at: real
+        ? (freshEvents ? Math.floor(Date.now() / 1000) : 1_700_000_000) +
+          ++madeCount
+        : 1,
       kind: 9,
       content: String(args[1]),
       tags: [
@@ -2280,10 +2286,17 @@ it("never makes a second event for a question whose plugin released it, however 
 type Relay = { answer: () => Promise<unknown[]> };
 /** A question stranded with an old kept event, and a window whose host can ask
  * the relay for it (`relay.answer` is what the relay says). */
-async function oldQuestion(answer: Relay["answer"] = async () => []) {
+async function oldQuestion(
+  answer: Relay["answer"] = async () => [],
+  /** A window that dies before its Outbox entries are saved. */
+  persist?: () => boolean,
+) {
   const a = await takenQuestion();
   const event = strand();
-  const win = await otherWindow(a, { real: true });
+  const win = await otherWindow(a, {
+    real: true,
+    ...(persist ? { persist } : {}),
+  });
   const relay: Relay = { answer };
   const snapshotRead = vi.fn(async (_filters: unknown, _options: unknown) =>
     relay.answer(),
@@ -2633,6 +2646,46 @@ it("sends at most one new message when two windows, or one window twice, press S
   expect(ids.size).toBe(1);
   expect(ids.has(q.event.id)).toBe(false);
   expect(q.win.published.length + two.published.length).toBe(1);
+});
+
+it("keeps the replacement recorded on the question until the Outbox has saved it, so a later press, in this window or another, sends nothing more", async () => {
+  // This window dies before the Outbox saves the new message's entry.
+  const q = await oldQuestion(
+    async () => [],
+    () => false,
+  );
+  freshEvents = true;
+  await expect(q.asNew()).rejects.toThrow(/couldn’t confirm/);
+  expect(q.win.published).toHaveLength(1);
+  const [made] = q.win.published as [string];
+  expect(made).not.toBe(q.event.id);
+  // The question is still kept, and records the new event as its one
+  // delivery, not yet saved: nothing was removed on a guess.
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+  expect(heldNow().transfer).toMatchObject({ eventId: made });
+  expect(heldNow().transfer?.saved).toBeUndefined();
+  expect(heldNow().replaced).toBeDefined();
+  // Another window, over the same storage, finds that record under the lock:
+  // it makes no second message, only Retry this delivery of the same one.
+  const two = await otherWindow(q.a, { real: true });
+  Object.assign(two.session, {
+    strongLookup: true,
+    snapshotRead: vi.fn(async () => []),
+  });
+  await expect(
+    two.held.sendStrandedAsNew(two.session as never, draftKey, itemNow(), {
+      channelId: foo,
+      channelName: "buzz-team",
+      gates: (() => []) as never,
+    }),
+  ).rejects.toThrow(/Retry this delivery/);
+  expect(two.published).toEqual([]);
+  expect(two.session.messages.send).not.toHaveBeenCalled();
+  expect(await two.stranded()).toEqual(new Set([itemNow()]));
+  await expect(two.retry(itemNow())).resolves.toBe(made);
+  expect(two.published).toEqual([made]);
+  // Saved now, and the question leaves once the delivery is over.
+  expect(heldNow().transfer).toMatchObject({ eventId: made, saved: true });
 });
 
 it("sends nothing when an Outbox entry for the original appears while the relay is asked", async () => {
