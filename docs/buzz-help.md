@@ -303,6 +303,10 @@ voice. An agent hears whatever your microphone picks up, including people near
 you, and audio sent just before someone leaves can be credited to whoever takes
 their place.
 
+On macOS 14 or later, pressing the stem of AirPods or Beats mutes and unmutes
+the huddle like the mute button, and both play the system's mute sounds. The
+stem works when the huddle uses the system's default microphone.
+
 Goose voice is optional and off by default on each device. In a huddle, Goose
 sends the voice provider your audio, the conversation's recent messages, and the
 agent's instructions, team and memory; this provider can differ from the one the
