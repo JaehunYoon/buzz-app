@@ -259,3 +259,25 @@ it("routes internal links and signed mentions while leaving unbound or edited na
   expect(chip()).toBeUndefined();
   expect(screen.getByText(/@Taylor/)).toBeTruthy();
 });
+
+it.each([false, true])(
+  "discloses the typed message audience when routed outside the Huddle (%s)",
+  (routed) => {
+    render(
+      <HuddleDiscussionView
+        discussion={{
+          ...discussion("failed"),
+          ...(routed && { conversation: { channelId: "parent" } }),
+        }}
+        composer={<textarea aria-label="Message" />}
+        older={() => {}}
+        retry={() => {}}
+        recover={() => {}}
+      />,
+    );
+    const notice = screen.queryByText(
+      /Anyone with access to the original conversation can read/,
+    );
+    expect(!!notice).toBe(routed);
+  },
+);

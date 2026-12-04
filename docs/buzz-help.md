@@ -302,7 +302,7 @@ chat or thread where the Huddle started. The Huddle card still opens or joins
 the call. The Huddle ends when the last person leaves. **View** on an ended card
 opens the private chat for **Huddle only**. With **Original conversation** or
 transcription off, **View** opens the chat or thread where the Huddle started.
-People with access to that conversation can read messages posted there.
+With **Original conversation** or transcription off, typed messages from the Huddle chat also go to the original conversation. Anyone with access to that conversation can read them.
 
 Buzz uses the remote provider selected in **Settings → Speech to text** to transcribe your microphone during a Huddle. The Huddle card, conversation launcher, and compact incoming-call prompt offer a choice when Buzz can verify the room’s transcript destination. Joining from the separate incoming-call window leaves your microphone transcription off. If the provider is unavailable, the call can continue without microphone transcription.
 
