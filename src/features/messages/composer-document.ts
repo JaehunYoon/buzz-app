@@ -151,6 +151,7 @@ export const composerSchema = new Schema<
       attrs: {
         ...listItem.attrs,
         spread: { default: false, validate: "boolean" },
+        checked: { default: null, validate: "boolean|null" },
       },
       content: "paragraph block*",
     },

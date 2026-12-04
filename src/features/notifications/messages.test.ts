@@ -403,6 +403,15 @@ it("community switching stops new production but keeps prior scoped click intent
   await flush();
   expect(h.show).toHaveBeenCalledTimes(1);
 });
+it("revalidates the plugin Dock count on access and selected-session changes", async () => {
+  const h = await setup();
+  const revalidate = vi.spyOn(h.notifications, "revalidateDockBadge");
+  h.emit([roster(h.relay, "room", [], Math.floor(Date.now() / 1000) + 1)]);
+  await vi.waitFor(() => expect(revalidate).toHaveBeenCalled());
+  revalidate.mockClear();
+  h.deselect();
+  expect(revalidate).toHaveBeenCalled();
+});
 it("authorized deletions in the same live batch cannot generate an alert", async () => {
   const h = await setup();
   const row = h.make("deleted");

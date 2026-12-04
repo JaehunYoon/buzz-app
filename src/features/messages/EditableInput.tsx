@@ -98,6 +98,7 @@ import {
   documentEditorMarkdown,
   limitDocumentImageAtoms,
 } from "./document-editor-markdown";
+import { documentTaskControls } from "./document-task-item";
 import {
   DOCUMENT_PROFILE,
   fitsDocumentRenderBudget,
@@ -1019,7 +1020,14 @@ export function EditableInput({
       return EditorState.create({
         doc,
         ...(selection ? { selection } : {}),
-        plugins: [history(), normalize, annotations],
+        plugins: [
+          history(),
+          normalize,
+          annotations,
+          ...(current.current.markdownMode === "document"
+            ? [documentTaskControls]
+            : []),
+        ],
       });
     };
     const setRange = (start: number, end: number, direction?: string) => {
@@ -2281,6 +2289,18 @@ export function EditableInput({
       );
       return arrow;
     };
+    let outerScroller: HTMLElement | null | undefined;
+    const findOuterScroller = (dom: HTMLElement): HTMLElement | null => {
+      for (let node = dom.parentElement; node; node = node.parentElement) {
+        const overflow = getComputedStyle(node);
+        if (
+          /auto|scroll|overlay/.test(overflow.overflowY) ||
+          /auto|scroll|overlay/.test(overflow.overflowX)
+        )
+          return node;
+      }
+      return null;
+    };
     editor = new EditorView(
       { mount: mount.current },
       {
@@ -2293,7 +2313,63 @@ export function EditableInput({
             // ProseMirror scrolls directly and does not use CSS scroll padding.
             onScrollCaret(view.coordsAtPos(head).bottom);
           }
-          return false;
+          if (onScrollCaret || view.state.selection instanceof NodeSelection) {
+            return false;
+          }
+          // ProseMirror's default scrollRectIntoView walks every ancestor up to
+          // document.body calling getBoundingClientRect + getComputedStyle on
+          // every keystroke. The docked composer scrolls inside view.dom itself;
+          // resolve any outer scrollable ancestor once and handle self-scrolling
+          // directly so ordinary typing avoids ~28 ancestor style/layout walks.
+          const scroller = view.dom;
+          if (!scroller.isConnected) return false;
+          if (
+            outerScroller === undefined ||
+            (outerScroller !== null && !outerScroller.isConnected)
+          ) {
+            outerScroller = findOuterScroller(scroller);
+          }
+          const selfOverflowsY = scroller.scrollHeight > scroller.clientHeight;
+          const selfOverflowsX = scroller.scrollWidth > scroller.clientWidth;
+          let box: DOMRect | undefined;
+          if (selfOverflowsY || selfOverflowsX) {
+            const rect = view.coordsAtPos(head, 1);
+            const nonZero = rect.top < rect.bottom || rect.left < rect.right;
+            if (nonZero || rect.left !== 0) {
+              box = scroller.getBoundingClientRect();
+              const margin = 5;
+              if (selfOverflowsY) {
+                const top = box.top + scroller.clientTop;
+                const bottom = top + scroller.clientHeight;
+                if (rect.top < top) {
+                  scroller.scrollTop -= top - rect.top + margin;
+                } else if (rect.bottom > bottom) {
+                  scroller.scrollTop +=
+                    rect.bottom - rect.top > bottom - top
+                      ? rect.top - top + margin
+                      : rect.bottom - bottom + margin;
+                }
+              }
+              if (selfOverflowsX) {
+                const left = box.left + scroller.clientLeft;
+                const right = left + scroller.clientWidth;
+                if (rect.left < left) {
+                  scroller.scrollLeft -= left - rect.left + margin;
+                } else if (rect.right > right) {
+                  scroller.scrollLeft += rect.right - right + margin;
+                }
+              }
+            }
+          }
+          if (!outerScroller) return true;
+          box ??= scroller.getBoundingClientRect();
+          const outerBox = outerScroller.getBoundingClientRect();
+          return (
+            box.top >= outerBox.top &&
+            box.bottom <= outerBox.bottom &&
+            box.top >= 0 &&
+            box.bottom <= window.innerHeight
+          );
         },
         attributes: () => ({
           role: "textbox",

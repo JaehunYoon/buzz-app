@@ -13,7 +13,7 @@ import {
 } from "../conversation/LinkLabelContext";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { buzzLinkKind, parseBuzzLink } from "../navigation/buzz-links";
-import { spoilerText } from "../notifications/content";
+import { spoilerText } from "../markdown/plain-text";
 import { profileKey } from "../profiles/target";
 import { PROFILE_CACHE_BASE } from "../relay/budget";
 import type { ChannelMessage, Profile } from "../relay/contracts";

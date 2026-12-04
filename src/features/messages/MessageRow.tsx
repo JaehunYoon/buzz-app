@@ -98,7 +98,7 @@ import {
 } from "../conversation/ContributionBoundary";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { AgentDeclineNotes } from "./AgentDeclineNotes";
-import { plainText } from "../notifications/content";
+import { plainText } from "../markdown/plain-text";
 import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
@@ -130,7 +130,7 @@ import {
   PinIcon,
   ThreadIcon,
 } from "../../shared/design-system/icons";
-import { usePinnedMessages } from "./use-pins";
+import { OpenPinnedMessagesContext, usePinnedMessages } from "./use-pins";
 import {
   MenuIcon,
   MenuItem,
@@ -142,7 +142,7 @@ import {
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { ReportMessageDialog } from "./ReportMessageDialog";
 import { messageCopyLink, messageCopyText } from "./message-copy";
-import { avatarMedia } from "../../shared/avatar-source";
+import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 
@@ -1324,7 +1324,13 @@ function MessageRowContent({
                         return (
                           <Avatar
                             key={agent.pubkey}
-                            src={avatarMedia(agent.avatar, media)}
+                            src={avatarMedia(
+                              identityPicture(
+                                participantProfiles?.get(agent.pubkey),
+                                agent.avatar,
+                              ),
+                              media,
+                            )}
                             alt=""
                             fallback={name}
                             size="compact"
@@ -1607,10 +1613,15 @@ function MessageRowContent({
                   </span>
                 )}
                 {!stackPrevious && (
-                  <MessageTimestamp
-                    createdAt={row.createdAt}
-                    visible={showTime}
-                  />
+                  <span className={styles.timestampWithPin}>
+                    <MessageTimestamp
+                      createdAt={row.createdAt}
+                      visible={showTime}
+                    />
+                    {session?.relayAuthor && !row.membership && !row.huddle && (
+                      <PinnedLineMark session={session} row={row} />
+                    )}
+                  </span>
                 )}
                 {!stackPrevious && canViewTranscript && taskCompleted && (
                   <span className="text-caption">
@@ -1642,10 +1653,13 @@ function MessageRowContent({
                   />
                 )}
               </div>
+              {stackPrevious &&
+                session?.relayAuthor &&
+                !row.membership &&
+                !row.huddle && (
+                  <PinnedLineMark session={session} row={row} continuation />
+                )}
             </div>
-            {session?.relayAuthor && !row.membership && !row.huddle && (
-              <PinnedMarker session={session} row={row} />
-            )}
             {row.sentFromThread && (
               <div className={styles.sentFromThread}>
                 Sent from{" "}
@@ -2447,9 +2461,6 @@ function ThreadTitleRow(props: MessageRowProps) {
                   <EditedMarker />
                 </span>
               )}
-              {session?.relayAuthor && (
-                <PinnedLineMark session={session} row={row} />
-              )}
               {summary && (
                 <span className={styles.threadTitleSummary}>{summary}</span>
               )}
@@ -2459,6 +2470,9 @@ function ThreadTitleRow(props: MessageRowProps) {
                   visible={showTime}
                 />
               </span>
+              {session?.relayAuthor && (
+                <PinnedLineMark session={session} row={row} />
+              )}
               {toolbar}
             </div>
             {(reactions || response) && (
@@ -2640,40 +2654,43 @@ function useThreadAgents(
   };
 }
 
-/** A thread title's line has no body for the pinned line, so a pin shows
- * beside its title. */
 function PinnedLineMark({
   session,
   row,
+  continuation,
 }: {
   session: RelaySession;
   row: ChannelMessage;
+  continuation?: boolean;
 }) {
+  const openPinned = useContext(OpenPinnedMessagesContext);
   const pins = usePinnedMessages(session, row.channelId);
   if (!pins.set.has(row.id)) return null;
-  return (
-    <span className={styles.relayedSubtle} role="img" aria-label="Pinned">
-      <PinIcon size={12} aria-hidden="true" />
-    </span>
-  );
-}
-
-/** A quiet line on a message that is pinned in its channel. */
-function PinnedMarker({
-  session,
-  row,
-}: {
-  session: RelaySession;
-  row: ChannelMessage;
-}) {
-  const pins = usePinnedMessages(session, row.channelId);
-  if (!pins.set.has(row.id)) return null;
-  return (
-    <div className={styles.pinnedMarker}>
-      <span>
-        <PinIcon size={12} aria-hidden="true" />
-        Pinned
+  const mark =
+    openPinned?.channelId === row.channelId ? (
+      <span className={styles.pinnedMarker}>
+        <IconButton
+          size="xs"
+          variant="glyph"
+          data-message-pin=""
+          aria-label="View pinned messages"
+          title="View pinned messages"
+          icon={<PinIcon size={12} aria-hidden="true" />}
+          onClick={(event) => {
+            event.stopPropagation();
+            openPinned.open(row.channelId, event.currentTarget);
+          }}
+        />
       </span>
-    </div>
-  );
+    ) : (
+      <span
+        className={styles.pinnedMarker}
+        role="img"
+        aria-label="Pinned"
+        title="Pinned"
+      >
+        <PinIcon size={12} aria-hidden="true" />
+      </span>
+    );
+  return continuation ? <div className={styles.byline}>{mark}</div> : mark;
 }

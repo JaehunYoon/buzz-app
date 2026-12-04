@@ -1043,6 +1043,10 @@ it.each([
       const item = await screen.findByRole("menuitem", {
         name: "Forward message",
       });
+      const menu = screen.getByRole("menu");
+      await waitFor(() =>
+        expect(menu.contains(document.activeElement)).toBe(true),
+      );
       await user.keyboard("{End}");
       expect(item).toHaveFocus();
       await user.keyboard("{Enter}");

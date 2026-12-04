@@ -76,6 +76,7 @@ mod legacy_cli_shortcut;
 mod legacy_communities;
 mod local_skills;
 mod loopback;
+mod managed_unpack;
 #[cfg(target_os = "macos")]
 mod media_context_menu;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -898,10 +899,18 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         managed::plugin_host_managed_unlock,
         host_files::transcripts::plugin_host_list_files,
         host_files::transcripts::plugin_host_stat,
+        host_files::writes::plugin_host_write_file,
+        host_files::writes::plugin_host_copy_file,
+        host_files::writes::plugin_host_remove_file,
+        host_files::writes::plugin_host_delete_private,
+        host_files::writes::plugin_host_link,
+        host_files::plugin_host_read_link,
+        host_files::plugin_host_list_entries,
         host_files::transcripts::plugin_host_read_file_page,
         private_folder::plugin_host_platform,
         private_folder::plugin_host_private_folder,
         host_process::plugin_host_env_present,
+        host_process::plugin_host_env_folder,
         host_process::plugin_host_proxy_environment,
         plugin_host_process_bind_agent,
         plugin_host_process_tool_credential,
@@ -1419,6 +1428,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); }
+            // The plugin updates its cached geometry here, for its next file save.
+            window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1442,6 +1453,8 @@ pub fn run() {
                 deep_links::focus_main(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                // The window-state plugin has just saved; record the scale it measured at.
+                window_state::save_scale(app);
                 shut_down(app);
                 #[cfg(target_os = "macos")]
                 relaunch::on_exit(app);

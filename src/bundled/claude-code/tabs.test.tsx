@@ -4008,7 +4008,14 @@ it("follows the recommended setup in Settings until a manual choice", async () =
     expect(aiSettings).toHaveAccessibleDescription(
       "Set to Model S (recommended)",
     );
+    const listbox = await screen.findByRole("listbox");
+    await waitFor(() =>
+      expect(listbox.contains(document.activeElement)).toBe(true),
+    );
     await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(aiSettings).toHaveAttribute("aria-expanded", "false"),
+    );
     // The model rows wait for Manual.
     const thinking = () => screen.getByRole("combobox", { name: "Thinking" });
     expect(

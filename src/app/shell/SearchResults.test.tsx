@@ -30,6 +30,7 @@ import { eventDto, type RelayEvent } from "../../features/relay/events";
 import type { VerifiedProfileSink } from "../../features/relay/verified-profile";
 import { ReadError } from "../../features/relay/errors";
 import {
+  cachedRoster,
   keypair,
   message,
   metadata,
@@ -2418,13 +2419,7 @@ it.each(
             cachedOnly: true,
             prepared: true,
             persistence: {
-              readStartup: async () => ({
-                discovery: {
-                  savedAt: Date.now(),
-                  relayAuthor: relay.pubkey,
-                  events: discovery,
-                },
-              }),
+              roster: cachedRoster(relay.pubkey, discovery),
               read: async () => [],
               write: async () => {},
               remove: async () => {},
@@ -9036,10 +9031,10 @@ it("lists people and your DMs with them as one People list, closest and most rec
     zed = keypair();
   // A DM is named after its members' profiles.
   const profiles = [
-    profile(busam, { name: "Busam Kay" }),
+    profile(busam, { name: "bkay", display_name: "Busam Kay" }),
     profile(quinn, { name: "Quinn Lake", is_agent: true }),
     profile(zed, { name: "Zed Moss", is_agent: true }),
-    profile(robin, { name: "Robin Jordan" }),
+    profile(robin, { name: "rjordan", display_name: "Robin Jordan" }),
     profile(older, { name: "Sam Older" }),
   ];
   const owner = createRelaySession({
@@ -9167,6 +9162,14 @@ it("lists people and your DMs with them as one People list, closest and most rec
         /Words in the name/,
       ),
     ).toBeInTheDocument();
+    // A group DM is also found by its members' other names, such as their
+    // handles, one typed word per member, typed as a DM's name is written.
+    mounted.rerender(<SearchResults {...props} query="@bkay, rjord" />);
+    await waitFor(() =>
+      expect(rows()).toEqual([
+        expect.stringMatching(/Busam Kay, Robin Jordan/),
+      ]),
+    );
     // A DM chosen before for the text still leads, through its person's row.
     mounted.unmount();
     localStorage.clear();

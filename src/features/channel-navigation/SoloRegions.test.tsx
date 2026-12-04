@@ -2907,6 +2907,10 @@ it("shows channel actions with artwork and help below details for the row that s
   const keyboardAction = await screen.findByRole("menuitem", {
     name: "Inspect catalog",
   });
+  const keyboardMenu = screen.getByRole("menu");
+  await waitFor(() =>
+    expect(keyboardMenu.contains(document.activeElement)).toBe(true),
+  );
   await user.keyboard("{End}");
   expect(keyboardAction).toHaveFocus();
   expect(await screen.findByRole("tooltip")).toHaveTextContent(
@@ -2918,7 +2922,10 @@ it("shows channel actions with artwork and help below details for the row that s
   expect(inspect).toHaveBeenCalledTimes(1);
 
   await user.keyboard("{ArrowDown}");
-  await screen.findByRole("menu");
+  const reopenedMenu = await screen.findByRole("menu");
+  await waitFor(() =>
+    expect(reopenedMenu.contains(document.activeElement)).toBe(true),
+  );
   await user.keyboard("{End}");
   await user.keyboard("{Enter}");
   expect(inspect).toHaveBeenCalledTimes(2);
