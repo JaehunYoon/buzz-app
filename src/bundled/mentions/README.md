@@ -23,7 +23,7 @@ that follow it give the same search the same list and send the same tags.
 
 The built-in Mentions feature implements the chooser: the choice set, matching,
 order, and selection by Space or closing punctuation. The composer decides which
-keys a draft may address and asks before sending to people outside the channel.
+keys a draft may address and shows, in the draft, who is outside the destination.
 The relay message writer and message fold implement the tags. This directory
 owns the spec and the [portable fixtures](mention-rules.fixtures.json).
 
@@ -467,11 +467,15 @@ Agents already added stay added and get their toast. Member recipients in the
 same message are notified as usual.
 
 A sent message marks each key named only by a reference, so readers can tell
-it notified nobody.
+it notified nobody. A thread reply's copy in the channel is not marked: it
+carries every name as a reference, including the people the reply notified.
 
 A DM has fixed participants, so there is no choice to make. The client MUST NOT
 ask. It sends outside keys in a DM as references, which do not notify them. The
-chooser row says so before the user picks the person.
+chooser row says so before the user picks the person. The draft says so too:
+the person's chip is muted, and a notice above the composer names them. The
+notice has no control, because nothing can be decided. A New message's composer
+does the same for anyone who is not one of its recipients.
 
 A Solo chat MUST NOT ask either, in any Solo chat composer. A composer that
 invites agents adds the viewer's available agents that the draft names. Every
@@ -481,7 +485,11 @@ needs complete agent inventory evidence: until the agent read is complete, the
 composer offers and accepts no outside key, so a row never calls the viewer's
 own agent a reference, and the send refuses a reference if its read is
 incomplete. A partial read still adds the agents it lists. A reference
-addresses nobody, so it does not replace the toolbar's agents.
+addresses nobody, so it does not replace the toolbar's agents. The draft mutes
+a reference's chip and names it in the same notice as a DM, in a New chat too.
+
+Editing a message adds no recipients, so its composer shows neither the
+outside row nor the notice.
 
 An agent from the viewer's other communities (section 1, item 3) is not a
 member here and cannot be added until it joins this community. It is not in

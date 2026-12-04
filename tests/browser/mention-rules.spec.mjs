@@ -257,12 +257,24 @@ test("a DM sends outside people as references without asking", async ({
   await expect(option).toContainText("Not in DM · Will not be notified");
   await option.click();
   await expect(input.locator(".inline-chip")).toHaveText("@Outside Person");
+  // The draft says so too, with nothing to decide.
+  await expect(
+    input.getByRole("img", {
+      name: "Person Outside Person, not in this DM, won't be notified",
+    }),
+  ).toBeVisible();
+  const notice = page.getByRole("status", { name: "People outside this DM" });
+  await expect(notice).toContainText(
+    "Outside Person isn't in this DM and won't be notified.",
+  );
+  await expect(notice.getByRole("switch")).toHaveCount(0);
   await input.pressSequentially("hello");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await expect
     .poll(() => page.evaluate(() => window.mentionFixture.publications.length))
     .toBe(1);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
   const { event, key } = await page.evaluate(() => ({
     event: window.mentionFixture.publications[0],
     key: window.mentionFixture.outsider,

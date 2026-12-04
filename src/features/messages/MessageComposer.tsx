@@ -79,6 +79,7 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
+import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { knownAgentPubkeys } from "../agents/known";
@@ -1784,6 +1785,23 @@ function Composer({
       outsideMentionReferences(chat, agents, pubkey)
     );
   }
+  /** A DM or Solo chat adds no people, so the draft shows who it only names:
+   * a DM's outside keys (a New message's recipients are its roster), and a
+   * Solo chat's references. An edit adds no recipients at all. */
+  const place = mentionChannel(session, channelId);
+  const namedOnly = editing.target
+    ? []
+    : place?.channelType === "dm"
+      ? value.recipients.filter(
+          (person) =>
+            person.pubkey !== session.viewer &&
+            !(
+              mentionRoster?.map((member) => member.pubkey) ?? place.members
+            )?.includes(person.pubkey),
+        )
+      : value.recipients.filter((person) => referenced(person.pubkey));
+  const outsidePlace =
+    place?.channelType === "dm" ? "DM" : solo ? "chat" : "channel";
   const named = routing
     ? recipients.filter((person) => !referenced(person.pubkey))
     : recipients;
@@ -5718,6 +5736,9 @@ function Composer({
         )}
       <ComposerDockSlot dockRef={composerView ? dockRef : undefined}>
         {active && !editing.target && !submission ? outside.strip : null}
+        {active && outsidePlace !== "channel" ? (
+          <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
+        ) : null}
         <form
           ref={form}
           className={styles.composer}
@@ -5982,7 +6003,14 @@ function Composer({
                 channelId={channelId}
                 extensions={extensions}
                 emoji={emojiCatalog.entries}
-                muted={editing.target || submission ? undefined : outside.muted}
+                muted={
+                  outsidePlace !== "channel"
+                    ? namedOnly.map((person) => person.pubkey)
+                    : editing.target || submission
+                      ? undefined
+                      : outside.muted
+                }
+                mutedPlace={outsidePlace}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {
