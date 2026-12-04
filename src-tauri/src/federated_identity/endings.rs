@@ -46,6 +46,9 @@ pub(crate) struct Ending {
 }
 
 /// The endings saved at `path`; none when it is missing or unreadable.
+/// Copies of Buzz on different versions share the file, so each entry is
+/// read on its own: one this version doesn't know (a newer reason or field)
+/// is left out, and the others are kept.
 pub(super) fn load(path: Option<&Path>) -> Vec<Ending> {
     let Some(path) = path else {
         return Vec::new();
@@ -54,9 +57,13 @@ pub(super) fn load(path: Option<&Path>) -> Vec<Ending> {
         .ok()
         .filter(|meta| meta.len() <= LIMIT)
         .and_then(|_| std::fs::read(path).ok());
-    let mut endings: Vec<Ending> = read
+    let entries: Vec<serde_json::Value> = read
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    let mut endings: Vec<Ending> = entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect();
     endings.retain(|ending| {
         chrono::DateTime::parse_from_rfc3339(&ending.at).is_ok()
             && ending.failure.as_ref().is_none_or(|code| {
@@ -197,5 +204,56 @@ mod tests {
         .unwrap();
         assert!(load(Some(&path)).is_empty());
         assert!(load(None).is_empty());
+    }
+
+    /// A newer Buzz on the same profile can save a reason or a field this
+    /// version doesn't know. Only that entry is left out.
+    #[test]
+    fn leaves_out_only_the_entries_it_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("account.endings");
+        let unknown_reason =
+            r#"{"at":"2026-01-01T00:00:01Z","reason":"moved-device","failure":null}"#;
+        let unknown_field =
+            r#"{"at":"2026-01-01T00:00:02Z","reason":"expired","failure":null,"server":"a"}"#;
+        for entry in [unknown_reason, unknown_field] {
+            std::fs::write(&path, format!("[{entry}]")).unwrap();
+            assert!(load(Some(&path)).is_empty(), "{entry}");
+        }
+        let signed_out = r#"{"at":"2026-01-01T00:00:00Z","reason":"signed-out","failure":null}"#;
+        let unconfirmed =
+            r#"{"at":"2026-01-01T00:00:03Z","reason":"not-confirmed","failure":"storage-busy"}"#;
+        std::fs::write(
+            &path,
+            format!("[{signed_out},{unknown_reason},{unknown_field},{unconfirmed}]"),
+        )
+        .unwrap();
+        let known = |at: &str, reason, failure: Option<&str>| Ending {
+            at: at.into(),
+            reason,
+            failure: failure.map(Into::into),
+        };
+        let kept = vec![
+            known("2026-01-01T00:00:00Z", Reason::SignedOut, None),
+            known(
+                "2026-01-01T00:00:03Z",
+                Reason::NotConfirmed,
+                Some("storage-busy"),
+            ),
+        ];
+        assert_eq!(load(Some(&path)), kept);
+        // The next ending this version saves keeps them.
+        let mut endings = load(Some(&path));
+        push(
+            &mut endings,
+            Some(&path),
+            1_767_225_604,
+            Reason::Expired,
+            None,
+        );
+        let mut saved = kept;
+        saved.push(known("2026-01-01T00:00:04Z", Reason::Expired, None));
+        assert_eq!(endings, saved);
+        assert_eq!(load(Some(&path)), saved);
     }
 }
