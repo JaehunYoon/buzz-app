@@ -350,5 +350,6 @@ export function withRemoteDmVoiceCalls(
     voiceListening: huddles.voiceListening,
     voiceThinking: huddles.voiceThinking,
     openLocalPlayout: huddles.openLocalPlayout,
+    trackVoiceTranscript: huddles.trackVoiceTranscript,
   };
 }

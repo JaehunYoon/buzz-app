@@ -512,6 +512,42 @@ it("direct start joins the newest discovered room, or creates one if none exists
     await h.dispose();
   }
 });
+it("finds a thread Huddle behind a page of newer calls", async () => {
+  const h = harness();
+  const creator = keypair();
+  const root = "a".repeat(64);
+  const room = "00000000-0000-4000-8000-000000000002";
+  const now = Math.floor(Date.now() / 1000);
+  const target = signed(creator, {
+    kind: 48100,
+    created_at: now - 80,
+    tags: [["h", destination.channelId]],
+    content: JSON.stringify({ ephemeral_channel_id: room, thread_root: root }),
+  });
+  const newer = Array.from({ length: 30 }, (_, index) => ({
+    ...target,
+    id: (index + 1).toString(16).padStart(64, "0"),
+    created_at: now - index,
+    content: JSON.stringify({
+      ephemeral_channel_id: `00000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`,
+    }),
+  }));
+  h.read.mockImplementation(async ([filter]) =>
+    filter?.before_id ? [target] : newer,
+  );
+  try {
+    await h.service.start({ ...destination, root });
+    expect(h.bridge.open).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { ...destination, root },
+      room,
+      expect.any(Function),
+    );
+  } finally {
+    await h.dispose();
+  }
+});
+
 it("does not connect to a discovered Huddle when Start confirmed a transcription choice", async () => {
   const h = harness();
   h.read.mockResolvedValueOnce([
@@ -1141,6 +1177,36 @@ describe("explicit last-human hangup", () => {
     expect(h.service.snapshot().phase).toBe("idle");
     await h.dispose();
   });
+  it.each([false, true])(
+    "waits for an agent transcript final before archiving (times out: %s)",
+    async (timeout) => {
+      const h = await connected();
+      const call = h.service.snapshot().id;
+      if (!call) throw new Error("Missing Huddle");
+      const final = deferred<void>();
+      h.service.trackVoiceTranscript(call, final.promise);
+      vi.useFakeTimers();
+      try {
+        const leaving = h.service.leave();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.publish).not.toHaveBeenCalled();
+        expect(h.archive).not.toHaveBeenCalled();
+        if (timeout) await vi.advanceTimersByTimeAsync(3000);
+        else final.resolve();
+        await leaving;
+        expect(h.archive).toHaveBeenCalledOnce();
+        expect(h.service.snapshot().transcriptError).toBe(
+          timeout
+            ? "An agent transcript did not finish before hangup."
+            : undefined,
+        );
+      } finally {
+        final.resolve();
+        vi.useRealTimers();
+        await h.dispose();
+      }
+    },
+  );
   it("keeps the transcript card on the end event without cached room details", async () => {
     const h = await connected();
     const card = "c".repeat(64);

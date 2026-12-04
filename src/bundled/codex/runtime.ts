@@ -77,8 +77,10 @@ import type {
   TurnResult,
 } from "../../features/agents/service";
 import type { EventData } from "../../features/relay/events";
+import { huddleCardRoom } from "../../features/huddle/lifecycle";
 import { CREDENTIAL_ENV } from "../../features/host/service";
 import { isRetryableRead } from "../../features/relay/read-retry";
+import { EventPageBudgetError } from "../../features/relay/event-pages";
 import { threadReference } from "../../features/relay/thread-reference";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
@@ -2617,8 +2619,8 @@ export class CodexRuntime {
             seat.transcriptDelta?.(p.delta);
           if (
             method === "thread/realtime/transcript/done" &&
-            p.text?.trim() &&
-            ["user", "assistant"].includes(p.role ?? "")
+            typeof p.text === "string" &&
+            (p.role === "assistant" || (p.role === "user" && p.text.trim()))
           ) {
             void seat
               .transcript(
@@ -3001,6 +3003,45 @@ export class CodexRuntime {
       }
       return handoff.done;
     }
+    // A reply under a Huddle card still runs on the enclosing thread's
+    // session, but its default Buzz destination is the card's subthread.
+    const reference =
+      !route && !wake && toolRoot ? threadReference(event) : undefined;
+    let cardParent: string | undefined;
+    if (reference && reference.parentId !== reference.rootId) {
+      try {
+        const parents = await reads.read(
+          [
+            {
+              ids: [reference.parentId],
+              kinds: [9],
+              "#h": [channelId],
+              limit: 1,
+            },
+          ],
+          AbortSignal.any([delivery.signal, AbortSignal.timeout(2500)]),
+        );
+        cardParent = parents.find(
+          (parent) =>
+            parent.id === reference.parentId &&
+            parent.tags.some(
+              ([tag, value]) => tag === "h" && value === channelId,
+            ) &&
+            threadReference(parent)?.rootId === reference.rootId &&
+            huddleCardRoom(parent),
+        )?.id;
+      } catch {
+        delivery.signal.throwIfAborted();
+        delivery.workingUntil(
+          Promise.resolve({
+            ok: false,
+            error:
+              "Couldn’t verify the reply destination. Try sending your message again.",
+          } satisfies WorkOutcome),
+        );
+        return;
+      }
+    }
     if (this.disposed) throw new Error("Codex runtime is disposed");
     delivery.signal.throwIfAborted();
     let finishActivity!: (result: WorkOutcome) => void;
@@ -3018,14 +3059,20 @@ export class CodexRuntime {
       scope: reads.scope,
       ...(wake ? { current: delivery.current } : {}),
       event,
-      ...(!topLevel ? { replyRoot: route?.parent ?? rootOf(event) } : {}),
-      ...(route ? { sourceRoot: route.root } : {}),
+      ...(!topLevel
+        ? { replyRoot: route?.parent ?? cardParent ?? rootOf(event) }
+        : {}),
+      ...(route
+        ? { sourceRoot: route.root }
+        : cardParent && reference
+          ? { sourceRoot: reference.rootId }
+          : {}),
       ...(route?.turnContext ? { invocationContext: route.turnContext } : {}),
       ...(wake ? { wake } : {}),
       ...(delivery.wakeText ? { wakeText: delivery.wakeText } : {}),
       agent,
       settings,
-      ...(toolRoot ? { toolRoot } : {}),
+      ...(toolRoot ? { toolRoot: cardParent ?? toolRoot } : {}),
       ...(huddleOriginRoot ? { huddleOriginRoot } : {}),
       ...(delivery.model ? { model: delivery.model } : {}),
       ...(delivery.effort ? { effort: delivery.effort } : {}),
@@ -3989,9 +4036,13 @@ export class CodexRuntime {
         reads.workflowAuthority(),
       );
     } catch (error) {
-      // The relay session already retried; a slow relay costs the turn its
-      // earlier messages, not the turn itself.
-      if (signal.aborted || !isRetryableRead(error)) throw error;
+      // History is optional when the relay is slow or the revisions do not
+      // fit the read budget. The new request still goes to Codex.
+      if (
+        signal.aborted ||
+        !(error instanceof EventPageBudgetError || isRetryableRead(error))
+      )
+        throw error;
       console.warn("Codex could not read the conversation", error);
       // Without history, the turn still names who asked.
       await readAuthorNames(reads, [request.event]);

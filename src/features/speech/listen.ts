@@ -226,7 +226,7 @@ export function listenHosted(
   const stopMicrophone = () => {
     for (const track of stream?.getTracks() ?? []) track.stop();
   };
-  const close = (report: boolean) => {
+  const close = (report: boolean, reportIncomplete = report) => {
     if (ended) return;
     ended = true;
     clearTimeout(timer);
@@ -235,7 +235,7 @@ export function listenHosted(
     channel?.close();
     peer?.close();
     stopMicrophone();
-    if (report && continuous && (unanswered > 0 || pending.size))
+    if (reportIncomplete && continuous && (unanswered > 0 || pending.size))
       continuous.onIncomplete?.();
     options.onState?.("idle");
     if (report && text.trim()) options.onEnd(text.trim());
@@ -265,7 +265,7 @@ export function listenHosted(
   const fail = (failure: SpeechFailure, message = MESSAGES[failure]) => {
     if (ended) return;
     options.onError?.(failure, message);
-    close(false);
+    close(false, true);
   };
   /** New words. Words `settled` by the provider's final text on speech that
    * already paused are reported as the same pause, and never extend

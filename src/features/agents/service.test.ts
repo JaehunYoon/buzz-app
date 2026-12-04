@@ -5589,9 +5589,11 @@ describe("voice launch and transcripts", () => {
         if (!agent || !open) throw new Error("Missing voice fixture");
         const controller = new AbortController();
         let stream = true;
+        const trackTranscriptFinal = vi.fn<(final: Promise<void>) => void>();
         await open({
           agent,
           streamTranscript: () => stream,
+          trackTranscriptFinal,
           conversation: { channelId: "76777eba-0881-43cf-9b24-9f1136d8dc72" },
           transcriptDestination: {
             channelId: channel,
@@ -5616,19 +5618,33 @@ describe("voice launch and transcripts", () => {
           );
           const correction = seat.transcript("agent", "Spoken answer.");
           controller.abort();
+          expect(trackTranscriptFinal).toHaveBeenCalledOnce();
+          await trackTranscriptFinal.mock.calls[0]?.[0];
+          expect(await published(f.native, 40003)).toHaveLength(2);
           await correction;
         } else {
-          await seat.transcript("agent", "Spoken answer");
+          const [partial] = await published(f.native, 9);
+          await seat.transcript("agent", "");
+          expect(await published(f.native, 5)).toEqual([
+            expect.objectContaining({
+              tags: expect.arrayContaining([["e", partial?.id]]),
+            }),
+          ]);
+          seat.transcriptDelta?.("Next utterance");
+          await vi.waitFor(async () =>
+            expect(await published(f.native, 9)).toHaveLength(2),
+          );
+          await seat.transcript("agent", "Next utterance");
           stream = false;
           seat.transcriptDelta?.("An unfinished line");
-          expect(await published(f.native, 9)).toHaveLength(1);
+          expect(await published(f.native, 9)).toHaveLength(2);
           await seat.transcript("agent", "Finished line");
           controller.abort();
         }
         seat.transcriptDelta?.("Late fragment");
         await seat.transcript("agent", "Late answer");
         const lines = await published(f.native, 9);
-        expect(lines).toHaveLength(root ? 1 : 2);
+        expect(lines).toHaveLength(root ? 1 : 3);
         expect(lines[0]).toMatchObject({
           pubkey: bot,
           tags: [
@@ -5638,20 +5654,25 @@ describe("voice launch and transcripts", () => {
           ],
           content: "Spoken",
         });
-        if (!root) expect(lines[1]?.content).toBe("Finished line");
-        expect(await published(f.native, 40003)).toEqual([
-          expect.objectContaining({
-            pubkey: bot,
-            tags: [
-              ["h", channel],
-              ["e", lines[0]?.id],
-            ],
-            content: "Spoken answer",
-          }),
-          ...(root
-            ? [expect.objectContaining({ content: "Spoken answer." })]
-            : []),
-        ]);
+        if (!root) {
+          expect(lines[1]?.content).toBe("Next utterance");
+          expect(lines[2]?.content).toBe("Finished line");
+        }
+        expect(await published(f.native, 40003)).toEqual(
+          root
+            ? [
+                expect.objectContaining({
+                  pubkey: bot,
+                  tags: [
+                    ["h", channel],
+                    ["e", lines[0]?.id],
+                  ],
+                  content: "Spoken answer",
+                }),
+                expect.objectContaining({ content: "Spoken answer." }),
+              ]
+            : [],
+        );
       } finally {
         await f.ctx.fiber.dispose();
       }

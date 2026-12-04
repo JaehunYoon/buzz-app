@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import { createRelaySession } from "../../features/relay/session";
 import type { EventData } from "../../features/relay/events";
 import type { RelayData } from "../../features/relay/service";
@@ -225,8 +226,34 @@ it("moves idle Solo huddles to the menu while preserving Team's header action", 
       </MenuRoot>,
     );
     expect(screen.queryByRole("menuitem", { name: "Leave huddle" })).toBeNull();
-    vi.mocked(huddles.snapshot).mockRestore();
     channel.channelType = "stream";
+    const user = userEvent.setup();
+    const thread = "a".repeat(64);
+    const threaded = { ...context, root: thread };
+    vi.mocked(huddles.snapshot).mockReturnValue({
+      ...connecting,
+      id: "active-threaded-huddle",
+      phase: "connected",
+      destination: threaded,
+    });
+    view.rerender(<HuddleLauncher {...props} context={threaded} />);
+    screen.getByRole("button", { name: "Huddle options" }).focus();
+    await user.keyboard("{Enter}");
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Copy link" }),
+    );
+    const copied = await navigator.clipboard.readText();
+    expect(
+      buzzLinkTarget(copied, {
+        communityOrigin: "https://example.com",
+        viewer: "a".repeat(64),
+      }),
+    ).toMatchObject({
+      channelId: "chat",
+      messageId: thread,
+      threadRootId: thread,
+    });
+    vi.mocked(huddles.snapshot).mockRestore();
     view.rerender(<HuddleLauncher {...props} />);
     start.mockClear();
     const headphones = screen.getByRole("button", {

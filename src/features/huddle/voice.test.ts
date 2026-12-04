@@ -745,6 +745,21 @@ it.each(["off", "origin"] as const)(
   },
 );
 
+it("keeps a verified older Huddle in its parent Codex session without publishing transcripts", async () => {
+  const f = setup();
+  const root = "bc".repeat(32);
+  f.registerCodex();
+  f.call({ launchConversation: { channelId: "parent", root } });
+  f.room({ huddle: true, parentChannelId: "parent" });
+  f.start();
+  await vi.waitFor(() => expect(f.connections.size).toBe(2));
+  const seat = required(f.seatArgs.get("a"));
+  expect(seat.conversation).toEqual({ channelId: "parent", root });
+  expect(seat.transcriptDisabled).toBe(true);
+  f.call({ cleanHangup: true });
+  expect(seat.resumeOnClose?.()).toBe(true);
+});
+
 it("forwards only typed messages in the active Huddle conversation", async () => {
   const h = setup(typedSender.pubkey);
   const root = "ab".repeat(32);
@@ -762,7 +777,7 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
   const stop = required(seat.subscribeTypedMessages)(receive);
   const event = (
     content: string,
-    source: string,
+    source: string | undefined,
     thread: string,
     sender = typedSender,
   ) =>
@@ -773,10 +788,11 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       tags: [
         ["h", "parent"],
         ["e", thread, "", "reply"],
-        [MESSAGE_SOURCE_TAG, source],
+        ...(source === undefined ? [] : [[MESSAGE_SOURCE_TAG, source]]),
       ],
     });
   const typed = event("Typed in the Huddle thread", "typed", root);
+  const legacy = event("Typed from an older client", undefined, root);
   const quote = {
     id: "ee".repeat(32),
     channelId: "origin",
@@ -796,6 +812,7 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       typed,
       typed,
       forwarded,
+      legacy,
       event("A member’s typed message", "typed", root, keypair()),
       event("Already spoken", "huddle-transcript", root),
       event("Another thread", "typed", "ce".repeat(32)),
@@ -813,10 +830,11 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
   expect(receive.mock.calls).toEqual([
     [{ id: typed.id, speaker: "John", text: typed.content }],
     [{ id: forwarded.id, speaker: "John", text: forwarded.content }],
+    [{ id: legacy.id, speaker: "John", text: legacy.content }],
   ]);
   stop();
   h.live({ events: [event("After stop", "typed", root)] });
-  expect(receive).toHaveBeenCalledTimes(2);
+  expect(receive).toHaveBeenCalledTimes(3);
 });
 
 it.each(["buzz.codex/codex", "buzz.goose/goose"] as const)(

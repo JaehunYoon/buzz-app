@@ -5,8 +5,20 @@ import type { Listening, Speech } from "../speech/service";
 
 const sampleRate = 48_000;
 const idleClearMs = 1000;
-// Listening.stop() gives the provider one second to deliver the last transcript.
-const renewalLeadMs = 2_000;
+// Give the next connection time to negotiate while the current one still hears.
+const renewalLeadMs = 22_000;
+const renewalRetryMs = 1_000;
+
+type SpeechFeed = {
+  track: MediaStreamTrack;
+  connection?: Listening;
+  renewal?: ReturnType<typeof setTimeout>;
+  expiresAt?: number;
+  retried?: true;
+  failure?: string;
+  ready: boolean;
+  drained?: () => void;
+};
 
 export function startHostedHuddleTranscript(
   speech: Speech,
@@ -27,76 +39,100 @@ export function startHostedHuddleTranscript(
     report("The microphone audio track is unavailable for transcription.");
     return;
   }
-  let connection: Listening | undefined;
-  let healthy = true;
-  let ready = false;
-  let renewing = false;
-  let finished = false;
-  let stopping: (() => void) | undefined;
+  let current: SpeechFeed | undefined;
+  let standby: SpeechFeed | undefined;
+  const feeds = new Set<SpeechFeed>();
+  const drains = new Set<Promise<void>>();
   const writes = new Set<Promise<void>>();
-  let renewal: ReturnType<typeof setTimeout> | undefined;
+  let healthy = true;
+  let finished = false;
+  let waitingForRenewal = false;
   let voiced = 0;
   let silence = 0;
   let duration = 0;
   const flush = () => {
-    if (ready) {
-      if (voiced >= sampleRate * 0.12) connection?.commit?.();
-      else connection?.clear?.();
+    if (current?.ready) {
+      if (voiced >= sampleRate * 0.12) current.connection?.commit?.();
+      else current.connection?.clear?.();
     }
     voiced = silence = duration = 0;
   };
   // WebRTC delivers audio while idle, including silence from a muted track.
   const idle = setInterval(() => {
-    if (ready && !voiced) connection?.clear?.();
+    if (current?.ready && !voiced) current.connection?.clear?.();
   }, idleClearMs);
   const stopTimers = () => {
     clearInterval(idle);
-    clearTimeout(renewal);
+    for (const feed of feeds) clearTimeout(feed.renewal);
+  };
+  const retire = (feed: SpeechFeed) => {
+    if (!feeds.delete(feed)) return;
+    clearTimeout(feed.renewal);
+    feed.track.enabled = false;
+    if (feed.track !== inputTrack) feed.track.stop();
+    feed.drained?.();
+  };
+  const cancel = (feed: SpeechFeed) => {
+    retire(feed);
+    feed.connection?.cancel();
+  };
+  const drain = (feed: SpeechFeed) => {
+    clearTimeout(feed.renewal);
+    feed.track.enabled = false;
+    const done = new Promise<void>((resolve) => {
+      feed.drained = resolve;
+    });
+    drains.add(done);
+    void done.then(() => drains.delete(done));
+    feed.connection?.stop();
   };
   const fail = (error: unknown) => {
     stopTimers();
-    healthy = ready = inputTrack.enabled = false;
+    healthy = false;
+    for (const feed of feeds) cancel(feed);
+    current = standby = undefined;
     if (!signal.aborted) report(error);
   };
-  const start = () => {
+  const renew = (feed: SpeechFeed, delay: number) => {
+    feed.renewal = setTimeout(() => {
+      if (feed === current && !standby) start(true);
+    }, delay);
+  };
+  const start = (replacement = false) => {
     if (signal.aborted || !active() || !healthy || finished) return;
+    const feed: SpeechFeed = {
+      track: replacement ? inputTrack.clone() : inputTrack,
+      ready: false,
+    };
+    feed.track.enabled = false;
+    feeds.add(feed);
+    if (replacement) standby = feed;
+    else current = feed;
     const utterances = new Map<
       string,
       ReturnType<typeof streamVoiceTranscript>
     >();
-    let expiresAt: number | undefined;
-    renewing = false;
-    inputTrack.enabled = false;
-    voiced = silence = duration = 0;
-    connection = speech.listen({
+    feed.connection = speech.listen({
       community,
       maxSeconds: 3600,
       onText() {},
       onEnd() {},
       onCallLimit(maxSeconds) {
         const limit = maxSeconds * 1000;
-        expiresAt = Date.now() + limit;
-        renewal = setTimeout(
-          () => {
-            if (!active() || signal.aborted) return;
-            renewing = true;
-            flush();
-            ready = inputTrack.enabled = false;
-            connection?.stop();
-          },
-          limit - Math.min(renewalLeadMs, limit / 2),
-        );
+        feed.expiresAt = Date.now() + limit;
+        renew(feed, limit - Math.min(renewalLeadMs, limit / 2));
       },
       continuous: {
-        track: inputTrack,
+        track: feed.track,
         onIncomplete() {
-          if (!signal.aborted && active())
+          if (healthy && !signal.aborted && active())
             report(
               "Some microphone audio could not be transcribed before the speech connection closed.",
             );
         },
         onItem(id, update) {
-          if (signal.aborted || !active() || !healthy) return;
+          if (!feeds.has(feed) || signal.aborted || !active() || !healthy)
+            return;
           let line = utterances.get(id);
           if (!line) {
             if ("delta" in update && utterances.size >= 16) return;
@@ -182,6 +218,17 @@ export function startHostedHuddleTranscript(
                 absentOriginal = original?.event.id;
                 return false;
               },
+              async (id) => {
+                signal.throwIfAborted();
+                if (!active())
+                  throw new Error("Huddle transcript destination unavailable");
+                if (absentOriginal !== id) return;
+                await outbox.dismiss(id);
+                if (outbox.snapshot().some((item) => item.event.id === id))
+                  throw new Error(
+                    "Couldn’t discard the earlier Huddle transcript.",
+                  );
+              },
             );
             if ("delta" in update) utterances.set(id, line);
           }
@@ -195,45 +242,90 @@ export function startHostedHuddleTranscript(
         },
       },
       onError(_failure, error) {
-        if (!renewing && !(expiresAt && Date.now() >= expiresAt)) fail(error);
+        if (feed === standby) {
+          feed.failure = error;
+        } else if (
+          feed === current &&
+          !standby &&
+          !(feed.expiresAt && Date.now() >= feed.expiresAt)
+        ) {
+          fail(error);
+        }
       },
       onState(state) {
-        ready = inputTrack.enabled = healthy && state === "listening";
+        if (!feeds.has(feed)) return;
+        if (state === "listening" && healthy && !finished) {
+          if (feed === standby) {
+            const previous = current;
+            flush();
+            if (previous) previous.track.enabled = false;
+            current = feed;
+            standby = undefined;
+            waitingForRenewal = false;
+            feed.ready = feed.track.enabled = true;
+            if (previous) drain(previous);
+          } else if (feed === current) {
+            feed.ready = feed.track.enabled = true;
+          }
+        }
         if (state !== "idle") return;
-        clearTimeout(renewal);
-        const expected =
-          renewing || (expiresAt && Date.now() >= expiresAt - renewalLeadMs);
-        renewing = false;
-        if (stopping) return stopping();
-        if (!healthy || signal.aborted) return;
-        if (expected) queueMicrotask(start);
-        else fail("The hosted transcription connection closed early.");
+        retire(feed);
+        if (feed === standby) {
+          standby = undefined;
+          if (finished) return;
+          if (!current) {
+            fail(feed.failure ?? "Couldn’t renew hosted transcription.");
+          } else if (
+            !current.retried &&
+            current.expiresAt &&
+            current.expiresAt > Date.now() + renewalRetryMs
+          ) {
+            current.retried = true;
+            renew(current, renewalRetryMs);
+          }
+          return;
+        }
+        if (feed !== current) return;
+        current = undefined;
+        voiced = silence = duration = 0;
+        if (finished || !healthy || signal.aborted) return;
+        if (standby || (feed.expiresAt && Date.now() >= feed.expiresAt)) {
+          waitingForRenewal = true;
+          if (!standby) queueMicrotask(() => start(true));
+        } else fail("The hosted transcription connection closed early.");
       },
     });
   };
   const unsubscribe = speech.subscribe(() => {
     if (!healthy || speech.backend() === backend) return;
     fail("The speech to text provider became unavailable.");
-    connection?.cancel();
   });
   signal.addEventListener(
     "abort",
     () => {
       stopTimers();
-      inputTrack.enabled = false;
       unsubscribe();
-      connection?.cancel();
-      stopping?.();
+      for (const feed of feeds) cancel(feed);
+      current = standby = undefined;
     },
     { once: true },
   );
   start();
   return {
     input(frame: number[]) {
-      if (!ready) return;
+      if (!current?.ready && !waitingForRenewal) return;
       const loud =
         frame.reduce((energy, sample) => energy + sample * sample, 0) >
         frame.length * 0.009 ** 2;
+      if (!current?.ready) {
+        if (loud) {
+          waitingForRenewal = false;
+          report(
+            "Some microphone audio could not be transcribed during speech connection renewal.",
+          );
+        }
+        return;
+      }
       if (loud) {
         voiced += frame.length;
         silence = 0;
@@ -248,13 +340,11 @@ export function startHostedHuddleTranscript(
       finished = true;
       stopTimers();
       flush();
-      if ((ready || renewing) && connection) {
-        await new Promise<void>((resolve) => {
-          stopping = resolve;
-          inputTrack.enabled = false;
-          if (!renewing) connection?.stop();
-        });
-      } else connection?.cancel();
+      if (standby) cancel(standby);
+      standby = undefined;
+      if (current?.ready) drain(current);
+      else if (current) cancel(current);
+      await Promise.all(drains);
       await Promise.all(writes);
     },
   };

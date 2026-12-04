@@ -9,17 +9,21 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
   const controller = new AbortController();
   try {
     let options: ListenOptions | undefined;
+    let first: ListenOptions | undefined;
     const commit = vi.fn();
     const cancel = vi.fn();
-    const stop = vi.fn(() => options?.onState?.("idle"));
+    const stop = vi.fn(() => first?.onState?.("idle"));
     const speech = {
       backend: () => "hosted",
       status: () => "ready",
       subscribe: () => () => {},
       listen: vi.fn((next: ListenOptions) => {
         options = next;
-        next.onCallLimit?.(5);
-        next.onState?.("listening");
+        if (!first) {
+          first = next;
+          next.onCallLimit?.(5);
+          next.onState?.("listening");
+        }
         return { stop, cancel, commit };
       }),
     } as unknown as Speech;
@@ -30,7 +34,10 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
     } as unknown as RelaySession;
     const root = "a".repeat(64);
     const card = "b".repeat(64);
-    const track = {} as MediaStreamTrack;
+    const track = {
+      enabled: false,
+      clone: () => ({ enabled: false, stop: vi.fn() }),
+    } as unknown as MediaStreamTrack;
     const report = vi.fn();
     const hosted = startHostedHuddleTranscript(
       speech,
@@ -85,16 +92,31 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
       },
     ]);
     expect(report).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1999);
-    expect(stop).not.toHaveBeenCalled();
-    stop.mockImplementationOnce(() => {
-      options?.onError?.("service_error", "Provider closed during renewal");
-      options?.continuous?.onIncomplete?.();
-      options?.onState?.("idle");
-    });
-    await vi.advanceTimersByTimeAsync(1);
-    expect(stop).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1500);
     expect(speech.listen).toHaveBeenCalledTimes(2);
+    expect(stop).not.toHaveBeenCalled();
+    expect(track.enabled).toBe(true);
+    expect(options?.continuous?.track.enabled).toBe(false);
+    options?.onError?.("service_error", "Standby connection failed");
+    options?.onState?.("idle");
+    expect(track.enabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(speech.listen).toHaveBeenCalledTimes(3);
+    expect(stop).not.toHaveBeenCalled();
+    const replacement = options?.continuous?.track;
+    expect(replacement?.enabled).toBe(false);
+    for (let i = 0; i < 10; i++) hosted?.input(Array(960).fill(0.05));
+    await vi.advanceTimersByTimeAsync(900);
+    stop.mockImplementationOnce(() => {
+      first?.onError?.("service_error", "Provider closed during renewal");
+      first?.continuous?.onIncomplete?.();
+      first?.onState?.("idle");
+    });
+    options?.onState?.("listening");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(track.enabled).toBe(false);
+    expect(replacement?.enabled).toBe(true);
     expect(report).toHaveBeenCalledOnce();
     controller.abort();
     expect(cancel).toHaveBeenCalledOnce();
@@ -104,9 +126,13 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
   }
 });
 
-it.each([true, false])(
-  "reconciles an unconfirmed microphone transcript when the writer has it: %s",
-  async (present) => {
+it.each([
+  [true, "Hello there"],
+  [false, "Hello there"],
+  [false, " "],
+] as const)(
+  "reconciles an unconfirmed microphone transcript (writer has it: %s, final: %s)",
+  async (present, final) => {
     const controller = new AbortController();
     try {
       let options: ListenOptions | undefined;
@@ -127,8 +153,12 @@ it.each([true, false])(
         .mockRejectedValueOnce(new Error("lost receipt"));
       const replace = vi.fn(async () => "final");
       const original = { event: { id }, delivery: "unknown" };
+      let pending = [original];
+      const dismiss = vi.fn(async () => {
+        pending = [];
+      });
       const session = {
-        outbox: { send, replace, snapshot: () => [original] },
+        outbox: { send, replace, dismiss, snapshot: () => pending },
         channelWrites: { delivered },
         snapshotRead: async (filters: { consistency?: string }[]) =>
           present && filters[0]?.consistency === "strong" ? [{ id }] : [],
@@ -145,8 +175,14 @@ it.each([true, false])(
         vi.fn(),
       );
       options?.continuous?.onItem("utterance", { delta: "Hello" });
-      options?.continuous?.onItem("utterance", { final: "Hello there" });
-      if (present) {
+      options?.continuous?.onItem("utterance", { final });
+      if (!final.trim()) {
+        await vi.waitFor(() =>
+          expect(dismiss).toHaveBeenCalledExactlyOnceWith(id),
+        );
+        expect(send).toHaveBeenCalledOnce();
+        expect(replace).not.toHaveBeenCalled();
+      } else if (present) {
         await vi.waitFor(() =>
           expect(send.mock.lastCall?.[0]).toMatchObject({
             kind: 40003,
@@ -219,5 +255,35 @@ it("clears idle provider audio before committing speech and skips a silent final
   } finally {
     controller.abort();
     vi.useRealTimers();
+  }
+});
+
+it("leaves quietly when the hosted transcript is still starting", async () => {
+  const controller = new AbortController();
+  const report = vi.fn();
+  const speech = {
+    backend: () => "hosted",
+    subscribe: () => () => {},
+    listen(options: ListenOptions) {
+      options.onState?.("starting");
+      return { cancel: () => options.onState?.("idle") };
+    },
+  } as unknown as Speech;
+  const transcript = startHostedHuddleTranscript(
+    speech,
+    () => ({}) as MediaStreamTrack,
+    { outbox: {} } as RelaySession,
+    "https://community.example",
+    { channelId: "design" },
+    controller.signal,
+    () => true,
+    () => true,
+    report,
+  );
+  try {
+    await transcript?.finish();
+    expect(report).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
   }
 });

@@ -38,6 +38,7 @@ function harness() {
     },
     voiceListening() {},
     voiceThinking() {},
+    trackVoiceTranscript() {},
     snapshot: () => snapshot,
     subscribe(fn) {
       listeners.add(fn);
