@@ -6,6 +6,7 @@ import type {
   RegisteredAgentType,
 } from "../agents/service";
 import { MESSAGE_SOURCE_TAG, type ChannelSummary } from "../relay/contracts";
+import { forwardBody, forwardTag } from "../relay/forwarded-message";
 import type { LiveListener } from "../relay/incoming";
 import { keypair, signed } from "../relay/testing";
 import type { RelayData, RelaySnapshot } from "../relay/service";
@@ -73,6 +74,7 @@ function setup(owner = "owner") {
     room: "room",
     muted: false,
     participants: [owner, "stranger"],
+    launchConversation: { channelId: "parent" },
     destination: {
       viewer: owner,
       scope: "scope",
@@ -720,6 +722,29 @@ it.each(["origin", "off"] as const)(
   },
 );
 
+it.each(["off", "origin"] as const)(
+  "updates the running voice seat when late proof selects %s",
+  async (policy) => {
+    const f = setup();
+    f.start();
+    await vi.waitFor(() => expect(f.connections.size).toBe(2));
+    const previous = required(f.seatArgs.get("a"));
+    expect(previous.transcriptDisabled).toBe(true);
+    f.room({
+      huddle: true,
+      parentChannelId: "parent",
+      huddleTranscript: { channelId: "parent" },
+      ...(policy === "off" && { huddleTranscription: "off" }),
+    });
+    await vi.waitFor(() => {
+      const seat = required(f.seatArgs.get("a"));
+      expect(seat.conversation.channelId).toBe("parent");
+      expect(seat.transcriptDisabled === true).toBe(policy === "off");
+      expect(previous.signal.aborted).toBe(true);
+    });
+  },
+);
+
 it("forwards only typed messages in the active Huddle conversation", async () => {
   const h = setup(typedSender.pubkey);
   const root = "ab".repeat(32);
@@ -752,10 +777,25 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       ],
     });
   const typed = event("Typed in the Huddle thread", "typed", root);
+  const quote = {
+    id: "ee".repeat(32),
+    channelId: "origin",
+    authorId: typedSender.pubkey,
+    authorName: "John",
+    createdAt: 9,
+    content: "The release is paused.",
+  };
+  const forwarded = signed(typedSender, {
+    kind: 9,
+    created_at: 10,
+    content: forwardBody(quote, "Please discuss"),
+    tags: [["h", "parent"], ["e", root, "", "reply"], forwardTag(quote)],
+  });
   h.live({
     events: [
       typed,
       typed,
+      forwarded,
       event("A member’s typed message", "typed", root, keypair()),
       event("Already spoken", "huddle-transcript", root),
       event("Another thread", "typed", "ce".repeat(32)),
@@ -770,11 +810,42 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
       }),
     ],
   });
-  expect(receive).toHaveBeenCalledExactlyOnceWith({
-    speaker: "John",
-    text: typed.content,
-  });
+  expect(receive.mock.calls).toEqual([
+    [{ id: typed.id, speaker: "John", text: typed.content }],
+    [{ id: forwarded.id, speaker: "John", text: forwarded.content }],
+  ]);
   stop();
   h.live({ events: [event("After stop", "typed", root)] });
-  expect(receive).toHaveBeenCalledTimes(1);
+  expect(receive).toHaveBeenCalledTimes(2);
 });
+
+it.each(["buzz.codex/codex", "buzz.goose/goose"] as const)(
+  "chooses a supported work destination for %s without moving the transcript",
+  async (type) => {
+    const f = setup();
+    const root = "ab".repeat(32);
+    const parentId = "cd".repeat(32);
+    const origin = { channelId: "parent", root, parentId };
+    f.agents([{ ...agent("a"), type }]);
+    f.types([
+      { key: type, voice: f.voice },
+    ] as unknown as RegisteredAgentType[]);
+    f.room({
+      huddle: true,
+      parentChannelId: "parent",
+      huddleTranscript: origin,
+    });
+    f.start();
+    await vi.waitFor(() =>
+      expect(f.seatArgs.get("a")).toMatchObject({
+        conversation:
+          type === "buzz.codex/codex" ? origin : { channelId: "room" },
+        ...(type === "buzz.codex/codex" && {
+          launchConversation: { channelId: "parent", root },
+        }),
+        transcriptDestination: origin,
+        ownerTranscriptDisabled: true,
+      }),
+    );
+  },
+);

@@ -1162,8 +1162,14 @@ export type ConfigBinding = Readonly<{
 export type AgentVoiceSeat<Config = unknown> = Readonly<
   {
     agent: Agent<Config>;
-    /** The conversation that owns the work and its transcript. */
-    conversation: Readonly<{ channelId: string; root?: string }>;
+    /** Work's session root and optional nested reply parent. */
+    conversation: Readonly<{
+      channelId: string;
+      root?: string;
+      parentId?: string;
+    }>;
+    /** Where the Huddle started, for the initial briefing only. */
+    launchConversation?: Readonly<{ channelId: string; root?: string }>;
     /** Display names of other live participants, scoped to this voice seat. */
     participants?: {
       snapshot(): readonly string[];
@@ -1171,7 +1177,9 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     };
     /** Newly typed messages in the conversation while this seat is live. */
     subscribeTypedMessages?(
-      listener: (message: Readonly<{ speaker: string; text: string }>) => void,
+      listener: (
+        message: Readonly<{ id?: string; speaker: string; text: string }>,
+      ) => void,
     ): () => void;
     /** Continue in text when the host ends a conversation's Huddle. */
     resumeOnClose?(): boolean;
@@ -1207,6 +1215,8 @@ export type AgentVoicePipe = Omit<
   }>;
   streamTranscript?(): boolean;
   transcriptDisabled?: true;
+  /** The seat must not publish microphone speech on the owner's behalf. */
+  ownerTranscriptDisabled?: true;
 };
 type HostedAgentType = Omit<AgentType, "voice"> & {
   voice?(seat: AgentVoicePipe): Promise<AgentVoiceConnection>;

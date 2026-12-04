@@ -5536,12 +5536,14 @@ describe("voice launch and transcripts", () => {
       await open({
         agent,
         conversation: { channelId: channel },
+        ownerTranscriptDisabled: true,
         signal: controller.signal,
         output: async () => {},
         ended: () => {},
       });
       const seat = voice.mock.calls[0]?.[0];
       if (!seat) throw new Error("Missing opened seat");
+      await seat.transcript("owner", "Private microphone speech");
       await seat.transcript("agent", "Spoken answer");
       const lines = await published(f.native, 9);
       expect(lines).toHaveLength(1);

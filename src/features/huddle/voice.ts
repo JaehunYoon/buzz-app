@@ -1,5 +1,6 @@
 import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
 import { tag } from "../relay/events";
+import { readForward } from "../relay/forwarded-message";
 import { threadReference } from "../relay/thread-reference";
 import { createPcmSender } from "./sender";
 import type {
@@ -17,6 +18,7 @@ type Seat = {
   call: string;
   agent: Agent;
   voice: RegisteredAgentType["voice"];
+  route: string;
   stop(): Promise<void>;
   input(samples: number[], source?: string): void;
 };
@@ -52,6 +54,8 @@ export function createHuddleVoices(
       | NonNullable<ReturnType<Huddles["snapshot"]>["transcriptDestination"]>
       | undefined,
     transcription: "off" | "room" | undefined,
+    route: string,
+    launchConversation: ReturnType<Huddles["snapshot"]>["launchConversation"],
   ): Seat {
     const id = crypto.randomUUID();
     const callSession = session;
@@ -180,17 +184,37 @@ export function createHuddleVoices(
             void profiles.ensure(missing, "background").catch(() => {});
         };
         loadNames();
-        const conversation = transcriptDestination
+        // Goose’s voice tools still use a channel-level destination.
+        const workDestination =
+          transcriptDestination?.root && agent.type === "buzz.goose/goose"
+            ? undefined
+            : transcriptDestination;
+        const conversation = workDestination
           ? {
-              channelId: transcriptDestination.channelId,
-              ...(transcriptDestination.root && {
-                root: transcriptDestination.root,
-              }),
+              channelId: workDestination.channelId,
+              ...(workDestination.root && { root: workDestination.root }),
+              ...(workDestination.parentId &&
+                workDestination.parentId !== workDestination.root && {
+                  parentId: workDestination.parentId,
+                }),
             }
           : { channelId: room };
+        // On a card join, verified metadata can supply the launch thread
+        // before the local Huddle snapshot has finished updating.
+        const launchRoot =
+          launchConversation?.root ??
+          (workDestination?.root !== workDestination?.parentId
+            ? workDestination?.root
+            : undefined);
         const opened = await voice({
           agent,
           conversation,
+          ...(launchConversation?.channelId === conversation.channelId && {
+            launchConversation: {
+              channelId: launchConversation.channelId,
+              ...(launchRoot && { root: launchRoot }),
+            },
+          }),
           subscribeTypedMessages(listener) {
             const seen = new Set<string>();
             return callSession.subscribeLive(({ events }) => {
@@ -202,13 +226,16 @@ export function createHuddleVoices(
                   event.pubkey !== agent.owner ||
                   tag(event, "h") !== conversation.channelId ||
                   threadReference(event)?.rootId !== conversation.root ||
-                  tag(event, MESSAGE_SOURCE_TAG) !== "typed" ||
                   !event.content.trim() ||
                   seen.has(event.id)
                 )
                   continue;
+                const source = tag(event, MESSAGE_SOURCE_TAG);
+                if (source !== "typed" && (source || !readForward(event)))
+                  continue;
                 seen.add(event.id);
                 listener({
+                  id: event.id,
                   speaker:
                     profiles.snapshot().get(event.pubkey)?.name ||
                     "Unnamed speaker",
@@ -240,6 +267,7 @@ export function createHuddleVoices(
               };
             },
           },
+          ownerTranscriptDisabled: true,
           ...(transcription === "off" && { transcriptDisabled: true }),
           ...(transcriptDestination && {
             transcriptDestination:
@@ -310,6 +338,7 @@ export function createHuddleVoices(
       call,
       agent,
       voice,
+      route,
       stop,
       input,
     };
@@ -388,10 +417,18 @@ export function createHuddleVoices(
       (!huddles.voiceAgent?.() ||
         (channel.huddle === true &&
           channel.parentChannelId === destination?.channelId));
-    const transcriptDestination =
-      channel?.parentChannelId === destination?.channelId
-        ? channel?.huddleTranscript
-        : undefined;
+    const proof =
+      channel?.huddle === true &&
+      channel.parentChannelId === destination?.channelId;
+    const transcriptDestination = proof ? channel.huddleTranscript : undefined;
+    // The signed creation receipt can arrive after the seat opens.
+    const transcription = proof ? channel.huddleTranscription : "off";
+    const route = JSON.stringify([
+      transcription,
+      transcriptDestination?.channelId,
+      transcriptDestination?.root,
+      transcriptDestination?.parentId,
+    ]);
     const parent =
       transcriptDestination &&
       session.channels.get?.(transcriptDestination.channelId);
@@ -410,6 +447,7 @@ export function createHuddleVoices(
       if (
         !agent ||
         seat.call !== call.id ||
+        seat.route !== route ||
         agent.key !== seat.agent.key ||
         agent.protectionRevision !== seat.agent.protectionRevision ||
         types.find((type) => type.key === agent.type)?.voice !== seat.voice
@@ -435,7 +473,9 @@ export function createHuddleVoices(
             destination,
             room,
             transcriptDestination,
-            channel.huddleTranscription,
+            transcription,
+            route,
+            call.launchConversation,
           ),
         );
     }

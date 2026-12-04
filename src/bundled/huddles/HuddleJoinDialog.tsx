@@ -32,12 +32,10 @@ export function HuddleJoinDialog({
       actions={
         <>
           <Button onClick={close}>Cancel</Button>
-          <Button ref={without} onClick={() => join()}>
+          <Button ref={without} variant="primary" onClick={() => join()}>
             Join without transcription
           </Button>
-          <Button variant="primary" onClick={() => join(policy)}>
-            Join with transcription
-          </Button>
+          <Button onClick={() => join(policy)}>Join with transcription</Button>
         </>
       }
     />
@@ -53,6 +51,7 @@ export function useHuddleJoin(huddles: Huddles, target: string) {
     destination: HuddleDestination;
     policy: HuddleJoinTranscription;
     join(consent?: HuddleJoinTranscription): void;
+    close(): void;
   }>();
   useEffect(() => {
     const pending = lookup.current;
@@ -63,14 +62,22 @@ export function useHuddleJoin(huddles: Huddles, target: string) {
     destination: HuddleDestination,
     room: string,
     available: () => boolean,
-    onJoin?: () => void,
+    { onJoin, onClose }: { onJoin?(): void; onClose?(): void } = {},
   ) => {
     lookup.current?.request.abort();
     const request = new AbortController();
     lookup.current = { target, request };
-    const join = (consent?: HuddleJoinTranscription) => {
-      if (request.signal.aborted || !available()) return;
+    setChoice(undefined);
+    const close = () => {
+      request.abort();
       setChoice(undefined);
+      onClose?.();
+    };
+    const join = (consent?: HuddleJoinTranscription) => {
+      if (request.signal.aborted) return;
+      const allowed = available();
+      close();
+      if (!allowed) return;
       void huddles.join(destination, room, consent);
       onJoin?.();
     };
@@ -78,8 +85,9 @@ export function useHuddleJoin(huddles: Huddles, target: string) {
       .joinTranscription(destination, room, request.signal)
       .catch(() => undefined)
       .then((policy) => {
-        if (request.signal.aborted || !available()) return;
-        if (policy) setChoice({ target, destination, policy, join });
+        if (request.signal.aborted) return;
+        if (!available()) return close();
+        if (policy) setChoice({ target, destination, policy, join, close });
         else join();
       });
   };
@@ -90,7 +98,7 @@ export function useHuddleJoin(huddles: Huddles, target: string) {
         policy={choice.policy}
         channelName={choice.destination.channelName}
         join={choice.join}
-        close={() => setChoice(undefined)}
+        close={choice.close}
       />
     ),
   };

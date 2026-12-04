@@ -87,11 +87,135 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
     expect(report).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1999);
     expect(stop).not.toHaveBeenCalled();
+    stop.mockImplementationOnce(() => {
+      options?.onError?.("service_error", "Provider closed during renewal");
+      options?.continuous?.onIncomplete?.();
+      options?.onState?.("idle");
+    });
     await vi.advanceTimersByTimeAsync(1);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(speech.listen).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenCalledOnce();
     controller.abort();
     expect(cancel).toHaveBeenCalledOnce();
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});
+
+it.each([true, false])(
+  "reconciles an unconfirmed microphone transcript when the writer has it: %s",
+  async (present) => {
+    const controller = new AbortController();
+    try {
+      let options: ListenOptions | undefined;
+      const speech = {
+        backend: () => "hosted",
+        status: () => "ready",
+        subscribe: () => () => {},
+        listen(next: ListenOptions) {
+          options = next;
+          next.onState?.("listening");
+          return { cancel() {} };
+        },
+      } as unknown as Speech;
+      const id = "a".repeat(64);
+      const send = vi.fn((_event: unknown) => id);
+      const delivered = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("lost receipt"));
+      const replace = vi.fn(async () => "final");
+      const original = { event: { id }, delivery: "unknown" };
+      const session = {
+        outbox: { send, replace, snapshot: () => [original] },
+        channelWrites: { delivered },
+        snapshotRead: async (filters: { consistency?: string }[]) =>
+          present && filters[0]?.consistency === "strong" ? [{ id }] : [],
+      } as unknown as RelaySession;
+      startHostedHuddleTranscript(
+        speech,
+        () => ({}) as MediaStreamTrack,
+        session,
+        "https://community.example",
+        { channelId: "design" },
+        controller.signal,
+        () => true,
+        () => true,
+        vi.fn(),
+      );
+      options?.continuous?.onItem("utterance", { delta: "Hello" });
+      options?.continuous?.onItem("utterance", { final: "Hello there" });
+      if (present) {
+        await vi.waitFor(() =>
+          expect(send.mock.lastCall?.[0]).toMatchObject({
+            kind: 40003,
+            content: "Hello there",
+            tags: expect.arrayContaining([["e", id]]),
+          }),
+        );
+        expect(replace).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() =>
+          expect(replace).toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 9, content: "Hello there" }),
+            [id],
+            expect.any(Function),
+          ),
+        );
+        expect(send).toHaveBeenCalledOnce();
+      }
+    } finally {
+      controller.abort();
+    }
+  },
+);
+
+it("clears idle provider audio before committing speech and skips a silent final commit", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  try {
+    let buffered = 0;
+    const committed: number[] = [];
+    const speech = {
+      backend: () => "hosted",
+      subscribe: () => () => {},
+      listen(options: ListenOptions) {
+        options.onState?.("listening");
+        return {
+          clear: () => {
+            buffered = 0;
+          },
+          commit: () => {
+            committed.push(buffered);
+            buffered = 0;
+          },
+          stop: () => options.onState?.("idle"),
+          cancel() {},
+        };
+      },
+    } as unknown as Speech;
+    const transcript = startHostedHuddleTranscript(
+      speech,
+      () => ({}) as MediaStreamTrack,
+      { outbox: {} } as RelaySession,
+      "https://community.example",
+      { channelId: "design" },
+      controller.signal,
+      () => true,
+      () => true,
+      vi.fn(),
+    );
+    const input = (sample: number) => {
+      buffered += 20;
+      transcript?.input(Array(960).fill(sample));
+      vi.advanceTimersByTime(20);
+    };
+    for (let i = 0; i < 3000; i++) input(0);
+    for (let i = 0; i < 10; i++) input(0.05);
+    for (let i = 0; i < 35; i++) input(0);
+    await transcript?.finish();
+    expect(committed).toEqual([860]);
   } finally {
     controller.abort();
     vi.useRealTimers();

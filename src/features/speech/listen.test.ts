@@ -339,8 +339,14 @@ it("streams microphone updates before committing and leaves the borrowed track o
   expect(r.commits()).toBe(0);
   expect(r.close).not.toHaveBeenCalled();
 
+  listening.clear?.();
+  expect(r.channel.send).toHaveBeenCalledWith(
+    JSON.stringify({ type: "input_audio_buffer.clear" }),
+  );
   listening.commit?.();
+  listening.stop();
   expect(r.commits()).toBe(1);
+  expect(r.close).not.toHaveBeenCalled();
   r.receive({ type: COMMITTED, item_id: "a" });
   r.receive({ type: COMPLETED, item_id: "a", transcript: "Open design." });
   expect(onItem).toHaveBeenLastCalledWith("a", { final: "Open design." });
@@ -349,3 +355,24 @@ it("streams microphone updates before committing and leaves the borrowed track o
   expect(r.close).toHaveBeenCalledOnce();
   expect(r.stopTrack).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "reports an unfinished continuous drain with a commit receipt: %s",
+  async (acknowledged) => {
+    const r = hosted();
+    const onIncomplete = vi.fn();
+    const continuous = {
+      track: r.track as unknown as MediaStreamTrack,
+      onItem: vi.fn(),
+      onIncomplete,
+    };
+    const listening = await r.start({ ...r.options, continuous });
+    listening.commit?.();
+    if (acknowledged) r.receive({ type: COMMITTED, item_id: "a" });
+    listening.stop();
+    vi.advanceTimersByTime(1000);
+    expect(onIncomplete).toHaveBeenCalledOnce();
+    expect(r.close).toHaveBeenCalledOnce();
+    expect(r.stopTrack).not.toHaveBeenCalled();
+  },
+);

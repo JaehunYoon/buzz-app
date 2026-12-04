@@ -9,7 +9,7 @@ import type { ChannelSummary } from "../relay/contracts";
 import type { ListenOptions, Speech } from "../speech/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { keypair, signed } from "../relay/testing";
-import { createOutbox } from "../relay/outbox";
+import { createOutbox, PublishRejected } from "../relay/outbox";
 import { createChannelWrites } from "../relay/channel-writes";
 import { createRelaySession } from "../relay/session";
 import type { HuddleAudio, OpenHuddleAudio } from "./audio";
@@ -1411,6 +1411,76 @@ function remoteSpeech(available = true) {
   };
 }
 
+it.each(["failed", "timed out"])(
+  "warns after hangup when final microphone transcription %s",
+  async (failure) => {
+    const room = "00000000-0000-4000-8000-000000000002";
+    const transcript = { channelId: destination.channelId };
+    const provider = remoteSpeech();
+    provider.listen.mockImplementation((options) => {
+      options.onState?.("listening");
+      return {
+        commit: provider.commit,
+        stop() {
+          if (failure === "timed out") return;
+          options.continuous?.onItem("utterance", { final: "Last words" });
+          options.onState?.("idle");
+        },
+        cancel() {},
+      };
+    });
+    const h = harness(
+      [
+        {
+          id: destination.channelId,
+          name: "Design",
+          members: [destination.viewer],
+        },
+        {
+          id: room,
+          name: "Huddle",
+          huddle: true,
+          parentChannelId: destination.channelId,
+          huddleTranscript: transcript,
+          members: [destination.viewer, botKey.pubkey],
+        },
+      ],
+      undefined,
+      provider.service,
+    );
+    try {
+      await h.service.join(destination, room, {
+        mode: "origin",
+        destination: transcript,
+      });
+      h.receive({
+        type: "connected",
+        room,
+        participants: [destination.viewer],
+      });
+      await vi.waitFor(() => expect(provider.listen).toHaveBeenCalledOnce());
+      h.publish.mockRejectedValueOnce(
+        new PublishRejected("Final transcript was rejected"),
+      );
+      vi.useFakeTimers();
+      const leaving = h.service.leave();
+      await vi.advanceTimersByTimeAsync(3000);
+      await leaving;
+      expect(h.bridge.close).toHaveBeenCalledOnce();
+      expect(h.publish).toHaveBeenCalledTimes(failure === "failed" ? 1 : 0);
+      expect(h.service.snapshot()).toMatchObject({
+        phase: "idle",
+        transcriptError: expect.any(String),
+      });
+      h.service.dismissTranscriptError();
+      expect(h.service.snapshot().transcriptError).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await h.dispose();
+    }
+  },
+);
+
 it.each([
   [undefined, undefined],
   ["a".repeat(64), undefined],
@@ -1580,3 +1650,51 @@ it.each([
     }
   },
 );
+
+it("reports a failed transcription room lookup and starts transcription when metadata recovers", async () => {
+  const room = "00000000-0000-4000-8000-000000000002";
+  const origin = { channelId: destination.channelId };
+  const channels: ChannelSummary[] = [
+    {
+      id: destination.channelId,
+      name: "Design",
+      members: [destination.viewer],
+    },
+    {
+      id: room,
+      name: "Huddle",
+      huddle: true,
+      parentChannelId: destination.channelId,
+      huddleTranscript: origin,
+      members: [destination.viewer],
+    },
+  ];
+  const speech = remoteSpeech();
+  const h = harness(channels, undefined, speech.service);
+  const session = h.relay.snapshot().session;
+  vi.spyOn(session.channels, "resolve").mockRejectedValueOnce(
+    new Error("Room lookup timed out"),
+  );
+  try {
+    await h.service.start({ ...destination, transcription: "origin" });
+    h.receive({ type: "connected", room, participants: [destination.viewer] });
+    await vi.waitFor(() =>
+      expect(h.service.snapshot()).toMatchObject({
+        phase: "connected",
+        transcriptError: expect.stringContaining("Room lookup timed out"),
+      }),
+    );
+    expect(speech.listen).not.toHaveBeenCalled();
+    h.access(channels);
+    await vi.waitFor(() => {
+      expect(h.service.snapshot().transcriptDestination).toEqual(origin);
+      expect(h.service.snapshot().transcriptError).toBeUndefined();
+    });
+    for (let i = 0; i < 10; i++) h.send(new Array<number>(960).fill(0.05));
+    for (let i = 0; i < 35; i++) h.send(new Array<number>(960).fill(0));
+    speech.finish();
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  } finally {
+    await h.dispose();
+  }
+});

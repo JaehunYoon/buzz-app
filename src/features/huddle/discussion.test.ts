@@ -26,6 +26,7 @@ function harness(room = "room", delivery: "failed" | "unknown" = "failed") {
     retry = vi.fn((_id: string, _allowed: () => boolean) => {}),
     dismiss = vi.fn(async () => {});
   const listeners = new Set<() => void>();
+  const listListeners = new Set<() => void>();
   const pending = {
     event: {
       id: "failed",
@@ -78,6 +79,12 @@ function harness(room = "room", delivery: "failed" | "unknown" = "failed") {
       resolve: async () => {},
       ensure,
       loadOlder,
+      subscribeList: (fn: () => void) => {
+        listListeners.add(fn);
+        return () => {
+          listListeners.delete(fn);
+        };
+      },
       subscribeWindow: (_id: string, fn: () => void) => {
         listeners.add(fn);
         return () => {
@@ -119,6 +126,7 @@ function harness(room = "room", delivery: "failed" | "unknown" = "failed") {
     dismiss,
     metadata: (next: ChannelSummary) => {
       metadata = next;
+      for (const fn of listListeners) fn();
     },
     rows: (next: ChannelMessage[]) => {
       rows = next;
@@ -274,6 +282,49 @@ function evidence(
     tags: [["h", overrides.parent ?? "parent"]],
   });
 }
+it.each([false, true])(
+  "uses the verified destination when creation proof arrives after loading: %s",
+  async (afterLoad) => {
+    const h = harness(legacyRoom);
+    h.metadata(legacyMetadata);
+    h.setParent();
+    let completeLifecycle!: (events: readonly RelayEvent[]) => void;
+    h.read.mockReturnValue(
+      new Promise((resolve) => {
+        completeLifecycle = resolve;
+      }),
+    );
+    try {
+      await vi.waitFor(() => expect(h.read).toHaveBeenCalledOnce());
+      if (afterLoad) {
+        completeLifecycle([evidence(h)]);
+        await vi.waitFor(() => expect(h.discussion.writable()).toBe(true));
+      }
+      h.metadata({
+        ...legacyMetadata,
+        huddle: true,
+        parentChannelId: "parent",
+        huddleTranscript: { channelId: "parent" },
+      });
+      expect(h.discussion.writable()).toBe(false);
+      if (!afterLoad) completeLifecycle([evidence(h)]);
+      await vi.waitFor(() => {
+        expect(h.discussion.snapshot().conversation).toEqual({
+          channelId: "parent",
+        });
+        expect(h.discussion.writable()).toBe(true);
+      });
+      await h.discussion.send("Original conversation");
+      expect(h.send).toHaveBeenCalledExactlyOnceWith(
+        "parent",
+        "Original conversation",
+      );
+    } finally {
+      h.dispose();
+    }
+  },
+);
+
 it("opens an unmarked legacy room using signed relay activity and keeps archive/access restrictions", async () => {
   const h = harness(legacyRoom);
   h.metadata(legacyMetadata);

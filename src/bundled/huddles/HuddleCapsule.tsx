@@ -158,7 +158,10 @@ function HuddleCapsuleContent({
                     current.destination?.scope === destination.scope
                   );
                 },
-                () => focus.cancel.current?.focus({ preventScroll: true }),
+                {
+                  onJoin: () =>
+                    focus.cancel.current?.focus({ preventScroll: true }),
+                },
               );
             }}
           >
@@ -199,7 +202,20 @@ function HuddleCapsuleContent({
         </Button>
       </fieldset>
     );
-  if (call.phase !== "connected") return null;
+  const transcriptNotice = call.transcriptError && (
+    <ToastNotice
+      title={
+        call.phase === "idle"
+          ? "Huddle transcript may be incomplete"
+          : "Microphone transcript unavailable"
+      }
+      description={call.transcriptError}
+      closeLabel="Dismiss microphone transcript warning"
+      onDismiss={() => huddles.dismissTranscriptError(call.id)}
+    />
+  );
+  if (call.phase !== "connected")
+    return call.phase === "idle" ? transcriptNotice || null : null;
   return (
     <div className={styles.capsuleWrap}>
       {call.error && (
@@ -212,16 +228,7 @@ function HuddleCapsuleContent({
           }}
         />
       )}
-      {call.transcriptError && (
-        <ToastNotice
-          title="Microphone transcript unavailable"
-          description={call.transcriptError}
-          closeLabel="Dismiss microphone transcript warning"
-          onDismiss={() => {
-            if (call.id) huddles.dismissTranscriptError(call.id);
-          }}
-        />
-      )}
+      {transcriptNotice}
       {presentation.error && (
         <ToastNotice
           title="Couldn’t update Huddle"
