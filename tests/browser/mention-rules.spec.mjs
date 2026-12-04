@@ -218,7 +218,7 @@ test("in a private channel, Enter twice sends outside people as references, and 
   await expect(outside).toHaveCount(0);
 });
 
-test("the viewer's own agent joins on send with a Remove note, and is notified", async ({
+test("the viewer's own agent joins on send with a Remove toast, and is notified", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/mentions.html?nonmember-admission&add");
@@ -241,16 +241,17 @@ test("the viewer's own agent joins on send with a Remove note, and is notified",
       { kind: 9000, p: [agent], mention: [] },
       { kind: 9, p: [agent], mention: [] },
     ]);
-  // No prompt, only a note behind the composer. A private channel's name shows without a
-  // hash, as the sidebar shows it.
-  const notice = page.getByRole("status").filter({
-    hasText: "Added Scout to General",
-  });
+  // No prompt, only a toast behind the composer. A private channel's name
+  // shows without a hash, as the sidebar shows it.
+  const notice = page
+    .getByRole("region", { name: "Send updates" })
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: "Added Scout to General" });
   await expect(notice.getByText("Added Scout to General")).toBeVisible();
   await expect(notice.getByRole("button", { name: "Remove" })).toBeVisible();
 });
 
-test("the agent note springs back from a short pull and leaves on a long one", async ({
+test("the agent toast springs back from a short pull and leaves on a long one", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/mentions.html?nonmember-admission&add");
@@ -258,8 +259,8 @@ test("the agent note springs back from a short pull and leaves on a long one", a
   await pick(page, input, "Sco", "Scout");
   await input.pressSequentially("draft the checklist");
   await input.press("Enter");
-  const note = page.locator("[data-composer-notice]");
-  await expect(note).toHaveAttribute("data-phase", "open");
+  const note = page.locator(".buzz-composer-toaster [data-sonner-toast]");
+  await expect(note).toHaveAttribute("data-mounted", "true");
   const settled = () =>
     note.evaluate((el) =>
       Promise.all(el.getAnimations().map((animation) => animation.finished)),
@@ -275,8 +276,10 @@ test("the agent note springs back from a short pull and leaves on a long one", a
   await page.mouse.move(x, y + 4, { steps: 4 });
   // It follows the pointer while held.
   await expect.poll(async () => (await note.boundingBox())?.y).toBe(box.y + 4);
+  // Held, not flicked: a quick short pull counts as a flick and dismisses.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 150)));
   await page.mouse.up();
-  await expect(note).toHaveAttribute("data-phase", "open");
+  await expect(note).not.toHaveAttribute("data-removed", "true");
   await expect.poll(async () => (await note.boundingBox())?.y).toBe(box.y);
   // A long pull: it slides away.
   await page.mouse.down();

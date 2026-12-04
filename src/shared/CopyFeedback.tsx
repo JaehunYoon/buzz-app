@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { ActionLabel } from "./ActionLabel";
+import { ActionLabel } from "./design-system/ui/ActionLabel";
 import { CheckIcon, WarningCircleIcon } from "./design-system/icons";
 
 const results = {

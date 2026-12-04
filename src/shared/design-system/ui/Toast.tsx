@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useEffectEvent,
@@ -13,8 +14,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Toaster, toast } from "sonner";
-import { XIcon } from "../icons";
+import { CheckIcon, XIcon } from "../icons";
 import { focusWithKeyboard } from "../useKeyboardFocusVisibility";
+import { ActionLabel } from "./ActionLabel";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 
@@ -230,6 +232,8 @@ export function ToastProvider({
 }
 
 type ToastCardProps = {
+  /** `composer`: one quiet line tucked behind a composer's top edge. */
+  variant?: "floating" | "composer";
   exiting?: boolean;
   reachableOverModal?: boolean | undefined;
   title: string;
@@ -244,6 +248,7 @@ type ToastCardProps = {
 };
 
 function ToastCard({
+  variant = "floating",
   exiting,
   reachableOverModal,
   title,
@@ -263,6 +268,22 @@ function ToastCard({
     if (exiting && reachableOverModal && item === document.activeElement)
       item?.blur();
   }, [exiting, reachableOverModal]);
+  if (variant === "composer")
+    return (
+      <div
+        ref={card}
+        inert={exiting}
+        aria-hidden={exiting}
+        data-buzz-ui=""
+        data-type={tone}
+        className="buzz-toast buzz-toast-composer"
+      >
+        <span id={titleId} className="buzz-toast-title text-body-sm">
+          {title}
+        </span>
+        {children}
+      </div>
+    );
   return (
     <div
       ref={card}
@@ -501,4 +522,141 @@ export function useToastNotification() {
       ),
     );
   };
+}
+
+type ComposerToastTone = "success" | "error" | "info";
+/** An action a composer toast offers, which reports its result in its own
+ * button: "Remove" becomes a check and "Removed". */
+export type ComposerToastAction = {
+  label: string;
+  /** The button's words once the action works, such as "Removed". */
+  done: string;
+  /** May return a promise; the button shows `done` once it settles. */
+  onClick(): unknown;
+  /** The toast's words if the action fails. */
+  failed(error: unknown): string;
+  timeout?: number;
+};
+export type ComposerToastNotify = (
+  title: string,
+  tone: ComposerToastTone,
+  action?: ComposerToastAction,
+) => void;
+
+const COMPOSER_QUIET_MS = 4000;
+const COMPOSER_ACTION_MS = 8000;
+// How long a toast stays to show its action worked.
+const COMPOSER_DONE_MS = 3000;
+
+/**
+ * Toasts about what the last send did, in their own stack on a composer's top
+ * edge. Mount `element` in a zero-height, positioned line on that edge, before
+ * the composer, so the composer covers the tucked part. Each toast rises from
+ * behind the edge and slides back down; hover or focus holds it, and dragging
+ * it down or pressing Escape sends it away. An action reports in its own
+ * button and the same toast stays a moment to show it; a failure replaces the
+ * toast's words, or comes as a toast of its own once that toast is leaving.
+ */
+export function useComposerToast() {
+  const toasterId = useId();
+  useEffect(
+    () => () => {
+      for (const notice of toast.getToasts()) {
+        if ("toasterId" in notice && notice.toasterId === toasterId)
+          toast.dismiss(notice.id);
+      }
+    },
+    [toasterId],
+  );
+  const show = useCallback<ComposerToastNotify>(
+    function show(
+      title: string,
+      tone: ComposerToastTone,
+      action?: ComposerToastAction,
+    ) {
+      const id = crypto.randomUUID();
+      // Once Sonner starts its exit, a result can no longer change this toast.
+      let closed = false;
+      let result: "none" | "pending" | "done" = "none";
+      let content = { title, tone, action };
+      const close = () => {
+        closed = true;
+      };
+      const act = (offered: ComposerToastAction) => {
+        if (closed || result !== "none") return;
+        result = "pending";
+        render(Infinity);
+        Promise.resolve()
+          .then(() => offered.onClick())
+          .then(
+            () => {
+              if (closed) return;
+              result = "done";
+              render(Infinity);
+              // It leaves on time even under the pointer or focus that just
+              // pressed it: the result is shown and announced.
+              setTimeout(() => {
+                if (!closed) toast.dismiss(id);
+              }, COMPOSER_DONE_MS);
+            },
+            (error: unknown) => {
+              const words = offered.failed(error);
+              // A failure is never dropped.
+              if (closed) {
+                show(words, "error");
+                return;
+              }
+              result = "none";
+              content = { title: words, tone: "error", action: undefined };
+              render(COMPOSER_QUIET_MS);
+            },
+          );
+      };
+      // Updating a toast restarts its timer.
+      function render(duration: number) {
+        const offered = content.action;
+        toast.custom(
+          () => (
+            <ToastCard
+              variant="composer"
+              title={content.title}
+              tone={content.tone}
+            >
+              {offered ? (
+                <Button size="xs" variant="ghost" onClick={() => act(offered)}>
+                  <ActionLabel
+                    label={offered.label}
+                    done={offered.done}
+                    result={
+                      result === "done"
+                        ? { Icon: CheckIcon, text: offered.done }
+                        : undefined
+                    }
+                  />
+                </Button>
+              ) : null}
+            </ToastCard>
+          ),
+          { id, toasterId, duration, onDismiss: close, onAutoClose: close },
+        );
+      }
+      render(
+        action ? (action.timeout ?? COMPOSER_ACTION_MS) : COMPOSER_QUIET_MS,
+      );
+    },
+    [toasterId],
+  );
+  const element = (
+    <Toaster
+      id={toasterId}
+      position="bottom-center"
+      swipeDirections={["bottom"]}
+      offset={0}
+      mobileOffset={0}
+      hotkey={[]}
+      customAriaLabel="Send updates"
+      className="buzz-composer-toaster"
+    />
+  );
+  return { show, element };
 }

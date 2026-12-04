@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import type { CheckIcon } from "./design-system/icons";
+import type { CheckIcon } from "../icons";
 import styles from "./ActionLabel.module.css";
 
 /** What an action shows in its own button once it ends: an icon and words,

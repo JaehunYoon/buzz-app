@@ -36,10 +36,11 @@ import { useEffectEvent } from "react";
 import { useMessageEditScope } from "./MessageEditScope";
 import { selectNewestMessage } from "./message-selection";
 import { useMessageDeletion } from "./MessageManagement";
-import { useComposerNotice } from "./ComposerNotice";
+import toastLine from "./ComposerToastLine.module.css";
 import { animate, useReducedMotion } from "motion/react";
 import {
   ToastNotice,
+  useComposerToast,
   useToastNotification,
 } from "../../shared/design-system/ui/Toast";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -1478,7 +1479,7 @@ function Composer({
   const bringing = useBringAgents(session, agents, channelId, () => {
     if (permitted.current) input.current?.focus();
   });
-  const notice = useComposerNotice();
+  const notice = useComposerToast();
   const outside = useOutsideMentions({
     confirm: notice.show,
     session,
@@ -4562,7 +4563,11 @@ function Composer({
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
-        {active && !submission ? notice.element : null}
+        {active && !submission ? (
+          <div className={toastLine.line} data-composer-toast-line="">
+            {notice.element}
+          </div>
+        ) : null}
         <form
           ref={form}
           className={styles.composer}

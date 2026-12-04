@@ -165,7 +165,7 @@ if that desktop app is up and running.
 ## Conversations
 
 - **Mentions.** Pick people and agents from the **@** picker so they're
-  notified. Your own agents join a channel when you mention them, and a note
+  notified. Your own agents join a channel when you mention them, and a toast
   rises behind the composer with **Remove**; drag it down or press Escape to
   dismiss it. Anyone else who isn't in the channel shows a
   row above the composer: they won't be notified unless you switch on **Add**.

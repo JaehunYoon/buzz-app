@@ -42,6 +42,7 @@ and token in both themes.
 | A settled empty or setup state | `EmptyState` with the next action |
 | Content that's loading | `LoadingRegion`: it stays quiet for the first second, so fast loads don't flicker |
 | A transient result | The shared Toast; an action that can show its result in its own button does, see [Action feedback](#action-feedback) |
+| What a send just did in a conversation | `useComposerToast`, the Toast's composer variant: one quiet line tucked behind the composer's top edge that slides down to leave |
 | A person or agent | `Avatar`; see [Identity shapes](#identity-shapes) |
 
 Use `NavigationSectionHeading` for workspace and channel headings. Its
@@ -178,14 +179,14 @@ local focus rings.
 ## Action feedback
 
 When an action's success can show in the button that did it, show it there,
-not in a new toast or note: Remove becomes a check and "Removed", Copy becomes
-a check and "Copied", without changing width. Build the label with
-`ActionLabel` in `src/shared/ActionLabel.tsx`. A note or toast that holds the
-button stays for 3 seconds after it changes, then leaves on its own. A failure
-still says in words what went wrong and how to recover.
+not in a new toast: Remove becomes a check and "Removed", Copy becomes a check
+and "Copied", without changing width. Build the label with `ActionLabel` in
+`ui/ActionLabel.tsx`. A toast that holds the button stays for 3 seconds after
+it changes, then leaves on its own; `useComposerToast` does this for its
+actions. A failure still says in words what went wrong and how to recover.
 
 Screen readers hear the result too: a status announces it, either the
-surface's own live region, as the composer note's does, or one beside the
+surface's own live region, as the composer toast's does, or one beside the
 button, as copy's does. The button keeps its accessible name, unless pressing
 it again would do nothing, as with "Removed".
 

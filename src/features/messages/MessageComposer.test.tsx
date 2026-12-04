@@ -9649,40 +9649,42 @@ for (const threadRootId of [undefined, "f".repeat(64)])
     expect(send).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
     expect(send.mock.calls[0]?.[threadRootId ? 3 : 2]).toEqual([first.pubkey]);
-    // The note behind the composer offers Remove, which shows its result in
+    // The toast behind the composer offers Remove, which shows its result in
     // its own button only once the relay confirms, then leaves 3 seconds on.
-    const note = screen.getByRole("status", { name: "Send updates" });
-    await waitFor(() =>
-      expect(note.querySelector("[data-phase]")).toHaveAttribute(
-        "data-phase",
-        "open",
-      ),
-    );
-    expect(note).toHaveTextContent(/^Added Honey to /);
+    const updates = screen.getByRole("region", { name: "Send updates" });
+    const title = await within(updates).findByText(/^Added Honey to /);
+    const note = title.closest<HTMLElement>("[data-sonner-toast]");
+    if (!note) throw new Error("The composer toast is missing");
     undo.calls.length = 0;
-    fireEvent.click(within(note).getByRole("button", { name: "Remove" }));
-    await act(async () => {});
-    expect(undo.calls.map((call) => call.slice(2, 4))).toEqual([
-      ["channel", [first.pubkey]],
-    ]);
-    expect(within(note).queryByRole("button", { name: "Removed" })).toBeNull();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Every toast update rides a timer, so they all run on the same clock.
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+      ],
+    });
     try {
+      fireEvent.click(within(note).getByRole("button", { name: "Remove" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(undo.calls.map((call) => call.slice(2, 4))).toEqual([
+        ["channel", [first.pubkey]],
+      ]);
+      expect(
+        within(note).queryByRole("button", { name: "Removed" }),
+      ).toBeNull();
       await act(async () => undo.settle());
+      await act(() => vi.advanceTimersByTimeAsync(0));
       expect(
         within(note).getByRole("button", { name: "Removed" }),
       ).toBeVisible();
       expect(note).toHaveTextContent(/^Added Honey to /);
-      act(() => vi.advanceTimersByTime(2999));
-      expect(note.querySelector("[data-phase]")).toHaveAttribute(
-        "data-phase",
-        "open",
-      );
-      act(() => vi.advanceTimersByTime(1));
-      expect(note.querySelector("[data-phase]")).toHaveAttribute(
-        "data-phase",
-        "leaving",
-      );
+      await act(() => vi.advanceTimersByTimeAsync(2999));
+      expect(note).not.toHaveAttribute("data-removed", "true");
+      // Sonner applies a dismissal over two animation frames.
+      await act(() => vi.advanceTimersByTimeAsync(1 + 2 * 16));
+      expect(note).toHaveAttribute("data-removed", "true");
     } finally {
       vi.useRealTimers();
     }
