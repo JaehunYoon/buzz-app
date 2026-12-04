@@ -778,7 +778,8 @@ function SignInEndings({
       className={`text-caption ${styles.signInEvents}`}
     >
       <summary className="text-secondary">Recent sign-in events</summary>
-      <ul className={styles.signInEventList}>
+      {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops the implicit list role under list-style: none, so VoiceOver in the desktop app loses the count. */}
+      <ul role="list" className={styles.signInEventList}>
         {keyed.reverse().map(({ ending, key }) => {
           const detail = endingDetail(ending);
           return (

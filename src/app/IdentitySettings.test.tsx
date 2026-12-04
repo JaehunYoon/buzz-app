@@ -382,6 +382,8 @@ it("lists recent sign-in events closed, after the account's actions, newest firs
   const user = userEvent.setup();
   await user.click(summary);
   expect(events).toHaveAttribute("open");
+  // Named outright: WebKit drops the implicit role of an unstyled list.
+  expect(within(events).getByRole("list")).toHaveAttribute("role", "list");
   const rows = within(events).getAllByRole("listitem");
   expect(rows.map((row) => row.textContent)).toEqual([
     expect.stringMatching(/^Sign-in expiredRecorded .+$/),
