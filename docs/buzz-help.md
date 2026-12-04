@@ -236,7 +236,11 @@ if that desktop app is up and running.
 - **Activity** collects your mentions, DMs, chat replies and reactions.
   Each conversation shows its latest message and who sent its other unread
   messages.
-  **Mute** on a conversation silences everything but mentions.
+  Open **⋯ → Notifications** in a channel header to set desktop alerts on this device.
+  **All** alerts for new top-level messages and direct mentions. **Just mentions**
+  alerts when you’re tagged. **None (mute)** silences that channel’s desktop
+  alerts. Until you choose a mode, Buzz uses your existing notification and mute
+  settings. Sidebar **Mute** keeps its existing behavior.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list. `ask:`

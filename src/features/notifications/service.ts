@@ -20,6 +20,8 @@ import {
   type SoundName,
 } from "./sound";
 import { pluginNotificationText, type NotificationText } from "./content";
+import type { ChannelNotificationModes } from "./channel-modes";
+import { relayPartition } from "../relay/partition";
 
 export type NotificationCategoryDescriptor = Readonly<{
   id: string;
@@ -53,6 +55,8 @@ export type NotificationDockBadge = Readonly<{
   order?: number;
 }>;
 export interface Notifications {
+  /** Device-local notification overrides for joined channels. */
+  readonly channelModes?: ChannelNotificationModes;
   register(
     category: NotificationCategoryDescriptor,
   ): Readonly<{ submit(input: NotificationInput): Promise<boolean> }>;
@@ -83,6 +87,7 @@ type Candidate = {
 };
 const categories = Object.freeze([
   { key: "mention", label: "Mentions" },
+  { key: "channel", label: "Channel messages" },
   { key: "direct", label: "Direct messages" },
   { key: "thread", label: "Thread replies" },
   { key: "agent", label: "Solo chat completions" },
@@ -104,6 +109,9 @@ export type NotificationSnapshot = Readonly<{
 /** Running-session delivery only: no notification journal, inbox, or recovery protocol. */
 export class NotificationsService extends Service implements Notifications {
   readonly indicator = createUnreadIndicator();
+  get channelModes() {
+    return this.preferences.channelModes;
+  }
   private readonly contributions;
   private readonly gates;
   private readonly dockBadges;
@@ -173,7 +181,7 @@ export class NotificationsService extends Service implements Notifications {
         });
         this.revalidate();
       });
-      const stopGates = this.gates.subscribe(() => this.revalidate());
+      const stopGates = this.subscribeGates(() => this.revalidate());
       const refresh = () => {
         void this.refreshPermission();
       };
@@ -434,6 +442,14 @@ export class NotificationsService extends Service implements Notifications {
   }
   /** Whether every registered gate lets this target alert. */
   gated(target: OpenTarget) {
+    if (
+      target.kind === "conversation" &&
+      this.channelModes.get(
+        relayPartition(target.scope.communityOrigin, target.scope.viewer),
+        target.channelId,
+      ) === "none"
+    )
+      return false;
     return this.gates.snapshot().every((gate) => {
       try {
         return gate.allows(target);
@@ -442,7 +458,14 @@ export class NotificationsService extends Service implements Notifications {
       }
     });
   }
-  subscribeGates = (listener: () => void) => this.gates.subscribe(listener);
+  subscribeGates = (listener: () => void) => {
+    const stopGates = this.gates.subscribe(listener);
+    const stopModes = this.channelModes.subscribe(listener);
+    return () => {
+      stopGates();
+      stopModes();
+    };
+  };
   gate(gate: NotificationGate) {
     if (
       !gate ||

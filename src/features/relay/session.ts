@@ -81,6 +81,7 @@ import { createUnread } from "./unread";
 import type { SnapshotRead } from "../agents/agent-config-artifacts";
 
 import { createInboxFeed } from "./inbox-feed";
+import { threadReference } from "./thread-reference";
 import type {
   IncomingListener,
   IncomingMessage,
@@ -4372,6 +4373,7 @@ export function createRelaySession(
             Object.freeze({
               channelId: provenance.channelId as string,
               messageId: event.id,
+              ...(threadReference(event) ? { reply: true as const } : {}),
               createdAt: event.created_at,
               authorId: event.pubkey,
               workflowOwnerId: workflowOwner(event, transport.archiveAuthority),

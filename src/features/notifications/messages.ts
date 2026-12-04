@@ -14,6 +14,7 @@ import { messageNotificationText } from "./content";
 
 const labels = {
   mention: "Mentions",
+  channel: "Channel messages",
   direct: "Direct messages",
   thread: "Thread replies",
 };
@@ -135,6 +136,9 @@ export function bindMessageNotifications(
       !closed &&
       generation === current &&
       communities.relay.snapshot().session === owned;
+    const scope = relayPartition(origin, viewer);
+    const channelMode = (id: string) =>
+      notifications.channelModes.get(scope, id);
     const receive: IncomingListener = (messages) => {
       for (const message of messages) {
         if (!valid()) return;
@@ -147,8 +151,16 @@ export function bindMessageNotifications(
         );
         // A reply whose conversation lookup is pending may become thread
         // attention; admission waits until the lookup decides it.
+        const mode = channelMode(message.channelId);
+        if (mode === "none") continue;
         const category =
-          attention.category ?? (attention.pending ? "thread" : undefined);
+          mode === undefined
+            ? (attention.category ?? (attention.pending ? "thread" : undefined))
+            : attention.mentioned
+              ? "mention"
+              : mode === "all" && !message.reply
+                ? "channel"
+                : undefined;
         const soloReply =
           category === "mention"
             ? localSoloAgentReply(
@@ -159,7 +171,9 @@ export function bindMessageNotifications(
             : undefined;
         if (
           !category ||
-          (attention.status !== "eligible" && !attention.pending) ||
+          (category !== "channel" &&
+            attention.status !== "eligible" &&
+            !attention.pending) ||
           soloReply === "reply"
         )
           continue;
@@ -194,12 +208,22 @@ export function bindMessageNotifications(
               message.channelId,
               message.messageId,
             );
+            const mode = channelMode(message.channelId);
+            if (
+              (category === "channel" &&
+                (mode !== "all" || attention.mentioned)) ||
+              (category === "thread" && mode !== undefined) ||
+              (category === "mention" &&
+                mode !== undefined &&
+                !attention.mentioned)
+            )
+              return false;
             const sync = owned.unread.sync();
             // Explicit mentions bypass channel mute, as in the legacy policy —
             // including p-tagged messages in DM channels, whose category is
             // "direct". Unknown preferences must not briefly release ordinary
             // alerts at startup; a display-only saved copy cannot cancel them.
-            if (!attention.mentioned) {
+            if (category !== "channel" && !attention.mentioned) {
               const preferences = owned.sidebarPreferences.snapshot();
               if (
                 !preferences.cached &&
@@ -215,8 +239,9 @@ export function bindMessageNotifications(
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
             if (
-              attention.status === "ineligible" ||
-              (!attention.pending && attention.category !== category) ||
+              (category !== "channel" &&
+                (attention.status === "ineligible" ||
+                  (!attention.pending && attention.category !== category))) ||
               (!whileViewing && attention.viewing)
             )
               return false;

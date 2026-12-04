@@ -32,7 +32,7 @@ export function pluginNotificationText(
 /** Names are optional cached enrichment; notifications never wait for profile reads. */
 export function messageNotificationText(
   message: IncomingMessage,
-  category: NotificationCategory,
+  category: NotificationCategory | "channel",
   channel: ChannelSummary | undefined,
   profile: Profile | undefined,
   resolvedName?: string | undefined,
@@ -48,8 +48,10 @@ export function messageNotificationText(
   const title =
     category === "mention"
       ? `${sender} mentioned you in ${destination}`
-      : category === "direct"
-        ? `${sender} sent you a direct message`
-        : `${sender} replied in ${destination}`;
+      : category === "channel"
+        ? `${sender} posted in ${destination}`
+        : category === "direct"
+          ? `${sender} sent you a direct message`
+          : `${sender} replied in ${destination}`;
   return Object.freeze({ title, body: messagePreview(message.previewContent) });
 }

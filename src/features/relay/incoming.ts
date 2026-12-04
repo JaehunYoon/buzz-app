@@ -3,6 +3,8 @@ import type { RelayEvent } from "./events";
 export type IncomingMessage = Readonly<{
   channelId: string;
   messageId: string;
+  /** Present for messages sent inside a thread, including replies shared in the channel. */
+  reply?: true;
   createdAt: number;
   authorId: string;
   workflowOwnerId?: string | undefined;

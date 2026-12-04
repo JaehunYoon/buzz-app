@@ -57,6 +57,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
               relay={ctx.relay}
               navigator={ctx.navigation}
               agents={ctx.agents}
+              notificationModes={ctx.reflect.get("notifications")?.channelModes}
               federatedIdentity={ctx.reflect.get("federatedIdentity")}
               memberships={client.memberships}
               chatIcons={ctx.conversation.chatIcons}

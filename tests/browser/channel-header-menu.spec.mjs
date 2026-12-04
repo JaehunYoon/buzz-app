@@ -371,7 +371,7 @@ test("header actions use the full-size menu and retain pane/dialog focus owners"
 // without stealing header focus, and hand modal/session focus to the existing owners.
 test.describe("sidebar actions in the header", () => {
   test.use({ channelLifecycle: false, savedSidebar: true, readState: true });
-  test("shares move, mute and read actions without transferring focus to the sidebar", async ({
+  test("offers move, notifications and read actions without transferring focus to the sidebar", async ({
     page,
     app,
   }) => {
@@ -428,15 +428,29 @@ test.describe("sidebar actions in the header", () => {
       ),
     ).toBeVisible();
     await expect(trigger).toBeFocused();
-    await trigger.click();
-    const muted = page.waitForResponse("**/sidebar-mute");
-    await menu.getByRole("menuitem", { name: "Mute", exact: true }).click();
-    await muted;
+    const openNotifications = async () => {
+      await trigger.click();
+      await menu
+        .getByRole("menuitem", { name: "Notifications", exact: true })
+        .focus();
+      await page.keyboard.press("ArrowRight");
+      return page.getByRole("menu", { name: "Notifications", exact: true });
+    };
+    let notifications = await openNotifications();
+    await expect(notifications.getByRole("menuitemradio")).toHaveText([
+      "All",
+      "Just mentions",
+      "None (mute)",
+    ]);
+    await notifications
+      .getByRole("menuitemradio", { name: "None (mute)" })
+      .click();
     await expect(trigger).toBeFocused();
-    await trigger.click();
+    notifications = await openNotifications();
     await expect(
-      menu.getByRole("menuitem", { name: "Unmute", exact: true }),
-    ).toBeVisible();
+      notifications.getByRole("menuitemradio", { name: "None (mute)" }),
+    ).toBeChecked();
+    await page.keyboard.press("ArrowLeft");
     await menu
       .getByRole("menuitem", { name: /^Mark as (read|unread)$/ })
       .click();

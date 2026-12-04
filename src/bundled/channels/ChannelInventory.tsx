@@ -60,6 +60,7 @@ import {
   workspaceSectionOrder,
   type SidebarFilterMode,
 } from "../../features/relay/sidebar-preferences";
+import type { ChannelNotificationModes } from "../../features/notifications/channel-modes";
 import type { RelayData } from "../../features/relay/service";
 import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
@@ -120,6 +121,8 @@ import {
   PlusIcon,
   XIcon,
 } from "../../shared/design-system/icons";
+import { ChannelNotificationsMenu } from "./ChannelNotificationsMenu";
+import { viewerMember } from "../../features/relay/membership";
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
 import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
 import { ChannelSidebarItem } from "./ChannelSidebarItem";
@@ -292,6 +295,7 @@ export function ChannelInventory({
   relay,
   navigator,
   agents,
+  notificationModes,
   target,
   queries,
   cached,
@@ -312,6 +316,7 @@ export function ChannelInventory({
   relay: RelayData;
   navigator: Navigation;
   agents?: Agents | undefined;
+  notificationModes?: ChannelNotificationModes | undefined;
   target: OpenTarget;
   queries: RelaySession;
   cached: boolean;
@@ -1642,7 +1647,44 @@ export function ChannelInventory({
     const muteable =
       queries.sidebarPreferences.muteWritable && !!preferences.data;
     const readable = queries.unread.sync().capability === "frontier-sync";
-    if (muteable && mute) {
+    if (
+      surface &&
+      notificationModes &&
+      !cached &&
+      !channel.cached &&
+      !channel.metadataPending &&
+      !channel.huddle &&
+      !channel.pending &&
+      (channel.channelType === undefined ||
+        channel.channelType === "stream" ||
+        channel.channelType === "forum") &&
+      viewerMember(channel, viewer)
+    ) {
+      actions.push(
+        <ChannelNotificationsMenu
+          key="notifications"
+          modes={notificationModes}
+          scope={scope}
+          channelId={channel.id}
+          disabled={surface?.pending ?? readWrite?.pending ?? false}
+          canChange={() => {
+            const current = relay.snapshot();
+            return (
+              current.status === "ready" &&
+              current.session === queries &&
+              current.scope === scope &&
+              viewerMember(
+                queries.channels
+                  .list()
+                  .channels.find((row) => row.id === channel.id),
+                viewer,
+              )
+            );
+          }}
+          close={() => closeChannelAction(channel.id, surface)}
+        />,
+      );
+    } else if (muteable && mute) {
       const intent = mute.intents.get(channel.id);
       const muted = intent?.pending
         ? intent.muted
@@ -1983,6 +2025,12 @@ export function ChannelInventory({
   ) => {
     if (!mute) return;
     mute.change(channelId, name, muted);
+    closeChannelAction(channelId, surface);
+  };
+  const closeChannelAction = (
+    channelId: string,
+    surface?: ChannelMenuSurface,
+  ) => {
     if (surface) {
       surface.close();
       surface.focus();

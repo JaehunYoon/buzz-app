@@ -816,6 +816,44 @@ it("scopes notification author collisions to the message channel", async () => {
   expect(h.show.mock.calls[1]?.[0].title).toContain("Pinky · ");
 });
 
+it("applies each channel notification choice to live desktop alerts", async () => {
+  const h = await setup();
+  const scope = `https://relay.example.com:${h.viewer.pubkey}`;
+  const mode = h.notifications.channelModes;
+  const now = Math.floor(Date.now() / 1000);
+  const root = message(h.viewer, "room", "My topic", now - 1);
+  h.emit([root], "replay");
+  const topLevel = (text: string) => message(h.peer, "room", text, now);
+  const reply = (text: string) =>
+    message(h.peer, "room", text, now, [["e", root.id, "", "reply"]]);
+
+  mode.set(scope, "room", "all");
+  const ordinary = topLevel("New topic");
+  h.emit([reply("Thread reply"), ordinary, h.make("Tagged once")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls.map(([item]) => item.body)).toEqual([
+    "New topic",
+    "Tagged once",
+  ]);
+
+  mode.set(scope, "room", "mentions");
+  h.emit(
+    [
+      topLevel("Another topic"),
+      reply("Another thread reply"),
+      h.make("Tagged again"),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(3));
+  expect(h.show.mock.calls[2]?.[0].body).toBe("Tagged again");
+
+  mode.set(scope, "room", "none");
+  h.emit([topLevel("Quiet topic"), h.make("Quiet mention")], "live");
+  await flush();
+  expect(h.show).toHaveBeenCalledTimes(3);
+});
+
 it.each(["direct", "thread"] as const)(
   "confirmed mute suppresses %s alerts but preserves unread and explicit mentions",
   async (category) => {

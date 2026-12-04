@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRef, useLayoutEffect, useState } from "react";
 import { ChannelHeaderMenu } from "./ChannelHeaderMenu";
+import { ChannelNotificationsMenu } from "./ChannelNotificationsMenu";
+import { createChannelNotificationModes } from "../../features/notifications/channel-modes";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import type { RelaySession } from "../../features/relay/session";
 import type { ChannelSummary } from "../../features/relay/contracts";
@@ -118,6 +120,59 @@ it("loads details only on demand, offers lifecycle actions from live state, and 
   );
   expect(h.props.openDetails).toHaveBeenCalledTimes(2);
 });
+it("saves the chosen channel notification mode from the header menu", async () => {
+  const h = harness();
+  const scope = `https://example.org:${viewer}`;
+  const modes = createChannelNotificationModes();
+  h.mount((surface) => [
+    <ChannelNotificationsMenu
+      key="notifications"
+      modes={modes}
+      scope={scope}
+      channelId={channel.id}
+      disabled={false}
+      canChange={() => true}
+      close={surface.close}
+    />,
+  ]);
+  const user = userEvent.setup();
+  const openNotifications = async () => {
+    await user.click(screen.getByRole("button", { name: "Channel actions" }));
+    const trigger = await screen.findByRole("menuitem", {
+      name: "Notifications",
+    });
+    trigger.focus();
+    await user.keyboard("{ArrowRight}");
+  };
+  try {
+    await openNotifications();
+    const all = await screen.findByRole("menuitemradio", { name: "All" });
+    expect(
+      screen.getByRole("menuitemradio", { name: "Just mentions" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("menuitemradio", { name: "None (mute)" }),
+    ).toBeVisible();
+    await user.click(all);
+    await waitFor(() =>
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+    );
+    await openNotifications();
+    expect(
+      await screen.findByRole("menuitemradio", { name: "All" }),
+    ).toBeChecked();
+    const reopened = createChannelNotificationModes();
+    try {
+      expect(reopened.get(scope, channel.id)).toBe("all");
+    } finally {
+      reopened.dispose();
+    }
+  } finally {
+    localStorage.clear();
+    modes.dispose();
+  }
+});
+
 it("hands focus to the opened settings tab when the menu finishes closing after focus drops to the body", async () => {
   const h = harness();
   const close = vi.fn();

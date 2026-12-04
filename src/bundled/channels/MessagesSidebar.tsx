@@ -24,6 +24,7 @@ import { SidebarSection } from "./SidebarSection";
 import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
 import { sidebarSectionTitle } from "./sidebar-sections";
 import { Button } from "../../shared/design-system/ui/Button";
+import type { ChannelNotificationModes } from "../../features/notifications/channel-modes";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { Agents } from "../../features/agents/service";
@@ -89,6 +90,7 @@ export type MessagesSidebarProps = Pick<
   relay: RelayData;
   navigator: Navigation;
   agents?: Agents | undefined;
+  notificationModes?: ChannelNotificationModes | undefined;
   chatIcons?: ContributionReader<ChatIcon> | undefined;
   chatMenus?: ContributionReader<ChatMenu> | undefined;
   sidebarSections?: SidebarSections | undefined;
@@ -191,6 +193,7 @@ function ScopedSidebar({
           relay={props.relay}
           navigator={props.navigator}
           agents={props.agents}
+          notificationModes={props.notificationModes}
           target={props.target}
           queries={connection.session}
           scope={scope}
