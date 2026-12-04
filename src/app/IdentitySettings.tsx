@@ -704,13 +704,22 @@ const UNCONFIRMED_ADVICE: Readonly<Record<string, string>> = {
   "storage-busy": "Close another Buzz instance, then choose Check again.",
 };
 
-/** A failed check's live error: the record it kept explains Check again. */
+/** Network and clock checks run only once a saved sign-in was read. A
+ * storage failure can come before Buzz knows whether one is saved. */
+const READ_SAVED_SIGN_IN = new Set([
+  "network-unavailable",
+  "network-timeout",
+  "clock-unavailable",
+]);
+
+/** A failed check's live error: what it knows of the saved sign-in, what
+ * held it up and what lets Check again pass. */
 function uncheckedSignIn(failure: string) {
   const detail = UNCONFIRMED_DETAILS[failure];
-  return (
-    detail &&
-    `Your sign-in is still saved on this device. ${detail} ${UNCONFIRMED_ADVICE[failure]}`
-  );
+  const saved = READ_SAVED_SIGN_IN.has(failure)
+    ? "Your sign-in is still saved on this device."
+    : "Buzz couldn’t check for a saved sign-in on this device.";
+  return detail && `${saved} ${detail} ${UNCONFIRMED_ADVICE[failure]}`;
 }
 
 /** What held up a check that couldn't finish, when Buzz knows. */
@@ -1016,6 +1025,7 @@ function OrganizationSignIn({
           </p>
         )}
         {recheck && <div className={styles.accountActions}>{recheck}</div>}
+        <SignInEndings endings={state.endings} />
       </>
     );
   const organization =

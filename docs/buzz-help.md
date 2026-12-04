@@ -566,9 +566,11 @@ computer running Buzz, then select **Retry upload**.
   were signed out on this device, and sign-in checks that couldn't finish,
   with why when Buzz knows. It holds times and reasons only, and erasing
   everything Buzz stores clears it.
-- **Sign-in check couldn't finish**: your sign-in is still saved on this
-  device, so **Check again** tries once more. For a clock problem, check your
-  device's date and time settings first.
+- **Sign-in check couldn't finish**: **Check again** tries once more. After a
+  network or clock problem, your sign-in is still saved on this device; for a
+  clock problem, check your device's date and time settings first. After a
+  secure storage problem, Buzz couldn't check for a saved sign-in: check your
+  system's credential permissions, or close another Buzz instance, first.
 
 ### A conversation change didn't send
 

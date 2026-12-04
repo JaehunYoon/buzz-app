@@ -424,38 +424,68 @@ it("shows no sign-in history when there are no events", () => {
 });
 
 // Each code a check can stop on has its own detail and advice beside Check
-// again; the saved record is why Check again is there.
+// again. Network and clock checks ran on a saved record; a storage failure
+// can come before Buzz knows whether one is saved.
+const SAVED = "Your sign-in is still saved on this device.";
+const UNCHECKED = "Buzz couldn’t check for a saved sign-in on this device.";
 it.each([
   [
     "network-unavailable",
+    SAVED,
     "Buzz couldn’t complete the check with the sign-in server. Check your connection, then choose Check again.",
   ],
   [
     "network-timeout",
+    SAVED,
     "The sign-in check took too long. Check your connection, then choose Check again.",
   ],
   [
     "clock-unavailable",
+    SAVED,
     "Buzz couldn’t read this device’s clock. Check your device’s date and time settings, then choose Check again.",
   ],
   [
     "storage-unavailable",
+    UNCHECKED,
     "Buzz couldn’t access secure storage. Check your system’s credential permissions, then choose Check again.",
   ],
   [
     "storage-busy",
+    UNCHECKED,
     "Secure storage was busy. Close another Buzz instance, then choose Check again.",
   ],
-])("explains a %s check beside Check again", (failure, text) => {
+])("explains a %s check beside Check again", (failure, saved, text) => {
   const h = federatedFixture();
   h.publish({ status: "unavailable", failure });
   render(<IdentitySettings viewer={viewer} federatedIdentity={h.service} />, {
     wrapper: ToastProvider,
   });
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    `Your sign-in is still saved on this device. ${text}`,
-  );
+  expect(screen.getByRole("alert")).toHaveTextContent(`${saved} ${text}`);
   expect(screen.getByRole("button", { name: "Check again" })).toBeVisible();
+});
+
+// The check that couldn't finish is the newest event: its history stays
+// beside Check again, though no account card is shown.
+it("lists recent sign-in events beside Check again", async () => {
+  const h = federatedFixture();
+  h.publish({
+    status: "unavailable",
+    failure: "storage-busy",
+    endings: tenEvents,
+  });
+  render(<IdentitySettings viewer={viewer} federatedIdentity={h.service} />, {
+    wrapper: ToastProvider,
+  });
+  const check = screen.getByRole("button", { name: "Check again" });
+  const events = screen.getByRole("group", { name: "Recent sign-in events" });
+  expect(events).not.toHaveAttribute("open");
+  expect(
+    check.compareDocumentPosition(events) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await userEvent
+    .setup()
+    .click(within(events).getByText("Recent sign-in events"));
+  expect(within(events).getAllByRole("listitem")).toHaveLength(10);
 });
 
 it("only shows renewal and expiry within seven days, with the default caret and guarded sign-out", async () => {
