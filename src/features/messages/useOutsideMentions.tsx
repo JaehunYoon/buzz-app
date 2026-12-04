@@ -217,6 +217,32 @@ export function useOutsideMentions({
       );
   }
 
+  /** The notices for agents a send added, each shown at most once: Undo
+   * with the message once it is out, or only their names when nothing was
+   * sent, since they stay. */
+  function notices(
+    added: readonly MentionRecipient[],
+    channel: ChannelSummary | undefined,
+  ): Omit<OutsideDecision, "references"> {
+    const where = channelText({ ...channel, name: channelName });
+    let announced = false;
+    return {
+      announce(messageId, threadRootId) {
+        if (announced || !added.length) return;
+        announced = true;
+        announce(added, channel, { messageId, threadRootId });
+      },
+      release() {
+        if (announced || !added.length) return;
+        announced = true;
+        notify(
+          `Added ${added.map((person) => person.name).join(", ")} to ${where}`,
+          "success",
+        );
+      },
+    };
+  }
+
   /**
    * At send, for the outside keys the draft addresses: adds the viewer's own
    * agents picked in this draft and the people switched on, each confirmed by
@@ -302,22 +328,7 @@ export function useOutsideMentions({
       (_, index) => results[index]?.status === "rejected",
     );
     const added = granted.filter((person) => !failed.includes(person));
-    const where = channelText({ ...channel, name: channelName });
-    let announced = false;
-    const announceAdded = (messageId: string, threadRootId: string) => {
-      if (announced || !added.length) return;
-      announced = true;
-      announce(added, channel, { messageId, threadRootId });
-    };
-    // Nothing was sent: the agents that joined stay, without Undo.
-    const release = () => {
-      if (announced || !added.length) return;
-      announced = true;
-      notify(
-        `Added ${added.map((person) => person.name).join(", ")} to ${where}`,
-        "success",
-      );
-    };
+    const { announce: announceAdded, release } = notices(added, channel);
     try {
       if (failed.length) {
         const reason = results.find((result) => result.status === "rejected");
@@ -417,6 +428,13 @@ export function useOutsideMentions({
       .filter((person) => !canAdd || !chosen.includes(person.pubkey))
       .map((person) => person.pubkey),
     prepare,
+    /** Notices for agents this send added some other way (the can't-reply
+     * dialog's Add to channel and send), like those `prepare` adds. */
+    added: (people: readonly MentionRecipient[]) =>
+      notices(
+        people,
+        session.channels.list().channels.find((item) => item.id === channelId),
+      ),
     strip,
     /** The draft was replaced (a saved or peer revision): its choices go. */
     reset() {

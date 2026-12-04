@@ -4423,6 +4423,19 @@ function Composer({
               attempt.signal,
             );
             if (choice === null) return;
+            if (
+              choice === "joined" &&
+              agent?.reason === "not-in-channel" &&
+              !elsewhere
+            ) {
+              // Added to the channel by this send, like an agent the draft
+              // adds: Undo once the message is out, or its name if it isn't.
+              const notice = outside.added([
+                { pubkey: agent.pubkey, name: agent.name },
+              ]);
+              announceAdded = notice.announce;
+              releaseAdded = notice.release;
+            }
             if (agent?.reason === "not-in-channel" && !elsewhere) {
               // This dialog settles the outside agent, so the draft's add
               // switch doesn't apply to it. Send here anyway names it without

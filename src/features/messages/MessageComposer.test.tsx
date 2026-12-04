@@ -2245,6 +2245,14 @@ async function mountUploadComposer(
       (async (_event: RelayEvent, _signal?: AbortSignal) => {}),
   );
   const adminPublish = vi.fn(async (_event: RelayEvent) => {});
+  /** Who the relay added to #General for the kind 9000s it was sent. */
+  const granted = () =>
+    publish.mock.calls.flatMap(([event]) =>
+      event.kind === 9000 &&
+      event.tags.some(([t, v]) => t === "h" && v === "channel")
+        ? event.tags.flatMap(([t, v]) => (t === "p" && v ? [v] : []))
+        : [],
+    );
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
@@ -2382,8 +2390,12 @@ async function mountUploadComposer(
                     : roster(
                         relay,
                         "channel",
-                        [viewer.pubkey, ...(options.members ?? [])],
-                        1700000000,
+                        [
+                          viewer.pubkey,
+                          ...(options.members ?? []),
+                          ...granted(),
+                        ],
+                        1700000000 + granted().length,
                       ),
                 ]
               : filter.kinds?.includes(39000)
@@ -4149,6 +4161,74 @@ it.each([
           !event.tags.some(([t, v]) => t === "h" && v === "channel"),
       );
     expect(new Set(published.map((event) => event.id))).toEqual(new Set([id]));
+  },
+);
+
+it.each([
+  { refused: false, outcome: "offers Undo once on the posted message" },
+  { refused: true, outcome: "names Honey without Undo and keeps the draft" },
+])(
+  "Add to channel and send from the can't-reply dialog $outcome",
+  async ({ refused }) => {
+    const w = await mountViewingOnlyHoney({ outside: true });
+    if (refused) {
+      // The relay refuses the post itself, after the addition.
+      const { messages } = w.h.owner.session;
+      w.h.withSession({
+        messages: {
+          ...messages,
+          send: () => {
+            throw new Error("restricted: Posting is paused.");
+          },
+        },
+      });
+    }
+    await w.draft("are we still on for Thursday?");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Honey can’t reply here",
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Add to channel and send" }),
+    );
+    await waitFor(() =>
+      expect(w.h.publish.mock.calls.map(([event]) => event.kind)).toContain(
+        9000,
+      ),
+    );
+    await waitFor(() => expect(added()).toHaveLength(1));
+    expect(added()[0]).toMatchObject({
+      title: "Added Honey to #General",
+      tone: "success",
+    });
+    if (refused) {
+      expect(await screen.findByText(/Posting is paused/)).toBeVisible();
+      expect(w.h.input().value).toContain("are we still on for Thursday?");
+      expect(added()[0]?.action).toBeUndefined();
+    } else {
+      const posted = await waitFor(() => {
+        const event = w.h.publish.mock.calls
+          .map(([item]) => item)
+          .find(
+            (item) =>
+              item.kind === 9 &&
+              item.tags.some(([t, v]) => t === "h" && v === "channel"),
+          );
+        expect(event).toBeDefined();
+        return event;
+      });
+      expect(added()[0]?.action).toMatchObject({ label: "Undo" });
+      vi.mocked(undoAgentAdd).mockResolvedValueOnce(undefined);
+      act(() => added()[0]?.action?.onClick());
+      expect(vi.mocked(undoAgentAdd).mock.calls[0]?.slice(2, 4)).toEqual([
+        "channel",
+        w.honey.pubkey,
+      ]);
+      expect(vi.mocked(undoAgentAdd).mock.calls[0]?.[4]).toMatchObject({
+        messageId: posted?.id,
+      });
+    }
+    await act(async () => {});
+    expect(added()).toHaveLength(1);
   },
 );
 
