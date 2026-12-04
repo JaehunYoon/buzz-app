@@ -136,8 +136,16 @@
     margin-right: 0.3em;
   }
 
-  .inline-chip-avatar > * {
-    display: block;
+  /* Block descendants add a newline to a native text selection crossing the chip. */
+  .inline-chip-avatar > *,
+  .inline-chip-avatar .buzz-avatar {
+    display: inline-block;
+    vertical-align: top;
+  }
+
+  .inline-chip-avatar .buzz-avatar {
+    align-content: center;
+    text-align: center;
   }
 
   .inline-chip:has(.inline-chip-avatar) {
@@ -155,9 +163,9 @@
     vertical-align: text-top;
   }
 
-  [data-avatar-initial]::before {
+  .inline-chip-avatar [data-avatar-initial]::before {
     content: attr(data-avatar-initial);
-    font-size: 0.75em;
+    @apply text-caption;
   }
 
   /* A slow or failed agent picture shows the kind's icon, as a chip without one does. */
