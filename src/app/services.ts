@@ -441,6 +441,10 @@ export function createServices() {
         communities,
         notifications.indicator.setUnread,
         unreadGates,
+        {
+          snapshot: () => notifications.indicator.snapshot().dot,
+          subscribe: notifications.indicator.subscribe,
+        },
       ),
     );
   const communityUnreads = createCommunityUnreads(communities, unreadGates);

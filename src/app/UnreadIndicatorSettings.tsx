@@ -2,8 +2,12 @@ import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { InlineHeader } from "../shared/design-system/ui/Header";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import { useSyncExternalStore } from "react";
-import type { UnreadIndicator } from "../features/notifications/indicator";
+import type {
+  DockDot,
+  UnreadIndicator,
+} from "../features/notifications/indicator";
 import { Button } from "../shared/design-system/ui/Button";
+import { Select } from "../shared/design-system/ui/Select";
 import { usePermissionCheck } from "./usePermissionCheck";
 
 export function UnreadIndicatorSettings({
@@ -19,12 +23,41 @@ export function UnreadIndicatorSettings({
   return (
     <div className="space-y-3">
       <InlineHeader title="Dock unread badge" />
+      <SettingsGroup>
+        <Select
+          variant="preference"
+          label="Show the dot for"
+          description="For the selected community. An enabled plugin can replace the dot with its own count."
+          value={state.dot}
+          valueLabel={state.dot === "activity" ? "Activity" : "Any unread"}
+          onValueChange={(dot) => indicator.setDot(dot as DockDot)}
+          groups={[
+            {
+              label: "",
+              options: [
+                {
+                  value: "unread",
+                  label: "Any unread",
+                  description: "Any message you haven’t read",
+                },
+                {
+                  value: "activity",
+                  label: "Activity",
+                  description:
+                    "Mentions, direct messages and replies in threads you follow",
+                },
+              ],
+            },
+          ]}
+        />
+      </SettingsGroup>
       <SettingsGroup layout="form">
-        <p className="text-body-sm text-subtle">
-          {state.permission === "unavailable"
-            ? "Dock badges require a bundled macOS app and aren’t available from the development server."
-            : "Shows a dot for unread activity in the selected community. An enabled plugin can replace it with its own attention count."}
-        </p>
+        {state.permission === "unavailable" && (
+          <p className="text-body-sm text-subtle">
+            Dock badges require a bundled macOS app and aren’t available from
+            the development server.
+          </p>
+        )}
         {state.permission !== "unavailable" && (
           <p role="status" className="text-body-sm text-muted">
             {state.requesting

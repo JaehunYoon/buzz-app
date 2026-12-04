@@ -7,6 +7,19 @@ export type IndicatorPermission =
   | "disabled"
   | "denied"
   | "unavailable";
+/** What lights the dot: any unread row, or only what Activity counts. */
+export type DockDot = "unread" | "activity";
+// Device-wide, like the Dock itself. Builds without this choice ignore the key.
+const DOT_KEY = "buzz-dock-dot.v1";
+type DotStorage = Pick<Storage, "getItem" | "setItem">;
+function readDot(storage: DotStorage | undefined): DockDot {
+  try {
+    return storage?.getItem(DOT_KEY) === "activity" ? "activity" : "unread";
+  } catch {
+    return "unread";
+  }
+}
+
 export interface IndicatorPlatform {
   permission(request: boolean): Promise<IndicatorPermission>;
   set(label: string | null): Promise<void>;
@@ -38,6 +51,9 @@ export function createUnreadIndicator(
   host:
     | Pick<Window, "addEventListener" | "removeEventListener">
     | undefined = typeof window === "undefined" ? undefined : window,
+  storage: DotStorage | undefined = typeof localStorage === "undefined"
+    ? undefined
+    : localStorage,
 ) {
   let closed = false,
     unread = false,
@@ -46,6 +62,7 @@ export function createUnreadIndicator(
     permission: "unavailable" as IndicatorPermission,
     requesting: false as boolean,
     error: null as string | null,
+    dot: readDot(storage),
   });
   const listeners = new Set<() => void>();
   let desired: string | null = null;
@@ -134,6 +151,15 @@ export function createUnreadIndicator(
     /** Returning to Buzz focuses its window, and that focus re-reads the setting. */
     openSettings() {
       void platform?.openSettings?.().catch(failed);
+    },
+    setDot(dot: DockDot) {
+      if (closed || dot === state.dot) return;
+      try {
+        storage?.setItem(DOT_KEY, dot);
+      } catch {
+        // Still applies for this run; the next launch starts from the default.
+      }
+      publish({ dot });
     },
     setUnread(value: boolean) {
       if (!closed) {
