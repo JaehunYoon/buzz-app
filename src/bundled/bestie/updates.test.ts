@@ -27,6 +27,7 @@ import {
   recover,
   undoable,
 } from "./updates";
+import { clearAgentView, readView, writeView } from "../../shared/view-state";
 
 afterEach(() => {
   localStorage.clear();
@@ -869,6 +870,50 @@ it("moves an earlier build's receipts into their own community and viewer, so le
       `${agent}@guest`,
     ).hidden(dream.id, 5),
   ).toBe(true);
+});
+
+it("moves receipts an earlier build kept under its own view key to their agent, so deleting the agent clears them", () => {
+  const origin = "wss://relay.example";
+  const agent = "a".repeat(64);
+  const here = relayPartition(origin, "b".repeat(64));
+  const otherViewer = relayPartition(origin, "c".repeat(64));
+  const old = (version: number) => ({
+    version: 1,
+    receipts: [],
+    hidden: { [dream.id]: { version } },
+  });
+  writeView(here, `bestie.updates.v1:${agent}`, old(3));
+  writeView(here, `bestie.updates.v1:${"d".repeat(64)}`, old(4));
+  writeView(otherViewer, `bestie.updates.v1:${agent}`, old(5));
+  adoptLegacyReceipts();
+  for (const scope of [here, otherViewer])
+    expect(readView(scope, `bestie.updates.v1:${agent}`, null)).toBeNull();
+  expect(new Receipts(here, agent).hidden(dream.id, 3)).toBe(true);
+  // Deleting the agent here clears what was moved, and nothing of another
+  // agent or viewer.
+  clearAgentView(here, agent);
+  expect(new Receipts(here, agent).hidden(dream.id, 3)).toBe(false);
+  expect(new Receipts(here, "d".repeat(64)).hidden(dream.id, 4)).toBe(true);
+  expect(new Receipts(otherViewer, agent).hidden(dream.id, 5)).toBe(true);
+});
+
+it("drops receipts kept under an earlier build's view key when this device can't save the move", () => {
+  const scope = relayPartition("wss://relay.example", "b".repeat(64));
+  const agent = "a".repeat(64);
+  writeView(scope, `bestie.updates.v1:${agent}`, {
+    version: 1,
+    receipts: [],
+    hidden: { [dream.id]: { version: 3 } },
+  });
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("full");
+    });
+  adoptLegacyReceipts();
+  setItem.mockRestore();
+  expect(readView(scope, `bestie.updates.v1:${agent}`, null)).toBeNull();
+  expect(new Receipts(scope, agent).hidden(dream.id, 3)).toBe(false);
 });
 
 it("drops an earlier build's receipts when this device can't save the move, so no full text stays where only Bestie would look", () => {

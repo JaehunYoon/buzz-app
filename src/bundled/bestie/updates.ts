@@ -16,7 +16,12 @@ import {
   withWordsKept,
 } from "./features";
 import type { FeatureAgents } from "./save";
-import { agentViewKey, readView, writeView } from "../../shared/view-state";
+import {
+  agentViewKey,
+  clearView,
+  readView,
+  writeView,
+} from "../../shared/view-state";
 
 /** The most an Interest's instructions can be, as Attention checks them. */
 export const INTEREST_LIMIT = 16_384;
@@ -183,20 +188,49 @@ export class Receipts {
 /** Where builds before the view scope kept receipts:
  * `buzz.bestie.updates.v1:<scope>:<agent>`. */
 const LEGACY_KEY = "buzz.bestie.updates.v1:";
-/** Moves receipts an earlier build kept outside the view scope into it, each
- * under its own scope and agent, so removing the agent or its community from
- * this device clears them too. Only Bestie knows the old keys, so each goes
- * even when its move can't be saved: it holds whole Interests. Another
- * viewer's or community's move is its own. */
+/** The view key later builds kept them under, before agent view state:
+ * `bestie.updates.v1:<agent>` in the community's scope. */
+const SCOPED_KEY = "bestie.updates.v1:";
+const VIEW_KEY = "buzz-view.v1:";
+/** Moves receipts earlier builds kept, outside the view scope or under a key
+ * of their own in it, to their agent's view state in their own scope, so
+ * removing the agent or its community from this device clears them too. Only
+ * Bestie knows the old keys, so each goes even when its move can't be saved:
+ * it holds whole Interests. Another viewer's or community's move is its own. */
 export function adoptLegacyReceipts() {
   const keys: string[] = [];
+  const scoped: { scope: string; key: string }[] = [];
   try {
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index);
       if (key?.startsWith(LEGACY_KEY)) keys.push(key);
+      else if (key?.startsWith(VIEW_KEY)) {
+        let pair: unknown;
+        try {
+          pair = JSON.parse(key.slice(VIEW_KEY.length));
+        } catch {
+          continue;
+        }
+        if (
+          Array.isArray(pair) &&
+          typeof pair[0] === "string" &&
+          typeof pair[1] === "string" &&
+          pair[1].startsWith(SCOPED_KEY)
+        )
+          scoped.push({ scope: pair[0], key: pair[1] });
+      }
     }
   } catch {
     return;
+  }
+  for (const { scope, key } of scoped) {
+    const agent = key.slice(SCOPED_KEY.length);
+    if (agent) new Receipts(scope, agent).adopt(readView(scope, key, null));
+    try {
+      clearView(scope, key);
+    } catch {
+      // Storage refused it; the next start tries again.
+    }
   }
   for (const key of keys) {
     const rest = key.slice(LEGACY_KEY.length);
