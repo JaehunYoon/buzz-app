@@ -57,7 +57,11 @@ import {
   ownerRows,
   ownerTurns,
 } from "../../features/agents/owner-view";
-import { localStore, type AgentStore } from "../../features/agents/store";
+import {
+  localStore,
+  storeMemo,
+  type AgentStore,
+} from "../../features/agents/store";
 import {
   agentFolders,
   conversationFolder,
@@ -83,6 +87,7 @@ import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
+import { type ClaudeNative, until } from "./native";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
 import {
   MemoryReads,
@@ -121,6 +126,7 @@ import {
   AgentSessions,
   type Attribute,
   localSessions,
+  type SavedSession,
   Spare,
 } from "./sessions";
 import { PROTECTED, refused } from "./attribution";
@@ -203,16 +209,15 @@ export type SavedConversation = Conversation &
 /** A little over the host's grace (`STOP_GRACE`) before it kills a stopped
  * process. */
 const STOP_WAIT_MS = 5_000;
-/** An agent's own `claude`, and the check of which custom headers it starts
- * with, ask for the device's environment variables and that agent's; its
- * pinned protected copy and other setup steps never do. A spare, started for
- * no agent yet, asks with none named and gets the device's alone. */
+/** An agent's own `claude` asks for the device's environment variables and
+ * that agent's; its pinned protected copy never does. A spare, started for no
+ * agent yet, asks with none named and gets the device's alone. */
 const agentEnv = (
   id: string,
   options: Parameters<Spawn>[1],
   agent?: AgentKey,
 ) =>
-  id === "claude" || id === "inherited-headers"
+  id === "claude"
     ? {
         ...options,
         secrets: [...(options?.secrets ?? []), "agent-env" as const],
@@ -234,10 +239,10 @@ type Entry = {
   /** Its `core` memory as its latest turn read it; a change restarts idle
    * sessions, which resume with their history. */
   memory?: string | null | undefined;
-  /** The latest admitted delivery's handle, used by its running tools. */
+  /** The latest delivery's handle for tools without a routed turn. */
   handle?: AgentHandle;
-  /** Where each conversation's tools default to: its latest turn's thread. */
-  contexts: Map<string, Context>;
+  /** Where tools default to, with the active invocation's work handle. */
+  contexts: Map<string, { context: Context; handle: AgentHandle }>;
   /** Records confirmed final publication by the admitted community wake. */
   wakePublished?: () => void;
   /** The folders each conversation's process may use: its Solo chat's
@@ -354,10 +359,20 @@ export class ClaudeRuntime {
     undefined,
     // A spare started with old credentials is not handed over either.
     () => JSON.stringify([addedKey(this.added()), this.credentials]),
+    async () => {
+      const check = this.checks().inheritedHeaders;
+      if (!check) throw new Error("No headers check here");
+      return check();
+    },
   );
 
   constructor(
-    private readonly host: Pick<Host, "spawn" | "resolveDirectory">,
+    private readonly host: Pick<Host, "spawn" | "resolveDirectory"> & {
+      /** The host's typed calls, built once: history read with them is kept
+       * for them and shared with the agents' usage. Absent on an execution
+       * target. */
+      native?: ClaudeNative;
+    },
     /** What each agent's turns read of its community, while it can be read. */
     private readonly reads: (key: AgentKey) => AgentReads | undefined,
     /** The agent's `core` memory as the host keeps it (`Agents.core`). */
@@ -589,12 +604,28 @@ export class ClaudeRuntime {
       this.notify();
     }
   }
-  /** The host's own spawn, not a copy: history read with it is kept for it,
-   * and shared with the agents' usage. */
   private get spawn(): Spawn {
     const { spawn } = this.host;
     if (!spawn) throw new Error("Claude agents run only in the desktop app");
     return spawn;
+  }
+  /** The host's checks of what an agent's `claude` would start with, its
+   * own environment variables included; a spare's, for no agent, has the
+   * device's alone. None on an execution target. */
+  private checks(agent?: AgentKey) {
+    const { native } = this.host;
+    return native
+      ? {
+          inheritedHeaders: () =>
+            native.inheritedHeaders(agent && pubkeyOf(agent)),
+          platform: native.platform,
+        }
+      : {};
+  }
+  private get native(): ClaudeNative {
+    const { native } = this.host;
+    if (!native) throw new Error("Claude agents run only in the desktop app");
+    return native;
   }
 
   /** Makes a place when the host already runs all the processes it allows,
@@ -732,10 +763,10 @@ export class ClaudeRuntime {
       throw new Error(
         `This agent reads files only in a conversation on its execution target, not ${path}`,
       );
-    return readFile(
-      this.spawn,
-      this.resolveConfig(agent.config).workspace,
-      path,
+    if (path.trim() === "-" || !path.trim())
+      throw new Error(`Cannot read ${path}`);
+    return until(
+      this.native.readFile(path, this.resolveConfig(agent.config).workspace),
       signal,
     );
   }
@@ -827,30 +858,41 @@ export class ClaudeRuntime {
   ownerConversations(agent: AgentKey): SavedConversation[] {
     return ownerRows(this.conversations(agent), this.reads(agent));
   }
+  /** Saved session lists, read again only once agent storage changes:
+   * `sessions` lists every agent's on each change. */
+  private savedLists?: ReturnType<typeof storeMemo<[string, SavedSession][]>>;
   /** The agent's saved sessions, most recently used first, including those in
    * channels only the agent can read; show them through `ownerConversations`. */
   conversations(agent: AgentKey): SavedConversation[] {
     const reads = this.reads(agent);
+    this.savedLists ??= storeMemo(this.storage);
+    const lists = this.savedLists;
     const saved =
       this.bound(agent) || this.confirmedRemote.has(agent)
-        ? this.storage
-            .keys()
-            .filter((key) =>
-              key.startsWith("buzz.claude-code.sessions.execution.v1:"),
-            )
-            .flatMap((key) => {
-              const [scope, owner] = JSON.parse(
-                key.slice("buzz.claude-code.sessions.execution.v1:".length),
-              ) as string[];
-              if (owner !== agent || scope !== reads?.scope) return [];
-              const session = this.record(this.storage.get(key) ?? "null");
-              return localSessions(
-                this.storage,
-                agent,
-                `buzz.claude-code.sessions.remote.v1:${session.key}`,
-              ).list();
-            })
-        : this.savedSessions(agent).list();
+        ? lists(
+            JSON.stringify(["execution", agent, reads?.scope ?? null]),
+            () =>
+              this.storage
+                .keys()
+                .filter((key) =>
+                  key.startsWith("buzz.claude-code.sessions.execution.v1:"),
+                )
+                .flatMap((key) => {
+                  const [scope, owner] = JSON.parse(
+                    key.slice("buzz.claude-code.sessions.execution.v1:".length),
+                  ) as string[];
+                  if (owner !== agent || scope !== reads?.scope) return [];
+                  const session = this.record(this.storage.get(key) ?? "null");
+                  return localSessions(
+                    this.storage,
+                    agent,
+                    `buzz.claude-code.sessions.remote.v1:${session.key}`,
+                  ).list();
+                }),
+          )
+        : lists(JSON.stringify(["local", agent]), () =>
+            this.savedSessions(agent).list(),
+          );
     return saved.map(([key, saved]) => {
       const { channelId, root, ...location } = sessionSource(
         this.storage,
@@ -909,7 +951,7 @@ export class ClaudeRuntime {
     if (
       !sessionId ||
       saved() !== sessionId ||
-      !this.host.spawn ||
+      !this.host.native ||
       this.target ||
       this.bound(agent) ||
       (await this.inspect?.(agent))
@@ -941,7 +983,7 @@ export class ClaudeRuntime {
   ) {
     const prompts = this.prompts(conversation.agent);
     return read(
-      this.spawn,
+      this.native,
       this.place(conversation.agent, key, workspace),
       conversation,
       working,
@@ -991,7 +1033,7 @@ export class ClaudeRuntime {
   ) {
     if (await this.inspect?.(conversation.agent)) return undefined;
     const read = await readLatestTurns(
-      this.spawn,
+      this.native,
       this.place(
         conversation.agent,
         conversation.community
@@ -1056,7 +1098,7 @@ export class ClaudeRuntime {
   ): Promise<SavedConversation | undefined> {
     if (await this.inspect?.(agent)) return undefined;
     const transcript = await readTranscript(
-      this.spawn,
+      this.native,
       this.place(
         agent,
         community
@@ -1630,7 +1672,9 @@ export class ClaudeRuntime {
           delivered: () => acceptProject?.(),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
-            entry.contexts.set(key, context);
+            // A background continuation can use the tools after the prompt
+            // settles. Keep its publishing handle with the live conversation.
+            entry.contexts.set(key, { context, handle: agent });
             accepted?.();
           },
           ...(superseded ? { superseded } : {}),
@@ -1652,7 +1696,7 @@ export class ClaudeRuntime {
             if (result.undelivered)
               agent.restoreNotes?.(channel, notes, noteRoot);
           },
-          () => undefined,
+          () => {},
         );
       },
     );
@@ -1749,7 +1793,7 @@ export class ClaudeRuntime {
       if (!session || signal.aborted) return;
       try {
         const title = await readSessionTitle(
-          this.spawn,
+          this.native,
           this.place(agent, key, workspace),
           session,
           signal,
@@ -1852,7 +1896,6 @@ export class ClaudeRuntime {
               entry.handle = agent;
               entry.team = team ?? "";
               entry.directories.delete(COMMUNITY_SESSION);
-              entry.contexts.set(COMMUNITY_SESSION, {});
               let stopping: Promise<void> | undefined;
               const stop = () => {
                 stopping = entry.sessions
@@ -1875,6 +1918,11 @@ export class ClaudeRuntime {
                   0,
                   {
                     current: () => !signal.aborted && delivery.current(),
+                    accepted: () =>
+                      entry.contexts.set(COMMUNITY_SESSION, {
+                        context: {},
+                        handle: agent,
+                      }),
                     delivered: () =>
                       entry.project.resolve(undefined, NO_PROJECT),
                     ...this.turnAttribution(
@@ -2287,7 +2335,10 @@ export class ClaudeRuntime {
     const tools =
       (cwd: string): ToolServer =>
       async (conversation, message, signal, check, contextTokens) => {
-        const handle = entry.handle;
+        const toolContext = conversation
+          ? entry.contexts.get(conversation)
+          : undefined;
+        const handle = toolContext?.handle ?? entry.handle;
         const client = () =>
           handle &&
           appClient(handle, {
@@ -2310,23 +2361,26 @@ export class ClaudeRuntime {
             },
             relayAuthor: this.reads(agent)?.relayAuthor?.(),
             signingAuthority: relayKeyOf(this.reads(agent)),
+            searchFrom: this.reads(agent)?.searchFrom?.(),
             read: (path) =>
               this.target
                 ? this.target.readFile(path, { cwd })
-                : readFile(
-                    this.spawn,
-                    cwd,
-                    path,
-                    undefined,
-                    handle.protection?.processProtection,
-                  ),
-            memories: (slug) => this.memories(agent, slug),
+                : handle.protection
+                  ? readFile(
+                      this.spawn,
+                      cwd,
+                      path,
+                      undefined,
+                      handle.protection.processProtection,
+                    )
+                  : this.native.readFile(path, cwd),
+            memories: (slug, strong) =>
+              this.memories(agent, slug, undefined, strong),
             remembered: () => this.forget(agent),
             signal,
             callSignal: signal,
           });
-        const context =
-          (conversation && entry.contexts.get(conversation)) || {};
+        const context = toolContext?.context ?? {};
         const published =
           conversation === COMMUNITY_SESSION ? entry.wakePublished : undefined;
         const reply = await respond(
@@ -2418,6 +2472,9 @@ export class ClaudeRuntime {
           });
       },
       onChange: () => this.notify(),
+      onClose: (key) => {
+        entry.contexts.delete(key);
+      },
       fingerprint: (key) =>
         JSON.stringify([
           key ? (entry.directories.get(key) ?? []) : [],
@@ -2484,6 +2541,7 @@ export class ClaudeRuntime {
           ...(handle
             ? { agent: { pubkey: handle.pubkey, relay: handle.relay } }
             : {}),
+          ...this.checks(agent),
           hook: (session, event, input) =>
             this.hook(agent, session, event, input),
           tools: tools(cwd),
@@ -2511,7 +2569,12 @@ export class ClaudeRuntime {
 
   /** The agent's memory, or only entry `slug`, as its community's reads give
    * it. `stop` ends the read sooner than its own limit. */
-  private memories(agent: AgentKey, slug?: string, stop?: AbortSignal) {
+  private memories(
+    agent: AgentKey,
+    slug?: string,
+    stop?: AbortSignal,
+    strong?: boolean,
+  ) {
     const reads = this.reads(agent);
     if (!reads) return Promise.reject(new Error("Buzz is not connected"));
     const limit = AbortSignal.timeout(READ_TIMEOUT_MS);
@@ -2520,6 +2583,7 @@ export class ClaudeRuntime {
       pubkeyOf(agent),
       stop ? AbortSignal.any([limit, stop]) : limit,
       slug,
+      strong,
     );
   }
   private forget(agent: AgentKey) {

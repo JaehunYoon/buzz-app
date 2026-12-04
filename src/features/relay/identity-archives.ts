@@ -52,9 +52,9 @@ export function archiveHides(
 ) {
   if (pubkey === viewer || !archives) return false;
   const archived = archives.snapshot().archived;
-  if (!isStableArray(archived)) return archived.includes(pubkey);
   let lookup = archivedSets.get(archived);
   if (!lookup) {
+    if (!isStableArray(archived)) return archived.includes(pubkey);
     lookup = new Set(archived);
     archivedSets.set(archived, lookup);
   }

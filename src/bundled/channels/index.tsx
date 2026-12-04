@@ -1,6 +1,7 @@
 import type { SidebarContextProps } from "../../features/sidebar/contracts";
 import { useSyncExternalStore } from "react";
 import { MessagesSidebar } from "./MessagesSidebar";
+import { SeenContext, ToursContext, sidebarTourKey } from "./seen-context";
 import { soloSidebarSource } from "./SoloSidebarSource";
 import { teamSidebarSource } from "./TeamSidebarSource";
 import { StartLinkedChat, canStartLinkedChatFrom } from "./StartLinkedChat";
@@ -16,6 +17,7 @@ import { ChannelTemplateSettings } from "./ChannelTemplateSettings";
 import { ChatCircleIcon, CopyIcon } from "../../shared/design-system/icons";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import type { ArchiveShortcut, ReadShortcut } from "./ChannelsPage";
+import { createConversationFocus } from "./conversation-focus";
 import {
   conversationRows,
   inFieldOutsideComposer,
@@ -35,6 +37,8 @@ export const inject = [
   "adminAccess",
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
+  // News for people who used the earlier sidebar; someone new starts tidy.
+  ctx.reflect.get("tours")?.declare({ key: sidebarTourKey, kind: "whats-new" });
   ctx.reflect.get("sidebarSections")?.registerContext?.({
     id: "messages",
     page: "buzz.channels/channels",
@@ -46,21 +50,25 @@ export const apply: PluginModule["apply"] = (ctx) => {
         ctx.communityReader.snapshot,
       );
       return (
-        <MessagesSidebar
-          {...props}
-          relay={ctx.relay}
-          navigator={ctx.navigation}
-          agents={ctx.agents}
-          federatedIdentity={ctx.reflect.get("federatedIdentity")}
-          memberships={client.memberships}
-          chatIcons={ctx.conversation.chatIcons}
-          chatMenus={ctx.conversation.chatMenus}
-          sidebarSections={ctx.reflect.get("sidebarSections")}
-          sidebarScope={ctx.reflect.get("sidebarScope")}
-          sidebarRows={ctx.reflect.get("sidebarRows")}
-        >
-          {props.children}
-        </MessagesSidebar>
+        <SeenContext.Provider value={ctx.reflect.get("seen")}>
+          <ToursContext.Provider value={ctx.reflect.get("tours")}>
+            <MessagesSidebar
+              {...props}
+              relay={ctx.relay}
+              navigator={ctx.navigation}
+              agents={ctx.agents}
+              federatedIdentity={ctx.reflect.get("federatedIdentity")}
+              memberships={client.memberships}
+              chatIcons={ctx.conversation.chatIcons}
+              chatMenus={ctx.conversation.chatMenus}
+              sidebarSections={ctx.reflect.get("sidebarSections")}
+              sidebarScope={ctx.reflect.get("sidebarScope")}
+              sidebarRows={ctx.reflect.get("sidebarRows")}
+            >
+              {props.children}
+            </MessagesSidebar>
+          </ToursContext.Provider>
+        </SeenContext.Provider>
       );
     },
   });
@@ -82,7 +90,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
     (props) => (
       <ConversationWorkspace {...props} host={ctx} extensions={extensions} />
     ),
-    { slots: { headerActions: true, trailing: true, aside: true } },
+    {
+      slots: {
+        headerActions: true,
+        trailing: true,
+        aside: true,
+        replyHold: true,
+      },
+    },
   );
   const relay = ctx.relay;
   const navigator = ctx.navigation;
@@ -150,6 +165,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
       run: () =>
         stepConversation(key === "ArrowUp" ? "previous" : "next", unreadOnly),
     });
+  // Other plugins can see which conversation the owner has in view, including
+  // a side tab's, and open one beside it.
+  const focus = createConversationFocus();
+  ctx.provide("conversationFocus", focus.service);
   const read: ReadShortcut = {};
   ctx.shortcuts.register({
     id: "mark-read",
@@ -191,6 +210,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         panels={panels}
         archive={archive}
         read={read}
+        focus={focus.publish}
         companion={companion}
         agents={agents}
         communities={ctx.communityReader}

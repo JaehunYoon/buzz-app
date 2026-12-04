@@ -1162,6 +1162,31 @@ it("keeps each person's draft while another, or a new message, is shown", async 
   );
 });
 
+it("sends someone named outside the new DM as a reference", async () => {
+  const t = setup();
+  const [first, , third] = people;
+  if (!first || !third) throw new Error("No people");
+  t.profiles.set(first.pubkey, { name: first.name });
+  t.profiles.set(third.pubkey, { name: third.name });
+  const text = "@Person 1 meet @Person 3";
+  writeView(scope, `direct-message:draft:${first.pubkey}`, {
+    text,
+    recipients: [
+      { pubkey: first.pubkey, name: first.name, start: 0, end: 9 },
+      { pubkey: third.pubkey, name: third.name, start: 15, end: 24 },
+    ],
+  });
+  t.mount(undefined, first.pubkey);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent(text),
+  );
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  const [, , mentions, , , references] = t.messages.send.mock.calls[0] ?? [];
+  expect(mentions).toEqual([first.pubkey]);
+  expect(references).toEqual([third.pubkey]);
+});
+
 it("keeps a draft for whom it was while its recipient is replaced", async () => {
   const t = setup();
   const [first, , third, fourth, fifth] = people;

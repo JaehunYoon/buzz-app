@@ -227,10 +227,7 @@ export function turnPrompt(input: TurnInput) {
           mentionSection(
             input.scope === "thread" ? threadHandoff : channelHandoff,
           ),
-          section(
-            EVENT,
-            eventBody(event, event.content, input.names?.(event.pubkey)),
-          ),
+          section(EVENT, eventBody(event, input.names?.(event.pubkey))),
         ]),
   );
   return parts.join("\n\n");

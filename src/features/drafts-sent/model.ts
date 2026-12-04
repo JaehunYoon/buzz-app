@@ -1,6 +1,6 @@
 import type { VisibleEvent } from "../../features/relay/projection";
 import { threadReference } from "../../features/relay/thread-reference";
-import { plainText } from "../../features/notifications/content";
+import { plainText } from "../../features/markdown/plain-text";
 
 export type ReadEvent = VisibleEvent;
 export type Entry = {

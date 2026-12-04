@@ -1498,7 +1498,7 @@ it("approves someone else's pull request without a comment, at the head it showe
   // A comment, or a change request, needs something to say. The field says
   // so, and Submit stays reachable from the keyboard.
   expect(within(popup).getByRole("radio", { name: /^Comment/ })).toBeChecked();
-  expect(within(popup).getByRole("textbox")).toHaveFocus();
+  await waitFor(() => expect(within(popup).getByRole("textbox")).toHaveFocus());
   expect(within(popup).getByRole("textbox")).toHaveAccessibleDescription(
     "Required unless you approve.",
   );

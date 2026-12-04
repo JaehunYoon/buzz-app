@@ -96,6 +96,9 @@ same rule before its chat is listed: its reserved id stands for a Solo chat
 holding only the viewer. The Solo toolbar's agent menu picks agents only and
 MUST NOT search the directory. Other Solo chat composers, such as media
 comments and edits, do not invite agents and offer the members only.
+A New message's composer follows the DM rule before its DM is listed: its
+reserved id stands for a DM whose members are the chosen recipients, so it
+offers them and item 4, and anyone else named is a reference.
 Archived or read-only channels have
 no choices. Clients MUST exclude invalid keys and identities known to be
 archived, except the viewer's own key: a user always sees themself. Unknown
@@ -358,6 +361,28 @@ person or agent, because nothing matched, several did or the search did not
 finish; or the match could not be tagged here, would exceed the recipient limit
 or would make the message too long), and the next send sends the text. A pending
 mention is never a recipient or a reference (section 8).
+
+### Pasted handles (desktop behavior)
+
+An ordinary paste promotes standalone, single-word `@handles` in prose when
+one current channel member has that exact name or verified username (section 3
+normalization). This is not a directory search or an external-service identity
+mapping. The host shares one member-profile read across the paste and waits for
+current verified-alias reads, including confirmed absences, where enabled.
+Incomplete evidence, ambiguous names and unknown names cannot select anyone.
+Hosts without identity-read completeness keep handles literal. Existing roster
+and archive restrictions still apply. Code, links, quotes and text outside the
+paste are excluded, and Paste as plain text opts out. When external clipboard
+HTML contains handles inside code, quotes or links whose positions cannot be
+preserved, all handles in that paste stay literal.
+
+While names load, the host uses the same pending chips and send/refusal rules
+as section 5. Only resolved recipients consume the recipient limit, in paste
+order. A literal fallback preserves the original inline formatting. The paste
+and its chips undo together; redo of pending chips rereads membership and aliases.
+Edits add no recipients.
+The browser journey in `tests/browser/composer-paste.spec.mjs` verifies the
+resulting signed notification tags.
 
 ## 6. List stability (desktop behavior; not in the fixtures)
 
