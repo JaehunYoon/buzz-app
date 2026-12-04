@@ -1170,6 +1170,8 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
     }>;
     /** Dedicated chat channel for this live Huddle, if it uses one. */
     huddleChatChannelId?: string;
+    /** Where the Huddle started, for the initial briefing only. */
+    launchConversation?: Readonly<{ channelId: string; root?: string }>;
     /** Display names of other live participants, scoped to this voice seat. */
     participants?: {
       snapshot(): readonly string[];

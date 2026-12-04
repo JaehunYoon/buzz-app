@@ -127,6 +127,30 @@ export function startHostedHuddleTranscript(
                   created_at: createdAt ?? Math.floor(Date.now() / 1000),
                 };
               },
+              async (id) => {
+                signal.throwIfAborted();
+                if (!active())
+                  throw new Error("Huddle transcript destination unavailable");
+                const filters = [
+                  {
+                    ids: [id],
+                    kinds: [9],
+                    "#h": [destination.channelId],
+                    limit: 1,
+                    consistency: "strong" as const,
+                  },
+                ];
+                // The ordinary read projects optimistic outbox messages.
+                if (!session.snapshotRead)
+                  throw new Error(
+                    "Couldn’t verify the original Huddle transcript.",
+                  );
+                const events = await session.snapshotRead(filters, {
+                  signal,
+                  priority: "foreground",
+                });
+                return events.some((event) => event.id === id);
+              },
             );
             if ("delta" in update) utterances.set(id, line);
           }

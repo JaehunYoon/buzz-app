@@ -30,6 +30,7 @@ export type HuddleSnapshot = Readonly<{
   requester?: string;
   phase: "idle" | "incoming" | "connecting" | "connected" | "leaving" | "error";
   destination?: HuddleDestination;
+  launchConversation?: Readonly<{ channelId: string; root?: string }>;
   room?: string;
   transcriptDestination?: ChannelSummary["huddleTranscript"];
   muted: boolean;
@@ -103,7 +104,7 @@ export function createHuddles(
       // A call can still run when browser storage is unavailable.
     }
   }
-  let snapshot = idle;
+  let snapshot: HuddleSnapshot = { ...idle, routing: { ...routing } };
   let requests: ReturnType<typeof createHuddleRequests> | undefined;
   let current: Attempt | undefined;
   let disposed = false;
@@ -457,6 +458,10 @@ export function createHuddles(
       phase: "connecting",
       id: attempt.id,
       destination,
+      launchConversation: {
+        channelId: destination.channelId,
+        ...(destination.root && { root: destination.root }),
+      },
       ...(room ? { room } : {}),
       ...(incoming
         ? { requester: incoming.requester, participants: incoming.participants }

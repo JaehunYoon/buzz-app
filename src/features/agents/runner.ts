@@ -1351,6 +1351,19 @@ export class AgentRunners {
             seat.streamTranscript,
             (event) =>
               handle.publish(event, () => publication.signal.throwIfAborted()),
+            async (id) => {
+              publication.signal.throwIfAborted();
+              const events = await handle.query([
+                {
+                  ids: [id],
+                  kinds: [9],
+                  "#h": [destination.channelId],
+                  limit: 1,
+                  consistency: "strong",
+                },
+              ]);
+              return events.some((event) => event.id === id);
+            },
           )
         : undefined;
     if (streaming)
