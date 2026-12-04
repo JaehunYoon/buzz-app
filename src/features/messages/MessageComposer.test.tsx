@@ -4866,14 +4866,19 @@ it("doesn't publish a waiting question that another window put back in a draft o
   localStorage.removeItem(q.keptList);
   const queue = followUpQueue(q.session);
   await q.finish();
-  await vi.waitFor(() => expect(queue.snapshot()[0]?.error).toBeTruthy());
-  expect(queue.snapshot()[0]?.error).toBe(
-    "This question was put back in a draft or discarded, so it wasn’t sent.",
-  );
+  // Taken back is the end of it: the queue lets it go, with nothing left
+  // behind to retry or to remove, rather than keeping a row that can never
+  // be sent.
+  await vi.waitFor(() => expect(queue.snapshot()).toEqual([]));
   // Nothing reached the relay, and nothing says it was asked.
   expect(q.posted()).toEqual(["Q1"]);
   expect(screen.queryAllByText(/^Asked Honey/)).toHaveLength(1);
+  expect(
+    screen.queryByRole("button", { name: "Put back in draft" }),
+  ).toBeNull();
+  // Its confirmation settled too: nothing waits on the connection for it.
   await noPendingAsks();
+  expect(localStorage.getItem(q.keptList)).toBeNull();
 });
 
 it("forgets a waiting question when Remove takes it out of the queue", async () => {

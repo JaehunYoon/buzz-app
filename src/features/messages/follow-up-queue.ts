@@ -36,6 +36,18 @@ type Entry = {
   onRemove?(why: "removed" | "unavailable"): void;
   error?: string;
 };
+/** Thrown by an entry's `publish` when the entry can never be sent: its
+ * owner took it back. The queue lets it go for good, with no row left to retry
+ * or remove, and tells `onRemove` why. */
+export class SendCancelled extends Error {
+  constructor(
+    message: string,
+    readonly why: "removed" | "unavailable" = "removed",
+  ) {
+    super(message);
+    this.name = "SendCancelled";
+  }
+}
 const queues = new WeakMap<RelaySession, ReturnType<typeof createQueue>>();
 
 /** Pending Solo sends survive navigation and, with a message payload, restart. */
@@ -471,6 +483,7 @@ function createQueue(session: RelaySession) {
     let id: string | undefined;
     let awaitingChoices = false;
     let claimed = false;
+    let cancelled: "removed" | "unavailable" | undefined;
     try {
       if (entry.dismissedDelivery && !(await clearDismissed(entry))) return;
       if (storage && entry.message) {
@@ -632,15 +645,22 @@ function createQueue(session: RelaySession) {
           recipients: entry.recipients,
           complete: true,
         });
-      entries = entries.map((item) =>
-        item === entry
-          ? {
-              ...item,
-              sending: !!item.deliveryId && !item.dismissedDelivery,
-              error: error instanceof Error ? error.message : String(error),
-            }
-          : item,
-      );
+      if (error instanceof SendCancelled && !id) {
+        // Never to be sent: out of the queue, as if removed, and told so.
+        if (storage && entry.message) storage.remove(entry.id);
+        entry.sending = false;
+        entries = entries.filter((item) => item !== entry);
+        cancelled = error.why;
+      } else
+        entries = entries.map((item) =>
+          item === entry
+            ? {
+                ...item,
+                sending: !!item.deliveryId && !item.dismissedDelivery,
+                error: error instanceof Error ? error.message : String(error),
+              }
+            : item,
+        );
     } finally {
       validating.delete(entry.id);
       publishing.delete(entry.id);
@@ -653,6 +673,7 @@ function createQueue(session: RelaySession) {
     }
     // Presentation failures cannot put an already accepted message back in queue.
     if (id) entry.onSend?.(id);
+    else if (cancelled) entry.onRemove?.(cancelled);
   }
   function handoffFinished(handoff: FollowUpHandoff) {
     const activity = session.agentActivity?.snapshot();

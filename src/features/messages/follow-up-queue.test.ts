@@ -7,7 +7,7 @@ import {
 import { finalizeEvent, getPublicKey } from "nostr-tools";
 import { createOutbox } from "../relay/outbox";
 import { createAgentActivity } from "../agents/activity";
-import { followUpQueue } from "./follow-up-queue";
+import { followUpQueue, SendCancelled } from "./follow-up-queue";
 
 type ActivityTyping = ReturnType<
   RelaySession["agentActivity"]["snapshot"]
@@ -140,6 +140,42 @@ it("tells an entry the user removed that it was removed, and tells one that was 
   h.work("previous", "done");
   expect(sent.publish).toHaveBeenCalledOnce();
   expect(sent.onRemove).not.toHaveBeenCalled();
+});
+
+it("lets go of an entry whose publish says it can never be sent, tells its owner, and keeps one that merely failed", async () => {
+  const h = fixture(),
+    never = {
+      ...h.entry("never"),
+      onRemove: vi.fn(),
+      publish: vi.fn((): string => {
+        throw new SendCancelled("Taken back.");
+      }),
+    },
+    failed = {
+      ...h.entry("failed"),
+      onRemove: vi.fn(),
+      publish: vi.fn((): string => {
+        throw new Error("Offline");
+      }),
+    };
+  h.work("previous", "working");
+  h.queue.submit(never);
+  h.queue.submit(failed);
+  h.work("previous", "done");
+  await vi.waitFor(() => expect(never.publish).toHaveBeenCalledOnce());
+  // Gone for good, as if removed, and its owner is told.
+  await vi.waitFor(() =>
+    expect(never.onRemove).toHaveBeenCalledExactlyOnceWith("removed"),
+  );
+  expect(h.queue.snapshot().map((row) => row.text)).not.toContain("never");
+  // A failure that may pass keeps its row, with the error, to retry.
+  await vi.waitFor(() => expect(failed.publish).toHaveBeenCalled());
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot().find((row) => row.text === "failed")?.error).toBe(
+      "Offline",
+    ),
+  );
+  expect(failed.onRemove).not.toHaveBeenCalled();
 });
 
 it("holds only a held chat's automatic release, until every hold ends", async () => {

@@ -236,7 +236,7 @@ import { TargetOpenerProvider } from "../conversation/opener";
 import { channelText } from "../channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
-import { followUpQueue } from "./follow-up-queue";
+import { followUpQueue, SendCancelled } from "./follow-up-queue";
 import type { OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
@@ -4345,7 +4345,7 @@ function Composer({
                             // discarded, from another window, it is not sent.
                             publish: (recovery) => {
                               if (!custody.claim())
-                                throw new Error(
+                                throw new SendCancelled(
                                   "This question was put back in a draft or discarded, so it wasn’t sent.",
                                 );
                               try {
