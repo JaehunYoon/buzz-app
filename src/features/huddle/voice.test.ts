@@ -658,6 +658,29 @@ it("reserves each seat before its bridge opens, and opens none it can't reserve"
   await vi.waitFor(() => expect(order).toContain("end a"));
 });
 
+it.each(["off", "origin"] as const)(
+  "updates the running voice seat when late proof selects %s",
+  async (policy) => {
+    const f = setup();
+    f.start();
+    await vi.waitFor(() => expect(f.connections.size).toBe(2));
+    const previous = required(f.seatArgs.get("a"));
+    expect(previous.transcriptDisabled).toBe(true);
+    f.room({
+      huddle: true,
+      parentChannelId: "parent",
+      huddleTranscript: { channelId: "parent" },
+      ...(policy === "off" && { huddleTranscription: "off" }),
+    });
+    await vi.waitFor(() => {
+      const seat = required(f.seatArgs.get("a"));
+      expect(seat.conversation.channelId).toBe("parent");
+      expect(seat.transcriptDisabled === true).toBe(policy === "off");
+      expect(previous.signal.aborted).toBe(true);
+    });
+  },
+);
+
 it("forwards only typed messages in the active Huddle conversation", async () => {
   const h = setup(typedSender.pubkey);
   const root = "ab".repeat(32);
@@ -724,8 +747,8 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
     ],
   });
   expect(receive.mock.calls).toEqual([
-    [{ speaker: "John", text: typed.content }],
-    [{ speaker: "John", text: forwarded.content }],
+    [{ id: typed.id, speaker: "John", text: typed.content }],
+    [{ id: forwarded.id, speaker: "John", text: forwarded.content }],
   ]);
   stop();
   h.live({ events: [event("After stop", "typed", root)] });

@@ -18,6 +18,7 @@ type Seat = {
   call: string;
   agent: Agent;
   voice: RegisteredAgentType["voice"];
+  route: string;
   stop(): Promise<void>;
 };
 
@@ -51,6 +52,7 @@ export function createHuddleVoices(
       | NonNullable<ReturnType<Huddles["snapshot"]>["transcriptDestination"]>
       | undefined,
     transcription: "off" | "room" | undefined,
+    route: string,
     launchConversation: ReturnType<Huddles["snapshot"]>["launchConversation"],
   ): Seat {
     const id = crypto.randomUUID();
@@ -210,6 +212,7 @@ export function createHuddleVoices(
                   continue;
                 seen.add(event.id);
                 listener({
+                  id: event.id,
                   speaker:
                     profiles.snapshot().get(event.pubkey)?.name ||
                     "Unnamed speaker",
@@ -278,7 +281,7 @@ export function createHuddleVoices(
         }
       })
       .catch(fail);
-    return { call, agent, voice, stop };
+    return { call, agent, voice, route, stop };
   }
   function sync() {
     if (disposed) return;
@@ -354,10 +357,18 @@ export function createHuddleVoices(
       (!huddles.voiceAgent?.() ||
         (channel.huddle === true &&
           channel.parentChannelId === destination?.channelId));
-    const transcriptDestination =
-      channel?.parentChannelId === destination?.channelId
-        ? channel?.huddleTranscript
-        : undefined;
+    const proof =
+      channel?.huddle === true &&
+      channel.parentChannelId === destination?.channelId;
+    const transcriptDestination = proof ? channel.huddleTranscript : undefined;
+    // The signed creation receipt can arrive after the seat opens.
+    const transcription = proof ? channel.huddleTranscription : "off";
+    const route = JSON.stringify([
+      transcription,
+      transcriptDestination?.channelId,
+      transcriptDestination?.root,
+      transcriptDestination?.parentId,
+    ]);
     const parent =
       transcriptDestination &&
       session.channels.get?.(transcriptDestination.channelId);
@@ -376,6 +387,7 @@ export function createHuddleVoices(
       if (
         !agent ||
         seat.call !== call.id ||
+        seat.route !== route ||
         agent.key !== seat.agent.key ||
         agent.protectionRevision !== seat.agent.protectionRevision ||
         types.find((type) => type.key === agent.type)?.voice !== seat.voice
@@ -401,7 +413,8 @@ export function createHuddleVoices(
             destination,
             room,
             transcriptDestination,
-            channel.huddleTranscription,
+            transcription,
+            route,
             call.launchConversation,
           ),
         );
