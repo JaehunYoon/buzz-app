@@ -178,9 +178,18 @@ it("does not offer generic retry for a held send and says where to retry it", ()
 async function restoredSoloAsk(
   chat: Partial<ChannelSummary> = {},
   delivery: "unknown" | "failed" = "unknown",
+  options: {
+    /** What the relay's fresh membership read adds to the chat, when the
+     * roster the viewer already sees (`chat`) does not. */
+    fresh?: Partial<ChannelSummary>;
+    /** The Outbox journal a window left, to restore instead of a new entry. */
+    journal?: OutgoingEvent[];
+    viewer?: ReturnType<typeof keypair>;
+    agent?: string;
+  } = {},
 ) {
-  const viewer = keypair();
-  const agent = keypair().pubkey;
+  const viewer = options.viewer ?? keypair();
+  const agent = options.agent ?? keypair().pubkey;
   const event = signed(viewer, {
     kind: 9,
     content: "Is launch still Thursday?",
@@ -189,9 +198,15 @@ async function restoredSoloAsk(
       ["p", agent],
     ],
   });
+  let journal: OutgoingEvent[] = [];
   const storage = {
-    load: () => [{ event, signed: event, delivery, held: true, guarded: true }],
-    save: () => {},
+    load: () =>
+      options.journal ?? [
+        { event, signed: event, delivery, held: true, guarded: true },
+      ],
+    save: (next: OutgoingEvent[]) => {
+      journal = structuredClone(next);
+    },
   } as unknown as Parameters<typeof createOutbox>[2];
   const sign = vi.fn<RelayWriter["sign"]>(async (template) =>
     signed(viewer, template),
@@ -212,7 +227,9 @@ async function restoredSoloAsk(
     viewer: viewer.pubkey,
     outbox,
     channels: { list: () => ({ channels: [summary] }) },
-    channelWrites: { refreshMembership: async () => summary },
+    channelWrites: {
+      refreshMembership: async () => ({ ...summary, ...options.fresh }),
+    },
   } as unknown as Parameters<typeof soloAskRetry>[0];
   render(
     <OutboxStatus
@@ -223,7 +240,16 @@ async function restoredSoloAsk(
     />,
   );
   fireEvent.click(screen.getByText("Outbox · 1 items"));
-  return { event, outbox, sign, publish, viewer, agent, summary };
+  return {
+    event,
+    outbox,
+    sign,
+    publish,
+    viewer,
+    agent,
+    summary,
+    saved: () => journal,
+  };
 }
 
 it.each(["unknown", "failed"] as const)(
@@ -281,6 +307,77 @@ it.each([
     });
   },
 );
+
+const NOT_PRIVATE =
+  "Retry failed: This Solo chat is no longer private to you and the agent, so the question wasn’t sent.";
+
+it.each([
+  {
+    why: "adds a third reader",
+    fresh: (viewer: string, agent: string) => ({
+      members: [viewer, agent, "c".repeat(64)],
+    }),
+  },
+  {
+    why: "makes the chat public with the same two people on the roster",
+    fresh: () => ({ visibility: "public" as const }),
+  },
+])(
+  "shows why Retry was refused when only the fresh membership read $why, and keeps showing it after a reload",
+  async ({ fresh }) => {
+    const viewer = keypair();
+    const agent = keypair().pubkey;
+    // The chat the viewer sees is private to the two of them; what the relay's
+    // fresh read, made by Retry, returns is not.
+    const first = await restoredSoloAsk({}, "unknown", {
+      viewer,
+      agent,
+      fresh: fresh(viewer.pubkey, agent),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const reason = await screen.findByRole("status");
+    expect(reason).toHaveTextContent(NOT_PRIVATE);
+    // Exactly as saved: one full stop at the end, none added by the row.
+    expect(reason.textContent).toBe(NOT_PRIVATE);
+    expect(NOT_PRIVATE).toMatch(/[^.]\.$/);
+    // And no generic advice that points elsewhere.
+    expect(screen.queryByText(/after checking membership/)).toBeNull();
+    expect(first.publish).not.toHaveBeenCalled();
+    expect(first.sign).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(first.saved()[0]).toMatchObject({
+        delivery: "unknown",
+        held: true,
+        guarded: true,
+        error: NOT_PRIVATE,
+      }),
+    );
+    // Reloaded: a new page restores the journal this one saved, and the row
+    // says the same, from the entry, not from anything the first page held.
+    const journal = first.saved();
+    cleanup();
+    const second = await restoredSoloAsk({}, "unknown", {
+      viewer,
+      agent,
+      journal,
+    });
+    expect(screen.getByRole("status").textContent).toBe(NOT_PRIVATE);
+    expect(screen.queryByText(/after checking membership/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(second.publish).not.toHaveBeenCalled();
+    expect(second.sign).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the generic guidance on a guarded row that has no saved reason", () => {
+  show({
+    event: { id: "brief", kind: 9, content: "Brief", tags: [["h", "c"]] },
+    guarded: true,
+    delivery: "unknown",
+  } as OutgoingEvent);
+  expect(screen.getByText(/after checking membership/)).toBeVisible();
+  expect(screen.queryByRole("status")).toBeNull();
+});
 
 it("keeps refusing a plain Retry of a held Solo question, and offers it only for a Solo chat the viewer started", async () => {
   const { outbox, publish } = await restoredSoloAsk();

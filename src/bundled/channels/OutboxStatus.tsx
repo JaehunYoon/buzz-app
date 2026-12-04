@@ -148,40 +148,55 @@ export function OutboxStatus({
                   Retry
                 </Button>
               )}{" "}
-            {item.guarded &&
-              (item.delivery === "failed" || item.delivery === "unknown") && (
-                <span>
-                  Retry from the channel or agent profile after checking
-                  membership.
-                </span>
-              )}{" "}
-            {item.held &&
-              (item.delivery === "failed" || item.delivery === "unknown") &&
-              (() => {
-                const retryHeld = heldRetry?.(item);
-                return retryHeld ? (
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        retryHeld();
-                        setError(undefined);
-                      } catch (reason) {
-                        setError(
-                          reason instanceof Error
-                            ? reason.message
-                            : String(reason),
-                        );
-                      }
-                    }}
-                  >
-                    Retry
-                  </Button>
-                ) : (
-                  <span>{HELD_RETRY_REFUSED}</span>
-                );
-              })()}{" "}
-            {refusedPinCommand(item) && (
+            {(() => {
+              const open =
+                item.delivery === "failed" || item.delivery === "unknown";
+              // A held Solo question the viewer can retry from here: the
+              // reason its last delivery was refused is saved on the entry,
+              // so it is shown from there, after a reload too, and replaces
+              // the general advice, which would point away from this row.
+              const retryHeld =
+                item.held && open ? heldRetry?.(item) : undefined;
+              const reason = retryHeld ? item.error : undefined;
+              return (
+                <>
+                  {reason ? (
+                    <span role="status">{reason}</span>
+                  ) : (
+                    item.guarded &&
+                    open && (
+                      <span>
+                        Retry from the channel or agent profile after checking
+                        membership.
+                      </span>
+                    )
+                  )}{" "}
+                  {item.held &&
+                    open &&
+                    (retryHeld ? (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            retryHeld();
+                            setError(undefined);
+                          } catch (reason) {
+                            setError(
+                              reason instanceof Error
+                                ? reason.message
+                                : String(reason),
+                            );
+                          }
+                        }}
+                      >
+                        Retry
+                      </Button>
+                    ) : (
+                      <span>{HELD_RETRY_REFUSED}</span>
+                    ))}
+                </>
+              );
+            })()} {refusedPinCommand(item) && (
               <RefusedPin source={pins} item={item} />
             )}{" "}
             {(!item.setup || item.delivery === "failed") &&
