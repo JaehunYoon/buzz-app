@@ -355,6 +355,9 @@ test.describe("Inline", () => {
     await open(page, app);
     const [short, long] = roots(app);
     await clickRow(page, viewThread(page, short));
+    // Seeded text and the quick sheet's maximum height precede its ready
+    // reader, so measure and scroll only once the sheet is revealed.
+    await expect(sheet(page)).toHaveAttribute("data-revealed", "");
     await expect(sheet(page).getByText("Unread reply 0")).toBeVisible();
     // The first row's name starts where the header's material ends: the
     // row's own top padding lies under that fade, not below it.
@@ -375,6 +378,7 @@ test.describe("Inline", () => {
     await expect(sheet(page)).toHaveCount(0);
     for (let index = 0; index < 30; index++) app.reply(long.id, false, false);
     await clickRow(page, viewThread(page, long));
+    await expect(sheet(page)).toHaveAttribute("data-revealed", "");
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
     // A long one takes the maximum and reads up from its reply box.
     await expect.poll(() => sheet(page).evaluate(room)).toBeLessThan(1);
