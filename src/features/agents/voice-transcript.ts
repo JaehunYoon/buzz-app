@@ -1,11 +1,12 @@
 import { threadReplyTags } from "../relay/thread-reference";
 import { MESSAGE_SOURCE_TAG } from "../relay/contracts";
-import type { AgentEventTemplate } from "./native";
+import { unconfirmedAgentEvent, type AgentEventTemplate } from "./native";
 
 type Draft = {
   text: string;
-  enabled: boolean;
   paused?: boolean;
+  finishing?: boolean;
+  uncertainId?: string;
   sent?: string;
   id?: string;
   editAt?: number;
@@ -24,6 +25,7 @@ export function streamVoiceTranscript(
   publish: (
     event: AgentEventTemplate,
   ) => Promise<{ id: string; created_at: number }>,
+  hasOriginal: (id: string) => Promise<boolean>,
 ) {
   const channelTag = ["h", destination.channelId];
   const start = (text: string) =>
@@ -37,16 +39,18 @@ export function streamVoiceTranscript(
       ],
     });
   let draft: Draft | undefined;
-  const flush = (line: Draft): Promise<void> =>
+  const flush = (line: Draft, final = false): Promise<void> =>
     (line.pending ??= (async () => {
-      while (!signal.aborted && line.text.trim() && line.text !== line.sent) {
+      const allowed = () =>
+        !signal.aborted && (final || (!line.finishing && enabled()));
+      while (allowed() && line.text.trim() && line.text !== line.sent) {
         // The relay resolves edit precedence at whole-second precision.
         if (line.editAt !== undefined) {
           const remaining = (line.editAt + 1) * 1000 - Date.now();
           if (remaining > 0)
             await new Promise((resolve) => setTimeout(resolve, remaining));
         }
-        if (signal.aborted) return;
+        if (!allowed()) return;
         const text = line.text;
         if (line.id) {
           const edit = await publish({
@@ -56,7 +60,13 @@ export function streamVoiceTranscript(
           });
           line.editAt = edit.created_at;
         } else {
-          line.id = (await start(text)).id;
+          try {
+            line.id = (await start(text)).id;
+          } catch (error) {
+            const id = unconfirmedAgentEvent(error);
+            if (id) line.uncertainId = id;
+            throw error;
+          }
         }
         line.sent = text;
       }
@@ -66,11 +76,10 @@ export function streamVoiceTranscript(
   return {
     append(delta: string) {
       if (signal.aborted) return;
-      draft ??= { text: "", enabled: enabled() };
+      draft ??= { text: "" };
       const line = draft;
-      if (!line.enabled || line.paused) return;
       line.text += delta;
-      if (line.pending) return;
+      if (!enabled() || line.paused || line.pending) return;
       void flush(line).catch((error: unknown) => {
         line.paused = true;
         if (!signal.aborted)
@@ -81,10 +90,15 @@ export function streamVoiceTranscript(
       const line = draft;
       draft = undefined;
       if (signal.aborted || !text.trim()) return;
-      if (!line?.enabled) return (await start(text)).id;
-      line.text = text;
+      if (!line) return (await start(text)).id;
+      line.finishing = true;
       await line.pending?.catch(() => {});
-      await flush(line);
+      if (signal.aborted) return;
+      if (line.uncertainId && (await hasOriginal(line.uncertainId))) {
+        line.id = line.uncertainId;
+      }
+      line.text = text;
+      await flush(line, true);
       if (!signal.aborted && line.sent === text) return line.id;
     },
   };
