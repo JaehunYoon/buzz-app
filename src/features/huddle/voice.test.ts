@@ -714,3 +714,31 @@ it("forwards only typed messages in the active Huddle conversation", async () =>
   h.live({ events: [event("After stop", "typed", root)] });
   expect(receive).toHaveBeenCalledTimes(1);
 });
+
+it.each(["buzz.codex/codex", "buzz.goose/goose"] as const)(
+  "chooses a supported work destination for %s without moving the transcript",
+  async (type) => {
+    const f = setup();
+    const root = "ab".repeat(32);
+    const parentId = "cd".repeat(32);
+    const origin = { channelId: "parent", root, parentId };
+    f.agents([{ ...agent("a"), type }]);
+    f.types([
+      { key: type, voice: f.voice },
+    ] as unknown as RegisteredAgentType[]);
+    f.room({
+      huddle: true,
+      parentChannelId: "parent",
+      huddleTranscript: origin,
+    });
+    f.start();
+    await vi.waitFor(() =>
+      expect(f.seatArgs.get("a")).toMatchObject({
+        conversation:
+          type === "buzz.codex/codex" ? origin : { channelId: "room" },
+        transcriptDestination: origin,
+        ownerTranscriptDisabled: true,
+      }),
+    );
+  },
+);

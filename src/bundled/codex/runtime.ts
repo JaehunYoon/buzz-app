@@ -2143,7 +2143,7 @@ export class CodexRuntime {
     const settings = this.resolveConfig(seat.config);
     if (!validWorkspace(settings.workspace))
       throw new Error("Choose an absolute Codex workspace first");
-    const { channelId, root } = seat.conversation;
+    const { channelId, root, parentId = root } = seat.conversation;
     const channel = root && (await reads.channel(channelId));
     seat.signal.throwIfAborted();
     const sessionRoot = sessionThreadRoot(root, !!channel && channel.dm);
@@ -2291,8 +2291,8 @@ export class CodexRuntime {
         ...(settings.scope !== "community" && { project: canvas.section }),
       }),
       ...(root && {
-        toolRoot: root,
-        replyRoot: root,
+        toolRoot: parentId ?? root,
+        replyRoot: parentId ?? root,
         sourceRoot: root,
         huddleOriginRoot: root,
       }),
@@ -2443,7 +2443,7 @@ export class CodexRuntime {
                 .join("\n\n")
             : "";
         const voiceInstructions = (updates?: string | null) =>
-          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor every spoken request, apply the room's current source policy below, replacing policies retained from other conversations.\n${policy()}\nVoice work acts for owner ${agent.owner}. Buzz tools default to the existing conversation in channel ${channelId}${root ? `, thread ${root}` : " at top level"}.${inOrigin ? " Answer when the speaker asks you. Stay silent on a request addressed to someone else or while hearing another agent’s reply." : ""} A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
+          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor every spoken request, apply the room's current source policy below, replacing policies retained from other conversations.\n${policy()}\nVoice work acts for owner ${agent.owner}. Buzz tools default to the existing conversation in channel ${channelId}${parentId ? `, thread ${parentId}` : " at top level"}.${inOrigin ? " Answer when the speaker asks you. Stay silent on a request addressed to someone else or while hearing another agent’s reply." : ""} A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
         loaded = await this.loadThread(
           request,
           entry,

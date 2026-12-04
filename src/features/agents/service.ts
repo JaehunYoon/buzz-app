@@ -1162,8 +1162,12 @@ export type ConfigBinding = Readonly<{
 export type AgentVoiceSeat<Config = unknown> = Readonly<
   {
     agent: Agent<Config>;
-    /** The conversation that owns the work and its transcript. */
-    conversation: Readonly<{ channelId: string; root?: string }>;
+    /** Work's session root and optional nested reply parent. */
+    conversation: Readonly<{
+      channelId: string;
+      root?: string;
+      parentId?: string;
+    }>;
     /** Display names of other live participants, scoped to this voice seat. */
     participants?: {
       snapshot(): readonly string[];
@@ -1207,6 +1211,8 @@ export type AgentVoicePipe = Omit<
   }>;
   streamTranscript?(): boolean;
   transcriptDisabled?: true;
+  /** The seat must not publish microphone speech on the owner's behalf. */
+  ownerTranscriptDisabled?: true;
 };
 type HostedAgentType = Omit<AgentType, "voice"> & {
   voice?(seat: AgentVoicePipe): Promise<AgentVoiceConnection>;
