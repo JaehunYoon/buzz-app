@@ -1090,6 +1090,7 @@ async function otherWindow(
     },
   };
   return {
+    held,
     ob,
     published,
     session,
@@ -2264,4 +2265,522 @@ it("never makes a second event for a question whose plugin released it, however 
     new Set([...dying.published, ...one.published, ...two.published]).size,
   ).toBe(1);
   expect([...a.journal.keys()]).toEqual(done.slice(0, 1));
+});
+
+// A kept event older than the relay accepts for a first delivery can't be
+// retried as it is. Where the host can ask the relay itself, Buzz asks it,
+// and a question the relay has none of is sent as a new message.
+type Relay = { answer: () => Promise<unknown[]> };
+/** A question stranded with an old kept event, and a window whose host can ask
+ * the relay for it (`relay.answer` is what the relay says). */
+async function oldQuestion(answer: Relay["answer"] = async () => []) {
+  const a = await takenQuestion();
+  const event = strand();
+  const win = await otherWindow(a, { real: true });
+  const relay: Relay = { answer };
+  const snapshotRead = vi.fn(async (_filters: unknown, _options: unknown) =>
+    relay.answer(),
+  );
+  Object.assign(win.session, { strongLookup: true, snapshotRead });
+  const original = heldNow().handle;
+  const noGate = (): never[] => [];
+  const source = (gates: () => unknown[] = noGate) => ({
+    channelId: foo,
+    channelName: "buzz-team",
+    gates: gates as never,
+    pluginName: undefined,
+  });
+  /** A send gate that takes Solo questions. */
+  const gate = (hold: (handoff: { handle: string }) => unknown) => () => [
+    {
+      pluginId: plugin,
+      key: "gate",
+      soloAsks: { hold: (h: never) => hold(h) },
+    },
+  ];
+  return {
+    a,
+    event,
+    win,
+    relay,
+    snapshotRead,
+    original,
+    source,
+    gate,
+    asNew: (gates?: () => unknown[], item = itemNow()) =>
+      win.held.sendStrandedAsNew(
+        win.session as never,
+        draftKey,
+        item,
+        source(gates),
+      ) as Promise<{ status: string; channelId?: string }>,
+    check: (item = itemNow()) =>
+      win.held.checkOldStrandedAsk(
+        win.session as never,
+        draftKey,
+        item,
+      ) as Promise<string>,
+  };
+}
+const pristine = () => ({
+  item: keptAt(scope, draftKey)[0],
+});
+
+it("asks the relay for the kept event by id, author and kind with strong consistency, sending nothing", async () => {
+  const q = await oldQuestion();
+  await expect(q.check()).resolves.toBe("none");
+  expect(q.snapshotRead).toHaveBeenCalledExactlyOnceWith(
+    [
+      {
+        kinds: [9],
+        ids: [q.event.id],
+        authors: [viewer],
+        limit: 1,
+        consistency: "strong",
+      },
+    ],
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  expect(q.win.published).toEqual([]);
+  expect(heldNow().transfer).toMatchObject({ eventId: q.event.id });
+});
+
+it("settles a question the relay already has, with nothing published, and ends Buzz's record of the send", async () => {
+  const q = await oldQuestion();
+  q.relay.answer = async () => [q.event];
+  await expect(q.check()).resolves.toBe("settled");
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  expect(soloAskDelivery(scope, viewer, q.event.id)).toBeUndefined();
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  { what: "offline", answer: () => Promise.reject(new Error("offline")) },
+  {
+    what: "aborted",
+    answer: () => Promise.reject(new DOMException("Aborted", "AbortError")),
+  },
+  { what: "thrown without a message", answer: () => Promise.reject("boom") },
+  {
+    what: "an event with that id whose content was changed",
+    answer: async (q: { event: PreparedEvent }) => [
+      { ...q.event, content: "Something else" },
+    ],
+  },
+  {
+    what: "another event",
+    answer: async (q: { event: PreparedEvent }) => [
+      { ...q.event, id: "f".repeat(64) },
+    ],
+  },
+  {
+    what: "the same event from another author",
+    answer: async (q: { event: PreparedEvent }) => [
+      { ...q.event, pubkey: twin },
+    ],
+  },
+  {
+    what: "two events",
+    answer: async (q: { event: PreparedEvent }) => [q.event, q.event],
+  },
+])(
+  "leaves the question exactly as it was, and offers only Check again, when the answer is $what",
+  async ({ answer }) => {
+    const q = await oldQuestion();
+    q.relay.answer = () => answer(q);
+    const before = JSON.stringify(keptAt(scope, draftKey));
+    await expect(q.check()).resolves.toBe("unsure");
+    await expect(q.asNew()).rejects.toThrow(/couldn’t check/);
+    expect(JSON.stringify(keptAt(scope, draftKey))).toBe(before);
+    expect(heldNow().replaced).toBeUndefined();
+    expect(q.win.published).toEqual([]);
+    expect(q.win.session.messages.send).not.toHaveBeenCalled();
+    expect(q.a.f.send).not.toHaveBeenCalled();
+    // The original is still the one a plugin's release would queue.
+    expect(readHandle(scope, q.original)).not.toBeNull();
+  },
+);
+
+it("can't tell that the relay has none from a host that doesn't promise strong reads", async () => {
+  const q = await oldQuestion();
+  Object.assign(q.win.session, { strongLookup: false });
+  await expect(q.check()).resolves.toBe("unsure");
+  await expect(q.asNew()).rejects.toThrow(/couldn’t check/);
+  expect(q.snapshotRead).not.toHaveBeenCalled();
+  expect(q.win.published).toEqual([]);
+});
+
+it("sends a question the relay has none of as one new message, in the same chat, and never the original", async () => {
+  const q = await oldQuestion();
+  const text = heldNow().text;
+  await expect(q.asNew()).resolves.toMatchObject({ status: "sent" });
+  expect(q.win.published).toHaveLength(1);
+  expect(q.win.published).not.toContain(q.event.id);
+  const [made] = q.win.published;
+  expect(q.win.session.messages.send).toHaveBeenCalledExactlyOnceWith(
+    q.a.chat.id,
+    text,
+    [agent],
+    [],
+    undefined,
+    [],
+    {},
+    expect.objectContaining({ prepared: expect.anything() }),
+  );
+  // Out of keeping, and Buzz's record of the send names the new event only.
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  expect(soloAskDelivery(scope, viewer, made as string)).toEqual({
+    chat: q.a.chat.id,
+    agent,
+  });
+  expect(soloAskDelivery(scope, viewer, q.event.id)).toBeUndefined();
+  // The old handle releases nothing.
+  await expect(q.a.release(q.original)).rejects.toThrow(/no longer waiting/);
+  await expect(q.win.release(q.original)).rejects.toThrow(/no longer waiting/);
+  expect(q.win.published).toEqual([made]);
+});
+
+it("refuses Send as a new message, changing nothing, for an event that can still be retried as it is", async () => {
+  const a = await takenQuestion();
+  const event = strand({
+    event: madeEvent({ created_at: Math.floor(Date.now() / 1000) }),
+  });
+  const win = await otherWindow(a, { real: true });
+  Object.assign(win.session, { strongLookup: true, snapshotRead: vi.fn() });
+  await expect(
+    win.held.sendStrandedAsNew(win.session as never, draftKey, itemNow(), {
+      channelId: foo,
+      channelName: "buzz-team",
+      gates: (() => []) as never,
+    }),
+  ).rejects.toThrow(/Retry this delivery/);
+  expect(win.published).toEqual([]);
+  expect(heldNow().transfer).toMatchObject({ eventId: event.id });
+  // And the old one's Retry this delivery is the one it is offered.
+  await expect(win.retry(itemNow())).resolves.toBe(event.id);
+});
+
+it("no longer queues an old event again as it is, where the host can ask the relay", async () => {
+  const q = await oldQuestion();
+  await expect(q.win.retry(itemNow())).rejects.toThrow(/too long ago/);
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+  expect(heldNow().transfer).toMatchObject({ eventId: q.event.id });
+});
+
+it("writes the replacement, read back, before anything is asked: the original is gone from the question, and its handle ends", async () => {
+  const q = await oldQuestion();
+  keepQuestions(scope, draftKey, (kept) =>
+    kept.map((item) => ({
+      ...item,
+      aimedAt: "r".repeat(64),
+      picks: { [agent]: { model: "m1" } } as never,
+    })),
+  );
+  const before = pristine().item;
+  let atGate: HeldQuestion | undefined;
+  await expect(
+    q.asNew(() => [
+      {
+        pluginId: plugin,
+        key: "gate",
+        soloAsks: {
+          hold: () => {
+            // The gate is asked after the replacement was saved.
+            atGate = heldNow();
+            return { refuse: "No secrets." };
+          },
+        },
+      },
+    ]),
+  ).rejects.toThrow("No secrets.");
+  // By the time a gate heard of it, the held copy was already the new one.
+  expect(atGate?.handle).not.toBe(q.original);
+  // Refused: kept as it was, with the replacement written and no event.
+  const kept = keptAt(scope, draftKey)[0];
+  expect(kept).toMatchObject({
+    id: before?.id,
+    agent: before?.agent,
+    aimedAt: before?.aimedAt,
+    picks: before?.picks,
+    draft: before?.draft,
+  });
+  expect(kept?.held?.replaced).toMatchObject({ from: q.event.id });
+  expect(kept?.held?.transfer).toBeUndefined();
+  expect(kept?.held?.handle).not.toBe(q.original);
+  expect(readHandle(scope, q.original)).toBeNull();
+  // The refusing gate's own handle ended too: it can release nothing.
+  expect(readHandle(scope, atGate?.handle ?? "")).toBeNull();
+  expect(q.win.published).toEqual([]);
+  expect(soloAskDelivery(scope, viewer, q.event.id)).toBeUndefined();
+  expect(reachableText(JSON.stringify(kept))).not.toContain(
+    `"event":{"id":"${q.event.id}"`,
+  );
+});
+
+it("can never send the original after the replacement, by a late release, Retry this delivery or a queued event", async () => {
+  const q = await oldQuestion();
+  const handles: string[] = [];
+  await expect(
+    q.asNew(
+      q.gate((handoff) => {
+        handles.push(handoff.handle);
+        return { refuse: "Not now." };
+      }),
+    ),
+  ).rejects.toThrow("Not now.");
+  // The original's handle, and the refusing gate's.
+  for (const handle of [q.original, ...handles]) {
+    await expect(q.win.release(handle)).rejects.toThrow(/no longer waiting/);
+    await expect(q.a.release(handle)).rejects.toThrow(/no longer waiting/);
+  }
+  await expect(q.win.retry(itemNow())).rejects.toThrow(/can’t verify/);
+  expect(await q.win.stranded()).toEqual(new Set());
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+  expect(q.a.f.send).not.toHaveBeenCalled();
+  // Still kept, to copy, put back or send as a new message.
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+});
+
+it("sends a replaced question as a new message once, when the person asks again and nothing refuses it", async () => {
+  const q = await oldQuestion();
+  await expect(q.asNew(q.gate(() => ({ refuse: "Not now." })))).rejects.toThrow(
+    "Not now.",
+  );
+  q.snapshotRead.mockClear();
+  await expect(q.asNew()).resolves.toMatchObject({ status: "sent" });
+  // No original is left to look for.
+  expect(q.snapshotRead).not.toHaveBeenCalled();
+  expect(q.win.published).toHaveLength(1);
+  expect(q.win.published).not.toContain(q.event.id);
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  await expect(q.asNew()).rejects.toThrow(/no longer waiting/);
+  expect(q.win.published).toHaveLength(1);
+});
+
+it("hands the question to a gate that takes it under a new handle, sending nothing, and the gate's release makes one new event", async () => {
+  const q = await oldQuestion();
+  const handles: string[] = [];
+  await expect(
+    q.asNew(
+      q.gate((handoff) => {
+        handles.push(handoff.handle);
+        return true;
+      }),
+    ),
+  ).resolves.toEqual({ status: "held" });
+  expect(handles).toHaveLength(1);
+  expect(handles[0]).not.toBe(q.original);
+  expect(q.win.published).toEqual([]);
+  expect(heldNow().handle).toBe(handles[0]);
+  expect(heldNow().replaced).toBeUndefined();
+  expect(heldNow().transfer).toBeUndefined();
+  // The old handle is dead; the new one releases once.
+  await expect(q.win.release(q.original)).rejects.toThrow(/no longer waiting/);
+  const sent = await q.win.release(handles[0]);
+  expect(sent).not.toBe(q.event.id);
+  expect(q.win.published).toEqual([sent]);
+  await expect(q.win.release(handles[0])).resolves.toBe(sent);
+  expect(q.win.published).toEqual([sent]);
+});
+
+it("sends the question as a normal new message when a gate that takes Solo questions passes it", async () => {
+  const q = await oldQuestion();
+  const handles: string[] = [];
+  await expect(
+    q.asNew(
+      q.gate((handoff) => {
+        handles.push(handoff.handle);
+        return false;
+      }),
+    ),
+  ).resolves.toMatchObject({ status: "sent" });
+  expect(q.win.published).toHaveLength(1);
+  expect(q.win.published).not.toContain(q.event.id);
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  await expect(q.win.release(handles[0] ?? "")).rejects.toThrow(
+    /no longer waiting/,
+  );
+});
+
+it("sends at most one new message when two windows, or one window twice, press Send as a new message", async () => {
+  const q = await oldQuestion();
+  const two = await otherWindow(q.a, { real: true });
+  Object.assign(two.session, {
+    strongLookup: true,
+    snapshotRead: vi.fn(async () => []),
+  });
+  const results = await Promise.allSettled([
+    q.asNew(),
+    two.held.sendStrandedAsNew(two.session as never, draftKey, itemNow(), {
+      channelId: foo,
+      channelName: "buzz-team",
+      gates: (() => []) as never,
+    }),
+    q.asNew(),
+  ]);
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  const ids = new Set([...q.win.published, ...two.published]);
+  expect(ids.size).toBe(1);
+  expect(ids.has(q.event.id)).toBe(false);
+  expect(q.win.published.length + two.published.length).toBe(1);
+});
+
+it("sends nothing when an Outbox entry for the original appears while the relay is asked", async () => {
+  const q = await oldQuestion();
+  q.relay.answer = async () => {
+    q.a.journal.set(q.event.id, entryOf(q.event.id, "unknown"));
+    return [];
+  };
+  await expect(q.asNew()).rejects.toThrow(/appeared in the Outbox/);
+  expect(q.win.published).toEqual([]);
+  expect(heldNow().replaced).toBeUndefined();
+  expect(heldNow().transfer).toMatchObject({ eventId: q.event.id });
+});
+
+it("sends nothing when the original is already an Outbox entry at the click", async () => {
+  const q = await oldQuestion();
+  q.win.ob.live.set(q.event.id, entryOf(q.event.id, "failed"));
+  await expect(q.asNew()).rejects.toThrow(/appeared in the Outbox/);
+  expect(q.snapshotRead).not.toHaveBeenCalled();
+  expect(q.win.published).toEqual([]);
+  expect(heldNow().replaced).toBeUndefined();
+});
+
+it("settles instead of sending when the relay turns out to have the original at the click, though the first look found none", async () => {
+  const q = await oldQuestion();
+  await expect(q.check()).resolves.toBe("none");
+  q.relay.answer = async () => [q.event];
+  await expect(q.asNew()).resolves.toEqual({ status: "settled" });
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+  expect(soloAskDelivery(scope, viewer, q.event.id)).toBeUndefined();
+});
+
+it("keeps the question, and its original, when the replacement can't be saved", async () => {
+  const q = await oldQuestion();
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("storage full");
+    });
+  await expect(q.asNew()).rejects.toThrow();
+  write.mockRestore();
+  expect(q.win.published).toEqual([]);
+  expect(heldNow().transfer).toMatchObject({ eventId: q.event.id });
+  expect(heldNow().replaced).toBeUndefined();
+  expect(readHandle(scope, q.original)).not.toBeNull();
+});
+
+it.each([
+  {
+    what: "another reader",
+    unsafe: (chat: ChannelSummary) => ({
+      members: [...(chat.members ?? []), twin],
+    }),
+  },
+  { what: "public access", unsafe: () => ({ visibility: "public" as const }) },
+])(
+  "refuses Send as a new message, before asking the relay or changing anything, while the chat has $what",
+  async ({ unsafe }) => {
+    const q = await oldQuestion();
+    const before = JSON.stringify(keptAt(scope, draftKey));
+    const was = { members: q.a.chat.members, visibility: q.a.chat.visibility };
+    Object.assign(q.a.chat, unsafe(q.a.chat));
+    await expect(q.asNew()).rejects.toThrow("no longer private");
+    expect(q.snapshotRead).not.toHaveBeenCalled();
+    expect(q.win.published).toEqual([]);
+    expect(JSON.stringify(keptAt(scope, draftKey))).toBe(before);
+    Object.assign(q.a.chat, was);
+    await expect(q.asNew()).resolves.toMatchObject({ status: "sent" });
+  },
+);
+
+it("refuses Send as a new message while a plugin's send gate can't take Solo questions, asking the relay nothing and changing nothing", async () => {
+  const q = await oldQuestion();
+  const before = JSON.stringify(keptAt(scope, draftKey));
+  await expect(
+    q.asNew(() => [{ pluginId: "acme.old", key: "old" }]),
+  ).rejects.toThrow(/can’t take Solo questions yet/);
+  expect(q.snapshotRead).not.toHaveBeenCalled();
+  expect(q.win.published).toEqual([]);
+  expect(JSON.stringify(keptAt(scope, draftKey))).toBe(before);
+});
+
+it("refuses when the question's chat is gone, or is not the chat it names, changing nothing", async () => {
+  const q = await oldQuestion();
+  const before = JSON.stringify(keptAt(scope, draftKey));
+  Object.assign(q.a.f.session.channelWrites, {
+    refreshMembership: async () => undefined,
+  });
+  await expect(q.asNew()).rejects.toThrow(/no longer available/);
+  expect(q.win.published).toEqual([]);
+  expect(JSON.stringify(keptAt(scope, draftKey))).toBe(before);
+});
+
+it("keeps the question, and takes it back as it was, when queueing the new message fails", async () => {
+  const q = await oldQuestion();
+  vi.mocked(q.win.session.messages.send).mockImplementationOnce(() => {
+    throw new Error("The outbox is full.");
+  });
+  const before = pristine().item;
+  await expect(q.asNew()).rejects.toThrow("The outbox is full.");
+  expect(q.win.published).toEqual([]);
+  // The original is gone from it, and it is still the person's.
+  expect(keptAt(scope, draftKey)).toHaveLength(1);
+  expect(keptAt(scope, draftKey)[0]).toMatchObject({
+    id: before?.id,
+    draft: before?.draft,
+  });
+  expect(heldNow().replaced?.from).toBe(q.event.id);
+  await expect(q.asNew()).resolves.toMatchObject({ status: "sent" });
+  expect(q.win.published).toHaveLength(1);
+});
+
+it("reads a replaced question, and leaves older readers unable to send it", async () => {
+  const q = await oldQuestion();
+  await expect(q.asNew(q.gate(() => ({ refuse: "Not now." })))).rejects.toThrow(
+    "Not now.",
+  );
+  const saved = viewRevision(scope, keptViewKey(draftKey));
+  // Read as written.
+  expect(parseKept(saved)[0]?.held?.replaced).toEqual({
+    from: q.event.id,
+    at: expect.any(Number),
+  });
+  // An older Buzz knows no `replaced`: what it reads, and rewrites, is a
+  // question held by a plugin whose handle names nothing, with no event.
+  const older = JSON.parse(saved as string) as {
+    held: Record<string, unknown>;
+  }[];
+  for (const item of older) {
+    delete item.held.replaced;
+    expect(item.held.transfer).toBeUndefined();
+    expect(JSON.stringify(item)).not.toContain(q.event.id);
+  }
+  keepQuestions(scope, draftKey, () => parseKept(JSON.stringify(older)));
+  expect(heldNow().replaced).toBeUndefined();
+  await expect(q.win.release(heldNow().handle)).rejects.toThrow(
+    /no longer waiting/,
+  );
+  await expect(q.win.release(q.original)).rejects.toThrow(/no longer waiting/);
+  expect(await q.win.stranded()).toEqual(new Set());
+  expect(q.win.published).toEqual([]);
+});
+
+it.each([
+  { what: "an empty origin", replaced: { from: "", at: 1 } },
+  { what: "no time", replaced: { from: "abc" } },
+  { what: "a string", replaced: "yes" },
+])("ignores a replaced mark with $what", async ({ replaced }) => {
+  const a = await takenQuestion();
+  const list = JSON.parse(
+    viewRevision(scope, keptViewKey(draftKey)) as string,
+  ) as { held: Record<string, unknown> }[];
+  for (const item of list) item.held.replaced = replaced;
+  expect(parseKept(JSON.stringify(list))[0]?.held?.replaced).toBeUndefined();
+  expect(parseKept(JSON.stringify(list))[0]?.held?.handle).toBe(a.handle);
 });

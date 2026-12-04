@@ -26,6 +26,10 @@ export type SoloAsk = {
     own?: boolean | undefined;
   };
   question: string;
+  /** The message exactly as it is sent, with the link to where it came from,
+   * for a question Buzz kept already worded (see `HeldQuestion.text`). Left
+   * out, it is made from `question` and where it came from. */
+  message?: string | undefined;
   channelId: string;
   channelName: string;
   threadRootId?: string | undefined;
@@ -607,7 +611,7 @@ export function askInSolo(
     throw new Error(
       "Solo chats are unavailable right now. Your draft is kept.",
     );
-  const text = soloAskMessage(ask, session.scope);
+  const text = ask.message || soloAskMessage(ask, session.scope);
   if (!text)
     throw new Error("This thread can’t be linked yet. Your draft is kept.");
   const found = soloAskChat(session, ask.agent.pubkey, ask.channelId);

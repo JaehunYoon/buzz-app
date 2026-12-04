@@ -4043,6 +4043,8 @@ describe("a Solo ask and the composer's send gates", () => {
     let from: RelaySession | undefined;
     const readers: string[] = [];
     let opened = false;
+    // Whether the plugin's gate keeps the questions it is shown.
+    const behavior: { take: boolean | { refuse: string } } = { take: true };
     const w = await mountViewingOnlyHoney({
       soloReaders: () => readers,
       soloOpened: () => opened,
@@ -4061,7 +4063,7 @@ describe("a Solo ask and the composer's send gates", () => {
                 handoff.handle,
               ]),
             );
-          return true;
+          return behavior.take;
         }),
       ],
       ...(options.video
@@ -4082,6 +4084,8 @@ describe("a Solo ask and the composer's send gates", () => {
     return {
       w,
       handoff,
+      handoffs,
+      behavior,
       share: (reader: boolean) => {
         if (reader) readers.push(keypair().pubkey);
         else opened = true;
@@ -5198,6 +5202,206 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(posted(w)).toEqual([]);
     expect(
       screen.getByRole("button", { name: "Retry this delivery" }),
+    ).toBeEnabled();
+  });
+
+  /** The host can ask the relay itself, and says what it has. */
+  const askingRelay = (
+    w: Awaited<ReturnType<typeof takeAsk>>["w"],
+    answer: () => Promise<unknown[]>,
+  ) => {
+    const snapshotRead = vi.fn(async (..._args: unknown[]) => answer());
+    w.h.withSession({ strongLookup: true, snapshotRead } as never);
+    return snapshotRead;
+  };
+
+  it("asks the relay about an old stranded release, and offers Send as a new message, with Copy and no Retry this delivery, when it has none", async () => {
+    const { w, handoffs } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const read = askingRelay(w, async () => []);
+    const event = strandRelease(w);
+    expect(
+      await screen.findByText(
+        /The relay has no record of your question to Honey, which Team Notes released a while ago\. Check the conversation before sending it again/,
+      ),
+    ).toBeVisible();
+    expect(read).toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Put back in draft" }),
+    ).toBeDisabled();
+    expect(posted(w)).toEqual([]);
+    // The plugin's gate keeps the new message too, under a new handle.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Send as a new message" }),
+    );
+    await waitFor(() => expect(handoffs).toHaveLength(2));
+    expect(handoffs[1]?.handle).not.toBe(handoffs[0]?.handle);
+    expect(
+      await screen.findByText(/waiting for Team Notes to send it/),
+    ).toBeVisible();
+    expect(posted(w)).toEqual([]);
+    expect(
+      keptAt(w.h.scope, "draft:channel")[0]?.held?.transfer,
+    ).toBeUndefined();
+    expect(event.id).toBeDefined();
+  });
+
+  it("sends the old stranded question as one new message, never the original, when the relay has none and no gate keeps it", async () => {
+    const { w, behavior } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    askingRelay(w, async () => []);
+    const event = strandRelease(w);
+    behavior.take = false;
+    const text = keptAt(w.h.scope, "draft:channel")[0]?.held?.text;
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    );
+    await waitFor(() => expect(posted(w).length).toBeGreaterThan(0));
+    const ids = new Set(posted(w).map((item) => item.id));
+    expect(ids.size).toBe(1);
+    expect(ids.has(event.id)).toBe(false);
+    expect(posted(w)[0]?.content).toBe(text);
+    await waitFor(() =>
+      expect(screen.queryByText(/The relay has no record/)).toBeNull(),
+    );
+    expect(keptAt(w.h.scope, "draft:channel")).toEqual([]);
+  });
+
+  it("takes an old stranded question the relay turns out to have out of the list, sending nothing", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    const event = strandRelease(w);
+    askingRelay(w, async () => [event]);
+    await waitFor(() => expect(keptAt(w.h.scope, "draft:channel")).toEqual([]));
+    expect(posted(w)).toEqual([]);
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Send as a new message" }),
+    ).toBeNull();
+  });
+
+  it("keeps an old stranded question as it was, and offers Check again and Copy, while the relay can't be asked", async () => {
+    const { w } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    let up = false;
+    askingRelay(w, async () => {
+      if (!up) throw new Error("offline");
+      return [];
+    });
+    const event = strandRelease(w);
+    expect(
+      await screen.findByText(
+        /Buzz couldn’t check whether the relay has your question to Honey/,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Send as a new message" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeEnabled();
+    expect(keptAt(w.h.scope, "draft:channel")[0]?.held?.transfer).toMatchObject(
+      {
+        eventId: event.id,
+      },
+    );
+    up = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    ).toBeEnabled();
+    expect(posted(w)).toEqual([]);
+  });
+
+  it("leaves a question a gate refused as a new message kept and replaced, with Send as a new message, Put back and Discard, and the original can't be sent", async () => {
+    const { w, behavior, handoff, release } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    askingRelay(w, async () => []);
+    const event = strandRelease(w);
+    behavior.take = { refuse: "No secrets." };
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    );
+    expect(await screen.findByText("No secrets.")).toBeVisible();
+    expect(
+      await screen.findByText(
+        /Your question to Honey wasn’t sent, and isn’t in this draft/,
+      ),
+    ).toBeVisible();
+    expect(posted(w)).toEqual([]);
+    const item = keptAt(w.h.scope, "draft:channel")[0];
+    expect(item?.held?.replaced?.from).toBe(event.id);
+    expect(item?.held?.transfer).toBeUndefined();
+    // The original's handle releases nothing.
+    await expect(release(handoff.handle)).rejects.toThrow(/no longer waiting/);
+    expect(posted(w)).toEqual([]);
+    expect(
+      screen.queryByRole("button", { name: "Retry this delivery" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy question" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Discard question" }),
+    ).toBeEnabled();
+    // Asked again, with nothing refusing it: one new message.
+    behavior.take = false;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Send as a new message" }),
+    );
+    await waitFor(() => expect(posted(w).length).toBeGreaterThan(0));
+    expect(new Set(posted(w).map((entry) => entry.id)).size).toBe(1);
+    expect(posted(w).some((entry) => entry.id === event.id)).toBe(false);
+    await waitFor(() => expect(keptAt(w.h.scope, "draft:channel")).toEqual([]));
+  });
+
+  it("puts a replaced question back in the draft", async () => {
+    const { w, behavior } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    askingRelay(w, async () => []);
+    strandRelease(w);
+    behavior.take = { refuse: "No secrets." };
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Send as a new message" }),
+    );
+    await screen.findByText("No secrets.");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Put back in draft" }),
+      ).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Put back in draft" }));
+    await waitFor(() => expect(keptAt(w.h.scope, "draft:channel")).toEqual([]));
+    expect(w.h.input().value).toContain("are we still on for Thursday?");
+    expect(posted(w)).toEqual([]);
+  });
+
+  it("shows a refusal of Send as a new message and leaves the old question kept, to send again, copy or put back", async () => {
+    const { w, share } = await takeAsk();
+    await screen.findByText(/waiting for Team Notes to send it/);
+    askingRelay(w, async () => []);
+    const event = strandRelease(w);
+    const send = await screen.findByRole("button", {
+      name: "Send as a new message",
+    });
+    // Another person can now read the chat.
+    share(true);
+    fireEvent.click(send);
+    expect(await screen.findByText(/no longer private/)).toBeVisible();
+    expect(posted(w)).toEqual([]);
+    expect(keptAt(w.h.scope, "draft:channel")[0]?.held?.transfer).toMatchObject(
+      {
+        eventId: event.id,
+      },
+    );
+    expect(
+      screen.getByRole("button", { name: "Send as a new message" }),
     ).toBeEnabled();
   });
 

@@ -22,6 +22,11 @@ import { soloAskDelivery } from "./solo-ask-delivery";
 import { retireSoloAskDeliveries } from "./solo-ask-provenance";
 import {
   type AskGate,
+  askInSolo,
+  type QuestionCustody,
+  QuestionTakenBack,
+  type QuestionOutcome,
+  refreshedSoloAskChat,
   retrySoloAsk,
   soloAskBlocked,
   soloAskHeld,
@@ -581,7 +586,438 @@ export async function retryStrandedAsk(
     if (await outboxEntry(session, eventId)) return eventId;
     const event = strandedRelease(session, item);
     if (!event) throw new Error(NOT_VERIFIED);
+    // The relay refuses an event this old, and Buzz never re-dates one: where
+    // it can ask the relay itself, an old event is checked and, if the relay
+    // has none, sent as a new message (`sendStrandedAsNew`), never queued
+    // again as it is.
+    if (session.strongLookup && oldKeptEvent(event)) throw new Error(TOO_OLD);
     return deliver(session, draftKey, item, held, event);
+  });
+}
+
+/** The relay refuses an event made more than this long ago (the desktop host's
+ * writer reads it back first, and never re-dates it). */
+export const OLD_EVENT_MS = 15 * 60 * 1000;
+/** Whether `event` is older than the relay accepts for a first delivery, by the
+ * rule the host's writer applies. */
+export const oldKeptEvent = (
+  event: Pick<PreparedEvent, "created_at">,
+  now = Date.now(),
+) => event.created_at < Math.floor(now / 1000) - OLD_EVENT_MS / 1000;
+/** A question whose release Buzz can verify (see `strandedRelease`) and whose
+ * kept event is old: the person can't retry that delivery, only ask the relay
+ * whether it has it and, if it has none, send the question as a new message. */
+export function oldStrandedQuestion(
+  session: Pick<RelaySession, "scope" | "viewer">,
+  item: KeptQuestion,
+  now = Date.now(),
+) {
+  const event = strandedRelease(session, item);
+  return event && oldKeptEvent(event, now) ? event : undefined;
+}
+
+const TOO_OLD =
+  "This question was made too long ago to be sent again as it is. Check the conversation, then send it as a new message.";
+const NOT_OLD =
+  "This question can still be retried as it is. Use Retry this delivery.";
+const CHECK_AGAIN =
+  "Buzz couldn’t check whether the relay has this question. It stays as it was: check again in a moment, or copy it.";
+const ON_ITS_WAY =
+  "This question’s delivery has appeared in the Outbox since, so it wasn’t sent again. It is shown with the question.";
+const NOT_PRIVATE =
+  "This Solo chat is no longer private to you and the agent, so the question wasn’t sent.";
+const LOOKUP_MS = 20_000;
+
+/** What the relay says of one kept event. `match`: it has exactly that event.
+ * `none`: it answered, and has none. `unsure`: anything else, an unavailable
+ * relay, an aborted or failed read, an answer that isn't that event: nothing is
+ * decided on it. */
+export type RelayLookup =
+  | { status: "match" }
+  | { status: "none" }
+  | { status: "unsure"; reason: string };
+
+/** Asks the relay itself, with strong consistency, for the kept event by its
+ * id, author and kind: the host's own check for an old event. Only a host that
+ * says it honors strong consistency (`strongLookup`) can say the relay has
+ * none; any other is `unsure`. Sends and changes nothing. */
+export async function lookupKeptEvent(
+  session: Pick<RelaySession, "viewer" | "snapshotRead" | "strongLookup">,
+  event: PreparedEvent,
+  signal?: AbortSignal,
+): Promise<RelayLookup> {
+  const read = session.snapshotRead;
+  if (!session.strongLookup || !read)
+    return {
+      status: "unsure",
+      reason: "This connection can’t ask the relay directly.",
+    };
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  const timer = setTimeout(stop, LOOKUP_MS);
+  try {
+    const events = await read(
+      [
+        {
+          kinds: [event.kind],
+          ids: [event.id],
+          authors: [event.pubkey],
+          limit: 1,
+          consistency: "strong",
+        },
+      ],
+      { signal: controller.signal, priority: "foreground" },
+    );
+    if (controller.signal.aborted)
+      return { status: "unsure", reason: "The check was cancelled." };
+    if (!events.length) return { status: "none" };
+    const [found] = events;
+    return events.length === 1 &&
+      found?.id === event.id &&
+      found.kind === event.kind &&
+      found.pubkey === event.pubkey &&
+      found.pubkey === session.viewer &&
+      getEventHash(found) === event.id
+      ? { status: "match" }
+      : { status: "unsure", reason: "The relay’s answer wasn’t that event." };
+  } catch (error) {
+    return {
+      status: "unsure",
+      reason: error instanceof Error ? error.message : "The check failed.",
+    };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+/** Takes the question out of the list, durably, as a delivery that is over
+ * leaves it, and ends Buzz's record of the send when nothing can retry it. */
+async function settleDelivered(
+  session: Pick<RelaySession, "scope" | "outbox">,
+  draftKey: string,
+  itemId: string,
+  eventId: string,
+) {
+  const saved = keepQuestions(
+    session.scope,
+    draftKey,
+    (kept) => kept.filter((entry) => entry.id !== itemId),
+    { durable: true },
+  );
+  if (!saved) throw new Error(TAKEN_BACK);
+  await retireSoloAskDeliveries(session, [eventId]).catch(() => {});
+}
+
+/** The questions Buzz showed as stranded and old, checked with the relay
+ * when the question is shown, or when the person asks again.
+ * - The relay has that exact event: the question was delivered. It leaves the
+ *   list, with nothing published, and `settled` is returned.
+ * - The relay answered and has none: `none`, and the person may send it as a
+ *   new message.
+ * - Anything else (offline, aborted, failed, an answer that isn't that event):
+ *   `unsure`, and the question stays as it was.
+ * It sends and changes nothing else. */
+export async function checkOldStrandedAsk(
+  session: RelaySession,
+  draftKey: string,
+  itemId: string,
+  signal?: AbortSignal,
+): Promise<"settled" | "none" | "unsure" | "gone"> {
+  const first = keptAt(session.scope, draftKey).find((i) => i.id === itemId);
+  if (!first) return "gone";
+  const event = oldStrandedQuestion(session, first);
+  if (!event) return "unsure";
+  const found = await lookupKeptEvent(session, event, signal);
+  if (found.status !== "match") return found.status;
+  return withKeptLock(session.scope, draftKey, async () => {
+    await settleTransfers(session, draftKey);
+    const item = keptAt(session.scope, draftKey).find((i) => i.id === itemId);
+    if (!item) return "gone" as const;
+    // Read again under the lock: only the same unplaced release is settled.
+    if (item.held?.transfer?.eventId !== event.id || item.held.transfer.saved)
+      return "unsure" as const;
+    if (await outboxEntry(session, event.id)) return "unsure" as const;
+    await settleDelivered(session, draftKey, itemId, event.id);
+    return "settled" as const;
+  });
+}
+
+/** Saves, and reads back, the mark that ends a question's first delivery for
+ * good: `replaced` records the event it replaced; the `transfer` and its kept
+ * event are gone; and the handle is a new id nothing indexes and no plugin
+ * holds, so the old one (and the index entry for it) can release nothing. */
+function markReplaced(
+  scope: string,
+  draftKey: string,
+  itemId: string,
+  from: string,
+) {
+  const handle = crypto.randomUUID();
+  const replaced = { from, at: Date.now() };
+  const saved = keepQuestions(
+    scope,
+    draftKey,
+    (kept) =>
+      kept.map((entry) =>
+        entry.id === itemId && entry.held?.transfer?.eventId === from
+          ? {
+              ...entry,
+              held: { ...entry.held, handle, transfer: undefined, replaced },
+            }
+          : entry,
+      ),
+    { durable: true },
+  );
+  const stored = parseKept(viewRevision(scope, keptViewKey(draftKey))).find(
+    (entry) => entry.id === itemId,
+  )?.held;
+  return (
+    saved &&
+    stored?.handle === handle &&
+    stored.replaced?.from === from &&
+    !stored.transfer
+  );
+}
+
+/** Where a question that was sent as a new message is asked from, and the
+ * gates as they are now. */
+export type NewAskSource = {
+  /** The channel or thread the question was asked from. */
+  channelId: string;
+  channelName: string;
+  /** The send gates as they are when this is called, read afresh each time. */
+  gates: () => readonly Contribution<SendGate>[] | undefined;
+  pluginName?: ((id: string) => string | undefined) | undefined;
+};
+
+/** What `sendStrandedAsNew` did. `settled`: the relay had the original
+ * already, so nothing was sent and the question left the list. `held`: a send
+ * gate took it, under a new handle. `sent`: it went out as a new message, and
+ * `delivery` follows it. */
+export type NewAskResult =
+  | { status: "settled" }
+  | { status: "held" }
+  | {
+      status: "sent";
+      channelId: string;
+      delivery: () => Promise<QuestionOutcome>;
+    };
+
+/** Questions this page sent as a new message whose saved copy could not be
+ * removed, so a second press here never sends them again. */
+const sentAgain = new Set<string>();
+
+/** The person's Send as a new message, for a question whose release Buzz can
+ * verify (see `strandedRelease`), whose event is too old to retry, and which
+ * the relay was just asked about. Also for a question already replaced (a
+ * refusal left it kept): there is no original to look for.
+ *
+ * Before the lock: the legacy gate check, and the question's chat read fresh
+ * from the relay, which must still be the chat the question names, private to
+ * the person and the agent; a refusal changes nothing. Then, under the draft's
+ * lock: settle what a release left; with an original, any Outbox entry for it
+ * owns the send, so nothing is sent; the relay is asked again, and a match
+ * settles the question with nothing published, anything but a plain `none`
+ * leaves it as it was; with none, the replacement is written and read back
+ * (see `markReplaced`) before anything else, so the original can never be sent
+ * from this question again, and the new message goes through the same gates and
+ * guard as any ask. A refusal there leaves the question kept, with its draft,
+ * `aimedAt` and picks as they were. At most one new message is made. */
+export async function sendStrandedAsNew(
+  session: RelaySession,
+  draftKey: string,
+  itemId: string,
+  source: NewAskSource,
+  signal?: AbortSignal,
+): Promise<NewAskResult> {
+  const find = () =>
+    keptAt(session.scope, draftKey).find((i) => i.id === itemId);
+  const first = find();
+  if (!first?.held || sentAgain.has(`${session.scope}\n${itemId}`))
+    throw new Error(GONE);
+  const early = legacySoloGate(source.gates(), source.pluginName);
+  if (early) throw new Error(early);
+  const named = first.held;
+  const chat = await session.channelWrites.refreshMembership(named.chat, {
+    metadata: true,
+  });
+  const blocked = chat
+    ? soloAskBlocked(session, chat, named.agent)
+    : "This Solo chat is no longer available, so the question wasn’t sent.";
+  if (blocked) throw new Error(blocked);
+  const destination = await refreshedSoloAskChat(
+    session,
+    named.agent,
+    source.channelId,
+    signal,
+  );
+  if (!destination || destination.id !== named.chat)
+    throw new Error(NOT_PRIVATE);
+  return withKeptLock(session.scope, draftKey, async () => {
+    await settleTransfers(session, draftKey);
+    const item = find();
+    const held = item?.held;
+    if (!item || !held) throw new Error(GONE);
+    if (held.transfer) {
+      const eventId = held.transfer.eventId;
+      if (!eventId) throw new Error(NOT_VERIFIED);
+      // An entry owns the send, whoever made it.
+      if (await outboxEntry(session, eventId)) throw new Error(ON_ITS_WAY);
+      const event = strandedRelease(session, item);
+      if (!event) throw new Error(NOT_VERIFIED);
+      if (!oldKeptEvent(event)) throw new Error(NOT_OLD);
+      const found = await lookupKeptEvent(session, event, signal);
+      if (found.status === "match") {
+        await settleDelivered(session, draftKey, itemId, event.id);
+        return { status: "settled" } as const;
+      }
+      if (found.status !== "none") throw new Error(CHECK_AGAIN);
+      // Looked at again: an entry, or a late release, may have come while the
+      // relay was asked.
+      if (await outboxEntry(session, event.id)) throw new Error(ON_ITS_WAY);
+      const again = find();
+      if (again?.held?.transfer?.eventId !== event.id)
+        throw new Error(ON_ITS_WAY);
+      if (!markReplaced(session.scope, draftKey, itemId, event.id))
+        throw new Error(TAKEN_BACK);
+      // Nothing can retry the original now.
+      await retireSoloAskDeliveries(session, [event.id]).catch(() => {});
+    } else if (!held.replaced) {
+      // Waiting for its plugin: not Buzz's to send.
+      throw new Error(NOT_VERIFIED);
+    }
+    const current = find();
+    if (!current?.held) throw new Error(GONE);
+    const { handle: _dead, ...fields } = current.held;
+    const kept = current;
+    let takenByGate = false;
+    let removed = false;
+    const custody: QuestionCustody = {
+      keep() {
+        if (!find()) throw new QuestionTakenBack();
+      },
+      hold(next) {
+        if (!find()) throw new QuestionTakenBack();
+        const taken: HeldQuestion = {
+          ...next,
+          handle: mintHandle(session.scope, draftKey, itemId),
+          at: Date.now(),
+        };
+        const saved = keepQuestions(
+          session.scope,
+          draftKey,
+          (list) =>
+            list.map((entry) =>
+              entry.id === itemId ? { ...entry, held: taken } : entry,
+            ),
+          { durable: true },
+        );
+        const stored = parseKept(
+          viewRevision(session.scope, keptViewKey(draftKey)),
+        ).find((entry) => entry.id === itemId);
+        if (!saved || stored?.held?.handle !== taken.handle)
+          throw new Error(TAKEN_BACK);
+        takenByGate = true;
+        return taken;
+      },
+      revoke() {
+        // The gate didn't take it: Buzz's own again, replaced as before, with
+        // a handle nothing holds.
+        const dead: HeldQuestion = {
+          ...fields,
+          handle: crypto.randomUUID(),
+          replaced: kept.held?.replaced ?? { from: "unknown", at: Date.now() },
+        };
+        const saved = keepQuestions(
+          session.scope,
+          draftKey,
+          (list) =>
+            list.map((entry) =>
+              entry.id === itemId ? { ...entry, held: dead } : entry,
+            ),
+          { durable: true },
+        );
+        const stored = parseKept(
+          viewRevision(session.scope, keptViewKey(draftKey)),
+        ).find((entry) => entry.id === itemId);
+        if (!saved || stored?.held?.handle !== dead.handle) return false;
+        takenByGate = false;
+        return true;
+      },
+      claim() {
+        if (!find()) return false;
+        const saved = keepQuestions(
+          session.scope,
+          draftKey,
+          (list) => list.filter((entry) => entry.id !== itemId),
+          { durable: true },
+        );
+        if (!saved) throw new Error(TAKEN_BACK);
+        // A gate that passed it no longer holds it.
+        takenByGate = false;
+        removed = true;
+        return true;
+      },
+    };
+    // The gates as they are now, read once, after the last await.
+    const sendGates = source.gates();
+    const unable = legacySoloGate(sendGates, source.pluginName);
+    if (unable) throw new Error(unable);
+    const agent = kept.held?.agent ?? named.agent;
+    let asked: ReturnType<typeof askInSolo>;
+    try {
+      asked = askInSolo(
+        session,
+        {
+          agent: { pubkey: agent, name: kept.agent },
+          question: kept.draft.text ?? "",
+          message: fields.text,
+          channelId: source.channelId,
+          channelName: source.channelName,
+          ...(fields.tokens?.length ? { tokens: fields.tokens } : {}),
+          ...(fields.picks[agent] ? { pick: fields.picks[agent] } : {}),
+        },
+        soloGates(sendGates, session, source.pluginName),
+        undefined,
+        custody,
+        destination,
+      );
+    } catch (error) {
+      // Nothing was sent. A gate that refused it no longer holds it: its
+      // handle ends, and the question is Buzz's again, replaced as before.
+      if (takenByGate && find()) custody.revoke();
+      // If it was taken out of keeping first, it is kept again, as it was.
+      if (removed && !find())
+        keepQuestions(session.scope, draftKey, (list) => [...list, kept], {
+          durable: true,
+        });
+      if (error instanceof QuestionTakenBack) throw new Error(GONE);
+      throw error;
+    }
+    if (takenByGate) return { status: "held" } as const;
+    // No gate took it: it went out, and leaves the list.
+    if (!removed && find()) {
+      const saved = keepQuestions(
+        session.scope,
+        draftKey,
+        (list) => list.filter((entry) => entry.id !== itemId),
+        { durable: true },
+      );
+      if (!saved) {
+        sentAgain.add(`${session.scope}\n${itemId}`);
+        throw new Error(
+          "The question was sent, but this device couldn’t update its saved copy. It is shown again after a reload: don’t send it again.",
+        );
+      }
+    }
+    return {
+      status: "sent",
+      channelId: asked.channelId,
+      delivery: asked.delivery,
+    } as const;
   });
 }
 

@@ -241,10 +241,13 @@ import type { OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
 import { heldBySendGate } from "./outgoing-message";
 import {
+  checkOldStrandedAsk,
   legacySoloGate,
   mintHandle,
+  oldStrandedQuestion,
   reconcileStranded,
   retryStrandedAsk,
+  sendStrandedAsNew,
   settleTransfers,
   soloGates,
   withKeptLock,
@@ -530,6 +533,8 @@ export type MessageComposerProps = {
 /** Safe to retarget through ordinary props; callers do not own internal remount keys. */
 const NO_OUTBOX_ITEMS: readonly OutgoingEvent[] = [];
 const NO_STRANDED: ReadonlySet<string> = new Set();
+type OldCheck = "checking" | "none" | "unsure";
+const NO_OLD_CHECKS: ReadonlyMap<string, OldCheck> = new Map();
 /** How long after a plugin's release began Buzz looks again at one whose
  * delivery it can't place. It only looks: elapsed time offers nothing. */
 const STRANDED_CHECK_MS = 15_000;
@@ -3588,6 +3593,102 @@ function Composer({
       clearTimeout(timer);
     };
   }, [unplacedKey, scope, draftKey, host]);
+  // A stranded question whose kept event is too old to retry as it is: where
+  // the host can ask the relay itself, the relay is asked, with nothing sent.
+  // The person is then offered only what the answer allows: an event the relay
+  // has settles the question; none lets them send it as a new message; no
+  // answer offers Check again, and the question stays as it was.
+  const [oldChecks, setOldChecks] =
+    useState<ReadonlyMap<string, OldCheck>>(NO_OLD_CHECKS);
+  const [recheck, setRecheck] = useState(0);
+  // The questions to ask the relay about, and how many times the person asked
+  // again, as one key: the check runs again when either changes.
+  const oldKey = JSON.stringify({
+    ids: host?.strongLookup
+      ? keptQuestion.flatMap((item) =>
+          stranded.has(item.id) && oldStrandedQuestion(host, item)
+            ? [item.id]
+            : [],
+        )
+      : [],
+    recheck,
+  });
+  useEffect(() => {
+    const { ids } = JSON.parse(oldKey) as { ids: string[] };
+    if (!host || !ids.length) {
+      setOldChecks(NO_OLD_CHECKS);
+      return;
+    }
+    const controller = new AbortController();
+    setOldChecks(new Map(ids.map((id) => [id, "checking" as const])));
+    const settle = (id: string, result: OldCheck | undefined) => {
+      if (controller.signal.aborted) return;
+      setOldChecks((prior) => {
+        const next = new Map(prior);
+        if (result) next.set(id, result);
+        else next.delete(id);
+        return next;
+      });
+    };
+    for (const id of ids)
+      void checkOldStrandedAsk(host, draftKey, id, controller.signal).then(
+        (result) =>
+          settle(
+            id,
+            result === "none" || result === "unsure" ? result : undefined,
+          ),
+        () => settle(id, "unsure"),
+      );
+    return () => controller.abort();
+  }, [oldKey, host, draftKey]);
+  // The person's Send as a new message: the same question, as a new message,
+  // through today's gates and checks. A refusal leaves it kept, as it was.
+  function sendAsNew(item: KeptQuestion) {
+    if (!host) return;
+    setRetrying(item.id);
+    void sendStrandedAsNew(host, draftKey, item.id, {
+      channelId,
+      channelName,
+      gates: () => extensions?.sendGates?.snapshot(),
+      pluginName: extensions?.pluginName,
+    })
+      .then((result) => {
+        setError(undefined);
+        if (result.status === "settled")
+          notify(
+            `Your question to ${item.agent} had already reached the relay, so nothing was sent again.`,
+            "success",
+          );
+        else if (result.status === "sent")
+          void result.delivery().then(
+            (outcome) => {
+              if (outcome.status === "delivered")
+                notify(`Asked ${item.agent} in your Solo chat.`, "success");
+              else if (
+                outcome.status === "refused" ||
+                outcome.status === "not-sent" ||
+                outcome.status === "unconfirmed"
+              )
+                notify(
+                  `Couldn’t confirm that ${item.agent} got your question. Check your Solo chat before asking again.`,
+                  "error",
+                );
+            },
+            () => {},
+          );
+      })
+      .catch((failure: unknown) =>
+        setError(
+          failure instanceof Error
+            ? failure.message
+            : "Couldn’t send this question as a new message.",
+        ),
+      )
+      .finally(() => {
+        setRetrying(undefined);
+        setRecheck((count) => count + 1);
+      });
+  }
   // A question this page is handing on from another connection (replaced
   // since) is no longer pending: nothing there is going to ask it in time, so
   // it shows as a question that wasn't sent, to copy or put back. The old
@@ -6118,20 +6219,38 @@ function Composer({
                 // delivery this device holds no entry for.
                 const unplacedRelease =
                   !delivery && !!eventId && stranded.has(item.id);
+                // One whose kept event is too old to retry: the relay is asked.
+                const tooOld =
+                  unplacedRelease &&
+                  !!host?.strongLookup &&
+                  !!oldStrandedQuestion(host, item);
+                const oldCheck = tooOld
+                  ? (oldChecks.get(item.id) ?? "checking")
+                  : undefined;
+                // Replaced by a new send: no original is left to retry.
+                const replaced = !!item.held?.replaced && !item.held.transfer;
                 return (
                   <div key={item.id}>
                     <p role="status">
-                      {unplacedRelease && item.held
-                        ? `Buzz can’t tell whether your question to ${item.agent} was delivered: ${item.held.gateName} released it, but this device has no record of it being sent: `
-                        : item.held?.transfer
-                          ? delivery === "unknown"
-                            ? `Your question to ${item.agent} was sent by ${item.held.gateName}, but the relay hasn’t confirmed it, and it isn’t in this draft: `
-                            : delivery === "failed"
-                              ? `Your question to ${item.agent} wasn’t delivered, and it isn’t in this draft: `
-                              : `Your question to ${item.agent} is being sent by ${item.held.gateName}, and isn’t in this draft: `
-                          : item.held && heldLive(item.held)
-                            ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
-                            : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
+                      {replaced && item.held
+                        ? `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `
+                        : tooOld && item.held
+                          ? oldCheck === "checking"
+                            ? `Checking whether the relay has your question to ${item.agent}, which ${item.held.gateName} released a while ago: `
+                            : oldCheck === "none"
+                              ? `The relay has no record of your question to ${item.agent}, which ${item.held.gateName} released a while ago. Check the conversation before sending it again: `
+                              : `Buzz couldn’t check whether the relay has your question to ${item.agent}. It stays as it was: `
+                          : unplacedRelease && item.held
+                            ? `Buzz can’t tell whether your question to ${item.agent} was delivered: ${item.held.gateName} released it, but this device has no record of it being sent: `
+                            : item.held?.transfer
+                              ? delivery === "unknown"
+                                ? `Your question to ${item.agent} was sent by ${item.held.gateName}, but the relay hasn’t confirmed it, and it isn’t in this draft: `
+                                : delivery === "failed"
+                                  ? `Your question to ${item.agent} wasn’t delivered, and it isn’t in this draft: `
+                                  : `Your question to ${item.agent} is being sent by ${item.held.gateName}, and isn’t in this draft: `
+                              : item.held && heldLive(item.held)
+                                ? `Your question to ${item.agent} is waiting for ${item.held.gateName} to send it, and isn’t in this draft: `
+                                : `Your question to ${item.agent} wasn’t sent, and isn’t in this draft: `}
                       “{composerMarkdown(item.draft, { authored: true })}”
                     </p>
                     {retryable && item.held && eventId && (
@@ -6162,7 +6281,34 @@ function Composer({
                         Retry
                       </Button>
                     )}
-                    {unplacedRelease && (
+                    {tooOld && oldCheck === "none" && (
+                      <Button
+                        type="button"
+                        disabled={retrying === item.id}
+                        onClick={() => sendAsNew(item)}
+                      >
+                        Send as a new message
+                      </Button>
+                    )}
+                    {tooOld && oldCheck === "unsure" && (
+                      <Button
+                        type="button"
+                        disabled={retrying === item.id}
+                        onClick={() => setRecheck((count) => count + 1)}
+                      >
+                        Check again
+                      </Button>
+                    )}
+                    {replaced && (
+                      <Button
+                        type="button"
+                        disabled={retrying === item.id}
+                        onClick={() => sendAsNew(item)}
+                      >
+                        Send as a new message
+                      </Button>
+                    )}
+                    {unplacedRelease && !tooOld && (
                       <Button
                         type="button"
                         disabled={retrying === item.id}

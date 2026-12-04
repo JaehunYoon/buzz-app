@@ -83,6 +83,15 @@ export type HeldQuestion = {
   transfer?:
     | { at: number; eventId?: string; event?: PreparedEvent; saved?: true }
     | undefined;
+  /** Set when the person chose to send this question again as a new message,
+   * after the relay was asked and had no event `from`, the one an earlier
+   * release made and kept (so old that a retry could no longer re-date it).
+   * Written, and read back, before the new ask runs, and with it the
+   * `transfer` and its kept event are gone and `handle` is a new id nothing
+   * indexes: `from` can never be sent, queued or retried from this question,
+   * by this Buzz or an older one, which reads a question held by a plugin that
+   * can no longer release it. A new hold ends this record. */
+  replaced?: { from: string; at: number } | undefined;
 };
 
 /** A question a refused Solo chat could not give back to its draft, because
@@ -209,6 +218,18 @@ function heldQuestion(value: unknown): HeldQuestion | undefined {
             : {}),
         }
       : undefined;
+  const swapped = (value as { replaced?: unknown }).replaced;
+  const replaced =
+    swapped &&
+    typeof swapped === "object" &&
+    typeof (swapped as { from?: unknown }).from === "string" &&
+    (swapped as { from: string }).from &&
+    typeof (swapped as { at?: unknown }).at === "number"
+      ? {
+          from: (swapped as { from: string }).from,
+          at: (swapped as { at: number }).at,
+        }
+      : undefined;
   return {
     handle,
     gate,
@@ -220,6 +241,7 @@ function heldQuestion(value: unknown): HeldQuestion | undefined {
     picks: picks as MentionPicks,
     at,
     ...(transfer ? { transfer } : {}),
+    ...(replaced ? { replaced } : {}),
   };
 }
 export function parseKept(revision: string | null | undefined) {

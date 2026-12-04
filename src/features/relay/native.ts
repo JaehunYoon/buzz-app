@@ -1071,6 +1071,7 @@ export async function connectNativeTransport(
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),
+    strongLookup: true as const,
     ...(artifactSync ? { artifactSync: true as const } : {}),
     verifiedProfiles: verifiedProfileAuthority(info),
     async readVerifiedProfileAuthority(signal) {

@@ -248,6 +248,26 @@ it("reads back expired delivery with strong consistency without re-signing or pu
     vi.mocked(invoke).mock.calls.some(([command]) => command === "relay_sign"),
   ).toBe(false);
 });
+it("says it honors strong consistency, and sends that filter to the relay's own query as it is", async () => {
+  const transport = await connectNativeTransport(community);
+  expect(transport.strongLookup).toBe(true);
+  const event = message(viewer, "channel", "kept", 1699999000);
+  const filters = [
+    {
+      kinds: [9],
+      ids: [event.id],
+      authors: [viewer.pubkey],
+      limit: 1,
+      consistency: "strong" as const,
+    },
+  ];
+  respond = () => ({ body: [] });
+  await expect(transport.query(filters)).resolves.toEqual([]);
+  expect(requests.at(-1)).toMatchObject({
+    path: "/query",
+    body: JSON.stringify(filters),
+  });
+});
 it.each([
   [undefined, undefined],
   [["nip-cl"], undefined],

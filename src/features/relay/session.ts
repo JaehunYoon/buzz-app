@@ -2875,6 +2875,10 @@ export function createRelaySession(
             fresh: true,
           })) satisfies SnapshotRead)
       : undefined,
+    /** The host's `query` answers `consistency: "strong"` itself (see
+     * `ReadTransport.strongLookup`), so `snapshotRead` of an id with it can
+     * say the relay has no such event. */
+    strongLookup: transport?.strongLookup === true,
     configArtifactWriter: transport?.configArtifacts,
     workflowAuthority: transport?.archiveAuthority,
     authorizeAgentLog: transport?.authorizeAgentLog,

@@ -178,6 +178,13 @@ export interface ReadTransport {
   /** The relay advertises `buzz-search-from`: bridge search accepts
    * `search_from: "people" | "agents"`. Older relays silently ignore it. */
   readonly searchFrom?: true;
+  /** This host's `query` honors `consistency: "strong"`: a read of an event by
+   * id with that filter is answered by the relay itself, not from any cache or
+   * replica, so an empty answer means the relay has no such event. Hosts that
+   * don't say so give no such guarantee, and an empty answer from one proves
+   * nothing. The desktop host's writer reads the original this way before it
+   * refuses a retry of an event older than 15 minutes. */
+  readonly strongLookup?: true;
   /** The relay advertises NIP-AR sync (`artifacts.sync.version` 1 in NIP-11):
    * a REQ with `"artifact": "current"` streams a complete set, then live heads. */
   readonly artifactSync?: true;
