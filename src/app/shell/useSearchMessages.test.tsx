@@ -439,23 +439,27 @@ it("reads on past hits a constraint drops, until a page is filled", async () => 
     );
     await waitFor(() => expect(wire.pending).toHaveLength(1));
     const first = wire.next();
-    // A full page, none of it with a link.
+    // A full page with one link, which a new message then pushes onto page 2.
+    const link = message(
+      viewer,
+      "crew",
+      "deploy https://example.com",
+      1699999999,
+    );
     await act(async () =>
-      first.respond(
-        Array.from({ length: 20 }, (_, index) =>
+      first.respond([
+        ...Array.from({ length: 19 }, (_, index) =>
           message(viewer, "crew", `deploy ${index}`, 1700000000 + index),
         ),
-      ),
+        link,
+      ]),
     );
     await waitFor(() => expect(wire.pending).toHaveLength(1));
     const second = wire.next();
     expect(second.filters).toEqual([{ ...first.filters[0], page: 2 }]);
-    await act(async () =>
-      second.respond([
-        message(viewer, "crew", "deploy https://example.com", 1699999999),
-      ]),
-    );
+    await act(async () => second.respond([link]));
     await waitFor(() => expect(result.current.loading).toBe(false));
+    // Read twice across the pages, listed once.
     expect(result.current.messages.map(({ preview }) => preview)).toEqual([
       "deploy https://example.com",
     ]);

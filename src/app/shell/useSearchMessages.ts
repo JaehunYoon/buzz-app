@@ -233,6 +233,8 @@ async function readPage(
   if (channelId && !session.channels.get?.(channelId))
     return { messages: [], more: false, nextPage: page + 1 };
   const messages: SearchMessage[] = [];
+  // Offsets shift while a read spans pages, so a hit can come back twice.
+  const seen = new Set<string>();
   let more = false;
   let at = page;
   let limit = filter.limit ?? PAGE_SIZE;
@@ -249,9 +251,12 @@ async function readPage(
       if (
         message &&
         (!channelId || message.channelId === channelId) &&
-        allowed(message)
-      )
+        allowed(message) &&
+        !seen.has(message.id)
+      ) {
+        seen.add(message.id);
         messages.push(message);
+      }
     }
     // The relay pages by offset, so only a full page can have a successor.
     more = relayCount >= limit;

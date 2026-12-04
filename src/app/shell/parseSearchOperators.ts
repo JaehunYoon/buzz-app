@@ -55,6 +55,10 @@ const HAS_KINDS: readonly SearchHas[] = ["link"];
  */
 const GAP = String.raw`(?:\s+(?=[@#][^\s"]))?`;
 
+/** `GAP` for an unfinished token at the end of a query: the sign alone is
+ * enough, so a picker opens on `from: @` as it does on `from:@`. */
+const PROMPT_GAP = String.raw`(?:\s+(?=[@#](?:[^\s"]|$)))?`;
+
 /** Token-start only — not `\b`, which fires after hyphens and slashes. */
 const OPERATOR_RE = new RegExp(
   String.raw`(?:^|\s)(?:(from|in|to):${GAP}|(after|before|on|during|is|has):)(\S+)`,
@@ -67,12 +71,12 @@ const OPERATOR_RE = new RegExp(
  * `from:` and `to:`; `in:` needs the `@` to name a person.
  */
 export const PERSON_PROMPT_RE = new RegExp(
-  String.raw`(?:^|\s)((?:from|to):${GAP}@?|in:${GAP}@)([^\s]*)$`,
+  String.raw`(?:^|\s)((?:from|to):${PROMPT_GAP}@?|in:${PROMPT_GAP}@)([^\s]*)$`,
   "gi",
 );
 /** An unfinished `from:` author at the end of a query. */
 export const AUTHOR_PROMPT_RE = new RegExp(
-  String.raw`(?:^|\s)from:${GAP}(@?)([^\s]*)$`,
+  String.raw`(?:^|\s)from:${PROMPT_GAP}(@?)([^\s]*)$`,
   "gi",
 );
 /** A finished `from:` author anywhere in a query. */
@@ -82,7 +86,7 @@ export const COMPLETED_AUTHOR_RE = new RegExp(
 );
 /** An unfinished `in:` channel at the end of a query; `in:@` is a person. */
 export const CHANNEL_PROMPT_RE = new RegExp(
-  String.raw`(?:^|\s)in:${GAP}(?!@)(#?)([^\s]*)$`,
+  String.raw`(?:^|\s)in:${PROMPT_GAP}(?!@)(#?)([^\s]*)$`,
   "gi",
 );
 /** An unfinished `is:` or `has:` at the end of a query. */

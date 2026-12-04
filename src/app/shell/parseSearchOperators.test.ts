@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import {
   PERSON_PROMPT_RE,
+  AUTHOR_PROMPT_RE,
+  CHANNEL_PROMPT_RE,
   isChannelUuid,
   isHexPubkey,
   isViewerHandle,
@@ -232,11 +234,26 @@ it("opens the person picker on a spaced from: or to:", () => {
     ["deploy from: @al", "from: @", "al"],
     ["to:@al", "to:@", "al"],
     ["in: @al", "in: @", "al"],
+
+    // The sign alone opens it, as in the unspaced from:@ and in:@.
+    ["deploy from: @", "from: @", ""],
+
+    ["to: @", "to: @", ""],
+
+    ["in: @", "in: @", ""],
   ] as const) {
     const match = operatorMatches(query, PERSON_PROMPT_RE).at(-1);
     assert.equal([match?.[1], match?.[2]], [token, value]);
   }
   assert.equal(operatorMatches("in: #gen", PERSON_PROMPT_RE).length, 0);
+});
+
+it("opens the channel and author pickers on a spaced in: # or from: @", () => {
+  const channel = operatorMatches("deploy in: #", CHANNEL_PROMPT_RE).at(-1);
+  assert.equal([channel?.[1], channel?.[2]], ["#", ""]);
+  assert.equal(operatorMatches("in: @", CHANNEL_PROMPT_RE).length, 0);
+  const author = operatorMatches("deploy from: @", AUTHOR_PROMPT_RE).at(-1);
+  assert.equal([author?.[1], author?.[2]], ["@", ""]);
 });
 
 it("reads to:, is: and has:, and the last to: wins", () => {
