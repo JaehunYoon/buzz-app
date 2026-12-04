@@ -33,6 +33,10 @@ const none_: readonly string[] = [];
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 const sentence = (text: string) => text.replace(/\.?$/, ".");
+const names = (people: readonly MentionRecipient[]) =>
+  new Intl.ListFormat(undefined, { type: "conjunction" }).format(
+    people.map((person) => person.name),
+  );
 
 /** Conversations where the sender decides, in the draft, whether to add
  * someone. In a DM only agents can be added, in place. */
@@ -202,34 +206,49 @@ export function useOutsideMentions({
     if (event.key === "Enter") event.preventDefault();
   }
 
+  /** One note for everyone this send added; its Remove takes them all out. */
   function announce(
     added: readonly MentionRecipient[],
     channel: ChannelSummary | undefined,
     sent: { messageId: string; threadRootId: string },
   ) {
+    if (!added.length) return;
     const where = channelText({ ...channel, name: channelName });
-    for (const agent of added)
-      notify(
-        `Added ${agent.name} to ${where}`,
-        "success",
-        relay
-          ? {
-              label: "Remove",
-              done: "Removed",
-              timeout: UNDO_MS,
-              onClick: () =>
-                undoAgentAdd(
-                  relay,
-                  agents ?? undefined,
-                  channelId,
-                  agent.pubkey,
-                  sent,
+    notify(
+      `Added ${names(added)} to ${where}`,
+      "success",
+      relay
+        ? {
+            label: "Remove",
+            done: "Removed",
+            timeout: UNDO_MS,
+            onClick: async () => {
+              const results = await Promise.allSettled(
+                added.map((agent) =>
+                  undoAgentAdd(
+                    relay,
+                    agents ?? undefined,
+                    channelId,
+                    agent.pubkey,
+                    sent,
+                  ),
                 ),
-              failed: (error) =>
-                `Couldn't remove ${agent.name}. ${message(error)}`,
-            }
-          : undefined,
-      );
+              );
+              const kept = added.filter(
+                (_, index) => results[index]?.status === "rejected",
+              );
+              const refusal = results.find(
+                (result) => result.status === "rejected",
+              );
+              if (refusal?.status === "rejected")
+                throw new Error(
+                  `Couldn't remove ${names(kept)}. ${sentence(message(refusal.reason))}`,
+                );
+            },
+            failed: message,
+          }
+        : undefined,
+    );
   }
 
   /**
@@ -331,7 +350,7 @@ export function useOutsideMentions({
       if (announced || !added.length) return;
       announced = true;
       notify(
-        `Added ${added.map((person) => person.name).join(", ")} to ${where}`,
+        `Added ${names(added)} to ${where}`,
         "success",
       );
     };

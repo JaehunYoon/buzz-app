@@ -64,3 +64,8 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* An error's reason must be readable, so it wraps rather than truncating. */
+.notice[data-tone="error"] .title {
+  white-space: normal;
+}

@@ -273,6 +273,8 @@ test("the agent note springs back from a short pull and leaves on a long one", a
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x, y + 4, { steps: 4 });
+  // It follows the pointer while held.
+  await expect.poll(async () => (await note.boundingBox())?.y).toBe(box.y + 4);
   await page.mouse.up();
   await expect(note).toHaveAttribute("data-phase", "open");
   await expect.poll(async () => (await note.boundingBox())?.y).toBe(box.y);

@@ -40,8 +40,8 @@ export type ComposerNotify = (
 const QUIET_MS = 4000;
 // How long a note stays to show its action worked.
 const DONE_MS = 3000;
-// Fallback for when no transition runs, such as with reduced motion.
-const LEAVE_MS = motionMs("leavingSmall") + 100;
+// The fallback for when no transition ends waits this long past the exit.
+const LEAVE_SLACK_MS = 100;
 // A pull past this share of the note's height, or a flick, sends it away. A
 // flick is quick and travels at least a little, so a tap that slips stays.
 const SWIPE_SHARE = 0.4;
@@ -65,6 +65,10 @@ export function useComposerNotice() {
   const shown = useRef(false);
   // A note asked for while another is up waits for it to slide down.
   const pending = useRef<Notice | undefined>(undefined);
+  const phaseNow = useRef(phase);
+  useEffect(() => {
+    phaseNow.current = phase;
+  }, [phase]);
   const pull = useRef<{ id: number; y: number; at: number; height: number }>(
     undefined,
   );
@@ -126,7 +130,7 @@ export function useComposerNotice() {
 
   useEffect(() => {
     if (phase !== "leaving") return;
-    const timer = setTimeout(finish, LEAVE_MS);
+    const timer = setTimeout(finish, motionMs("leavingSmall") + LEAVE_SLACK_MS);
     return () => clearTimeout(timer);
   }, [phase, finish]);
 
@@ -134,20 +138,26 @@ export function useComposerNotice() {
     if (result !== "none") return;
     setHeld(false);
     setResult("pending");
+    // Still the note on screen, and not on its way out.
+    const current = () =>
+      shown.current &&
+      next.current === note.key &&
+      phaseNow.current !== "leaving";
     Promise.resolve()
       .then(() => action.onClick())
       .then(
         () => {
-          if (shown.current && next.current === note.key) setResult("done");
+          if (current()) setResult("done");
         },
         (error: unknown) => {
-          if (!shown.current || next.current !== note.key) return;
-          setNotice({
-            ...note,
-            title: action.failed(error),
-            tone: "error",
-            action: undefined,
-          });
+          const title = action.failed(error);
+          // A failure is never dropped: once this note has gone or is going,
+          // it comes back as a note of its own.
+          if (!current()) {
+            show(title, "error");
+            return;
+          }
+          setNotice({ ...note, title, tone: "error", action: undefined });
           setResult("none");
         },
       );

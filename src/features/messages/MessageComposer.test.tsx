@@ -170,6 +170,22 @@ vi.mock(
   () => import("./solo-model-picks-storage-testing"),
 );
 
+// Removing an added agent waits on the relay; tests hold and release it.
+const undo = vi.hoisted(() => ({
+  calls: [] as unknown[][],
+  settle: (): void => undefined,
+}));
+vi.mock("./agent-add-undo", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent-add-undo")>()),
+  undoAgentAdd: vi.fn(
+    (...args: unknown[]) =>
+      new Promise<void>((resolve) => {
+        undo.calls.push(args);
+        undo.settle = resolve;
+      }),
+  ),
+}));
+
 composerDOMFixture();
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -9633,6 +9649,43 @@ for (const threadRootId of [undefined, "f".repeat(64)])
     expect(send).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
     expect(send.mock.calls[0]?.[threadRootId ? 3 : 2]).toEqual([first.pubkey]);
+    // The note behind the composer offers Remove, which shows its result in
+    // its own button only once the relay confirms, then leaves 3 seconds on.
+    const note = screen.getByRole("status", { name: "Send updates" });
+    await waitFor(() =>
+      expect(note.querySelector("[data-phase]")).toHaveAttribute(
+        "data-phase",
+        "open",
+      ),
+    );
+    expect(note).toHaveTextContent(/^Added Honey to /);
+    undo.calls.length = 0;
+    fireEvent.click(within(note).getByRole("button", { name: "Remove" }));
+    await act(async () => {});
+    expect(undo.calls.map((call) => call.slice(2, 4))).toEqual([
+      ["channel", first.pubkey],
+    ]);
+    expect(within(note).queryByRole("button", { name: "Removed" })).toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => undo.settle());
+      expect(
+        within(note).getByRole("button", { name: "Removed" }),
+      ).toBeVisible();
+      expect(note).toHaveTextContent(/^Added Honey to /);
+      act(() => vi.advanceTimersByTime(2999));
+      expect(note.querySelector("[data-phase]")).toHaveAttribute(
+        "data-phase",
+        "open",
+      );
+      act(() => vi.advanceTimersByTime(1));
+      expect(note.querySelector("[data-phase]")).toHaveAttribute(
+        "data-phase",
+        "leaving",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
     // Native evidence now shares the ordinary remember-agent classification.
     // The follow-up stays in memory under the draft's own name; the started
     // thread seeds the agent under its current known name: with no profile,

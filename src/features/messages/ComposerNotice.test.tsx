@@ -67,3 +67,29 @@ it("leaves on Escape", async () => {
     ).not.toBeInTheDocument(),
   );
 });
+
+it("still reports a failure after the note has gone", async () => {
+  render(<Harness />);
+  let refuse: (reason: unknown) => void = () => {};
+  added(
+    () =>
+      new Promise((_, reject) => {
+        refuse = reject;
+      }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  // A newer note takes its place while the removal is still running.
+  act(() => show("Added Ivy to #design", "success"));
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Added Ivy to #design",
+    ),
+  );
+  await act(async () => refuse("Offline."));
+  // It waits its turn behind the newer note, then says what went wrong.
+  const note = screen.getByText("Added Ivy to #design");
+  fireEvent.keyDown(note, { key: "Escape" });
+  expect(
+    await screen.findByText("Couldn't remove Scout. Offline."),
+  ).toBeInTheDocument();
+});
