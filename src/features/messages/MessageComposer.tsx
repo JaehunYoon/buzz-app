@@ -2541,7 +2541,15 @@ function Composer({
       const body = editing.startDraft({
         id,
         content: entry.text,
-        saveDraft: (text) => lease.save(text, gateEdit),
+        // With no gate to ask (none registered, or a forward), the edit is
+        // saved as it is: a hand-off mark first would only be a larger write.
+        saveDraft: (text) =>
+          lease.save(
+            text,
+            !message.forward && extensions?.sendGates?.snapshot().length
+              ? gateEdit
+              : undefined,
+          ),
         cancelDraft: lease.cancel,
       });
       const next = mentionDraft(body);

@@ -17323,6 +17323,97 @@ it.each([
   },
 );
 
+it("saves a shorter queued edit when storage is full and no send gate is registered", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const h = mount({}, undefined, "viewer");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        name: "Honey",
+        channelType: "dm",
+        members: ["viewer", first.pubkey],
+      },
+    ],
+  };
+  const real = h.session.agentChoices;
+  const choice = { ...first, managed: true };
+  const choices = {
+    ...real.snapshot(),
+    complete: true,
+    identities: [choice],
+    selectable: [choice],
+  };
+  const working = {
+    agent: first.pubkey,
+    channelId: "channel",
+    messageId: "previous",
+    state: "working",
+    scope: "scope",
+    threadRootId: "",
+    startedAt: 1,
+  };
+  Object.assign(h.session, {
+    viewer: "viewer",
+    channels: { ...h.session.channels, list: () => list },
+    channelWrites: { refreshMembership: async () => list.channels[0] },
+    agentChoices: { ...real, snapshot: () => choices },
+    agentActivity: {
+      activate: () => () => {},
+      subscribe: () => () => {},
+      snapshot: () => ({
+        status: "listening",
+        records: [],
+        turns: [],
+        typing: [],
+        local: [working],
+      }),
+    },
+  });
+  act(() =>
+    h.commands().insertText("A longer first message that fills the space"),
+  );
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveProperty("readOnly", false),
+  );
+  const queue = followUpQueue(h.session);
+  const id = queue.snapshot()[0]?.id;
+  if (!id) throw new Error("The message was not queued.");
+  const rowKey = `buzz-view.v1:${JSON.stringify(["scope", `follow-up:${id}`])}`;
+  const original = localStorage.getItem(rowKey);
+  if (!original) throw new Error("The queued row was not saved.");
+  await h.user.click(
+    screen.getByRole("button", { name: "Edit queued message" }),
+  );
+  const input = h.input();
+  act(() => {
+    input.setSelectionRange(0, input.value.length);
+    h.commands().insertText("Short");
+  });
+  // Storage is full: the row can't grow, but a smaller row still fits.
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key === rowKey && value.length > original.length)
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+  try {
+    await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(queue.snapshot().map((row) => row.text)).toEqual(["Short"]),
+    );
+  } finally {
+    full.mockRestore();
+  }
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
 it("hands a held edit off once if deleting its queued row fails", async () => {
   localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
   const h = mount({}, undefined, "viewer");
