@@ -4,6 +4,8 @@ import type { RelaySession } from "../relay/session";
 import type { Listening, Speech } from "../speech/service";
 
 const sampleRate = 48_000;
+// Listening.stop() gives the provider one second to deliver the last transcript.
+const renewalLeadMs = 2_000;
 
 export function startHostedHuddleTranscript(
   speech: Speech,
@@ -27,6 +29,8 @@ export function startHostedHuddleTranscript(
   let connection: Listening | undefined;
   let healthy = true;
   let ready = false;
+  let renewing = false;
+  let finished = false;
   let stopping: (() => void) | undefined;
   const writes = new Set<Promise<void>>();
   let renewal: ReturnType<typeof setTimeout> | undefined;
@@ -43,13 +47,13 @@ export function startHostedHuddleTranscript(
     if (!signal.aborted) report(error);
   };
   const start = () => {
-    if (signal.aborted || !active() || !healthy || stopping) return;
+    if (signal.aborted || !active() || !healthy || finished) return;
     const utterances = new Map<
       string,
       ReturnType<typeof streamVoiceTranscript>
     >();
     let expiresAt: number | undefined;
-    let renewing = false;
+    renewing = false;
     inputTrack.enabled = false;
     voiced = silence = duration = 0;
     connection = speech.listen({
@@ -58,13 +62,17 @@ export function startHostedHuddleTranscript(
       onText() {},
       onEnd() {},
       onCallLimit(maxSeconds) {
-        expiresAt = Date.now() + maxSeconds * 1000;
-        renewal = setTimeout(() => {
-          if (!active() || signal.aborted) return;
-          renewing = true;
-          ready = inputTrack.enabled = false;
-          connection?.stop();
-        }, maxSeconds * 1000);
+        const limit = maxSeconds * 1000;
+        expiresAt = Date.now() + limit;
+        renewal = setTimeout(
+          () => {
+            if (!active() || signal.aborted) return;
+            renewing = true;
+            ready = inputTrack.enabled = false;
+            connection?.stop();
+          },
+          limit - Math.min(renewalLeadMs, limit / 2),
+        );
       },
       continuous: {
         track: inputTrack,
@@ -138,10 +146,12 @@ export function startHostedHuddleTranscript(
         ready = inputTrack.enabled = healthy && state === "listening";
         if (state !== "idle") return;
         clearTimeout(renewal);
+        const expected =
+          renewing || (expiresAt && Date.now() >= expiresAt - renewalLeadMs);
+        renewing = false;
         if (stopping) return stopping();
         if (!healthy || signal.aborted) return;
-        if (renewing || (expiresAt && Date.now() >= expiresAt - 2000))
-          queueMicrotask(start);
+        if (expected) queueMicrotask(start);
         else fail("The hosted transcription connection closed early.");
       },
     });
@@ -179,12 +189,13 @@ export function startHostedHuddleTranscript(
     },
     flush,
     async finish() {
+      finished = true;
       clearTimeout(renewal);
-      if (ready && connection) {
+      if ((ready || renewing) && connection) {
         await new Promise<void>((resolve) => {
           stopping = resolve;
           inputTrack.enabled = false;
-          connection?.stop();
+          if (!renewing) connection?.stop();
         });
       } else connection?.cancel();
       await Promise.all(writes);
