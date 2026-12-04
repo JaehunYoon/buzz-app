@@ -218,7 +218,7 @@ test("in a private channel, Enter twice sends outside people as references, and 
   await expect(outside).toHaveCount(0);
 });
 
-test("the viewer's own agent joins on send with a Remove toast, and is notified", async ({
+test("the viewer's own agent joins on send with a Remove note, and is notified", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/mentions.html?nonmember-admission&add");
@@ -241,11 +241,46 @@ test("the viewer's own agent joins on send with a Remove toast, and is notified"
       { kind: 9000, p: [agent], mention: [] },
       { kind: 9, p: [agent], mention: [] },
     ]);
-  // No prompt, only the toast. A private channel's name shows without a
+  // No prompt, only a note behind the composer. A private channel's name shows without a
   // hash, as the sidebar shows it.
-  const toast = page.getByRole("dialog");
-  await expect(toast).toHaveAccessibleName("Added Scout to General");
-  await expect(toast.getByRole("button", { name: "Remove" })).toBeVisible();
+  const notice = page.getByRole("status").filter({
+    hasText: "Added Scout to General",
+  });
+  await expect(notice.getByText("Added Scout to General")).toBeVisible();
+  await expect(notice.getByRole("button", { name: "Remove" })).toBeVisible();
+});
+
+test("the agent note springs back from a short pull and leaves on a long one", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/mentions.html?nonmember-admission&add");
+  const input = page.getByRole("textbox", { name: "Message General" });
+  await pick(page, input, "Sco", "Scout");
+  await input.pressSequentially("draft the checklist");
+  await input.press("Enter");
+  const note = page.locator("[data-composer-notice]");
+  await expect(note).toHaveAttribute("data-phase", "open");
+  const settled = () =>
+    note.evaluate((el) =>
+      Promise.all(el.getAnimations().map((animation) => animation.finished)),
+    );
+  await settled();
+  const box = await note.boundingBox();
+  if (!box) throw new Error("The note has no box");
+  const x = box.x + box.width / 4;
+  const y = box.y + box.height / 4;
+  // A short pull and release: it settles back.
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 4, { steps: 4 });
+  await page.mouse.up();
+  await expect(note).toHaveAttribute("data-phase", "open");
+  await expect.poll(async () => (await note.boundingBox())?.y).toBe(box.y);
+  // A long pull: it slides away.
+  await page.mouse.down();
+  await page.mouse.move(x, y + box.height, { steps: 8 });
+  await page.mouse.up();
+  await expect(note).toHaveCount(0);
 });
 
 // Nobody can be added to a DM, so there is no choice to ask about.

@@ -424,7 +424,7 @@ must never add anyone.
 
 | Outside key | Shown before sending | On send |
 | --- | --- | --- |
-| The viewer's own agent, picked in this draft, when the viewer can add members and the toast can offer **Remove** | Nothing; its chip looks like any mention | Add it. Wait until the relay confirms membership. Then send with it as a recipient. Once the message is out, show "Added *name* to *channel*" with Remove. |
+| The viewer's own agent, picked in this draft, when the viewer can add members and the composer's note can offer **Remove** | Nothing; its chip looks like any mention | Add it. Wait until the relay confirms membership. Then send with it as a recipient. Once the message is out, show "Added *name* to *channel*" with Remove. |
 | Anyone else, including the viewer's own agent from a prefilled follow-up, a seeded draft or a plugin, when the viewer can add members | A muted chip and a row above the composer: "*name* isn't in this channel and won't be notified", with an **Add** switch, off | Off: a reference. Nobody is added or notified. On: add them, wait until the relay confirms membership, then send with them as recipients. |
 | Anyone, without add-member permission | A muted chip and the same row without a switch. A single note says "You can't add people to this channel." | A reference. |
 
@@ -452,9 +452,11 @@ agent is never added back by pressing Enter. A composer without the owner's
 member roles, such as a detached huddle composer, cannot offer **Remove**, so its
 own agents take the switch too.
 
-The toast offers **Remove** after sending, and only for an agent this send
-added. An agent someone else added in the meantime gets no toast. **Remove**
-takes the agent out of the channel and stops its turn on that message through
+The note behind the composer offers **Remove** after sending, and only for an
+agent this send added. An agent someone else added in the meantime gets no
+note. Once the removal confirms, the button itself reads "Removed" and the note
+leaves 3 seconds later; a failure replaces the note's words. **Remove** takes
+the agent out of the channel and stops its turn on that message through
 the same controls as Stop, local or hosted. For a short while afterward,
 a turn that starts late because the mention was still on its way is stopped
 too. If the removal doesn't confirm, the agent stays and nothing more is
@@ -462,7 +464,7 @@ stopped. The agent may already have read the channel by then.
 
 If an addition fails, or the draft or its attachments change while additions
 run, the client MUST stop, keep the draft and its switches, and show the error.
-Agents already added stay added and get their toast. Member recipients in the
+Agents already added stay added and get their note. Member recipients in the
 same message are notified as usual.
 
 A sent message marks each key named only by a reference, so readers can tell

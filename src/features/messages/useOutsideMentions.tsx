@@ -23,7 +23,7 @@ import type { RelaySession } from "../relay/session";
 import { useListedChannel } from "../relay/listed-channel";
 import { AgentsContext } from "../agents/react";
 import { Switch } from "../../shared/design-system/ui/Switch";
-import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import type { ComposerNotify } from "./ComposerNotice";
 import { BellSlashIcon, UsersPlusIcon } from "../../shared/design-system/icons";
 import styles from "./OutsideMentions.module.css";
 
@@ -65,7 +65,7 @@ function undoSession(session: ComposerSession) {
 }
 
 /** An own agent joins without a switch only when the sender picked it in this
- * draft, and only where its toast can offer Remove. A prefilled follow-up, a
+ * draft, and only where its note can offer Remove. A prefilled follow-up, a
  * seeded or restored draft and a plugin's mention don't pick it. */
 function joinsOnSend(
   person: MentionRecipient,
@@ -87,7 +87,7 @@ export type OutsideDecision = {
 
 /**
  * Outside-channel mentions, decided in the draft (mentions spec §7). The
- * viewer's own agents here join on send and get a toast with a Remove action.
+ * viewer's own agents here join on send and get a note with a Remove action.
  * Everyone else outside the channel is a reference unless the sender switched
  * them on in the strip above the composer; Enter never changes a switch.
  */
@@ -98,6 +98,7 @@ export function useOutsideMentions({
   recipients,
   sending,
   focusComposer,
+  confirm,
 }: {
   session: ComposerSession;
   channelId: string;
@@ -106,10 +107,12 @@ export function useOutsideMentions({
   /** A send is preparing: the switches it read are fixed until it ends. */
   sending: boolean;
   focusComposer(): void;
+  /** Where add and remove confirmations show: the composer's note. */
+  confirm: ComposerNotify;
 }) {
   const agents = useContext(AgentsContext);
   const fixed = useContext(FixedDirectMessage);
-  const notify = useToastNotification();
+  const notify = confirm;
   const members = useListedChannel(session.channels, channelId, (channel) =>
     decides(channel) ? channel?.members : undefined,
   );
@@ -212,23 +215,18 @@ export function useOutsideMentions({
         relay
           ? {
               label: "Remove",
+              done: "Removed",
               timeout: UNDO_MS,
-              onClick: () => {
+              onClick: () =>
                 undoAgentAdd(
                   relay,
                   agents ?? undefined,
                   channelId,
                   agent.pubkey,
                   sent,
-                ).then(
-                  () => notify(`Removed ${agent.name} from ${where}`, "info"),
-                  (error: unknown) =>
-                    notify(
-                      `Couldn't remove ${agent.name}. ${message(error)}`,
-                      "error",
-                    ),
-                );
-              },
+                ),
+              failed: (error) =>
+                `Couldn't remove ${agent.name}. ${message(error)}`,
             }
           : undefined,
       );
@@ -303,7 +301,7 @@ export function useOutsideMentions({
     if (!join.length) return { references, announce() {}, release() {} };
     changed();
     // Remove applies only to agents this send added: an agent someone else
-    // added meanwhile is already a member and gets no toast.
+    // added meanwhile is already a member and gets no note.
     const roster = agentsJoining.length
       ? (await session.channelWrites.refreshMembership(channelId)).members
       : undefined;

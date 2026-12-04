@@ -896,7 +896,8 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 }
 /* The outside-mentions strip fills the dock too, so it lines up with the
    composer under it. */
-.composerDock > [data-outside-mentions] {
+.composerDock > [data-outside-mentions],
+.composerDock > [data-composer-notice-anchor] {
   width: auto;
   margin-inline: 0;
 }

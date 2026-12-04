@@ -1,0 +1,66 @@
+/* A zero-height line on the composer's top edge, on the composer's measure.
+   It comes before the composer, so the composer paints over it. */
+.anchor {
+  composes: composerMeasure from "./ComposerMeasure.module.css";
+  position: relative;
+  flex: none;
+  height: 0;
+  margin-inline: auto;
+}
+
+/* How far the note tucks under the composer's top edge. */
+.live {
+  --notice-tuck: var(--space-4);
+}
+
+/* One quiet line, a little narrower than the composer, as a card stacked
+   behind it. The tucked part is padding, so the text sits in view. */
+.notice {
+  position: absolute;
+  inset-inline: var(--space-3);
+  bottom: calc(-1 * var(--notice-tuck));
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  min-height: calc(var(--space-8) + var(--notice-tuck));
+  padding: var(--space-1) var(--space-1)
+    calc(var(--space-1) + var(--notice-tuck)) var(--space-4);
+  border: 1px solid var(--border-standard);
+  border-bottom: 0;
+  border-radius: var(--radius-container) var(--radius-container) 0 0;
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  transform: translateY(0);
+  transition: transform var(--motion-edge-small);
+  /* It can be dragged down to send it away. */
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.notice[data-dragging] {
+  cursor: grabbing;
+  transition: none;
+}
+
+.notice[data-phase="entering"],
+.notice[data-phase="leaving"] {
+  transform: translateY(100%);
+}
+
+.notice[data-phase="leaving"] {
+  transition: transform var(--motion-leaving-small);
+}
+
+.notice[data-tone="error"] {
+  color: var(--text-danger);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
