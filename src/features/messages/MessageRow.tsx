@@ -54,7 +54,11 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { ReplySummary } from "./ReplySummary";
 import { usePresenceStatus } from "../presence/react";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
-import { useMessageDensity } from "../../shared/theme/message-density";
+import {
+  MESSAGE_AVATAR,
+  useMessageAvatarSize,
+  useMessageDensity,
+} from "../../shared/theme/message-density";
 import { useLocalDay } from "../../shared/use-local-day";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -201,7 +205,11 @@ export type MessageRowProps = {
   quickControls?: ReactNode;
   overflowItems?: ReactNode;
   layout?: "timeline" | "thread" | "continuation";
+  /** A nested reply: the small avatar in bubbles, the chosen size in a flat list. */
   compactAvatar?: boolean;
+  /** The small avatar in every density, for rows beside other content such
+   * as media comments. */
+  smallAvatar?: boolean;
   viewer?: string | undefined;
   stackPrevious?: boolean;
   stackNext?: boolean;
@@ -328,6 +336,7 @@ function MessageRowContent({
   participantProfiles,
   layout = "timeline",
   compactAvatar = false,
+  smallAvatar = false,
   viewer = session?.viewer,
   stackPrevious = layout === "continuation",
   stackNext = false,
@@ -347,6 +356,7 @@ function MessageRowContent({
   const [avatarFocused, setAvatarFocused] = useState(false);
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
   const flat = useMessageDensity() === "compact";
+  const pictureSize = useMessageAvatarSize();
   const resolveName = useChannelIdentityNames(references, row.channelId);
   const directory = useReferenceDirectory(references, participantProfiles);
   const reactions = row.reactions;
@@ -1004,7 +1014,10 @@ function MessageRowContent({
         />
       </LinkDismissalScope>
     ));
-  const avatarSize = compactAvatar && !flat ? "small" : "default";
+  // Nested thread replies keep a smaller avatar; every other row follows the
+  // profile picture size from Appearance.
+  const nestedAvatar = smallAvatar || (compactAvatar && !flat);
+  const avatarSize = nestedAvatar ? "small" : MESSAGE_AVATAR[pictureSize];
   const authorName = (
     <>
       {/* Inside the name, so the byline keeps the text baseline. */}
@@ -1039,7 +1052,13 @@ function MessageRowContent({
       onFocusChange={setAvatarFocused}
       trigger={
         <IconButton
-          size="sm"
+          size={
+            avatarSize === "xlarge"
+              ? "lg"
+              : avatarSize === "large"
+                ? "md"
+                : "sm"
+          }
           shape="round"
           aria-label={`View ${name} profile`}
           aria-describedby={presence !== "unknown" ? presenceId : undefined}
@@ -1475,6 +1494,7 @@ function MessageRowContent({
         data-thread-open={threadOpen || undefined}
         data-layout={layout}
         data-full-width={fullWidth || undefined}
+        data-nested-avatar={nestedAvatar || undefined}
         data-stack-previous={stackPrevious || undefined}
         data-stack-next={stackNext || undefined}
         data-viewer-message={

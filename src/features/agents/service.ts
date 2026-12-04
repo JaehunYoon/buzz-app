@@ -480,8 +480,6 @@ export type AgentViewProps<Config = unknown> = {
   settingsHost?: AgentSettingsHost;
   /** Optional presentation split for providers that declare splitSettings. */
   settingsSection?: "identity" | "runtime";
-  /** Host management rows, shown before provider diagnostics. */
-  settingsContent?: ReactNode;
 };
 /** What a type's part of the New agent dialog receives: the new agent's
  * starting config, from `defaults`, to fill in. The app owns its key, name and
@@ -656,6 +654,8 @@ export type UsageObservation = Readonly<{
 export type SessionUsage = Readonly<{
   /** The harness's own session id, opaque to others. */
   id: string;
+  /** The gateway/launcher session id saved beside this harness session, when present. */
+  launcherSessionId?: string;
   /** Equal for two reads that saw the same usage. Opaque and unordered: it
    * says whether a snapshot changed, not which is newer. */
   revision: string;

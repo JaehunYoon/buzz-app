@@ -1433,6 +1433,7 @@ function Composer({
 
   const caret = useRef<number | undefined>(undefined);
   const input = useRef<ComposerInputElement>(null);
+  const typedThroughRelease = useRef(false);
   // Typing continues across a release, which remounts this composer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: A hold and its release each mount their own composer.
   useLayoutEffect(() => {
@@ -1442,7 +1443,13 @@ function Composer({
     // Focus that moved on while the target loaded stays where it went.
     const resting =
       !document.activeElement || document.activeElement === document.body;
-    if (typingThroughRelease.delete(key) && editor && resting) {
+    const carried = typingThroughRelease.delete(key) && resting;
+    // Effect replay recreates the editor at its start; the focused editor
+    // keeps this release's caret after the draft.
+    const replayed =
+      typedThroughRelease.current && !!editor?.contains(document.activeElement);
+    if (editor && (carried || replayed)) {
+      typedThroughRelease.current = true;
       editor.focus();
       editor.setSelectionRange(editor.value.length, editor.value.length);
     }

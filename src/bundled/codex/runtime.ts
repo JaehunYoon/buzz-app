@@ -100,7 +100,9 @@ import type {
   SessionPlace,
   SessionControlAction,
   SessionState,
+  SessionUsage,
 } from "../../features/agents/service";
+import { withLauncherSessionIds } from "../../features/agents/session-usage";
 import type { Context } from "../../buzz-mcp/client";
 import {
   type AddedTool,
@@ -150,6 +152,7 @@ import { findConversation } from "./transcript";
 import {
   bindSession,
   inferenceBundle,
+  parseBinding,
   type Checked,
   type GatewayBinding,
   type TurnContext,
@@ -2072,6 +2075,16 @@ export class CodexRuntime {
   /** What each of the agent's threads started with. */
   prompts(agent: AgentKey) {
     return sessionPrompts(this.storage, "codex", agent);
+  }
+  /** `sessions` with each one's saved gateway launcher session id, when
+   * present. */
+  withLauncherSessionIds(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    const ids = new Map<string, string>();
+    for (const saved of Object.values(this.localBindings(agent))) {
+      const binding = parseBinding(saved.gateway);
+      if (binding) ids.set(saved.threadId, binding.client_session_id);
+    }
+    return withLauncherSessionIds(sessions, ids);
   }
   private storageKey(
     scope: string,

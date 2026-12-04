@@ -401,7 +401,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
         usage: async (agent, { since, signal }) => {
           if (await ctx.agents.inspectExecution(agent.key))
             throw new Error("Usage is unavailable for remote Codex agents.");
-          return readUsage({ spawn, readFile }, agent, since, signal);
+          return runtime.withLauncherSessionIds(
+            agent.key,
+            await readUsage({ spawn, readFile }, agent, since, signal),
+          );
         },
       }),
     provider: {

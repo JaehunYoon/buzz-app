@@ -13,6 +13,8 @@ export type {
   HostResponse,
   HostByteRequest,
   HostByteResponse,
+  HostBytePostRequest,
+  HostBytePostResponse,
   HostSavedBytes,
   HostMcpServer,
   McpHandler,

@@ -225,6 +225,24 @@ it("reads every page of the conversations used since `since`, newest first", asy
   expect(sessions[0]?.revision).toMatch(/^[0-9a-f]{64}$/);
 });
 
+it("includes launcherSessionId on SessionUsage only when present on the place", () => {
+  const launcherId = "11111111-1111-4111-8111-111111111111";
+  const withId = conversationUsage([record(1, "hi"), answer(2, usage(0.1))], {
+    conversation: 2,
+    channelId: "chan",
+    launcherSessionId: launcherId,
+  });
+  const withoutId = conversationUsage(
+    [record(1, "hi"), answer(2, usage(0.1))],
+    {
+      conversation: 2,
+      channelId: "chan",
+    },
+  );
+  expect(withId?.launcherSessionId).toBe(launcherId);
+  expect(withoutId).not.toHaveProperty("launcherSessionId");
+});
+
 it("keeps a community usage origin when Activity moves to another source", () => {
   const first = record(1, "first");
   const shared = {

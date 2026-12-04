@@ -57,6 +57,7 @@ import { channelQuery } from "../../bundled/channels/channel-query";
 import type { ComposerCompletion } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
 import type { SoloRegionSource } from "../channel-navigation/solo-navigation-contract";
+import { MENTION_END_KEYS } from "../messages/mention-draft";
 
 vi.mock(
   "../messages/solo-model-picks-storage",
@@ -3831,6 +3832,7 @@ function soloDraftWithInventory(
       id: "typeahead",
       key: "buzz.mentions/typeahead",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),

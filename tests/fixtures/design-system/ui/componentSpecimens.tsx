@@ -81,6 +81,10 @@ import { KeyboardShortcut } from "../../../../src/shared/design-system/ui/Keyboa
 import { CountBadge } from "../../../../src/shared/design-system/ui/CountBadge";
 import { Badge } from "../../../../src/shared/design-system/ui/Badge";
 import { Switch } from "../../../../src/shared/design-system/ui/Switch";
+import {
+  Slider,
+  type SliderOption,
+} from "../../../../src/shared/design-system/ui/Slider";
 import { PreferenceRow } from "../../../../src/shared/design-system/ui/PreferenceRow";
 import { Select } from "../../../../src/shared/design-system/ui/Select";
 import { SwitchPreferenceRow } from "../../../../src/shared/design-system/ui/SwitchPreferenceRow";
@@ -406,6 +410,14 @@ function AvatarSpecimen() {
       size="large"
     />
 
+
+    <Avatar
+      src={avatarUrl}
+      alt="Morgan Martin"
+      fallback="Morgan"
+      size="xlarge"
+    />
+
 </div>`}
       >
         <div className="component-specimen-row">
@@ -426,6 +438,14 @@ function AvatarSpecimen() {
               alt="Morgan Martin"
               fallback="Morgan"
               size="large"
+            />
+          </Specimen>
+          <Specimen prop='size="xlarge"'>
+            <Avatar
+              src={avatarUrl}
+              alt="Morgan Martin"
+              fallback="Morgan"
+              size="xlarge"
             />
           </Specimen>
         </div>
@@ -1928,6 +1948,77 @@ function InlineChipSpecimen() {
 const LONG_MODEL =
   "claude-sonnet-5-5-extended-context-thinking-preview-2026-10";
 
+type SliderSize = "small" | "medium" | "large";
+
+const SLIDER_SIZES: readonly SliderOption<SliderSize>[] = [
+  { value: "small", label: "Small" },
+  { value: "medium", label: "Medium" },
+  { value: "large", label: "Large" },
+];
+
+function SliderSpecimen() {
+  const [size, setSize] = useState<SliderSize>("medium");
+  return (
+    <SpecimenFrame
+      code={`<div className="divide-y divide-line">
+  <PreferenceRow
+    title="Profile picture size"
+    trailing={(labelProps) => (
+      <Slider
+        {...labelProps}
+        value={size}
+        options={[
+          { value: "small", label: "Small" },
+          { value: "medium", label: "Medium" },
+          { value: "large", label: "Large" },
+        ]}
+        onValueChange={setSize}
+      />
+    )}
+  />
+  <PreferenceRow
+    title="Unavailable size"
+    trailing={(labelProps) => (
+      <Slider
+        {...labelProps}
+        value="small"
+        options={SIZES}
+        disabled
+        onValueChange={() => {}}
+      />
+    )}
+  />
+</div>`}
+    >
+      <div className="divide-y divide-line">
+        <PreferenceRow
+          title="Profile picture size"
+          trailing={(labelProps) => (
+            <Slider<SliderSize>
+              {...labelProps}
+              value={size}
+              options={SLIDER_SIZES}
+              onValueChange={setSize}
+            />
+          )}
+        />
+        <PreferenceRow
+          title="Unavailable size"
+          trailing={(labelProps) => (
+            <Slider
+              {...labelProps}
+              value="small"
+              options={SLIDER_SIZES}
+              disabled
+              onValueChange={() => {}}
+            />
+          )}
+        />
+      </div>
+    </SpecimenFrame>
+  );
+}
+
 function SwitchSpecimen() {
   const [checked, setChecked] = useState(false);
   const [busyChecked, setBusyChecked] = useState(true);
@@ -2545,6 +2636,7 @@ export const COMPONENT_SPECIMENS: Record<string, () => ReactNode> = {
   select: SelectExamples,
   combobox: ComboboxExamples,
   switch: SwitchSpecimen,
+  slider: SliderSpecimen,
   "settings-group": () => (
     <div className="grid gap-8">
       <div>

@@ -525,13 +525,11 @@ it("splits its controls between Identity and Settings, each in one", () => {
         settingsHost={{
           typeControl: () => <button type="button">Type</button>,
         }}
-        settingsContent={<p>History</p>}
       />,
     );
     const names: string[] = controls
       .filter(([role, name]) => screen.queryByRole(role, { name }))
       .map(([, name]) => name);
-    if (screen.queryByText("History")) names.push("History");
     view.unmount();
     return names;
   };
@@ -545,7 +543,6 @@ it("splits its controls between Identity and Settings, each in one", () => {
     "Sessions",
     "Confirm command",
     "Check",
-    "History",
   ]);
 });
 

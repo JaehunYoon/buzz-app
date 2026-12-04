@@ -1596,6 +1596,10 @@
   --size-control-sm: 2rem;
   --size-control: 2.5rem;
   --size-control-lg: 3.25rem;
+  /* The avatar column beside messages. Appearance → Profile picture size
+     picks it through html[data-message-avatar-size]; nested replies and
+     media comments narrow it back to the small column. */
+  --size-message-avatar: var(--size-control-sm);
   --size-row: var(--size-control-sm);
   --size-navigator: 13.5rem;
   /* The grab area of a resize seam, deliberately wider than the gutter it sits
@@ -1663,6 +1667,13 @@
         accept only solid colours. See DESIGN.md.              */
   --rim-lit: #ffffff73;
   --rim-shade: #ffffff1f;
+}
+
+:root[data-message-avatar-size="medium"] {
+  --size-message-avatar: var(--size-control);
+}
+:root[data-message-avatar-size="large"] {
+  --size-message-avatar: var(--size-control-lg);
 }
 
 :root[data-color-mode="dark"],

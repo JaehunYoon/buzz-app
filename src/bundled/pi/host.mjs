@@ -2483,11 +2483,14 @@ export function serve({
     async places({ agent }) {
       const { harness } = await opening(agent);
       const places = (await harness.snapshot(Places, context)) ?? {};
+      const bindings =
+        (await harness.snapshot(GatewayRuns, context))?.places ?? {};
       return {
         places: Object.entries(places).map(([key, place]) => ({
           key,
           conversation: place.conversation,
           seen: place.seen,
+          ...(bindings[key] !== undefined ? { gateway: bindings[key] } : {}),
         })),
       };
     },
