@@ -4289,6 +4289,300 @@ describe("a Solo ask and the composer's send gates", () => {
     relay.resolve();
   });
 
+  it("saves a gate's ordinary message beside a Solo handle in the plugin's own storage before either reaches the Outbox, and later publishes the one and releases the other once each", async () => {
+    const QUESTION = "are we still on for Thursday?";
+    const ORDINARY = "Team notes: Thursday standup moved to 10:00";
+    /** The plugin's own record, one key Buzz never reads. Every operation
+     * reads it back from `store`, so a plugin built from the same record after
+     * a reload is the same plugin. `OutgoingMessage` is plain JSON, kept as
+     * Stable's `SendGate` doc says: "save it first, then publish it later with
+     * `publish`". */
+    const SAVED_WORK = "fixture.team-notes.saved-work";
+    type SavedWork = {
+      version: 1;
+      ordinary: OutgoingMessage[];
+      handles: string[];
+    };
+    const teamNotes = (store: Pick<Storage, "getItem" | "setItem">) => {
+      const read = (): SavedWork =>
+        JSON.parse(
+          store.getItem(SAVED_WORK) ??
+            JSON.stringify({ version: 1, ordinary: [], handles: [] }),
+        );
+      const write = (work: SavedWork) =>
+        store.setItem(SAVED_WORK, JSON.stringify(work));
+      return {
+        read,
+        gate: (): Contribution<SendGate> => ({
+          id: "g",
+          key: "t/g",
+          pluginId: "t",
+          revision: "1",
+          hold: (message) => {
+            const work = read();
+            write({ ...work, ordinary: [...work.ordinary, message] });
+            return true;
+          },
+          soloAsks: {
+            version: 1,
+            hold: (handoff) => {
+              const work = read();
+              write({ ...work, handles: [...work.handles, handoff.handle] });
+              return true;
+            },
+          },
+        }),
+        /** Publishes each saved ordinary message through the plugin API
+         * (`Conversation.publish`), and forgets it once it has an id. */
+        publishSaved: async (
+          conversation: Pick<ConversationService, "publish">,
+          session: RelaySession,
+        ) => {
+          const ids: string[] = [];
+          for (const message of read().ordinary) {
+            ids.push(await conversation.publish(session, message));
+            const work = read();
+            write({
+              ...work,
+              ordinary: work.ordinary.filter(
+                (saved) => JSON.stringify(saved) !== JSON.stringify(message),
+              ),
+            });
+          }
+          return ids;
+        },
+      };
+    };
+    const plugin = teamNotes(localStorage);
+    const w = await mountViewingOnlyHoney({
+      savedOutbox: true,
+      pluginName: named,
+      gates: [plugin.gate()],
+    });
+    const session = w.h.owner.session;
+    const outbox = () => session.outbox?.snapshot() ?? [];
+    const sent = (kind: number) =>
+      w.h.publish.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === kind);
+    // An ordinary message in the channel: the gate keeps it.
+    await userEvent.type(w.h.input(), ORDINARY);
+    fireEvent.click(w.h.send());
+    await waitFor(() => expect(plugin.read().ordinary).toHaveLength(1));
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    // A Solo ask: the gate keeps its handle, in the same record.
+    await w.ask(QUESTION);
+    await waitFor(() => expect(plugin.read().handles).toHaveLength(1));
+    await waitFor(() => expect(created(w)).toBe(1));
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    await act(async () => {});
+    const saved = plugin.read();
+    const [handle] = saved.handles as [string];
+    expect(handle).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    // The plugin's record is exactly the gate's own: the ordinary message, and
+    // the handle beside it. Nothing else of the ask.
+    expect(Object.keys(saved)).toEqual(["version", "ordinary", "handles"]);
+    expect(saved.ordinary).toHaveLength(1);
+    const message = saved.ordinary[0] as OutgoingMessage;
+    expect(message).toMatchObject({ channelId: "channel", text: ORDINARY });
+    // Only fields of Stable's `OutgoingMessage` (v1.0.11 outgoing-message.ts),
+    // so a Stable plugin can hand it back to `publish` as it is.
+    const STABLE_FIELDS = [
+      "channelId",
+      "threadRootId",
+      "parentId",
+      "text",
+      "recipients",
+      "references",
+      "attachments",
+      "picks",
+      "mediaTarget",
+      "tokens",
+    ];
+    for (const field of Object.keys(message))
+      expect(STABLE_FIELDS).toContain(field);
+    // Neither reached the Outbox, and nothing was signed or sent for either:
+    // the one row is the Solo chat's creation, already delivered.
+    expect(outbox().map((item) => item.event.kind)).toEqual([9007]);
+    expect(JSON.stringify(outbox())).not.toContain("are we still on for");
+    expect(JSON.stringify(outbox())).not.toContain("Thursday standup");
+    expect(sent(9)).toEqual([]);
+    expect(w.h.sign.mock.calls.filter(([event]) => event.kind === 9)).toEqual(
+      [],
+    );
+    // The question is in exactly one place on this device: the kept list. The
+    // ordinary message is in exactly one place too: the plugin's record.
+    const holders = (needle: string) => {
+      const keys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) ?? "";
+        if (localStorage.getItem(key)?.includes(needle)) keys.push(key);
+      }
+      return keys;
+    };
+    const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+    const handleKey = `buzz-view.v1:${JSON.stringify([w.h.scope, `solo-ask-handle:${handle}`])}`;
+    expect(holders("are we still on for")).toEqual([keptList]);
+    expect(holders("Thursday standup")).toEqual([SAVED_WORK]);
+    expect(JSON.parse(localStorage.getItem(handleKey) ?? "null")).toEqual({
+      draftKey: "draft:channel",
+      item: expect.any(String),
+    });
+    expect(stableLoadFollowUps(w.h.scope)).toEqual([]);
+    const keptBefore = localStorage.getItem(keptList) as string;
+    const kept = JSON.parse(keptBefore);
+    expect(kept).toHaveLength(1);
+    expect(kept[0].held.handle).toBe(handle);
+    expect(kept[0].held.transfer).toBeUndefined();
+    // An older Buzz restores the Outbox as it is: one row, the chat creation,
+    // as `unknown`, and nothing to send for either the message or the
+    // question. (Retry on that row would only publish the same create again.)
+    const rows = outbox();
+    const creation = rows.find((item) => item.event.kind === 9007);
+    expect(creation?.delivery).toBe("accepted");
+    expect(rows.map((item) => stableDecode(item).delivery)).toEqual([
+      "unknown",
+    ]);
+    const published = vi.fn(async () => {});
+    const restored = createOutbox(
+      session.viewer as string,
+      {
+        kinds: [9, 9007],
+        sign: async () => {
+          throw new Error("A restored row is not signed again.");
+        },
+        publish: published,
+      },
+      { load: () => structuredClone(outbox()), save() {} },
+    );
+    await restored.ready;
+    expect(
+      restored.outbox
+        .snapshot()
+        .map((item) => [item.event.kind, item.delivery]),
+    ).toEqual([[9007, "unknown"]]);
+    await act(async () => {});
+    expect(published).not.toHaveBeenCalled();
+    restored.dispose();
+    // A reload: the plugin is rebuilt from nothing but its saved record. A
+    // copy of that one key is all it is given.
+    const record = localStorage.getItem(SAVED_WORK) as string;
+    const copy = new Map([[SAVED_WORK, record]]);
+    const reopened = teamNotes({
+      getItem: (key) => copy.get(key) ?? null,
+      setItem: (key, value) => void copy.set(key, value),
+    });
+    expect(reopened.read()).toEqual(saved);
+    expect(JSON.stringify(reopened.read().ordinary[0])).toBe(
+      JSON.stringify(message),
+    );
+    // The persisted state before either is published, for loading into an
+    // older Buzz: written only when asked for, by
+    // `SOLO_ASK_FIXTURE2_OUT=<file> pnpm vitest run <this file>`.
+    const out = process.env.SOLO_ASK_FIXTURE2_OUT;
+    if (out) {
+      const storage: Record<string, string> = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) ?? "";
+        storage[key] = localStorage.getItem(key) ?? "";
+      }
+      const scope = w.h.scope;
+      writeFileSync(
+        out,
+        `${JSON.stringify(
+          {
+            testSigner: {
+              note: "Test-only secret key for the account below. Never used outside this fixture.",
+              secretKeyHex: bytesToHex(w.h.viewerKey.secret),
+              pubkey: w.h.viewerKey.pubkey,
+            },
+            ids: {
+              community: scope,
+              account: session.viewer,
+              chat: chatOf(w),
+              agent: w.honey.pubkey,
+              sourceChannel: "channel",
+              draftKey: "draft:channel",
+              plugin: "t",
+              handle,
+              handleIndexKey: handleKey,
+              keptQuestionsKey: keptList,
+              pluginStorageKey: SAVED_WORK,
+              creationEventId: creation?.event.id,
+              ordinaryEventId: null,
+              ordinaryText: ORDINARY,
+              questionText: QUESTION,
+              keptQuestionsSha256: createHash("sha256")
+                .update(keptBefore)
+                .digest("hex"),
+            },
+            localStorage: storage,
+            indexedDB: {
+              database: "buzz-outbox-v2",
+              version: 2,
+              stores: {
+                events: outbox().map((operation) => ({
+                  scope,
+                  id: operation.event.id,
+                  operation,
+                })),
+                partitions: [[scope, true]],
+              },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    }
+    // The reopened plugin publishes its ordinary message once, through the
+    // plugin API; a fresh event, signed now, since none existed before.
+    const root = new Context();
+    root.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: () => () => {},
+    });
+    onTestFinished(() => root.fiber.dispose());
+    const conversation = new ConversationService(root);
+    const ids = await reopened.publishSaved(conversation, session);
+    await waitFor(() => expect(sent(9)).toHaveLength(1));
+    expect(ids).toEqual([sent(9)[0]?.id]);
+    expect(sent(9)[0]?.content).toBe(ORDINARY);
+    expect(sent(9)[0]?.tags).toContainEqual(["h", "channel"]);
+    expect(JSON.parse(copy.get(SAVED_WORK) as string)).toEqual({
+      ...saved,
+      ordinary: [],
+    });
+    // The protected ask is untouched, byte for byte, and nothing was sent for it.
+    expect(questions(w)).toEqual([]);
+    expect(localStorage.getItem(keptList)).toBe(keptBefore);
+    // Its release reads the Solo chat from the relay again before it sends
+    // (and refuses when the chat is no longer private, as the tests above show).
+    const recheck = vi.fn(session.channelWrites.refreshMembership);
+    const watched = Object.create(session, {
+      channelWrites: {
+        value: { ...session.channelWrites, refreshMembership: recheck },
+      },
+    }) as RelaySession;
+    // It goes once, to the Solo chat, and a second release of the same handle
+    // sends nothing more.
+    const first = await releaseHeldAsk(
+      watched,
+      "t",
+      reopened.read().handles[0] as string,
+    );
+    expect(recheck).toHaveBeenCalledWith(chatOf(w), { metadata: true });
+    await waitFor(() => expect(questions(w)).toHaveLength(1));
+    expect(await releaseHeldAsk(session, "t", handle)).toBe(first);
+    await act(async () => {});
+    expect(questions(w)).toHaveLength(1);
+    expect(questions(w)[0]?.[0].content).toContain(QUESTION);
+    expect(questions(w)[0]?.[0].tags).toContainEqual(["h", chatOf(w)]);
+    expect(sent(9)).toHaveLength(2);
+  });
+
   it("takes a question back from the plugin when the person puts it back in the draft", async () => {
     const { w, release } = await takeAsk();
     fireEvent.click(
