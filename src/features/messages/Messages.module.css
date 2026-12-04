@@ -549,14 +549,6 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 .reactionGlyph .reactionPlaceholder {
   scale: calc(7 / 6);
 }
-.visuallyHidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-}
 .reactionPreviewContent {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
@@ -670,17 +662,6 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
   /* Reinforce the capsule on hover, keyboard focus, and while picking. */
   background: var(--reaction-surface, var(--affordance-reaction));
   color: var(--reaction-ink, var(--text-standard));
-}
-.attachment {
-  display: inline-block;
-  padding: var(--space-1h) var(--space-2);
-  margin: var(--space-1h) var(--space-1) 0 0;
-  border: 1px solid var(--border-standard);
-  border-radius: var(--radius-row);
-  color: var(--text-standard);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption--line-height);
-  letter-spacing: var(--text-caption--letter-spacing);
 }
 .attachmentImage {
   --media-preview-radius: 16px;
@@ -1383,12 +1364,6 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   .mentionRecipientRemove {
   opacity: 1;
 }
-.mediaAttachments {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
 .fileAttachment {
   text-align: start;
   display: inline-flex;
@@ -1598,29 +1573,11 @@ button.mediaPreview {
   object-fit: contain;
   background: var(--surface-inverse);
 }
-.mediaPlay,
 .mediaExpand {
   position: absolute;
   z-index: 2;
-}
-.mediaPlay {
-  inset: 50% auto auto 50%;
-  translate: -50% -50%;
-}
-.mediaExpand {
   top: 0.75rem;
   right: 0.75rem;
-}
-.mediaTime {
-  position: absolute;
-  left: var(--space-3);
-  bottom: var(--space-3);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-pill);
-  color: var(--text-inverse);
-  background: var(--surface-inverse);
-  font-size: var(--text-caption);
-  font-variant-numeric: tabular-nums;
 }
 .mediaTimeLink {
   display: flex;
@@ -1635,16 +1592,6 @@ button.mediaPreview {
     button {
     opacity: 0;
     pointer-events: none;
-  }
-  .mediaPreview[data-playing]:not(:hover):not(:has(:focus-visible)):not(
-      :has([aria-expanded="true"])
-    )
-    .mediaPlay,
-  .mediaPreview[data-playing]:not(:hover):not(:has(:focus-visible)):not(
-      :has([aria-expanded="true"])
-    )
-    .mediaTime {
-    opacity: 0;
   }
 }
 .mediaComposerAnchor {
@@ -1691,8 +1638,7 @@ button.mediaPreview {
 .mediaViewerHeading {
   width: 100%;
 }
-.mediaViewerImage,
-.mediaViewerVideo {
+.mediaViewerImage {
   min-height: 0;
   display: block;
   width: 100%;
@@ -1802,10 +1748,6 @@ button.mediaPreview {
 }
 .mediaReviewThread .message {
   padding-bottom: var(--space-4);
-}
-.mediaReviewThread .avatar {
-  width: 2rem;
-  height: 2rem;
 }
 .mediaReviewComposer {
   display: contents;
@@ -1939,8 +1881,7 @@ button.mediaPreview {
   align-items: center;
   gap: var(--space-1);
 }
-.imageReviewSwitcher > span,
-.imageReviewPercent {
+.imageReviewSwitcher > span {
   min-width: 2.8rem;
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
@@ -2023,29 +1964,6 @@ button.mediaPreview {
 }
 .message[data-viewer-message] .messagePayload > .edited {
   text-align: end;
-}
-/* The edit marker follows a short preview and stays visible beside a long one. */
-.audiencePreview:has(+ .edited) {
-  flex: 0 1 auto;
-}
-
-.mention {
-  display: inline;
-  padding: 0 var(--space-half);
-  border: 0;
-  border-radius: var(--radius-chip);
-  font: inherit;
-  line-height: inherit;
-  color: var(--text-standard);
-  background: var(--affordance-selected);
-  cursor: pointer;
-}
-.mention:hover {
-  text-decoration: underline;
-}
-.mention:focus-visible {
-  outline: 2px solid var(--border-focus);
-  outline-offset: 2px;
 }
 
 .membership {
@@ -2151,18 +2069,6 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
   font-size: var(--text-caption);
   line-height: var(--text-caption--line-height);
   letter-spacing: var(--text-caption--letter-spacing);
-  white-space: nowrap;
-}
-
-.typing {
-  color: var(--text-subtle);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption--line-height);
-  letter-spacing: var(--text-caption--letter-spacing);
-  height: 1lh;
-  flex-shrink: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -2845,10 +2751,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   grid-template-columns: 1.5rem minmax(0, 1fr);
   column-gap: var(--space-2);
 }
-.mediaReviewViewer .mediaReviewThread .avatar {
-  width: 1.5rem;
-  height: 1.5rem;
-}
 
 .mediaReviewViewer .threadNote {
   padding: var(--space-6) var(--space-3);
@@ -3028,8 +2930,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   stroke: var(--border-image);
   stroke-width: 1px;
 }
-.mediaViewerImage,
-.mediaViewerVideo {
+.mediaViewerImage {
   background: var(--bg-media-canvas);
 }
 
@@ -3375,9 +3276,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   max-width: 100%;
   margin-block: 0;
 }
-.messageAttachments .imageUnavailable {
-  border-radius: calc(var(--radius-panel) - var(--space-2));
-}
 
 .messageBubble[data-own] {
   --selection-fill: var(--surface-text-selection-own);
@@ -3439,16 +3337,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --message-icon-subtle: initial;
   --message-icon-success: initial;
   --message-icon-categorical-purple: initial;
-}
-
-.threadAvatar:nth-child(1) {
-  z-index: 3;
-}
-.threadAvatar:nth-child(2) {
-  z-index: 2;
-}
-.threadAvatar:nth-child(3) {
-  z-index: 1;
 }
 
 .message[data-layout="timeline"] {

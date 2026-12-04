@@ -135,6 +135,14 @@ test("a Viewing-only agent is asked in your Solo chat, which later asks from the
     /and who owns the checklist\?\s*\(Asked from #launch, where you can’t reply\.\)/,
   );
   await shot(page, "4-solo-chat", testInfo);
+  // Each question notifies Pollen in the Solo chat; #launch got no post, and
+  // Pollen stays Viewing only there.
+  const pollen = await page.evaluate(() => window.pollen);
+  await expect
+    .poll(() => page.evaluate(() => window.soloRecipients))
+    .toEqual([[pollen], [pollen]]);
+  expect(await page.evaluate(() => window.launchPosts)).toEqual([]);
+  expect(await page.evaluate(() => window.pollenRole())).toBe("guest");
   expect(errors.unexplained()).toEqual([]);
 });
 
@@ -213,6 +221,13 @@ test("Send here anyway posts in the channel, and an agent outside it asks only o
       .filter({ hasText: "are you around?" }),
   ).toHaveCount(1);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  // Pollen is only referenced: the post notifies nobody, and Pollen stays
+  // outside #launch.
+  const pollen = await page.evaluate(() => window.pollen);
+  expect(await page.evaluate(() => window.launchPosts)).toEqual([
+    { content: expect.any(String), notified: [], referenced: [pollen] },
+  ]);
+  expect(await page.evaluate(() => window.pollenRole())).toBeNull();
   await shot(page, "6-outside-send-anyway", testInfo);
   expect(errors.unexplained()).toEqual([]);
 });
@@ -289,6 +304,12 @@ test("Add to channel and send adds an outside agent with one prompt", async ({
       .filter({ hasText: "are you around?" }),
   ).toHaveCount(1);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  // Pollen joined #launch before the post, which notifies it.
+  const pollen = await page.evaluate(() => window.pollen);
+  expect(await page.evaluate(() => window.pollenRole())).toBe("bot");
+  expect(await page.evaluate(() => window.launchPosts)).toEqual([
+    { content: expect.any(String), notified: [pollen], referenced: [] },
+  ]);
   await composer.click();
   await page.keyboard.type("@Poll");
   await expect(

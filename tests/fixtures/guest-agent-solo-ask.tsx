@@ -212,6 +212,9 @@ const launchSaved = events.filter(
 const soloMessages: { channel: string; content: string; tokens?: string }[] =
   [];
 Object.assign(window, { soloMessages });
+/** Who each of those messages notifies, by its `p` tags. */
+const soloRecipients: string[][] = [];
+Object.assign(window, { soloRecipients });
 /** Solo chats the relay has created, for the walk to count. */
 const soloCreates: {
   id: string;
@@ -221,6 +224,28 @@ const soloCreates: {
   labels: string[];
 }[] = [];
 Object.assign(window, { soloCreates });
+/** What the relay took in #launch, as the walk checks it: each message's
+ * notified `p` keys and its `mention` references, and Pollen's place in the
+ * signed roster. */
+const launchPosts: {
+  content: string;
+  notified: string[];
+  referenced: string[];
+}[] = [];
+Object.assign(window, {
+  launchPosts,
+  pollen: agent.pubkey,
+  pollenRole: () =>
+    events
+      .find(
+        (event) =>
+          event.kind === 39002 &&
+          event.tags.some(([tag, value]) => tag === "d" && value === launch),
+      )
+      ?.tags.find(
+        ([tag, value]) => tag === "p" && value === agent.pubkey,
+      )?.[3] ?? null,
+});
 let clock = 1_700_000_100;
 /** The relay applies a kind 9000 to its signed roster. An agent with an
  * owner is stored as `bot`, the relay's ordinary role for agents. */
@@ -419,6 +444,11 @@ const owner = createRelaySession(
         ) {
           if (refuseQuestion && !questionsAccepted)
             throw new PublishRejected("restricted: Questions are paused.");
+          soloRecipients.push(
+            event.tags.flatMap(([tag, value]) =>
+              tag === "p" && value ? [value] : [],
+            ),
+          );
           soloMessages.push({
             channel: channel ?? "",
             content: event.content,
@@ -429,6 +459,16 @@ const owner = createRelaySession(
             ),
           });
         }
+        if (event.kind === 9 && channel === launch)
+          launchPosts.push({
+            content: event.content,
+            notified: event.tags.flatMap(([tag, value]) =>
+              tag === "p" && value ? [value] : [],
+            ),
+            referenced: event.tags.flatMap(([tag, value]) =>
+              tag === "mention" && value ? [value] : [],
+            ),
+          });
         events.push(event);
       },
     },

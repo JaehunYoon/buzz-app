@@ -80,6 +80,7 @@ import type { LocalAgents } from "../agents/local";
 import { localAgentsFixture } from "../agents/local-testing";
 import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import { undoAgentAdd } from "./agent-add-undo";
 import {
   createOutbox,
   OLD_EVENT_NOT_FOUND,
@@ -158,7 +159,7 @@ import {
   writeView,
 } from "../../shared/view-state";
 import { clearDraft } from "../drafts-sent/drafts";
-import { followupDraft } from "./mention-draft";
+import { followupDraft, withHumanMentionSelection } from "./mention-draft";
 import { emojiMatches, type CustomEmoji } from "../relay/emoji";
 import { CustomEmoji as CustomEmojiImage } from "../../bundled/emoji/CustomEmoji";
 import { EmojiCompletion } from "../../bundled/emoji/EmojiCompletion";
@@ -197,6 +198,37 @@ vi.mock(
   "./solo-model-picks-storage",
   () => import("./solo-model-picks-storage-testing"),
 );
+
+// Pass-through recorders: toasts still render where a test mounts a
+// ToastProvider; tests read what each toast said and offered.
+const toasts = vi.hoisted(() => ({
+  shown: [] as {
+    title: string;
+    tone: string;
+    action?: { label: string; onClick(): void };
+  }[],
+}));
+vi.mock("../../shared/design-system/ui/Toast", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../shared/design-system/ui/Toast")
+    >();
+  return {
+    ...actual,
+    useToastNotification: () => {
+      const notify = actual.useToastNotification();
+      return (...args: Parameters<typeof notify>) => {
+        const [title, tone, action] = args;
+        toasts.shown.push({ title, tone, ...(action ? { action } : {}) });
+        return notify(...args);
+      };
+    },
+  };
+});
+vi.mock("./agent-add-undo", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agent-add-undo")>();
+  return { ...actual, undoAgentAdd: vi.fn(actual.undoAgentAdd) };
+});
 
 // A controlled owner verifier: while a test holds it, each profile owner
 // check waits for the test to settle it; otherwise the real check runs.
@@ -267,8 +299,20 @@ let askBaseline = 0;
 /** No question of this test is still waited on by the page. */
 const noPendingAsks = () =>
   waitFor(() => expect(pendingAskCount()).toBe(askBaseline));
+/** Member roles that have already been read, for a send whose addition
+ * offers Undo: no Viewing-only agent is involved. */
+const settledRoles = () => {
+  const ready = { status: "ready" as const, authority: { roles: {} } };
+  return {
+    snapshot: () => ready,
+    subscribe: () => () => {},
+    refresh: async () => {},
+  };
+};
+
 beforeEach(() => {
   askBaseline = pendingAskCount();
+  toasts.shown.length = 0;
   localStorage.clear();
   sessionStorage.clear();
   forgetSoloModelPicks();
@@ -851,6 +895,23 @@ it.each([undefined, "thread-root"])(
   },
 );
 
+/** Picks `person` as a trusted click on a chooser does; jsdom's events are
+ * never trusted, so a plain test click is a plugin's insertion. */
+const pick = (
+  h: { commands(): { insertMention(person: MentionRecipient): unknown } },
+  person: MentionRecipient,
+) =>
+  act(() => {
+    withHumanMentionSelection({ isTrusted: true } as Event, () =>
+      h.commands().insertMention(person),
+    );
+  });
+/** The strip above the composer naming the draft's outside recipients. */
+const outsideNotice = () =>
+  screen.getByRole("group", { name: "People outside this channel" });
+const addSwitch = (name: string) =>
+  screen.getByRole("switch", { name: `Add ${name} when I send` });
+
 it("consumes a handled slash command without publishing it", async () => {
   const onCommand = vi.fn((command: string) =>
     command === "/leave" ? Promise.resolve(true) : false,
@@ -997,8 +1058,8 @@ it("types into a mention-heavy draft without redrawing its recipient chips", asy
   writeView("scope", "draft:channel", longMentionDraft(people));
   const h = mount();
   const chips = () =>
-    [...h.input().querySelectorAll("[data-source] .inline-chip")].map((chip) =>
-      chip.getAttribute("aria-label"),
+    [...h.input().querySelectorAll("[data-source] .inline-chip")].map(
+      (chip) => chip.getAttribute("aria-label")?.split(",")[0],
     );
   expect(chips()).toEqual(people.map((person) => `Person ${person.name}`));
   const text = h.input().value;
@@ -8648,37 +8709,6 @@ it("keeps focus on the import action while it runs, fails and finishes", async (
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
-it("asks again when a send without importing stops at a later prompt", async () => {
-  const { agents, port } = oldBuzzAgents();
-  const h = mount({}, undefined, undefined, agents);
-  const list = {
-    status: "ready",
-    channels: [
-      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
-    ],
-  };
-  Object.assign(h.session, {
-    viewer: "d".repeat(64),
-    channels: { list: () => list, subscribeList: () => () => {} },
-    memberAdditions: { add: vi.fn() },
-  });
-  act(() => h.commands().insertMention(first));
-  h.submit();
-  await screen.findByRole("dialog", { name: "Import Honey?" });
-  fireEvent.click(screen.getByRole("button", { name: "Just send" }));
-  await screen.findByRole("button", { name: "Invite" });
-  await userEvent.setup().keyboard("{Escape}");
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-  );
-  h.submit();
-  expect(
-    await screen.findByRole("dialog", { name: "Import Honey?" }),
-  ).toBeInTheDocument();
-  expect(h.messages.send).not.toHaveBeenCalled();
-  expect(port).not.toHaveBeenCalled();
-});
-
 it("keeps the draft when the import dialog is closed", async () => {
   const { agents, port } = oldBuzzAgents();
   const h = mount({}, undefined, undefined, agents);
@@ -13457,7 +13487,7 @@ it("rejects overlong and over-limit tool edits without changing accepted intent"
 
 // The production composer must perform enrollment, not a pre-populated test roster.
 for (const threadRootId of [undefined, "f".repeat(64)])
-  it(`adds a selected local agent only on Send, then sends after membership confirmation (thread=${!!threadRootId})`, async () => {
+  it(`adds a selected local agent on Send without asking, then sends after membership confirmation (thread=${!!threadRootId})`, async () => {
     const control = localAgentsFixture([
       { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
     ]);
@@ -13543,6 +13573,8 @@ for (const threadRootId of [undefined, "f".repeat(64)])
       },
     });
     Object.assign(h.session, {
+      // The owner window's member roles, which make an addition undoable.
+      memberAdministration: settledRoles(),
       memberAdditions: createMemberAdditions(
         new AbortController().signal,
         (channelId, key, intent) =>
@@ -13555,12 +13587,16 @@ for (const threadRootId of [undefined, "f".repeat(64)])
           ),
       ),
     });
-    fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
+    pick(h, first);
     expect(add).not.toHaveBeenCalled();
+    // The viewer's own agent, picked in this draft, needs no choice: it is
+    // not in the strip.
+    expect(
+      screen.queryByRole("group", { name: "People outside this channel" }),
+    ).toBeNull();
     fireEvent.submit(screen.getByRole("form"));
+    // A fresh roster read first: Undo only takes back what this send adds.
     await act(async () => {});
-    expect(add).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     await act(async () => {});
     expect(add).toHaveBeenCalledWith(
       {
@@ -13600,6 +13636,155 @@ for (const threadRootId of [undefined, "f".repeat(64)])
       expect(h.input().value).toBe("@Fixture agent ");
     }
   });
+
+it("adds and notifies an own agent named twice once, even when only one span was picked", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  const add = vi.fn(async (_channel: string, pubkey: string) => {
+    list.channels[0]?.members.push(pubkey);
+  });
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    channelWrites: {
+      ...h.session.channelWrites,
+      refreshMembership: async () => list.channels[0],
+    },
+    memberAdministration: settledRoles(),
+    memberAdditions: { add },
+  });
+  // A plugin's mention, then the sender's own pick of the same agent.
+  act(() => h.commands().insertMention(first));
+  pick(h, first);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  // Notified, not sent as a reference.
+  expect(h.messages.send.mock.calls[0]?.[2]).toContain(first.pubkey);
+  expect(h.messages.send.mock.calls[0]?.[5] ?? []).not.toContain(first.pubkey);
+});
+
+/** A stream channel the viewer's own agent Honey isn't in yet; adding it
+ * makes it a member at once. */
+function mountAddableHoney() {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  const add = vi.fn(async (_channel: string, pubkey: string) => {
+    list.channels[0]?.members.push(pubkey);
+  });
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    channelWrites: {
+      ...h.session.channelWrites,
+      refreshMembership: async () => list.channels[0],
+    },
+    memberAdministration: settledRoles(),
+    memberAdditions: { add },
+  });
+  return { h, add };
+}
+
+const added = () => toasts.shown.filter(({ title }) => /^Added /.test(title));
+
+it("offers Undo once, on the message it sent, for an own agent the send added", async () => {
+  const { h, add } = mountAddableHoney();
+  vi.mocked(undoAgentAdd).mockResolvedValueOnce(undefined);
+  act(() => h.commands().insertMention(first));
+  pick(h, first);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  await waitFor(() => expect(added()).toHaveLength(1));
+  const [toast] = added();
+  expect(toast).toMatchObject({
+    tone: "success",
+    action: { label: "Undo" },
+  });
+  act(() => toast?.action?.onClick());
+  expect(undoAgentAdd).toHaveBeenCalledOnce();
+  expect(vi.mocked(undoAgentAdd).mock.calls[0]?.slice(2)).toEqual([
+    "channel",
+    first.pubkey,
+    { messageId: "channel-id", threadRootId: "channel-id" },
+  ]);
+  await waitFor(() =>
+    expect(toasts.shown.at(-1)?.title).toMatch(/^Removed .* from #/),
+  );
+  expect(added()).toHaveLength(1);
+});
+
+it("names an agent the send added without Undo when the relay then refuses the post, and keeps the draft", async () => {
+  const { h, add } = mountAddableHoney();
+  h.messages.send.mockImplementationOnce(() => {
+    throw new Error("restricted: Posting is paused.");
+  });
+  pick(h, first);
+  await userEvent.type(h.input(), "status?");
+  const draft = h.input().value;
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", first.pubkey]]);
+  expect(await screen.findByText(/Posting is paused/)).toBeVisible();
+  expect(h.input().value).toBe(draft);
+  await waitFor(() => expect(added()).toHaveLength(1));
+  expect(added()[0]).toMatchObject({ tone: "success" });
+  expect(added()[0]?.action).toBeUndefined();
+  expect(undoAgentAdd).not.toHaveBeenCalled();
+});
+
+it("decides an own agent the sender didn't pick in this draft with a switch, like a person", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const h = mount(
+    { scope: `https://relay.example.test:${"d".repeat(64)}` },
+    control,
+  );
+  const add = vi.fn(async () => {});
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdministration: settledRoles(),
+    memberAdditions: { add },
+  });
+  // A plugin's mention (like a prefilled follow-up) is no pick: after Undo,
+  // Enter on the follow-up must not add the agent again.
+  act(() => h.commands().insertMention(first));
+  expect(addSwitch("Honey")).not.toBeChecked();
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+});
 
 it.each([false, true])(
   "keeps the selected draft on an enrollment error (expired=%s) without sending the message",
@@ -13664,6 +13849,8 @@ it.each([false, true])(
       },
     });
     Object.assign(h.session, {
+      // The owner window's member roles, which make an addition undoable.
+      memberAdministration: settledRoles(),
       memberAdditions: createMemberAdditions(
         new AbortController().signal,
         (channelId, key, intent) =>
@@ -13676,21 +13863,20 @@ it.each([false, true])(
           ),
       ),
     });
-    fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
+    pick(h, first);
     fireEvent.submit(screen.getByRole("form"));
     await act(async () => {});
-    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     await act(async () => {});
     // An expired failed addition is replaced, so both reach the new send.
-    expect(screen.getByRole("alert")).toHaveTextContent("Cannot add agent");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Couldn't add Honey: Cannot add agent. Your draft is kept.",
+    );
     expect(
       (screen.getByRole("textbox", { hidden: true }) as HTMLInputElement).value,
     ).toBe("@Honey ");
     expect(h.messages.send).not.toHaveBeenCalled();
     expect(add).toHaveBeenCalledOnce();
     expect(operations).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await act(async () => {});
     expect(h.input()).not.toHaveAttribute("aria-disabled", "true");
   },
 );
@@ -14848,7 +15034,7 @@ it("keeps inline recipient identity and source stable through directory collisio
 });
 
 it.each([false, true])(
-  "asks before mentioning a removed person in an untyped channel without enrolling anyone (mixed native=%s)",
+  "names a removed person outside an untyped channel without enrolling anyone (mixed native=%s)",
   async (mixed) => {
     const viewer = keypair(),
       relay = keypair();
@@ -14904,17 +15090,15 @@ it.each([false, true])(
       time++;
       await act(refresh);
       // An untyped channel is an ordinary channel: a removed recipient is now
-      // outside it, so the sender chooses. Nothing enrolls or sends meanwhile.
-      h.submit();
-      expect(screen.getByRole("dialog")).toHaveTextContent(
-        mixed
-          ? "Honey, Honey are not in this channel."
-          : "Honey is not in this channel.",
-      );
-      await userEvent.setup().keyboard("{Escape}");
-      await waitFor(() =>
-        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-      );
+      // outside it, and the strip says so. This viewer can't add members, so
+      // the agent is named there too. Nothing enrolls or sends meanwhile.
+      expect(
+        [
+          ...outsideNotice().querySelectorAll<HTMLElement>(
+            "[data-outside-person]",
+          ),
+        ].map((row) => row.dataset.outsidePerson),
+      ).toEqual(mixed ? [first.pubkey, second.pubkey] : [first.pubkey]);
       expect(h.input()).toHaveValue(draft);
       expect(sign).not.toHaveBeenCalled();
       expect(publish).not.toHaveBeenCalled();
@@ -15958,11 +16142,10 @@ for (const channelType of ["stream", "forum"] as const)
         screen.getByRole("region", { name: "Explicit mentions" }),
       ).getAllByRole("button"),
     ).toHaveLength(1);
-    fireEvent.submit(screen.getByRole("form"));
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Honey Bee is not in this channel. Invite them to the channel, or send without inviting them.",
+    expect(outsideNotice()).toHaveTextContent(
+      "Honey Bee isn't in this channel and won't be notified.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Do nothing" }));
+    fireEvent.submit(screen.getByRole("form"));
     await act(async () => {});
     expect(h.messages.send).toHaveBeenCalledOnce();
     expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -16310,7 +16493,7 @@ it("does not ask about outside recipients in a Solo chat media-comment composer"
   expect(add).not.toHaveBeenCalled();
 });
 
-it("keeps the draft and requires explicit Retry when an eager upload fails during nonmember admission", async () => {
+it("keeps the draft and requires explicit Retry when an eager upload fails while sending to a nonmember", async () => {
   const h = mount();
   const result = deferred<ReturnType<typeof uploadDescriptor>>();
   const upload = vi.fn(() => result.promise);
@@ -16334,10 +16517,7 @@ it("keeps the draft and requires explicit Retry when an eager upload fails durin
   attachByPaste(h.input(), attachmentFile());
   await waitFor(() => expect(upload).toHaveBeenCalledOnce());
   fireEvent.submit(screen.getByRole("form"));
-  expect(screen.getByRole("dialog")).toBeInTheDocument();
   await act(async () => result.reject(new Error("relay down")));
-  fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(upload).toHaveBeenCalledOnce();
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(h.input().value).toContain("Keep my draft");
@@ -16348,7 +16528,7 @@ it("keeps the draft and requires explicit Retry when an eager upload fails durin
 
 for (const channelType of ["stream", "forum"] as const)
   it.each([undefined, "f".repeat(64)])(
-    `keeps mixed nonmember mentions as references after Send anyway in ${channelType}, root=%s`,
+    `sends mixed nonmember mentions as references without add permission in ${channelType}, root=%s`,
     async (threadRootId) => {
       const h = mount(threadRootId ? { threadRootId } : {});
       const add = vi.fn();
@@ -16371,18 +16551,12 @@ for (const channelType of ["stream", "forum"] as const)
         h.commands().insertMention(first);
         h.commands().insertMention(second);
       });
+      // Without permission there is nothing to switch on, only the notice.
+      expect(outsideNotice()).toHaveTextContent(
+        "Honey isn't in this channel and won't be notified. You can't add members here.",
+      );
+      expect(screen.queryByRole("switch")).toBeNull();
       fireEvent.submit(screen.getByRole("form"));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      // block/buzz parity: without permission, Invite is absent, not disabled.
-      expect(screen.queryByRole("button", { name: "Invite" })).toBeNull();
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Close" })).toHaveFocus(),
-      );
-      expect(screen.getByRole("dialog")).toHaveTextContent(
-        "Honey is not in this channel. You cannot add people to this channel. You can still send without inviting them.",
-      );
-      expect(add).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
       await act(async () => {});
       const send = threadRootId ? h.messages.reply : h.messages.send;
       expect(send).toHaveBeenCalledOnce();
@@ -16394,8 +16568,8 @@ for (const channelType of ["stream", "forum"] as const)
     },
   );
 
-it.each(["Do nothing", "Invite"])(
-  "after %s, the next draft carries an outside agent only if it was notified",
+it.each(["off", "on"])(
+  "with its switch %s, the next draft carries an outside agent only if it was notified",
   async (action) => {
     const h = mount();
     h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
@@ -16423,14 +16597,16 @@ it.each(["Do nothing", "Invite"])(
     act(() => {
       h.commands().insertMention(first);
     });
+    // Listed by the viewer's agents but not selectable here, so it is
+    // decided like a person.
+    if (action === "on") fireEvent.click(addSwitch("Honey"));
     fireEvent.submit(screen.getByRole("form"));
-    fireEvent.click(screen.getByRole("button", { name: action }));
     await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-    // The sent message started a thread; its follow-up continues there. After
-    // "Do nothing" the agent is a reference, not a notified mention.
+    // The sent message started a thread; its follow-up continues there. With
+    // the switch off the agent is a reference, not a notified mention.
     h.retarget({
       threadRootId: "channel-id",
-      threadSeed: startedSeed(action === "Invite" ? [first.pubkey] : []),
+      threadSeed: startedSeed(action === "on" ? [first.pubkey] : []),
     });
     const editor = h.input();
     editor.focus();
@@ -16441,12 +16617,12 @@ it.each(["Do nothing", "Invite"])(
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(h.messages.reply).toHaveBeenCalledOnce();
     expect(h.messages.reply.mock.calls[0]?.[3]).toEqual(
-      action === "Invite" ? [first.pubkey] : [],
+      action === "on" ? [first.pubkey] : [],
     );
   },
 );
 
-it("Enter right after the prompt opens invites a nonmember and sends", async () => {
+it("Enter sends an outside person as a reference and never adds them, even twice", async () => {
   const h = mount();
   const add = vi.fn(async () => {});
   const list = {
@@ -16461,16 +16637,59 @@ it("Enter right after the prompt opens invites a nonmember and sends", async () 
     memberAdditions: { add },
   });
   act(() => h.commands().insertMention(first));
-  fireEvent.submit(screen.getByRole("form"));
-  const invite = screen.getByRole("button", { name: "Invite" });
-  await waitFor(() => expect(invite).toHaveFocus());
-  await userEvent.setup().keyboard("{Enter}");
+  // The chip is muted until the switch is on.
+  expect(
+    within(h.input()).getByRole("img", {
+      name: "Person Honey, not in this channel, won't be notified",
+    }),
+  ).toBeInTheDocument();
+  expect(addSwitch("Honey")).not.toBeChecked();
+  h.input().focus();
+  await h.user.keyboard("{Enter}{Enter}");
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-  expect(add).toHaveBeenCalledWith("channel", first.pubkey);
-  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("invites mentioned nonmembers together so they share one addition", async () => {
+it("reaches each outside person's switch by keyboard: Space toggles it, Enter never does", async () => {
+  const h = mount();
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "stream",
+        private: true,
+        members: ["d".repeat(64)],
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add: vi.fn() },
+  });
+  act(() => h.commands().insertMention(first));
+  const toggle = addSwitch("Honey");
+  act(() => toggle.focus());
+  await h.user.keyboard("{Enter}");
+  expect(toggle).not.toBeChecked();
+  await h.user.keyboard(" ");
+  expect(toggle).toBeChecked();
+  expect(toggle).toHaveFocus();
+  // Switched on, the chip reads as a mention and the strip warns about history.
+  expect(outsideNotice()).toHaveTextContent(
+    "Honey will be added to this channel when you send. This channel is private, so they'll see its full history.",
+  );
+  expect(
+    within(h.input()).getByRole("img", { name: "Person Honey" }),
+  ).toBeInTheDocument();
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("adds the outside people switched on together so they share one addition", async () => {
   const h = mount();
   const held = deferred<void>();
   const add = vi.fn(() => held.promise);
@@ -16489,8 +16708,11 @@ it("invites mentioned nonmembers together so they share one addition", async () 
     h.commands().insertMention(first);
     h.commands().insertMention(second);
   });
+  const [one, two] = screen.getAllByRole("switch");
+  if (!one || !two) throw new Error("Expected a switch per person");
+  fireEvent.click(one);
+  fireEvent.click(two);
   fireEvent.submit(screen.getByRole("form"));
-  fireEvent.click(await screen.findByRole("button", { name: "Invite" }));
   // Both are requested before either finishes.
   await waitFor(() => expect(add).toHaveBeenCalledTimes(2));
   expect(add.mock.calls).toEqual([
@@ -16499,6 +16721,35 @@ it("invites mentioned nonmembers together so they share one addition", async () 
   ]);
   held.resolve();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+});
+
+it("adds only the outside person switched on and references the other", async () => {
+  const h = mount();
+  const add = vi.fn(async () => {});
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add },
+  });
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertMention(second);
+  });
+  const rows = outsideNotice().querySelectorAll("[data-outside-person]");
+  expect(rows).toHaveLength(2);
+  const chosen = within(rows[1] as HTMLElement).getByRole("switch");
+  fireEvent.click(chosen);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([["channel", second.pubkey]]);
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([second.pubkey]);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
 });
 
 it.each([
@@ -16647,48 +16898,6 @@ it("brings several agents in, then adds them together", async () => {
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
 });
 
-it.each(["close", "escape"])(
-  "%s preserves the captured draft and returns focus without adding or sending",
-  async (action) => {
-    const h = mount();
-    const add = vi.fn();
-    const list = {
-      status: "ready",
-      channels: [
-        { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
-      ],
-    };
-    Object.assign(h.session, {
-      viewer: "d".repeat(64),
-      channels: { list: () => list, subscribeList: () => () => {} },
-      memberAdditions: { add },
-    });
-    act(() => {
-      h.commands().insertMention(first);
-    });
-    const input = h.input();
-    fireEvent.submit(screen.getByRole("form"));
-    // block/buzz parity: one send action, one invite action, and no Cancel.
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Honey is not in this channel. Invite them to the channel, or send without inviting them.",
-    );
-    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Invite" })).toHaveFocus(),
-    );
-    if (action === "close")
-      fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    else await userEvent.setup().keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(input).toHaveValue("@Honey ");
-    await waitFor(() => expect(input).toHaveFocus());
-    expect(add).not.toHaveBeenCalled();
-    expect(h.messages.send).not.toHaveBeenCalled();
-  },
-);
-
 it.each(["retry", "unmount", "retarget", "disabled", "suspended"])(
   "waits for confirmed addition and handles %s without duplicate sends",
   async (outcome) => {
@@ -16716,29 +16925,32 @@ it.each(["retry", "unmount", "retarget", "disabled", "suspended"])(
     act(() => {
       h.commands().insertMention(first);
     });
+    fireEvent.click(addSwitch("Honey"));
     fireEvent.submit(screen.getByRole("form"));
-    fireEvent.click(screen.getByRole("button", { name: "Invite" }));
     try {
       if (outcome === "retry") {
-        await screen.findByRole("alert");
+        // The failed addition keeps the draft and its choice.
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Couldn't add Honey: Membership not confirmed. Your draft is kept.",
+        );
         expect(h.messages.send).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole("button", { name: "Invite" }));
+        expect(addSwitch("Honey")).toBeChecked();
+        fireEvent.submit(screen.getByRole("form"));
       }
-      expect(screen.getByRole("button", { name: "Do nothing" })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "Inviting…" })).toBeDisabled();
+      await waitFor(() =>
+        expect(add).toHaveBeenCalledTimes(outcome === "retry" ? 2 : 1),
+      );
+      // The send read the switches; they hold still until it ends.
+      expect(addSwitch("Honey")).toHaveAttribute("aria-disabled", "true");
       if (outcome === "unmount") h.unmount();
       else if (outcome === "retarget") h.retarget({ channelId: "other" });
       else if (outcome === "disabled") h.retarget({ disabled: true });
-      else if (outcome === "suspended") {
-        h.present(false);
-        expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-      }
+      else if (outcome === "suspended") h.present(false);
     } finally {
       await act(async () => release());
     }
     if (outcome === "suspended") {
       h.present(true);
-      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
       expect(h.input()).toHaveValue("@Honey ");
     }
     expect(add).toHaveBeenCalledTimes(outcome === "retry" ? 2 : 1);
@@ -22593,13 +22805,11 @@ it("extends a pending chip over the typed words that complete the one longer dir
   expect(h.recipients()).toHaveLength(1);
   // The extended chip's `@` opened no query.
   expect(screen.queryByRole("listbox")).toBeNull();
+  // Outside the channel and not switched on: sent as a reference.
+  expect(outsideNotice()).toHaveTextContent(
+    "Mira Example isn't in this channel and won't be notified.",
+  );
   h.submit();
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Mira Example is not in this channel.",
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await act(async () => {});
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -22627,9 +22837,6 @@ it("keeps the separator typed after the words a pending chip extends over, so la
   expect(h.input()).toHaveValue("@Mira Example hi");
   expect(h.recipients()).toHaveLength(1);
   h.submit();
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await act(async () => {});
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -22974,13 +23181,11 @@ it("extends a pending chip to the one longer name the typed words complete when 
   await h.release({ people: [mira, examples], hasMore: false });
   await waitFor(() => expect(h.input()).toHaveValue("@Mira Examples hi"));
   expect(h.recipients()).toHaveLength(1);
+  // Outside the channel and not switched on: sent as a reference.
+  expect(outsideNotice()).toHaveTextContent(
+    "Mira Examples isn't in this channel and won't be notified.",
+  );
   h.submit();
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Mira Examples is not in this channel.",
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await act(async () => {});
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([examples.pubkey]);
@@ -23057,13 +23262,11 @@ it("selects a longer directory name on the Space that completes it after its pag
   expect(h.recipients()).toHaveLength(1);
   expect(h.people).toHaveBeenCalledOnce();
   await h.user.keyboard("hi");
+  // Outside the channel and not switched on: sent as a reference.
+  expect(outsideNotice()).toHaveTextContent(
+    "Mira Example isn't in this channel and won't be notified.",
+  );
   h.submit();
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Mira Example is not in this channel.",
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await act(async () => {});
   expect(h.messages.send).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -23114,7 +23317,7 @@ it("returns a pending chip to prose when the typed words changed under a composi
   ).toBeNull();
 });
 
-it("a send while a chip is pending waits through its extension, then asks about the outside recipient", async () => {
+it("a send while a chip is pending waits through its extension, then sends the outside recipient as a reference", async () => {
   const h = mountDirectoryMention();
   await h.holdMira();
   await h.user.keyboard("Example hi");
@@ -23125,14 +23328,6 @@ it("a send while a chip is pending waits through its extension, then asks about 
   );
   expect(h.messages.send).not.toHaveBeenCalled();
   await h.release({ people: [mira], hasMore: false });
-  await waitFor(() =>
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Mira Example is not in this channel.",
-    ),
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /^(Do nothing|Send anyway)$/ }),
-  );
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
     "channel",
@@ -23699,7 +23894,7 @@ it("sending while a mention is pending asks for a recipient when it returns to p
   );
 });
 
-it("asks about a settled outside agent before sending, like a chosen one", async () => {
+it("decides a settled outside agent like a chosen one", async () => {
   const h = mountPendingMention();
   h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
   const list = {
@@ -23718,11 +23913,10 @@ it("asks about a settled outside agent before sending, like a chosen one", async
     h.hold("honey", outcome.promise);
     await act(async () => outcome.resolve(first));
     expect(h.input()).toHaveValue("@Honey ");
+    // A profile's own agent flag is not the viewer's agent: it is decided
+    // like a person, and stays a reference unless switched on.
+    expect(addSwitch("Honey")).not.toBeChecked();
     h.submit();
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Honey is not in this channel. Invite them to the channel, or send without inviting them.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Do nothing" }));
     await act(async () => {});
     expect(h.messages.send).toHaveBeenCalledOnce();
     expect(h.messages.send.mock.calls[0]?.slice(0, 3)).toEqual([

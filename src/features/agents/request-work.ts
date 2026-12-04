@@ -18,6 +18,8 @@ export type RequestWork = {
   /** Latest live local step, such as a tool name. */
   step?: WorkStep;
   lifecycle: boolean;
+  /** Exact session root once a request has been routed inside a thread. */
+  invocationRootId?: string;
   /** A settled error the owner dismissed on this device. */
   dismissed?: boolean;
   /** Its harness can stop the turn this local request is in. */
@@ -102,6 +104,9 @@ export function requestWork(
           },
           working: chosen.state === "working",
           lifecycle: true,
+          ...(chosen.physicalThreadRootId
+            ? { invocationRootId: chosen.threadRootId }
+            : {}),
           ...(chosen.dismissed ? { dismissed: true } : {}),
           ...(chosen.stoppable ? { stoppable: true } : {}),
           ...(chosen.retryable ? { retryable: true } : {}),

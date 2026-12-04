@@ -17,6 +17,7 @@ import { ChannelTemplateSettings } from "./ChannelTemplateSettings";
 import { ChatCircleIcon, CopyIcon } from "../../shared/design-system/icons";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import type { ArchiveShortcut, ReadShortcut } from "./ChannelsPage";
+import { createConversationFocus } from "./conversation-focus";
 import {
   conversationRows,
   inFieldOutsideComposer,
@@ -164,6 +165,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
       run: () =>
         stepConversation(key === "ArrowUp" ? "previous" : "next", unreadOnly),
     });
+  // Other plugins can see which conversation the owner has in view, including
+  // a side tab's, and open one beside it.
+  const focus = createConversationFocus();
+  ctx.provide("conversationFocus", focus.service);
   const read: ReadShortcut = {};
   ctx.shortcuts.register({
     id: "mark-read",
@@ -205,6 +210,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         panels={panels}
         archive={archive}
         read={read}
+        focus={focus.publish}
         companion={companion}
         agents={agents}
         communities={ctx.communityReader}
