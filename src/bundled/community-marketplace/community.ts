@@ -1,10 +1,20 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import {
+  type ApprovalSession,
+  type Decided,
+  type Decision,
+  decisionKey,
+  decisions,
+  listed,
+  managers,
+} from "./approval";
 import { type AuditTier, categories, type Listing } from "./catalog";
 
 // Plugins a member keeps in a git repository on this community's relay. The relay's
-// signed repository announcements are the list, so nothing extra has to be published.
+// signed repository announcements say what is shared; the community's owners and
+// admins decide which versions its store shows (see approval.ts).
 
 type RelayEvent = Readonly<{
   id?: string;
@@ -20,29 +30,31 @@ type GitSnapshot = Readonly<{
   readme: string | null;
   file: Readonly<{ content: string | null }> | null;
 }>;
-type Session = Readonly<{
-  channels?: Readonly<{
-    list(): Readonly<{
-      channels: readonly Readonly<{
-        id: string;
-        viewerMembership?: Readonly<{ joined: boolean }>;
-      }>[];
+type Session = ApprovalSession &
+  Readonly<{
+    channels?: Readonly<{
+      list(): Readonly<{
+        channels: readonly Readonly<{
+          id: string;
+          viewerMembership?: Readonly<{ joined: boolean }>;
+        }>[];
+      }>;
+      subscribeList(listener: () => void): () => void;
     }>;
-    subscribeList(listener: () => void): () => void;
-  }>;
-  read(filters: readonly object[]): Promise<readonly RelayEvent[]>;
-  projectGit?: Readonly<{
-    read(
-      input: { owner: string; dtag: string; commit?: string; path?: string },
-      signal: AbortSignal,
-    ): Promise<GitSnapshot>;
-  }>;
-  profiles?: Readonly<{
-    snapshot(): Readonly<{
-      get(pubkey: string): { name?: string } | undefined;
+    read(filters: readonly object[]): Promise<readonly RelayEvent[]>;
+    projectGit?: Readonly<{
+      read(
+        input: { owner: string; dtag: string; commit?: string; path?: string },
+        signal: AbortSignal,
+      ): Promise<GitSnapshot>;
+    }>;
+    profiles?: Readonly<{
+      snapshot(): Readonly<{
+        get(pubkey: string): { name?: string } | undefined;
+      }>;
     }>;
   }>;
-}>;
+export type CommunitySession = Session;
 type Relay = Readonly<{
   snapshot(): Readonly<{
     status: string;
@@ -573,8 +585,50 @@ export async function loadCommunity(
   if (status !== "ready" || !origin || !session || !git) return [];
   const newest = await announcements(session);
   heard?.(new Map([...newest].map(([id, event]) => [id, fingerprint(event)])));
+  const profiles = session.profiles?.snapshot();
+  const named = (pubkey: string, fallback: string) =>
+    pubkey === viewer ? "you" : profiles?.get(pubkey)?.name || fallback;
+  const channels = new Map<string, string>();
+  for (const [id, event] of newest) {
+    const channel = tag(event, "buzz-channel");
+    if (channel) channels.set(id, channel);
+  }
+  const deciders = await managers(session, signal);
+  const manager = !!viewer && deciders.has(viewer);
+  const decided = await decisions(session, channels, deciders, signal);
+  const standing = (
+    state: "approved" | "waiting" | "declined",
+    version: Decided,
+    by?: string,
+  ): NonNullable<Listing["approval"]> => {
+    const channel = channels.get(`${version.owner}/${version.dtag}`);
+    return {
+      state,
+      ...(by ? { by: named(by, "an admin") } : {}),
+      ...(manager && channel ? { decide: { channel, version } } : {}),
+    };
+  };
+  // The store: what was approved, as approved, without reading a repository.
+  const store = [...decided.values()].flatMap((decision: Decision) => {
+    const event = newest.get(`${decision.owner}/${decision.dtag}`);
+    if (decision.state !== "approved" || !event) return [];
+    const { state: _state, by, channel: _channel, at, ...version } = decision;
+    const listing = communityListing({
+      origin,
+      ...version,
+      manifest: JSON.stringify(version.manifest),
+      member: named(decision.owner, "Unnamed member"),
+      updatedAt: at,
+    });
+    return listing
+      ? [{ ...listing, approval: standing("approved", version, by) }]
+      : [];
+  });
   const perOwner = new Map<string, number>();
   const repositories = [...newest.values()]
+    // Only an owner or admin, and the member who shares it, see a version
+    // that isn't approved, so only they read repositories.
+    .filter((event) => manager || event.pubkey === viewer)
     // Your own first, then the newest.
     .sort(
       (a, b) =>
@@ -587,7 +641,6 @@ export async function loadCommunity(
       return count < MAX_REPOSITORIES_PER_OWNER;
     })
     .slice(0, MAX_REPOSITORIES);
-  const profiles = session.profiles?.snapshot();
   let reads = MAX_READS_PER_REFRESH;
   const read = (input: { owner: string; dtag: string; path?: string }) => {
     if (reads-- <= 0) throw new Error("Read limit reached");
@@ -632,13 +685,34 @@ export async function loadCommunity(
       manifest,
       // A plugin in a folder never borrows the repository's README.
       readme: folder ? null : shelf.readme,
-      member:
-        owner === viewer
-          ? "you"
-          : profiles?.get(owner)?.name || "Unnamed member",
+      member: named(owner, "Unnamed member"),
       updatedAt: shelf.event.created_at,
     });
-    if (listing) shelf.listings.push(listing);
+    const fields = listed(manifest);
+    if (!listing || !fields) return;
+    const decision = decided.get(decisionKey(owner, dtag, folder));
+    const current = decision?.commit === commit ? decision : undefined;
+    // The store already lists this version.
+    if (current?.state === "approved") return;
+    const version: Decided = {
+      owner,
+      dtag,
+      folder,
+      branch: shelf.branch,
+      commit,
+      manifest: fields,
+      readme: folder ? null : shelf.readme,
+    };
+    shelf.listings.push({
+      ...listing,
+      // An approved earlier version keeps the plugin's route.
+      ...(decision?.state === "approved"
+        ? { slug: listingSlug(owner, dtag, `${folder}\n${commit}`) }
+        : {}),
+      approval: current
+        ? standing("declined", version, current.by)
+        : standing("waiting", version),
+    });
   };
   // One unreadable repository must not hide the rest, nor what was already read from it.
   const first = await pooled(
@@ -679,7 +753,7 @@ export async function loadCommunity(
       // Keeps what was read; the budget ran out or the repository stopped answering.
     }
   });
-  const found = shelves.flatMap((shelf) => shelf.listings);
+  const found = [...store, ...shelves.flatMap((shelf) => shelf.listings)];
   const slugs = new Set<string>();
   return found.filter((listing) => {
     if (slugs.has(listing.slug)) return false;

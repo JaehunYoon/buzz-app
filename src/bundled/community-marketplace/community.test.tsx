@@ -11,6 +11,12 @@ import {
 import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import demoFixture from "./fixtures/index.demo.json";
+import {
+  APPROVAL_TYPE,
+  type Decided,
+  decisionId,
+  decisionKey,
+} from "./approval";
 import { accessSummary, INDEX_URL } from "./catalog";
 import {
   communityListing,
@@ -38,6 +44,14 @@ const VIEWER = "b".repeat(64);
 const COMMIT = "c".repeat(40);
 const OTHER_COMMIT = "d".repeat(40);
 const ORIGIN = "https://relay.example";
+const RELAY = "e".repeat(64);
+const ADMIN = "f".repeat(64);
+type DecisionRecord = {
+  by: string;
+  channel: string;
+  state: "approved" | "declined";
+  version: Decided;
+};
 const manifest = (overrides: Record<string, unknown> = {}) =>
   JSON.stringify({
     id: "example.shelf",
@@ -68,11 +82,58 @@ function relayWith(
     names?: Record<string, string>;
     origin?: string;
     hold?: Promise<void>;
+    /** This person's role in the community. Most tests read repositories,
+     * which only an owner or admin does for other members' plugins. */
+    role?: "owner" | "admin" | "member";
+    decisions?: DecisionRecord[];
   } = {},
 ) {
+  let clock = 1_900_000_000;
+  const artifact = (
+    { by, channel, state, version }: DecisionRecord,
+    extra: string[][] = [],
+  ) => ({
+    id: `id-${clock}`,
+    pubkey: by,
+    kind: 45010,
+    created_at: clock++,
+    content: JSON.stringify({ version: 1, state, ...version }),
+    tags: [
+      ["ar", "1"],
+      [
+        "d",
+        decisionId(
+          channel,
+          decisionKey(version.owner, version.dtag, version.folder),
+        ),
+      ],
+      ["h", channel],
+      ["type", APPROVAL_TYPE],
+      ...extra,
+    ],
+  });
+  type Artifact = ReturnType<typeof artifact>;
+  const tagOf = (event: Artifact, name: string) =>
+    event.tags.find((entry) => entry[0] === name)?.[1];
+  // The relay keeps one head per artifact.
+  const heads = new Map<string, Artifact>();
+  const put = (event: Artifact) =>
+    heads.set(`${tagOf(event, "h")}/${tagOf(event, "d")}`, event);
+  for (const record of options.decisions ?? []) put(artifact(record));
   let channelList = { channels: [{ id: "alpha" }, { id: "beta" }] };
   const channelListeners = new Set<() => void>();
-  const events = () =>
+  const roster = {
+    pubkey: RELAY,
+    kind: 13534,
+    created_at: 1_700_000_000,
+    tags: [
+      ["member", ADMIN, "admin"],
+      ["member", OWNER, "member"],
+      ["member", VIEWER, options.role ?? "admin"],
+    ],
+  };
+  const events = () => [roster, ...announced()];
+  const announced = () =>
     repos.flatMap((repo, index) => {
       if (repo.hidden) return [];
       const base = {
@@ -135,6 +196,28 @@ function relayWith(
     },
   );
   const session = {
+    relayAuthor: RELAY,
+    snapshotRead: vi.fn(
+      async (filters: readonly Record<string, string[] | undefined>[]) =>
+        [...heads.values()].filter((event) =>
+          filters.some(
+            (filter) =>
+              filter["#h"]?.includes(tagOf(event, "h")!) &&
+              (filter["#d"]?.includes(tagOf(event, "d")!) ??
+                filter["#type"]?.includes(tagOf(event, "type")!)),
+          ),
+        ),
+    ),
+    configArtifactWriter: {
+      sign: async (template: Omit<Artifact, "id" | "pubkey">) => ({
+        ...template,
+        id: `id-${clock++}`,
+        pubkey: VIEWER,
+      }),
+      publish: async (event: Artifact) => {
+        put(event);
+      },
+    },
     channels: {
       list: () => channelList,
       subscribeList: (listener: () => void) => {
@@ -806,20 +889,42 @@ describe("From this community", () => {
     } as never);
     return { Page: registered[0]!.component, requestInstall, open };
   }
-  const shelf = () =>
+  const version: Decided = {
+    owner: OWNER,
+    dtag: "shelf",
+    folder: "",
+    branch: "main",
+    commit: COMMIT,
+    manifest: JSON.parse(manifest()),
+    readme: "About the shelf.",
+  };
+  const approved = (changes: Partial<DecisionRecord> = {}): DecisionRecord => ({
+    by: ADMIN,
+    channel: "alpha",
+    state: "approved",
+    version,
+    ...changes,
+  });
+  const shelf = (options: Parameters<typeof relayWith>[1] = {}, repo = {}) =>
     relayWith(
       [
         {
           dtag: "shelf",
+          channel: "alpha",
           files: { "manifest.json": manifest(), "plugin.js": "" },
           readme: "About the shelf.",
+          ...repo,
         },
       ],
-      { names: { [OWNER]: "Ada" } },
+      { names: { [OWNER]: "Ada", [ADMIN]: "Grace" }, ...options },
     );
 
-  it("shows shared plugins above the public ones and installs from the relay repository", async () => {
-    const { Page, requestInstall } = page(shelf().relay);
+  it("shows a member the approved version, without reading the repository, and installs that commit", async () => {
+    const { relay, read } = shelf({
+      role: "member",
+      decisions: [approved({ version: { ...version, commit: OTHER_COMMIT } })],
+    });
+    const { Page, requestInstall } = page(relay);
     await act(async () => render(<Page />));
     const heading = await screen.findByRole("heading", {
       name: "From this community",
@@ -831,23 +936,58 @@ describe("From this community", () => {
       heading.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(within(card).getByText(/by Ada/)).toBeTruthy();
-    expect(within(card).getByTitle(npub(OWNER)).textContent).toBe(
-      shortKey(npub(OWNER)),
-    );
-    expect(within(card).getByText("Shared here").getAttribute("title")).toBe(
-      "Shared here · not reviewed",
-    );
+    expect(within(card).getByTitle("Approved by Grace")).toBeTruthy();
+    expect(
+      screen.queryByRole("heading", { name: "Waiting for approval" }),
+    ).toBeNull();
     await act(async () =>
       fireEvent.click(
         within(card).getByRole("button", { name: "Add to Buzz" }),
       ),
     );
+    // The repository has moved on to COMMIT; the store still offers what was approved.
     expect(requestInstall).toHaveBeenCalledWith({
       repository: `${ORIGIN}/git/${OWNER}/shelf`,
       reference: "main",
-      commit: COMMIT,
+      commit: OTHER_COMMIT,
       path: ".",
     });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("hides a plugin nobody approved from other members, and shows it to the member who shares it as waiting", async () => {
+    expect(await load(shelf({ role: "member" }).relay)).toEqual([]);
+    const mine = await load(shelf({ role: "member" }, { owner: VIEWER }).relay);
+    expect(mine.map((listing) => listing.approval)).toEqual([
+      { state: "waiting" },
+    ]);
+  });
+
+  it("counts a decision only from an owner or admin, in the repository's own channel", async () => {
+    for (const forged of [
+      approved({ by: OWNER }),
+      approved({ channel: "beta" }),
+    ])
+      expect(
+        await load(shelf({ role: "member", decisions: [forged] }).relay),
+      ).toEqual([]);
+    expect(
+      await load(shelf({ role: "member", decisions: [approved()] }).relay),
+    ).toHaveLength(1);
+  });
+
+  it("keeps the approved version in the store while a newer one waits", async () => {
+    const decisions = [
+      approved({ version: { ...version, commit: OTHER_COMMIT } }),
+    ];
+    const seen = await load(shelf({ decisions }).relay);
+    expect(
+      seen.map((listing) => [listing.approval?.state, listing.source.commit]),
+    ).toEqual([
+      ["approved", OTHER_COMMIT],
+      ["waiting", COMMIT],
+    ]);
+    expect(new Set(seen.map((listing) => listing.slug)).size).toBe(2);
   });
 
   it("has no shelf when nothing is shared", async () => {
@@ -862,9 +1002,10 @@ describe("From this community", () => {
     ).toBeNull();
   });
 
-  it("says on the listing page that it is unscanned and unreviewed", async () => {
-    const listing = (await load(shelf().relay))[0]!;
-    const { Page } = page(shelf().relay);
+  it("lets an admin approve a waiting version from its page, then withdraw it", async () => {
+    const { relay } = shelf();
+    const listing = (await load(relay))[0]!;
+    const { Page } = page(relay);
     await act(async () =>
       render(
         <Page
@@ -872,15 +1013,37 @@ describe("From this community", () => {
         />,
       ),
     );
-    expect(
-      await screen.findByRole("heading", { name: "Shelf", level: 1 }),
-    ).toBeTruthy();
-    const audit = screen.getByLabelText("Audit");
-    expect(within(audit).getByText("Shared here · not reviewed")).toBeTruthy();
+    const audit = await screen.findByLabelText("Audit");
+    expect(within(audit).getByText("Waiting for approval")).toBeTruthy();
     expect(within(audit).getByText(/Not scanned/)).toBeTruthy();
-    expect(within(audit).queryByText(/hasn't cleared/)).toBeNull();
     expect(screen.getByText("About the shelf.")).toBeTruthy();
-    expect(screen.getByText(npub(OWNER))).toBeTruthy();
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "Approve" })),
+    );
+    expect(await screen.findByText("Approved by you")).toBeTruthy();
+    expect((await load(relay))[0]!.approval?.state).toBe("approved");
+    await act(async () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "Withdraw approval" }),
+      ),
+    );
+    expect(await screen.findByText("Declined by you")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+  });
+
+  it("offers no decision to a member", async () => {
+    const { relay } = shelf({ role: "member" }, { owner: VIEWER });
+    const listing = (await load(relay))[0]!;
+    const { Page } = page(relay);
+    await act(async () =>
+      render(
+        <Page
+          navigation={{ target: { route: { params: { slug: listing.slug } } } }}
+        />,
+      ),
+    );
+    await screen.findByLabelText("Audit");
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
   it("opens the public listing when a shelf listing claims its slug", async () => {
@@ -904,7 +1067,7 @@ describe("From this community", () => {
     ).toBeTruthy();
     expect(
       within(screen.getByLabelText("Audit")).queryByText(
-        "Shared here · not reviewed",
+        "Waiting for approval",
       ),
     ).toBeNull();
   });
@@ -968,7 +1131,7 @@ describe("channel access", () => {
       }),
     ).toBeTruthy();
     expect(
-      screen.queryByRole("heading", { name: "From this community" }),
+      screen.queryByRole("heading", { name: "Waiting for approval" }),
     ).toBeNull();
   });
 
@@ -989,7 +1152,7 @@ describe("channel access", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(
-      screen.queryByRole("heading", { name: "From this community" }),
+      screen.queryByRole("heading", { name: "Waiting for approval" }),
     ).toBeNull();
     expect(
       screen.queryByText("Shelf", { selector: ".bm-card-name" }),
@@ -1053,12 +1216,12 @@ describe("channel access", () => {
       const { relay, read } = relayWith(repos);
       const Page = pageFor(relay);
       await act(async () => render(<Page />));
-      await screen.findByRole("heading", { name: "From this community" });
+      await screen.findByRole("heading", { name: "Waiting for approval" });
       const reads = read.mock.calls.length;
       await tick();
       expect(read.mock.calls.length).toBe(reads);
       expect(
-        screen.getByRole("heading", { name: "From this community" }),
+        screen.getByRole("heading", { name: "Waiting for approval" }),
       ).toBeTruthy();
     });
 
@@ -1079,7 +1242,7 @@ describe("channel access", () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       expect(
-        screen.queryByRole("heading", { name: "From this community" }),
+        screen.queryByRole("heading", { name: "Waiting for approval" }),
       ).toBeNull();
     });
 
@@ -1087,7 +1250,7 @@ describe("channel access", () => {
       const { relay, read } = relayWith(repos);
       const Page = pageFor(relay);
       const view = render(<Page />);
-      await screen.findByRole("heading", { name: "From this community" });
+      await screen.findByRole("heading", { name: "Waiting for approval" });
       view.unmount();
       const reads = read.mock.calls.length;
       await tick();
@@ -1109,7 +1272,7 @@ describe("channel access", () => {
       ),
     );
     expect(
-      await screen.findByRole("heading", { name: "From this community" }),
+      await screen.findByRole("heading", { name: "Waiting for approval" }),
     ).toBeTruthy();
     expect(screen.getByRole("status").textContent).toMatch(/out of date/);
     expect(screen.queryByText("About the shelf.")).toBeNull();
@@ -1164,7 +1327,7 @@ describe("channel access", () => {
       ),
     );
     expect(
-      await screen.findByRole("heading", { name: "From this community" }),
+      await screen.findByRole("heading", { name: "Waiting for approval" }),
     ).toBeTruthy();
   });
 
@@ -1172,10 +1335,10 @@ describe("channel access", () => {
     const { relay, setChannels, read } = relayWith(repos);
     const Page = pageFor(relay);
     await act(async () => render(<Page />));
-    await screen.findByRole("heading", { name: "From this community" });
+    await screen.findByRole("heading", { name: "Waiting for approval" });
     const reads = read.mock.calls.length;
     await act(async () => setChannels(["alpha"]));
-    await screen.findByRole("heading", { name: "From this community" });
+    await screen.findByRole("heading", { name: "Waiting for approval" });
     expect(read.mock.calls.length).toBeGreaterThan(reads);
   });
 });
