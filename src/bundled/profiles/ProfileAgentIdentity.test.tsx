@@ -9,7 +9,10 @@ import userEvent from "@testing-library/user-event";
 import { bytesToHex } from "nostr-tools/utils";
 import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { attestedOwner } from "../../features/agents/owner-attestation";
+import {
+  attestedOwner,
+  checkedAttestedOwner,
+} from "../../features/agents/owner-attestation";
 import { profileTarget } from "../../features/profiles/target";
 import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import type { LiveCallbacks } from "../../features/relay/live";
@@ -38,9 +41,14 @@ import { ProfilePanel } from "./ProfilePanel";
 vi.mock("../../features/agents/owner-attestation", async (original) => {
   const actual =
     await original<typeof import("../../features/agents/owner-attestation")>();
-  return { attestedOwner: vi.fn(actual.attestedOwner) };
+  return {
+    attestedOwner: vi.fn(actual.attestedOwner),
+    // The profile directory's own owner check.
+    checkedAttestedOwner: vi.fn(actual.checkedAttestedOwner),
+  };
 });
 const verify = vi.mocked(attestedOwner);
+const directoryChecks = vi.mocked(checkedAttestedOwner);
 /** Completion barrier: verification of exactly `event` (after call `since`) has
  * finished and React has committed its result. */
 async function verifiedFor(event: RelayEvent, since = 0) {
@@ -53,7 +61,10 @@ async function verifiedFor(event: RelayEvent, since = 0) {
   );
   await act(async () => {
     await Promise.all(
-      verify.mock.results.slice(since).map((result) => result.value),
+      [
+        ...verify.mock.results.slice(since),
+        ...directoryChecks.mock.results,
+      ].map((result) => Promise.resolve(result.value).catch(() => undefined)),
     );
   });
 }
@@ -65,6 +76,7 @@ const owners: { dispose(): void }[] = [];
 afterEach(() => {
   cleanup();
   verify.mockClear();
+  directoryChecks.mockClear();
   for (const owner of owners.splice(0)) owner.dispose();
 });
 
