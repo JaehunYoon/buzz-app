@@ -35,6 +35,7 @@ import {
   toggleMark,
   joinBackward,
   joinForward,
+  lift,
   deleteSelection,
   selectAll,
   splitBlockKeepMarks,
@@ -2708,6 +2709,17 @@ export function EditableInput({
               toggleFormat("code_block");
               return true;
             }
+            // An empty last line leaves its quote, as Enter there does, rather
+            // than joining the line above and staying inside.
+            if (
+              empty &&
+              event.key === "Backspace" &&
+              !$from.parent.content.size &&
+              $from.node(-1).type === composerSchema.nodes.blockquote &&
+              $from.index(-1) === $from.node(-1).childCount - 1 &&
+              lift(editor.state, (tr) => editor.dispatch(closeHistory(tr)))
+            )
+              return true;
             if (
               editable() &&
               (event.key === "Backspace" ? joinBackward : joinForward)(

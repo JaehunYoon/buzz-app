@@ -1619,6 +1619,19 @@ it.each(["blockquote", "code_block"] as const)(
   },
 );
 
+it("leaves a quote with Backspace on its empty last line, as Enter there does", async () => {
+  const h = mount();
+  await h.user.keyboard(
+    "> one{Shift>}{Enter}{/Shift}two{Shift>}{Enter}{/Shift}",
+  );
+  expect(h.input.querySelectorAll(":scope > blockquote > p")).toHaveLength(3);
+  await h.user.keyboard("{Backspace}");
+  expect(h.input.querySelectorAll(":scope > blockquote > p")).toHaveLength(2);
+  await h.user.keyboard("outside");
+  expect(h.input.querySelector(":scope > p")).toHaveTextContent("outside");
+  expect(h.markdown()).toBe("> one\n> two\n\noutside");
+});
+
 it("opens a code block as the third backtick is typed, with one undo restoring the source", async () => {
   const h = mount();
   await h.user.keyboard("``");
