@@ -12,7 +12,13 @@ import {
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
+import { ByteLru } from "../../features/relay/budget";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
+import { MAX_MARKDOWN_LENGTH } from "../../features/relay/message-content";
+import {
+  parseGfm,
+  type MarkdownNode,
+} from "../../features/markdown/parse-cache";
 import {
   panelOpening,
   type PanelOpening,
@@ -30,11 +36,17 @@ import {
 } from "../../features/conversation/ConfirmedChannel";
 import {
   BrowserIcon,
+  SidebarBottomIcon,
   ThreadIcon,
   InfoIcon,
 } from "../../shared/design-system/icons";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { parseBuzzLink } from "../../features/navigation/buzz-links";
 import { useIdentityNames } from "../../features/identity-names/react";
+import {
+  gfmPlainText,
+  PREVIEW_SOURCE_LIMIT,
+} from "../../features/markdown/plain-text";
 import { dmLabel } from "../inbox/dm-label";
 import { ConversationTab } from "./ConversationTab";
 import { TabSlot, useTabNodes } from "./TabHosts";
@@ -42,6 +54,7 @@ import { createPortal, flushSync } from "react-dom";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { useChannelPanels } from "./useChannelPanels";
+import { placeOpening } from "./placement";
 import { focusDock } from "./useCoveredByDock";
 import {
   entryPane,
@@ -56,6 +69,82 @@ import {
   type useChannelTabState,
 } from "./useChannelTabState";
 import tabStyles from "./ChannelTabs.module.css";
+
+function threadTabLabelSource(content: string) {
+  const end = /[\uD800-\uDBFF]/.test(content.charAt(PREVIEW_SOURCE_LIMIT - 1))
+    ? PREVIEW_SOURCE_LIMIT - 1
+    : PREVIEW_SOURCE_LIMIT;
+  const prefix = content.slice(0, end);
+  if (content.length <= PREVIEW_SOURCE_LIMIT || !prefix.includes("]("))
+    return { content: prefix, truncated: content.length > end };
+
+  const bounded = content.slice(0, MAX_MARKDOWN_LENGTH);
+  const parsed = parseGfm(bounded);
+  if (parsed.tooDeep) return { content: prefix, truncated: true };
+  // Micromark omits a leading BOM from AST offsets.
+  const sourceOffset = content.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const pending: { node: MarkdownNode; formattingEnd: number }[] = [
+    { node: parsed.tree as unknown as MarkdownNode, formattingEnd: 0 },
+  ];
+  let sourceEnd: number | undefined;
+  while (pending.length) {
+    const current = pending.pop();
+    if (!current) continue;
+    const { node, formattingEnd } = current;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (
+      (node.type === "link" || node.type === "linkReference") &&
+      typeof start === "number" &&
+      typeof end === "number"
+    ) {
+      const linkStart = start + sourceOffset;
+      const linkEnd = end + sourceOffset;
+      if (
+        linkStart < PREVIEW_SOURCE_LIMIT &&
+        linkEnd > PREVIEW_SOURCE_LIMIT &&
+        linkEnd <= bounded.length
+      ) {
+        sourceEnd = Math.max(linkEnd, formattingEnd);
+        break;
+      }
+    }
+    const nextFormattingEnd =
+      (node.type === "emphasis" ||
+        node.type === "strong" ||
+        node.type === "delete") &&
+      typeof end === "number"
+        ? Math.max(formattingEnd, end + sourceOffset)
+        : formattingEnd;
+    for (let index = (node.children?.length ?? 0) - 1; index >= 0; index--) {
+      const child = node.children?.[index];
+      if (child)
+        pending.push({ node: child, formattingEnd: nextFormattingEnd });
+    }
+  }
+  return sourceEnd === undefined
+    ? { content: prefix, truncated: true }
+    : {
+        content: content.slice(0, sourceEnd),
+        truncated: sourceEnd < content.length,
+      };
+}
+
+// Long roots with an early link can miss the parse cache's entry budget;
+// reuse their generated label when either pane rerenders the tab.
+const threadTabLabelCache = new ByteLru<string>(500, 1024 * 1024);
+
+function threadTabLabelText(content: string) {
+  const cached = threadTabLabelCache.get(content);
+  if (cached !== undefined) return cached;
+  const source = threadTabLabelSource(content);
+  const text = gfmPlainText(source.content, {
+    limit: 80,
+    truncated: source.truncated,
+  });
+  threadTabLabelCache.set(content, text, 100 + content.length + text.length);
+  return text;
+}
 
 /** The content-tab families whose visits follow explicit dismissal. */
 export const historyPanel = (entry: PanelOpening) =>
@@ -94,6 +183,7 @@ export function useConversationTabs({
   navigation,
   routed,
   onCloseThread,
+  moveThreadInline,
   onRetryNavigation,
   conversationToolbar,
   onVisitPanel,
@@ -160,6 +250,14 @@ export function useConversationTabs({
     active: boolean,
     last: boolean,
   ): void;
+  /** Move inline: the thread's tab closes and the thread reads inline over
+   * its conversation. `can` says whether this page can hold it there now. */
+  moveThreadInline?:
+    | {
+        can(tab: Extract<Tab, { kind: "thread" }>): boolean;
+        run(tab: Extract<Tab, { kind: "thread" }>): void;
+      }
+    | undefined;
   onRetryNavigation?(): void;
   onVisitPanel?(entry: PanelOpening): void;
   onClosePanel?(entry: PanelOpening, remaining: PanelOpening[]): void;
@@ -558,7 +656,8 @@ export function useConversationTabs({
       else focusSplit.current = true;
     }
   };
-  const closeConversationTab = (id: string) => {
+  /** `inline`: the thread moves inline instead of closing. */
+  const closeConversationTab = (id: string, inline = false) => {
     const closing = tabState.tabs.find((tab) => tab.id === id);
     const wasActive =
       closing && tabPane(closing) === "main"
@@ -568,8 +667,9 @@ export function useConversationTabs({
     // Once its pane empties, the page's own focus return (to the opener) is
     // the last word; until then focus stays with the remaining tabs.
     const notify = (last: boolean) => {
-      if (closing?.kind === "thread")
-        onCloseThread?.(closing, !!wasActive, last);
+      if (closing?.kind !== "thread") return;
+      if (inline && moveThreadInline) moveThreadInline.run(closing);
+      else onCloseThread?.(closing, !!wasActive, last);
     };
     if (closing && tabPane(closing) === "main") {
       // The conversation remains; neighbours keep their order.
@@ -773,7 +873,14 @@ export function useConversationTabs({
   >(() => false);
   useLayoutEffect(() => {
     linkedThread.current = (channelId, messageId, rootId) => {
-      if (!currentVisit() || !tabChannel({ kind: "thread", channelId }))
+      // Under Inline, Open link opens it as a click does: the link's
+      // destination places the thread, as it does every link.
+      if (
+        !currentVisit() ||
+        !tabChannel({ kind: "thread", channelId }) ||
+        placeOpening({ kind: "thread" }, { hasTab: false, canHold: true }) ===
+          "inline"
+      )
         return false;
       tabState.openThreadTab(
         channelId,
@@ -802,12 +909,7 @@ export function useConversationTabs({
     const root = queries.channels
       .window(tab.channelId)
       .rows.find((row) => row.id === rootId);
-    const text = root?.content
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/[*_`~>#]/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 80);
+    const text = threadTabLabelText(root?.content ?? "");
     return text || (name ? `Thread · ${name}` : "Thread");
   }
   // The current conversation's own threads are already in its channel.
@@ -850,6 +952,14 @@ export function useConversationTabs({
   function tabItem(tab: Tab) {
     const target = tabChannel(tab);
     const openChannel = openInChannel(tab, target);
+    const moveInline =
+      tab.kind === "thread" && target && moveThreadInline?.can(tab)
+        ? () => closeConversationTab(tab.id, true)
+        : undefined;
+    const actions = [
+      ...(moveInline ? [{ label: "Move inline", run: moveInline }] : []),
+      ...(openChannel ? [{ label: "Open in channel", run: openChannel }] : []),
+    ];
     return {
       id: tab.id,
       label:
@@ -867,14 +977,25 @@ export function useConversationTabs({
       close: () => closeConversationTab(tab.id),
       ...(tab.kind === "conversation" &&
         target && { toolbar: conversationToolbar?.(target, openChannel) }),
+      // The way back from Move to side panel, where it was.
+      ...(moveInline && {
+        toolbar: (
+          <IconButton
+            hint="familiar"
+            size="toolbar"
+            aria-label="Move inline"
+            title="Move inline"
+            icon={<SidebarBottomIcon size="1rem" aria-hidden="true" />}
+            onClick={moveInline}
+          />
+        ),
+      }),
       ...(tab.kind === "thread" && {
         attentionRequest: tab.attentionRequest,
         move: (delta: -1 | 1) => moveBy(tab, delta),
         rename: (name: string) => tabState.renameTab(tab.id, name),
       }),
-      ...(openChannel && {
-        actions: [{ label: "Open in channel", run: openChannel }],
-      }),
+      ...(actions.length && { actions }),
       content: (
         <ConfirmedChannel
           session={queries}
@@ -1069,6 +1190,7 @@ export function useConversationTabs({
     drawerContext,
     splitTrigger,
     panelTrigger,
+    canOpenLink,
     openConversationLink,
     openConversationThread,
     openLinkedThread,

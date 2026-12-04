@@ -12,7 +12,7 @@ import type {
   AcpSession,
   ConfigOptions,
 } from "../../features/agent-harness/acp/session";
-import { errorMessage } from "../../features/agent-harness/acp/steps";
+import { codeOf, errorMessage } from "../../features/agent-harness/acp/steps";
 import type { HostProcessOptions } from "../../features/host/service";
 import type {
   AcpHooks,
@@ -59,6 +59,8 @@ const CONFIGURED = "goose";
  * model, which goose would prefer to each session's. */
 export const ENV: Readonly<Record<string, string | null>> = {
   GOOSE_MODE: "auto",
+  // Bounds each turn's tool-call rounds. Goose reads this ahead of its config file, so it also lowers a user's higher cap.
+  GOOSE_MAX_TURNS: "200",
   GOOSE_TOOL_DEFERRAL: "lookup",
   GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: sessionTools()
     .filter((tool) => tool.load === "always")
@@ -69,6 +71,11 @@ export const ENV: Readonly<Record<string, string | null>> = {
   BUZZ_RELAY_URL: null,
   GOOSE_PROVIDER: null,
   GOOSE_MODEL: null,
+  GOOSE_LIVE_VOICE_ENABLED: "false",
+  GOOSE_LIVE_VOICE_ENDPOINT: null,
+  GOOSE_LIVE_VOICE_MODEL: null,
+  GOOSE_LIVE_VOICE_API_KEY: null,
+  GOOSE_LIVE_VOICE: null,
 };
 
 /** A packaged Databricks workspace, which goose prefers to its own config. */
@@ -82,8 +89,20 @@ export const GOOSE: AcpHooks = {
   program: "goose",
   missing: "goose-acp is missing from this Buzz build.",
   env: ENV,
+  clientCapabilities: { _meta: { goose: { customNotifications: true } } },
+  acceptSessionUpdate: (update) =>
+    (update._meta as { goose?: { liveTranscript?: unknown } } | undefined)
+      ?.goose?.liveTranscript !== true,
   // goose is asked to close every session, advertised or not.
   closeSession: "always",
+  // A stopped voice interaction holds the session until goose has saved its
+  // transcript, after it has answered the stop and ended delegated work.
+  // Exactly goose's refusal before a prompt runs (`StartRunError::
+  // LiveVoiceInteractionExists`), never an error quoting it after.
+  heldByOther: (error) =>
+    codeOf(error) === -32602 &&
+    (error as { data?: unknown }).data ===
+      "session already has an active Live run",
   // goose names an untitled session with a model call, unless its config
   // sets `GOOSE_DISABLE_SESSION_NAMING`.
   names: (goose) =>
@@ -104,7 +123,7 @@ export const GOOSE: AcpHooks = {
     // The session's whole tool set: goose's developer tools and the Buzz
     // tools, so extensions in the owner's goose config and plugins never load
     // into a Buzz agent. The pinned Goose persists this list, including the
-    // Buzz MCP token; aaif-goose/goose#12908 is not in v1.60.2. Keep the entry
+    // Buzz MCP token; aaif-goose/goose#12908 is not in v1.61.0. Keep the entry
     // until upstream supports client MCP servers alongside this allowlist.
     // The non-persistence acceptance test remains a known failure.
     // Mesh sessions pass a narrower `platform` set (see mesh-compute).
@@ -120,7 +139,7 @@ export const GOOSE: AcpHooks = {
   // Appended under goose's own prompt, which carries each extension's
   // instructions. `set` replaces that prompt and renders the text as a
   // template, so ours goes in raw.
-  systemPrompt: async (goose, sessionId, text, replace) => {
+  systemPrompt: async (goose, sessionId, text, replace, untimed) => {
     await goose.request(
       "_goose/unstable/session/system-prompt/set",
       replace
@@ -130,7 +149,7 @@ export const GOOSE: AcpHooks = {
             text: `{% raw %}${text.replace(/{%-?\s*endraw\s*-?%}/g, "")}{% endraw %}`,
           }
         : { sessionId, mode: "append", key: "buzz", text },
-      REQUEST_TIMEOUT_MS,
+      untimed ? undefined : REQUEST_TIMEOUT_MS,
     );
   },
   steering: {

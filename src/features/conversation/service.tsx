@@ -13,6 +13,10 @@ import {
   type MessageComposerProps,
 } from "../messages/MessageComposer";
 import { MessageRow, type MessageRowProps } from "../messages/MessageRow";
+import {
+  PluginMessageBody,
+  type MessageBodyProps,
+} from "../messages/PluginMessageBody";
 import { ReplyBranch } from "../messages/ReplyBranch";
 import { ReplySummary } from "../messages/ReplySummary";
 import {
@@ -140,6 +144,9 @@ export type Conversation = {
     Conversation: (props: EmbeddedConversationProps) => ReactNode;
     Composer: (props: Omit<MessageComposerProps, "extensions">) => ReactNode;
     Message: (props: Omit<MessageRowProps, "extensions">) => ReactNode;
+    /** A message's body without its row: the plugin renderer that claims it,
+     * or host Markdown with inline, link and code block renderers. */
+    MessageBody: (props: MessageBodyProps) => ReactNode;
     /** Controlled native reply grouping for caller-owned retained readers. */
     ReplyBranch: typeof ReplyBranch;
     /** Native reply summary from the caller's count and participant facts. */
@@ -375,6 +382,9 @@ export class ConversationService extends Service implements Conversation {
       Message: (props: Omit<MessageRowProps, "extensions">) => (
         <MessageRow {...props} extensions={this} />
       ),
+      MessageBody: (props: MessageBodyProps) => (
+        <PluginMessageBody {...props} extensions={this} />
+      ),
       ReplyBranch,
       ReplySummary,
       get Tabs() {
@@ -535,6 +545,8 @@ export class ConversationService extends Service implements Conversation {
       throw new Error(
         "A link preview renderer order must be a number or function",
       );
+    if (value.drafts !== undefined && typeof value.drafts !== "boolean")
+      throw new Error("A link preview renderer's drafts must be a boolean");
     if (value.status !== undefined || value.subscribe !== undefined) {
       if (
         typeof value.status !== "function" ||
@@ -569,6 +581,16 @@ export class ConversationService extends Service implements Conversation {
         ?.open({ version: 1, kind: "settings", section });
     },
   });
+  get linkPanels() {
+    const panels = this.ctx.reflect.get("panels");
+    return (
+      panels &&
+      Object.freeze({
+        resolve: panels.resolve,
+        subscribe: panels.subscribe,
+      })
+    );
+  }
   registerCodeBlock(value: CodeBlockRenderer) {
     validate(value);
     if (typeof value.matches !== "function")

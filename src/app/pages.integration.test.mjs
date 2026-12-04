@@ -60,7 +60,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     );
     assert.notEqual(services.accountActions.snapshot()[0], firstFeedback);
     await settle();
-    const docsId = "com.squareup.docs";
+    const docsId = "buzz.docs";
     const docsPage = () =>
       services.pages.snapshot().find((page) => page.pluginId === docsId);
     const docsPanel = () =>
@@ -79,7 +79,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
       renderToStaticMarkup(createElement(documents.component)),
       /Connect to your community to open docs/,
     );
-    assert.equal(docsPanel()?.key, "com.squareup.docs/doc");
+    assert.equal(docsPanel()?.key, "buzz.docs/doc");
     assert.equal(docsPanel()?.addressable, true);
     assert.ok(docsTools().some(({ name }) => name === "doc_get"));
     await services.plugins.change("disable", docsId);
@@ -133,14 +133,15 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
       assert.equal(
         plugin.enabledByDefault,
         ![
-          "com.squareup.docs",
+          "buzz.acp",
+          "buzz.docs",
           "buzz.pi",
           "buzz.usage",
           "buzz.reminders",
           "buzz.workflows",
           "buzz.mesh-compute",
           "buzz.focus",
-          "buzz.finder",
+          "buzz.community-marketplace",
           "buzz.charts",
           "buzz.drafts-and-sent",
           "buzz.changesets",

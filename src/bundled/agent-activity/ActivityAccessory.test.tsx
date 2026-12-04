@@ -672,9 +672,10 @@ it("dismisses only that agent's error on this message, without changing other wo
       }),
     );
     expect(
-      screen.getByText("Provider unavailable after a long and detailed reason")
-        .parentElement,
-    ).toHaveAttribute("data-error");
+      screen
+        .getByText("Provider unavailable after a long and detailed reason")
+        .closest("[data-error]"),
+    ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Dismiss error from Bubbles" }),
     ).toBeNull();
@@ -1585,6 +1586,34 @@ it("says why a failed request could not be retried, keeping it to try again or d
     );
     expect(screen.queryByText("Provider unavailable")).toBeNull();
     expect(retry).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
+it("shows a long error's whole text under Details, and no Details for a short one", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const view = render(<ActivityAccessory {...f.props} />);
+  const begin = (agent: string) =>
+    local.begin({
+      scope: "test",
+      channelId: "c",
+      threadRootId: root,
+      messageId: root,
+      agent,
+    });
+  const long = `Provider unavailable: ${"x".repeat(500)} key=SENTINEL`;
+  try {
+    act(() => {
+      begin(A).finish({ ok: false, error: long });
+      begin(B).finish({ ok: false, error: "Provider unavailable" });
+    });
+    openBubble();
+    const details = screen.getAllByText("Details");
+    expect(details).toHaveLength(1);
+    expect(screen.getByText(long, { selector: "pre" })).toBeInTheDocument();
   } finally {
     view.unmount();
     f.dispose();

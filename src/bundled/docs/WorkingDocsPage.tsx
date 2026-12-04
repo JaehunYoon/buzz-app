@@ -1,3 +1,4 @@
+import { PAGE_ID, PLUGIN_ID } from "./links";
 import {
   useCallback,
   useEffect,
@@ -18,11 +19,15 @@ import {
   docAddress,
   docUrl,
   parseDocUrl,
-  type Doc,
+  type DocCard,
   type DocAddress,
 } from "./model";
 import type { DocsWorkspace } from "./workspace";
-import { useDocsCollection, useTrashTitles } from "./collection";
+import {
+  useDocBodyMatches,
+  useDocsCollection,
+  useTrashTitles,
+} from "./collection";
 import { docDisplayTitle } from "./DocMetadata";
 import type { PageProps } from "../../features/pages/service";
 import { useDocsUi } from "./ui";
@@ -174,12 +179,20 @@ export function WorkingDocsCommunity({
     [destination],
   );
   const searchRef = useRef<HTMLElement>(null);
-  const { collection, loading, error, showRefresh, load, changed, remove } =
-    useDocsCollection(workspace);
+  const {
+    collection,
+    loaded,
+    loading,
+    error,
+    showRefresh,
+    load,
+    changed,
+    remove,
+  } = useDocsCollection(workspace);
   const [query, setQuery] = useState(destination?.query ?? "");
   const [trash, setTrash] = useState(destination?.trash ?? false);
   const trashTitles = useTrashTitles(workspace, collection.docs, trash);
-  const title = (doc: Doc) =>
+  const title = (doc: DocCard) =>
     docDisplayTitle(doc, trashTitles.get(doc.revision));
   const { profiles, viewer } = workspace.session;
   const identities = useMemo(
@@ -210,6 +223,12 @@ export function WorkingDocsCommunity({
   );
   const [selected, setSelected] = useState(
     initial ? docKey(initial) : "browse",
+  );
+  const bodyMatches = useDocBodyMatches(
+    workspace,
+    collection.docs,
+    query,
+    selected === "browse" && !trash,
   );
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -312,8 +331,11 @@ export function WorkingDocsCommunity({
         selected,
         title,
         query,
+        bodyMatches: bodyMatches.keys,
+        bodySearch: bodyMatches,
         trash,
         searchRef,
+        loaded,
         loading,
         showRefresh,
         more: collection.more,
@@ -477,8 +499,8 @@ function DocPanelContents({
       void navigator.open({
         version: 1,
         kind: "page",
-        pluginId: "com.squareup.docs",
-        pageId: "docs",
+        pluginId: PLUGIN_ID,
+        pageId: PAGE_ID,
         scope: { viewer, communityOrigin },
         route: {
           version: 1,
