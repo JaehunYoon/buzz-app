@@ -50,6 +50,7 @@ export function createHuddleVoices(
       | NonNullable<ReturnType<Huddles["snapshot"]>["transcriptDestination"]>
       | undefined,
     transcription: "off" | "room" | undefined,
+    launchConversation: ReturnType<Huddles["snapshot"]>["launchConversation"],
   ): Seat {
     const id = crypto.randomUUID();
     const callSession = session;
@@ -175,6 +176,9 @@ export function createHuddleVoices(
         const opened = await voice({
           agent,
           conversation,
+          ...(launchConversation?.channelId === conversation.channelId && {
+            launchConversation,
+          }),
           subscribeTypedMessages(listener) {
             const seen = new Set<string>();
             return callSession.subscribeLive(({ events }) => {
@@ -385,6 +389,7 @@ export function createHuddleVoices(
             room,
             transcriptDestination,
             channel.huddleTranscription,
+            call.launchConversation,
           ),
         );
     }

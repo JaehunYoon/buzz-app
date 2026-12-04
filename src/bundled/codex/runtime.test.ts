@@ -10363,7 +10363,8 @@ describe("a thread that keeps the base sections it started with", () => {
       {
         config: d.config,
         agent: { ...d.agent, config: d.config } as unknown as Agent,
-        conversation: { channelId: "channel" },
+        conversation: { channelId: "channel", root: "d".repeat(64) },
+        launchConversation: { channelId: "channel" },
         participants: {
           snapshot: () => names,
           subscribe: (listener: () => void) => {
@@ -15406,6 +15407,10 @@ it.each([
       );
       expect(f.publish).toHaveBeenCalledTimes(elsewhere ? 0 : 1);
       expect(output).not.toHaveBeenCalled();
+      if (topLevel) {
+        const event = f.publish.mock.calls[0]?.[0] as EventData | undefined;
+        expect(event?.tags.filter(([name]) => name === "e")).toEqual([]);
+      }
       if (!elsewhere)
         expect(f.publish).toHaveBeenCalledWith(
           expect.objectContaining({

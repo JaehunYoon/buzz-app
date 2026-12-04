@@ -184,6 +184,12 @@ export function HuddleDiscussionView({
       )}
       {discussion.writable ? (
         <div ref={composerHost} className={styles.composer}>
+          {discussion.conversation && (
+            <p className={styles.notice}>
+              Anyone with access to the original conversation can read messages
+              sent here.
+            </p>
+          )}
           {composer}
         </div>
       ) : (

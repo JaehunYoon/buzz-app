@@ -195,8 +195,8 @@ function fixture() {
       connection = { ...connection, status: "disconnected" } as RelaySnapshot;
       for (const f of connections) f();
     },
-    local(phase: HuddleSnapshot["phase"]) {
-      localCall = { ...localCall, phase };
+    local(phase: HuddleSnapshot["phase"], liveTranscript = true) {
+      localCall = { ...localCall, phase, routing: { liveTranscript } };
       for (const f of local) f();
     },
     audio(sender: string) {
@@ -210,8 +210,13 @@ it("seats a phone caller's Codex peer without opening a desktop human call, and 
   const f = fixture();
   Object.assign(f.backing, { huddleTranscript: { channelId: parent } });
   expect(f.bridge.open).not.toHaveBeenCalled();
+  f.local("idle", true);
   f.emit(48101);
   await vi.waitFor(() => expect(f.voice).toHaveBeenCalledOnce());
+  const seat = f.voice.mock.calls[0]?.[0];
+  expect(seat?.streamTranscript?.()).toBe(true);
+  f.local("idle", false);
+  expect(seat?.streamTranscript?.()).toBe(false);
   expect(f.bridge.open).toHaveBeenCalledWith(
     expect.any(String),
     expect.objectContaining({ channelId: parent, viewer: owner }),
