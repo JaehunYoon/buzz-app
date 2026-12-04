@@ -2,7 +2,7 @@ import type {
   DocumentEditorHandle,
   DocumentEditorProps,
 } from "../../plugins/author";
-import { MAX_DOC_BYTES } from "./model";
+import { DOCUMENT_DRAFT_LENGTH } from "../../features/markdown/document-profile";
 import { useDocsUi } from "./ui";
 
 export type DocEditorHandle = DocumentEditorHandle;
@@ -11,7 +11,8 @@ export function DocEditor(props: Omit<DocumentEditorProps, "maxLength">) {
   return (
     <Editor
       {...props}
-      maxLength={MAX_DOC_BYTES}
+      maxLength={DOCUMENT_DRAFT_LENGTH}
+      allowOversizedDraft
       label="Doc body"
       placeholder="Write your doc…"
     />

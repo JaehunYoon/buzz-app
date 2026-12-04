@@ -1324,7 +1324,16 @@ export function EditableInput({
         onTooLong?.();
         return null;
       }
-      if (projected.tables.length && !fitsDocumentRenderBudget(markdown))
+      if (
+        projected.tables.length &&
+        !fitsDocumentRenderBudget(
+          markdown,
+          undefined,
+          current.current.markdownMode === "document"
+            ? current.current.maxLength
+            : undefined,
+        )
+      )
         preserveTableSources(tr, true);
       editor.dispatch(tr.scrollIntoView());
       editor.focus();

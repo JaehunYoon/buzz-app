@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { docKey, type Doc } from "./model";
+import { docKey, docTextBytes, MAX_DOC_BYTES, type Doc } from "./model";
 import { DocCreationUnconfirmed, type DocsWorkspace } from "./workspace";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -145,9 +145,14 @@ export function NewDocDocument({
     window.addEventListener("beforeunload", prevent);
     return () => window.removeEventListener("beforeunload", prevent);
   }, [dirty]);
+  const oversized = useMemo(
+    () => docTextBytes(markdown) > MAX_DOC_BYTES,
+    [markdown],
+  );
   const save = async () => {
     if (
       pending.current ||
+      (oversized && !attempt.current) ||
       accepted ||
       (!dirty && !attempt.current) ||
       composing
@@ -187,6 +192,7 @@ export function NewDocDocument({
       !active ||
       !(title.trim() || markdown.trim()) ||
       accepted ||
+      oversized ||
       error ||
       composing ||
       linkOpen ||
@@ -198,7 +204,17 @@ export function NewDocDocument({
       AUTO_SAVE_IDLE_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [active, accepted, error, composing, linkOpen, busy, title, markdown]);
+  }, [
+    active,
+    accepted,
+    oversized,
+    error,
+    composing,
+    linkOpen,
+    busy,
+    title,
+    markdown,
+  ]);
   return (
     <article className={styles.documentPane} aria-label="New doc">
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: blank-space clicks extend the existing textbox hit area; keyboard users reach that textbox with Tab. */}
@@ -244,7 +260,7 @@ export function NewDocDocument({
             <span role="status">
               {busy
                 ? "Saving…"
-                : error
+                : oversized || error
                   ? "Save paused"
                   : saved
                     ? "Saved"
@@ -292,6 +308,12 @@ export function NewDocDocument({
             </MenuPopup>
           </MenuRoot>
         </div>
+        {oversized && (
+          <p role="alert">
+            This draft exceeds the {MAX_DOC_BYTES / 1024} KiB save limit.
+            Shorten it to resume saving.
+          </p>
+        )}
         {error && (
           <p role="alert">Auto-save is paused. Your draft is kept. {error}</p>
         )}

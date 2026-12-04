@@ -303,6 +303,17 @@ test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
     editor.getByRole("heading", { name: "Field notes" }),
   ).toBeVisible();
 
+  await pageAction(page, article, "Markdown source");
+  const source = article.getByRole("textbox", { name: "Markdown" });
+  const oversizedMarkdown = `${markdown}
+
+${"x".repeat(16_384)}`;
+  await source.fill(oversizedMarkdown);
+  await expect(source).toHaveValue(oversizedMarkdown);
+  await expect(article.getByRole("status")).toHaveText("Save paused");
+  await source.fill(markdown);
+  await pageAction(page, article, "Formatted text");
+
   await firstHeading.click();
   await firstHeading.evaluate((heading) => {
     const range = document.createRange();
@@ -312,6 +323,15 @@ test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
     selection.removeAllRanges();
     selection.addRange(range);
   });
+  const oversizedText = "x".repeat(16_384);
+  await page.keyboard.insertText(oversizedText);
+  await expect(article.getByRole("status")).toHaveText("Save paused");
+  await expect(editor.getByRole("heading").first()).toHaveText(
+    `Survey overview${oversizedText}`,
+  );
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(firstHeading).toHaveText("Survey overview");
+
   await page.keyboard.insertText(" updated");
   await expect(
     editor.getByRole("heading", { name: "Survey overview updated" }),

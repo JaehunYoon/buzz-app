@@ -29,7 +29,10 @@ import {
   documentEditorDraft,
   documentEditorMarkdown,
 } from "./document-editor-markdown";
-import { DOCUMENT_MARKDOWN_LENGTH } from "../markdown/document-profile";
+import {
+  DOCUMENT_DRAFT_LENGTH,
+  DOCUMENT_MARKDOWN_LENGTH,
+} from "../markdown/document-profile";
 import type { MarkdownImageOptions } from "../markdown/image-options";
 import markdownStyles from "../markdown/Markdown.module.css";
 import styles from "./DocumentEditor.module.css";
@@ -140,6 +143,7 @@ export type DocumentEditorProps = {
   label?: string;
   placeholder?: string;
   maxLength: number;
+  allowOversizedDraft?: boolean;
   linkOpen?: boolean;
   onLinkOpenChange?(open: boolean): void;
   onSave?(): void;
@@ -205,6 +209,7 @@ export function DocumentEditor({
   label = "Document body",
   placeholder = "Write…",
   maxLength,
+  allowOversizedDraft = false,
   linkOpen: controlledLinkOpen,
   onLinkOpenChange: setControlledLinkOpen,
   onSave,
@@ -441,7 +446,12 @@ export function DocumentEditor({
                 aria-label={label}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
-                maxLength={Math.min(maxLength, DOCUMENT_MARKDOWN_LENGTH)}
+                maxLength={Math.min(
+                  maxLength,
+                  allowOversizedDraft
+                    ? DOCUMENT_DRAFT_LENGTH
+                    : DOCUMENT_MARKDOWN_LENGTH,
+                )}
                 markdownMode="document"
                 images={editing ? images : undefined}
                 preservePlainTextLineBreaks={field}
