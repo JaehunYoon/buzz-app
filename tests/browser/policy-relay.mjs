@@ -318,27 +318,38 @@ export function policyRelay({
           );
         }
         if (filters.length === 2 && filters[0].kinds?.includes(39000)) {
-          // Exact channel authority lookup, distinct from sidebar preferences.
+          // Exact authority lookup or fresh write preflight, not sidebar preferences.
           const ids = filters[0]["#d"];
           expect(Array.isArray(ids)).toBe(true);
           expect(ids.length).toBeGreaterThan(0);
           expect(ids.length).toBeLessThanOrEqual(128);
           expect(new Set(ids).size).toBe(ids.length);
-          expect(filters).toEqual([
-            {
-              kinds: [39000],
-              authors: [relayAuthor],
-              "#d": ids,
-              limit: ids.length + 1,
-            },
-            {
-              kinds: [39002],
-              authors: [relayAuthor],
-              "#d": ids,
-              "#p": [viewer],
-              limit: ids.length + 1,
-            },
-          ]);
+          if (filters[0].consistency === "strong")
+            expect(filters).toEqual(
+              [39000, 39002].map((kind) => ({
+                kinds: [kind],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: 1,
+                consistency: "strong",
+              })),
+            );
+          else
+            expect(filters).toEqual([
+              {
+                kinds: [39000],
+                authors: [relayAuthor],
+                "#d": ids,
+                limit: ids.length + 1,
+              },
+              {
+                kinds: [39002],
+                authors: [relayAuthor],
+                "#d": ids,
+                "#p": [viewer],
+                limit: ids.length + 1,
+              },
+            ]);
           const community = communityOf(url);
           for (const filter of filters)
             report.queries.push({ community, filter, at: performance.now() });

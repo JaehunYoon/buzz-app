@@ -1076,10 +1076,20 @@ pub fn run() {
     let federated_identity = federated_identity::FederatedIdentity::new()
         .unwrap_or_else(|message| sign_out::exit_with(&message));
     let identity = IdentityHost::default();
+    let buzz_version = context.package_info().version.to_string();
     // Plugin storage lives in this identifier's app data, so development
     // builds keep theirs apart from the installed app.
     let mut plugins =
-        Manager::from_env(dirs::data_dir().map(|dir| dir.join(&context.config().identifier)));
+        Manager::from_env(dirs::data_dir().map(|dir| dir.join(&context.config().identifier)))
+            // Dev and debug builds report tauri.conf.json's version, not the
+            // release they become, so they check no plugin's minBuzzVersion.
+            .map(|manager| {
+                if tauri::is_dev() || cfg!(debug_assertions) {
+                    manager
+                } else {
+                    manager.with_buzz_version(&buzz_version)
+                }
+            });
     let builder = tauri::Builder::default();
     let builder = if !tauri::is_dev() {
         // Single instance comes first, as its documentation requires. Its deep-link

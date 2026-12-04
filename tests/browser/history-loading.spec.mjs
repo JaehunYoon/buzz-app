@@ -369,10 +369,25 @@ test.describe("pages inside one second", () => {
   // rows by send time, so the next page lands among the loaded rows of that second.
   test.use({ historyRowsPerSecond: 30 });
   // Hold the read ahead on open while reading `depth` px above the newest rows.
-  async function reading(page, app, depth) {
+  // With `room`, a short opening scrolls less, so the reader keeps that many
+  // px above them for later input.
+  async function reading(page, app, depth, room = 0) {
     await open(page, app, { cold: true, hold: true });
     await history(page).hover();
+    if (room) {
+      const top = await history(page).evaluate((e) => e.scrollTop);
+      depth = Math.min(depth, top - room);
+      expect(
+        depth,
+        `setup scroll from scrollTop ${top} leaving ${room}px`,
+      ).toBeGreaterThan(0);
+    }
     await wheel(page, -depth);
+    if (room)
+      expect(
+        await history(page).evaluate((e) => e.scrollTop),
+        "room above the reader after setup",
+      ).toBeGreaterThanOrEqual(room);
     expect(app.pending).toHaveLength(1);
     const pending = app.pending.shift();
     // The page starts among the loaded rows of that second.
@@ -840,11 +855,13 @@ test.describe("pages inside one second", () => {
     "a drag released before a render that holds its row again ends the hold",
     endedBeforeHold("drag"),
   );
-  // Reader input moves 300px up and ends while the page's rows wait to
-  // measure, before a live message renders.
+  // Reader input moves one step up and ends while the page's rows wait to
+  // measure, before a live message renders. A second step of room keeps that
+  // input clear of the top.
+  const step = 300;
   function endedBeforeHold(input) {
     return async ({ page, app }) => {
-      const pending = await reading(page, app, 1400);
+      const pending = await reading(page, app, 1400, 2 * step);
       const box = await history(page).boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       if (input === "drag") await page.mouse.down();
@@ -858,8 +875,9 @@ test.describe("pages inside one second", () => {
         // A Virtua correction's scrollend can arrive before the input's own
         // scroll, which Linux WebKit can deliver after later renders. The
         // input ends at a scrollend once the reader has moved.
-        await history(page).evaluate((e) => {
+        const start = await history(page).evaluate((e, step) => {
           const start = e.scrollTop;
+          if (start <= step) return start;
           let corrected = 0;
           e.dataset.scrollEnded = "";
           const ended = () => {
@@ -873,11 +891,15 @@ test.describe("pages inside one second", () => {
             ended();
           });
           e.addEventListener("scrollend", ended);
-        });
+          return start;
+        }, step);
+        expect(start, "room above the reader for the input").toBeGreaterThan(
+          step,
+        );
         if (input === "drag")
-          await history(page).evaluate((e) => {
-            e.scrollTop -= 300;
-          });
+          await history(page).evaluate((e, step) => {
+            e.scrollTop -= step;
+          }, step);
         // Linux WebKit animates a wheel scroll, and a row measurement's
         // correction can stop it short. Wheel again until the reader moves.
         else
@@ -887,7 +909,7 @@ test.describe("pages inside one second", () => {
             (await history(page).getAttribute("data-scroll-ended")) !== null;
             i++
           )
-            await wheel(page, -300);
+            await wheel(page, -step);
         await expect(history(page)).not.toHaveAttribute("data-scroll-ended");
         if (input === "drag") await page.mouse.up();
         // The timeline renders new rows before the page's rows measure, and

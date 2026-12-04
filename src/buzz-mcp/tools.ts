@@ -1,4 +1,7 @@
-import { readSubthread } from "../features/relay/subthread";
+import {
+  readSubthread,
+  verifiedSubthreadReplyAnchors,
+} from "../features/relay/subthread";
 import { messageAuthor } from "../features/relay/fold";
 import { contextTags } from "../features/relay/context-size";
 // The Buzz tools: what an agent does in Buzz, in the wire formats the `buzz`
@@ -2234,6 +2237,14 @@ async function post(
         : []),
     ],
   };
+  // The runner can reuse this ancestry result without another relay read.
+  if (
+    root &&
+    root === tools.context.root &&
+    tools.context.sourceRoot &&
+    channel === tools.context.channel
+  )
+    verifiedSubthreadReplyAnchors.set(template, root);
   const event = await (files.managedAttachments.length
     ? tools.client.publish(template, {
         managedAttachments: files.managedAttachments,

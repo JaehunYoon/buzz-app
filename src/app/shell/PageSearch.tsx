@@ -13,7 +13,10 @@ import { MagnifyingGlassIcon } from "../../shared/design-system/icons/index";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { activeModal } from "../../shared/design-system/overlayLayer";
 import { Button } from "../../shared/design-system/ui/Button";
-import type { RegisteredPage } from "../../features/pages/service";
+import type {
+  RegisteredPage,
+  RegisteredSearchSupplement,
+} from "../../features/pages/service";
 import { communityDestination } from "../../features/communities/destination";
 import { useChannelList, useRelayConnection } from "../../features/relay/react";
 import type { ChannelQueries } from "../../features/relay/contracts";
@@ -50,6 +53,7 @@ import {
 import { attachmentDraftCount } from "../../features/messages/attachment-draft";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { usageScope } from "../../features/search/usage";
+import type { PageTarget } from "./useSearchSupplements";
 import { unreadFirstPreference } from "../../features/search/unread-first-preference";
 import {
   type DeviceIndex,
@@ -69,6 +73,7 @@ export type SearchServices = Pick<
       | "adminAccess"
       | "settingsCards"
       | "decisions"
+      | "pages"
     >
   >;
 const SEARCH_ID = "global-search";
@@ -81,6 +86,8 @@ const PREVIOUS_RESULT_ID = "search-previous-result";
 const NEXT_RESULT_ID = "search-next-result";
 const NO_OVERRIDES: ShortcutBindingsSnapshot = { overrides: {}, error: null };
 const noSubscribe = () => () => {};
+const NO_SUPPLEMENTS: readonly RegisteredSearchSupplement[] = [];
+const noSupplements = () => NO_SUPPLEMENTS;
 const noOverrides = () => NO_OVERRIDES;
 /** How long a closed search keeps its place for the next opening. */
 const SEARCH_MEMORY = 5 * 60_000;
@@ -393,6 +400,12 @@ export function PageSearch({
               place={place.current}
               services={services}
               pages={destinations}
+              pagePresentation={(target) => {
+                const page = pages.find(
+                  (page) => page.key === `${target.pluginId}/${target.pageId}`,
+                );
+                return page && pagePresentation(page);
+              }}
               query={query}
               onQueryChange={setQuery}
               input={input}
@@ -453,11 +466,16 @@ function CommunitySearch({
   close,
   openSection,
   deviceIndex,
+  pagePresentation,
 }: {
   /** Where the results were, kept for the next opening. */
   place: SearchPlace;
   services: SearchServices;
   pages: readonly SearchDestination[];
+  /** How search shows a registered page, or undefined when it isn't one. */
+  pagePresentation: (
+    target: PageTarget,
+  ) => Pick<SearchDestination, "icon" | "image"> | undefined;
   enabled: boolean;
   scopedChannelId?: string | undefined;
   currentChannelId?: string | undefined;
@@ -486,6 +504,11 @@ function CommunitySearch({
   const client = useSyncExternalStore(
     services.communities.subscribe,
     services.communities.snapshot,
+  );
+  const supplementReader = services.pages?.searchSupplements;
+  const supplements = useSyncExternalStore(
+    supplementReader?.subscribe ?? noSubscribe,
+    supplementReader?.snapshot ?? noSupplements,
   );
   const connection = useRelayConnection(services.communities.relay);
   const notify = useToastNotification();
@@ -637,6 +660,26 @@ function CommunitySearch({
         views={views}
         offline={saved ? offline : undefined}
         openConversation={openConversation}
+        supplements={
+          supplements.length
+            ? {
+                entries: supplements,
+                scope,
+                pagePresentation,
+                open: (entry, target) => {
+                  // A disabled or replaced plugin's rows never open.
+                  if (
+                    !current() ||
+                    !supplementReader?.snapshot().includes(entry) ||
+                    !pagePresentation(target)
+                  )
+                    return;
+                  close();
+                  void services.navigation.open(target);
+                },
+              }
+            : undefined
+        }
         openNewMessage={(pubkey) => {
           if (!current()) return;
           close();
