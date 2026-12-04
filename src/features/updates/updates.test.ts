@@ -575,6 +575,29 @@ it("keeps the schedule for a newer release found at install time", async () => {
   expect(platform.relaunch).toHaveBeenCalledOnce();
 });
 
+it("waits for a fresh quiet period when agents work during the install-time check", async () => {
+  const work = agentWork();
+  const updates = start(work);
+  const { update, download } = handle();
+  (await check(0)).resolve(update);
+  download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  updates.installWhenIdle();
+  await vi.advanceTimersByTimeAsync(IDLE_QUIET_MS);
+  expect(state()).toBe("installing");
+  work.set(1);
+  work.set(0);
+  (await check(1)).resolve(null);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(update.install).not.toHaveBeenCalled();
+  expect(state()).toBe("scheduled");
+  platform.check.mockResolvedValueOnce(null);
+  await vi.advanceTimersByTimeAsync(IDLE_QUIET_MS - 1);
+  expect(update.install).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(update.install).toHaveBeenCalledOnce();
+});
+
 it("installs once agents have been idle for the quiet period", async () => {
   const { updates, update, install } = await readyWith(agentWork());
   expect(updates.idleOptionAvailable()).toBe(true);
