@@ -111,7 +111,21 @@ function session(
     request: forbidden,
   };
 }
-const primary = session("accounts.example.org", "Example Org", true, events);
+const signedIn = session("accounts.example.org", "Example Org", true, events);
+// `?cleanup`: native couldn't finish the first server's sign-out.
+const unfinished: SessionSnapshot = {
+  ...signedIn.snapshot(),
+  status: "unavailable",
+  email: null,
+  expiresAt: null,
+  cleanup: true,
+  failure: "storage-denied",
+};
+const primary: FederatedIdentity = new URLSearchParams(location.search).has(
+  "cleanup",
+)
+  ? { ...signedIn, snapshot: () => unfinished }
+  : signedIn;
 const secondary = session("app.builderlab.xyz", null, false);
 const federated = {
   ...primary,

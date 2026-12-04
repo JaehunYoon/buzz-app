@@ -43,3 +43,36 @@ test("recent sign-in events open and close from the keyboard, in place, keeping 
     await server.close();
   }
 });
+
+// Native couldn't finish this server's sign-out: its card goes, and its
+// events stay beside Try again.
+test("an unfinished sign-out keeps its server's recent sign-in events", async ({
+  page,
+}) => {
+  const server = await createServer({
+    configFile: false,
+    envFile: false,
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  await server.listen();
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  try {
+    await page.goto(
+      `${origin}/tests/fixtures/identity-badge.html?accounts&events&cleanup`,
+    );
+    await expect(page.getByRole("alert")).toContainText(
+      "Couldn’t sign out of Example Org",
+    );
+    const retry = page.getByRole("button", { name: "Try again" });
+    const events = page.getByRole("group", { name: "Recent sign-in events" });
+    await expect(retry).toBeVisible();
+    await expect(events).toHaveCount(1);
+    await events.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(events.getByRole("listitem")).toHaveCount(10);
+    await expect(events.getByRole("listitem").last()).toBeVisible();
+  } finally {
+    await server.close();
+  }
+});

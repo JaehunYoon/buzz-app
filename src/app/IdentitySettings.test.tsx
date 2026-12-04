@@ -1813,6 +1813,50 @@ it("keeps a per-server sign-out that native couldn't finish visible, named, with
   expect(block.service.signOut).not.toHaveBeenCalled();
 });
 
+it("keeps a server's recent sign-in events beside its unfinished sign-out", async () => {
+  const { block, pub, root, servers } = twoServers();
+  block.publish({ status: "signed-in", email: "will@acme.example" });
+  pub.publish({ status: "signed-in", email: "will@example.com" });
+  const endings = [
+    { at: "2026-01-06T12:00:00Z", reason: "expired", failure: null },
+  ] as const;
+  vi.mocked(pub.service.signOut).mockImplementation(async () => {
+    pub.publish({
+      status: "unavailable",
+      failure: "storage-denied",
+      cleanup: true,
+      endings: [...endings],
+    });
+    return pub.service.snapshot();
+  });
+  render(
+    <IdentitySettings
+      viewer={viewer}
+      federatedIdentity={root}
+      memberships={memberships}
+      servers={servers}
+    />,
+    { wrapper: ToastProvider },
+  );
+  await confirmProviderSignOut("Sign out of app.builderlab.xyz");
+  const alert = await screen.findByRole("alert");
+  // Its card is gone; its events stay, after Try again.
+  const events = screen.getByRole("group", { name: "Recent sign-in events" });
+  const retry = screen.getByRole("button", { name: "Try again" });
+  expect(events.parentElement).toBe(alert.parentElement);
+  expect(
+    retry.compareDocumentPosition(events) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await userEvent
+    .setup()
+    .click(within(events).getByText("Recent sign-in events"));
+  expect(within(events).getAllByRole("listitem")).toHaveLength(1);
+  // The server still signed in keeps its own card, and lists none here.
+  expect(
+    screen.getAllByRole("group", { name: "Recent sign-in events" }),
+  ).toHaveLength(1);
+});
+
 it("restores an unfinished per-server sign-out's Try again when Settings opens again", async () => {
   const { block, pub, root, servers } = twoServers();
   block.publish({ status: "signed-in", email: "will@acme.example" });

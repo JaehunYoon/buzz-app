@@ -582,15 +582,13 @@ function OrganizationSignIns({
         failure: state.failure ?? "",
       });
   });
-  const problems = [...unfinished].map(([session, { authority, failure }]) => (
-    <div key={authority.id}>
-      <p role="alert" className="text-body-sm text-danger">
-        {`Couldn’t sign out of ${serverName(authority)}. ${recoveryMessage(failure)}`}
-      </p>
-      <Button type="button" onClick={() => signOut(session)}>
-        Try again
-      </Button>
-    </div>
+  const problems = [...unfinished].map(([session, problem]) => (
+    <UnfinishedSignOut
+      key={problem.authority.id}
+      problem={problem}
+      state={states[sessions.indexOf(session)]}
+      onRetry={() => signOut(session)}
+    />
   ));
   // The first server's own row would repeat its failure without naming it.
   const first = identity.snapshot().authority?.id;
@@ -731,6 +729,32 @@ function endingDetail({ reason, failure }: SignInEnding) {
 
 /** Why this host's latest sign-ins ended, newest first, so a sign-in
  * prompt has a visible cause. */
+/** A sign-out native couldn't finish, with Try again. Its server's card
+ *  isn't shown meanwhile, so the card's recent sign-in events are listed
+ *  here; a session still signed in keeps its card, and them. */
+function UnfinishedSignOut({
+  problem: { authority, failure },
+  state,
+  onRetry,
+}: {
+  problem: SignOutFailure;
+  state: SessionSnapshot | undefined;
+  onRetry: () => void;
+}) {
+  return (
+    <div>
+      <p role="alert" className="text-body-sm text-danger">
+        {`Couldn’t sign out of ${serverName(authority)}. ${recoveryMessage(failure)}`}
+      </p>
+      <Button type="button" onClick={onRetry}>
+        Try again
+      </Button>
+      {state?.status !== "signed-in" && (
+        <SignInEndings endings={state?.endings} />
+      )}
+    </div>
+  );
+}
 function SignInEndings({
   endings = [],
 }: {
