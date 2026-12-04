@@ -4634,7 +4634,11 @@ function Composer({
           // still work, so only Edit is switched off.
           editDisabled={savingFollowUp}
           focusComposer={() => input.current?.focus()}
-          agentName={(pubkey) => session.profiles.snapshot().get(pubkey)?.name}
+          // A pubkey stand-in for a missing name reads wrong in a sentence.
+          agentName={(pubkey) => {
+            const profile = session.profiles.snapshot().get(pubkey);
+            return profile?.nameIsFallback ? undefined : profile?.name;
+          }}
         />
       )}
       {/* Stay inside a modal host, but outside workspace modal-isolation boundaries. */}

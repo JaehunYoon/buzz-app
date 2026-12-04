@@ -21497,6 +21497,33 @@ it("locks the draft while a queued follow-up saves, then clears it", async () =>
   expect(h.input()).toHaveValue("abcdef");
 });
 
+it("names no agent in Send now's tooltip when its profile only has a stand-in name", async () => {
+  const { h, settle } = queuedDmSave();
+  // A profile with no usable name carries the pubkey's first characters.
+  h.setProfiles(
+    new Map([
+      [
+        first.pubkey,
+        {
+          name: first.pubkey.slice(0, 10),
+          nameIsFallback: true,
+          isAgent: true,
+        },
+      ],
+    ]),
+  );
+  act(() => h.commands().insertText("Keep typing"));
+  h.submit();
+  await screen.findByRole("region", { name: "Queued follow-ups" });
+  await h.user.hover(screen.getByRole("button", { name: "Send now" }));
+  expect(
+    await screen.findByText(
+      "Send now. If the agent is busy, it may add this to its current task.",
+    ),
+  ).toBeInTheDocument();
+  await act(async () => settle(true));
+});
+
 it("unlocks a queued draft whose save fails, with its text still in place", async () => {
   const { h, settle } = queuedDmSave();
   act(() => h.commands().insertText("Keep typing"));

@@ -82,7 +82,16 @@ export function QueuedFollowUps({
   // Each Remove's answer is reported after its row leaves, too, named by its
   // message so answers that arrive together can't be mistaken for each other.
   const removals = notice?.removals ?? [];
-  if (!entries.length && !storageError && !sentAfterStop && !removals.length)
+  // Their alerts outlive the last row while the saved pause is still on disk.
+  const resumeUnsaved = notice?.resumeUnsaved && !pause;
+  if (
+    !entries.length &&
+    !storageError &&
+    !sentAfterStop &&
+    !removals.length &&
+    !resumeUnsaved &&
+    !pause?.saveError
+  )
     return null;
   return (
     <section
@@ -131,7 +140,7 @@ export function QueuedFollowUps({
           {pause.saveError}
         </p>
       )}
-      {notice?.resumeUnsaved && !pause && (
+      {resumeUnsaved && (
         <p role="alert" className="text-body-sm text-danger">
           Queue resumed in this window only. Couldn’t save that, so other
           windows or a restart may keep it paused.

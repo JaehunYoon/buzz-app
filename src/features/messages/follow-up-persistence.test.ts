@@ -3988,6 +3988,98 @@ describe("Stop pause, chat-lock admission and recovery", () => {
     expect(h.queue.notices().get("chat")).toBeUndefined();
   });
 
+  it("keeps the alert for a Resume this window couldn't save after the last row leaves", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    const id = h.enqueue(dmMessage);
+    await admitted();
+    await h.queue.pause("chat");
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    render(
+      createElement(QueuedFollowUps, {
+        session: h.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    const request = navigator.locks.request.bind(navigator.locks);
+    vi.spyOn(navigator.locks, "request").mockImplementation(((
+      name: string,
+      ...rest: unknown[]
+    ) =>
+      name.startsWith("buzz-follow-up-chat:")
+        ? Promise.reject(new Error("Locks unavailable"))
+        : (request as (...args: unknown[]) => Promise<unknown>)(
+            name,
+            ...rest,
+          )) as typeof navigator.locks.request);
+    await act(async () => {
+      await h.queue.resume("chat").catch(() => {});
+    });
+    // The pause could not be cleared either, so it is still saved.
+    await act(async () => {
+      await h.queue.remove(id);
+    });
+    await releasesSettled(scope).catch(() => {});
+    expect(h.queue.snapshot()).toEqual([]);
+    expect(savedPause(scope, "chat")).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Queue resumed in this window only.",
+    );
+  });
+
+  it("keeps the alert for a pause this window couldn't save after the last row leaves", async () => {
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    const id = h.enqueue(dmMessage);
+    await admitted();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    render(
+      createElement(QueuedFollowUps, {
+        session: h.session,
+        channelId: "chat",
+        disabled: false,
+        focusComposer() {},
+      }),
+    );
+    const request = navigator.locks.request.bind(navigator.locks);
+    vi.spyOn(navigator.locks, "request").mockImplementation(((
+      name: string,
+      ...rest: unknown[]
+    ) =>
+      name.startsWith("buzz-follow-up-chat:")
+        ? Promise.reject(new Error("Locks unavailable"))
+        : (request as (...args: unknown[]) => Promise<unknown>)(
+            name,
+            ...rest,
+          )) as typeof navigator.locks.request);
+    await act(async () => {
+      await h.queue.pause("chat").catch(() => {});
+    });
+    await act(async () => {
+      await h.queue.remove(id);
+    });
+    await releasesSettled(scope).catch(() => {});
+    expect(h.queue.snapshot()).toEqual([]);
+    expect(h.queue.pauses().get("chat")?.saveError).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Queue paused in this window only.",
+    );
+  });
+
   it("reports a publication recorded after Stop for the row another window had already claimed", async () => {
     const stopping = fixture(scope, [], true, true);
     await stopping.owner.ready;
