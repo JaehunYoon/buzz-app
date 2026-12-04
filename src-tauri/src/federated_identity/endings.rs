@@ -124,6 +124,9 @@ pub(super) fn push(
 }
 
 /// Reads, adds to and replaces the list at `path` while holding its lock.
+/// A check that couldn't finish right after another saved one, by any copy
+/// or before a restart and whatever held either up, is not added: a run of
+/// them is one entry, from its first, until another ending is saved.
 /// The new list is written beside it and renamed over it, so a reader sees
 /// the old list or the new one, never part of either.
 fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
@@ -138,6 +141,9 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
         .open(path.with_extension("endings-lock"))?;
     lock.lock()?;
     let mut entries = read(path)?;
+    if ending.reason == Reason::NotConfirmed && still_unconfirmed(&entries) {
+        return Ok(known(&entries));
+    }
     entries.push(serde_json::to_value(ending).map_err(std::io::Error::other)?);
     keep_newest(&mut entries);
     let bytes = serde_json::to_vec(&entries).map_err(std::io::Error::other)?;
@@ -147,6 +153,14 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
     file.sync_all()?;
     std::fs::rename(&next, path)?;
     Ok(known(&entries))
+}
+
+/// Whether the newest saved entry is a check that couldn't finish.
+fn still_unconfirmed(entries: &[serde_json::Value]) -> bool {
+    entries
+        .last()
+        .and_then(|entry| serde_json::from_value::<Ending>(entry.clone()).ok())
+        .is_some_and(|ending| ending.reason == Reason::NotConfirmed)
 }
 
 fn keep_newest<T>(entries: &mut Vec<T>) {
@@ -207,6 +221,45 @@ mod tests {
             .into_iter()
             .for_each(|thread| thread.join().unwrap());
         assert_eq!(load(Some(&path)).len(), KEPT);
+    }
+
+    /// Checks that can't finish, from any copy, before and after a restart
+    /// and for whatever reason, are one entry until another ending is saved.
+    #[test]
+    fn a_run_of_checks_that_cannot_finish_is_one_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("account.endings");
+        let unconfirmed = |endings: &mut Vec<Ending>, at, code| {
+            push(endings, Some(&path), at, Reason::NotConfirmed, Some(code));
+        };
+        let mut first = load(Some(&path));
+        let mut second = load(Some(&path));
+        // The network flips between two codes on this copy's retries.
+        unconfirmed(&mut first, 1, "network-unavailable");
+        unconfirmed(&mut first, 2, "network-timeout");
+        unconfirmed(&mut first, 3, "network-unavailable");
+        // The other copy can't check either, for another reason.
+        unconfirmed(&mut second, 4, "storage-busy");
+        // Both quit; the next launch is still offline.
+        drop((first, second));
+        let mut restarted = load(Some(&path));
+        unconfirmed(&mut restarted, 5, "network-timeout");
+        let saved = vec![Ending {
+            at: "1970-01-01T00:00:01Z".into(),
+            reason: Reason::NotConfirmed,
+            failure: Some("network-unavailable".into()),
+        }];
+        assert_eq!(restarted, saved);
+        assert_eq!(load(Some(&path)), saved);
+        // Another ending ends the run; the next check that can't finish
+        // is a new entry.
+        push(&mut restarted, Some(&path), 6, Reason::Expired, None);
+        unconfirmed(&mut restarted, 7, "clock-unavailable");
+        let reasons: Vec<_> = load(Some(&path)).iter().map(|e| e.reason).collect();
+        assert_eq!(
+            reasons,
+            [Reason::NotConfirmed, Reason::Expired, Reason::NotConfirmed]
+        );
     }
 
     #[test]

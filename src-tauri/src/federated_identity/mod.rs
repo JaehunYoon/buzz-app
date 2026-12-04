@@ -614,7 +614,9 @@ impl FederatedIdentity {
     /// Notes why the sign-in ended, in the state lock so this copy's
     /// entries keep their order. The caller publishes. Codes and a time
     /// only. A saved sign-in that still can't be checked, for the same
-    /// reason, is one entry until it is restored or ends.
+    /// reason, is noted once until it is restored or ends; a run of checks
+    /// that can't finish is one saved entry across copies and restarts
+    /// (`endings::save`).
     fn note_ending(
         &self,
         state: &mut State,
