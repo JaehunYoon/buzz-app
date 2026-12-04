@@ -130,6 +130,7 @@ export function memberCommand(
       tags: [
         ["p", pubkey],
         ["grant", grant, String(enabled)],
+        ["client_nonce", crypto.randomUUID()],
       ],
     };
   }

@@ -186,6 +186,15 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9032, "", &[p, &["role", "member"]]),
         command(9034, "", &[p, &["grant", "maintainer", "true"]]),
         command(9034, "", &[p, &["grant", "moderator", "false"]]),
+        command(
+            9034,
+            "",
+            &[
+                p,
+                &["grant", "maintainer", "false"],
+                &["client_nonce", "3f902248-c3bd-4157-8ab1-26dd9411e032"],
+            ],
+        ),
         command(9037, "", &[&["channel_creation", "maintainers"]]),
         command(9037, "", &[&["channel_creation", "members"]]),
         command(
@@ -221,6 +230,15 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9034, "", &[p, &["grant", "maintainer"]]),
         command(9034, "", &[p, &["grant", "maintainer", "yes"]]),
         command(9034, "", &[p]),
+        command(
+            9034,
+            "",
+            &[
+                p,
+                &["grant", "maintainer", "false"],
+                &["client_nonce", "bad"],
+            ],
+        ),
         command(9037, "", &[&["channel_creation", "anyone"]]),
         command(9037, "", &[&["channel_creation", "members"], p]),
         command(

@@ -498,17 +498,15 @@ fn valid_member_command(event: &EventTemplate) -> bool {
         matches!(tag, [name, value] if name == "channel_creation"
             && matches!(value.as_str(), "members" | "maintainers"))
     };
+    let client_nonce = |tag: &[String]| matches!(tag, [name, value] if name == "client_nonce" && uuid::Uuid::parse_str(value).is_ok());
     event.content.is_empty()
         && match (event.kind, event.tags.as_slice()) {
             (9031, [p]) => target(p),
             (9030 | 9032, [p, r]) => target(p) && role(r),
             (9034, [p, g]) => target(p) && grant(g),
+            (9034, [p, g, nonce]) => target(p) && grant(g) && client_nonce(nonce),
             (9037, [c]) => creation(c),
-            (9037, [c, nonce]) => {
-                creation(c)
-                    && matches!(nonce.as_slice(), [name, value] if name == "client_nonce"
-                        && uuid::Uuid::parse_str(value).is_ok())
-            }
+            (9037, [c, nonce]) => creation(c) && client_nonce(nonce),
             _ => false,
         }
 }

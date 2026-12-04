@@ -5,6 +5,7 @@ import {
   communitySettingsCommand,
   inviteListPath,
   inviteRequest,
+  memberCommand,
   revokeRequest,
 } from "./admin-protocol";
 
@@ -81,6 +82,20 @@ it("publishes a distinct event when the same policy is set again in one second",
     getEventHash({
       pubkey,
       ...communitySettingsCommand({ channel_creation: policy }, 100),
+    }),
+  );
+  expect(new Set(hashes).size).toBe(hashes.length);
+});
+
+it("gives repeated same-second changes to a grant distinct event IDs", () => {
+  const pubkey = "0".repeat(64);
+  const hashes = [false, true, false].map((enabled) =>
+    getEventHash({
+      pubkey,
+      ...memberCommand(
+        { action: "grant", pubkey, grant: "maintainer", enabled },
+        100,
+      ),
     }),
   );
   expect(new Set(hashes).size).toBe(hashes.length);
