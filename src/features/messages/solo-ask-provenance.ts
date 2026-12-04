@@ -1,6 +1,7 @@
 import type { Delivery, Outbox } from "../relay/outbox";
 import { listScopedViews } from "../../shared/view-state";
 import {
+  endSoloAskDelivery,
   forgetSoloAskDelivery,
   listSoloAskDeliveries,
 } from "./solo-ask-delivery";
@@ -145,6 +146,9 @@ export function watchSoloAskDeliveries(session: Provenance) {
         ended.delete(id);
         done.push(id);
       }
+    // Written first, and at once: the record may be kept for a question that
+    // still names it, and another window that never saw the entry reads this.
+    for (const id of done) endSoloAskDelivery(session.scope, id);
     if (done.length)
       void retireSoloAskDeliveries(session, done).catch(() => {});
   };

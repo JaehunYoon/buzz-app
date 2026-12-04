@@ -27,6 +27,12 @@ type Delivery = {
    * only tells a clean-up that a young record may belong to an entry another
    * window has yet to save. */
   at?: number;
+  /** When a window of this community saw the delivery end: the entry was
+   * Removed, or the relay accepted or confirmed it and the Outbox retired it.
+   * Kept on the record, which outlives the Outbox entry while a kept question
+   * names it, so a window that never saw the entry still learns that it
+   * existed and ended. Only a clean-up deletes it. */
+  ended?: number;
 };
 
 /** Saves the record for `eventId`, read back before it is trusted. */
@@ -74,6 +80,43 @@ export function soloAskDelivery(
       : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** Marks the record for `eventId` as ended, saved and read back. False when
+ * there is no readable record (nothing here was sent by Buzz as a Solo
+ * question) or it can't be saved. */
+export function endSoloAskDelivery(scope: string, eventId: string) {
+  const saved = viewRevision(scope, deliveryViewKey(eventId));
+  if (!saved) return false;
+  try {
+    const record = JSON.parse(saved) as Delivery;
+    if (record.eventId !== eventId || record.scope !== scope) return false;
+    if (typeof record.ended === "number") return true;
+    const next: Delivery = { ...record, ended: Date.now() };
+    return (
+      writeView(scope, deliveryViewKey(eventId), next) &&
+      viewRevision(scope, deliveryViewKey(eventId)) === JSON.stringify(next)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a window saw the delivery of `eventId` end (see `endSoloAskDelivery`).
+ * False for a record that can't be read, or none. */
+export function soloAskDeliveryEnded(scope: string, eventId: string) {
+  const saved = viewRevision(scope, deliveryViewKey(eventId));
+  if (!saved) return false;
+  try {
+    const record = JSON.parse(saved) as Delivery;
+    return (
+      record.eventId === eventId &&
+      record.scope === scope &&
+      typeof record.ended === "number"
+    );
+  } catch {
+    return false;
   }
 }
 

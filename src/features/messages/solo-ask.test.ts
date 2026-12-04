@@ -19,6 +19,7 @@ import {
 import { mentionDraft } from "./mention-draft";
 import { mintHandle, releaseHeldAsk } from "./solo-ask-held";
 import { recordSoloAskDelivery, soloAskDelivery } from "./solo-ask-delivery";
+import { watchSoloAskDeliveries } from "./solo-ask-provenance";
 import { followUpMessage } from "./follow-up-message";
 import {
   installWebLocks,
@@ -2836,6 +2837,51 @@ it.each(["retired", "kept"] as const)(
     expect(soloAskDelivery(scope, viewer, q.event.id)).toBeUndefined();
   },
 );
+
+it("sends nothing when another window Removes the original during the click's relay check, though this window never saw its entry", async () => {
+  const q = await oldQuestion();
+  const lookup = pendingLookup(q);
+  const { result: click } = await lookup.click();
+  // The other window watches deliveries, as every window's session does, and
+  // shows the original's entry, as it is saved in the shared journal. This
+  // window's own Outbox never holds it.
+  const stop = watchSoloAskDeliveries({
+    scope,
+    outbox: q.a.ob.outbox as never,
+  });
+  q.a.ob.add(q.event.id, "failed");
+  expect(q.win.ob.live.size).toBe(0);
+  // The person Removes it there: the shared journal row is gone with it.
+  await q.a.ob.outbox.dismiss(q.event.id);
+  stop();
+  expect(q.a.journal.size).toBe(0);
+  lookup.answer([]);
+  const settled = await click;
+  expect(settled).toMatchObject({ error: expect.any(Error) });
+  expect((settled as { error: Error }).error.message).toMatch(
+    /removed, or confirmed/,
+  );
+  // No new message from either window, and the question left the list with
+  // nothing else to offer.
+  expect(q.win.published).toEqual([]);
+  expect(q.win.session.messages.send).not.toHaveBeenCalled();
+  expect(q.a.f.send).not.toHaveBeenCalled();
+  expect(keptAt(scope, draftKey)).toEqual([]);
+});
+
+it("leaves a question out of the list, and sends nothing, when a window saw the original's entry end and this one finds no entry for it", async () => {
+  const q = await oldQuestion();
+  const stop = watchSoloAskDeliveries({
+    scope,
+    outbox: q.a.ob.outbox as never,
+  });
+  q.a.ob.add(q.event.id, "failed");
+  await q.a.ob.outbox.dismiss(q.event.id);
+  stop();
+  await q.win.settle();
+  expect(keptAt(scope, draftKey)).toEqual([]);
+  expect(q.win.published).toEqual([]);
+});
 
 it("settles instead of sending when the relay turns out to have the original at the click, though the first look found none", async () => {
   const q = await oldQuestion();

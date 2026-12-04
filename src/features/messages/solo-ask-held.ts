@@ -20,7 +20,7 @@ import type { OutgoingEvent } from "../relay/outbox";
 import { followUpMessage } from "./follow-up-message";
 import { followUpQueue, SendCancelled } from "./follow-up-queue";
 import { signMessageTokens } from "./message-tokens";
-import { soloAskDelivery } from "./solo-ask-delivery";
+import { soloAskDelivery, soloAskDeliveryEnded } from "./solo-ask-delivery";
 import { retireSoloAskDeliveries } from "./solo-ask-provenance";
 import {
   type AskGate,
@@ -149,7 +149,8 @@ const confirmed = (entry: OutgoingEvent) =>
  *   saved by the window that made it, so the mark stays, and the next release
  *   queues that same event again, never another.
  * - An entry the relay confirmed, or one the Outbox saved and has since
- *   retired: it leaves the list, and is never sent again.
+ *   retired, or one any window saw Removed or confirmed (Buzz's record of the
+ *   send says so): it leaves the list, and is never sent again.
  * - Any other entry, sending, unconfirmed or not sent: the question stays,
  *   shown with that same delivery, for inspection or Retry of that event. */
 export async function settleTransfers(
@@ -169,7 +170,11 @@ export async function settleTransfers(
     outcome.set(
       item.id,
       !found
-        ? transfer?.saved
+        ? transfer?.saved ||
+          // A window saw this entry end (Removed, or confirmed and retired):
+          // it is not sent again, and not left as a release to finish.
+          (transfer?.eventId &&
+            soloAskDeliveryEnded(session.scope, transfer.eventId))
           ? "leave"
           : transfer?.event
             ? "keep"
@@ -631,6 +636,8 @@ const ON_ITS_WAY =
   "This question’s delivery has appeared in the Outbox since, so it wasn’t sent again. It is shown with the question.";
 const REMOVED =
   "This question’s delivery was removed from the Outbox, so it wasn’t sent again, and nothing was sent as a new message.";
+const ENDED =
+  "This question’s delivery was removed, or confirmed by the relay, in another window, so it wasn’t sent again, and nothing was sent as a new message.";
 const NOT_PRIVATE =
   "This Solo chat is no longer private to you and the agent, so the question wasn’t sent.";
 const LOOKUP_MS = 20_000;
@@ -982,6 +989,13 @@ export async function sendStrandedAsNew(
         const again = find();
         if (again?.held?.transfer?.eventId !== event.id)
           throw new Error(ON_ITS_WAY);
+        // Another window may have seen the original's entry Removed or
+        // confirmed, which this window's Outbox never showed. Its record
+        // says so, and outlives the entry's row: nothing is sent as new.
+        if (soloAskDeliveryEnded(session.scope, event.id)) {
+          await settleDelivered(session, draftKey, itemId, event.id);
+          throw new Error(ENDED);
+        }
         if (!markReplaced(session.scope, draftKey, itemId, event.id))
           throw new Error(TAKEN_BACK);
         // Nothing can retry the original now.
