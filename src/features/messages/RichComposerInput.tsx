@@ -83,6 +83,7 @@ const TokenChip = memo(function TokenChip({
   avatar,
   qualifier,
   reveal,
+  muted,
 }: {
   kind: "agent" | "person";
   id: string;
@@ -90,6 +91,7 @@ const TokenChip = memo(function TokenChip({
   avatar: string | undefined;
   qualifier: string | undefined;
   reveal: boolean;
+  muted: boolean;
 }) {
   return (
     <InlineChip
@@ -109,6 +111,7 @@ const TokenChip = memo(function TokenChip({
             }
           : undefined
       }
+      muted={muted ? "not in this channel, won't be notified" : undefined}
       interactive={false}
     />
   );
@@ -122,6 +125,7 @@ export function RichComposerInput({
   channelId,
   extensions,
   emoji,
+  muted,
   ...input
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -130,6 +134,8 @@ export function RichComposerInput({
   channelId: string;
   extensions: ConversationExtensions | undefined;
   emoji: readonly CustomEmoji[];
+  /** Recipients outside the channel who would be sent as references. */
+  muted?: readonly string[] | undefined;
 }) {
   const gifDraftPreview = useGifDraftPreview(extensions?.tools);
   const directory = useReferenceDirectory(session);
@@ -414,6 +420,7 @@ export function RichComposerInput({
               )}
               qualifier={qualifier}
               reveal={!!mention && reveal.has(mention)}
+              muted={!!mention && !!muted?.includes(mention)}
             />
           ) : (
             <TokenMarkdown

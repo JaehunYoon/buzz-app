@@ -2,6 +2,7 @@ import { hostComposerProvenance } from "../../src/features/messages/mention-draf
 import { MessageComposer } from "../../src/features/messages/MessageComposer";
 import "../../src/shared/styles/globals.css";
 import { useKeyboardFocusVisibility } from "../../src/shared/design-system/useKeyboardFocusVisibility";
+import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import { AgentSettings } from "../../src/app/AgentSettings";
 import { StrictMode, useEffect, useState, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -40,7 +41,9 @@ const viewer = keypair(),
   relay = keypair(),
   first = keypair(),
   second = keypair(),
-  outsider = keypair();
+  outsider = keypair(),
+  outsiderTwo = keypair(),
+  ownAgent = keypair();
 let members = [viewer.pubkey, first.pubkey, second.pubkey];
 let time = 1700000000;
 const publications: RelayEvent[] = [];
@@ -79,6 +82,9 @@ const admission = new URLSearchParams(location.search).has(
 );
 // With nonmember-admission: make "General" a DM, which can never add members.
 const dm = new URLSearchParams(location.search).has("dm");
+// With nonmember-admission: "General" is private, the viewer can add members,
+// and the relay applies each addition. The viewer owns the agent "Scout".
+const adding = admission && new URLSearchParams(location.search).has("add");
 const naming = new URLSearchParams(location.search).has("identity-names");
 let colliding = false;
 const secondProfile = () =>
@@ -162,7 +168,9 @@ const owner = createRelaySession(
             ]
           : libraryIncludesFirst
             ? [{ pubkey: first.pubkey, name: "Honey" }]
-            : [],
+            : adding
+              ? [{ pubkey: ownAgent.pubkey, name: "Scout" }]
+              : [],
       };
     },
     subscribe(callbacks) {
@@ -219,6 +227,7 @@ const owner = createRelaySession(
                   ["d", "c"],
                   ["name", "General"],
                   ["t", dm ? "dm" : "stream"],
+                  ...(adding ? [["private"]] : []),
                 ],
               })
             : metadata(
@@ -243,6 +252,12 @@ const owner = createRelaySession(
           }),
           secondProfile(),
           ...(admission ? [profile(outsider, { name: "Outside Person" })] : []),
+          ...(adding
+            ? [
+                profile(outsiderTwo, { name: "Outside Two" }),
+                profile(ownAgent, { name: "Scout", is_agent: true }),
+              ]
+            : []),
           ...extraChannels,
           ...openChannels,
           ...publications,
@@ -278,7 +293,7 @@ const owner = createRelaySession(
       }
     },
     writer: {
-      kinds: [9],
+      kinds: adding ? [9, 9000] : [9],
       async sign(event) {
         return finalizeEvent(
           { ...event, tags: event.tags.map((tag) => [...tag]) },
@@ -287,6 +302,12 @@ const owner = createRelaySession(
       },
       async publish(event) {
         publications.push(event);
+        // The relay applies an addition to the roster it serves next.
+        const added = event.tags.find(([name]) => name === "p")?.[1];
+        if (event.kind === 9000 && added && !members.includes(added)) {
+          members = [...members, added];
+          time++;
+        }
       },
     },
   },
@@ -477,6 +498,8 @@ Object.assign(window, {
     },
     qualifier: (key: string) => names?.lookup(key)?.qualifier,
     outsider: outsider.pubkey,
+    outsiderTwo: outsiderTwo.pubkey,
+    ownAgent: ownAgent.pubkey,
     first: first.pubkey,
     second: second.pubkey,
     invocation,
@@ -639,6 +662,12 @@ const root = document.getElementById("root");
 if (!root) throw new Error("Missing fixture root");
 createRoot(root).render(
   <StrictMode>
-    <Fixture />
+    {adding ? (
+      <ToastProvider>
+        <Fixture />
+      </ToastProvider>
+    ) : (
+      <Fixture />
+    )}
   </StrictMode>,
 );
