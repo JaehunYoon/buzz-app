@@ -67,7 +67,10 @@ import { canRetryPlugin, type PluginManager } from "../plugins/manager";
 import type { Catalog, PluginInfo } from "../plugins/types";
 import type { Communities, Membership } from "../features/communities/service";
 import { PluginImport } from "./PluginImport";
-import { PluginUpdateFailure } from "./PluginUpdates";
+import {
+  PluginUpdateFailure,
+  PluginUpdateNoticeSetting,
+} from "./PluginUpdates";
 import { AgentPluginRequests } from "./AgentPluginRequests";
 import {
   ManagedPluginUpdate,
@@ -1713,6 +1716,12 @@ export function Settings({
               <AnimatePresence initial={false} mode="popLayout">
                 {coreGroup && renderPluginGroup(coreGroup)}
               </AnimatePresence>
+
+              {plugins.imports && catalog && (
+                <motion.div {...layoutMotion}>
+                  <PluginUpdateNoticeSetting />
+                </motion.div>
+              )}
               {catalog && (
                 <AgentPluginRequests
                   plugins={plugins}

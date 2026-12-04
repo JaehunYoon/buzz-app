@@ -22,9 +22,19 @@ import {
   updateFailure,
   updateSourceKey,
 } from "../plugins/updates";
+import {
+  recordUpdateNotice,
+  setUpdateNoticeInterval,
+  updateNoticeWait,
+  useUpdateNoticeInterval,
+  useUpdateNoticeSchedule,
+  type UpdateNoticeInterval,
+} from "../plugins/update-notice-preference";
 import type { AppServices } from "./services";
 import { Button } from "../shared/design-system/ui/Button";
 import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
+import { Select } from "../shared/design-system/ui/Select";
+import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import {
   MenuItem,
@@ -454,13 +464,40 @@ export function PluginUpdates({
       setChecking((ids) => ids.filter((item) => item !== id));
     }
   };
+  // New updates reach the top bar at most once per interval; the Profile
+  // menu and Settings list every update.
+  const schedule = useUpdateNoticeSchedule();
+  const [admitted, setAdmitted] = useState<Admissions>(() => new Map());
+  const [due, setDue] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a changed interval, another window's notice or the end of the wait admits again.
+  useEffect(() => {
+    if (!store) return;
+    const next = new Map<string, PluginUpdate>();
+    const waiting: PluginUpdate[] = [];
+    for (const update of updates) {
+      if (!update.candidate || store.hidden(update)) continue;
+      if (onScreen(admitted, store, update)) next.set(update.id, update);
+      else waiting.push(update);
+    }
+    const wait = waiting.length ? updateNoticeWait() : 0;
+    if (waiting.length && !wait) {
+      for (const update of waiting) next.set(update.id, update);
+      recordUpdateNotice();
+    }
+    if (!sameAdmissions(admitted, next)) setAdmitted(next);
+    if (!wait) return;
+    const timer = setTimeout(() => setDue((count) => count + 1), wait);
+    return () => clearTimeout(timer);
+  }, [store, updates, admitted, schedule, due]);
   // A failed check stays on its Settings row. A dismissed update stays in the
   // Profile menu and Settings. An update under review stays listed, so the
   // top-bar action keeps its shape and can take focus back.
   const visibleUpdates = updates.filter(
     (update) =>
       update.candidate &&
-      (!store?.hidden(update) ||
+      ((!!store &&
+        !store.hidden(update) &&
+        onScreen(admitted, store, update)) ||
         update.id === pendingUpdate?.id ||
         update.id === action?.id),
   );
@@ -598,6 +635,28 @@ export function PluginUpdates({
     </Context>
   );
 }
+
+type Admissions = ReadonlyMap<string, PluginUpdate>;
+const noticeKey = (update: PluginUpdate) =>
+  JSON.stringify([
+    updateSourceKey(update.source),
+    update.candidate?.revision,
+    update.candidate?.publisher ?? null,
+  ]);
+/** A plugin's notice, once shown, takes its newer releases in place until
+ * Later hides it; a release after Later waits for the next interval. */
+const onScreen = (
+  admitted: Admissions,
+  store: Updates,
+  update: PluginUpdate,
+) => {
+  const shown = admitted.get(update.id);
+  return (
+    !!shown && (noticeKey(shown) === noticeKey(update) || !store.hidden(shown))
+  );
+};
+const sameAdmissions = (a: Admissions, b: Admissions) =>
+  a.size === b.size && [...b].every(([id, update]) => a.get(id) === update);
 
 const automaticKey = (change: ManagedChange) =>
   `${change.id}:${change.revision}`;
@@ -877,5 +936,35 @@ export function PluginUpdateFailure({
         </details>
       )}
     </div>
+  );
+}
+
+const noticeChoices: readonly {
+  value: UpdateNoticeInterval;
+  label: string;
+}[] = [
+  { value: "1h", label: "Every hour" },
+  { value: "2h", label: "Every 2 hours" },
+  { value: "4h", label: "Every 4 hours" },
+  { value: "1d", label: "Once a day" },
+];
+
+/** How often automatic plugin update notices may appear on this device. */
+export function PluginUpdateNoticeSetting() {
+  const interval = useUpdateNoticeInterval();
+  return (
+    <SettingsGroup>
+      <Select
+        variant="preference"
+        label="Update notices"
+        description="A new plugin update pops up at most this often. The Plugins menu lists every available update."
+        value={interval}
+        groups={[{ label: "Update notices", options: noticeChoices }]}
+        onValueChange={(value) => {
+          const choice = noticeChoices.find((item) => item.value === value);
+          if (choice) setUpdateNoticeInterval(choice.value);
+        }}
+      />
+    </SettingsGroup>
   );
 }
