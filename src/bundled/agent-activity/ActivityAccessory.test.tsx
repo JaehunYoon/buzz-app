@@ -42,6 +42,7 @@ import { requestWork } from "../../features/agents/request-work";
 import { createAgentLibrary } from "../../features/agents/library";
 import type { RelaySession } from "../../features/relay/session";
 import type { ChannelMessage } from "../../features/relay/contracts";
+import { followUpRelease } from "../../features/messages/follow-up-release";
 
 // Stop's results are host toasts; the shared Toast owns how they show.
 const notify = vi.hoisted(() => vi.fn());
@@ -50,9 +51,34 @@ vi.mock("../../shared/design-system/ui/Toast", async (original) => ({
   useToastNotification: () => notify,
 }));
 
+// Pauses a Stop asks of the chat's queue, by channel, while a test watches.
+const pauses = vi.hoisted(() => ({
+  watched: undefined as string[] | undefined,
+}));
+vi.mock("../../features/messages/follow-up-queue", async (original) => {
+  const queue =
+    await original<typeof import("../../features/messages/follow-up-queue")>();
+  return {
+    ...queue,
+    followUpQueue: (...args: Parameters<typeof queue.followUpQueue>) => {
+      const watched = pauses.watched;
+      if (!watched) return queue.followUpQueue(...args);
+      return {
+        ...queue.followUpQueue(...args),
+        pause: async (channelId: string) => {
+          watched.push(channelId);
+        },
+      };
+    },
+  };
+});
+
 afterEach(() => {
   cleanup();
   notify.mockReset();
+  pauses.watched = undefined;
+  followUpRelease.durableIntents = false;
+  followUpRelease.agentDmQueue = false;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   // Transcript requests live in a module-level map; each test starts clean.
@@ -2344,6 +2370,78 @@ it("keeps Stop for a routed sibling when the first request's bubble is mounted",
     dispose();
   }
 });
+
+it.each([
+  ["off", "top-level", []],
+  ["on", "top-level", ["c"]],
+  ["on", "thread", []],
+] as const)(
+  "with saved pauses %s, a %s sibling's Stop stops only it and pauses as expected while the first request's bubble is mounted",
+  async (switches, place, paused) => {
+    followUpRelease.durableIntents = switches === "on";
+    followUpRelease.agentDmQueue = switches === "on";
+    const watched: string[] = [];
+    pauses.watched = watched;
+    const local = createLocalAgentActivity();
+    const f = fixture(local);
+    const { accessory, tail, dispose } = threadParts(f);
+    const first = { ...f.props.message, id: next, threadRootId: root };
+    // The thread's root request itself is top-level work; a routed reply is not.
+    const siblingId = place === "top-level" ? root : "3".repeat(64);
+    const stops = [vi.fn(async () => {}), vi.fn(async () => {})] as const;
+    for (const [messageId, file, stop, thread] of [
+      [first.id, "first.txt", stops[0], true],
+      [siblingId, "sibling.txt", stops[1], place === "thread"],
+    ] as const) {
+      const work = local.begin({
+        scope: "test",
+        agent: A,
+        channelId: "c",
+        messageId,
+        threadRootId: root,
+        ...(thread ? { thread: true as const } : {}),
+      });
+      if (thread) work.routed({ root, parent: messageId });
+      work.step("Read", file);
+      work.interruptible(stop);
+    }
+    const view = render(
+      <ActivityIndicatorPresentation>
+        <TypingPresentation active>
+          {accessory(first)}
+          {tail}
+        </TypingPresentation>
+      </ActivityIndicatorPresentation>,
+    );
+    try {
+      // The first request shows once, in its bubble; the sibling keeps its own
+      // Stop in the indicator.
+      expect(
+        screen.getAllByRole("button", {
+          name: "View agent activity: Blossom, Reading first.txt",
+        }),
+      ).toHaveLength(1);
+      expect(
+        screen.queryByRole("button", { name: "Reading first.txt" }),
+      ).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Reading sibling.txt" }),
+      );
+      const chooser = within(screen.getByLabelText("Agents working now"));
+      expect(chooser.getAllByRole("button", { name: /^Stop / })).toHaveLength(
+        1,
+      );
+      fireEvent.click(chooser.getByRole("button", { name: "Stop Blossom" }));
+      await settle();
+      expect(stops[0]).not.toHaveBeenCalled();
+      expect(stops[1]).toHaveBeenCalledOnce();
+      expect(watched).toEqual(paused);
+    } finally {
+      view.unmount();
+      dispose();
+    }
+  },
+);
 
 /** What a thread mounts for agent work, sharing one session. */
 function threadParts(f: ReturnType<typeof fixture>) {
