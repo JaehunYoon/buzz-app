@@ -449,17 +449,24 @@ export class WakeLedger {
       }
       before.set(agent, pending);
     }
-    const saved = this.storage.scan(WAKE_PREFIX, settled).then((rows) => {
-      const agents = new Map<AgentKey, [string, string | null][]>();
-      for (const [key, value] of Object.entries(rows)) {
-        const agent = key.slice(WAKE_PREFIX.length, key.lastIndexOf(":"));
-        if (!agent) continue;
-        const entries = agents.get(agent) ?? [];
-        if (!agents.has(agent)) agents.set(agent, entries);
-        entries.push([key, value]);
-      }
-      return agents;
-    });
+    const saved = this.storage
+      .scan(WAKE_PREFIX, settled, {
+        omitPending: (key) => {
+          const part = key.lastIndexOf(".");
+          return part > key.lastIndexOf(":") ? key.slice(0, part) : key;
+        },
+      })
+      .then((rows) => {
+        const agents = new Map<AgentKey, [string, string | null][]>();
+        for (const [key, value] of Object.entries(rows)) {
+          const agent = key.slice(WAKE_PREFIX.length, key.lastIndexOf(":"));
+          if (!agent) continue;
+          const entries = agents.get(agent) ?? [];
+          if (!agents.has(agent)) agents.set(agent, entries);
+          entries.push([key, value]);
+        }
+        return agents;
+      });
     const batch = {
       until: Date.now() + WAKE_DISCOVERY_INTERVAL_MS,
       before,

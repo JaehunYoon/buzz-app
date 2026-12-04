@@ -30724,6 +30724,64 @@ describe("saved wakes", () => {
     await first.ctx.fiber.dispose();
   });
 
+  it("delivers a mention while another agent's wake save is stalled", async () => {
+    vi.useFakeTimers();
+    const other = "b".repeat(64);
+    const files = sharedFiles();
+    const disk = files.open();
+    const writing = runnerGate();
+    const release = runnerGate();
+    const storage = fileStore(
+      new Map(),
+      async (key, value) => {
+        if (key.startsWith(`${WAKE_PREFIX}${other}:`)) {
+          writing.resolve();
+          await release.promise;
+        }
+        await disk.set(key, value);
+      },
+      undefined,
+      disk.read,
+      disk.scan,
+    );
+    const f = await start("keyed", storage);
+    const ledger = new WakeLedger(storage);
+    const now = Date.now();
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = ledger.prepare({
+      v: 1,
+      agent: other,
+      plugin: "example",
+      occurrence: wake.occurrence,
+      text: wake.text,
+      route: { channel, root: wake.root },
+      anchor: { id: "e".repeat(64), at: now },
+      at: now,
+    });
+    try {
+      await writing.promise;
+      await vi.advanceTimersByTimeAsync(35_000);
+      f.emit({
+        events: [
+          event("while-wake-save-stalls", {
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.run).toHaveBeenCalledOnce();
+      expect(f.run.mock.calls[0]?.[0].trigger.type).toBe("mention");
+    } finally {
+      release.resolve();
+      await pending;
+      await f.ctx.fiber.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])(
     "does not retry a wake completed by the previous holder (after discovery: %s)",
     async (discover) => {
@@ -30781,9 +30839,11 @@ describe("saved wakes", () => {
     await ledger.accept(bot, saved.id);
     await ledger.complete(bot, saved.id);
     await Promise.all([ledger.discover(bot), ledger.discover("b".repeat(64))]);
-    expect(scan).toHaveBeenCalledExactlyOnceWith(WAKE_PREFIX, [
-      `${WAKE_PREFIX}${bot}:${saved.id}`,
-    ]);
+    expect(scan).toHaveBeenCalledExactlyOnceWith(
+      WAKE_PREFIX,
+      [`${WAKE_PREFIX}${bot}:${saved.id}`],
+      expect.any(Object),
+    );
     const writer = new WakeLedger(files.open());
     const next = await writer.prepare({ ...record, occurrence: "new" });
     if ("conflict" in next) throw new Error(next.conflict);
@@ -31268,6 +31328,7 @@ describe("saved wakes", () => {
     "startup error",
     "return before claiming",
     "unavailable before claiming",
+    "refusal before claiming",
   ] as const)(
     "recovers a prepared plugin wake after a temporary %s",
     async (failure) => {
@@ -31285,6 +31346,7 @@ describe("saved wakes", () => {
             throw new Error("Harness is starting");
           if (failure === "unavailable before claiming")
             d.dropWake?.("unavailable");
+          if (failure === "refusal before claiming") d.ignored?.();
           return;
         }
         if (await d.dispatching?.({ payload: "input" })) d.received?.();

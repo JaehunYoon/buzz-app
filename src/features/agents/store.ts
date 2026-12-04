@@ -36,10 +36,12 @@ export type AgentStore = Readonly<{
     key: string,
     options?: Readonly<{ waitForPending: false }>,
   ): Promise<string | null>;
-  /** Reads saved entries under a prefix, omitting known keys and their parts. */
+  /** Reads saved entries under a prefix. An incremental scan may omit whole
+   * records with pending writes by mapping each pending key to its record key. */
   scan(
     prefix: string,
     omit?: readonly string[],
+    options?: Readonly<{ omitPending: (key: string) => string }>,
   ): Promise<Record<string, string>>;
   /** Saves `value` under `key`; null removes the key. */
   set(key: string, value: string | null): Promise<void>;

@@ -280,14 +280,32 @@ export function fileStore(
       if (options?.waitForPending !== false) await pending.get(key);
       return read ? read(key) : (durable.get(key) ?? null);
     },
-    scan: async (prefix: string, omit?: readonly string[]) => {
+    scan: async (
+      prefix: string,
+      omit?: readonly string[],
+      options?: Readonly<{ omitPending: (key: string) => string }>,
+    ) => {
       const includes = savedKeys(prefix, omit);
-      await Promise.all(
-        [...pending].filter(([key]) => includes(key)).map(([, saved]) => saved),
-      );
-      return scan
-        ? scan(prefix, omit)
-        : Object.fromEntries([...durable].filter(([key]) => includes(key)));
+      const writes = [...pending].filter(([key]) => includes(key));
+      const omitPending = options?.omitPending;
+      if (!omitPending) {
+        await Promise.all(writes.map(([, saved]) => saved));
+        return scan
+          ? scan(prefix, omit)
+          : Object.fromEntries([...durable].filter(([key]) => includes(key)));
+      }
+      const skipped = [
+        ...(omit ?? []),
+        ...writes.map(([key]) => omitPending(key)),
+      ];
+      const rows = scan
+        ? Object.entries(await scan(prefix, skipped))
+        : [...durable];
+      const stable = savedKeys(prefix, [
+        ...skipped,
+        ...[...pending.keys()].filter(includes).map(omitPending),
+      ]);
+      return Object.fromEntries(rows.filter(([key]) => stable(key)));
     },
     set: async (key: string, value: string | null) => {
       if (value === null) items.delete(key);
