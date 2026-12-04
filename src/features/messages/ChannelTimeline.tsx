@@ -87,6 +87,7 @@ import {
 } from "./history-prefetch";
 import { useMessageSelection } from "./use-message-selection";
 import { useMessageVisit } from "./MessageManagement";
+import { useReplyHold } from "./reply-hold";
 
 // Native upward scrolling can start on a focused message link or button.
 // Inner scrollports own the key while they can move. At their top boundary,
@@ -1191,6 +1192,35 @@ function Timeline({
   const roomGap = useRef<number | undefined>(undefined);
   // A held pointer can drag the scrollbar without directional input events.
   const pointerHeld = useRef(false);
+  // A reply-hold release remounts the composer below the history, and the
+  // browser can clamp a history near its end while it lays out the new one,
+  // with no size change for an observer to see. A reader who follows the end
+  // keeps their distance from it; a reader who scrolled further keeps their
+  // place.
+  const replyHeld = useReplyHold().held;
+  const wasHeld = useRef(replyHeld);
+  useLayoutEffect(() => {
+    const released = wasHeld.current && !replyHeld;
+    wasHeld.current = replyHeld;
+    const element = scroller.current;
+    if (!released || !element || !follow.current || !settled.current) return;
+    const end = () =>
+      latestScrollTop(element) + roomFollowOffset(element, roomGap.current);
+    // Measured before the remount, which lands in a later commit.
+    const distance = Math.max(0, end() - element.scrollTop);
+    layoutCorrection.current = true;
+    const restore = () => {
+      if (!follow.current || !settled.current || !layoutCorrection.current)
+        return;
+      const top = end() - distance;
+      if (Math.abs(element.scrollTop - top) > 1) element.scrollTop = top;
+    };
+    // The composer remounts in the commit that follows this one, before
+    // paint; the next frame catches a remount that lands later.
+    queueMicrotask(restore);
+    const frame = requestAnimationFrame(restore);
+    return () => cancelAnimationFrame(frame);
+  }, [replyHeld]);
   // The intent under which reader input last ended: a press in history was
   // released, or scrolling finished with no press held.
   const inputEnded = useRef<number | undefined>(undefined);

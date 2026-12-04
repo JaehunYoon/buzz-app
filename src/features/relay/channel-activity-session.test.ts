@@ -1,5 +1,6 @@
 import { assert, expect, it, vi } from "vitest";
 import type { EventTemplate } from "nostr-tools";
+import { isStableArray } from "../../shared/freeze-array";
 import { createRelaySession } from "./session";
 import { PublishRejected } from "./outbox";
 import { ReadError } from "./errors";
@@ -103,9 +104,12 @@ function setup() {
   };
 }
 it("reads activity while a caller demands it, without an activity sort", async () => {
+  vi.stubEnv("DEV", false);
   const h = setup();
   try {
     await h.initial();
+    const roster = h.channels.list().channels;
+    expect(isStableArray(roster)).toBe(true);
     expect(h.activity).not.toHaveBeenCalled();
     const release = h.channels.demandActivity?.();
     assert(release);
@@ -117,6 +121,8 @@ it("reads activity while a caller demands it, without an activity sort", async (
     await flush();
     const list = h.channels.list();
     expect(list.activityStatus).toBe("ready");
+    expect(list.channels).not.toBe(roster);
+    expect(isStableArray(list.channels)).toBe(true);
     expect(list.channels.find((c) => c.id === "beta")?.activityKnown).toBe(
       true,
     );
@@ -128,6 +134,7 @@ it("reads activity while a caller demands it, without an activity sort", async (
     again?.();
     expect(take(h.pending).signal.aborted).toBe(true);
   } finally {
+    vi.unstubAllEnvs();
     h.owner.dispose();
   }
 });

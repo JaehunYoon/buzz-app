@@ -445,8 +445,6 @@ test("shared thread UI auto-loads, follows live replies, retries and isolates re
       const outer = nested?.parentElement?.parentElement;
       if (!(outer instanceof HTMLLIElement) || !nested)
         throw new Error("Missing nested ordered list");
-      if (getComputedStyle(nested.parentElement).listStyleType !== "decimal")
-        throw new Error("Nested ordered list lost its marker style");
       return {
         outer: outer.getBoundingClientRect().left,
         nested: nested.getBoundingClientRect().left,

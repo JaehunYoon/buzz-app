@@ -693,7 +693,9 @@ export class AcpSession {
               error: `${this.acp.hooks.label} refused the request`,
             };
           // A stop wins over the answer, whatever it says.
-          if (SUCCESS.has(stopReason ?? "") && !this.stopped) {
+          // Buzz's own cancel after a final send ends the turn as done.
+          const ended = stopReason === "cancelled" && this.ending === true;
+          if ((SUCCESS.has(stopReason ?? "") || ended) && !this.stopped) {
             this.succeeded = true;
             // Only when nothing else committed since this turn was built.
             if (through !== undefined && from === this.covered) {

@@ -452,15 +452,10 @@ export function DocDocument({
     if (!deletedParent || retainedVersion) return;
     const controller = new AbortController();
     void workspace
-      .history(address, 0, controller.signal)
-      .then(({ revisions }) => {
+      .revision(address, deletedParent, controller.signal)
+      .then((revision) => {
         controller.signal.throwIfAborted();
-        setRetained(
-          revisions.find(
-            (revision) =>
-              revision.revision === deletedParent && !revision.deleted,
-          ),
-        );
+        if (!revision.deleted) setRetained(revision);
       })
       .catch(() => {
         if (!controller.signal.aborted) setRetainedReadFailed(true);

@@ -1202,7 +1202,7 @@ it("navigates namesakes with arrows and selects the highlighted exact identity w
   // Focus stays in search; the first row is highlighted before typing, and
   // the arrows wrap.
   const search = screen.getByRole("searchbox");
-  expect(search).toHaveFocus();
+  await waitFor(() => expect(search).toHaveFocus());
   expect(search).toHaveAttribute("aria-activedescendant", first.id);
   expect(first).toHaveAttribute("data-selected");
   await user.keyboard("{ArrowUp}");

@@ -50,6 +50,12 @@
 .document ol {
   list-style: decimal;
 }
+.document ol ol {
+  list-style: lower-alpha;
+}
+.document ol ol ol {
+  list-style: lower-roman;
+}
 .document ul {
   list-style: disc;
 }

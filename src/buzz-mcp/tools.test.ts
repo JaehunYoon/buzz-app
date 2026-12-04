@@ -2730,6 +2730,12 @@ const workspaces = (
   overrides: Partial<NonNullable<BuzzClient["workspaces"]>> = {},
 ): NonNullable<BuzzClient["workspaces"]> => ({
   list: async () => [],
+  conversations: async (id) => ({
+    workspace: { id, name: id },
+    complete: true,
+    conversations: [],
+  }),
+  locate: async () => null,
   prepare: async () => async () => ({ status: "filed" }),
   defaults: async () => ({ canvas: "", agents: [], skipped: [] }),
   move: async () => ({ status: "filed" }),
@@ -2766,6 +2772,36 @@ it("discovers local workspaces and files only after creating a Solo with explici
   expect(published[0]?.kind).toBe(9007);
 });
 
+it("bounds the serialized workspace inventory and reports omissions", async () => {
+  const { client } = fake();
+  const conversations = Array.from({ length: 500 }, (_, index) => ({
+    id: `chat-${index}`,
+    name: 'Trail map "北" '.repeat(8),
+    type: "solo",
+    archived: false,
+    url: `buzz://channel/chat-${index}`,
+  }));
+  const workspace = { id: "work", name: "North Trail" };
+  client.workspaces = workspaces({
+    conversations: async () => ({ workspace, complete: true, conversations }),
+  });
+  const reply = await callTool(client, {}, "workspace_conversations", {
+    workspace: "work",
+  });
+  if (typeof reply !== "string") throw new Error("Expected JSON text");
+  const inventory = JSON.parse(reply);
+  expect(new TextEncoder().encode(reply).byteLength).toBeLessThanOrEqual(
+    16_384,
+  );
+  expect(inventory.conversations.length).toBeGreaterThan(0);
+  expect(inventory.conversations.length).toBeLessThan(conversations.length);
+  expect(inventory).toEqual({
+    workspace,
+    complete: false,
+    conversations: conversations.slice(0, inventory.conversations.length),
+  });
+});
+
 it("rejects unsupported or invalid workspace placement before publication", async () => {
   const { client, published } = relay();
   const args = {
@@ -2778,6 +2814,12 @@ it("rejects unsupported or invalid workspace placement before publication", asyn
   await expect(callTool(client, {}, "workspace_list", {})).rejects.toThrow(
     "unavailable on this host",
   );
+  await expect(
+    callTool(client, {}, "workspace_conversations", { workspace: "work" }),
+  ).rejects.toThrow("unavailable on this host");
+  await expect(
+    callTool(client, { channel: room }, "conversation_workspace", {}),
+  ).rejects.toThrow("unavailable on this host");
   await expect(callTool(client, {}, "channel_create", args)).rejects.toThrow(
     "unavailable on this host",
   );

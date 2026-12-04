@@ -37,7 +37,14 @@ import { Dialog } from "../../src/shared/design-system/ui/Dialog";
 import { ChannelWorkspaceFixture } from "./channel-workspace";
 import "../../src/shared/styles/globals.css";
 
-const f = await docsFixture({ live: true });
+const params = new URLSearchParams(location.search);
+const mode = params.get("artifact-summaries");
+const artifactReadMode =
+  mode === "compact" || mode === "legacy" ? mode : undefined;
+const f = await docsFixture({
+  live: true,
+  ...(artifactReadMode ? { artifactReadMode } : {}),
+});
 const research = f.seed(
   "Storage research",
   "# Findings\n\nEach working doc has its own private system channel.\n\n- Stable doc identity\n- Retained revisions\n- Explicit sharing",
@@ -61,6 +68,17 @@ const sharedChannel = f.channels.get(sharedDoc.channel);
 if (!sharedChannel) throw new Error("Missing shared doc storage");
 sharedChannel.creator = f.sam.pubkey;
 sharedChannel.roles = { [f.sam.pubkey]: "owner", [f.viewer.pubkey]: "guest" };
+if (artifactReadMode) {
+  const body =
+    "The archive records revisions of the storage specification. Review each entry before publishing.\n\n".repeat(
+      245,
+    );
+  for (let n = 1; n <= 24; n++)
+    f.seed(
+      `Archive document ${String(n).padStart(2, "0")}`,
+      n === 24 ? `${body}Search marker: quartz-lantern` : body,
+    );
+}
 const general = "00000001-1111-4111-8111-111111111111";
 f.channels.set(general, {
   id: general,
@@ -73,7 +91,7 @@ f.channels.set(general, {
   updated: 1_790_000_000,
 });
 const planLink = docMarkdownLink(plan, f.origin);
-const sharedLink = new URLSearchParams(location.search).has("old-link")
+const sharedLink = params.has("old-link")
   ? planLink.replace("id=buzz.docs", "id=com.squareup.docs")
   : planLink;
 f.accepted.push(
@@ -161,6 +179,7 @@ Object.assign(window, {
     plan,
     research,
     agentDoc,
+    artifactReads: f.artifactReads.snapshot,
     holdSaveReceipt() {
       pendingReceipt = new Promise((resolve) => {
         releaseReceipt = resolve;
@@ -232,6 +251,37 @@ function RoutedDocs({ Entry }: { Entry: ComponentType<PageProps> }) {
     <Entry
       navigation={request?.entryId === state.entry.id ? request : undefined}
     />
+  );
+}
+function ArtifactReadCounts() {
+  const reads = useSyncExternalStore(
+    f.artifactReads.subscribe,
+    f.artifactReads.snapshot,
+  );
+  return (
+    <section aria-label="Fixture reads" className="text-caption text-secondary">
+      <a
+        href="?artifact-summaries=compact"
+        aria-current={artifactReadMode === "compact" ? "page" : undefined}
+      >
+        Compact reads
+      </a>
+      {" · "}
+      <a
+        href="?artifact-summaries=legacy"
+        aria-current={artifactReadMode === "legacy" ? "page" : undefined}
+      >
+        Legacy reads
+      </a>
+      {" · "}
+      <span>Summary requests {reads.summaryReads}</span>
+      {" · "}
+      <span>Body-search requests {reads.bodySearches}</span>
+      {" · "}
+      <span>Full revisions {reads.fullRevisions}</span>
+      {" · "}
+      <span>Artifact response bytes {reads.bytes}</span>
+    </section>
   );
 }
 function Fixture() {
@@ -311,6 +361,7 @@ function Fixture() {
             Docs settings
           </button>
         </nav>
+        {artifactReadMode && <ArtifactReadCounts />}
         {SettingsCard && (
           <Dialog
             open

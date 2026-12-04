@@ -344,6 +344,9 @@ it("messages held while their chat starts keep their whole deadline for after it
   const id = "88888888-8888-4888-8888-888888888888";
   const h = setup(id, 2_000);
   await h.established();
+  const observed = h.session.observe([{ kinds: [9], "#h": [id], limit: 20 }], {
+    passive: true,
+  });
   const { ready } = h.session.channelWrites.start(id, "Start", [
     h.agent.pubkey,
   ]);
@@ -353,6 +356,9 @@ it("messages held while their chat starts keep their whole deadline for after it
     h.session.messages.send(id, `@Agent ${text}`, [h.agent.pubkey]),
   );
   await vi.advanceTimersByTimeAsync(2_500);
+  expect(new Set(observed.snapshot().events.map((event) => event.id))).toEqual(
+    new Set(messages),
+  );
   for (const message of messages)
     expect(
       h.session.outbox?.snapshot().find((item) => item.event.id === message)

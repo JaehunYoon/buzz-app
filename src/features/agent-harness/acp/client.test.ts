@@ -2746,3 +2746,68 @@ it("allows a permission prompt once when asked to, else always", () => {
   expect(allow({ options })).toEqual({ outcome: "selected", optionId: "a" });
   expect(allow({ options: [always] }, true)).toMatchObject({ optionId: "a" });
 });
+
+describe("a turn a final send ends", () => {
+  const through: Mark = { at: 5, ids: ["m"] };
+  const ended = async (o: Readonly<{ resumed?: boolean; stop?: boolean }>) => {
+    const fake = fakeGoose({ hold: true });
+    const tools: ToolServer = async (_conversation, message) => ({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {},
+    });
+    const acp = await AcpProcess.start(fake.spawn, GOOSE, {
+      cwd: "/work",
+      serve: fake.serve,
+    });
+    const session = await acp.open({ cwd: "/work", systemPrompt: "", tools });
+    const commit = vi.fn();
+    const lost = vi.fn();
+    session.parity = {
+      pinned: {},
+      configOptions: false,
+      setting: () => undefined,
+      commit,
+      lost,
+    };
+    session.resumed = o.resumed ?? false;
+    const process = fake.geese[0];
+    if (!process) throw new Error("Missing process");
+    const settled = session.send("hi", {}, undefined, undefined, undefined, {
+      build: async () => ({ text: "hi", through }),
+    });
+    await vi.waitFor(() => expect(process.turns).toHaveLength(1));
+    await process.mcp(session.id, "tools/call", {
+      name: "send",
+      arguments: { content: "done", final: true },
+      _meta: { "agent-tool-call-request-id": "t1" },
+    });
+    await settled;
+    if (o.stop) session.interrupt();
+    // Buzz cancels the turn once goose has the send's result.
+    process.update(session.id, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "completed",
+    });
+    await session.idle();
+    return { commit, lost, process };
+  };
+
+  it("saves its resume point", async () => {
+    const { commit, process } = await ended({});
+    expect(process.cancelled).toHaveLength(1);
+    expect(commit).toHaveBeenCalledWith(through);
+  });
+
+  it("keeps a resumed session's saved pointer", async () => {
+    const { commit, lost } = await ended({ resumed: true });
+    expect(commit).toHaveBeenCalledWith(through);
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  it("commits nothing when the owner stops it after the send", async () => {
+    const { commit } = await ended({ stop: true });
+    expect(commit).not.toHaveBeenCalled();
+  });
+});
