@@ -30,6 +30,7 @@ export function useIncomingHuddle(
     const abort = new AbortController();
     let extra: readonly EventData[] = [];
     let scanned: string | undefined;
+    let attempted: ReturnType<typeof view.snapshot> | undefined;
     let loading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
@@ -48,21 +49,25 @@ export function useIncomingHuddle(
         snapshot.status === "ready" &&
         tail.some(Boolean) &&
         !loading &&
-        cursor !== scanned
+        cursor !== scanned &&
+        snapshot !== attempted
       ) {
-        scanned = cursor;
+        attempted = snapshot;
         loading = true;
         void readHuddleDiscovery(session, parent, abort.signal, snapshot.events)
           .then(
             (events) => {
               if (abort.signal.aborted) return;
+              scanned = cursor;
               extra = events;
-              update();
             },
             () => {},
           )
           .finally(() => {
             loading = false;
+            // A refresh can finish while the earlier page request is pending.
+            // Recheck new snapshots without retrying the same failed snapshot.
+            if (!abort.signal.aborted) update();
           });
       }
       const events = [

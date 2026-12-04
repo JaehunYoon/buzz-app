@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EventData } from "../relay/events";
-import { createRelaySession, type RelaySession } from "../relay/session";
+import { createRelaySession } from "../relay/session";
 import {
   keypair,
   metadata,
@@ -92,7 +92,7 @@ it("observes a private conversation's remote call, honors signed ends, expires, 
   store.dispose();
 });
 
-it("finds a thread Huddle behind a page of newer calls", async () => {
+it("finds an older thread Huddle when discovery recovers without a new cursor", async () => {
   const store = createRelaySession(null);
   const root = "a".repeat(64);
   const now = Math.floor(Date.now() / 1000);
@@ -112,22 +112,49 @@ it("finds a thread Huddle behind a page of newer calls", async () => {
       ephemeral_channel_id: `00000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`,
     }),
   }));
+  let snapshot: { status: "ready" | "loading"; events: EventData[] } = {
+    status: "ready",
+    events: newer,
+  };
+  let notify: (() => void) | undefined;
+  let reject!: (error: Error) => void;
+  const pending = new Promise<never>((_, fail) => {
+    reject = fail;
+  });
+  const read = vi
+    .fn<typeof store.session.read>()
+    .mockReturnValueOnce(pending)
+    .mockResolvedValue([target]);
   const session = {
     ...store.session,
     observe: () => ({
-      snapshot: () => ({ status: "ready" as const, events: newer }),
-      subscribe: () => () => {},
+      snapshot: () => snapshot,
+      subscribe(listener: () => void) {
+        notify = listener;
+        return () => {
+          notify = undefined;
+        };
+      },
       refresh: async () => {},
       dispose() {},
     }),
-    read: async ([filter]: Parameters<RelaySession["read"]>[0]) =>
-      filter?.before_id ? [target] : newer,
+    read,
   };
   const { result, unmount } = renderHook(() =>
     useIncomingHuddle(session, parent, root),
   );
   try {
+    expect(read).toHaveBeenCalledOnce();
+    expect(result.current).toBeUndefined();
+    await act(async () => {
+      snapshot = { status: "loading", events: newer };
+      notify?.();
+      snapshot = { status: "ready", events: newer };
+      notify?.();
+      reject(new Error("Relay disconnected"));
+    });
     await vi.waitFor(() => expect(result.current?.id).toBe(room));
+    expect(read).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
     store.dispose();
