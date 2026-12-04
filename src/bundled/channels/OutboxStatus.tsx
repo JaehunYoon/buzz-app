@@ -151,13 +151,15 @@ export function OutboxStatus({
             {(() => {
               const open =
                 item.delivery === "failed" || item.delivery === "unknown";
-              // A held Solo question the viewer can retry from here: the
-              // reason its last delivery was refused is saved on the entry,
-              // so it is shown from there, after a reload too, and replaces
-              // the general advice, which would point away from this row.
+              // A held entry Buzz can show it sent as a Solo question can be
+              // retried from here; any other held entry is left to its
+              // plugin to release, which the row says. Either way the reason
+              // its last delivery was refused is saved on the entry, so it
+              // is shown from there, after a reload too, and replaces the
+              // general advice, which would point away from this row.
               const retryHeld =
                 item.held && open ? heldRetry?.(item) : undefined;
-              const reason = retryHeld ? item.error : undefined;
+              const reason = item.held && open ? item.error : undefined;
               return (
                 <>
                   {reason ? (

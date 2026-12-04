@@ -10,6 +10,11 @@ import { messageCopyLink } from "./message-copy";
 import type { ComposerToken } from "./composer-token";
 import type { RunPick } from "../relay/messages";
 import { signMessageTokens } from "./message-tokens";
+import {
+  forgetSoloAskDelivery,
+  recordSoloAskDelivery,
+  soloAskDelivery,
+} from "./solo-ask-delivery";
 import type { SoloAskHandoff } from "../conversation/contracts";
 import type { HeldQuestion } from "./kept-questions";
 import type { FollowUpMessage } from "./follow-up-storage";
@@ -159,7 +164,10 @@ function detailsUnsettled(
  * which catches a change that arrives while a delivery waits for a slot.
  * Restored after a reload, the entry has neither, and Retry refuses it. */
 export function soloAskHeld(
-  session: Pick<RelaySession, "channels" | "channelWrites" | "viewer"> &
+  session: Pick<
+    RelaySession,
+    "channels" | "channelWrites" | "viewer" | "scope"
+  > &
     Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
   channelId: string,
   agent: string,
@@ -180,6 +188,25 @@ export function soloAskHeld(
       !blocked(
         session.channels.list().channels.find((item) => item.id === channelId),
       ),
+    /** Buzz's record that it made this event, saved before the Outbox can
+     * save or send it, which is what `soloAskRetry` looks for. When it can't
+     * be saved the event is never queued. */
+    prepared: {
+      before(event: { id: string }) {
+        if (
+          !recordSoloAskDelivery(
+            session.scope,
+            session.viewer,
+            event.id,
+            channelId,
+            agent,
+          )
+        )
+          throw new Error(
+            "Couldn’t save this question on this device, so it wasn’t sent.",
+          );
+      },
+    },
   };
 }
 
@@ -190,7 +217,10 @@ export function soloAskHeld(
  * then checks it again, as the first did. Throws, retrying nothing, when the
  * chat is no longer private to the viewer and the agent. */
 export function retrySoloAsk(
-  session: Pick<RelaySession, "channels" | "channelWrites" | "viewer"> &
+  session: Pick<
+    RelaySession,
+    "channels" | "channelWrites" | "viewer" | "scope"
+  > &
     Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
   chat: string,
   agent: string,
@@ -224,25 +254,39 @@ function soloAskTarget(entry: {
     : undefined;
 }
 
-/** The Retry for a held Outbox entry that is a Solo question to one of the
- * viewer's own Solo chats, or undefined for any other held entry, which only
- * its plugin may retry. The saved entry lost its privacy guard with the page
- * that made it; Retry makes it again from the event's chat and agent, reads
- * the chat as it is now, and resends the same signed event. It throws, sending
- * nothing, when the chat has gained a reader, or lost the agent. */
+/** The Retry for a held Outbox entry that Buzz itself sent as a Solo question
+ * to one of the viewer's own Solo chats, or undefined for any other held
+ * entry, which only its plugin may release. Buzz's own record of the send
+ * (`soloAskDelivery`, saved when Buzz made the event) must match the entry's
+ * event id, this account and community, and the chat and agent the event
+ * names: an entry that only has a Solo question's shape, such as a plugin's
+ * own held message to one agent in a private Solo chat, has no such record,
+ * and a record that is missing, unreadable or another account's or community's
+ * is none. The saved entry lost its privacy guard with the page that made it;
+ * Retry makes it again from the event's chat and agent, reads the chat as it
+ * is now, and resends the same signed event. It throws, sending nothing, when
+ * the chat has gained a reader, or lost the agent. */
 export function soloAskRetry(
-  session: Pick<RelaySession, "channels" | "channelWrites" | "viewer"> &
+  session: Pick<
+    RelaySession,
+    "channels" | "channelWrites" | "viewer" | "scope"
+  > &
     Partial<Pick<RelaySession, "outbox" | "channelDetails">>,
   entry: {
     event: { id: string; kind: number; tags: readonly (readonly string[])[] };
   },
 ): (() => void) | undefined {
   const target = soloAskTarget(entry);
+  const sent = target
+    ? soloAskDelivery(session.scope, session.viewer, entry.event.id)
+    : undefined;
   const chat = target
     ? session.channels.list().channels.find((item) => item.id === target.chat)
     : undefined;
   if (
     !target ||
+    sent?.chat !== target.chat ||
+    sent.agent !== target.agent ||
     !chat ||
     !eligibleSolo(chat, session.viewer) ||
     !ownSolo(chat, session.viewer)
@@ -696,7 +740,14 @@ export function askInSolo(
         question,
         () => discarded,
         session.lifetimeSignal,
-      ).finally(() => stop?.());
+      )
+        .then((outcome) => {
+          // Nothing is left to retry once the relay took it or it was removed.
+          if (outcome.status === "delivered" || outcome.status === "dismissed")
+            forgetSoloAskDelivery(session.scope, question);
+          return outcome;
+        })
+        .finally(() => stop?.());
   };
   // Every delivery of the question, its retries included, rechecks that the
   // chat is still private to you and the agent.

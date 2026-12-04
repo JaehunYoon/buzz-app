@@ -15,6 +15,8 @@ import {
 } from "./kept-questions";
 import { mentionDraft } from "./mention-draft";
 import { mintHandle, releaseHeldAsk } from "./solo-ask-held";
+import { soloAskDelivery } from "./solo-ask-delivery";
+import { followUpMessage } from "./follow-up-message";
 import {
   installWebLocks,
   reachableText,
@@ -254,7 +256,11 @@ it("starts one Solo chat for the first ask from a channel, and continues it for 
     [],
     {},
     // Every delivery of it checks the chat is still private.
-    { hold: expect.any(Function), active: expect.any(Function) },
+    {
+      hold: expect.any(Function),
+      active: expect.any(Function),
+      prepared: { before: expect.any(Function) },
+    },
   );
   const second = askInSolo(f.session, ask({ question: "And the venue?" }));
   expect(second).toMatchObject({ channelId: first.channelId, reused: true });
@@ -1249,6 +1255,154 @@ it("treats an Outbox entry that exists after the save as the one delivery, and m
   expect(next.published).toEqual([]);
   expect([...a.journal.keys()]).toEqual(["event-1"]);
   expect(a.f.send).toHaveBeenCalledOnce();
+});
+
+type Prepared = { prepared: { before: (event: { id: string }) => void } };
+/** This device's storage refuses Buzz's records of sends, and nothing else. */
+const failRecords = () => {
+  const set = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if (key.includes("solo-ask-delivery")) throw new Error("quota");
+    return set.call(this, key, value);
+  });
+};
+
+it("saves Buzz's record of a released question before the Outbox has its entry, tied to its event, chat, agent, account and community", async () => {
+  const a = await takenQuestion();
+  const seen: unknown[] = [];
+  a.f.send.mockImplementation(
+    outboxSend(
+      a.ob,
+      () => "event-7",
+      (id) => seen.push(soloAskDelivery(scope, viewer, id)),
+    ),
+  );
+  await expect(a.release()).resolves.toBe("event-7");
+  // Already saved when the Outbox was handed the event.
+  expect(seen).toEqual([{ chat: a.chat.id, agent }]);
+  // And nowhere but this account's and community's own record.
+  expect(soloAskDelivery(`${scope}:other`, viewer, "event-7")).toBeUndefined();
+  expect(soloAskDelivery(scope, "e".repeat(64), "event-7")).toBeUndefined();
+  expect(soloAskDelivery(scope, viewer, "event-8")).toBeUndefined();
+});
+
+it("queues nothing and leaves the question waiting when Buzz's record of the send can't be saved", async () => {
+  const a = await takenQuestion();
+  failRecords();
+  await expect(a.release()).rejects.toThrow(/Couldn’t save this question/);
+  expect(a.ob.live.size).toBe(0);
+  expect(a.journal.size).toBe(0);
+  expect(keptAt(scope, draftKey)[0]?.held?.transfer).toBeUndefined();
+  vi.restoreAllMocks();
+  await expect(a.release()).resolves.toEqual(expect.any(String));
+  expect(a.ob.live.size).toBe(1);
+});
+
+it("ends Buzz's record once the relay has the released question", async () => {
+  const a = await takenQuestion();
+  await a.release();
+  expect(soloAskDelivery(scope, viewer, "event-1")).toBeDefined();
+  a.ob.set("event-1", "accepted");
+  await vi.waitFor(() => expect(keptAt(scope, draftKey)).toEqual([]));
+  expect(soloAskDelivery(scope, viewer, "event-1")).toBeUndefined();
+});
+
+it("saves Buzz's record of a Solo question sent straight to its chat, and queues nothing if it can't", async () => {
+  const f = fakeSession();
+  await askInSolo(f.session, ask()).ready;
+  f.send.mockImplementation((...args: unknown[]) => {
+    (args[7] as Prepared).prepared.before({ id: "direct-1" });
+    return "direct-1" as never;
+  });
+  askInSolo(f.session, ask({ question: "And the venue?" }));
+  expect(soloAskDelivery(scope, viewer, "direct-1")).toEqual({
+    chat: f.channels[0]?.id,
+    agent,
+  });
+  // A record that can't be saved stops the send, so nothing is left that
+  // can't be retried.
+  failRecords();
+  f.send.mockImplementation((...args: unknown[]) => {
+    (args[7] as Prepared).prepared.before({ id: "direct-2" });
+    return "direct-2" as never;
+  });
+  expect(() => askInSolo(f.session, ask({ question: "Again?" }))).toThrow(
+    /Couldn’t save this question/,
+  );
+  vi.restoreAllMocks();
+  expect(soloAskDelivery(scope, viewer, "direct-2")).toBeUndefined();
+});
+
+it("saves Buzz's record of the first question sent to a chat it just made", async () => {
+  const f = fakeSession();
+  f.send.mockImplementation((...args: unknown[]) => {
+    (args[7] as Prepared).prepared.before({ id: "first-1" });
+    return "first-1" as never;
+  });
+  const first = askInSolo(f.session, ask());
+  void first.delivery().catch(() => {});
+  await first.ready;
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+  expect(soloAskDelivery(scope, viewer, "first-1")).toEqual({
+    chat: first.channelId,
+    agent,
+  });
+});
+
+it("saves Buzz's record of a Solo question the follow-up queue publishes, and sends nothing if it can't", () => {
+  const f = fakeSession();
+  const chat = {
+    id: bar,
+    channelType: "solo",
+    visibility: "private",
+    creator: viewer,
+    members: [viewer, agent],
+    labels: [SOLO_LABEL],
+  } as unknown as ChannelSummary;
+  const send = vi.fn((...args: unknown[]) => {
+    (args[7] as Prepared).prepared.before({ id: "queued-1" });
+    return "queued-1";
+  });
+  const session = {
+    ...f.session,
+    channels: { list: () => ({ status: "ready", channels: [chat] }) },
+    agentChoices: {
+      snapshot: () => ({
+        complete: true,
+        selectable: [{ pubkey: agent }],
+        identities: [],
+      }),
+    },
+    messages: { send },
+  };
+  const message = {
+    channelId: bar,
+    text: "And the venue?",
+    recipients: [agent],
+    attachments: [],
+    references: [],
+    picks: {},
+    soloAsk: { agent },
+  };
+  const publish = () =>
+    followUpMessage(session as never, message as never).publish();
+  expect(publish()).toBe("queued-1");
+  expect(soloAskDelivery(scope, viewer, "queued-1")).toEqual({
+    chat: bar,
+    agent,
+  });
+  failRecords();
+  send.mockImplementation((...args: unknown[]) => {
+    (args[7] as Prepared).prepared.before({ id: "queued-2" });
+    return "queued-2";
+  });
+  expect(publish).toThrow(/Couldn’t save this question/);
+  vi.restoreAllMocks();
+  expect(soloAskDelivery(scope, viewer, "queued-2")).toBeUndefined();
 });
 
 it.each([

@@ -16,6 +16,7 @@ import {
 } from "./kept-questions";
 import type { OutgoingEvent } from "../relay/outbox";
 import { signMessageTokens } from "./message-tokens";
+import { forgetSoloAskDelivery } from "./solo-ask-delivery";
 import {
   type AskGate,
   retrySoloAsk,
@@ -166,7 +167,7 @@ export async function settleTransfers(
           : "keep",
     );
   }
-  keepQuestions(
+  const saved = keepQuestions(
     session.scope,
     draftKey,
     (kept) =>
@@ -178,6 +179,13 @@ export async function settleTransfers(
       }),
     { durable: true },
   );
+  // A delivery that ended has nothing left to retry.
+  if (saved)
+    for (const item of marked) {
+      const eventId = item.held?.transfer?.eventId;
+      if (eventId && outcome.get(item.id) === "leave")
+        forgetSoloAskDelivery(session.scope, eventId);
+    }
 }
 
 /** Waits until the saved Outbox journal holds the entry made for a release,
@@ -369,6 +377,8 @@ async function release(
                   )
                     throw new Error(TAKEN_BACK);
                 }
+                // Buzz's record that it made this event, which Retry needs.
+                guard.prepared.before(event);
                 recorded = true;
               },
             },

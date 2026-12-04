@@ -34,10 +34,18 @@ import {
   type PinSource,
 } from "../../features/relay/pins";
 import { OutboxStatus } from "./OutboxStatus";
-import { soloAskRetry } from "../../features/messages/solo-ask";
+import { soloAskHeld, soloAskRetry } from "../../features/messages/solo-ask";
+import {
+  deliveryViewKey,
+  recordSoloAskDelivery,
+} from "../../features/messages/solo-ask-delivery";
+import { writeView } from "../../shared/view-state";
 import type { ChannelSummary } from "../../features/relay/contracts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 const invitation = {
   event: {
     id: "invite",
@@ -183,13 +191,26 @@ async function restoredSoloAsk(
      * roster the viewer already sees (`chat`) does not. */
     fresh?: Partial<ChannelSummary>;
     /** The Outbox journal a window left, to restore instead of a new entry. */
-    journal?: OutgoingEvent[];
+    journal?: OutgoingEvent[] | undefined;
     viewer?: ReturnType<typeof keypair>;
     agent?: string;
+    /** The account and community the page is in. */
+    scope?: (viewer: string) => string;
+    /** Buzz's record that it sent the question, as the page that sent it
+     * saved it. Default: the true one. A plugin's own held message has none. */
+    evidence?: (saved: {
+      scope: string;
+      viewer: string;
+      agent: string;
+      eventId: string;
+    }) => void;
   } = {},
 ) {
   const viewer = options.viewer ?? keypair();
   const agent = options.agent ?? keypair().pubkey;
+  const scope = (options.scope ?? ((key) => `https://one.example:${key}`))(
+    viewer.pubkey,
+  );
   const event = signed(viewer, {
     kind: 9,
     content: "Is launch still Thursday?",
@@ -214,6 +235,17 @@ async function restoredSoloAsk(
   const publish = vi.fn<RelayWriter["publish"]>(async () => {});
   const { outbox } = createOutbox(viewer.pubkey, { sign, publish }, storage);
   await outbox.ready();
+  (
+    options.evidence ??
+    ((saved) =>
+      void recordSoloAskDelivery(
+        saved.scope,
+        saved.viewer,
+        saved.eventId,
+        "solo-chat",
+        saved.agent,
+      ))
+  )({ scope, viewer: viewer.pubkey, agent, eventId: event.id });
   const summary = {
     id: "solo-chat",
     name: "chat",
@@ -225,6 +257,7 @@ async function restoredSoloAsk(
   } as ChannelSummary;
   const session = {
     viewer: viewer.pubkey,
+    scope,
     outbox,
     channels: { list: () => ({ channels: [summary] }) },
     channelWrites: {
@@ -248,6 +281,8 @@ async function restoredSoloAsk(
     viewer,
     agent,
     summary,
+    session,
+    scope,
     saved: () => journal,
   };
 }
@@ -398,6 +433,209 @@ it("keeps refusing a plain Retry of a held Solo question, and offers it only for
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(screen.getByText(HELD_RETRY_REFUSED)).toBeVisible();
   expect(other.publish).not.toHaveBeenCalled();
+});
+
+/** A Solo-shaped held entry that is left for its plugin: no Retry, the row
+ * still shown with Remove, and the text that says its plugin releases it. */
+function leftToItsPlugin(
+  made: Awaited<ReturnType<typeof restoredSoloAsk>>,
+  why: string,
+) {
+  expect(
+    screen.queryByRole("button", { name: "Retry" }),
+    why,
+  ).not.toBeInTheDocument();
+  expect(screen.getByText(HELD_RETRY_REFUSED)).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Remove from outbox" }),
+  ).toBeVisible();
+  expect(screen.getByText(/Is launch still Thursday/)).toBeVisible();
+  expect(made.publish).not.toHaveBeenCalled();
+  expect(made.sign).not.toHaveBeenCalled();
+}
+
+it("gives no host Retry to a plugin's own held message that only has the shape of a Solo question, and leaves it to the plugin", async () => {
+  // The same entry as a released question, to one agent in the viewer's own
+  // private Solo chat, but Buzz never made it: there is no record of it.
+  const made = await restoredSoloAsk({}, "failed", { evidence: () => {} });
+  leftToItsPlugin(made, "plugin sendHeld");
+  // Nor can the Outbox's own Retry publish it without the plugin's hold.
+  expect(() => made.outbox.retry(made.event.id)).toThrow();
+});
+
+it("keeps showing the saved reason on a held entry that is left to its plugin, with Remove and where to release it", async () => {
+  const viewer = keypair();
+  const agent = keypair().pubkey;
+  const event = signed(viewer, {
+    kind: 9,
+    content: "Is launch still Thursday?",
+    tags: [
+      ["h", "solo-chat"],
+      ["p", agent],
+    ],
+  });
+  const made = await restoredSoloAsk({}, "failed", {
+    viewer,
+    agent,
+    evidence: () => {},
+    journal: [
+      {
+        event,
+        signed: event,
+        delivery: "failed",
+        held: true,
+        guarded: true,
+        error: "The folder isn’t ready.",
+      } as OutgoingEvent,
+    ],
+  });
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "The folder isn’t ready.",
+  );
+  leftToItsPlugin(made, "saved reason");
+});
+
+it("offers Retry for a question Buzz released, from the record Buzz saved when it made the event, and still after a reload", async () => {
+  const viewer = keypair();
+  const agent = keypair().pubkey;
+  const scope = `https://one.example:${viewer.pubkey}`;
+  await restoredSoloAsk({}, "unknown", {
+    viewer,
+    agent,
+    // Saved by the same code that makes the event: before the Outbox has it.
+    evidence: ({ eventId }) => {
+      const session = {
+        viewer: viewer.pubkey,
+        scope,
+        channels: { list: () => ({ channels: [] }) },
+        channelWrites: {},
+      } as unknown as Parameters<typeof soloAskHeld>[0];
+      soloAskHeld(session, "solo-chat", agent).prepared.before({
+        id: eventId,
+      });
+    },
+  });
+  expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  cleanup();
+  // A new page restores the Outbox from what was saved; Buzz's record is
+  // on this device, not in the page.
+  await restoredSoloAsk({}, "unknown", {
+    viewer,
+    agent,
+    evidence: () => {},
+  });
+  expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+it.each([
+  {
+    why: "a missing record",
+    evidence: () => {},
+  },
+  {
+    why: "a corrupt record",
+    evidence: ({ scope, eventId }: { scope: string; eventId: string }) =>
+      localStorage.setItem(
+        `buzz-view.v1:${JSON.stringify([scope, deliveryViewKey(eventId)])}`,
+        "{not json",
+      ),
+  },
+  {
+    why: "a record that isn't one",
+    evidence: ({ scope, eventId }: { scope: string; eventId: string }) =>
+      writeView(scope, deliveryViewKey(eventId), ["solo-chat"]),
+  },
+  {
+    why: "a record for another event",
+    evidence: ({
+      scope,
+      viewer,
+      agent,
+    }: {
+      scope: string;
+      viewer: string;
+      agent: string;
+    }) =>
+      recordSoloAskDelivery(scope, viewer, "other-event", "solo-chat", agent),
+  },
+  {
+    why: "a record naming another chat",
+    evidence: ({
+      scope,
+      viewer,
+      agent,
+      eventId,
+    }: {
+      scope: string;
+      viewer: string;
+      agent: string;
+      eventId: string;
+    }) => recordSoloAskDelivery(scope, viewer, eventId, "elsewhere", agent),
+  },
+  {
+    why: "a record naming another agent",
+    evidence: ({
+      scope,
+      viewer,
+      eventId,
+    }: {
+      scope: string;
+      viewer: string;
+      eventId: string;
+    }) =>
+      recordSoloAskDelivery(
+        scope,
+        viewer,
+        eventId,
+        "solo-chat",
+        "d".repeat(64),
+      ),
+  },
+])("gives no Retry on $why", async ({ evidence }) => {
+  const made = await restoredSoloAsk({}, "unknown", { evidence });
+  leftToItsPlugin(made, "evidence");
+});
+
+it("gives no Retry on another account's or community's record, even with this event's id", async () => {
+  const viewer = keypair();
+  const agent = keypair().pubkey;
+  const made = await restoredSoloAsk({}, "unknown", {
+    viewer,
+    agent,
+    // Saved where another community, and another account, would look.
+    evidence: ({ eventId }) => {
+      recordSoloAskDelivery(
+        `https://two.example:${viewer.pubkey}`,
+        viewer.pubkey,
+        eventId,
+        "solo-chat",
+        agent,
+      );
+      recordSoloAskDelivery(
+        `https://one.example:${"e".repeat(64)}`,
+        "e".repeat(64),
+        eventId,
+        "solo-chat",
+        agent,
+      );
+    },
+  });
+  leftToItsPlugin(made, "another scope");
+  // A record under this scope that says it is another account's is no record.
+  cleanup();
+  const forged = await restoredSoloAsk({}, "unknown", {
+    viewer,
+    agent,
+    evidence: ({ scope, eventId }) =>
+      writeView(scope, deliveryViewKey(eventId), {
+        eventId,
+        scope,
+        viewer: "e".repeat(64),
+        chat: "solo-chat",
+        agent,
+      }),
+  });
+  leftToItsPlugin(forged, "another viewer");
 });
 
 it("does not show private feedback body or generic retry in the channel outbox", () => {
