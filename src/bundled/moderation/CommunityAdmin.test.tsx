@@ -10,12 +10,13 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { npubEncode } from "nostr-tools/nip19";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { RelayData } from "../../features/relay/service";
 import { mediaUrl } from "../../features/relay/transport";
 import { publicKeyLabels } from "../../shared/identity/public-key";
 import { allowedActions, membersFromSnapshot } from "./api";
 import { CommunityAdmin } from "./CommunityAdmin";
+import { createCommunityMembership } from "./membership";
 
 // Exercise the retained direct-add implementation while its shipping UI is hidden.
 vi.mock("./features", () => ({ DIRECT_MEMBER_ADD_ENABLED: true }));
@@ -149,8 +150,8 @@ function relay(
     session,
   };
   return {
-    emit: () => {
-      for (const listener of live) listener({ events });
+    emit: (event: ReturnType<typeof snapshot>) => {
+      for (const listener of live) listener({ events: [event] });
     },
     read,
     relay: {
@@ -404,14 +405,13 @@ it("picks up a promotion made elsewhere from the live roster stream", async () =
   await screen.findByText(
     "Only community owners and admins can invite people or manage members.",
   );
-  read.mockResolvedValueOnce([
-    snapshot([
-      ["member", owner, "owner"],
-      ["member", member, "admin"],
-    ]),
+  const promoted = snapshot([
+    ["member", owner, "owner"],
+    ["member", member, "admin"],
   ]);
-  act(() => emit());
+  act(() => emit({ ...promoted, id: "d".repeat(64), created_at: 2 }));
   expect(await screen.findByRole("tab", { name: "Invite" })).toBeVisible();
+  expect(read).toHaveBeenCalledOnce();
 });
 
 it("recovers from an initial read failure on retry", async () => {
@@ -443,8 +443,12 @@ it("disables an open confirmation when a pending refresh fails", async () => {
   const calls = broker({
     member: () => Response.json({ accepted: true, message: "" }),
   });
-  const { relay: data, read, emit } = relay(owner);
-  render(<CommunityAdmin relay={data} active={() => true} />);
+  const { relay: data, read } = relay(owner);
+  const membership = createCommunityMembership(data);
+  onTestFinished(() => membership.dispose());
+  render(
+    <CommunityAdmin relay={data} membership={membership} active={() => true} />,
+  );
   const menus = await screen.findAllByRole("button", { name: /^Actions for / });
   await user.click(menus[1] as HTMLElement);
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -453,8 +457,9 @@ it("disables an open confirmation when a pending refresh fails", async () => {
   expect(confirm).toBeEnabled();
   const held = deferred<ReturnType<typeof snapshot>[]>();
   read.mockReturnValueOnce(held.promise);
-  // Refresh stays reachable behind the modal in the browser; drive it directly.
-  act(() => emit());
+  act(() => {
+    void membership.refresh();
+  });
   await waitFor(() => expect(confirm).toBeDisabled());
   held.reject(new Error("relay unavailable"));
   expect(
