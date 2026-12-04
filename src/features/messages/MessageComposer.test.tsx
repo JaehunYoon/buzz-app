@@ -80,6 +80,7 @@ import { localAgentsFixture } from "../agents/local-testing";
 import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import {
+  createOutbox,
   PublishNotSent,
   PublishRejected,
   type Outbox,
@@ -90,6 +91,7 @@ import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
 import { stableLoadFollowUps } from "./follow-up-stable-reader-testing";
 import {
+  stableDecode,
   stableRetry,
   stableShowsRetry,
 } from "../relay/outbox-stable-reader-testing";
@@ -2442,6 +2444,7 @@ async function mountUploadComposer(
     form,
     send,
     scope,
+    viewerKey: viewer,
     uploadCalls,
     sign,
     publish,
@@ -4007,10 +4010,14 @@ describe("a Solo ask and the composer's send gates", () => {
         ),
     );
   /** Asks Honey and lets the plugin's gate take the question. */
+  /** Where the gate's plugin keeps the handles it was given, when asked to:
+   * a key of its own in the browser's storage, which Buzz never reads. */
+  const PLUGIN_STORAGE = "fixture.team-notes.handles";
   const takeAsk = async (
     options: {
       video?: boolean;
       publish?: (event: RelayEvent, signal?: AbortSignal) => Promise<void>;
+      ownStorage?: boolean;
     } = {},
   ) => {
     const handoffs: SoloAskHandoff[] = [];
@@ -4027,6 +4034,14 @@ describe("a Solo ask and the composer's send gates", () => {
         gate((handoff, session) => {
           handoffs.push(handoff);
           from = session;
+          if (options.ownStorage)
+            localStorage.setItem(
+              PLUGIN_STORAGE,
+              JSON.stringify([
+                ...JSON.parse(localStorage.getItem(PLUGIN_STORAGE) ?? "[]"),
+                handoff.handle,
+              ]),
+            );
           return true;
         }),
       ],
@@ -4125,29 +4140,46 @@ describe("a Solo ask and the composer's send gates", () => {
     },
   );
 
-  it("keeps a gate-held ask out of the Outbox and the saved follow-ups, beside an ordinary message that an older Buzz still processes", async () => {
-    const { w, handoff } = await takeAsk();
-    // An ordinary message from a plugin, left unsent in the Outbox.
-    w.h.publish.mockRejectedValueOnce(new Error("offline"));
+  it("keeps a gate-held ask out of the Outbox and the saved follow-ups, beside an ordinary message still on the wire that an older Buzz still processes", async () => {
+    const { w, handoff } = await takeAsk({ ownStorage: true });
+    // An ordinary message from a plugin that the relay has not answered: the
+    // relay holds the answer back, so the Outbox keeps it pending.
+    const relay = deferred<void>();
+    w.h.publish.mockImplementationOnce(() => relay.promise);
     const session = w.h.owner.session;
     session.messages.send("channel", "Ordinary plugin message", []);
     const outbox = () => session.outbox?.snapshot() ?? [];
-    // Delivery not confirmed: saved, and offered a Retry.
     await waitFor(() =>
       expect(
         outbox().find(
           (item) => item.event.content === "Ordinary plugin message",
         )?.delivery,
-      ).toBe("unknown"),
+      ).toBe("sending"),
     );
     const ordinary = outbox().find(
       (item) => item.event.content === "Ordinary plugin message",
     ) as OutgoingEvent;
+    // The plugin reloads the handle from its own storage: it is the one Buzz
+    // gave it, and the one Buzz is keeping a question for.
+    const [reloaded, ...more] = JSON.parse(
+      localStorage.getItem(PLUGIN_STORAGE) ?? "[]",
+    ) as string[];
+    expect(more).toEqual([]);
+    expect(reloaded).toBe(handoff.handle);
+    expect(reloaded).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    const handleKey = `buzz-view.v1:${JSON.stringify([w.h.scope, `solo-ask-handle:${reloaded}`])}`;
+    expect(JSON.parse(localStorage.getItem(handleKey) ?? "null")).toEqual({
+      draftKey: "draft:channel",
+      item: expect.any(String),
+    });
     // The question is in no Outbox record and in no saved follow-up.
     expect(JSON.stringify(outbox())).not.toContain("are we still on for");
     expect(stableLoadFollowUps(w.h.scope)).toEqual([]);
     // The one place it is saved on this device is the kept-question list,
-    // under a key an older Buzz never reads.
+    // under a key an older Buzz never reads. Neither the handle's index nor
+    // the plugin's own storage holds it.
     const holders: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i) ?? "";
@@ -4156,10 +4188,50 @@ describe("a Solo ask and the composer's send gates", () => {
     }
     const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
     expect(holders).toEqual([keptList]);
-    // An older Buzz restores the ordinary message and may retry it, and finds
-    // nothing of the question to send.
+    // Held but not being handed on: no transfer is marked on it.
+    const kept = JSON.parse(localStorage.getItem(keptList) ?? "[]");
+    expect(kept).toHaveLength(1);
+    expect(kept[0].held.handle).toBe(handoff.handle);
+    expect(kept[0].held.transfer).toBeUndefined();
+    // An older Buzz restores both Outbox entries as `unknown`, the accepted
+    // chat creation as well as the pending ordinary message, and may retry
+    // the ordinary message; it finds nothing of the question to send.
+    const creation = outbox().find((item) => item.event.kind === 9007);
+    expect(creation?.delivery).toBe("accepted");
+    expect(stableDecode(creation as OutgoingEvent).delivery).toBe("unknown");
+    expect(stableDecode(ordinary).delivery).toBe("unknown");
     expect(stableShowsRetry(ordinary)).toBe(true);
     expect(stableRetry(ordinary)).toEqual({ result: "sent" });
+    // This build restores the same rows the same way, and publishes nothing
+    // for them: the creation row waits as `unknown`, apart from the question.
+    const published = vi.fn(async () => {});
+    const {
+      outbox: restored,
+      ready,
+      dispose,
+    } = createOutbox(
+      session.viewer as string,
+      {
+        kinds: [9, 9007],
+        sign: async () => {
+          throw new Error("A restored row is not signed again.");
+        },
+        publish: published,
+      },
+      { load: () => structuredClone(outbox()), save() {} },
+    );
+    await ready;
+    expect(
+      restored.snapshot().map((item) => [item.event.kind, item.delivery]),
+    ).toEqual(
+      expect.arrayContaining([
+        [9007, "unknown"],
+        [9, "unknown"],
+      ]),
+    );
+    await act(async () => {});
+    expect(published).not.toHaveBeenCalled();
+    dispose();
     // The persisted state, for loading into an older Buzz: written only when
     // asked for, by `SOLO_ASK_FIXTURE_OUT=<file> pnpm vitest run <this file>`.
     const out = process.env.SOLO_ASK_FIXTURE_OUT;
@@ -4174,6 +4246,13 @@ describe("a Solo ask and the composer's send gates", () => {
         out,
         `${JSON.stringify(
           {
+            // A key made for this fixture only, so the rows can be signed and
+            // sent from a test profile. It has never been anyone's account.
+            testSigner: {
+              note: "Test-only secret key for the account below. Never used outside this fixture.",
+              secretKeyHex: bytesToHex(w.h.viewerKey.secret),
+              pubkey: w.h.viewerKey.pubkey,
+            },
             ids: {
               community: scope,
               account: session.viewer,
@@ -4183,6 +4262,9 @@ describe("a Solo ask and the composer's send gates", () => {
               draftKey: "draft:channel",
               plugin: "t",
               handle: handoff.handle,
+              handleIndexKey: handleKey,
+              pluginStorageKey: PLUGIN_STORAGE,
+              creationEventId: creation?.event.id,
               ordinaryEventId: ordinary.event.id,
             },
             localStorage: storage,
@@ -4204,6 +4286,7 @@ describe("a Solo ask and the composer's send gates", () => {
         )}\n`,
       );
     }
+    relay.resolve();
   });
 
   it("takes a question back from the plugin when the person puts it back in the draft", async () => {

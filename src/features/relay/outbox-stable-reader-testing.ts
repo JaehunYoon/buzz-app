@@ -13,9 +13,17 @@ import type { OutgoingEvent } from "./outbox";
 export const STABLE_HELD_RETRY_REFUSED =
   "Retry this from the plugin that sent it.";
 
-/** What Stable keeps of a saved entry (`decode`). */
+/** What Stable keeps of a saved entry (`decode`). Its delivery is "seen" only
+ * for a signed entry that was seen, "failed" for a failed one, and "unknown"
+ * for everything else, including an entry saved as "accepted" or "sending". */
 export function stableDecode(item: OutgoingEvent) {
   return {
+    delivery:
+      item.delivery === "seen" && item.signed
+        ? ("seen" as const)
+        : item.delivery === "failed"
+          ? ("failed" as const)
+          : ("unknown" as const),
     ...(item.guarded ? { guarded: true } : {}),
     ...(item.held ? { held: true as const } : {}),
   };
