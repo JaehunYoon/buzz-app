@@ -1,4 +1,4 @@
-import { plainText } from "../../features/notifications/content";
+import { plainText } from "../../features/markdown/plain-text";
 import { workflowOwner } from "../../features/relay/workflow-attribution";
 import {
   useCallback,

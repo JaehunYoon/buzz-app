@@ -35,7 +35,26 @@ export type AgentStore = Readonly<{
   /** Saves `value` only if no program saved a value under `key`. Resolves
    * with the value then kept: `value`, or what another program saved first. */
   add(key: string, value: string): Promise<string>;
+  /** Counts changes to this program's copy. A store without it can change
+   * unseen, as localStorage does from another window. */
+  revision?(): number;
 }>;
+
+/** A reader that keeps `compute`'s result for each key while `store` is
+ * unchanged. A store without a revision is read on every call. `compute`
+ * must read only `store`, and callers must not change what it returns. */
+export function storeMemo<T>(store: AgentStore) {
+  const kept = new Map<string, { revision: number; value: T }>();
+  return (key: string, compute: () => T): T => {
+    const revision = store.revision?.();
+    if (revision === undefined) return compute();
+    const hit = kept.get(key);
+    if (hit?.revision === revision) return hit.value;
+    const value = compute();
+    kept.set(key, { revision, value });
+    return value;
+  };
+}
 
 /** `storage` as agent storage. Its writes save as they are made, so each
  * settles at once, or rejects when `storage` refused it. */

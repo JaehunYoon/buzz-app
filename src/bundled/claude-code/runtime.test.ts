@@ -16,7 +16,7 @@ import {
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { withLatest } from "../../features/agents/TranscriptPanel";
 import { ownerReads } from "../../features/agents/reads";
-import { localStore } from "../../features/agents/state";
+import { fileStore, localStore } from "../../features/agents/state";
 import {
   PROMPTS_BUDGET,
   sessionPrompts,
@@ -6434,4 +6434,35 @@ it("starts no process for a presence answer that comes after the agent stops", a
     env.gate = undefined;
     answer();
   }
+});
+
+it("reads an agent's saved sessions once until agent storage changes", async () => {
+  const store = fileStore(new Map(), async () => {});
+  let reads = 0;
+  const counted = Object.freeze({
+    ...store,
+    get: (key: string) => {
+      reads++;
+      return store.get(key);
+    },
+  });
+  const runtime = new ClaudeRuntime(
+    {} as Host,
+    () => undefined,
+    async () => null,
+    counted,
+  );
+  const sessions = () =>
+    runtime.conversations(self).map(({ sessionId }) => sessionId);
+  const saved = localSessions(counted, self);
+  saved.set(channel, { id: "s1", seen: 100, at: 5 });
+  expect(sessions()).toEqual(["s1"]);
+  const listed = reads;
+  expect(sessions()).toEqual(["s1"]);
+  expect(sessions()).toEqual(["s1"]);
+  expect(reads).toBe(listed);
+  saved.set("chan-2", { id: "s2", seen: 100, at: 9 });
+  expect(sessions()).toEqual(["s2", "s1"]);
+  await saved.delete(channel);
+  expect(sessions()).toEqual(["s2"]);
 });

@@ -53,6 +53,7 @@ import {
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { MessageRow } from "./MessageRow";
+import { OpenPinnedMessagesContext } from "./use-pins";
 import { MessageContextMenus } from "./MessageActionBar";
 import { selectMessage } from "./message-selection";
 import { ReplySummary } from "./ReplySummary";
@@ -2008,6 +2009,49 @@ function renderMessage(
   );
 }
 
+it("keeps a pin informational outside the channel that can open its Pinned tab", async () => {
+  const owner = createRelaySession(null);
+  const relay = keypair();
+  const pinned = { ...row, id: "cd".repeat(32) };
+  const pins = signed(relay, {
+    kind: 30623,
+    tags: [
+      ["d", row.channelId],
+      ["h", row.channelId],
+      ["e", pinned.id],
+    ],
+    content: "",
+  });
+  const session = {
+    ...owner.session,
+    relayAuthor: relay.pubkey,
+    workflowAuthority: relay.pubkey,
+    read: async () => [eventDto(pins)],
+  };
+  const view = renderDom(
+    <OpenPinnedMessagesContext value={{ channelId: "other", open: () => {} }}>
+      <MessageRow
+        row={pinned}
+        session={session}
+        profile={undefined}
+        media={() => undefined}
+        onOpenLink={() => false}
+        day={false}
+        retry={undefined}
+      />
+    </OpenPinnedMessagesContext>,
+  );
+  try {
+    expect(await screen.findByRole("img", { name: "Pinned" })).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "View pinned messages" }),
+    ).toBeNull();
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
+
 it.each([
   { channelType: "solo", visible: false },
   { channelType: "stream", visible: true },
@@ -2581,15 +2625,20 @@ it.each([undefined, "canonical-root"])(
 );
 
 it("shows unbadged working-agent avatars and shared dots only while a known agent types in this thread", () => {
-  // The viewer's own agents come from the library; no loaded row names them.
-  // Another person's agent only declares itself in its profile.
+  // The viewer's own agents come from the library. Another person's agent only
+  // declares itself in its profile.
   const agent = "a".repeat(64);
   const other = "b".repeat(64);
   const foreign = "c".repeat(64);
   const cached = new Map([[foreign, { name: "Stranger", isAgent: true }]]);
+  // Brain already replied in this thread, so the row profiles carry its
+  // picture; the working cue shows it although the library lists none.
+  const participantProfiles = new Map([
+    [agent, { name: "Brain", picture: "https://safe/brain" }],
+  ]);
   const library = {
     identities: [
-      { pubkey: agent, name: "Brain", avatar: "https://safe/brain" },
+      { pubkey: agent, name: "Brain" },
       { pubkey: other, name: "Pinky" },
     ],
   };
@@ -2634,6 +2683,8 @@ it("shows unbadged working-agent avatars and shared dots only while a known agen
   let view = renderMessage({
     session,
     media,
+    row: { ...row, participants: [agent] },
+    participantProfiles,
     onOpenThread: () => {},
     extensions: {
       inline: empty,

@@ -36,6 +36,7 @@ import { createOutbox, PublishRejected } from "../src/features/relay/outbox.ts";
 import { createRelaySession } from "../src/features/relay/session.ts";
 import { feedbackEvent } from "../src/features/relay/product-feedback.ts";
 import { archiveRequestTemplate } from "../src/features/relay/identity-archive-protocol.ts";
+import { docTemplate } from "../src/bundled/docs/model.ts";
 
 // Only wall time is controlled. Real timers/performance.now still exercise HTTP admission.
 let wallClock;
@@ -153,12 +154,112 @@ const filters = [{ kinds: [0], limit: 1 }];
 const MAX_INFLIGHT = 10;
 const QUEUED_LIMIT = 99;
 
+test("signs compact artifact reads as the viewer and returns summary data", async () => {
+  const row = {
+    artifactId: "11111111-1111-4111-8111-111111111111",
+    channelId: "22222222-2222-4222-8222-222222222222",
+    artifactType: "example.runbook",
+    revision: "a".repeat(64),
+    editor: "b".repeat(64),
+    createdAt: 1700000000,
+    deleted: false,
+    title: "Runbook",
+    preview: "First step",
+    previousRevision: null,
+    cursor: `1700000000000000:${"a".repeat(64)}`,
+  };
+  const h = await harness(() => Response.json({ summaries: [row] }), {
+    artifactSummaries: true,
+  });
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    const read = transport.artifactSummaries;
+    if (!read) throw new Error("Missing artifact summary capability");
+    const filter = {
+      artifact: "summary",
+      query: {
+        artifact: "history",
+        kinds: [45010],
+        "#h": [row.channelId],
+        "#d": [row.artifactId],
+        limit: 1,
+      },
+      cursor: `1700000001000000:${"f".repeat(64)}`,
+    };
+    expect(await read(filter, new AbortController().signal)).toEqual([row]);
+    const call = h.calls.find(({ url }) => url.endsWith("/query"));
+    expect(call?.body).toEqual([filter]);
+    expect(call?.auth.pubkey).toBe(transport.viewer);
+    expect(call?.auth.tags).toContainEqual([
+      "payload",
+      createHash("sha256")
+        .update(JSON.stringify([filter]))
+        .digest("hex"),
+    ]);
+  } finally {
+    await h.close();
+  }
+});
+
 const success = (call) =>
   Response.json(
     call.url.endsWith("/events")
       ? { accepted: true, event_id: call.body.id }
       : [],
   );
+
+test("saves the full Doc when only its signed preview exceeds the frame limit", async () => {
+  const address = {
+    id: "11111111-1111-4111-8111-111111111111",
+    channel: "22222222-2222-4222-8222-222222222222",
+  };
+  const created_at = Math.floor(Date.now() / 1000);
+  const markdown = 'Preview text and "quoted" café. '.repeat(28);
+  const nearLimit = {
+    ...docTemplate(address, { title: "Runbook", markdown }),
+    created_at,
+  };
+  const withoutPreview = {
+    ...nearLimit,
+    tags: nearLimit.tags.filter(([tag]) => tag !== "preview"),
+  };
+  const frameBytes = (event) =>
+    Buffer.byteLength(JSON.stringify(["EVENT", event]));
+  const limit = frameBytes(finalizeEvent(withoutPreview, generateSecretKey()));
+  const h = await harness(success, {
+    artifactSupport: true,
+    artifactFrameBytes: limit,
+  });
+  const transport = await connectBrokerTransport(h.base);
+  const traffic = await openBrokerSocket(transport);
+  try {
+    const writer = transport.configArtifacts;
+    const { signal } = new AbortController();
+    const small = {
+      ...docTemplate(address, { title: "Runbook", markdown: "First step" }),
+      created_at,
+    };
+    await writer.publish(await writer.sign(small, signal), signal);
+    const signed = await writer.sign(nearLimit, signal);
+    await writer.publish(signed, signal);
+    await expect(
+      writer.sign({ ...nearLimit, content: `${markdown}!` }, signal),
+    ).rejects.toThrow("This revision exceeds the community’s save limit.");
+    expect(h.publications).toHaveLength(2);
+    expect(h.publications[0].tags).toContainEqual([
+      "preview",
+      "First step",
+      "",
+    ]);
+    expect(h.publications[1].content).toBe(markdown);
+    expect(h.publications[1].tags).toEqual(withoutPreview.tags);
+    expect(frameBytes(h.publications[1])).toBe(limit);
+    expect(verifyEvent(h.publications[1])).toBe(true);
+  } finally {
+    traffic.dispose();
+    await h.close();
+  }
+});
 
 test("remote agent authorization is owner-bound and works without a community", async () => {
   // No default community is selected, and any upstream request fails.

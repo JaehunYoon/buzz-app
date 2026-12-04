@@ -43,23 +43,21 @@ function LinkPreviewCard({
   dismiss,
 }: {
   url: string;
-  messageId: string;
+  messageId: string | undefined;
   registry: ContributionReader<LinkPreviewRenderer>;
   renderer: Contribution<LinkPreviewRenderer>;
   open(): boolean;
   dismiss: (() => Promise<void>) | undefined;
 }) {
-  const opener = useTargetOpener(registry, renderer);
+  const opener = useTargetOpener<LinkPreviewRenderer>(registry, renderer);
+  const props = { url, open, opener, dismiss };
+  if (renderer.drafts) {
+    const Preview = renderer.component;
+    return <Preview {...props} messageId={messageId} />;
+  }
+  if (messageId === undefined) return null;
   const Preview = renderer.component;
-  return (
-    <Preview
-      url={url}
-      messageId={messageId}
-      open={open}
-      opener={opener}
-      dismiss={dismiss}
-    />
-  );
+  return <Preview {...props} messageId={messageId} />;
 }
 
 function hostOf(url: string) {
@@ -134,7 +132,8 @@ export function LinkPreviews({
   settings,
 }: {
   links: readonly PreviewLink[];
-  messageId: string;
+  /** Absent for a draft's links, which draw only renderers that set `drafts`. */
+  messageId?: string | undefined;
   registry: ContributionReader<LinkPreviewRenderer> | undefined;
   onOpenLink(url: string): boolean;
   /** Plugin Settings cards; without them, renderers that need setup draw no card. */
@@ -155,8 +154,12 @@ export function LinkPreviews({
   }, []);
   const dismissLink = useContext(LinkDismissContext);
   const matched = links.flatMap(({ url, at }) => {
+    // The draft shows the card the sent message will, or none: a renderer
+    // that skips drafts must not hand its link to a catch-all behind it.
     const renderer = resolveMatch(renderers, url);
-    return renderer ? [{ url, at, renderer }] : [];
+    return renderer && (messageId !== undefined || renderer.drafts)
+      ? [{ url, at, renderer }]
+      : [];
   });
   const distinct = [...new Set(matched.map(({ renderer }) => renderer))];
   const identity = distinct.map(contributionKey).join(",");

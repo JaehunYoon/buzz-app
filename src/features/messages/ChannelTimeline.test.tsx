@@ -8,6 +8,7 @@ import { createAgentLibrary } from "../agents/library";
 import { createRelaySession } from "../relay/session";
 import {
   bounds,
+  cachedRoster,
   flush,
   keypair,
   message,
@@ -1633,16 +1634,10 @@ it("offline top-edge input reads nothing, and the connected session pages once i
     cachedOnly: true,
     persistence: {
       ...saved,
-      readStartup: async () => ({
-        discovery: {
-          savedAt: Date.now(),
-          relayAuthor: relay.pubkey,
-          events: [
-            roster(relay, "channel", [viewer.pubkey]),
-            metadata(relay, "channel", "Channel"),
-          ],
-        },
-      }),
+      roster: cachedRoster(relay.pubkey, [
+        roster(relay, "channel", [viewer.pubkey]),
+        metadata(relay, "channel", "Channel"),
+      ]),
     },
   });
   let online: ReturnType<typeof createRelaySession> | undefined;

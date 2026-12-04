@@ -5359,6 +5359,12 @@ it("names all three reactors instead of saying one others", async () => {
   fireEvent.click(solo);
   expect(solo).toHaveAttribute("aria-current", "page");
   expect(row).not.toHaveAttribute("aria-current");
+  const detail = await findReader();
+  await waitFor(() =>
+    expect(
+      detail.querySelector(`[data-message-id="${h.root?.id}"]`),
+    ).toHaveFocus(),
+  );
   await chooseFilter("Agents", "Sender");
   expect(
     await screen.findByRole("button", { name: /Bob reacted with heart/ }),

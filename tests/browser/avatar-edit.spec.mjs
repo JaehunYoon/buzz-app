@@ -344,7 +344,7 @@ test("a wrapped avatar footer at enlarged text still clears focused controls", a
 
 test("custom color and footer resize together without reversing direction", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 900, height: 720 });
   await page.goto("/tests/fixtures/profile-settings.html");
   await page
@@ -362,7 +362,7 @@ test("custom color and footer resize together without reversing direction", asyn
     subtree: true,
   });
   for (const name of ["Custom background color", "Use color"]) {
-    const frames = await page
+    const { frames, diagnostic, settled } = await page
       .getByRole("button", { name, exact: true })
       .evaluate(async (button) => {
         const popup = document.querySelector("[data-buzz-ui].popover-surface");
@@ -376,6 +376,10 @@ test("custom color and footer resize together without reversing direction", asyn
           frames.push({ height: bounds.height, y: bounds.y });
         };
         capture();
+        // Diagnostic only: CI shows an occasional baseline-to-zero jump that
+        // local runs do not reproduce. These notes read no layout before the
+        // zero sample, so they keep the window under test unchanged.
+        const ids = new Map();
         // Hold the actual CSS transition at the style commit, before a slow
         // runner can finish it. Seek its timeline instead of a wall-clock loop.
         const committed = new Promise((resolve) => {
@@ -386,6 +390,7 @@ test("custom color and footer resize together without reversing direction", asyn
             if (!transitions.length) return;
             observer.disconnect();
             for (const transition of transitions) transition.pause();
+            for (const transition of transitions) ids.set(transition, ids.size);
             resolve(transitions);
           });
           observer.observe(viewport, {
@@ -393,8 +398,22 @@ test("custom color and footer resize together without reversing direction", asyn
             attributeFilter: ["style"],
           });
         });
+        // Created after the acquiring observer, so it is notified after the pause.
+        const styles = [];
+        const styleLog = new MutationObserver((records) => {
+          for (const record of records)
+            styles.push({
+              afterFrame: frames.length,
+              style: record.target.getAttribute("style"),
+            });
+        });
+        styleLog.observe(viewport, {
+          attributes: true,
+          attributeFilter: ["style"],
+        });
         button.click();
         const transitions = await committed;
+        let diagnostic;
         try {
           for (const progress of [0, 0.1, 0.25, 0.5, 0.75, 1]) {
             for (const transition of transitions)
@@ -404,19 +423,97 @@ test("custom color and footer resize together without reversing direction", asyn
             await new Promise(requestAnimationFrame);
             await new Promise(requestAnimationFrame);
             capture();
+            // After the original zero sample, so it may perturb later frames.
+            if (!diagnostic)
+              try {
+                diagnostic = describeZero(transitions);
+              } catch (error) {
+                diagnostic = { error: String(error) };
+              }
           }
         } finally {
+          styleLog.disconnect();
           for (const transition of transitions) transition.finish();
           await Promise.all(transitions.map((a) => a.finished));
         }
-        if (
-          Math.abs(
-            viewport.getBoundingClientRect().height - picker.offsetHeight,
-          ) > 1
-        )
-          throw new Error("Picker height did not reach its content height");
-        return frames;
+        diagnostic.styles = styles;
+        return {
+          frames,
+          diagnostic,
+          settled: {
+            viewport: viewport.getBoundingClientRect().height,
+            picker: picker.offsetHeight,
+          },
+        };
+
+        function describeZero(acquired) {
+          // Clocks first, before any other animation or layout inspection.
+          const clocks = acquired.map((a) => ({
+            id: ids.get(a),
+            currentTime: a.currentTime,
+            startTime: a.startTime,
+            timelineTime: a.timeline?.currentTime ?? null,
+            pending: a.pending,
+            playState: a.playState,
+          }));
+          const current = viewport
+            .getAnimations()
+            .filter((a) => a.transitionProperty === "height");
+          const animations = acquired.map((a) => ({
+            id: ids.get(a),
+            timing: a.effect.getTiming(),
+            computed: a.effect.getComputedTiming(),
+            keyframes: a.effect.getKeyframes(),
+          }));
+          const box = (element) => {
+            if (!element) return null;
+            const bounds = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return {
+              tag: element.tagName,
+              className: String(element.className).slice(0, 80),
+              y: bounds.y,
+              height: bounds.height,
+              offsetHeight: element.offsetHeight,
+              scrollHeight: element.scrollHeight,
+              inlineHeight: element.style.height,
+              computedHeight: style.height,
+              maxHeight: style.maxHeight,
+              transform: style.transform,
+            };
+          };
+          const footer = [...popup.querySelectorAll("div")].find((element) =>
+            [...element.classList].some((name) => /^_?footer(_|$)/.test(name)),
+          );
+          const ancestors = [];
+          for (
+            let node = popup.parentElement;
+            node && ancestors.length < 6;
+            node = node.parentElement
+          )
+            ancestors.push(box(node));
+          return {
+            clocks,
+            acquiredIds: acquired.map((a) => ids.get(a)),
+            currentIds: current.map((a) => ids.get(a) ?? "new"),
+            animations,
+            viewport: box(viewport),
+            picker: box(picker),
+            footer: box(footer),
+            popup: box(popup),
+            ancestors,
+          };
+        }
       });
+    // Attach before asserting, so a failing run keeps its measurements.
+    await testInfo.attach(`resize-${name}.json`, {
+      body: JSON.stringify({ frames, diagnostic, settled }, null, 2),
+      contentType: "application/json",
+    });
+    expect(
+      Math.abs(settled.viewport - settled.picker),
+      "Picker height did not reach its content height",
+    ).toBeLessThanOrEqual(1);
     const first = frames[0];
     const last = frames.at(-1);
     expect(frames).toHaveLength(7);
