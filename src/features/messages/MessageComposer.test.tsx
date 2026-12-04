@@ -89,6 +89,10 @@ import { replyTarget, setReplyTarget, threadDraftKey } from "./reply-target";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
 import { stableLoadFollowUps } from "./follow-up-stable-reader-testing";
+import {
+  stableRetry,
+  stableShowsRetry,
+} from "../relay/outbox-stable-reader-testing";
 import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
@@ -130,6 +134,7 @@ import {
 import type { EventTemplate } from "nostr-tools";
 import { eventDto, type RelayEvent } from "../relay/events";
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import type {
@@ -4078,6 +4083,87 @@ describe("a Solo ask and the composer's send gates", () => {
       expect(questions(w)).toEqual([]);
     },
   );
+
+  it("keeps a gate-held ask out of the Outbox and the saved follow-ups, beside an ordinary message that an older Buzz still processes", async () => {
+    const { w, handoff } = await takeAsk();
+    // An ordinary message from a plugin, left unsent in the Outbox.
+    w.h.publish.mockRejectedValueOnce(new Error("offline"));
+    const session = w.h.owner.session;
+    session.messages.send("channel", "Ordinary plugin message", []);
+    const outbox = () => session.outbox?.snapshot() ?? [];
+    // Delivery not confirmed: saved, and offered a Retry.
+    await waitFor(() =>
+      expect(
+        outbox().find(
+          (item) => item.event.content === "Ordinary plugin message",
+        )?.delivery,
+      ).toBe("unknown"),
+    );
+    const ordinary = outbox().find(
+      (item) => item.event.content === "Ordinary plugin message",
+    ) as OutgoingEvent;
+    // The question is in no Outbox record and in no saved follow-up.
+    expect(JSON.stringify(outbox())).not.toContain("are we still on for");
+    expect(stableLoadFollowUps(w.h.scope)).toEqual([]);
+    // The one place it is saved on this device is the kept-question list,
+    // under a key an older Buzz never reads.
+    const holders: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i) ?? "";
+      if (localStorage.getItem(key)?.includes("are we still on for"))
+        holders.push(key);
+    }
+    const keptList = `buzz-view.v1:${JSON.stringify([w.h.scope, "kept-questions:draft:channel"])}`;
+    expect(holders).toEqual([keptList]);
+    // An older Buzz restores the ordinary message and may retry it, and finds
+    // nothing of the question to send.
+    expect(stableShowsRetry(ordinary)).toBe(true);
+    expect(stableRetry(ordinary)).toEqual({ result: "sent" });
+    // The persisted state, for loading into an older Buzz: written only when
+    // asked for, by `SOLO_ASK_FIXTURE_OUT=<file> pnpm vitest run <this file>`.
+    const out = process.env.SOLO_ASK_FIXTURE_OUT;
+    if (out) {
+      const storage: Record<string, string> = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) ?? "";
+        storage[key] = localStorage.getItem(key) ?? "";
+      }
+      const scope = w.h.scope;
+      writeFileSync(
+        out,
+        `${JSON.stringify(
+          {
+            ids: {
+              community: scope,
+              account: session.viewer,
+              chat: handoff.chat,
+              agent: w.honey.pubkey,
+              sourceChannel: "channel",
+              draftKey: "draft:channel",
+              plugin: "t",
+              handle: handoff.handle,
+              ordinaryEventId: ordinary.event.id,
+            },
+            localStorage: storage,
+            indexedDB: {
+              database: "buzz-outbox-v2",
+              version: 2,
+              stores: {
+                events: outbox().map((operation) => ({
+                  scope,
+                  id: operation.event.id,
+                  operation,
+                })),
+                partitions: [[scope, true]],
+              },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    }
+  });
 
   it("takes a question back from the plugin when the person puts it back in the draft", async () => {
     const { w, release } = await takeAsk();
