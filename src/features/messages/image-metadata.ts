@@ -191,11 +191,19 @@ function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   }
   return output;
 }
-export function cleanGif(b: Uint8Array): Blob {
+export function cleanGif(bytes: Uint8Array): Blob {
+  return readGif(bytes).blob;
+}
+
+export function readGif(b: Uint8Array) {
   if (b.length < 13) throw invalid();
   let i = 13 + ((b[10] ?? 0) & 0x80 ? 3 << (((b[10] ?? 0) & 7) + 1) : 0);
   if (i > b.length) throw invalid();
   const parts = [b.slice(0, i)];
+  const header = view(b);
+  let width = header.getUint16(6, true);
+  let height = header.getUint16(8, true);
+  let frames = 0;
   const blocks = (start: number) => {
     let p = start;
     while (p < b.length) {
@@ -210,10 +218,24 @@ export function cleanGif(b: Uint8Array): Blob {
     const start = i;
     if (b[i] === 0x3b) {
       parts.push(b.slice(i, i + 1));
-      return new Blob(parts, { type: "image/gif" });
+      return {
+        blob: new Blob(parts, { type: "image/gif" }),
+        width,
+        height,
+        frames,
+      };
     }
     if (b[i] === 0x2c) {
       if (i + 10 > b.length) throw invalid();
+      width = Math.max(
+        width,
+        header.getUint16(i + 1, true) + header.getUint16(i + 5, true),
+      );
+      height = Math.max(
+        height,
+        header.getUint16(i + 3, true) + header.getUint16(i + 7, true),
+      );
+      frames++;
       i = blocks(
         i +
           11 +

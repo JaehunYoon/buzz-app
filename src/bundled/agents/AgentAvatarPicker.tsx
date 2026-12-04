@@ -35,13 +35,11 @@ import {
   emojiAvatarScale,
   avatarCropBox,
   uncropped,
+  readAnimatedAvatarImage,
   uploadAnimatedAvatar,
   uploadAvatar,
 } from "../../features/profiles/avatar-upload";
-import {
-  type GloopieParts,
-  readGloopieZip,
-} from "../../features/profiles/gloopie-zip";
+import { readGloopieZip } from "../../features/profiles/gloopie-zip";
 import {
   useAvatarAnimation,
   useAvatarPreview,
@@ -417,10 +415,13 @@ export function AgentAvatarPicker({
         : value,
     });
   };
-  const uploading = local && local.picture === undefined ? local : null;
-  // Opening a ZIP comes before its preview, and holds Save and the dock too.
   const [reading, setReading] = useState(false);
-  const busy = !!uploading || reading;
+  const uploading = reading
+    ? { url: undefined, progress: undefined }
+    : local && local.picture === undefined
+      ? local
+      : null;
+  const busy = !!uploading;
   const localUrl = local?.url;
   useEffect(
     () => () => {
@@ -584,7 +585,7 @@ export function AgentAvatarPicker({
     return () => surface.removeEventListener("wheel", wheel);
   }, []);
   const preview = useAvatarPreview(selected ? "" : picture, community, "small");
-  // An uploaded Gloopie plays here as a pack avatar does, once it has decoded.
+  // Uploaded animations play here once they have decoded.
   const animation = useAvatarAnimation(
     selected ? undefined : picture,
     community,
@@ -739,39 +740,25 @@ export function AgentAvatarPicker({
     if (!community || pending.current || disabled) return;
     const request = new AbortController();
     pending.current = request;
+    kept.current = local;
     setReading(true);
     onBusyChange(true);
-    let parts: GloopieParts | undefined;
-    try {
-      parts = await readGloopieZip(file, request.signal);
-    } catch (reason) {
-      if (request.signal.aborted) return;
-      pending.current = null;
-      onBusyChange(false);
-      setError(
-        reason instanceof Error ? reason.message : "Couldn't open this ZIP.",
-      );
-      return;
-    } finally {
-      setReading(false);
-    }
-    if (request.signal.aborted) return;
-    // A Gloopie unzipped by the browser leaves its video; only the ZIP animates.
-    if (
-      !parts &&
-      (/^video\/(webm|mp4)$/.test(file.type) ||
-        /\.(webm|mp4)$/i.test(file.name))
-    ) {
-      pending.current = null;
-      onBusyChange(false);
-      setError("Choose the Gloopie's ZIP, not the video inside it.");
-      return;
-    }
-    const url = URL.createObjectURL(parts?.poster ?? file);
-    kept.current = local;
-    setLocal({ url });
     setError("");
     try {
+      const parts =
+        (await readGloopieZip(file, request.signal)) ??
+        (await readAnimatedAvatarImage(file, request.signal));
+      request.signal.throwIfAborted();
+      // A browser can unzip a Gloopie, leaving the picker with just its video.
+      if (
+        !parts &&
+        (/^video\/(webm|mp4)$/.test(file.type) ||
+          /\.(webm|mp4)$/i.test(file.name))
+      )
+        throw new Error("Choose the Gloopie's ZIP, not the video inside it.");
+      const url = URL.createObjectURL(parts?.poster ?? file);
+      setLocal({ url });
+      setReading(false);
       const onProgress = (sent: number, total: number) => {
         if (!request.signal.aborted && total)
           setLocal({ url, progress: sent / total });
@@ -786,8 +773,7 @@ export function AgentAvatarPicker({
         : await uploadAvatar(file, community, request.signal, onProgress);
       // Uploads stay as chosen when painting would keep only an animation's
       // first frame, or when this browser can't decode them (HEIC outside
-      // WebKit, which the host converts). A Gloopie ZIP shows its poster and
-      // is never re-framed, since framing would keep only a still.
+      // WebKit, which the host converts).
       const fixed =
         !!parts ||
         (await animatedImage(file).catch(() => true)) ||
@@ -808,6 +794,7 @@ export function AgentAvatarPicker({
     } finally {
       if (!request.signal.aborted) {
         pending.current = null;
+        setReading(false);
         onBusyChange(false);
       }
     }
@@ -819,6 +806,7 @@ export function AgentAvatarPicker({
   const cancelUpload = () => {
     pending.current?.abort();
     pending.current = null;
+    setReading(false);
     restore();
     onBusyChange(false);
   };
@@ -1046,7 +1034,7 @@ export function AgentAvatarPicker({
               {uploading ? (
                 <div className={styles.avatarUploading}>
                   <Avatar
-                    src={uploading.url}
+                    src={uploading.url ?? selected?.preview ?? shown ?? preview}
                     alt="Uploading avatar"
                     fallback={name}
                     size="fill"

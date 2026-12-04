@@ -8134,12 +8134,15 @@ export class AgentsService extends Service implements Agents {
           if (!image?.data) throw new Error("Not an image an agent can show");
           const { url } = await native.upload(joined, image.data, image.type);
           await native.setPicture(joined, url);
-          // An animated avatar's APNG comes too, with one retry for a
+          // The avatar's animation comes too, with one retry for a
           // transient failure; failing that, it shows still and says so.
           const animated = animatedAvatar(media);
           const copyAnimation = async (animation: string) => {
             const motion = await native.media(source, animation);
-            if (!motion.data || motion.type !== "image/png")
+            if (
+              !motion.data ||
+              !["image/png", "image/gif", "image/webp"].includes(motion.type)
+            )
               throw new Error("Not an animation an agent can show");
             const moved = await native.upload(joined, motion.data, motion.type);
             await native.setPicture(
@@ -8161,7 +8164,7 @@ export class AgentsService extends Service implements Agents {
             } catch (error) {
               console.warn(`Agent ${name} animation was not copied`, error);
               notes.push(
-                `${name}'s animation didn't come over, so it shows still. Upload its Gloopie ZIP again in its settings.`,
+                `${name}'s animation didn't come over, so it shows still. Upload its animated avatar again in settings.`,
               );
             }
         } catch (error) {

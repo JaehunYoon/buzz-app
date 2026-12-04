@@ -1,4 +1,5 @@
 import { prepareAttachment } from "../messages/prepare-attachment";
+import { cleanWebp, readGif, webpChunks } from "../messages/image-metadata";
 import { mediaUrl } from "../relay/transport";
 import {
   UploadError,
@@ -14,7 +15,8 @@ import {
   avatarSource,
   legacyEmojiPicture,
 } from "../../shared/avatar-source";
-import type { GloopieParts } from "./gloopie-zip";
+import { imageType, mediaByteLimit } from "../relay/attachment-limits";
+import { ANIMATION_MAX } from "../relay/video-preparation";
 
 /** Shared save policy; display-only inherited artwork may still fail validation. */
 export function avatarPictureError(value: string): string | undefined {
@@ -76,12 +78,90 @@ export async function uploadAvatar(
   return result.url;
 }
 
-/** An animated avatar. The WebM converts first, so a conversion failure
- * stores nothing; then the poster uploads. If the poster upload fails, the
- * converted animation stays on the relay unreferenced. Both uploads are
- * owner-signed, like any picker upload. */
+type AnimatedAvatarFiles = { poster: File; animation: File };
+
+function checkAvatarAnimation(width: number, height: number, frames: number) {
+  // A compact file can expand into a large decoded animation. Budget for a
+  // full canvas per frame, since frames may depend on the ones before them.
+  if (!width || !height || width > 512 || height > 512)
+    throw new Error(
+      "Choose an animated avatar up to 512 pixels wide and tall.",
+    );
+  if (width * height * frames > 16_777_216)
+    throw new Error("Choose an animated avatar with fewer frames.");
+}
+
+/** Prepare an animation and the still used in small avatars and reduced motion. */
+export async function readAnimatedAvatarImage(
+  file: File,
+  signal: AbortSignal,
+): Promise<AnimatedAvatarFiles | undefined> {
+  if (file.type !== "image/gif" && file.type !== "image/webp") return;
+  if (!file.size || file.size > mediaByteLimit(file.type))
+    throw new UploadError("size");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  signal.throwIfAborted();
+  const type = imageType(bytes);
+  if (type !== file.type) return;
+  let clean: Blob;
+  if (type === "image/gif") {
+    const gif = readGif(bytes);
+    if (gif.frames < 2) return;
+    checkAvatarAnimation(gif.width, gif.height, gif.frames);
+    clean = gif.blob;
+  } else {
+    const chunks = webpChunks(bytes);
+    const frames = chunks.filter(({ kind }) => kind === "ANMF").length;
+    if (!frames) return;
+    const header = chunks.find(({ kind }) => kind === "VP8X")?.payload;
+    if (header?.length !== 10) throw new Error("This WebP image is damaged.");
+    const view = new DataView(
+      header.buffer,
+      header.byteOffset,
+      header.byteLength,
+    );
+    const width = 1 + (view.getUint32(4, true) & 0xff_ffff);
+    const height = 1 + (view.getUint32(6, true) >>> 8);
+    checkAvatarAnimation(width, height, frames);
+    clean = cleanWebp(bytes, true);
+  }
+  if (clean.size > ANIMATION_MAX)
+    throw new Error("Choose an animated avatar under 3.5 MiB.");
+
+  // A bitmap from an animated image is its default frame.
+  const image = await createImageBitmap(clean);
+  const canvas = document.createElement("canvas");
+  try {
+    signal.throwIfAborted();
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not prepare the avatar preview.");
+    context.drawImage(image, 0, 0);
+    const poster = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(
+        (value) =>
+          value
+            ? resolve(value)
+            : reject(new Error("Could not prepare the avatar preview.")),
+        "image/png",
+      ),
+    );
+    signal.throwIfAborted();
+    return {
+      poster: new File([poster], "avatar.png", { type: "image/png" }),
+      animation: new File([clean], file.name, { type }),
+    };
+  } finally {
+    image.close();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/** Upload both parts using the existing owner-signed picker upload. */
 export async function uploadAnimatedAvatar(
-  parts: GloopieParts,
+  parts: AnimatedAvatarFiles,
   community: string,
   signal: AbortSignal,
   progress?: UploadProgress,
@@ -93,8 +173,8 @@ export async function uploadAnimatedAvatar(
   if (!transport.uploadAttachment)
     throw new Error("Image uploads are unavailable on this connection.");
   const poster = await prepareAttachment(parts.poster, signal, true);
-  // Each upload reports its own bytes, and the converted animation's size is
-  // unknown until it is sent, so the bar gives each part a fixed share.
+  const needsConversion = parts.animation.type === "video/webm";
+  // Each upload reports its own bytes, so give each part a fixed share.
   const share =
     (start: number, size: number): UploadProgress =>
     (sent, total) =>
@@ -105,17 +185,19 @@ export async function uploadAnimatedAvatar(
       parts.animation,
       signal,
       progress && share(0, 0.9),
-      "animation",
+      needsConversion ? "animation" : undefined,
     );
   } catch (error) {
-    if (error instanceof UploadError && error.code === "video")
-      throw new Error(
-        "Couldn't convert this Gloopie's animation. If it keeps failing, check that FFmpeg supports VP9 (libvpx).",
-      );
-    if (error instanceof UploadError && error.code === "size")
-      throw new Error(
-        "This Gloopie's animation is too large for an avatar once converted. Try a different Gloopie.",
-      );
+    if (needsConversion && error instanceof UploadError) {
+      if (error.code === "video")
+        throw new Error(
+          "Couldn't convert this Gloopie's animation. If it keeps failing, check that FFmpeg supports VP9 (libvpx).",
+        );
+      if (error.code === "size")
+        throw new Error(
+          "This Gloopie's animation is too large for an avatar once converted. Try a different Gloopie.",
+        );
+    }
     throw error;
   }
   signal.throwIfAborted();
@@ -125,7 +207,10 @@ export async function uploadAnimatedAvatar(
     progress && share(0.9, 0.1),
   );
   signal.throwIfAborted();
-  if (moving.type !== "image/png" || !still.type.startsWith("image/"))
+  if (
+    moving.type !== (needsConversion ? "image/png" : parts.animation.type) ||
+    !still.type.startsWith("image/")
+  )
     throw new Error("The server did not return an animated avatar.");
   return animatedAvatarPicture(still.url, moving.url);
 }

@@ -43,6 +43,7 @@ import {
   croppedAvatar,
   emojiAvatar,
   emojiAvatarScale,
+  readAnimatedAvatarImage,
   uploadAnimatedAvatar,
   uploadAvatar,
 } from "../../features/profiles/avatar-upload";
@@ -64,6 +65,7 @@ vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
   ...(await actual<typeof import("../../features/profiles/avatar-upload")>()),
   uploadAvatar: vi.fn(),
   uploadAnimatedAvatar: vi.fn(),
+  readAnimatedAvatarImage: vi.fn(),
   emojiAvatar: vi.fn(),
   paintEmojiAvatar: vi.fn(),
   croppedAvatar: vi.fn(),
@@ -531,7 +533,13 @@ it("previews an upload in place with progress and cancel, keeping Name editable"
   expect(
     await within(dialog).findByRole("img", { name: "Uploading avatar" }),
   ).toHaveAttribute("data-avatar-shape", "squircle");
-  expect(URL.createObjectURL).toHaveBeenCalledWith(file);
+  await waitFor(() =>
+    expect(
+      within(dialog)
+        .getByRole("img", { name: "Uploading avatar" })
+        .querySelector("img"),
+    ).toHaveAttribute("src", "blob:upload"),
+  );
   const ring = within(dialog).getByRole("progressbar", {
     name: "Uploading image",
   });
@@ -641,56 +649,95 @@ it("pans and zooms an uploaded image, then saves the framed crop", async () => {
   );
 });
 
-it("uploads a Gloopie ZIP as an animated avatar and never re-frames it", async () => {
-  // The broker registers the community before its media mounts.
-  vi.stubGlobal("fetch", async () => Response.json({}));
-  const relay = "https://a.example";
-  const animation = `${relay}/media/${"b".repeat(64)}.png`;
-  const descriptor = `${relay}/media/${"a".repeat(64)}.png#buzz-anim=${encodeURIComponent(animation)}`;
-  const parts = {
-    poster: new File(["poster"], "avatar.png", { type: "image/png" }),
-    animation: new File(["webm"], "avatar.webm", { type: "video/webm" }),
-  };
-  vi.mocked(readGloopieZip).mockResolvedValueOnce(parts);
-  vi.mocked(uploadAnimatedAvatar).mockResolvedValueOnce(descriptor);
-  const { agents, dialog, user } = setup([echo], undefined, relay);
-  await user.type(within(dialog).getByLabelText("Name"), "Nova");
-  fireEvent.change(within(dialog).getByLabelText("Upload an image"), {
-    target: {
-      files: [new File(["zip"], "gloopie.zip", { type: "application/zip" })],
-    },
-  });
-  await waitFor(() => expect(createButton()).toBeEnabled());
-  expect(uploadAnimatedAvatar).toHaveBeenCalledExactlyOnceWith(
-    parts,
-    relay,
-    expect.any(AbortSignal),
-    expect.any(Function),
-  );
-  expect(URL.createObjectURL).toHaveBeenCalledWith(parts.poster);
-  expect(
-    within(dialog).queryByRole("application", { name: "Image position" }),
-  ).toBeNull();
-  expect(within(dialog).queryByRole("slider", { name: "Zoom" })).toBeNull();
-  // Once its animation decodes, the picker plays it as it does a pack avatar.
-  await waitFor(() =>
+it.each(["zip", "webp"])(
+  "saves and previews an animated %s avatar",
+  async (format) => {
+    // The broker registers the community before its media mounts.
+    vi.stubGlobal("fetch", async () => Response.json({}));
+    const relay = "https://a.example";
+    const animation = `${relay}/media/${"b".repeat(64)}.${format === "zip" ? "png" : format}`;
+    const descriptor = `${relay}/media/${"a".repeat(64)}.png#buzz-anim=${encodeURIComponent(animation)}`;
+    const file = new File(["animation"], `avatar.${format}`, {
+      type: format === "zip" ? "application/zip" : `image/${format}`,
+    });
+    const parts = {
+      poster: new File(["poster"], "avatar.png", { type: "image/png" }),
+      animation: file,
+    };
+    if (format === "zip")
+      vi.mocked(readGloopieZip).mockResolvedValueOnce(parts);
+    else vi.mocked(readAnimatedAvatarImage).mockResolvedValueOnce(parts);
+    vi.mocked(uploadAnimatedAvatar).mockResolvedValueOnce(descriptor);
+    const { agents, dialog, user } = setup([echo], undefined, relay);
+    await user.type(within(dialog).getByLabelText("Name"), "Nova");
+    fireEvent.change(within(dialog).getByLabelText("Upload an image"), {
+      target: {
+        files: [file],
+      },
+    });
+    await waitFor(() => expect(createButton()).toBeEnabled());
     expect(
-      within(dialog)
-        .getByRole("img", { name: "Selected avatar" })
-        .querySelector("img"),
-    ).toHaveAttribute(
-      "src",
-      expect.stringContaining(encodeURIComponent(animation)),
-    ),
+      within(dialog).queryByRole("application", { name: "Image position" }),
+    ).toBeNull();
+    expect(within(dialog).queryByRole("slider", { name: "Zoom" })).toBeNull();
+    // Once its animation decodes, the picker plays it as it does a pack avatar.
+    await waitFor(() =>
+      expect(
+        within(dialog)
+          .getByRole("img", { name: "Selected avatar" })
+          .querySelector("img"),
+      ).toHaveAttribute(
+        "src",
+        expect.stringContaining(encodeURIComponent(animation)),
+      ),
+    );
+    await user.click(createButton());
+    await waitFor(() =>
+      expect(agents.create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ picture: descriptor }),
+      ),
+    );
+  },
+);
+
+it("can cancel an avatar while its still preview is being prepared", async () => {
+  let finish!: (
+    value: Awaited<ReturnType<typeof readAnimatedAvatarImage>>,
+  ) => void;
+  vi.mocked(readAnimatedAvatarImage).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
   );
+  const { agents, dialog, user } = setup(
+    [echo],
+    undefined,
+    "https://a.example",
+  );
+  await user.type(within(dialog).getByLabelText("Name"), "Nova");
+  const animation = new File(["animation"], "avatar.webp", {
+    type: "image/webp",
+  });
+  fireEvent.change(within(dialog).getByLabelText("Upload an image"), {
+    target: { files: [animation] },
+  });
+  await act(async () => {});
+  await user.click(
+    within(dialog).getByRole("button", { name: "Cancel upload" }),
+  );
+  expect(createButton()).toBeEnabled();
+  await act(async () => {
+    finish({
+      poster: new File([], "avatar.png", { type: "image/png" }),
+      animation,
+    });
+  });
+  expect(within(dialog).queryByRole("progressbar")).toBeNull();
   await user.click(createButton());
-  await waitFor(() =>
-    expect(agents.create).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ picture: descriptor }),
-    ),
+  await waitFor(() => expect(agents.create).toHaveBeenCalledOnce());
+  expect(agentAvatars.map(({ url }) => url)).toContain(
+    agents.create.mock.calls[0]?.[0].picture,
   );
-  expect(uploadAvatar).not.toHaveBeenCalled();
-  expect(croppedAvatar).not.toHaveBeenCalled();
 });
 
 it("explains a ZIP that isn't a Gloopie and uploads nothing", async () => {

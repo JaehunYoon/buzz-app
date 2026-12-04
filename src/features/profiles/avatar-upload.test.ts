@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { pngChunks, snapshotChunk } from "../messages/image-metadata";
+import { readFileSync } from "node:fs";
+import { URL as FileURL } from "node:url";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { animatedAvatar } from "../../shared/avatar-source";
+import {
+  pngChunks,
+  snapshotChunk,
+  webpChunks,
+} from "../messages/image-metadata";
 import {
   type AttachmentUpload,
   UploadError,
@@ -11,6 +18,7 @@ import {
   avatarPictureError,
   avatarPreview,
   profilePictureError,
+  readAnimatedAvatarImage,
   uploadAnimatedAvatar,
   uploadAvatar,
 } from "./avatar-upload";
@@ -143,6 +151,78 @@ describe("an animated avatar", () => {
     expect(still[3]).toBeUndefined();
     expect(
       snapshotChunk(pngChunks(new Uint8Array(await still[0].arrayBuffer()))),
+    ).toBeUndefined();
+  });
+
+  it.each(["gif", "webp"])(
+    "saves the original %s animation alongside a still",
+    async (format) => {
+      const bytes = readFileSync(
+        new FileURL(
+          `../../../tests/fixtures/attachment-media/animated.${format}`,
+          import.meta.url,
+        ),
+      );
+      const type = `image/${format}`;
+      const file = new File([bytes], `avatar.${format}`, { type });
+      const movingUrl = `${relay}/media/${"b".repeat(64)}.${format}`;
+      const png = snapshotPng("Inert");
+      vi.stubGlobal("createImageBitmap", async () => ({
+        width: 1,
+        height: 1,
+        close() {},
+      }));
+      const context = vi
+        .spyOn(HTMLCanvasElement.prototype, "getContext")
+        .mockReturnValue({ drawImage() {} } as never);
+      const encode = vi
+        .spyOn(HTMLCanvasElement.prototype, "toBlob")
+        .mockImplementation((done) =>
+          done(new Blob([png], { type: "image/png" })),
+        );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+        context.mockRestore();
+        encode.mockRestore();
+      });
+      uploadAttachment
+        .mockResolvedValueOnce(uploaded(type, movingUrl))
+        .mockResolvedValueOnce(uploaded("image/png", poster));
+      const signal = new AbortController().signal;
+      const files = await readAnimatedAvatarImage(file, signal);
+      if (!files) throw new Error("The avatar animation was not recognized");
+      const picture = await uploadAnimatedAvatar(files, relay, signal);
+      expect(animatedAvatar(picture)).toEqual({ poster, animation: movingUrl });
+      const [moving, still] = uploadAttachment.mock.calls;
+      if (!moving || !still) throw new Error("Both parts were not uploaded");
+      expect(moving[3]).toBeUndefined();
+      expect(moving[0].type).toBe(type);
+      const sent = new Uint8Array(await moving[0].arrayBuffer());
+      if (format === "webp") {
+        const frames = webpChunks(sent).filter(({ kind }) => kind === "ANMF");
+        expect(frames).toHaveLength(2);
+      } else {
+        expect(sent).toEqual(new Uint8Array(bytes));
+      }
+      expect(still[0].type).toBe("image/png");
+      expect(
+        pngChunks(new Uint8Array(await still[0].arrayBuffer())).some(
+          ({ kind }) => kind === "acTL",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("keeps a still WebP on the ordinary image path", async () => {
+    const bytes = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/profile.webp",
+        import.meta.url,
+      ),
+    );
+    const image = new File([bytes], "still.webp", { type: "image/webp" });
+    expect(
+      await readAnimatedAvatarImage(image, new AbortController().signal),
     ).toBeUndefined();
   });
 

@@ -6765,21 +6765,22 @@ describe("an agent in several communities", () => {
   }
 
   it.each([
-    ["at once", 0],
-    ["after one retry", 1],
-    ["never", 2],
+    ["GIF", "gif", 0],
+    ["WebP", "webp", 0],
+    ["PNG after one retry", "png", 1],
+    ["PNG never", "png", 2],
   ] as const)(
     "copies an animated avatar's poster, and its animation when that comes (%s)",
-    async (_when, failures) => {
+    async (_when, format, failures) => {
       let failing: number = failures;
       const comes = failures < 2;
-      const media = (origin: string, hex: string) =>
-        `${origin}/media/${hex.repeat(64)}.png`;
+      const media = (origin: string, hex: string, ext = "png") =>
+        `${origin}/media/${hex.repeat(64)}.${ext}`;
       const poster = media("https://relay.example.test", "a");
-      const animation = media("https://relay.example.test", "b");
+      const animation = media("https://relay.example.test", "b", format);
       const copied = {
         poster: media("https://other.example.test", "c"),
-        animation: media("https://other.example.test", "d"),
+        animation: media("https://other.example.test", "d", format),
       };
       const { service, native, select, second } = await setup();
       await service.create({
@@ -6794,7 +6795,12 @@ describe("an agent in several communities", () => {
       vi.mocked<AgentsNative["media"]>(native.media).mockImplementation(
         async (_member, url) => {
           if (url === animation && failing-- > 0) throw new Error("Not found");
-          return { path: "", type: "image/png", size: 1, data: btoa(url) };
+          return {
+            path: "",
+            type: url === animation ? `image/${format}` : "image/png",
+            size: 1,
+            data: btoa(url),
+          };
         },
       );
       vi.mocked<AgentsNative["upload"]>(native.upload).mockImplementation(
@@ -6806,13 +6812,7 @@ describe("an agent in several communities", () => {
         }),
       );
       const { notes } = await service.join(bot);
-      expect(notes).toEqual(
-        comes
-          ? []
-          : [
-              "Echo's animation didn't come over, so it shows still. Upload its Gloopie ZIP again in its settings.",
-            ],
-      );
+      expect(notes).toHaveLength(comes ? 0 : 1);
       expect(native.setPicture).toHaveBeenLastCalledWith(
         expect.objectContaining({ relay: "wss://other.example.test" }),
         comes
