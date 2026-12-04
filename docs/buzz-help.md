@@ -545,8 +545,10 @@ mentions still work.
 The tab also says where the agent's Attention is kept: privately in its
 community, or on this device while it can't move there. Buzz moves an
 agent's Attention to its community by itself, once, and the community's copy is
-the one that counts from then on. While it loads from the community, its
-watches and timers wait.
+the one that counts from then on. It never overwrites what the community
+already holds: if another device moved different Attention there first, the
+agent keeps this device's and the tab says why. While it loads from the
+community, its watches and timers wait.
 
 ## Smart routing
 

@@ -278,12 +278,13 @@ import {
   type TimerState,
   type TimerWatch,
 } from "./attention";
-import type {
-  ClassifierAvailability,
-  Shown,
-  WatchFilter,
-  WatchSummary,
-  WriteOptions,
+import {
+  canonical,
+  type ClassifierAvailability,
+  type Shown,
+  type WatchFilter,
+  type WatchSummary,
+  type WriteOptions,
 } from "./attention-objects";
 import {
   excerpt,
@@ -344,7 +345,8 @@ import {
   mirrored,
   ownerSender,
   pendingSet,
-  moveAttention as moveAttentionSet,
+  compareAttention,
+  moveWrites,
   publishChanges,
   readOnce,
   relayAttention,
@@ -3123,6 +3125,14 @@ export class AgentsService extends Service implements Agents {
   /** By agent: the binding its move to the community was last tried on,
    * once per binding. */
   private readonly attentionMoves = new Map<AgentKey, Binding>();
+  /** By agent: its move to the community in flight. */
+  private readonly attentionMoving = new Map<
+    AgentKey,
+    Promise<AttentionMigration>
+  >();
+  /** By agent: why its last move to the community stopped, shown until a
+   * change to its attention here tries again. */
+  private readonly attentionStopped = new Map<AgentKey, string>();
   /** By agent: the set its move wrote and read back, which its relay
    * attention runs until its own first sync. */
   private readonly attentionVerified = new Map<AgentKey, AttentionSet>();
@@ -9616,6 +9626,7 @@ export class AgentsService extends Service implements Agents {
         }
         await this.commit(key, base, next);
         saved?.(next);
+        this.retryMove(key, base, next);
         this.update();
         return next;
       } finally {
@@ -9762,9 +9773,11 @@ export class AgentsService extends Service implements Agents {
     );
   }
   /** Why its attention on the relay is not current here, if it is not
-   * (Reading attention, step 5): it is not read yet, can't be read, or may be stale. */
+   * (Reading attention, step 5): it is not read yet, can't be read, or may be
+   * stale. For attention here: why its move to the community stopped. */
   private attentionProblem(key: AgentKey, record: AgentRecord) {
-    if (record.attentionStorage !== "relay") return undefined;
+    if (record.attentionStorage !== "relay")
+      return this.attentionStopped.get(key);
     const relay = this.relayAttention.get(key)?.relay;
     if (!relay)
       return "This agent's attention is on its community; connect to read it";
@@ -9863,11 +9876,13 @@ export class AgentsService extends Service implements Agents {
     });
   }
   /** Moves the agent's attention from this device to its community, once
-   * per binding for each agent this copy holds, after startup (NIP-AP
-   * "Turning relay storage on"). A move that stops leaves it here; it is
-   * tried again in the next session. */
+   * per binding for each agent this copy holds, after startup, while
+   * Attention is shown (NIP-AP "Turning relay storage on"). A move that
+   * stops leaves it here and shows why; a change to its attention here tries
+   * again. */
   private moveAttention(running: readonly Agent[]) {
     if (!(this.ctx.pluginStatus.settled?.() ?? true)) return;
+    if (!this.attentionShown()) return;
     for (const agent of running) {
       const binding = this.bindingOf(agent);
       const { session } = binding ?? {};
@@ -9886,86 +9901,177 @@ export class AgentsService extends Service implements Agents {
       )
         continue;
       this.attentionMoves.set(agent.key, binding);
+      this.attentionStopped.delete(agent.key);
+      const stopped = (problem: string) => {
+        if (this.attentionMoves.get(agent.key) !== binding) return;
+        this.attentionStopped.set(
+          agent.key,
+          `Not moved to its community: ${problem}`,
+        );
+        this.update();
+        this.notify();
+      };
       void this.migrateAttention(agent.key).then(
         (result) => {
-          if (!result.migrated)
-            console.warn(
-              `Agent ${agent.key} attention stays on this device: its community's set came back different`,
-              result,
-            );
+          if (result.migrated) return;
+          console.warn(
+            `Agent ${agent.key} attention stays on this device: its community's set differs`,
+            result,
+          );
+          stopped(
+            `its community already holds other attention for it (${[
+              ...result.different,
+              ...result.extra.filter((slug) => !result.kept.includes(slug)),
+              ...result.skipped,
+            ].join(", ")})`,
+          );
         },
-        (error) =>
+        (error) => {
           console.warn(
             `Agent ${agent.key} attention stays on this device`,
             error,
-          ),
+          );
+          // An agent with no recorded owner is a local one: it has no
+          // attention channel to move to.
+          if (error instanceof NotOwned) return;
+          // An edit here during the move: the next try moves the new set.
+          if (error instanceof ChangedHere) {
+            if (this.attentionMoves.get(agent.key) !== binding) return;
+            this.attentionMoves.delete(agent.key);
+            queueMicrotask(() => this.moveAttention(this.state.running));
+            return;
+          }
+          stopped(error instanceof Error ? error.message : String(error));
+        },
       );
     }
   }
-  /** Moves the agent's attention from this device to its community: this
-   * device's set wins over what the community holds. It publishes each
-   * object, reads the set back and compares it, and switches only when they
-   * are the same; otherwise the agent stays on this device and the result
-   * lists what differs. */
-  async migrateAttention(key: AgentKey): Promise<AttentionMigration> {
-    let result: AttentionMigration | undefined;
-    await this.change(key, async (stored) => {
-      // Read once its turn comes: the community may have rebound meanwhile.
-      const identity = this.liveMember(key);
-      if (!identity) throw new Error("No such agent on this device");
-      // With no saved record, its type's defaults would replace the
-      // community's set: there is nothing here to move.
-      const saved = stored;
-      if (!saved || !hasRecord(this.storage, key))
-        throw new Error("This agent has no attention saved on this device");
-      // Already moved, for example by an earlier call this one queued behind.
-      if (saved.attentionStorage === "relay") {
-        result = {
-          migrated: true,
-          different: [],
-          extra: [],
-          kept: [],
-          skipped: [],
-        };
-        return saved;
+  /** After a change to an agent's attention here, a move that stopped is
+   * tried again. */
+  private retryMove(
+    key: AgentKey,
+    base: AgentRecord | undefined,
+    next: AgentRecord | null,
+  ) {
+    if (!this.attentionStopped.has(key)) return;
+    if (base?.attention === next?.attention && base?.skipped === next?.skipped)
+      return;
+    this.attentionStopped.delete(key);
+    this.attentionMoves.delete(key);
+    queueMicrotask(() => this.moveAttention(this.state.running));
+  }
+  /** Whether another program on this device saved the agent's attention
+   * since this copy read it: this copy's would be stale. */
+  private async savedElsewhere(key: AgentKey) {
+    const attentionOf = (text: string | null) => {
+      try {
+        const record = JSON.parse(
+          text ?? "null",
+        ) as Partial<AgentRecord> | null;
+        return JSON.stringify([
+          record?.attentionStorage ?? null,
+          canonical(record?.attention ?? null),
+          canonical(record?.skipped ?? null),
+        ]);
+      } catch {
+        return undefined;
       }
-      const native = this.native;
-      const binding = identity && this.bindingOf(identity);
-      const { session, controller } = binding ?? {};
-      const read = session?.snapshotRead;
-      const artifacts = session?.configArtifactWriter;
-      const channels = binding && attentionChannels(binding);
-      if (!identity || !native || !binding || !session || !controller)
-        throw new Error("Connect this agent's community to move its attention");
-      if (!read || !artifacts || !channels || !session.artifactSync)
-        throw new Error("This community can't store attention");
-      // A full set must fit in one sync (NIP-AP "Attention relay support").
-      const max = session.artifactSyncMaxEvents;
-      if (max === undefined)
-        throw new Error(
-          "This community can't store attention: its relay doesn't say how many records one sync returns",
-        );
-      if (max < HEAD_LIMIT)
-        throw new Error(
-          `This community can't store attention: its sync limit is under ${HEAD_LIMIT} records`,
-        );
-      // The move writes this device's set over the community's, so a record
-      // here it can't read would replace the community's unseen: it stays
-      // until it is fixed or removed.
-      const skipped = Object.keys(saved.skipped ?? {});
-      if (skipped.length)
-        throw new Error(
-          `Fix or remove its unreadable attention first: ${skipped.join(", ")}`,
-        );
-      // An agent with no recorded owner has no attention channel: check
-      // before the channel is made or written to.
-      if (!(await channels.owns(identity.pubkey, controller.signal)))
-        throw new Error("Not an agent you own");
-      const channel = await this.ensureAttention(
-        channels,
-        identity.pubkey,
-        controller.signal,
+    };
+    const saved = await this.storage.read(recordKey(key));
+    return attentionOf(saved) !== attentionOf(this.storage.get(recordKey(key)));
+  }
+  /** Moves the agent's attention from this device to its community, without
+   * overwriting or removing anything there (NIP-AP "Turning relay storage
+   * on"). It writes only to a community that holds none of the agent's
+   * attention, or finishes this device's own move that stopped part way,
+   * then reads the set back and compares it, and switches only when they are
+   * the same. A community that holds anything else stops it with nothing
+   * written; the agent stays on this device and the result lists what
+   * differs. Its timers keep running from this device's set meanwhile. */
+  migrateAttention(key: AgentKey): Promise<AttentionMigration> {
+    const moving = this.attentionMoving.get(key);
+    if (moving) return moving;
+    const move = this.moveOnce(key).finally(() =>
+      this.attentionMoving.delete(key),
+    );
+    this.attentionMoving.set(key, move);
+    return move;
+  }
+  private async moveOnce(key: AgentKey): Promise<AttentionMigration> {
+    const moved: AttentionMigration = {
+      migrated: true,
+      different: [],
+      extra: [],
+      kept: [],
+      skipped: [],
+    };
+    // After the changes queued before it, so it reads the newest record.
+    await this.queued(key, async () => {});
+    const identity = this.liveMember(key);
+    if (!identity) throw new Error("No such agent on this device");
+    // With no saved record, its type's defaults would be written to the
+    // community: there is nothing here to move.
+    const saved = this.records[key];
+    if (!saved || !hasRecord(this.storage, key))
+      throw new Error("This agent has no attention saved on this device");
+    // Already moved, for example by an earlier call.
+    if (saved.attentionStorage === "relay") return moved;
+    const native = this.native;
+    const binding = this.bindingOf(identity);
+    const { session, controller } = binding ?? {};
+    const read = session?.snapshotRead;
+    const artifacts = session?.configArtifactWriter;
+    const channels = binding && attentionChannels(binding);
+    if (!native || !binding || !session || !controller)
+      throw new Error("Connect this agent's community to move its attention");
+    if (!read || !artifacts || !channels || !session.artifactSync)
+      throw new Error("This community can't store attention");
+    // A full set must fit in one sync (NIP-AP "Attention relay support").
+    const max = session.artifactSyncMaxEvents;
+    if (max === undefined)
+      throw new Error(
+        "This community can't store attention: its relay doesn't say how many records one sync returns",
       );
+    if (max < HEAD_LIMIT)
+      throw new Error(
+        `This community can't store attention: its sync limit is under ${HEAD_LIMIT} records`,
+      );
+    // A record here it can't read is not part of what it would move.
+    const unreadable = Object.keys(saved.skipped ?? {});
+    if (unreadable.length)
+      throw new Error(
+        `Fix or remove its unreadable attention first: ${unreadable.join(", ")}`,
+      );
+    // Another copy of Buzz on this device may have moved it or changed it
+    // since this one started (each reads its records once, at startup).
+    if (await this.savedElsewhere(key))
+      throw new Error(
+        "Another Buzz on this device changed its attention; restart Buzz to move it",
+      );
+    // An agent with no recorded owner has no attention channel: check
+    // before the channel is made or written to.
+    if (!(await channels.owns(identity.pubkey, controller.signal)))
+      throw new NotOwned("Not an agent you own");
+    const channel = await this.ensureAttention(
+      channels,
+      identity.pubkey,
+      controller.signal,
+    );
+    const attention = saved.attention;
+    const resume = saved.attentionMove === channel;
+    const readSet = () =>
+      readOnce((filter) => session.artifacts.sync(filter), channel);
+    let back = await readSet();
+    const first = moveWrites(attention, back, resume);
+    if (!first) return compareAttention(attention, back);
+    if (first.length) {
+      // Saved first, so a move cut off after a write may finish it.
+      if (!resume)
+        await this.change(key, (current) =>
+          current && current.attentionStorage !== "relay"
+            ? { ...current, attentionMove: channel }
+            : (current ?? null),
+        );
       // Only the owner writes while the set is moved and read back: an agent
       // already in the channel (from an earlier move) leaves it first, unless
       // it is a guest there and so can't write.
@@ -9982,74 +10088,93 @@ export class AgentsService extends Service implements Agents {
       // was one.
       const rejoin = async () => {
         if (!left.removed) return;
-        const back = await channels.addMember(
+        const again = await channels.addMember(
           channel,
           identity.pubkey,
           controller.signal,
           left.removed === "admin" ? "admin" : "member",
         );
-        if (back.status !== "confirmed")
+        if (again.status !== "confirmed")
           console.warn(
             `Agent ${key} could not rejoin its attention channel`,
-            back.error,
+            again.error,
           );
       };
-      let outcome: Awaited<ReturnType<typeof moveAttentionSet>>;
       try {
-        outcome = await moveAttentionSet(
+        // Read again with the agent out: what it wrote meanwhile counts.
+        const before = await readSet();
+        const writes = moveWrites(attention, before, resume);
+        if (!writes) {
+          await rejoin();
+          return compareAttention(attention, before);
+        }
+        await publishChanges(
           { read, send: ownerSender(artifacts, controller.signal) },
-          () => readOnce((filter) => session.artifacts.sync(filter), channel),
-          saved.attention,
+          before,
+          writes,
         );
+        back = await readSet();
       } catch (error) {
         await rejoin();
         throw error;
       }
-      result = { ...outcome.found, migrated: outcome.moved };
-      if (!outcome.moved) {
+      const found = compareAttention(attention, back);
+      if (!found.migrated) {
         await rejoin();
-        return saved;
+        return found;
       }
-      // Only now, with the set written and read back, may the agent read it
-      // (Turning relay storage on, step 4).
-      const added = await channels.addMember(
-        channel,
-        identity.pubkey,
-        controller.signal,
+    }
+    // Only now, with the set written and read back, may the agent read it
+    // (Turning relay storage on, step 4).
+    const added = await channels.addMember(
+      channel,
+      identity.pubkey,
+      controller.signal,
+    );
+    // An add whose result is unknown (its session reset meanwhile, say)
+    // may still have landed: the Find below decides.
+    if (added.status === "failed")
+      throw new Error(
+        `The agent could not join its attention channel: ${added.error ?? "its result is unknown"}`,
       );
-      // An add whose result is unknown (its session reset meanwhile, say)
-      // may still have landed: the Find below decides.
-      if (added.status === "failed")
-        throw new Error(
-          `The agent could not join its attention channel: ${added.error ?? "its result is unknown"}`,
-        );
-      // Its runtime finds the channel the same way, and runs nothing while
-      // the agent is not in it. The next try moves nothing and adds it.
-      const joined = await channels.find(
-        "agent-attention",
-        agentSubject(identity.pubkey),
-        controller.signal,
+    // Its runtime finds the channel the same way, and runs nothing while
+    // the agent is not in it. The next try moves nothing and adds it.
+    const joined = await channels.find(
+      "agent-attention",
+      agentSubject(identity.pubkey),
+      controller.signal,
+    );
+    if (joined?.id !== channel || !joined.members?.includes(identity.pubkey))
+      throw new Error(
+        "The agent is not in its attention channel yet; move its attention again",
       );
-      if (joined?.id !== channel || !joined.members?.includes(identity.pubkey))
+    let result = moved;
+    await this.change(key, async (current) => {
+      if (!current) throw new Error("No such agent on this device");
+      if (current.attentionStorage === "relay") return current;
+      // The set it switches to is the one read back: an edit here during
+      // the move, or by another copy, stops the switch, to be moved again.
+      result = compareAttention(current.attention, back);
+      if (!result.migrated || Object.keys(current.skipped ?? {}).length)
+        throw new ChangedHere("Its attention changed here during the move");
+      if (await this.savedElsewhere(key))
         throw new Error(
-          "The agent is not in its attention channel yet; move its attention again",
+          "Another Buzz on this device changed its attention; restart Buzz to move it",
         );
       // Its runtime keeps running the set it read back until its own first
       // sync, so nothing is held or dropped across the switch.
-      this.attentionVerified.set(key, outcome.set);
+      this.attentionVerified.set(key, back);
       this.attentionMoved.set(
         key,
         Object.fromEntries(
-          Object.entries(outcome.set.heads).map(([slug, h]) => [slug, h.id]),
+          Object.entries(back.heads).map(([slug, h]) => [slug, h.id]),
         ),
       );
-      return { ...mirrored(saved, outcome.set), attentionStorage: "relay" };
+      const { attentionMove: _, ...rest } = mirrored(current, back);
+      return { ...rest, attentionStorage: "relay" };
     });
-    return result as AttentionMigration;
+    return result;
   }
-  /** The agent's attention channel in this community, which its owner
-   * creates without the agent when there is none (Turning relay storage on,
-   * step 1). */
   private async ensureAttention(
     channels: ConfigChannels,
     agent: string,
@@ -11262,6 +11387,10 @@ function teamOutcome(result: TeamResult, name: (pubkey: string) => string) {
 const MOVING = "This team is moving to its community; try again shortly";
 /** A move found a different copy of the team already in its community. */
 class TeamConflict extends Error {}
+/** A move of an agent this owner has no NIP-OA proof for. */
+class NotOwned extends Error {}
+/** A move whose set changed here before it switched. */
+class ChangedHere extends Error {}
 function hostOf({ relay }: Pick<AgentIdentity, "relay">) {
   return originOf(relay) ? new URL(relay).host : relay;
 }

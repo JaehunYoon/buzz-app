@@ -186,6 +186,9 @@ export type AgentRecord = Readonly<{
   /** Where its attention is stored: absent for this record, "relay" for its
    * attention channel, whose set `attention` and `skipped` then mirror. */
   attentionStorage?: "relay";
+  /** The attention channel this device's move began writing to, until it
+   * switches: a later move may finish what it wrote there. */
+  attentionMove?: string;
 }>;
 type Stored = { version: 1; agents: Record<string, AgentRecord> };
 
@@ -418,6 +421,10 @@ function readRecord(
     ...(record.attentionEnabled === true ? { attentionEnabled: true } : {}),
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }
+      : {}),
+    ...(typeof record.attentionMove === "string" &&
+    record.attentionStorage !== "relay"
+      ? { attentionMove: record.attentionMove }
       : {}),
   };
 }

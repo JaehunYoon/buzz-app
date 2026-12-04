@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
 import { message, signed } from "../relay/testing";
 import type { AgentStore } from "./state";
-import { memoryStorage } from "./test-fakes";
+import { memoryStorage, sharedFiles } from "./test-fakes";
 import {
   bot,
   channel,
@@ -85,6 +85,10 @@ async function relayAttentionSetup(
     unsaved?: boolean;
     /** This copy's custody claim, answered when the test says. */
     claim?: Promise<boolean>;
+    /** This device's move to the attention channel began and stopped. */
+    moving?: boolean;
+    /** No plugin shows Attention. */
+    hidden?: boolean;
   } = {},
 ) {
   const relayKey = generateSecretKey();
@@ -141,10 +145,12 @@ async function relayAttentionSetup(
             }),
         ...(!options.device && { attentionStorage: "relay" }),
         ...(options.enabled && { attentionEnabled: true }),
+        ...(options.moving && { attentionMove: home }),
       }),
     );
   const f = await setup({
     storage,
+    ...(options.hidden && { attention: false }),
     // A local agent moves by itself once startup is over: keep startup on so
     // each test moves it when it means to (or calls settleStartup).
     starting: !!(options.device || options.unsaved),
@@ -373,6 +379,8 @@ async function relayAttentionSetup(
         .filter((template) => template.kind === 45010),
   };
 }
+
+type Setup = Awaited<ReturnType<typeof relayAttentionSetup>>;
 
 it("keeps a relay agent's source completion when the relay refuses its removal", async () => {
   const root = "e".repeat(64);
@@ -1317,21 +1325,17 @@ it("drops a watch this device created once the relay deleted it, with the channe
   }
 });
 
-it("moves an agent's attention to its community, this device's set over the community's", async () => {
-  const instructions = (text: string) => ({
-    slug: "interest/default",
-    value: { type: "interest", instructions: text },
-    modifiedAt: 1,
-  });
+it("moves an agent's attention to a community that holds none of it", async () => {
   const f = await relayAttentionSetup({
-    device: { "interest/default": instructions("Here.") },
+    device: {
+      ...deviceHere(),
+      "watch/chat": {
+        slug: "watch/chat",
+        value: chat["watch/chat"] as AttentionValue,
+        modifiedAt: 1,
+      },
+    },
   });
-  // The community holds another version and another object.
-  await f.seed("interest/default", {
-    type: "interest",
-    instructions: "There.",
-  });
-  await f.seed("interest/there", { type: "interest", instructions: "There." });
   await expect(f.service.migrateAttention(bot)).resolves.toEqual({
     migrated: true,
     different: [],
@@ -1339,18 +1343,23 @@ it("moves an agent's attention to its community, this device's set over the comm
     kept: [],
     skipped: [],
   });
+  // Interests before the watches that name them.
   const tag = (event: RelayEvent | undefined, name: string) =>
     event?.tags.find((t) => t[0] === name)?.[1];
+  expect(f.ownerWrites.map((event) => tag(event, "d"))).toEqual([
+    await attentionD(f.home, "interest/default"),
+    await attentionD(f.home, "watch/chat"),
+  ]);
   expect(f.ownerWrites.map((event) => tag(event, "op"))).toEqual([
-    "update",
-    "delete",
+    "create",
+    "create",
   ]);
   const agent = f.service.find(bot);
   expect(agent?.attentionStorage).toBe("relay");
-  expect(Object.keys(agent?.attention ?? {})).toEqual(["interest/default"]);
-  expect(agent?.attention["interest/default"]?.value).toMatchObject({
-    instructions: "Here.",
-  });
+  expect(Object.keys(agent?.attention ?? {}).sort()).toEqual([
+    "interest/default",
+    "watch/chat",
+  ]);
   // Only with the set written and read back is the agent added.
   expect(f.roster()).toEqual([viewer, bot]);
   await vi.waitFor(() =>
@@ -1363,11 +1372,64 @@ it("moves an agent's attention to its community, this device's set over the comm
       f.service.find(bot)?.attention["interest/default"]?.value,
     ).toMatchObject({ instructions: "New." }),
   );
-  // A move queued behind the one that moved it finds it moved.
+  // A move after the one that moved it finds it moved.
   await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
     migrated: true,
   });
   expect(f.ownerWrites).toHaveLength(2);
+});
+
+it("writes nothing to a community that holds attention this device doesn't", async () => {
+  const there = { type: "interest", instructions: "There." } as const;
+  const cases: [string, (f: Setup) => Promise<void>, object][] = [
+    // Another device moved it, then it was edited there.
+    [
+      "another value",
+      (f) => f.seed("interest/default", there),
+      { different: ["interest/default"] },
+    ],
+    // Left and joined again: its record here is empty, the channel is not.
+    [
+      "an object only there",
+      (f) => f.seed("interest/there", there),
+      { extra: ["interest/there"] },
+    ],
+    // A newer client's record, which only its owner may remove.
+    [
+      "a record it can't read",
+      (f) =>
+        f.seed("interest/bad", {
+          type: "interest",
+          instructions: "",
+        } as AttentionValue),
+      { skipped: ["interest/bad"] },
+    ],
+  ];
+  for (const [, seed, found] of cases) {
+    const f = await relayAttentionSetup({ device: deviceHere() });
+    await seed(f);
+    await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
+      migrated: false,
+      ...found,
+    });
+    expect(f.ownerWrites).toHaveLength(0);
+    expect(f.changes()).toEqual([]);
+    expect(f.service.find(bot)?.attentionStorage).toBeUndefined();
+  }
+});
+
+it("switches to a community that holds the same set, writing nothing", async () => {
+  const f = await relayAttentionSetup({ device: deviceHere() });
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Here.",
+  });
+  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
+    migrated: true,
+  });
+  expect(f.ownerWrites).toHaveLength(0);
+  expect(f.changes()).toEqual([{ pubkey: bot, role: "member" }]);
+  expect(f.service.find(bot)?.attentionStorage).toBe("relay");
 });
 
 const deviceHere = () => ({
@@ -1422,6 +1484,64 @@ it("moves attention once this copy's claim on the agent lands after startup", as
   );
 });
 
+it("shows why a move stopped, and tries again after an edit here", async () => {
+  const f = await relayAttentionSetup({ device: deviceHere() });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "There.",
+  });
+  f.settleStartup();
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toBe(
+      "Not moved to its community: its community already holds other attention for it (interest/default)",
+    ),
+  );
+  expect(f.ownerWrites).toHaveLength(0);
+  // The owner makes this device's set match: the next try switches.
+  await f.service.save(bot, {
+    attention: {
+      "interest/default": { type: "interest", instructions: "There." },
+    },
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionStorage).toBe("relay"),
+  );
+  expect(f.ownerWrites).toHaveLength(0);
+  expect(f.service.find(bot)?.attentionProblem).toBeUndefined();
+});
+
+it("moves nothing while no plugin shows Attention", async () => {
+  const f = await relayAttentionSetup({ device: deviceHere(), hidden: true });
+  f.settleStartup();
+  await settle();
+  expect(f.ownerWrites).toHaveLength(0);
+  expect(f.changes()).toEqual([]);
+  expect(f.service.find(bot)?.attentionStorage).toBeUndefined();
+});
+
+it("moves nothing from a copy whose record another copy on this device saved since", async () => {
+  const { disk, open } = sharedFiles();
+  const f = await relayAttentionSetup({
+    device: deviceHere(),
+    storage: open() as AgentStore,
+  });
+  // Another copy moved it after this one read its records.
+  const key = `buzz.agent.v1:${bot}`;
+  disk.set(
+    key,
+    JSON.stringify({
+      ...JSON.parse(disk.get(key) ?? "{}"),
+      attentionStorage: "relay",
+    }),
+  );
+  await expect(f.service.migrateAttention(bot)).rejects.toThrow(
+    "Another Buzz on this device changed its attention; restart Buzz to move it",
+  );
+  expect(f.ownerWrites).toHaveLength(0);
+  expect(f.changes()).toEqual([]);
+});
+
 it("leaves attention here, quietly, where the community can't store it", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   for (const options of [{ noSync: true }, { maxEvents: 499 }]) {
@@ -1432,77 +1552,6 @@ it("leaves attention here, quietly, where the community can't store it", async (
     expect(f.service.find(bot)?.attentionStorage).toBeUndefined();
   }
   expect(warn).not.toHaveBeenCalled();
-});
-
-it("deletes what only the community holds, watches before their Interest", async () => {
-  const f = await relayAttentionSetup({
-    device: {
-      "interest/default": {
-        slug: "interest/default",
-        value: { type: "interest", instructions: "Here." },
-        modifiedAt: 1,
-      },
-    },
-  });
-  await f.seed("interest/there", { type: "interest", instructions: "There." });
-  await f.seed("watch/there", { ...chat["watch/chat"], interest_id: "there" });
-  // One the relay can't read is deleted too.
-  await f.seed("interest/bad", {
-    type: "interest",
-    instructions: "",
-  } as AttentionValue);
-  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
-    migrated: true,
-    different: [],
-    extra: [],
-    skipped: [],
-  });
-  // The watch goes first, then this device's Interest is added, then the
-  // community's Interests are deleted.
-  const tag = (event: RelayEvent | undefined, name: string) =>
-    event?.tags.find((t) => t[0] === name)?.[1];
-  expect(f.ownerWrites.map((event) => tag(event, "op"))).toEqual([
-    "delete",
-    "create",
-    "delete",
-    "delete",
-  ]);
-  expect(f.ownerWrites.map((event) => tag(event, "d"))).toEqual([
-    await attentionD(f.home, "watch/there"),
-    await attentionD(f.home, "interest/default"),
-    await attentionD(f.home, "interest/bad"),
-    await attentionD(f.home, "interest/there"),
-  ]);
-  expect(f.service.find(bot)?.attentionStorage).toBe("relay");
-  expect(Object.keys(f.service.find(bot)?.attention ?? {})).toEqual([
-    "interest/default",
-  ]);
-});
-
-it("deletes a community-only watch before the unreadable Interest it names when this device's replaces it", async () => {
-  const f = await relayAttentionSetup({
-    device: {
-      "interest/bad": {
-        slug: "interest/bad",
-        value: { type: "interest", instructions: "Here." },
-        modifiedAt: 1,
-      },
-    },
-  });
-  await f.seed("interest/bad", {
-    type: "interest",
-    instructions: "",
-  } as AttentionValue);
-  await f.seed("watch/there", { ...chat["watch/chat"], interest_id: "bad" });
-  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
-    migrated: true,
-  });
-  // A failure after any write leaves no watch without its Interest.
-  const d = (event: RelayEvent) => event.tags.find((t) => t[0] === "d")?.[1];
-  expect(f.ownerWrites.slice(0, 2).map(d)).toEqual([
-    await attentionD(f.home, "watch/there"),
-    await attentionD(f.home, "interest/bad"),
-  ]);
 });
 
 it("moves nothing that would leave its community over a limit", async () => {
@@ -1522,7 +1571,8 @@ it("moves nothing that would leave its community over a limit", async () => {
       modifiedAt: 1,
     };
   }
-  const f = await relayAttentionSetup({ device });
+  // Finishing its own move, which wrote the Interest the watch names.
+  const f = await relayAttentionSetup({ device, moving: true });
   const interest = `interest/${(chat["watch/chat"] as { interest_id: string }).interest_id}`;
   await f.seed(interest, { type: "interest", instructions: "There." });
   await expect(f.service.migrateAttention(bot)).rejects.toThrow(
@@ -1530,42 +1580,6 @@ it("moves nothing that would leave its community over a limit", async () => {
   );
   expect(f.ownerWrites).toHaveLength(0);
   expect(f.service.find(bot)?.attentionStorage).toBeUndefined();
-});
-
-it("replaces confirmed unreadable records watches first", async () => {
-  const f = await relayAttentionSetup({
-    device: {
-      "interest/default": {
-        slug: "interest/default",
-        value: { type: "interest", instructions: "Here." },
-        modifiedAt: 1,
-      },
-      "watch/chat": {
-        slug: "watch/chat",
-        value: chat["watch/chat"] as AttentionValue,
-        modifiedAt: 1,
-      },
-    },
-  });
-  for (const slug of ["interest/default", "watch/chat"])
-    await f.seed(slug, {
-      type: "interest",
-      instructions: "",
-    } as AttentionValue);
-  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
-    migrated: true,
-    skipped: [],
-  });
-  const tag = (event: RelayEvent | undefined, name: string) =>
-    event?.tags.find((t) => t[0] === name)?.[1];
-  expect(
-    f.ownerWrites
-      .filter((event) => tag(event, "op") === "delete")
-      .map((event) => tag(event, "d")),
-  ).toEqual([
-    await attentionD(f.home, "watch/chat"),
-    await attentionD(f.home, "interest/default"),
-  ]);
 });
 
 it("creates no attention channel where the relay has no artifact sync", async () => {
@@ -1639,25 +1653,17 @@ it("moves nothing for an agent this device has no record of", async () => {
   expect(f.service.find(bot)?.attentionStorage).toBeUndefined();
 });
 
-it("keeps attention here when an object it copied is gone from the community's set", async () => {
-  const f = await relayAttentionSetup({
-    device: {
-      "interest/default": {
-        slug: "interest/default",
-        value: { type: "interest", instructions: "Here." },
-        modifiedAt: 1,
-      },
-      "interest/mine": {
-        slug: "interest/mine",
-        value: { type: "interest", instructions: "Mine." },
-        modifiedAt: 1,
-      },
+it("keeps attention here when an object it copied is gone, and finishes the move on the next try", async () => {
+  const device = {
+    ...deviceHere(),
+    "interest/mine": {
+      slug: "interest/mine",
+      value: { type: "interest", instructions: "Mine." },
+      modifiedAt: 1,
     },
-  });
-  await f.seed("interest/default", {
-    type: "interest",
-    instructions: "There.",
-  });
+  };
+  const storage = memoryStorage() as AgentStore;
+  const f = await relayAttentionSetup({ device, storage });
   // Another writer removes the copy before the set is read back.
   const writer = f.session.configArtifactWriter as unknown as {
     publish(event: RelayEvent): Promise<void>;
@@ -1679,6 +1685,22 @@ it("keeps attention here when an object it copied is gone from the community's s
     "interest/default",
     "interest/mine",
   ]);
+  // The community holds part of this device's own move: the next try
+  // writes the rest.
+  writer.publish = publish;
+  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
+    migrated: true,
+  });
+  // Only the missing copy, restored over its deletion.
+  expect(
+    f.ownerWrites
+      .slice(2)
+      .map((event) => event.tags.find((t) => t[0] === "d")?.[1]),
+  ).toEqual(Array(2).fill(await attentionD(f.home, "interest/mine")));
+  expect(f.service.find(bot)?.attentionStorage).toBe("relay");
+  expect(
+    JSON.parse(storage.get(`buzz.agent.v1:${bot}`) ?? "{}"),
+  ).not.toHaveProperty("attentionMove");
 });
 
 it("keeps attention here until the agent is in its channel, and adds it on the next try", async () => {
@@ -1783,52 +1805,6 @@ it("takes a writing agent out of its channel while the set moves, and keeps a gu
   expect(g.service.find(bot)?.attentionStorage).toBe("relay");
 });
 
-it("finishes a move to this device's set that keeps an Interest only the community holds", async () => {
-  const f = await relayAttentionSetup({
-    device: {
-      // Its Interest is only in the community's set.
-      "watch/chat": {
-        slug: "watch/chat",
-        value: chat["watch/chat"] as AttentionValue,
-        modifiedAt: 1,
-      },
-    },
-  });
-  const interest = `interest/${(chat["watch/chat"] as { interest_id: string }).interest_id}`;
-  await f.seed(interest, { type: "interest", instructions: "There." });
-  await f.seed("interest/other", { type: "interest", instructions: "Other." });
-  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
-    migrated: true,
-    kept: [interest],
-  });
-  const agent = f.service.find(bot);
-  expect(agent?.attentionStorage).toBe("relay");
-  expect(Object.keys(agent?.attention ?? {}).sort()).toEqual(
-    [interest, "watch/chat"].sort(),
-  );
-});
-
-it("moves without asking when the only Interest the community adds is one a watch here names", async () => {
-  const f = await relayAttentionSetup({
-    device: {
-      "watch/chat": {
-        slug: "watch/chat",
-        value: chat["watch/chat"] as AttentionValue,
-        modifiedAt: 1,
-      },
-    },
-  });
-  const interest = `interest/${(chat["watch/chat"] as { interest_id: string }).interest_id}`;
-  await f.seed(interest, { type: "interest", instructions: "There." });
-  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
-    migrated: true,
-    kept: [interest],
-  });
-  expect(f.service.find(bot)?.attention[interest]?.value).toMatchObject({
-    instructions: "There.",
-  });
-});
-
 it("runs the set it read back at the switch, with no wait for the agent's first sync", async () => {
   const f = await relayAttentionSetup({
     enabled: true,
@@ -1845,19 +1821,19 @@ it("runs the set it read back at the switch, with no wait for the agent's first 
       },
     },
   });
-  // The move's two reads complete; the runtime's own sync after the switch
+  // The move's three reads complete; the runtime's own sync after the switch
   // is still loading.
   const artifacts = f.session.artifacts as { sync(filter: unknown): unknown };
   const sync = artifacts.sync.bind(artifacts);
   let reads = 0;
   artifacts.sync = (filter) => {
-    if (++reads === 3) f.unsync();
+    if (++reads === 4) f.unsync();
     return sync(filter);
   };
   await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
     migrated: true,
   });
-  await vi.waitFor(() => expect(reads).toBe(3));
+  await vi.waitFor(() => expect(reads).toBe(4));
   const agent = f.service.find(bot);
   expect(agent?.attentionStorage).toBe("relay");
   expect(agent?.attentionProblem).toBeUndefined();
