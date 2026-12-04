@@ -73,6 +73,10 @@ async function attach(context, origin, wire, profile = {}) {
       const { createEmojiDirectory } = await import(
         "/src/features/relay/emoji-directory.ts"
       );
+      const { purgeEmojiSaveJournal } = await import(
+        "/src/features/relay/emoji-save-journal.ts"
+      );
+      const partition = `${community}:${author}`;
       const directory = createEmojiDirectory(
         {
           read: (filters, options) =>
@@ -81,7 +85,7 @@ async function attach(context, origin, wire, profile = {}) {
         undefined,
         author,
         {
-          partition: `${community}:${author}`,
+          partition,
           upload: async () => {
             throw new Error("Unexpected upload");
           },
@@ -93,6 +97,7 @@ async function attach(context, origin, wire, profile = {}) {
       );
       window.emojiWriter = directory.queries;
       window.disposeEmojiWriter = directory.dispose;
+      window.purgeEmojiRecovery = () => purgeEmojiSaveJournal(partition);
     },
     {
       author: getPublicKey(profile.key ?? secret),
@@ -216,7 +221,7 @@ journalTest(
 
 for (const dispatched of [false, true])
   journalTest(
-    `restores the same scoped hold after abrupt close ${dispatched ? "after relay acceptance" : "before wire dispatch"}`,
+    `restores the same scoped hold after abrupt close ${dispatched ? "after relay acceptance" : "while the invoked publish is still pending"}`,
     async ({ context, writerOrigin }) => {
       const wire = defaultWire();
       const gate = Promise.withResolvers();
@@ -307,17 +312,6 @@ for (const dispatched of [false, true])
             ...attempted.tags,
             ["emoji", ":PARTY:", image],
           ]),
-        ];
-        expect(await check(reopened)).toBe("unconfirmed");
-        wire.read = [
-          ownSet(
-            attempted.created_at + 2,
-            attempted.tags.map((tag) =>
-              tag[1] === "party"
-                ? ["emoji", "party", `${image}&changed=1`]
-                : tag,
-            ),
-          ),
         ];
         expect(await check(reopened)).toBe("unconfirmed");
         wire.read = [attempted];
@@ -428,7 +422,11 @@ journalTest(
     ).rejects.toThrow(/unconfirmed/);
     const unreadable = await attach(context, writerOrigin, wire, {
       init: () =>
-        Object.defineProperty(window, "indexedDB", { get: () => undefined }),
+        Object.defineProperty(window, "indexedDB", {
+          get: () => {
+            throw new DOMException("Storage is blocked", "SecurityError");
+          },
+        }),
     });
     expect(await snapshot(unreadable)).toEqual({ status: "unavailable" });
     await expect(
@@ -437,6 +435,178 @@ journalTest(
     expect(wire.reads).toHaveLength(reads);
   },
 );
+
+for (const missing of ["IndexedDB", "Web Locks"])
+  journalTest(
+    `keeps legacy edits and purge when ${missing} is absent and protects known history`,
+    async ({ context, writerOrigin }) => {
+      const wire = defaultWire();
+      const legacy = await attach(context, writerOrigin, wire, {
+        init:
+          missing === "IndexedDB"
+            ? () =>
+                Object.defineProperty(window, "indexedDB", { value: undefined })
+            : () =>
+                Object.defineProperty(navigator, "locks", { value: undefined }),
+      });
+      expect(await snapshot(legacy)).toEqual({ status: "unavailable" });
+      await legacy.evaluate(() => window.purgeEmojiRecovery());
+      expect(await add(legacy)).toBe("emoji_add_recovery_unavailable");
+      const noReplace = (name) =>
+        legacy.evaluate(
+          async ({ name, url }) => {
+            try {
+              return await window.emojiWriter.add(name, url, {
+                replace: false,
+              });
+            } catch (error) {
+              return error.code;
+            }
+          },
+          { name, url: image },
+        );
+      expect(await noReplace("keep")).toBe("emoji_name_taken");
+      expect(await noReplace("legacy")).toBe("legacy");
+      await legacy.evaluate(
+        (url) => window.emojiWriter.add("legacy", url),
+        keptImage,
+      );
+      await legacy.evaluate(() => window.emojiWriter.remove("legacy"));
+      expect(wire.writes).toHaveLength(3);
+
+      const current = await attach(context, writerOrigin, wire);
+      wire.publish = async () => {
+        throw new Error("Relay reply lost");
+      };
+      expect(await add(current)).toBe("emoji_add_unconfirmed");
+      const reads = wire.reads.length;
+      await expect(
+        legacy.evaluate(() => window.emojiWriter.remove("keep")),
+      ).rejects.toThrow(
+        missing === "IndexedDB" ? /unavailable/ : /unconfirmed/,
+      );
+      expect(wire.reads).toHaveLength(reads);
+      if (missing === "IndexedDB") {
+        await expect(
+          legacy.evaluate(() => window.purgeEmojiRecovery()),
+        ).rejects.toThrow(/unavailable/);
+        expect((await snapshot(current)).status).toBe("unconfirmed");
+        const unreadable = await attach(context, writerOrigin, wire, {
+          init: () => {
+            Object.defineProperty(window, "indexedDB", { value: undefined });
+            const get = Storage.prototype.getItem;
+            Storage.prototype.getItem = function (key) {
+              if (key.startsWith("buzz-emoji-save-journal-v1:"))
+                throw new DOMException("Storage is blocked", "SecurityError");
+              return get.call(this, key);
+            };
+          },
+        });
+        await expect(
+          unreadable.evaluate(() => window.emojiWriter.remove("keep")),
+        ).rejects.toThrow(/unavailable/);
+        expect(wire.reads).toHaveLength(reads);
+      } else {
+        await legacy.evaluate(() => window.purgeEmojiRecovery());
+        await expect.poll(() => snapshot(current)).toEqual({ status: "ready" });
+      }
+    },
+  );
+
+journalTest(
+  "disposal after reservation and before publish releases that exact intent",
+  async ({ context, writerOrigin }) => {
+    const wire = defaultWire();
+    const writer = await attach(context, writerOrigin, wire);
+    const watcher = await attach(context, writerOrigin, wire);
+    await writer.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        const request = put.call(this, value, key);
+        if (this.name === "scopes" && value.pending) {
+          const tx = this.transaction;
+          const complete = tx.oncomplete;
+          tx.oncomplete = (event) => {
+            window.disposeEmojiWriter();
+            complete.call(tx, event);
+          };
+        }
+        return request;
+      };
+    });
+    expect(await add(writer)).toBe("Failed to add emoji.");
+    expect(wire.writes).toHaveLength(0);
+    await expect.poll(() => snapshot(watcher)).toEqual({ status: "ready" });
+    const reopened = await attach(context, writerOrigin, wire);
+    expect(await snapshot(reopened)).toEqual({ status: "ready" });
+    expect(await add(reopened)).toBe("party");
+    expect(wire.writes).toHaveLength(1);
+  },
+);
+
+for (const operation of ["add", "remove"])
+  journalTest(
+    `a strictly newer conflicting own set supersedes an unconfirmed ${operation}`,
+    async ({ context, writerOrigin }) => {
+      const wire = defaultWire();
+      const writer = await attach(context, writerOrigin, wire, {
+        init: () => {
+          Date.now = () => 1_800_000_000_000;
+        },
+      });
+      if (operation === "remove") expect(await add(writer)).toBe("party");
+      wire.publish = async (event) => {
+        wire.writes.push(event);
+        throw new Error("Relay reply lost");
+      };
+      if (operation === "add") {
+        expect(await add(writer)).toBe("emoji_add_unconfirmed");
+      } else {
+        await expect(
+          writer.evaluate(() => window.emojiWriter.remove("keep")),
+        ).rejects.toThrow(/unconfirmed/);
+      }
+      const attempted = wire.writes.at(-1);
+      const publishes = wire.writes.length;
+      const conflictingTags =
+        operation === "remove"
+          ? [...attempted.tags, ["emoji", "keep", keptImage]]
+          : [...initial.tags, ["emoji", "party", keptImage]];
+      let winner, loser;
+      for (let ordinal = 0; ordinal < 32 && (!winner || !loser); ordinal++) {
+        const rival = ownSet(attempted.created_at, [
+          ...conflictingTags,
+          ["emoji", `rival_${ordinal}`, image],
+        ]);
+        if (rival.id < attempted.id) winner ??= rival;
+        else if (rival.id > attempted.id) loser ??= rival;
+      }
+      expect(winner).toBeDefined();
+      expect(loser).toBeDefined();
+      wire.read = [loser];
+      expect(await check(writer, attempted.id)).toBe("unconfirmed");
+      wire.read = [winner];
+      expect(await check(writer, attempted.id)).toBe("superseded");
+      expect(await snapshot(writer)).toEqual({ status: "ready" });
+      expect(wire.writes).toHaveLength(publishes);
+
+      const reopened = await attach(context, writerOrigin, wire);
+      wire.read = [attempted];
+      expect(await add(reopened, image, "later")).toBe(
+        "emoji_add_recovery_unavailable",
+      );
+      expect(wire.writes).toHaveLength(publishes);
+      wire.read = [winner];
+      wire.publish = async (event) => {
+        wire.writes.push(event);
+      };
+      expect(await add(reopened, image, "later")).toBe("later");
+      expect(wire.writes.at(-1).tags).toEqual([
+        ...winner.tags,
+        ["emoji", "later", image],
+      ]);
+    },
+  );
 
 for (const operation of ["add", "remove"])
   journalTest(

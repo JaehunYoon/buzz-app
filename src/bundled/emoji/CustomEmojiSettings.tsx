@@ -184,6 +184,7 @@ function Editor({
   const [added, setAdded] = useState<{ shortcode: string; hidden: boolean }>();
   const [hiddenSavedName, setHiddenSavedName] = useState<string>();
   const [checking, setChecking] = useState(false);
+  const [superseded, setSuperseded] = useState(false);
   const [checkError, setCheckError] = useState<{
     pending: PendingRecovery;
     message: string;
@@ -536,12 +537,25 @@ function Editor({
     checkController.current = controller;
     setChecking(true);
     setCheckError(undefined);
+    setSuperseded(false);
     try {
       const result =
         pending.intentId === undefined
           ? await recovery.check(controller.signal)
           : await recovery.check(controller.signal, pending.intentId);
       if (!live() || controller.signal.aborted) return;
+      if (result === "superseded") {
+        const staged = receipt.current;
+        if (
+          staged?.session === session &&
+          (staged.unconfirmed === pending ||
+            (pending.intentId !== undefined &&
+              staged.unconfirmed?.intentId === pending.intentId))
+        )
+          staged.unconfirmed = undefined;
+        setSuperseded(true);
+        return;
+      }
       if (result !== "confirmed") {
         setCheckError({
           pending,
@@ -1013,6 +1027,14 @@ function Editor({
           tone="success"
           timeout={5000}
           onDismiss={() => setRemoved(undefined)}
+        />
+      )}
+      {superseded && (
+        <ToastNotice
+          title="A newer emoji edit took precedence."
+          tone="info"
+          timeout={5000}
+          onDismiss={() => setSuperseded(false)}
         />
       )}
     </>

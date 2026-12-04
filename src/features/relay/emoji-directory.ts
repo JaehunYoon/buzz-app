@@ -10,6 +10,7 @@ import {
   emojiTags,
   normalizeShortcode,
   referencedEmoji,
+  validEmojiSetTemplate,
   type CustomEmoji,
 } from "./emoji";
 import {
@@ -292,21 +293,17 @@ export function createEmojiDirectory(
         deadline.throwIfAborted();
         if (!own) return "unconfirmed";
 
-        // Match the raw URL once, and count duplicates before emojiTags can
-        // normalize or discard them. A malformed coordinate is inconclusive.
-        const matching = own.tags.filter(
-          ([tag, code]) =>
-            tag === "emoji" &&
-            !!code &&
-            normalizeShortcode(code) === intent.shortcode,
-        );
-        const image = matching[0]?.[2];
+        // Reuse the broker's full shape check without a local-clock cutoff
+        // when validating a signed set already returned by the relay.
+        const complete = validEmojiSetTemplate(own, own.created_at);
+        const image = own.tags.find(
+          ([tag, code]) => tag === "emoji" && code === intent.shortcode,
+        )?.[2];
         const matches =
-          own.tags.filter(([tag]) => tag === "d").length === 1 &&
+          complete &&
           (intent.operation === "remove"
-            ? matching.length === 0
-            : matching.length === 1 &&
-              !!image &&
+            ? image === undefined
+            : image !== undefined &&
               (await emojiImageFingerprint(image)) === intent.image);
         deadline.throwIfAborted();
 
@@ -314,12 +311,16 @@ export function createEmojiDirectory(
         const newest = cached ? newer(own, cached) : own;
         const observed = newer(
           intent.observed ?? undefined,
-          emojiSetVersion(newest),
+          newer(state.floor ?? undefined, emojiSetVersion(newest)),
         );
+        // The strong read returns verified events. Only a complete own set
+        // can settle the intent. Replaceable events prefer the newest time,
+        // then the lowest id, so a different id on a winning event is newer.
         if (
-          matches &&
+          complete &&
           newer(own, intent.version) === own &&
-          newer(own, observed) === own
+          newer(own, observed) === own &&
+          (matches || own.id !== intent.version.id)
         ) {
           await journal.write(
             state,
@@ -328,10 +329,10 @@ export function createEmojiDirectory(
           );
           throwIfCanceled();
           acknowledge(own);
-          return "confirmed";
+          return matches ? "confirmed" : "superseded";
         }
-        // Keep a newer contradictory observation even across a restart. A
-        // subsequent stale replica page cannot release this attempt.
+        // A stale replica cannot later release an attempt after a newer,
+        // inconclusive own-set observation.
         if (observed !== intent.observed)
           await journal.write(
             state,
@@ -453,17 +454,17 @@ export function createEmojiDirectory(
           } catch (error) {
             // Any error without proven non-delivery leaves an intent to check.
             if (
-              closed ||
-              (dispatched &&
-                !(error instanceof PublishRejected) &&
-                !writer.isNotSent?.(error))
+              dispatched &&
+              (closed ||
+                (!(error instanceof PublishRejected) &&
+                  !writer.isNotSent?.(error)))
             )
               throw new EmojiAddUnconfirmed();
             await journal
               .write(
                 reserved,
                 { floor: state.floor, pending: null },
-                lifetime.signal,
+                dispatched ? lifetime.signal : AbortSignal.timeout(12_000),
               )
               .catch(() => {
                 if (requireRecovery) throw new EmojiAddUnconfirmed();
@@ -499,7 +500,7 @@ export function createEmojiDirectory(
     }
 
     try {
-      if (!journal) return await edit();
+      if (!journal || journal.legacyOnly) return await edit();
       let started = false;
       return await journal
         .lock(signal, () => {

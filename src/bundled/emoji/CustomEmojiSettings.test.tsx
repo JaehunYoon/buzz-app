@@ -617,7 +617,7 @@ it("restores a publication hold from the host and only checks it on explicit req
   expect(saveButton()).toBeEnabled();
 });
 
-it.each(["matching", "renamed", "different receipt"] as const)(
+it.each(["matching", "renamed", "different receipt", "superseded"] as const)(
   "reconciles a lost generated Save reply with a %s draft",
   async (draft) => {
     const user = userEvent.setup();
@@ -642,7 +642,9 @@ it.each(["matching", "renamed", "different receipt"] as const)(
             [
               "emoji",
               name,
-              draft === "different receipt" ? `${origin}/media/other.png` : url,
+              draft === "different receipt" || draft === "superseded"
+                ? `${origin}/media/other.png`
+                : url,
             ],
           ],
         }),
@@ -668,7 +670,7 @@ it.each(["matching", "renamed", "different receipt"] as const)(
       await finishCheck.promise;
       await view.session.emoji.refresh();
       host.update({ status: "ready" });
-      return "confirmed";
+      return draft === "superseded" ? "superseded" : "confirmed";
     });
     await user.click(check);
     try {
@@ -681,7 +683,12 @@ it.each(["matching", "renamed", "different receipt"] as const)(
       finishCheck.resolve();
     }
 
-    await screen.findByText("Added :made:");
+    if (draft === "superseded") {
+      await screen.findByText("A newer emoji edit took precedence.");
+      expect(screen.queryByText("Added :made:")).toBeNull();
+    } else {
+      await screen.findByText("Added :made:");
+    }
     if (draft === "matching") {
       expect(
         screen.getByRole("tab", { name: "My emojis (1)" }),

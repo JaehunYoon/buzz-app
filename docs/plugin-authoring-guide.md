@@ -347,14 +347,31 @@ Use `snapshot()` and `subscribe(listener)` to observe readiness and pending
 changes on the captured session. When the user requests a check, pass the
 displayed unconfirmed edit's `intentId` and an abort signal to
 `check(signal, intentId)`. Check reads the current signed emoji set and never
-replays a publication. A newer matching set may confirm the current outcome
-without establishing delivery of the earlier edit.
+replays a publication. `confirmed` means the current set shows the requested
+state. `superseded` means a strictly newer complete set shows a different state.
+Either resolves this intent and retains the observed set version as a floor.
+When the read returns a newer event, the outcome describes the current
+state and leaves earlier delivery unknown. Keep any draft when an edit is
+superseded. With `unconfirmed` or `unavailable`, continue to offer Check.
+
+The journal can affect ordinary Add, no-replace Add and Remove once a guarded
+edit has run. `emoji_add_unconfirmed` means a pending change must be checked.
+`emoji_add_recovery_unavailable` means Buzz cannot read the journal or prove
+that the current set is at least as new as its last acknowledged edit. Direct
+people to **Custom emoji → Check save** or **Check removal** when a pending
+change is shown. Otherwise wait for the current set and recovery storage to
+become available before offering another edit.
 
 The journal coordinates windows in the same browser profile or app data store.
 It does not coordinate independent devices, other profiles, or older app
-versions that do not read the journal. Complete or check pending changes before
-returning to such a version. Removing that community's local data explicitly
-clears its recovery state.
+versions that do not read the journal. Hosts without the necessary browser
+APIs can still use ordinary edits on a fresh local scope. A device-local
+marker protects known scopes if IndexedDB becomes inaccessible. The marker
+can be missing for a pre-marker journal or after independently clearing
+browser storage. If IndexedDB is also unavailable in those cases, earlier
+journal contents cannot be established. Complete or check pending changes
+before downgrading. Removing that community's local data explicitly clears
+its recovery state when the store is available.
 
 ## Migration writes
 

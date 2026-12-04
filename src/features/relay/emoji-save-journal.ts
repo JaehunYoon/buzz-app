@@ -48,7 +48,7 @@ export type GuardedAddRecovery = Readonly<{
   check(
     signal: AbortSignal,
     expectedIntentId?: string,
-  ): Promise<"confirmed" | "unconfirmed" | "unavailable">;
+  ): Promise<"confirmed" | "superseded" | "unconfirmed" | "unavailable">;
 }>;
 
 function version(value: unknown): value is EmojiSetVersion {
@@ -129,21 +129,54 @@ function openDatabase() {
   });
 }
 
+function hasDatabase() {
+  try {
+    return typeof globalThis.indexedDB !== "undefined";
+  } catch {
+    return true; // Exposed but inaccessible is not proof of absence.
+  }
+}
+
+function hasLocks() {
+  try {
+    return typeof globalThis.navigator?.locks !== "undefined";
+  } catch {
+    return true;
+  }
+}
+const scopeKey = (scope: string) => `${database}:${scope}`;
+
+function knownScope(scope: string) {
+  // Missing IndexedDB is safe for legacy edits only when this scope has no
+  // durable history. If the marker is unreadable, its state is unknown.
+  try {
+    return (
+      typeof window !== "undefined" &&
+      localStorage.getItem(scopeKey(scope)) !== null
+    );
+  } catch {
+    return true;
+  }
+}
+
 /** The reservation and its version check are one durable transaction. */
 async function transact<T>(
   scope: string,
   mode: "readonly" | "readwrite",
   change: (current: unknown, store: IDBObjectStore, strict: boolean) => T,
-  signal?: AbortSignal,
+  { signal, durable = false }: { signal?: AbortSignal; durable?: boolean } = {},
 ) {
   signal?.throwIfAborted();
   const db = await openDatabase();
   try {
     signal?.throwIfAborted();
     return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(storeName, mode, { durability: "strict" });
+      const tx =
+        mode === "readonly" || durable
+          ? db.transaction(storeName, mode, { durability: "strict" })
+          : db.transaction(storeName, mode);
       const strict = tx.durability === "strict";
-      if (mode === "readwrite" && !strict) {
+      if (durable && !strict) {
         tx.abort();
         reject(unavailable());
         return;
@@ -182,15 +215,24 @@ async function transact<T>(
   }
 }
 
-function lock<T>(scope: string, signal: AbortSignal, run: () => Promise<T>) {
-  if (!globalThis.navigator?.locks) return Promise.reject(unavailable());
-  return navigator.locks.request(`${database}:${scope}`, { signal }, run);
+async function lock<T>(
+  scope: string,
+  signal: AbortSignal,
+  run: () => Promise<T>,
+) {
+  if (!hasLocks()) throw unavailable();
+  return navigator.locks.request(scopeKey(scope), { signal }, run);
 }
 
-function notifyOtherWindows(channel: BroadcastChannel | undefined) {
+function notifyOtherWindows(scope: string, channel?: BroadcastChannel) {
   // The payload has no state. All readers reread their own committed row.
   try {
-    channel?.postMessage(null);
+    const sender = channel ?? new BroadcastChannel(scopeKey(scope));
+    try {
+      sender.postMessage(null);
+    } finally {
+      if (!channel) sender.close();
+    }
   } catch {
     // An invalidation failure cannot change the outcome of a committed transaction.
   }
@@ -200,6 +242,9 @@ export function createEmojiSaveJournal(
   scope: string,
   notify: (listener: () => void) => void,
 ) {
+  const databaseAvailable = hasDatabase();
+  const locksAvailable = hasLocks();
+  const legacyOnly = !databaseAvailable || !locksAvailable;
   const listeners = new Set<() => void>();
   let channel: BroadcastChannel | undefined;
   let snapshot: GuardedAddRecoverySnapshot = Object.freeze({
@@ -209,7 +254,8 @@ export function createEmojiSaveJournal(
   let active: EmojiEdit | undefined;
   let generation = 0;
   let durable = false;
-  const canGuard = () => durable && !!channel && !!globalThis.crypto?.subtle;
+  const canGuard = () =>
+    !legacyOnly && durable && !!channel && !!globalThis.crypto?.subtle;
   let closed = false;
 
   function project() {
@@ -239,6 +285,13 @@ export function createEmojiSaveJournal(
     if (closed) return;
     ++generation;
     current = state;
+    if (state?.pending || state?.floor) {
+      try {
+        localStorage.setItem(scopeKey(scope), "1");
+      } catch {
+        // The actual row still protects writes while it is readable.
+      }
+    }
     durable = strict && !!globalThis.crypto?.randomUUID;
     project();
   }
@@ -247,7 +300,7 @@ export function createEmojiSaveJournal(
       scope,
       "readonly",
       (value, _store, strict) => ({ state: row(value), strict }),
-      signal,
+      signal ? { signal } : undefined,
     );
   async function refresh() {
     const observed = ++generation;
@@ -258,11 +311,11 @@ export function createEmojiSaveJournal(
       if (observed === generation && !current?.pending) adopt(undefined);
     }
   }
-  if (typeof indexedDB === "undefined" || !globalThis.navigator?.locks) {
+  if (legacyOnly) {
     project();
   } else {
     try {
-      channel = new BroadcastChannel(`${database}:${scope}`);
+      channel = new BroadcastChannel(scopeKey(scope));
       channel.onmessage = () => void refresh();
     } catch {
       // The lock still lets legacy edits inspect the journal safely.
@@ -271,6 +324,7 @@ export function createEmojiSaveJournal(
   }
 
   return {
+    legacyOnly,
     snapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -280,6 +334,10 @@ export function createEmojiSaveJournal(
     },
     async read(signal: AbortSignal) {
       if (closed) throw unavailable();
+      if (!databaseAvailable) {
+        if (knownScope(scope)) throw unavailable();
+        return { state: empty, canGuard: false };
+      }
       const { state, strict } = await read(signal);
       adopt(state, strict);
       return { state, canGuard: canGuard() };
@@ -290,14 +348,17 @@ export function createEmojiSaveJournal(
         "readwrite",
         (actual, store) => {
           if (row(actual).revision !== expected.revision) throw unavailable();
+          // Record potential history before a reservation can commit. This
+          // only participates in fallback if IndexedDB does not exist.
+          if (values.pending) localStorage.setItem(scopeKey(scope), "1");
           const state = { ...values, revision: crypto.randomUUID() };
           store.put(state, scope);
           return state;
         },
-        signal,
+        { signal, durable: true },
       );
       adopt(next, true);
-      notifyOtherWindows(channel);
+      notifyOtherWindows(scope, channel);
       return next;
     },
     lock: <T>(signal: AbortSignal, run: () => Promise<T>) =>
@@ -320,23 +381,27 @@ export function createEmojiSaveJournal(
 }
 
 export async function purgeEmojiSaveJournal(scope: string) {
-  if (typeof indexedDB === "undefined") return;
+  if (!hasDatabase()) {
+    if (knownScope(scope)) throw unavailable();
+    return;
+  }
   const signal = AbortSignal.timeout(12_000);
-  await lock(scope, signal, async () => {
+  const purge = async () => {
     await transact(
       scope,
       "readwrite",
       (_current, store) => {
         store.delete(scope);
       },
-      signal,
+      { signal },
     );
-    if (typeof BroadcastChannel !== "function") return;
-    const channel = new BroadcastChannel(`${database}:${scope}`);
     try {
-      notifyOtherWindows(channel);
-    } finally {
-      channel.close();
+      localStorage.removeItem(scopeKey(scope));
+    } catch {
+      // An unreadable marker stays conservative if the database goes away.
     }
-  });
+    notifyOtherWindows(scope);
+  };
+  if (hasLocks()) await lock(scope, signal, purge);
+  else await purge();
 }
