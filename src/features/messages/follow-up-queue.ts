@@ -2009,23 +2009,44 @@ function createQueue(session: RelaySession) {
         void storage
           .lockChat(channelId, async () => {
             const marker = storage.handoff(channelId);
-            if (
-              marker?.message &&
-              marker.message in turns &&
-              marker.recipients.includes(agent)
-            ) {
-              const recipients = marker.recipients.filter(
+            if (!marker) return;
+            const abandoned = (earlier: FollowUpHandoff) =>
+              !!earlier.message &&
+              earlier.message in turns &&
+              earlier.recipients.includes(agent);
+            // A newer build's marker may carry the abandoned request as an
+            // earlier hand-off a Send now went past; it settles the same way.
+            const carried = (marker.after ?? []).flatMap((earlier) => {
+              if (!abandoned(earlier)) return [earlier];
+              const recipients = earlier.recipients.filter(
                 (recipient) => recipient !== agent,
               );
-              if (recipients.length)
-                storage.claim(channelId, { ...marker, recipients });
-              // Earlier hand-offs a Send now went past still hold later rows:
-              // the abandoned one settles, as a finished one does, and they
-              // stay.
-              else if (marker.after?.length)
-                storage.claim(channelId, { ...marker, complete: true });
-              else storage.retire(channelId);
+              return recipients.length ? [{ ...earlier, recipients }] : [];
+            });
+            const dropped = carried.length !== (marker.after?.length ?? 0);
+            const trimmed =
+              dropped ||
+              carried.some(
+                (earlier, index) => earlier !== marker.after?.[index],
+              );
+            if (!abandoned(marker) && !trimmed) return;
+            const { after: _, ...rest } = marker;
+            const after = carried.length ? { after: carried } : {};
+            if (!abandoned(marker)) {
+              storage.claim(channelId, { ...rest, ...after });
+              return;
             }
+            const recipients = marker.recipients.filter(
+              (recipient) => recipient !== agent,
+            );
+            if (recipients.length)
+              storage.claim(channelId, { ...rest, recipients, ...after });
+            // Earlier hand-offs a Send now went past still hold later rows:
+            // the abandoned one settles, as a finished one does, and they
+            // stay.
+            else if (carried.length)
+              storage.claim(channelId, { ...rest, ...after, complete: true });
+            else storage.retire(channelId);
           })
           .catch((error) => {
             storageError =

@@ -6124,6 +6124,36 @@ describe("with both release switches off", () => {
     next.work(earlier, "done");
     await vi.waitFor(() => expect(next.send).toHaveBeenCalledOnce());
   });
+
+  it("releases later rows once the runner abandons an earlier handoff a newer build's marker carries", async () => {
+    const latest = "e".repeat(64);
+    const earlier = "f".repeat(64);
+    const storage = followUpStorage(scope);
+    storage.claim("chat", {
+      id: "latest",
+      message: latest,
+      recipients: [agent],
+      complete: true,
+      after: [
+        {
+          id: "earlier",
+          message: earlier,
+          owner: await storage.owner(),
+          recipients: [agent],
+        },
+      ],
+    });
+    const recovering = fixture();
+    recovering.queue.pauseAfter(agent, { [earlier]: "chat" });
+    await storage.lockChat("chat", async () => {});
+    // The abandoned request no longer rides along in the marker.
+    expect(storage.handoff("chat")?.after).toBeUndefined();
+    const next = fixture();
+    next.enqueue();
+    await admitted();
+    next.finish();
+    await vi.waitFor(() => expect(next.send).toHaveBeenCalledOnce());
+  });
 });
 
 describe("release review of saved delivery decisions", () => {
