@@ -118,6 +118,39 @@ export function withKeptLock<T>(
   return locks.request(`buzz-solo-ask:${scope}:${draftKey}`, run);
 }
 
+/** Runs `run` under the same lock as `withKeptLock`, for a question still
+ * pending in the window that asked it: its send claim and another window's Put
+ * back or Discard take it in turn, so the question is either sent or taken
+ * back, never both. Where Web Locks don't exist it runs `run` as before. */
+export function exclusiveKept<T>(
+  scope: string,
+  draftKey: string,
+  run: () => T,
+): Promise<T> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks) return Promise.resolve().then(run);
+  return locks.request(`buzz-solo-ask:${scope}:${draftKey}`, async () => run());
+}
+
+/** Holds the lock `exclusiveKept` takes until the returned function is called:
+ * for a queued question, from the start of a release attempt until it ends, so
+ * the queue's synchronous publish claims it under the lock. Resolves at once,
+ * holding nothing, where Web Locks don't exist. */
+export function holdKept(scope: string, draftKey: string): Promise<() => void> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks) return Promise.resolve(() => {});
+  return new Promise((granted, failed) => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    locks
+      .request(`buzz-solo-ask:${scope}:${draftKey}`, () => {
+        granted(release);
+        return held;
+      })
+      .catch(failed);
+  });
+}
+
 /** The Outbox entry `eventId`, from this window's own operations or, failing
  * that, the shared saved journal (`mine` is false: another window owns it).
  * Undefined when the Outbox holds none. Throws when that can't be told. */

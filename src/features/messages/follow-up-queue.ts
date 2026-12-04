@@ -36,6 +36,8 @@ type Entry = {
   sending?: boolean;
   ready?(): boolean;
   beforeRelease?(): Promise<void>;
+  /** Ends every release attempt that called `beforeRelease`, sent or not. */
+  afterRelease?(): void;
   beforePublish?(): void;
   onSend?(id: string): void;
   /** The entry left the queue without being sent: the user removed it, or its
@@ -706,6 +708,7 @@ function createQueue(session: RelaySession) {
             : item,
         );
     } finally {
+      entry.afterRelease?.();
       validating.delete(entry.id);
       publishing.delete(entry.id);
       if (!awaitingChoices) requested.delete(entry.id);

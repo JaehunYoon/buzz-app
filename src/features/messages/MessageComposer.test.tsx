@@ -6939,6 +6939,45 @@ describe("a Solo question the relay refused to start a chat for", () => {
     expect(localStorage.getItem(keptKey(w))).toBeNull();
   });
 
+  it("puts a pending question back only once the window handing it on lets go of the lock, and not at all if that window took it to send", async () => {
+    const restore = installWebLocks();
+    try {
+      const relay = refusing();
+      const w = await mountViewingOnlyHoney({ publish: relay.publish });
+      await w.ask("first question");
+      await waitFor(() => expect(w.h.input()).toHaveValue(""));
+      asFromAnotherPage(keptKey(w));
+      w.h.remount();
+      const putBack = await screen.findByRole("button", {
+        name: "Put back in draft",
+      });
+      // The window handing it on is taking it out to send, under the lock.
+      let free!: () => void;
+      const held = new Promise<void>((resolve) => (free = resolve));
+      const lock = navigator.locks.request(
+        `buzz-solo-ask:${w.h.scope}:draft:channel`,
+        () => held,
+      );
+      fireEvent.click(putBack);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      // Waiting on the lock: nothing was put back yet.
+      expect(w.h.input()).toHaveValue("");
+      expect(localStorage.getItem(keptKey(w))).toContain("first question");
+      // It took the question, then let go.
+      localStorage.removeItem(keptKey(w));
+      free();
+      await lock;
+      expect(
+        await screen.findByText(/sent already, or taken back/),
+      ).toBeVisible();
+      expect(w.h.input()).toHaveValue("");
+    } finally {
+      restore();
+    }
+  });
+
   it("doesn't send a question that another window put back in its draft while the chat was starting", async () => {
     const start = deferred<void>();
     const w = await mountViewingOnlyHoney({

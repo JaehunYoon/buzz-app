@@ -254,6 +254,8 @@ import {
   settleTransfers,
   soloGates,
   withKeptLock,
+  exclusiveKept,
+  holdKept,
 } from "./solo-ask-held";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import { ownerChecks } from "./owner-checks";
@@ -3560,13 +3562,22 @@ function Composer({
     take: (current: KeptQuestion) => void,
   ) {
     if (!item.held) {
-      // The window handing a pending question on may have taken it to send,
-      // or another window taken it back, before this list heard: read again.
-      const current = keptAt(scope, draftKey).find(
-        (entry) => entry.id === item.id,
+      // The window handing a pending question on may be taking it to send:
+      // its claim holds the same lock, so the list is read again once it is
+      // done, and only one of the two has the question.
+      void exclusiveKept(scope, draftKey, () => {
+        const current = keptAt(scope, draftKey).find(
+          (entry) => entry.id === item.id,
+        );
+        if (!current) setError(QUESTION_GONE);
+        else take(current);
+      }).catch((error: unknown) =>
+        setError(
+          error instanceof Error
+            ? error.message
+            : "Couldn’t take this question back.",
+        ),
       );
-      if (!current) setError(QUESTION_GONE);
-      else take(current);
       return;
     }
     void withKeptLock(scope, draftKey, async () => {
@@ -4678,9 +4689,13 @@ function Composer({
                   pendingIn.set(pendingId, relaySession);
                   return true;
                 },
+                exclusive: <T,>(run: () => T) =>
+                  exclusiveKept(scope, draftKey, run),
                 claim() {
                   // Out of the list in the same write that finds it there:
-                  // gone, it was put back in a draft or discarded first.
+                  // gone, it was put back in a draft or discarded first. Run
+                  // under the draft's kept-question lock (`exclusive`, or the
+                  // queue's release attempt), which Put back and Discard take.
                   let present = false;
                   settled();
                   claimedHere = keepQuestions(scope, draftKey, (kept) => {
@@ -4707,86 +4722,105 @@ function Composer({
                 },
               };
               let asked!: ReturnType<typeof askInSolo>;
+              // A question for a chat that exists may be claimed and sent
+              // before askInSolo returns: under the lock another window's Put
+              // back takes, so that window can't also put it back.
+              let unlockKept: (() => void) | undefined;
               try {
-                asked = askInSolo(
-                  relaySession,
-                  {
-                    agent: {
-                      pubkey: agent.pubkey,
-                      name: agent.name,
-                      own: agent.own,
+                asked = await custody.exclusive(() =>
+                  askInSolo(
+                    relaySession,
+                    {
+                      agent: {
+                        pubkey: agent.pubkey,
+                        name: agent.name,
+                        own: agent.own,
+                      },
+                      question: content,
+                      channelId,
+                      channelName: here.name,
+                      ...(threadRootId ? { threadRootId } : {}),
+                      ...(replyParentId ? { replyParentId } : {}),
+                      ...(tokens.length ? { tokens } : {}),
+                      // The model and effort chosen for this agent go with it.
+                      ...(capturedRunPicks[agent.pubkey]
+                        ? { pick: capturedRunPicks[agent.pubkey] }
+                        : {}),
                     },
-                    question: content,
-                    channelId,
-                    channelName: here.name,
-                    ...(threadRootId ? { threadRootId } : {}),
-                    ...(replyParentId ? { replyParentId } : {}),
-                    ...(tokens.length ? { tokens } : {}),
-                    // The model and effort chosen for this agent go with it.
-                    ...(capturedRunPicks[agent.pubkey]
-                      ? { pick: capturedRunPicks[agent.pubkey] }
-                      : {}),
-                  },
-                  soloGates(sendGates, relaySession, extensions?.pluginName),
-                  // A chat an earlier ask started is an own Solo chat with the
-                  // agent: with the Queue preference on, a question for it waits
-                  // behind an agent still working there and follow-ups queued
-                  // earlier, as any send to that chat does.
-                  followUpBehaviorPreference() === "queue"
-                    ? (message, onSend, onRemove) => {
-                        const send = followUpMessage(relaySession, message);
-                        return followUpQueue(relaySession).submit(
-                          // No `message`: a saved follow-up is read, and sent, by
-                          // an older Buzz with no check that its chat is still
-                          // private, so a queued ask is never saved as one. It
-                          // still queues like one across windows (`memoryOnly`):
-                          // same chat lock, predecessor check and handoff marker.
-                          {
-                            ...message,
-                            memoryOnly: true,
-                            beforeRelease: send.beforeRelease,
-                            ready: send.ready,
-                            // Taken out of keeping as it is published, and only if
-                            // it is still there: put back in a draft, or
-                            // discarded, from another window, it is not sent.
-                            publish: (recovery) => {
-                              if (!custody.claim())
-                                throw new SendCancelled(
-                                  "This question was put back in a draft or discarded, so it wasn’t sent.",
-                                );
-                              try {
-                                return send.publish(recovery);
-                              } catch (error) {
-                                // Not sent: kept again, until it is.
-                                claimedHere = false;
-                                keepQuestions(scope, draftKey, (kept) => [
-                                  ...kept.filter(
-                                    (item) => item.id !== pendingId,
-                                  ),
-                                  pending,
-                                ]);
-                                throw error;
-                              }
+                    soloGates(sendGates, relaySession, extensions?.pluginName),
+                    // A chat an earlier ask started is an own Solo chat with the
+                    // agent: with the Queue preference on, a question for it waits
+                    // behind an agent still working there and follow-ups queued
+                    // earlier, as any send to that chat does.
+                    followUpBehaviorPreference() === "queue"
+                      ? (message, onSend, onRemove) => {
+                          const send = followUpMessage(relaySession, message);
+                          return followUpQueue(relaySession).submit(
+                            // No `message`: a saved follow-up is read, and sent, by
+                            // an older Buzz with no check that its chat is still
+                            // private, so a queued ask is never saved as one. It
+                            // still queues like one across windows (`memoryOnly`):
+                            // same chat lock, predecessor check and handoff marker.
+                            {
+                              ...message,
+                              memoryOnly: true,
+                              // Each release attempt holds the draft's
+                              // kept-question lock from its last check until it
+                              // ends, so its claim below and another window's
+                              // Put back or Discard never both take the question.
+                              beforeRelease: async () => {
+                                await send.beforeRelease();
+                                unlockKept?.();
+                                unlockKept = undefined;
+                                unlockKept = await holdKept(scope, draftKey);
+                              },
+                              afterRelease: () => {
+                                unlockKept?.();
+                                unlockKept = undefined;
+                              },
+                              ready: send.ready,
+                              // Taken out of keeping as it is published, and only if
+                              // it is still there: put back in a draft, or
+                              // discarded, from another window, it is not sent.
+                              publish: (recovery) => {
+                                if (!custody.claim())
+                                  throw new SendCancelled(
+                                    "This question was put back in a draft or discarded, so it wasn’t sent.",
+                                  );
+                                try {
+                                  return send.publish(recovery);
+                                } catch (error) {
+                                  // Not sent: kept again, until it is.
+                                  claimedHere = false;
+                                  keepQuestions(scope, draftKey, (kept) => [
+                                    ...kept.filter(
+                                      (item) => item.id !== pendingId,
+                                    ),
+                                    pending,
+                                  ]);
+                                  throw error;
+                                }
+                              },
+                              onSend,
+                              // Removed from the queue by the user, the question is
+                              // discarded: its kept copy goes too, so it isn't left
+                              // to reappear as a question that wasn't sent. One the
+                              // queue loses with its chat is given back instead.
+                              onRemove: (why) => {
+                                if (why === "removed") releasePending();
+                                onRemove(why);
+                              },
                             },
-                            onSend,
-                            // Removed from the queue by the user, the question is
-                            // discarded: its kept copy goes too, so it isn't left
-                            // to reappear as a question that wasn't sent. One the
-                            // queue loses with its chat is given back instead.
-                            onRemove: (why) => {
-                              if (why === "removed") releasePending();
-                              onRemove(why);
-                            },
-                          },
-                          // The roster that chose this chat was just read; the queue
-                          // checks it again if the question has to wait.
-                          true,
-                        );
-                      }
-                    : undefined,
-                  custody,
-                  // Only the chat that was just read, or a new one.
-                  destination ?? null,
+                            // The roster that chose this chat was just read; the queue
+                            // checks it again if the question has to wait.
+                            true,
+                          );
+                        }
+                      : undefined,
+                    custody,
+                    // Only the chat that was just read, or a new one.
+                    destination ?? null,
+                  ),
                 );
               } catch (error) {
                 releasePending();

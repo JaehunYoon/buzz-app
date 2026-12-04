@@ -307,7 +307,7 @@ function create(event: RelayEvent) {
     }),
   );
 }
-if (shared) {
+if (shared && !params.has("new-solo-review")) {
   // The chat an earlier ask from #launch made, as the relay holds it.
   create(
     signed(viewer, {
@@ -430,6 +430,11 @@ const owner = createRelaySession(
           return;
         }
         if (event.kind === 9007) {
+          if (params.has("new-solo-review")) {
+            await new Promise<void>((resolve) => {
+              Object.assign(window, { confirmReviewChat: resolve });
+            });
+          }
           if (refuseCreate) {
             await refusal;
             throw new PublishRejected("Solo chats are off in this community.");
@@ -539,6 +544,19 @@ if (chips) {
   );
 }
 live?.state({ status: "connected", routes: [] });
+// The agent typing in the Solo chat an earlier ask made: a question queued for
+// it (the Queue preference) waits until the typing lapses.
+Object.assign(window, {
+  agentTyping: () =>
+    live?.receive([
+      signed(agent, {
+        kind: 20002,
+        content: "",
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [["h", soloChat]],
+      }),
+    ]),
+});
 // Someone else's agent is never the viewer's Bestie.
 if (!other && !forged) setDefaultAgent(owner.session.scope, agent.pubkey);
 const snapshot = {

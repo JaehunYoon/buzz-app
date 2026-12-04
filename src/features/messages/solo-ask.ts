@@ -530,6 +530,9 @@ export type QuestionCustody = {
    * failed): send nothing, and the question stays kept, where it can be
    * copied or put back. */
   claim(): boolean;
+  /** Runs `run` exclusively with another window's Put back or Discard of this
+   * question, as `claim` must run when nothing else holds that exclusion. */
+  exclusive?<T>(run: () => T): Promise<T>;
   /** Marks the kept question as taken by a plugin's send gate, saving it
    * durably with everything needed to send it, before that plugin is told
    * of it, and returns what was saved, handle included. Throws
@@ -812,29 +815,49 @@ export function askInSolo(
       // other window, or a restart, can still take the question back. With
       // gates to ask, the question stays kept while they are, marked as held
       // by the one that takes it, and is taken out once none does.
-      const takeOut = () => {
-        if (!custody) return;
+      const claimOrThrow = (claim: () => boolean) => {
         let claimed: boolean;
         try {
-          claimed = custody.claim();
+          claimed = claim();
         } catch (error) {
           // Not released: nothing is sent, and it is still kept.
           throw new QuestionNotSent(
             error instanceof Error
               ? error.message
-              : "The question wasn’t sent.",
+              : "Couldn’t take this question to send.",
           );
         }
         if (!claimed) throw new QuestionTakenBack();
       };
-      if (!gates.length) takeOut();
+      // Exclusive with another window's Put back or Discard where the
+      // composer can say so: one of the two has the question. Without that,
+      // the claim runs at once, as before.
+      const takeOut = (): void | Promise<void> => {
+        if (!custody) return;
+        const { exclusive } = custody;
+        if (!exclusive) return claimOrThrow(() => custody.claim());
+        return exclusive(() => custody.claim()).then(
+          (claimed) => claimOrThrow(() => claimed),
+          (error: unknown) =>
+            claimOrThrow(() => {
+              throw error;
+            }),
+        );
+      };
+      if (!gates.length) {
+        const taking = takeOut();
+        if (taking) await taking;
+      }
       try {
         const answer = consult();
         // A gate that keeps the question owns what becomes of it: it is kept
         // here, held for that plugin, which releases it into the confirmed
         // chat.
         if (answer === true) return { status: "held" };
-        if (gates.length) takeOut();
+        if (gates.length) {
+          const taking = takeOut();
+          if (taking) await taking;
+        }
         if (answer) throw new Error(answer.refuse);
         return await follow(sendNow())();
       } catch (error) {
