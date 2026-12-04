@@ -1564,7 +1564,7 @@ function InventoryCard({
           detail={
             removing ? (
               <span role="status" className="text-secondary">
-                {leavingHere ? "Removing…" : "Deleting…"}
+                {agent.removalAction === "delete" ? "Deleting…" : "Removing…"}
               </span>
             ) : removeFailed ? undefined : automatic ? (
               <span className="text-primary">{modelLabel} (Automatic)</span>

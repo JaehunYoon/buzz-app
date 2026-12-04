@@ -2889,8 +2889,8 @@ export class AgentsService extends Service implements Agents {
     | undefined;
   /** Whether this launch has said that a check didn't answer. */
   private harnessUnsureLogged = false;
-  /** Each Remove from a community running, by key, as `deleting`. */
-  private leaving = new Map<AgentKey, Promise<void>>();
+  /** Each community Remove excludes other removals of the same agent. */
+  private leaving = new Map<string, { key: AgentKey; work: Promise<void> }>();
   private unfinished: readonly Unfinished[];
   /** The viewer's agent records in each community, by origin, as last read
    * from its live session and written since. */
@@ -7756,18 +7756,19 @@ export class AgentsService extends Service implements Agents {
     return this.retypePlan(identity, kinds.get(identity.type), kind).preview;
   }
 
-  private isRemoving(key: AgentKey, pubkey: string) {
-    return this.deleting.has(pubkey) || this.leaving.has(key);
+  private isRemoving(pubkey: string) {
+    return this.deleting.has(pubkey) || this.leaving.has(pubkey);
   }
   private removalActionOf(key: AgentKey, pubkey: string) {
     if (this.deleting.has(pubkey)) return "delete";
-    if (this.leaving.has(key)) return "leave";
+    const leaving = this.leaving.get(pubkey);
+    if (leaving) return leaving.key === key ? "leave" : undefined;
     if (this.deleteErrors.has(pubkey)) return "delete";
     if (this.leaveErrors.has(key)) return "leave";
     return undefined;
   }
   private removeErrorOf(key: AgentKey, pubkey: string) {
-    if (this.isRemoving(key, pubkey)) return undefined;
+    if (this.isRemoving(pubkey)) return undefined;
     return this.deleteErrors.get(pubkey) ?? this.leaveErrors.get(key);
   }
 
@@ -7785,6 +7786,8 @@ export class AgentsService extends Service implements Agents {
       throw new Error("Delete it on the device that runs it");
     const running = this.deleting.get(pubkey);
     if (running) return running;
+    if (this.leaving.has(pubkey))
+      throw new Error("Wait for the agent's current removal to finish.");
     this.deleteErrors.delete(pubkey);
     for (const row of this.liveRows(pubkey)) this.leaveErrors.delete(row.key);
     const work = (local ? this.removeLocal(pubkey) : this.removeHosted(pubkey))
@@ -8123,8 +8126,13 @@ export class AgentsService extends Service implements Agents {
     }
   }
   leave(key: AgentKey): Promise<void> {
-    const running = this.leaving.get(key);
-    if (running) return running;
+    const pubkey = pubkeyOf(key);
+    const running = this.leaving.get(pubkey);
+    if (running?.key === key) return running.work;
+    if (running || this.deleting.has(pubkey))
+      return Promise.reject(
+        new Error("Wait for the agent's current removal to finish."),
+      );
     this.leaveErrors.delete(key);
     const work = this.leaveHere(key)
       .catch((error: unknown) => {
@@ -8135,11 +8143,11 @@ export class AgentsService extends Service implements Agents {
         throw error;
       })
       .finally(() => {
-        this.leaving.delete(key);
+        this.leaving.delete(pubkey);
         this.update();
         this.notify();
       });
-    this.leaving.set(key, work);
+    this.leaving.set(pubkey, { key, work });
     this.update();
     this.notify();
     return work;
@@ -9000,7 +9008,7 @@ export class AgentsService extends Service implements Agents {
       | "protectionRevision"
     >,
   ): Agent {
-    const removing = this.isRemoving(fields.pubkey, fields.pubkey);
+    const removing = this.isRemoving(fields.pubkey);
     const removalAction = this.removalActionOf(fields.pubkey, fields.pubkey);
     const removeError = this.removeErrorOf(fields.pubkey, fields.pubkey);
     const origin = originOf(fields.relay);
@@ -9320,7 +9328,7 @@ export class AgentsService extends Service implements Agents {
       ...(editor?.problem && { configProblem: editor.problem }),
       ...(this.archiveUnchecked(identity.key) && { archiveUnchecked: true }),
       ...(identity.deleting && { deleting: true }),
-      ...(this.isRemoving(identity.key, identity.pubkey) && {
+      ...(this.isRemoving(identity.pubkey) && {
         removing: true,
       }),
       ...(removalAction && { removalAction }),
@@ -9989,9 +9997,7 @@ export class AgentsService extends Service implements Agents {
           prior.archiveUnchecked === this.archiveUnchecked(identity.key) &&
           prior.deleting === identity.deleting &&
           prior.removing ===
-            (this.isRemoving(identity.key, identity.pubkey)
-              ? true
-              : undefined) &&
+            (this.isRemoving(identity.pubkey) ? true : undefined) &&
           prior.removalAction ===
             this.removalActionOf(identity.key, identity.pubkey) &&
           prior.removeError ===

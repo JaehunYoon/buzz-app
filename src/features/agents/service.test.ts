@@ -7526,6 +7526,89 @@ describe("an agent in several communities", () => {
     expect(forgetDefaultAgent).toHaveBeenCalledWith(bot);
   });
 
+  it("keeps Delete as the retry action when it fails before stopping an agent in several communities", async () => {
+    const { service, native } = await joined();
+    native.beginDelete.mockRejectedValueOnce(new Error("Disk is full"));
+    await expect(service.remove(away)).rejects.toThrow(/disk is full/i);
+    expect(service.find(bot)).toMatchObject({
+      key: away,
+      removalAction: "delete",
+      removeError: expect.any(String),
+    });
+    expect(service.memberships(bot).some(({ deleting }) => deleting)).toBe(
+      false,
+    );
+  });
+
+  it("keeps a failed home-community Remove on that membership", async () => {
+    const { service, select, second } = await joined();
+    select("https://relay.example.test");
+    leaveChannels.mockRejectedValueOnce(new Error("offline"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(service.leave(bot)).rejects.toThrow();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(service.find(bot)).toMatchObject({
+      key: bot,
+      removalAction: "leave",
+      removeError: expect.any(String),
+    });
+    select(second.origin);
+    await vi.waitFor(() => expect(service.find(bot)?.key).toBe(away));
+    expect(service.find(bot)?.removeError).toBeUndefined();
+    expect(service.find(bot)?.removalAction).toBeUndefined();
+  });
+
+  it("keeps a community Remove and an all-community Delete from overlapping", async () => {
+    const { service, select } = await joined();
+    const leaveReceipt = deferred<void>();
+    leaveChannels.mockImplementationOnce(() => leaveReceipt.promise);
+    const leaving = service.leave(away);
+    let duplicate: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() =>
+        expect(
+          service.memberships(bot).find(({ key }) => key === away),
+        ).toMatchObject({ deleting: true }),
+      );
+      select("https://relay.example.test");
+      await vi.waitFor(() =>
+        expect(service.find(bot)).toMatchObject({ key: bot, removing: true }),
+      );
+      duplicate = service.leave(away);
+      await expect(service.leave(bot)).rejects.toThrow(/wait for/i);
+      await expect(service.remove(bot)).rejects.toThrow(/wait for/i);
+      expect(
+        service.memberships(bot).find(({ key }) => key === bot)?.deleting,
+      ).toBeUndefined();
+    } finally {
+      leaveReceipt.resolve();
+      await Promise.all([leaving, duplicate]);
+    }
+
+    select("https://other.example.test");
+    const rejoined = await service.join(bot);
+    const deleteReceipt = deferred<void>();
+    leaveChannels.mockImplementationOnce(() => deleteReceipt.promise);
+    const deleting = service.remove(bot);
+    try {
+      await vi.waitFor(() =>
+        expect(service.memberships(bot).every(({ deleting }) => deleting)).toBe(
+          true,
+        ),
+      );
+      await expect(service.leave(rejoined.agent.key)).rejects.toThrow(
+        /wait for/i,
+      );
+    } finally {
+      deleteReceipt.resolve();
+      await deleting;
+    }
+    expect(service.memberships(bot)).toEqual([]);
+  });
+
   it("lets one copy of the app at a time take it out of a community", async () => {
     const identities: AgentIdentity[] = [];
     const { service } = await joined({ identities });

@@ -379,7 +379,7 @@ it("a cancelled removal signs and publishes nothing", async () => {
   expect(fixture.signedBy).toEqual([]);
 });
 
-it("uses agent self-removal for channels the owner cannot remove from and clears stale failed outbox entries", async () => {
+it("confirms an agent departure whose receipt was lost before retrying an owner removal", async () => {
   const publicChannel = `${"c".repeat(8)}-channel`;
   const { fixture, instance } = setup(viewer, {
     // Viewer is not a member of this channel, so owner-signed 9001 would be refused.
@@ -409,6 +409,9 @@ it("uses agent self-removal for channels the owner cannot remove from and clears
       selfRemoved.push(channelId);
       fixture.channels[channelId] = (fixture.channels[channelId] ?? []).filter(
         (key) => key !== agent.pubkey,
+      );
+      throw new Error(
+        `Agent event ${"1".repeat(64)} unconfirmed; it may or may not have been accepted`,
       );
     },
   );

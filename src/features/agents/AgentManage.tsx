@@ -58,6 +58,8 @@ export function AgentDelete({
   // Forgot where it couldn't reach, so Delete is what is left to press.
   const [forgot, setForgot] = useState(false);
   const removing = Boolean(agent.removing) || localRemoving;
+  const deleting =
+    localRemoving || (agent.removing && agent.removalAction === "delete");
   const visibleError = removing
     ? ""
     : error ||
@@ -126,14 +128,12 @@ export function AgentDelete({
           <Button
             size="compact"
             variant="ghost"
-            loading={removing && agent.removalAction !== "leave"}
+            loading={Boolean(deleting)}
             disabled={busy || removing}
             onClick={() => setConfirming(true)}
           >
             <TrashIcon size={14} aria-hidden="true" />{" "}
-            {removing && agent.removalAction !== "leave"
-              ? "Deleting…"
-              : "Delete agent"}
+            {deleting ? "Deleting…" : "Delete agent"}
           </Button>
           {visibleError ? (
             <p role="alert" className="m-0 text-body-sm text-danger">

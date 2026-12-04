@@ -5,6 +5,7 @@ import {
   UnattestedProfile,
 } from "../relay/identity-archives";
 import type { RelaySession } from "../relay/session";
+import { unconfirmedAgentEvent } from "./native";
 
 type RemovalSession = Pick<
   RelaySession,
@@ -301,6 +302,21 @@ export async function removeAgentFromChannels(
       ),
     );
     signal.throwIfAborted();
+    const uncertain = [...selfErrors.keys()].filter((id) =>
+      unconfirmedAgentEvent(selfErrors.get(id)),
+    );
+    if (uncertain.length) {
+      const remaining = await session.channelWrites
+        .listedChannels(uncertain, pubkey, signal)
+        .catch(() => {
+          signal.throwIfAborted();
+          return uncertain;
+        });
+      const stillListed = new Set(remaining);
+      const confirmed = uncertain.filter((id) => !stillListed.has(id));
+      for (const id of confirmed) removed.add(id);
+      await dismissStaleOutbox(confirmed);
+    }
     ownerPending = pending.filter((id) => !removed.has(id));
     if (!ownerPending.length) {
       await confirmRemoved();
