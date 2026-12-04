@@ -214,6 +214,7 @@ export function useConversationTabs({
   onCloseTabs,
   openInView,
   inlinePanelKey,
+  closeInlinePanel,
 }: {
   state: ReturnType<typeof useChannelTabState>;
   relay: RelayData;
@@ -248,6 +249,7 @@ export function useConversationTabs({
       ) => boolean)
     | undefined;
   inlinePanelKey?: string | undefined;
+  closeInlinePanel?: () => void;
   fallbackFocus?: RefObject<HTMLElement | null>;
   eligible?(entry: PanelOpening): boolean;
   threadId?: string | undefined;
@@ -600,6 +602,14 @@ export function useConversationTabs({
       },
       toggle: (panel, context, target) => {
         if (!currentVisit()) return;
+        if (
+          context.channelId === current?.id &&
+          inlinePanelKey === panel.key &&
+          closeInlinePanel
+        ) {
+          closeInlinePanel();
+          return;
+        }
         const entry = channelTab(panel, context.channelId);
         if (entry && tabState.paneOpen && selectedTab === tabId(entry)) {
           closeTab(entry);

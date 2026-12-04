@@ -247,6 +247,9 @@ export function CanvasEditor({
       viewRevision(scope, key) === null &&
       writeView(scope, key, { content: draft, base });
     const stored = viewRevision(scope, key);
+    const storedDraft = readView<Draft | null>(scope, key, null);
+    const ownsStoredDraft =
+      storedDraft?.content === draft && storedDraft.base === base;
     setBusy(true);
     setError("");
     try {
@@ -256,7 +259,7 @@ export function CanvasEditor({
           })
         : await canvas.save(channelId, draft, base ?? undefined);
       // Retire the saved draft even if this editor has closed since.
-      retire(stored);
+      if (!revision || ownsStoredDraft) retire(stored);
       if (generation === operation.current) {
         setHead(event);
         setBase(event.id);
@@ -274,13 +277,15 @@ export function CanvasEditor({
       if (generation === operation.current) {
         const message =
           reason instanceof Error ? reason.message : String(reason);
-        if (revision) setRestoreError(message);
-        else setError(message);
+        if (revision) {
+          setRestoreError(message);
+          await load();
+        } else setError(message);
       }
     } finally {
       // Save is enabled only on the loaded head, so a dirty snapshot holds text
       // typed here. A failed write keeps it as the draft.
-      if (snapshot && !dirty) retire(stored);
+      if (snapshot && !(revision ? edited : dirty)) retire(stored);
       if (generation === operation.current) setBusy(false);
     }
   };
@@ -465,7 +470,10 @@ export function CanvasEditor({
                 size="sm"
                 variant="ghost"
                 disabled={busy}
-                onClick={() => setHistory(undefined)}
+                onClick={(event) => {
+                  handoff.current = event.currentTarget;
+                  setHistory(undefined);
+                }}
               >
                 Back to Canvas
               </Button>
