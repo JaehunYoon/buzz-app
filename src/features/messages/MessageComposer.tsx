@@ -3500,6 +3500,25 @@ function Composer({
     );
   const UNSAVED_TAKE_BACK =
     "Couldn’t update this device’s saved copy of the question, so it wasn’t taken back. It still waits for its plugin, shown below.";
+  const UNSAVED_PUT_BACK =
+    "Couldn’t update this device’s saved copy of the question, so it wasn’t put back. It stays kept below.";
+  const QUESTION_GONE =
+    "This question was sent already, or taken back, so it can’t be put back.";
+  /** Takes a question out of the list for real, in the same write that finds
+   * it there: "gone" when another window sent it or took it back first. */
+  const takeOutQuestion = (id: string) => {
+    let present = false;
+    const saved = keepQuestions(
+      scope,
+      draftKey,
+      (kept) => {
+        present = kept.some((item) => item.id === id);
+        return kept.filter((item) => item.id !== id);
+      },
+      { durable: true },
+    );
+    return !present ? "gone" : saved ? "taken" : "unsaved";
+  };
   // The outbox entries the kept questions may name, to show their delivery.
   const watchesOutbox = keptQuestion.some((item) => item.held?.transfer);
   const outboxItems = useSyncExternalStore(
@@ -3523,7 +3542,13 @@ function Composer({
     take: (current: KeptQuestion) => void,
   ) {
     if (!item.held) {
-      take(item);
+      // The window handing a pending question on may have taken it to send,
+      // or another window taken it back, before this list heard: read again.
+      const current = keptAt(scope, draftKey).find(
+        (entry) => entry.id === item.id,
+      );
+      if (!current) setError(QUESTION_GONE);
+      else take(current);
       return;
     }
     void withKeptLock(scope, draftKey, async () => {
@@ -3532,9 +3557,7 @@ function Composer({
         (entry) => entry.id === item.id,
       );
       if (!current) {
-        setError(
-          "This question was sent already, or taken back, so it can’t be put back.",
-        );
+        setError(QUESTION_GONE);
         return;
       }
       if (current.held?.transfer) {
@@ -3786,10 +3809,18 @@ function Composer({
       );
       return;
     }
-    // A question a plugin holds leaves the list first, and for real: a draft
-    // that held it while the plugin could still send it would ask it twice.
-    if (item.held && !dropQuestion(item.id, true)) {
-      setError(UNSAVED_TAKE_BACK);
+    // The question leaves the list first, and for real: a draft that held it
+    // while its plugin, or the window handing it on, could still send it would
+    // ask it twice. Whichever of the two takes it out first has it.
+    const taken = takeOutQuestion(item.id);
+    if (taken !== "taken") {
+      setError(
+        taken === "gone"
+          ? QUESTION_GONE
+          : item.held
+            ? UNSAVED_TAKE_BACK
+            : UNSAVED_PUT_BACK,
+      );
       return;
     }
     cancelDraftSave();
@@ -3799,7 +3830,6 @@ function Composer({
     input.current?.focus();
     // The model and effort chosen for it come back with it.
     if (!stickyPicks) setPicks(item.picks ?? {});
-    // It leaves the kept list only once the draft holds it on this device.
     if (viewRevision(scope, draftKey) === JSON.stringify(valueRef.current)) {
       setError(undefined);
       // So does the reply it was aimed at, unless another was chosen meanwhile.
@@ -3809,14 +3839,17 @@ function Composer({
         replyTarget(session, scope, threadKey) === undefined
       )
         setReplyTarget(session, scope, threadKey, item.aimedAt);
-      if (!item.held) dropQuestion(item.id);
     } else {
-      // Taken back from its plugin already: it stays kept as an ordinary
-      // question that wasn't sent, never to be released.
-      if (item.held) {
-        const { held: _held, ...plain } = item;
-        keepQuestions(scope, draftKey, (kept) => [...kept, plain]);
-      }
+      // Taken back already: it stays kept as an ordinary question that wasn't
+      // sent, never to be released by its plugin. A pending one is kept under
+      // a new id, so the window handing it on doesn't send it either.
+      const { held: _held, ...plain } = item;
+      keepQuestions(scope, draftKey, (kept) => [
+        ...kept,
+        item.held
+          ? plain
+          : { ...plain, id: crypto.randomUUID(), pending: undefined },
+      ]);
       setError(
         "Couldn’t save the draft on this device. The question stays kept below.",
       );
@@ -4612,12 +4645,18 @@ function Composer({
                   return true;
                 },
                 claim() {
-                  // Gone from the list: put back in a draft or discarded.
-                  if (!stillKept()) {
-                    settled();
+                  // Out of the list in the same write that finds it there:
+                  // gone, it was put back in a draft or discarded first.
+                  let present = false;
+                  settled();
+                  claimedHere = keepQuestions(scope, draftKey, (kept) => {
+                    present = kept.some((item) => item.id === pendingId);
+                    return kept.filter((item) => item.id !== pendingId);
+                  });
+                  if (!present) {
+                    claimedHere = false;
                     return false;
                   }
-                  claimedHere = releasePending();
                   if (claimedHere) return true;
                   // This device's storage refused the release, and what this
                   // page keeps in memory now lacks the question. It is kept

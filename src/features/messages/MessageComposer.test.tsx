@@ -6887,6 +6887,27 @@ describe("a Solo question the relay refused to start a chat for", () => {
     expect(w.question()).toBeUndefined();
   });
 
+  it("doesn't put a question back in the draft once the window handing it on took it to send", async () => {
+    const relay = refusing();
+    const w = await mountViewingOnlyHoney({ publish: relay.publish });
+    await w.ask("first question");
+    await waitFor(() => expect(w.h.input()).toHaveValue(""));
+    asFromAnotherPage(keptKey(w));
+    w.h.remount();
+    const putBack = await screen.findByRole("button", {
+      name: "Put back in draft",
+    });
+    // The window handing it on takes it out of keeping to send it, and this
+    // one hasn't heard yet.
+    localStorage.removeItem(keptKey(w));
+    fireEvent.click(putBack);
+    expect(
+      await screen.findByText(/sent already, or taken back/),
+    ).toBeVisible();
+    expect(w.h.input()).toHaveValue("");
+    expect(localStorage.getItem(keptKey(w))).toBeNull();
+  });
+
   it("doesn't send a question that another window put back in its draft while the chat was starting", async () => {
     const start = deferred<void>();
     const w = await mountViewingOnlyHoney({
