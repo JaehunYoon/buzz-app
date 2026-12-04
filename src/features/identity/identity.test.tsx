@@ -6387,7 +6387,7 @@ const keptCommunity = () => {
   return raw === null ? null : (JSON.parse(raw) as unknown);
 };
 
-it("an invite link held when Buzz quits before a key exists comes back on the next launch as its community, with no code kept, and Not now drops it for good", async () => {
+it("an invite link held when Buzz quits before a key exists comes back on the next launch as its community, with no code kept, which a failed sign-in's Back keeps and Not now drops for good", async () => {
   const relay = landingRelay(design);
   relay.info.resolve();
   const { signedIn, connect } = heldSignIn();
@@ -6406,7 +6406,12 @@ it("an invite link held when Buzz quits before a key exists comes back on the ne
     // Quit while the browser has the sign-up.
     first.unmount();
     first.identity.dispose();
-    const second = firstRunWithLinks({ connect });
+    const failing = vi
+      .fn<
+        (signal: AbortSignal, options: SignInOptions) => Promise<Credential>
+      >()
+      .mockRejectedValue(new Error("Browser could not open."));
+    const second = firstRunWithLinks({ connect: failing });
     // Looked up again and named, as a community link is: the code is gone.
     expect(
       await screen.findByRole("heading", { name: "Join this community" }),
@@ -6415,6 +6420,14 @@ it("an invite link held when Buzz quits before a key exists comes back on the ne
     expect(relay.relayCalls).toEqual([...relay.lookup, ...relay.lookup]);
     expect(landingButtons()).toEqual([SIGN_IN, RETURNING, "Not now"]);
     expect(connect).toHaveBeenCalledTimes(1);
+    // Back on a failed sign-in keeps it, as it keeps the link it came from.
+    await user.click(screen.getByRole("button", { name: SIGN_IN }));
+    await screen.findByRole("heading", { name: "Couldn’t sign in" });
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      await screen.findByRole("heading", { name: "Join this community" }),
+    ).toBeVisible();
+    expect(keptCommunity()).toMatchObject({ community: design });
     await user.click(screen.getByRole("button", { name: "Not now" }));
     expect(welcomeHeading()).toBeVisible();
     expect(keptCommunity()).toBeNull();
