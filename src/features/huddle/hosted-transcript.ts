@@ -90,7 +90,7 @@ export function startHostedHuddleTranscript(
       continuous: {
         track: inputTrack,
         onIncomplete() {
-          if (!signal.aborted && active())
+          if (healthy && !signal.aborted && active())
             report(
               "Some microphone audio could not be transcribed before the speech connection closed.",
             );
@@ -182,6 +182,17 @@ export function startHostedHuddleTranscript(
                 absentOriginal = original?.event.id;
                 return false;
               },
+              async (id) => {
+                signal.throwIfAborted();
+                if (!active())
+                  throw new Error("Huddle transcript destination unavailable");
+                if (absentOriginal !== id) return;
+                await outbox.dismiss(id);
+                if (outbox.snapshot().some((item) => item.event.id === id))
+                  throw new Error(
+                    "Couldn’t discard the earlier Huddle transcript.",
+                  );
+              },
             );
             if ("delta" in update) utterances.set(id, line);
           }
@@ -198,14 +209,15 @@ export function startHostedHuddleTranscript(
         if (!renewing && !(expiresAt && Date.now() >= expiresAt)) fail(error);
       },
       onState(state) {
-        ready = inputTrack.enabled = healthy && state === "listening";
+        ready = inputTrack.enabled =
+          healthy && !finished && !renewing && state === "listening";
         if (state !== "idle") return;
         clearTimeout(renewal);
         const expected =
           renewing || (expiresAt && Date.now() >= expiresAt - renewalLeadMs);
         renewing = false;
         if (stopping) return stopping();
-        if (!healthy || signal.aborted) return;
+        if (finished || !healthy || signal.aborted) return;
         if (expected) queueMicrotask(start);
         else fail("The hosted transcription connection closed early.");
       },

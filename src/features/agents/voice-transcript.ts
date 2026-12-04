@@ -26,6 +26,7 @@ export function streamVoiceTranscript(
     event: AgentEventTemplate,
   ) => Promise<{ id: string; created_at: number }>,
   hasOriginal: (id: string) => Promise<boolean>,
+  discardAbsent?: (id: string) => Promise<void>,
 ) {
   const channelTag = ["h", destination.channelId];
   const start = (text: string) =>
@@ -100,13 +101,25 @@ export function streamVoiceTranscript(
     async finish(text: string) {
       const line = draft;
       draft = undefined;
-      if (signal.aborted || !text.trim()) return;
-      if (!line) return (await start(text)).id;
+      if (signal.aborted) return;
+      const empty = !text.trim();
+      if (!line) return empty ? undefined : (await start(text)).id;
       line.finishing = true;
       await line.pending?.catch(() => {});
       if (signal.aborted) return;
       if (line.uncertainId && (await hasOriginal(line.uncertainId))) {
         line.id = line.uncertainId;
+      }
+      if (signal.aborted) return;
+      if (empty) {
+        if (line.id)
+          await publish({
+            kind: 5,
+            content: "",
+            tags: [channelTag, ["e", line.id], ["k", "9"]],
+          });
+        else if (line.uncertainId) await discardAbsent?.(line.uncertainId);
+        return;
       }
       line.text = text;
       await flush(line, true);
