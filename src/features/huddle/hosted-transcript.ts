@@ -140,7 +140,7 @@ export function startHostedHuddleTranscript(
         },
       },
       onError(_failure, error) {
-        if (!(expiresAt && Date.now() >= expiresAt)) fail(error);
+        if (!renewing && !(expiresAt && Date.now() >= expiresAt)) fail(error);
       },
       onState(state) {
         ready = inputTrack.enabled = healthy && state === "listening";

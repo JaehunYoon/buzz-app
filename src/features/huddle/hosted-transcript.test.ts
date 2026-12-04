@@ -87,9 +87,14 @@ it("commits microphone audio at a pause and updates a single transcript reply", 
     expect(report).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1999);
     expect(stop).not.toHaveBeenCalled();
+    stop.mockImplementationOnce(() => {
+      options?.onError?.("service_error", "Provider closed during renewal");
+      options?.onState?.("idle");
+    });
     await vi.advanceTimersByTimeAsync(1);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(speech.listen).toHaveBeenCalledTimes(2);
+    expect(report).not.toHaveBeenCalled();
     controller.abort();
     expect(cancel).toHaveBeenCalledOnce();
   } finally {
