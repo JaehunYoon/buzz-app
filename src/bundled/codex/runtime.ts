@@ -2641,7 +2641,12 @@ export class CodexRuntime {
         const [history, sessionMessages] = await Promise.all([
           readUntilAborted(
             recentVoiceHistory(
-              { ...request.conversation, ...seat.conversation },
+              seat.launchConversation?.channelId === channelId
+                ? {
+                    ...seat.launchConversation,
+                    name: request.conversation.name,
+                  }
+                : { ...request.conversation, ...seat.conversation },
               reads,
               historySignal,
             ),

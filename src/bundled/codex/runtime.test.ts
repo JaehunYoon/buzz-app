@@ -10363,7 +10363,8 @@ describe("a thread that keeps the base sections it started with", () => {
       {
         config: d.config,
         agent: { ...d.agent, config: d.config } as unknown as Agent,
-        conversation: { channelId: "channel" },
+        conversation: { channelId: "channel", root: "d".repeat(64) },
+        launchConversation: { channelId: "channel" },
         participants: {
           snapshot: () => names,
           subscribe: (listener: () => void) => {
