@@ -460,8 +460,8 @@ it("releases a Solo question only for the plugin whose gate took it", async () =
   });
   const scope = "https://relay.example:viewer";
   const draftKey = "draft:channel";
-  const held = (gate: string, handle: string) => ({
-    id: `question-${handle}`,
+  const held = (gate: string, handle: string, id: string) => ({
+    id,
     agent: "Honey",
     draft: mentionDraft("Is launch Thursday?"),
     held: {
@@ -475,8 +475,8 @@ it("releases a Solo question only for the plugin whose gate took it", async () =
       at: Date.now(),
     },
   });
-  const mine = mintHandle(draftKey);
-  const other = mintHandle(draftKey);
+  const mine = mintHandle(scope, draftKey, "question-mine");
+  const other = mintHandle(scope, draftKey, "question-other");
   let release: ConversationService["releaseSoloAsk"] | undefined;
   const h = harness({
     inject: ["conversation"],
@@ -485,8 +485,8 @@ it("releases a Solo question only for the plugin whose gate took it", async () =
     },
   });
   keepQuestions(scope, draftKey, () => [
-    held(h.plugin.manifest.id, mine),
-    held("another.plugin", other),
+    held(h.plugin.manifest.id, mine, "question-mine"),
+    held("another.plugin", other, "question-other"),
   ]);
   const refresh = vi.fn(async () => {
     throw new Error("Read the chat.");
@@ -502,6 +502,29 @@ it("releases a Solo question only for the plugin whose gate took it", async () =
   await expect(release?.(session as never, mine)).rejects.toThrow(
     "Read the chat.",
   );
+});
+
+it("gives a plugin one method for a Solo question's handle, which sends it, and none that reads its text, chat or agent", async () => {
+  let methods: string[] = [];
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      const names = new Set<string>();
+      for (
+        let at: object | null = ctx.conversation;
+        at && at !== Object.prototype;
+        at = Object.getPrototypeOf(at)
+      )
+        for (const name of Reflect.ownKeys(at))
+          if (typeof name === "string") names.add(name);
+      methods = [...names].filter((name) =>
+        /solo|handle|held|kept|question|handoff/i.test(name),
+      );
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() => expect(methods.length).toBeGreaterThan(0));
+  expect(methods).toEqual(["releaseSoloAsk"]);
 });
 
 it("rejects an attachment renderer order that is neither a number nor a function", async () => {

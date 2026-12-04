@@ -377,12 +377,19 @@ export type ConversationExtensions = Readonly<{
  * viewer's Solo chat with it instead, is never offered to `hold` as a
  * message. A gate takes such questions only by declaring `soloAsks`; Buzz
  * asks no other gate about one, and instead tells the person which plugin
- * can't take it yet and keeps their draft. `soloAsks.hold` gets a handoff
- * with an opaque `handle` and what a gate needs to decide, and answers as
- * `hold` does. When it answers true, Buzz keeps the question itself, on this
- * device and out of the plugin's reach, shows the person that it is waiting
- * for the plugin, and the plugin sends it later by calling
- * `Conversation.releaseSoloAsk(session, handle)`. */
+ * can't take it yet and keeps their draft. `soloAsks.hold` is given only an
+ * opaque `handle`: not the question's text, the chat it goes to or the agent
+ * it asks, and no API turns a handle into any of them. It answers as `hold`
+ * does. When it answers true, Buzz keeps the question itself, on this
+ * device, shows the person that it is waiting for the plugin (where they can
+ * read it, copy it, put it back in the draft or discard it), and the plugin
+ * sends it later by calling `Conversation.releaseSoloAsk(session, handle)`.
+ *
+ * A gate that has to look at a question's content to decide, because it
+ * blocks secrets for example, can't see it here. It refuses such asks
+ * instead: `{ refuse }` sends nothing, keeps the draft exactly as it was, and
+ * shows the reason to the person, who can change the draft or send the
+ * question by another route. */
 export type SendGate = Readonly<{
   id: string;
   hold(
@@ -399,20 +406,16 @@ export type SendGate = Readonly<{
     ): boolean | Readonly<{ refuse: string }>;
   }>;
 }>;
-/** What a gate that takes Solo questions is shown. It is not a message: it
- * has no destination to publish to and nothing `publish` accepts, only what
- * the gate needs to keep or refuse the question and, later, to name it.
- * - `handle`: opaque, unguessable, for this question and this plugin only.
- *   Valid until `expiresAt` (30 days), and only while the person hasn't put
- *   the question back in a draft or discarded it.
- * - `agent`: who is asked. - `chat`: the Solo chat it will be sent to.
- * - `question`: its text as it will be sent, for a gate that refuses some. */
+/** What a gate that takes Solo questions is shown: only the opaque handle of
+ * the question Buzz is keeping, which names it for `releaseSoloAsk` and
+ * nothing else. It is not a message and has no destination to publish to, and
+ * it says nothing of the question's text, its Solo chat or its agent. It is
+ * unguessable, bound to this account, this community and this plugin, and
+ * works only while the person hasn't put the question back in a draft or
+ * discarded it, and for 30 days. A release that Buzz refuses says why
+ * without repeating the question. */
 export type SoloAskHandoff = Readonly<{
   handle: string;
-  agent: Readonly<{ pubkey: string; name: string }>;
-  chat: string;
-  question: string;
-  expiresAt: number;
 }>;
 export type { OutgoingMessage };
 

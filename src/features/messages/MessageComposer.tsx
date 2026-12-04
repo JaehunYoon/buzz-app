@@ -4151,7 +4151,7 @@ function Composer({
                   }
                   const taken = {
                     ...held,
-                    handle: mintHandle(draftKey),
+                    handle: mintHandle(scope, draftKey, pendingId),
                     at: Date.now(),
                   };
                   keepQuestions(scope, draftKey, (kept) =>

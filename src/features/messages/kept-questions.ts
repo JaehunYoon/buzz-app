@@ -61,6 +61,49 @@ export type KeptQuestion = {
    * putting it back in a draft or discarding it takes it back from the plugin. */
   held?: HeldQuestion | undefined;
 };
+/** Where Buzz finds the question a handle names. A handle is only random: it
+ * says nothing of the draft, channel or thread the question came from, so this
+ * index, saved under its own view key beside the kept list, maps it back. It
+ * is bound to the account and community by where it is saved, ends with the
+ * held question, and is a key an older Buzz neither lists nor reads. */
+export const handleViewKey = (handle: string) => `solo-ask-handle:${handle}`;
+const HANDLE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const isHandle = (value: unknown): value is string =>
+  typeof value === "string" && HANDLE.test(value);
+export type HandleIndex = { draftKey: string; item: string };
+/** Saves the index entry for `handle`, read back before it is trusted. */
+export function writeHandle(scope: string, handle: string, to: HandleIndex) {
+  if (!isHandle(handle) || !writeView(scope, handleViewKey(handle), to))
+    return false;
+  return viewRevision(scope, handleViewKey(handle)) === JSON.stringify(to);
+}
+/** The index entry for `handle`: null when there is none, undefined when this
+ * device can't read it or it makes no sense, which is not the same as none. */
+export function readHandle(
+  scope: string,
+  handle: string,
+): HandleIndex | null | undefined {
+  if (!isHandle(handle)) return null;
+  const saved = viewRevision(scope, handleViewKey(handle));
+  if (saved === undefined) return undefined;
+  if (saved === null) return null;
+  try {
+    const { draftKey, item } = JSON.parse(saved) as Record<string, unknown>;
+    return typeof draftKey === "string" && typeof item === "string"
+      ? { draftKey, item }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export function forgetHandle(scope: string, handle: string) {
+  if (!isHandle(handle)) return;
+  try {
+    clearView(scope, handleViewKey(handle));
+  } catch {
+    // A leftover index entry names nothing: its question is gone.
+  }
+}
 export const noKept: readonly KeptQuestion[] = [];
 export const keptViewKey = (draftKey: string) => `kept-questions:${draftKey}`;
 export const keptListeners = new Set<() => void>();
@@ -167,11 +210,19 @@ export function keepQuestions(
   draftKey: string,
   change: (kept: readonly KeptQuestion[]) => readonly KeptQuestion[],
 ) {
-  const next = change(keptAt(scope, draftKey));
+  const before = keptAt(scope, draftKey);
+  const next = change(before);
   const id = `${scope}\n${draftKey}`;
   const saved = next.length
     ? writeView(scope, keptViewKey(draftKey), next)
     : forgetKept(scope, draftKey);
+  // A handle ends with the question it names, however that happens.
+  if (saved) {
+    const still = new Set(next.flatMap((item) => item.held?.handle ?? []));
+    for (const item of before)
+      if (item.held && !still.has(item.held.handle))
+        forgetHandle(scope, item.held.handle);
+  }
   // What storage refused stays here, over whatever it still holds.
   if (saved) keptUnsaved.delete(id);
   else keptUnsaved.set(id, { purge: viewScopePurgeToken(scope), kept: next });

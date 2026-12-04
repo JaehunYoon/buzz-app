@@ -116,6 +116,7 @@ import {
 } from "./reply-hold";
 import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
 import { releaseHeldAsk } from "./solo-ask-held";
+import { reachableText } from "./solo-ask-testing";
 import { attachmentDraft } from "./attachment-draft";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
@@ -3957,6 +3958,12 @@ describe("a Solo ask and the composer's send gates", () => {
   const named = (id: string) => (id === "t" ? "Team Notes" : undefined);
   const created = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
     w.h.sign.mock.calls.filter(([event]) => event.kind === 9007).length;
+  /** The Solo chat the relay was asked to make: the plugin is never told it. */
+  const chatOf = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
+    w.h.sign.mock.calls
+      .map(([event]) => event)
+      .find((event) => event.kind === 9007)
+      ?.tags.find(([name]) => name === "h")?.[1] ?? "";
   const questions = (w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>) =>
     w.h.sign.mock.calls.filter(
       ([event]) =>
@@ -4013,34 +4020,27 @@ describe("a Solo ask and the composer's send gates", () => {
     const { w, handoff, release } = await takeAsk();
     // The plugin owns the question's sending now, so the draft is cleared.
     await waitFor(() => expect(w.h.input()).toHaveValue(""));
-    expect(handoff).toEqual({
-      handle: expect.any(String),
-      agent: { pubkey: w.honey.pubkey, name: "Honey" },
-      chat: expect.any(String),
-      question: expect.stringMatching(
-        /^are we still on for Thursday\?[\s\S]*buzz:\/\/channel\/channel/,
-      ),
-      expiresAt: expect.any(Number),
-    });
+    expect(handoff).toEqual({ handle: expect.any(String) });
     // Not the source channel, where a plugin that publishes it would post it
     // for everyone there: the chat the user chose to ask in.
-    expect(handoff.chat).not.toBe("channel");
-    // Nothing in it is a message `publish` could send.
-    for (const field of [
-      "text",
-      "channelId",
-      "recipients",
-      "attachments",
-      "picks",
-    ])
-      expect(handoff).not.toHaveProperty(field);
+    const chat = chatOf(w);
+    expect(chat).not.toBe("");
+    expect(chat).not.toBe("channel");
+    // Nothing of the question, its chat or its agent is in what the plugin
+    // was shown, and nothing in it is a message `publish` could send.
+    expect(Reflect.ownKeys(handoff)).toEqual(["handle"]);
+    expect(reachableText(handoff)).not.toContain("Thursday");
+    expect(reachableText(handoff)).not.toContain(chat);
+    expect(reachableText(handoff)).not.toContain(w.honey.pubkey);
+    expect(reachableText(handoff)).not.toContain("Honey");
+    expect(reachableText(handoff)).not.toContain("channel");
     // The chat is made for the question to land in; nothing is sent, and the
     // person sees who has it, with ways to take it back.
     await waitFor(() => expect(created(w)).toBe(1));
     expect(questions(w)).toEqual([]);
     expect(screen.queryByText(/^Asked Honey/)).toBeNull();
     const create = w.h.sign.mock.calls.find(([e]) => e.kind === 9007)?.[0];
-    expect(create?.tags).toContainEqual(["h", handoff.chat]);
+    expect(create?.tags).toContainEqual(["h", chat]);
     expect(
       await screen.findByText(/waiting for Team Notes to send it/),
     ).toBeVisible();
@@ -4057,7 +4057,7 @@ describe("a Solo ask and the composer's send gates", () => {
         .filter((event) => event.kind === 9);
     await waitFor(() => expect(published()).toHaveLength(1));
     const posted = published();
-    expect(posted[0]?.tags).toContainEqual(["h", handoff.chat]);
+    expect(posted[0]?.tags).toContainEqual(["h", chat]);
     expect(posted[0]?.tags).not.toContainEqual(["h", "channel"]);
     expect(posted[0]?.content).toContain("are we still on for Thursday?");
     expect(screen.queryByText(/waiting for Team Notes/)).toBeNull();
@@ -4136,7 +4136,7 @@ describe("a Solo ask and the composer's send gates", () => {
             ids: {
               community: scope,
               account: session.viewer,
-              chat: handoff.chat,
+              chat: chatOf(w),
               agent: w.honey.pubkey,
               sourceChannel: "channel",
               draftKey: "draft:channel",
@@ -4210,29 +4210,39 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey ");
   });
 
-  it("makes the chat before asking a gate, and gives the question back to the draft when the gate refuses it", async () => {
+  it("makes the chat before asking a gate, and keeps the draft exactly as it was when the gate refuses it, as a gate that must read content does", async () => {
     const hold = vi.fn<SoloHold>(() => ({
       refuse: "Messages with secrets can’t be sent.",
     }));
     const w = await mountViewingOnlyHoney({ gates: [gate(hold)] });
-    await w.ask("are we still on for Thursday?");
-    // The chat is made first; only then does the gate see the question.
+    await w.draft("are we still on for Thursday?");
+    // What is saved on this device for the draft just before it is asked.
+    const saved = localStorage.getItem(w.draftStorageKey);
+    expect(saved).toContain("are we still on for Thursday?");
+    await w.choose();
+    // The chat is made first; only then does the gate see the question,
+    // which is all it can do: it is shown a handle and no text.
     await waitFor(() => expect(hold).toHaveBeenCalledOnce());
+    expect(Reflect.ownKeys(hold.mock.calls[0]?.[0] ?? {})).toEqual(["handle"]);
     await waitFor(() => expect(created(w)).toBe(1));
     expect(
       (await screen.findAllByText(/Messages with secrets can’t be sent\./))[0],
     ).toBeVisible();
-    // The question is recoverable: back in the draft, and sent nowhere.
+    // The question is recoverable: back in the draft, exactly as it was
+    // saved, and sent nowhere.
     await waitFor(() =>
       expect(w.h.input()).toHaveValue("are we still on for Thursday?@Honey "),
     );
-    expect(localStorage.getItem(w.draftStorageKey)).toContain(
-      "are we still on for Thursday?",
-    );
+    expect(localStorage.getItem(w.draftStorageKey)).toBe(saved);
     expect(questions(w)).toEqual([]);
     expect(screen.queryByText(/^Asked Honey/)).toBeNull();
-    // Nothing is left held for the plugin.
+    // Nothing is left held for the plugin, and nothing is kept apart.
     expect(screen.queryByText(/waiting for/)).toBeNull();
+    expect(
+      Object.keys(localStorage).filter((key) =>
+        /kept-questions|solo-ask-handle/.test(key),
+      ),
+    ).toEqual([]);
     await noPendingAsks();
   });
 
@@ -4296,7 +4306,7 @@ describe("a Solo ask and the composer's send gates", () => {
       .filter((event) => event.kind === 9007)
       .at(-1)
       ?.tags.find(([name]) => name === "h")?.[1];
-    expect(handoffs[0]?.chat).toBe(confirmed);
+    expect(reachableText(handoffs[0])).not.toContain(confirmed ?? "-");
     expect(questions(w)).toEqual([]);
     // Released: exactly one question reaches the confirmed chat, and none the
     // refused one.
@@ -4314,18 +4324,27 @@ describe("a Solo ask and the composer's send gates", () => {
     expect(published()[0]?.content).toContain("are we still on for Thursday?");
   });
 
-  it("hands a gate the question as sent: with its video time and thread link, but no thread of its own", async () => {
-    const { handoff } = await takeAsk({ video: true });
-    expect(handoff.question).toMatch(/^⏱ 1:23 — what happens here\?/);
+  it("keeps the video time and thread link in the held question for the person, and shows a gate none of it", async () => {
+    const { w, handoff, release } = await takeAsk({ video: true });
+    expect(Reflect.ownKeys(handoff)).toEqual(["handle"]);
+    expect(reachableText(handoff)).not.toContain("what happens here");
+    expect(reachableText(handoff)).not.toContain(parent);
+    expect(reachableText(handoff)).not.toContain(root);
+    // The person's kept question is the same as before: it is Buzz's.
+    await release();
+    const posted = () =>
+      w.h.sign.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === 9 && event.content.includes("⏱"));
+    await waitFor(() => expect(posted()).toHaveLength(1));
+    expect(posted()[0]?.content).toMatch(/^⏱ 1:23 — what happens here\?/);
     // The question still names the message it was aimed at.
-    expect(handoff.question).toContain(
+    expect(posted()[0]?.content).toContain(
       `buzz://message?channel=channel&id=${parent}&thread=${root}`,
     );
-    // The Solo chat has no thread to reply in, so nothing of the source
-    // thread is left in what a plugin is shown.
-    expect(handoff.chat).not.toBe("channel");
-    for (const field of ["threadRootId", "parentId", "mediaTarget"])
-      expect(handoff).not.toHaveProperty(field);
+    // The Solo chat has no thread to reply in.
+    expect(chatOf(w)).not.toBe("channel");
+    for (const tag of posted()[0]?.tags ?? []) expect(tag[0]).not.toBe("e");
   });
 });
 

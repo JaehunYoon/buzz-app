@@ -11,7 +11,7 @@ import type { ComposerToken } from "./composer-token";
 import type { RunPick } from "../relay/messages";
 import { signMessageTokens } from "./message-tokens";
 import type { SoloAskHandoff } from "../conversation/contracts";
-import { HELD_TTL, type HeldQuestion } from "./kept-questions";
+import type { HeldQuestion } from "./kept-questions";
 import type { FollowUpMessage } from "./follow-up-storage";
 
 /** A question for an agent that can't reply where it was written (Viewing
@@ -430,9 +430,9 @@ export type AskGate = readonly AskGateEntry[];
  * confirmed chat stays, empty, for the next ask to continue. Either way the
  * gate was never shown a question for a chat that does not exist.
  *
- * `gate` is asked about the question in turn, with a handoff that names the
- * Solo chat it is asked in (the chat's id is known before it exists) and a
- * handle, never a message: what it is shown can't be published. A refusal
+ * `gate` is asked about the question in turn, with a handoff that is only an
+ * opaque handle: never a message, and nothing of the question, its chat or
+ * its agent, so what it is shown can't be published or read. A refusal
  * sends nothing. When one keeps the question, nothing is sent from here: the
  * question stays on this device, held for that plugin, which sends it later
  * by releasing the handle, into the chat made for it.
@@ -554,13 +554,8 @@ export function askInSolo(
           ...(ask.tokens?.length ? { tokens: ask.tokens } : {}),
           picks,
         });
-        const answer = entry.hold({
-          handle: held.handle,
-          agent: { pubkey: ask.agent.pubkey, name: ask.agent.name },
-          chat: channelId,
-          question: text,
-          expiresAt: held.at + HELD_TTL,
-        });
+        // Only the handle: the question, its chat and its agent stay in Buzz.
+        const answer = entry.hold(Object.freeze({ handle: held.handle }));
         if (answer === true) return true;
         if (typeof answer === "object" && answer?.refuse?.trim())
           return { refuse: answer.refuse };

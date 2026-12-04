@@ -9,6 +9,7 @@ import { draftCoordinates } from "../../shared/view-state";
 import { keepQuestions, keptAt } from "./kept-questions";
 import { mentionDraft } from "./mention-draft";
 import { mintHandle, releaseHeldAsk } from "./solo-ask-held";
+import { reachableText } from "./solo-ask-testing";
 import {
   type AskGate,
   type AskGateEntry,
@@ -160,7 +161,11 @@ function custody(): QuestionCustody & { calls: string[] } {
       calls.push("hold");
       if (!keptAt(scope, draftKey).some((entry) => entry.id === id))
         throw new QuestionTakenBack();
-      const taken = { ...held, handle: mintHandle(draftKey), at: Date.now() };
+      const taken = {
+        ...held,
+        handle: mintHandle(scope, draftKey, id),
+        at: Date.now(),
+      };
       save({ held: taken });
       return taken;
     },
@@ -582,16 +587,23 @@ it("shows a gate a handoff, not a message, once the relay has made the chat, and
   expect(hold).toHaveBeenCalledOnce();
   const handoff = hold.mock.calls[0]?.[0];
   const question = `Is launch still Thursday?\n\n(Asked from a thread you can’t reply in: buzz://message?channel=${foo}&id=${root}&thread=${root})`;
-  expect(handoff).toEqual({
-    handle: expect.any(String),
-    agent: { pubkey: agent, name: "Bestie" },
-    chat: kept.channelId,
-    question,
-    expiresAt: expect.any(Number),
-  });
-  // Nothing in it is a message that `publish` could send.
-  for (const field of ["text", "channelId", "recipients", "attachments"])
-    expect(handoff).not.toHaveProperty(field);
+  // Only the opaque handle: no text, chat or agent, and nothing a plugin
+  // could read them from, own or inherited.
+  expect(handoff).toEqual({ handle: expect.any(String) });
+  expect(Reflect.ownKeys(handoff ?? {})).toEqual(["handle"]);
+  expect(Object.getPrototypeOf(handoff)).toBe(Object.prototype);
+  const reachable = reachableText(handoff);
+  for (const secret of [
+    "launch",
+    "Thursday",
+    kept.channelId,
+    agent,
+    "Bestie",
+    foo,
+    draftKey,
+    root,
+  ])
+    expect(reachable).not.toContain(secret);
   // The question itself stays with the host, on this device, held for that
   // plugin: kept until the plugin releases the handle.
   expect(c.calls).toEqual(["keep", "hold"]);
@@ -629,7 +641,14 @@ it("keeps a question a gate took out of the saved data Stable v1.0.11 reads: no 
     const pair: unknown = JSON.parse(storageKey.slice("buzz-view.v1:".length));
     return Array.isArray(pair) && pair[0] === scope ? [String(pair[1])] : [];
   });
-  expect(keys).toEqual([`kept-questions:${draftKey}`]);
+  // The kept list, and the index from the handle to it (see
+  // `handleViewKey`): both keys an older Buzz neither lists nor reads.
+  expect(keys.sort()).toEqual(
+    [
+      `kept-questions:${draftKey}`,
+      `solo-ask-handle:${keptAt(scope, draftKey)[0]?.held?.handle}`,
+    ].sort(),
+  );
   expect(keys.filter((key) => key.startsWith("follow-up:"))).toEqual([]);
   expect(keys.filter((key) => draftCoordinates(key))).toEqual([]);
   expect(f.queued).toEqual([]);
@@ -802,7 +821,7 @@ it("keeps a question held when it can't be handed to the outbox, so the plugin c
 });
 
 it.each([
-  { what: "an unknown handle", handle: () => mintHandle(draftKey), as: plugin },
+  { what: "an unknown handle", handle: () => crypto.randomUUID(), as: plugin },
   { what: "a handle that isn't one", handle: () => "x", as: plugin },
   { what: "a handle from nowhere", handle: () => "%E0~1", as: plugin },
   { what: "another plugin", handle: undefined, as: "acme.other" },
@@ -836,34 +855,110 @@ it("refuses a question that waited more than 30 days for its plugin, sends nothi
   expect(keptAt(scope, draftKey)).toHaveLength(1);
 });
 
-it("tells a gate when its handle stops working, 30 days after it was given", async () => {
-  const f = fakeSession();
-  const hold = vi.fn<AskGateEntry["hold"]>(() => true);
-  await askInSolo(
-    f.session,
-    ask(),
-    gateOf(hold),
-    undefined,
-    custody(),
-  ).delivery();
-  const taken = (keptAt(scope, draftKey)[0] as { held: { at: number } }).held;
-  expect(hold.mock.calls[0]?.[0].expiresAt).toBe(
-    taken.at + 30 * 24 * 60 * 60 * 1000,
+it("gives a gate a handle that is only random, and finds the question again from an index saved with the account and community", async () => {
+  const { f, handle, release } = await takenQuestion();
+  // A random id: nothing of the draft, channel or thread it came from.
+  expect(handle).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   );
+  for (const part of [draftKey, foo, encodeURIComponent(draftKey), "~"])
+    expect(handle).not.toContain(part);
+  const indexKey = `buzz-view.v1:${JSON.stringify([scope, `solo-ask-handle:${handle}`])}`;
+  expect(JSON.parse(localStorage.getItem(indexKey) as string)).toEqual({
+    draftKey,
+    item: keptAt(scope, draftKey)[0]?.id,
+  });
+  // Released, the index ends with the question.
+  await release();
+  expect(localStorage.getItem(indexKey)).toBeNull();
+  expect(f.send).toHaveBeenCalledOnce();
+});
+
+it("ends a handle's index when its question is put back or discarded, so nothing is left naming a draft", async () => {
+  const { handle } = await takenQuestion();
+  const indexKey = `buzz-view.v1:${JSON.stringify([scope, `solo-ask-handle:${handle}`])}`;
+  expect(localStorage.getItem(indexKey)).not.toBeNull();
+  keepQuestions(scope, draftKey, () => []);
+  expect(localStorage.getItem(indexKey)).toBeNull();
+});
+
+it("never gives a plugin the question, its chat or its agent for a handle: not from a release, whether it sends or refuses, and by no other method", async () => {
+  const { f, chat, release } = await takenQuestion();
+  const private_ = [
+    "Thursday",
+    chat.id,
+    agent,
+    "Bestie",
+    foo,
+    draftKey,
+    "buzz-team",
+  ];
+  const outcomes: string[] = [];
+  const attempt = async (run: () => Promise<string>) => {
+    try {
+      outcomes.push(await run());
+    } catch (error) {
+      outcomes.push(error instanceof Error ? error.message : String(error));
+    }
+  };
+  // Each way a release can be refused, then the one that sends.
+  await attempt(() => release(crypto.randomUUID()));
+  await attempt(() => release(undefined, "acme.other"));
+  await attempt(() => release("not-a-handle"));
+  const members = chat.members as string[];
+  Object.assign(chat, { members: [...members, twin] });
+  await attempt(() => release());
+  Object.assign(chat, { members });
+  const later = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(Date.now() + 31 * 24 * 60 * 60 * 1000);
+  await attempt(() => release());
+  later.mockRestore();
+  localStorage.setItem(
+    Object.keys(localStorage).find((key) =>
+      key.includes("kept-questions"),
+    ) as string,
+    "{not json",
+  );
+  await attempt(() => release());
+  expect(outcomes).toHaveLength(6);
+  expect(f.send).not.toHaveBeenCalled();
+  for (const outcome of outcomes)
+    for (const secret of private_) expect(outcome).not.toContain(secret);
+  // The one method that takes a handle gives back an event id and nothing
+  // else.
+  localStorage.clear();
+  const { release: again } = await takenQuestion();
+  const id = await again();
+  expect(id).toBe("event-1");
+  for (const secret of private_) expect(id).not.toContain(secret);
 });
 
 it("refuses a handle while this device's saved questions can't be read or make no sense, and works once they can be", async () => {
   const { f, release } = await takenQuestion();
+  const real = Storage.prototype.getItem;
   const read = vi
     .spyOn(Storage.prototype, "getItem")
-    .mockImplementation((key: string) => {
+    .mockImplementation(function (this: Storage, key: string) {
       if (key.includes("kept-questions")) throw new Error("Storage is gone.");
-      return null;
+      return real.call(this, key);
     });
   try {
     await expect(release()).rejects.toThrow("Try again in a moment");
   } finally {
     read.mockRestore();
+  }
+  // The same when the index from the handle can't be read.
+  const noIndex = vi
+    .spyOn(Storage.prototype, "getItem")
+    .mockImplementation(function (this: Storage, key: string) {
+      if (key.includes("solo-ask-handle")) throw new Error("Storage is gone.");
+      return real.call(this, key);
+    });
+  try {
+    await expect(release()).rejects.toThrow("Try again in a moment");
+  } finally {
+    noIndex.mockRestore();
   }
   // Present but unreadable is not the same as empty either.
   const storageKey = Object.keys(localStorage).find((key) =>

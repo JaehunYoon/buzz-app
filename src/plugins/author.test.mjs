@@ -81,12 +81,21 @@ export function apply(ctx: Context) {
   const sent: Promise<string> = ctx.conversation.publish(ctx.relay.snapshot().session, held);
   void sent;
   const kept: string[] = [];
-  const solo: SendGate = { id: "solo", hold: () => false, soloAsks: { version: 1, hold: (handoff: SoloAskHandoff) => { kept.push(handoff.handle); return { refuse: handoff.question.length ? "No" : "Empty" }; } } };
+  const solo: SendGate = { id: "solo", hold: () => false, soloAsks: { version: 1, hold: (handoff: SoloAskHandoff) => { kept.push(handoff.handle); return handoff.handle ? true : { refuse: "Empty" }; } } };
   ctx.conversation.registerSendGate(solo);
   const released: Promise<string> = ctx.conversation.releaseSoloAsk(ctx.relay.snapshot().session, kept[0] ?? "");
   void released;
   // @ts-expect-error A Solo handoff is not a message, so it can't be published.
-  void ctx.conversation.publish(ctx.relay.snapshot().session, { handle: "h", agent: { pubkey: "a", name: "A" }, chat: "c", question: "q" } satisfies SoloAskHandoff);
+  void ctx.conversation.publish(ctx.relay.snapshot().session, { handle: "h" } satisfies SoloAskHandoff);
+  const onlyAHandle: SoloAskHandoff = { handle: "h" };
+  // @ts-expect-error A handoff carries no question text.
+  void onlyAHandle.question;
+  // @ts-expect-error A handoff names no chat.
+  void onlyAHandle.chat;
+  // @ts-expect-error A handoff names no agent.
+  void onlyAHandle.agent;
+  // @ts-expect-error A handoff has no expiry.
+  void onlyAHandle.expiresAt;
   type HostPickerKeys = "agents" | "communities" | "navigator" | "signal" | "visit" | "canOpenLink" | "onOpenLink" | "onOpenMessage";
   const pickerHasNoHostProps: Extract<keyof ChannelMembersDialogProps, HostPickerKeys> extends never ? true : false = true;
   void pickerHasNoHostProps;

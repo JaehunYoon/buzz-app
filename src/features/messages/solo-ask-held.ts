@@ -8,25 +8,24 @@ import {
   keepQuestions,
   keptAt,
   keptViewKey,
+  readHandle,
+  writeHandle,
 } from "./kept-questions";
 import { signMessageTokens } from "./message-tokens";
 import { type AskGate, soloAskBlocked, soloAskHeld } from "./solo-ask";
 
-/** A handle names one question that a plugin's send gate took: the draft it
- * was kept beside, so Buzz finds it again without a list, and a random part
- * nobody can guess. The plugin treats it as opaque. */
-export function mintHandle(draftKey: string) {
-  return `${encodeURIComponent(draftKey)}~${crypto.randomUUID()}`;
-}
-function draftKeyOf(handle: unknown) {
-  if (typeof handle !== "string") return undefined;
-  const at = handle.lastIndexOf("~");
-  if (at < 1) return undefined;
-  try {
-    return decodeURIComponent(handle.slice(0, at));
-  } catch {
-    return undefined;
-  }
+/** A handle names one question a plugin's send gate took. It is only a random
+ * id: nothing in it says which draft, channel or thread the question came
+ * from. Buzz saves where the question is under the handle (see
+ * `handleViewKey`) before anything is told of it, and throws when that can't
+ * be saved. The plugin treats the handle as opaque. */
+export function mintHandle(scope: string, draftKey: string, item: string) {
+  const handle = crypto.randomUUID();
+  if (!writeHandle(scope, handle, { draftKey, item }))
+    throw new Error(
+      "Couldn’t save this question on this device, so it wasn’t asked. Your draft is kept.",
+    );
+  return handle;
 }
 
 const UNREADABLE =
@@ -44,9 +43,13 @@ const releasing = new Map<string, Promise<string>>();
 /** Finds the question `handle` names that is held for plugin `pluginId`, read
  * from this account's and community's own saved questions. */
 function waiting(session: RelaySession, pluginId: string, handle: unknown) {
-  const draftKey = draftKeyOf(handle);
-  // A list that can't be read, or makes no sense, is not an empty one: the
-  // question may be in it, so nothing is sent on a guess.
+  const where =
+    typeof handle === "string" ? readHandle(session.scope, handle) : null;
+  // An index that can't be read is not a missing one: the question may be
+  // behind it, so nothing is sent on a guess.
+  if (where === undefined) throw new Error(UNREADABLE);
+  const draftKey = where?.draftKey;
+  // Likewise a list that can't be read, or makes no sense, is not an empty one.
   if (draftKey) {
     const saved = viewRevision(session.scope, keptViewKey(draftKey));
     if (saved === undefined) throw new Error(UNREADABLE);
@@ -59,7 +62,7 @@ function waiting(session: RelaySession, pluginId: string, handle: unknown) {
   }
   const found: KeptQuestion | undefined = draftKey
     ? keptAt(session.scope, draftKey).find(
-        (item) => item.held?.handle === handle,
+        (item) => item.id === where?.item && item.held?.handle === handle,
       )
     : undefined;
   if (!draftKey || !found?.held) throw new Error(GONE);
@@ -124,8 +127,13 @@ async function release(
   const claimed = keepQuestions(session.scope, draftKey, (kept) =>
     kept.filter((entry) => entry.id !== item.id),
   );
-  if (!claimed) {
+  const putBack = () => {
     keepQuestions(session.scope, draftKey, (kept) => [...kept, item]);
+    // Taking the question out ended its handle's index: it waits again.
+    writeHandle(session.scope, handle, { draftKey, item: item.id });
+  };
+  if (!claimed) {
+    putBack();
     throw new Error(
       "Couldn’t update this device’s saved copy of the question.",
     );
@@ -148,7 +156,7 @@ async function release(
     return event;
   } catch (error) {
     // Not sent: kept again, still waiting for the plugin.
-    keepQuestions(session.scope, draftKey, (kept) => [...kept, item]);
+    putBack();
     throw error;
   }
 }
