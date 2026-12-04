@@ -1847,6 +1847,9 @@ function createQueue(session: RelaySession) {
             if (!chatAvailable(entry.channelId)) throw unavailable();
             return;
           }
+          // A session disposed while this waited (its community was left and
+          // its data purged) saves nothing: the row would return in that data.
+          if (disposed) throw unavailable();
           // Another window may have taken the last slot since the check above.
           if (
             message.dmAgent &&

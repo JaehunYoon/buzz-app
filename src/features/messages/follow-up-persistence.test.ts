@@ -2779,6 +2779,29 @@ it("rejects a queued row whose chat is retired before its save takes the lock", 
   expect(followUpStorage(scope).load()).toEqual([]);
 });
 
+it("saves nothing for a row whose relay session is disposed before its save takes the lock", async () => {
+  const h = fixture(scope, [], false, true);
+  await h.owner.ready;
+  const gate = deferredVoid();
+  const busy = followUpStorage(scope).lockChat("chat", () => gate.promise);
+  h.enqueue({ ...dmMessage, text: "Typed before leaving" });
+  const admission = h.admission();
+  const outcome = admission?.then(
+    () => "queued",
+    (error: unknown) => (error instanceof Error ? error.message : error),
+  );
+  // The person leaves the community while the save waits: its data is purged,
+  // and this row must not be written back into it.
+  h.dispose();
+  gate.resolve();
+  await busy;
+  await expect(outcome).resolves.toBe(
+    "This chat is no longer available for sending.",
+  );
+  expect(followUpStorage(scope).load()).toEqual([]);
+  expect(h.queue.snapshot()).toEqual([]);
+});
+
 it("treats a Remove of a row still being saved as a finished send", async () => {
   const h = fixture(scope, [], false, true);
   await h.owner.ready;
