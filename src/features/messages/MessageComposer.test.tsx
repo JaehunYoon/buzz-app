@@ -5708,12 +5708,15 @@ const soloChatsCreated = (
   w: Awaited<ReturnType<typeof mountViewingOnlyHoney>>,
 ) => w.h.sign.mock.calls.filter(([event]) => event.kind === 9007).length;
 it("asks in a Solo chat only when the outbox has room for the chat and its question, so no empty chat is made", async () => {
-  const w = await mountViewingOnlyHoney({
-    // The filler is refused and stays in the outbox, keeping its slots.
-    publish: async (event) => {
-      if (event.content.startsWith("filler"))
-        throw new PublishRejected("restricted: filler");
-    },
+  const w = await mountViewingOnlyHoney();
+  // The filler can't be signed, so it stays in the outbox and keeps its
+  // slot. Failing before a signature keeps filling 255 slots cheap: signing,
+  // checking and publishing each filler took most of this test's time.
+  const sign = w.h.sign.getMockImplementation();
+  w.h.sign.mockImplementation(async (template) => {
+    if (template.content.startsWith("filler"))
+      throw new Error("The signer is unavailable.");
+    return (sign as NonNullable<typeof sign>)(template);
   });
   const { outbox } = w.h.owner.session;
   await outbox?.ready();
