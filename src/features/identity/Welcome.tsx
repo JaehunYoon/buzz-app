@@ -109,6 +109,7 @@ import {
   type Resting,
   restoreCommunities,
   type SetupPause,
+  type SetupSnapshot,
   type SetupStep,
   unlinkKey,
 } from "./setup";
@@ -123,6 +124,20 @@ import {
 } from "./sign-in-requests";
 import { WelcomeBack } from "./WelcomeBack";
 import { WireframeScreen } from "./Wireframe";
+
+/** Replace's restart step, which signs this device's key out and restarts Buzz. */
+const RESTART_STEP = "Signing in…";
+/**
+ * A setup page that still leads to the held community's join: setup running,
+ * paused past the connect choice, or failed with a way to continue. Replace's
+ * restart, and its question, don't: the restart drops what first run holds.
+ */
+function leadsToJoin(progress: SetupSnapshot, stuck: boolean) {
+  if (progress.status === "running") return progress.label !== RESTART_STEP;
+  if (progress.status === "paused")
+    return progress.at !== "connect-choice" && progress.at !== "replace-key";
+  return progress.status === "failed" && !stuck;
+}
 
 /** How long a replaced key's sign-out may take to restart Buzz before setup says so. */
 const RESTART_WAIT_MS = 30_000;
@@ -577,18 +592,14 @@ export function Welcome({
   // The community held to join, named as the step after the page showing,
   // with the lookup's answer when a link kept it, else the host alone. The one
   // rule for where: the browser step in either state, then every setup page
-  // that still leads to its join, which is setup running, paused past the
-  // connect choice (already about the community), or failed with a way to
-  // continue. Nowhere else, so no page whose only way on drops it promises a
-  // join.
+  // that still leads to its join (`leadsToJoin`). Nowhere else, so no page
+  // whose only way on drops it promises a join.
   const nextCommunity =
     finding &&
     (page === "auth-waiting" ||
       page === "auth-timeout" ||
       page === "find-account" ||
-      progress.status === "running" ||
-      (progress.status === "paused" && progress.at !== "connect-choice") ||
-      (progress.status === "failed" && !stuck)) ? (
+      leadsToJoin(progress, stuck)) ? (
       <NextCommunity
         community={invited?.found ?? { host: new URL(finding).host }}
         failed={progress.status === "failed"}
@@ -649,7 +660,7 @@ export function Welcome({
    * progress page until the restart, or fails if none comes.
    */
   const replaceKey = (linked: string | undefined): SetupStep => ({
-    label: "Signing in…",
+    label: RESTART_STEP,
     run: async () => {
       const withdraw = requestSignInAfterRestart(linked);
       try {

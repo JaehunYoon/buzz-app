@@ -7108,6 +7108,34 @@ it.each(HELD)(
   },
 );
 
+it("a held invite link is not named on the replace question or on Replace's restart, which drops it", async () => {
+  const relay = nativeRelay(keypair());
+  // The key setup made here is backed up, and Replace's sign-out restarts.
+  const fallback = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "nsec_backup_confirmed") return true;
+    if (command === "sign_out") return undefined;
+    return (fallback as typeof invoke)(command, args);
+  });
+  firstRunWithLinks({
+    launch: [osInvite(relay.origin)],
+    connect: vi.fn().mockResolvedValue(credential),
+    servers: hostingServers,
+    account: afterRefusedLink(linkedTo(owned.pubkey)),
+  });
+  const user = userEvent.setup();
+  await invitedHeading("relay.example.com:8443");
+  await leaveWithKey(user);
+  await user.click(screen.getByRole("button", { name: SESSION_SIGN_IN }));
+  await expectReplaceQuestion(true);
+  expectNoNext();
+  await user.click(replaceKeyButton());
+  await waitFor(() => expect(signOuts()).toHaveLength(1));
+  expect(screen.getByRole("status")).toHaveTextContent("Signing in…");
+  expectNoNext();
+  expect(claims(relay)).toEqual([]);
+});
+
 /**
  * The launch after Replace restarted Buzz for the account linked to `owned`,
  * by `nativeRelay`'s invite link, with the restart's sign-in held in the browser.
