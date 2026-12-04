@@ -25,6 +25,7 @@ export function QueuedFollowUps({
   session,
   channelId,
   disabled,
+  editDisabled = false,
   focusComposer,
   onEdit,
   agentName,
@@ -32,6 +33,8 @@ export function QueuedFollowUps({
   session: RelaySession;
   channelId: string;
   disabled: boolean;
+  /** Turns off Edit alone. */
+  editDisabled?: boolean;
   focusComposer(): void;
   onEdit?(id: string): void;
   /** Names the agent in Send now's tooltip. */
@@ -202,7 +205,11 @@ export function QueuedFollowUps({
                 size="xs"
                 shape="round"
                 disabled={
-                  disabled || entry.sending || !entry.message || !onEdit
+                  disabled ||
+                  editDisabled ||
+                  entry.sending ||
+                  !entry.message ||
+                  !onEdit
                 }
                 icon={<PencilSimpleIcon size={12} strokeWidth={2.5} />}
                 onClick={() => onEdit?.(entry.id)}

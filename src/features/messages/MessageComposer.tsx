@@ -4630,6 +4630,9 @@ function Composer({
           channelId={channelId}
           disabled={disabled || !active || replyHeld || !!editing.target}
           onEdit={startQueuedEdit}
+          // Edit does nothing while a queued save runs; Remove and Send now
+          // still work, so only Edit is switched off.
+          editDisabled={savingFollowUp}
           focusComposer={() => input.current?.focus()}
           agentName={(pubkey) => session.profiles.snapshot().get(pubkey)?.name}
         />

@@ -21476,9 +21476,16 @@ it("locks the draft while a queued follow-up saves, then clears it", async () =>
   expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
   expect(h.input().readOnly).toBe(true);
   expect(h.input()).toHaveValue("Keep typing");
+  // Edit would do nothing until the save lands, so it is off meanwhile.
+  expect(
+    screen.getByRole("button", { name: "Edit queued message" }),
+  ).toBeDisabled();
   settle(true);
   await waitFor(() => expect(h.input().readOnly).toBe(false));
   expect(screen.queryByText("Saving…")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Edit queued message" }),
+  ).toBeEnabled();
   expect(h.input()).toHaveValue("");
   expect(
     followUpStorage(h.session.scope as string)
