@@ -135,10 +135,15 @@ no Buzz messages. Set `BUZZ_CODEX_TEST_MODEL` to override its model.
 
 - Only the owner's mentions start conversation work. Attention tools load on
   search; each turn receives the current attention guidance. Unaddressed watches
-  and timers use ephemeral threads queued per Interest, with no saved binding or
-  default reply destination. They stop after five minutes and do not run if their
-  watch, timer or attention changed while queued. Watched events are observed data
-  and can come from anyone.
+  and timers run in the shared session under community scope. Under other
+  scopes, each runs on a temporary thread, queued per Interest, with no saved
+  binding. Neither has a default reply destination. They stop after five
+  minutes and do not run if their watch, timer or attention changed while
+  queued. Watched events are observed data and can come from anyone.
+- Codex keeps no transcript of a temporary thread. On this device, while Usage
+  is on, Buzz keeps its own record of each one's token counts for 32 days, so
+  Usage can show it under By routine. A temporary turn adds no local Usage
+  record when Usage is off or when it runs on an execution target.
 - Replies use Agents' host signer; Codex receives no Buzz agent key. Shared Buzz
   instructions, custom instructions and fresh `core` memory are supplied as
   developer instructions, preserving Codex's native coding prompt.
