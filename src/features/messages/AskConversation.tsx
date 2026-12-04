@@ -1,9 +1,12 @@
 import { ChannelCopyLinkMenuItem } from "../../bundled/channels/ChannelCopyLinkMenuItem";
+import { SidebarGroupIcon } from "../../bundled/channels/SidebarGroupIcon";
 import { useLifecycleOffer } from "../../bundled/channels/useLifecycleOffer";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { isAskWorkspace } from "../solo/ask-workspace";
 import { NewWorkspace } from "../solo/NewWorkspace";
 import {
+  MenuGroup,
+  MenuGroupLabel,
   MenuIcon,
   MenuItem,
   MenuPopup,
@@ -28,6 +31,7 @@ import {
   CaretLeftIcon,
   DotsThreeIcon,
   FolderSimpleIcon,
+  PlusIcon,
   SidebarRightIcon,
 } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -266,13 +270,33 @@ export function AskConversation({
                   Move to workspace
                 </MenuSubmenuTrigger>
                 <MenuSubmenuPopup aria-label="Move to workspace">
-                  {workspaces.map(({ id, name }) => (
-                    <MenuItem key={id} onClick={() => void moveToWorkspace(id)}>
-                      {name}
-                    </MenuItem>
-                  ))}
-                  <MenuItem onClick={() => setCreatingWorkspace(true)}>
-                    New workspace
+                  <MenuGroup>
+                    <MenuGroupLabel>Move to…</MenuGroupLabel>
+                    {workspaces.map(({ id, name, icon }) => (
+                      <MenuItem
+                        key={id}
+                        onClick={() => void moveToWorkspace(id)}
+                      >
+                        <MenuIcon>
+                          {icon ? (
+                            <SidebarGroupIcon icon={icon} session={session} />
+                          ) : (
+                            <FolderSimpleIcon size={14} />
+                          )}
+                        </MenuIcon>
+                        {name}
+                      </MenuItem>
+                    ))}
+                  </MenuGroup>
+                  <MenuSeparator />
+                  <MenuItem
+                    disabled={!preferences.sectionCreationWritable}
+                    onClick={() => setCreatingWorkspace(true)}
+                  >
+                    <MenuIcon>
+                      <PlusIcon size={14} />
+                    </MenuIcon>
+                    Create new…
                   </MenuItem>
                 </MenuSubmenuPopup>
               </MenuSubmenu>
