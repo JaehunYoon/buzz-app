@@ -17664,6 +17664,7 @@ it("keeps waiting before sending into a DM that may be your agent's when agent d
     ],
   };
   const real = h.session.agentChoices;
+  const refresh = vi.fn(async () => {});
   // Discovery ended with an error, so the agent is still not known to be the
   // viewer's. Messages already queued for it must not be passed.
   const failed = {
@@ -17695,7 +17696,7 @@ it("keeps waiting before sending into a DM that may be your agent's when agent d
     viewer: "viewer",
     channels: { ...h.session.channels, list: () => list },
     channelWrites: { refreshMembership: async () => list.channels[0] },
-    agentChoices: { ...real, snapshot: () => failed },
+    agentChoices: { ...real, snapshot: () => failed, refresh },
     agentActivity: {
       activate: () => () => {},
       subscribe: () => () => {},
@@ -17712,6 +17713,8 @@ it("keeps waiting before sending into a DM that may be your agent's when agent d
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(followUpQueue(h.session).snapshot()).toEqual([]);
   expect(h.input()).toHaveValue("Use the other repo");
+  // The failed discovery is read again, so trying again can succeed.
+  expect(refresh).toHaveBeenCalledOnce();
 });
 
 it.each([

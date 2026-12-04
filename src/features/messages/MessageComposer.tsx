@@ -3774,6 +3774,11 @@ function Composer({
         (pubkey) => !!session.profiles.event?.(pubkey),
       )
     ) {
+      // Discovery that ended with an error is read again, so trying again
+      // shortly can get past this check without a reconnect or reload.
+      const discovery = host.agentChoices.snapshot();
+      if (discovery.complete === false && discovery.error)
+        void host.agentChoices.refresh().catch(() => {});
       setError("Checking the recipient. Try sending again shortly.");
       return;
     }
