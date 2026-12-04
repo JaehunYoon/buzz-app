@@ -306,6 +306,95 @@ function setup(
       addChannelMember(owner.session, id, person.pubkey, signal, intent),
   };
 }
+function asHuddleRoom(
+  t: ReturnType<typeof setup>,
+  parent: "member" | "outsider" | "cached" | "missing",
+): RelaySession {
+  const { session } = t;
+  const parentId = "22222222-2222-4222-8222-222222222222";
+  return {
+    ...session,
+    channels: {
+      ...session.channels,
+      list() {
+        const list = session.channels.list();
+        return {
+          ...list,
+          channels: [
+            ...list.channels.map((channel) =>
+              channel.id === t.id
+                ? {
+                    ...channel,
+                    huddle: true as const,
+                    parentChannelId: parentId,
+                  }
+                : channel,
+            ),
+            ...(parent === "missing"
+              ? []
+              : [
+                  {
+                    id: parentId,
+                    name: "Origin",
+                    members:
+                      parent === "outsider"
+                        ? [t.viewer.pubkey]
+                        : [t.viewer.pubkey, t.person.pubkey],
+                    ...(parent === "cached" && { cached: true as const }),
+                  },
+                ]),
+          ],
+        };
+      },
+    },
+  };
+}
+
+it.each(["member", "outsider", "cached", "missing"] as const)(
+  "checks Huddle invitation against originating conversation evidence (%s)",
+  async (parent) => {
+    const t = setup();
+    await t.ready();
+    const session = asHuddleRoom(t, parent);
+    const invite = addChannelMember(
+      session,
+      t.id,
+      t.person.pubkey,
+      new AbortController().signal,
+    );
+    if (parent === "member") {
+      await invite;
+      expect(t.publish.mock.calls[0]?.[0].tags).toContainEqual([
+        "p",
+        t.person.pubkey,
+      ]);
+      expect(
+        session.channels.list().channels.find((item) => item.id === t.id)
+          ?.members,
+      ).toContain(t.person.pubkey);
+    } else {
+      await expect(invite).rejects.toThrow("Add them to the conversation");
+      expect(t.publish).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("leaves Huddle invitations for individual membership checks", async () => {
+  const t = setup();
+  await t.ready();
+  const session = asHuddleRoom(t, "member");
+  await expect(
+    addChannelMembersAtOnce(
+      session,
+      t.id,
+      [t.person.pubkey, keypair().pubkey],
+      new Map(),
+      new AbortController().signal,
+    ),
+  ).resolves.toEqual(new Set());
+  expect(t.publish).not.toHaveBeenCalled();
+});
+
 it("adds a private-channel participant explicitly and confirms the live roster using membership capability alone", async () => {
   const t = setup();
   await t.ready();

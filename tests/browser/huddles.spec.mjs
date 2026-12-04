@@ -954,19 +954,6 @@ test("Huddle invitations are limited to members of the originating chat", async 
   await expect(
     dialog.getByRole("region", { name: "Not yet added to this Huddle" }),
   ).toBeVisible();
-  const access = dialog.getByRole("combobox", { name: "Huddle chat access" });
-  await expect(access).toHaveText("Invited members");
-  await access.click();
-  await expect(
-    page.getByRole("option", {
-      name: "Community can read and post",
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("option", { name: "Community can read", exact: true }),
-  ).toBeVisible();
-  await page.keyboard.press("Escape");
   const member = dialog.getByRole("button", { name: "Add Alex Member" });
   await expect(member).toBeVisible();
   await expect(
@@ -976,6 +963,22 @@ test("Huddle invitations are limited to members of the originating chat", async 
   await expect
     .poll(() => page.evaluate(() => window.huddleFixture.stats.invited))
     .toEqual(["cd".repeat(32)]);
+});
+
+test("Huddle invitations are unavailable without a readable parent roster", async ({
+  page,
+}) => {
+  await page.goto(
+    `${origin}/tests/fixtures/huddles.html?chrome&invitePicker&parentRosterUnavailable`,
+  );
+  await page
+    .getByRole("button", { name: /Start or join a huddle|Join active huddle/ })
+    .click();
+  await page.getByRole("button", { name: "Close Huddle window" }).click();
+  await page.getByRole("button", { name: "Huddle options" }).click();
+  await expect(
+    page.getByRole("menuitem", { name: "Add someone" }),
+  ).toBeDisabled();
 });
 
 // Browser integration: a failed lifecycle read still permits the card-to-call

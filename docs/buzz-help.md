@@ -324,8 +324,8 @@ if that desktop app is up and running.
 Huddles need the desktop app. The headphone button in a channel or DM header
 starts or joins one. Codex agents have voice, and Goose agents can too. Your
 running agent joins when it's a member of the huddle: starting a huddle in its
-DM adds it, and otherwise you add it from the huddle's members. Transcripts post
-in the huddle's room. Each Codex agent's **Huddle voice** setting picks its
+DM adds it. Otherwise, invite it from **Huddle members** once it belongs to the
+conversation where the Huddle started. Transcripts post in the huddle's room. Each Codex agent's **Huddle voice** setting picks its
 voice. An agent hears whatever your microphone picks up, including people near
 you, and audio sent just before someone leaves can be credited to whoever takes
 their place.

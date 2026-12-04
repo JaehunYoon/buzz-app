@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChannelLauncherProps } from "../../features/panels/service";
 import type { RelayData } from "../../features/relay/service";
 import { useRelayConnection } from "../../features/relay/react";
+import { viewerMember } from "../../features/relay/membership";
 import { useIncomingHuddle } from "../../features/huddle/use-incoming";
 import type { Huddles } from "../../features/huddle/service";
 import {
@@ -224,11 +225,16 @@ function ActiveHuddle({
   const room =
     list.channels.find((c) => c.id === call.room) ??
     (call.room ? connection.session.channels.get?.(call.room) : undefined);
+  const parent = list.channels.find((c) => c.id === context.channelId);
   const canInvite =
     !!room &&
     room.huddle === true &&
     room.parentChannelId === context.channelId &&
-    !room.archived;
+    !room.archived &&
+    !!parent?.members &&
+    !parent.cached &&
+    !parent.archived &&
+    (!parent.private || viewerMember(parent, context.viewer));
   useEffect(() => {
     if (call.room)
       void connection.session.channels.resolve?.([call.room]).catch(() => {});

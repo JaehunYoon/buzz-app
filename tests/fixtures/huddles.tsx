@@ -92,6 +92,7 @@ const profiles = new Map<string, Profile>([
   ]),
 ]);
 const dmId = "00000000-0000-4000-8000-000000000003";
+let parentRosterUnavailable = false;
 const channelList = {
   status: "ready" as const,
   channels: [
@@ -102,7 +103,9 @@ const channelList = {
         ? { archived: true as const }
         : {}),
       channelType: "stream" as const,
-      members: [viewer, peer],
+      get members() {
+        return parentRosterUnavailable ? undefined : [viewer, peer];
+      },
     },
     {
       id: dmId,
@@ -175,20 +178,6 @@ const session = {
     outbox: {
       ...store.session.outbox,
       supports: (kind: number) => kind === 9000,
-    },
-    channelDetails: {
-      ...store.session.channelDetails,
-      available: true,
-      summaryAccess: () => undefined,
-      load: async () => ({
-        channelId: roomId,
-        version: "v1",
-        name: "Huddle",
-        description: "",
-        visibility: "private" as const,
-        joinRole: "member" as const,
-        canEdit: true,
-      }),
     },
     searchProfiles: async (query: string) =>
       [...profiles]
@@ -404,6 +393,9 @@ const deferConnection = new URLSearchParams(location.search).has(
 const bridge: HuddleBridge = {
   available: true,
   async open(_id, context, _room, fn) {
+    parentRosterUnavailable = new URLSearchParams(location.search).has(
+      "parentRosterUnavailable",
+    );
     lifecycleParent = context.channelId;
     endedAt = undefined;
     stats.opens++;
