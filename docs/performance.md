@@ -146,7 +146,8 @@ Before you start:
 
 `summary.md` in the results folder gives each metric's median and range per
 arm against the targets, with per-run JSON and videos beside it. Compare arms
-within one run, not across machines or sessions.
+within one run, not across machines or sessions. `results.json` also records
+the rows in the DOM at the end of each run (`mountedRows`).
 
 | Metric | Meaning |
 | --- | --- |
