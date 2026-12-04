@@ -77,6 +77,9 @@ different numbers of rows run the same case.
 
 The task categories overlap, so don't add them up or read them as CPU
 percentages. Frame gaps show main-thread stalls, not compositor frame rate.
+Each frame, the run reads only the rows the browser reports in view (through
+an intersection observer), so being measured costs a build about the same
+however many rows it mounts.
 The browser build offloads BIP-340 signature verification to the local Node
 relay broker (`/api/relay/verify-signatures`), mirroring how the desktop app
 offloads verification to Rust (`relay_verify_signatures`), while JavaScript
@@ -87,8 +90,8 @@ still validates wire envelopes and hashes event IDs.
 Keep one scenario and setting, save the baseline JSON, make one change and
 rerun. On an idle machine, alternate baseline and candidate runs before claiming
 a win, and run the correctness tests too. Results from different CPU settings,
-browsers or machines aren't comparable. If a case's definition changed between
-the two commits, collect a new baseline.
+browsers or machines aren't comparable. If a case's definition or the harness
+changed between the two commits, collect a new baseline.
 
 ## Thread scrolling
 
