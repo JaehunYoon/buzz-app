@@ -755,31 +755,12 @@ html[data-keyboard-navigation]
   /* It slides; it doesn't fade. */
   opacity: 1;
   transition: transform var(--motion-edge-small);
-  cursor: grab;
-  user-select: none;
-}
-.buzz-composer-toaster[data-sonner-toaster]
-  [data-sonner-toast][data-swiping="true"] {
-  cursor: grabbing;
-  transition: none;
 }
 .buzz-composer-toaster[data-sonner-toaster]
   [data-sonner-toast][data-removed="true"] {
   opacity: 1;
   pointer-events: none;
   transition: transform var(--motion-leaving-small);
-}
-.buzz-composer-toaster[data-sonner-toaster]
-  [data-sonner-toast][data-swipe-out="true"] {
-  animation: buzz-composer-toast-swipe-out var(--motion-leaving-small) forwards;
-}
-@keyframes buzz-composer-toast-swipe-out {
-  from {
-    transform: var(--y) translateY(var(--swipe-amount-y));
-  }
-  to {
-    transform: var(--y) translateY(calc(var(--swipe-amount-y) + 100%));
-  }
 }
 /* Older toasts wait behind the front one, showing only their edge. */
 .buzz-composer-toaster[data-sonner-toaster]

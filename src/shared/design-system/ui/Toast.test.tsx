@@ -553,7 +553,10 @@ it("a composer toast's failure replaces its words, announced, without the action
   expect(
     await screen.findByText("Couldn't remove Scout. Offline."),
   ).toBeInTheDocument();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Dismiss notification" }),
+  ).toBeInTheDocument();
   expect(
     screen
       .getByText("Couldn't remove Scout. Offline.")
@@ -561,15 +564,24 @@ it("a composer toast's failure replaces its words, announced, without the action
   ).toHaveAccessibleName("Send updates");
 });
 
-it("a composer toast leaves on Escape", async () => {
+it("a composer toast leaves on Escape or its X, and isn't swiped", async () => {
   render(<ComposerHarness />);
   addedScout(() => undefined);
   const title = await screen.findByText("Added Scout to #design");
+  const item = composerItem("Added Scout to #design");
+  expect(item).toHaveAttribute("data-dismissible", "false");
   fireEvent.keyDown(title, { key: "Escape" });
-  expect(composerItem("Added Scout to #design")).toHaveAttribute(
-    "data-removed",
-    "true",
+  await waitFor(() => expect(item).toHaveAttribute("data-removed", "true"));
+  act(() => composerShow("Added Ivy to #design", "success"));
+  const next = composerItem(
+    (await screen.findByText("Added Ivy to #design")).textContent ?? "",
   );
+  fireEvent.click(
+    within(next as HTMLElement).getByRole("button", {
+      name: "Dismiss notification",
+    }),
+  );
+  await waitFor(() => expect(next).toHaveAttribute("data-removed", "true"));
 });
 
 it("a failure after its composer toast has gone comes as an app toast", async () => {

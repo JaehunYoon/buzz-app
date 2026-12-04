@@ -251,7 +251,7 @@ test("the viewer's own agent joins on send with a Remove toast, and is notified"
   await expect(notice.getByRole("button", { name: "Remove" })).toBeVisible();
 });
 
-test("the agent toast springs back from a short pull and leaves on a long one", async ({
+test("the agent toast stays put under a drag and leaves by its X, sliding down", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/mentions.html?nonmember-admission&add");
@@ -261,30 +261,26 @@ test("the agent toast springs back from a short pull and leaves on a long one", 
   await input.press("Enter");
   const note = page.locator(".buzz-composer-toaster [data-sonner-toast]");
   await expect(note).toHaveAttribute("data-mounted", "true");
-  const settled = () =>
-    note.evaluate((el) =>
-      Promise.all(el.getAnimations().map((animation) => animation.finished)),
-    );
-  await settled();
+  await note.evaluate((el) =>
+    Promise.all(el.getAnimations().map((animation) => animation.finished)),
+  );
   const box = await note.boundingBox();
-  if (!box) throw new Error("The note has no box");
-  const x = box.x + box.width / 4;
-  const y = box.y + box.height / 4;
-  // A short pull and release: it settles back.
-  await page.mouse.move(x, y);
+  if (!box) throw new Error("The toast has no box");
+  // Dragging it does nothing: it isn't swiped away.
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height / 4);
   await page.mouse.down();
-  await page.mouse.move(x, y + 4, { steps: 4 });
-  // It follows the pointer while held.
-  await expect.poll(async () => (await note.boundingBox())?.y).toBe(box.y + 4);
-  // Held, not flicked: a quick short pull counts as a flick and dismisses.
-  await page.evaluate(() => new Promise((done) => setTimeout(done, 150)));
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height, {
+    steps: 8,
+  });
+  expect((await note.boundingBox())?.y).toBe(box.y);
   await page.mouse.up();
   await expect(note).not.toHaveAttribute("data-removed", "true");
-  await expect.poll(async () => (await note.boundingBox())?.y).toBe(box.y);
-  // A long pull: it slides away.
-  await page.mouse.down();
-  await page.mouse.move(x, y + box.height, { steps: 8 });
-  await page.mouse.up();
+  await note.getByRole("button", { name: "Dismiss notification" }).click();
+  await expect(note).toHaveAttribute("data-removed", "true");
+  // It slides down behind the composer before it goes.
+  await expect
+    .poll(async () => (await note.boundingBox())?.y ?? 0)
+    .toBeGreaterThan(box.y + 8);
   await expect(note).toHaveCount(0);
 });
 

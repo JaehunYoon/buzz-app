@@ -268,6 +268,18 @@ function ToastCard({
     if (exiting && reachableOverModal && item === document.activeElement)
       item?.blur();
   }, [exiting, reachableOverModal]);
+  // A composer toast isn't swiped away, so Sonner leaves Escape to it.
+  const closeOnEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !onClose) return;
+    event.stopPropagation();
+    onClose();
+  });
+  useEffect(() => {
+    if (variant !== "composer") return;
+    const item = card.current?.closest<HTMLElement>("[data-sonner-toast]");
+    item?.addEventListener("keydown", closeOnEscape);
+    return () => item?.removeEventListener("keydown", closeOnEscape);
+  }, [variant]);
   if (variant === "composer")
     return (
       <div
@@ -282,6 +294,15 @@ function ToastCard({
           {title}
         </span>
         {children}
+        {onClose && (
+          <IconButton
+            size="xs"
+            variant="ghost"
+            aria-label={closeLabel}
+            icon={<XIcon size={12} strokeWidth={1.5} aria-hidden="true" />}
+            onClick={onClose}
+          />
+        )}
       </div>
     );
   return (
@@ -555,8 +576,8 @@ const COMPOSER_TOASTER_LINGER_MS = 1000;
  * is null while there is nothing to show, so an idle composer adds nothing to
  * the page. Mount it in a zero-height, positioned line on that edge, before
  * the composer, so the composer covers the tucked part. A toast rises from
- * behind the edge and slides back down; hover or focus holds it, and dragging
- * it down or pressing Escape sends it away. The edge holds one toast: a newer
+ * behind the edge and slides back down; hover or focus holds it, and its X or
+ * Escape sends it away. The edge holds one toast: a newer
  * one replaces it.
  *
  * An action reports in its own button and the same toast stays a moment to
@@ -631,6 +652,10 @@ export function useComposerToast({ presented }: { presented: boolean }) {
         if (current.current?.id === id) current.current = undefined;
         retire();
       };
+      const dismiss = () => {
+        close();
+        toast.dismiss(id);
+      };
       current.current = {
         id,
         leave() {
@@ -686,6 +711,7 @@ export function useComposerToast({ presented }: { presented: boolean }) {
               variant="composer"
               title={content.title}
               tone={content.tone}
+              onClose={dismiss}
             >
               {offered ? (
                 <Button size="xs" variant="ghost" onClick={() => act(offered)}>
@@ -702,7 +728,15 @@ export function useComposerToast({ presented }: { presented: boolean }) {
               ) : null}
             </ToastCard>
           ),
-          { id, toasterId, duration, onDismiss: close, onAutoClose: close },
+          {
+            id,
+            toasterId,
+            duration,
+            // Not swiped: dragging a toast this small selected text instead.
+            dismissible: false,
+            onDismiss: close,
+            onAutoClose: close,
+          },
         );
       }
       hostThen(() => {
@@ -724,7 +758,6 @@ function ComposerToaster({ id, host }: { id: string; host(): () => void }) {
     <Toaster
       id={id}
       position="bottom-center"
-      swipeDirections={["bottom"]}
       offset={0}
       mobileOffset={0}
       hotkey={[]}
