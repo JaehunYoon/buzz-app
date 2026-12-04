@@ -59,6 +59,8 @@ const CONFIGURED = "goose";
  * model, which goose would prefer to each session's. */
 export const ENV: Readonly<Record<string, string | null>> = {
   GOOSE_MODE: "auto",
+  // Bounds each turn's tool-call rounds. Goose reads this ahead of its config file, so it also lowers a user's higher cap.
+  GOOSE_MAX_TURNS: "200",
   GOOSE_TOOL_DEFERRAL: "lookup",
   GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: sessionTools()
     .filter((tool) => tool.load === "always")

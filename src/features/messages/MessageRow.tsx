@@ -139,8 +139,7 @@ import {
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
 } from "../../shared/design-system/ui/Menu";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
-import { ReportMessageDialog } from "./ReportMessageDialog";
+import { useReportMessage } from "./ReportMessageDialog";
 import { messageCopyLink, messageCopyText } from "./message-copy";
 import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
@@ -648,7 +647,7 @@ function MessageRowContent({
   const active = useConversationPresentation();
   const forward = useForwardMessage();
   const replyHeld = useReplyHold().held;
-  const [reporting, setReporting] = useState<"open" | "sent">();
+  const openReport = useReportMessage();
   // The instance, not its key: a reinstalled plugin must not reopen a dialog.
   const [openAction, setOpenAction] = useState<{
     action: RowAction;
@@ -706,10 +705,9 @@ function MessageRowContent({
     // no moment unpinned between the two.
     setMediaPlaying([...attachmentLists.current].some(playingIn));
   }, []);
-  const keepAlive =
-    reporting !== undefined || !!opened || mediaPlaying || lent > 0;
-  // The dialog, pending submit, notice, playing media and the playback a
-  // reader will hand back live in this row; eviction loses them.
+  const keepAlive = !!opened || mediaPlaying || lent > 0;
+  // An action's dialog, playing media and the playback a reader will hand
+  // back live in this row; eviction loses them.
   useEffect(() => {
     const release = keepAlive ? keepMounted?.(row.id) : undefined;
     // Dialog focus restoration runs in a microtask after unmount; releasing a
@@ -726,12 +724,16 @@ function MessageRowContent({
     (!row.delivery || ["accepted", "seen"].includes(row.delivery))
       ? session?.messages.report
       : undefined;
-  const reportItem = report && (
+  const reportItem = openReport && report && (
     <>
       <MenuSeparator />
       <MenuItem
-        disabled={reporting === "open"}
-        onClick={() => setReporting("open")}
+        onClick={() =>
+          openReport({
+            report: (type, note) => report(row.id, type, note),
+            finalFocus: menuTrigger,
+          })
+        }
       >
         <MenuIcon>
           <FlagIcon />
@@ -1214,21 +1216,6 @@ function MessageRowContent({
             entry={opened}
           />
         </ContributionBoundary>
-      )}
-      {report && reporting === "open" && (
-        <ReportMessageDialog
-          report={(type, note) => report(row.id, type, note)}
-          close={(submitted) => setReporting(submitted ? "sent" : undefined)}
-          finalFocus={menuTrigger}
-        />
-      )}
-      {active && reporting === "sent" && (
-        <ToastNotice
-          tone="success"
-          timeout={5000}
-          title="Report submitted to community moderators"
-          onDismiss={() => setReporting(undefined)}
-        />
       )}
     </>
   );
