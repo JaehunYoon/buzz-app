@@ -4027,9 +4027,18 @@ export class AgentsService extends Service implements Agents {
               );
             if (!keys.length || new Set(keys).size !== keys.length)
               throw new Error("order must list sections once each");
+            // The store projects the order it is given as the whole order, so
+            // send the full list: the listed keys, then the rest in place.
+            const wanted = new Set(keys);
+            const full = [
+              ...keys,
+              ...current
+                .map(({ key }) => key)
+                .filter((key) => !wanted.has(key)),
+            ];
             await preferences.reorderSections(
               keys[0] ?? "",
-              keys,
+              full,
               AbortSignal.any([signal, binding.controller.signal]),
             );
             check(signal);

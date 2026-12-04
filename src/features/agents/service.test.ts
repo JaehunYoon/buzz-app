@@ -20656,7 +20656,7 @@ it("reads the sidebar order by name and puts listed sections first", async () =>
     const moved = await handle.workspaces?.order(["pages", "solo", "dms"]);
     expect(preferences.reorderSections).toHaveBeenCalledExactlyOnceWith(
       "pages",
-      ["pages", "solo", "dms"],
+      ["pages", "solo", "dms", "starred", "group:work", "channels"],
       expect.any(AbortSignal),
     );
     expect(moved?.map(({ key }) => key)).toEqual([
