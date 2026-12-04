@@ -175,6 +175,11 @@ import {
   type ProviderConfig,
 } from "./gateway";
 
+// DM tools and turns share the channel's session. The reply destination still
+// keeps its thread root.
+const sessionThreadRoot = (root: string | undefined, dm: boolean) =>
+  dm ? undefined : root;
+
 const scopedKey = (scope: Config["scope"], channel: string, root?: string) =>
   JSON.stringify([
     scope === "community" ? COMMUNITY_SESSION : channel,
@@ -2139,7 +2144,10 @@ export class CodexRuntime {
     if (!validWorkspace(settings.workspace))
       throw new Error("Choose an absolute Codex workspace first");
     const { channelId, root } = seat.conversation;
-    const key = scopedKey(settings.scope, channelId, root);
+    const channel = root && (await reads.channel(channelId));
+    seat.signal.throwIfAborted();
+    const sessionRoot = sessionThreadRoot(root, !!channel && channel.dm);
+    const key = scopedKey(settings.scope, channelId, sessionRoot);
     if (settings.scope === "community" && !finishPreemption) {
       let connection: AgentVoiceConnection | undefined;
       const continuations: VoiceContinuation[] = [];
@@ -2294,7 +2302,8 @@ export class CodexRuntime {
         channelId,
         name: reads.channelLabel(channelId)?.name ?? channelId,
         ...(settings.scope === "community" ? { community: true } : {}),
-        ...(root && settings.scope === "thread" && { root }),
+        ...(sessionRoot &&
+          settings.scope === "thread" && { root: sessionRoot }),
         ...(!root && { topLevel: true }),
       },
       answered() {},
@@ -2892,8 +2901,9 @@ export class CodexRuntime {
       route && configuredSettings.scope !== "thread"
         ? { ...configuredSettings, scope: "thread" as const }
         : configuredSettings;
-    const toolRoot =
-      channel?.dm || topLevel ? undefined : (route?.parent ?? rootOf(event));
+    const toolRoot = topLevel
+      ? undefined
+      : sessionThreadRoot(route?.parent ?? rootOf(event), channel?.dm === true);
     // A DM's synthetic reply anchor can exist even when the mention was
     // sent at the top level. Only a real thread reference or explicit
     // placement in a thread identifies a threaded Huddle there.
@@ -4895,11 +4905,10 @@ export class CodexRuntime {
     let turnMayBeRunning = adopted !== undefined;
     /** The voice seat whose thread this turn runs on, if any. */
     let seat: Lane["voice"];
-    const canPostHuddleReply = (reply: Request) =>
+    const isHuddleReply = (reply: Request) =>
       !reply.wake &&
       seat?.origin !== undefined &&
-      matchesHuddleOrigin(reply, seat.origin.channelId, seat.origin.root) &&
-      !seat.signal.aborted;
+      matchesHuddleOrigin(reply, seat.origin.channelId, seat.origin.root);
     const speechContinuation = (): VoiceContinuation | undefined => {
       if (!adopted || !request.event || !active.threadId) return;
       const { adopted: _adopted, ...rest } = request;
@@ -5107,7 +5116,7 @@ export class CodexRuntime {
         active.threadId = threadId;
         // Attention and plugin wakes report through their own explicit sends.
         // Realtime can hand speech into their running turn.
-        postHuddleReply = canPostHuddleReply(request);
+        postHuddleReply = isHuddleReply(request) && !seat?.signal.aborted;
         const turnParams = {
           threadId: active.threadId,
           input: input(
@@ -5261,7 +5270,7 @@ export class CodexRuntime {
         if (
           postHuddleReply &&
           textReply &&
-          canPostHuddleReply(reply) &&
+          isHuddleReply(reply) &&
           reply.finalDelivery !== true
         ) {
           const published = await this.publish(reply, textReply);
