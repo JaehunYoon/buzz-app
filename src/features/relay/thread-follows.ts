@@ -8,6 +8,13 @@ export type ThreadFollowStorage = Readonly<{
   write(choices: ThreadFollows): void;
   /** Synced stores: saves one choice, resolving only once it is durable. */
   set?(key: string, follow: boolean): Promise<void>;
+  /** Synced stores: adds one choice only if the key is still unset. The guard
+   * is checked in the same transaction as the write. */
+  setIfAbsent?(
+    key: string,
+    follow: boolean,
+    isCurrent: () => boolean,
+  ): Promise<boolean>;
   /** Synced stores: publication health after the tap, for the sync notice.
    * `complete: false` means some peer's choices could not be read. */
   syncHealth?(): Readonly<{

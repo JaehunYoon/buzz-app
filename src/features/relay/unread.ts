@@ -235,6 +235,17 @@ export interface UnreadCapability {
   /** Saves an explicit choice; resolves once it is saved and rejects,
    * unchanged, if not. Wakes `subscribeSync` listeners. */
   follow(channelId: string, rootId: string, following: boolean): Promise<void>;
+  /** Adds an Unfollow only when this thread has no explicit choice. Resolves
+   * true after a local durable save, false when a choice was left unchanged.
+   * Requires a live intent signal; rejects unchanged when access, complete
+   * synced state, or safe storage is unavailable. This is a local journal
+   * check, not a relay compare-and-set; a later edit from another device may
+   * still arrive. Older hosts may omit it. */
+  unfollowIfUnspecified?(
+    channelId: string,
+    rootId: string,
+    options: Readonly<{ signal: AbortSignal }>,
+  ): Promise<boolean>;
   /** Explicit prefix intent, unlike individual-message visibility observations. */
   markThrough(
     target: ReadTarget,
@@ -3249,6 +3260,20 @@ export function createUnread({
       follows.write(next);
       saved = next;
       followsChanged(changed);
+    },
+    async unfollowIfUnspecified(channelId, rootId, { signal }) {
+      if (closed || !allowed(channelId) || !/^[0-9a-f]{64}$/i.test(rootId))
+        throw new Error("Thread unavailable");
+      signal.throwIfAborted();
+      if (!follows.setIfAbsent)
+        throw new Error("Safe thread follow updates are unavailable");
+      const key = conversationKey(channelId, rootId.toLowerCase());
+      const isCurrent = () => !signal.aborted && !closed && allowed(channelId);
+      const changed = await follows.setIfAbsent(key, false, isCurrent);
+      if (!changed) return false;
+      saved = undefined;
+      followsChanged(new Set([channelId]));
+      return true;
     },
     present(channelId, rootId, visit) {
       if (closed || !allowed(channelId)) return;

@@ -429,18 +429,24 @@ export function createThreadFollowSync({
   const NOT_READY = "Follow choices are not ready. Connect and try again.";
   const INCOMPLETE =
     "Follow choices can't sync without a complete read of this account";
+  const UNSUPPORTED = "Safe follow updates are unavailable on this device";
+  const CHOICE_EXISTS = Symbol("Follow choice already exists");
   /** Merged choices of every coordinate (rules: greater `at`, unfollow ties). */
-  function choices(): ThreadFollows {
-    if (merged) return merged;
+  function choicesFrom(
+    current: StoredFollows,
+    ownerClientId: string,
+  ): Map<string, boolean> {
     // Each owned slot is its own source, so slots merge by the protocol
     // rule, never by iteration order.
-    const sources: ReadonlyMap<string, FollowEntry>[] = stored.slots.map(
+    const sources: ReadonlyMap<string, FollowEntry>[] = current.slots.map(
       (slot) =>
         new Map(
-          Object.entries(slotPayload(stored.state, slot, clientId).threads),
+          Object.entries(
+            slotPayload(current.state, slot, ownerClientId).threads,
+          ),
         ) as ReadonlyMap<string, FollowEntry>,
     );
-    for (const head of peers())
+    for (const head of Object.values(current.peers ?? {}))
       if (head.payload)
         sources.push(
           new Map(Object.entries(head.payload.threads)) as ReadonlyMap<
@@ -448,7 +454,11 @@ export function createThreadFollowSync({
             FollowEntry
           >,
         );
-    const out = mergeFollows(sources);
+    return mergeFollows(sources);
+  }
+  function choices(): ThreadFollows {
+    if (merged) return merged;
+    const out = choicesFrom(stored, clientId);
     // Before the first complete load, device-local choices still apply.
     if (!stored.imported)
       for (const [key, follow] of legacy.read())
@@ -456,6 +466,9 @@ export function createThreadFollowSync({
     merged = out;
     return out;
   }
+  const hasUnreadable = (current: StoredFollows) =>
+    Object.values(current.state.heads).some((head) => !head.payload) ||
+    Object.values(current.peers ?? {}).some((head) => !head.payload);
   /** Stable placement: a key stays in its slot; new keys fill the first
    * slot with room, then a new owned slot, up to 16 owned slots (§7). The
    * prospective full slot is sized, so nothing unsendable is accepted. */
@@ -825,6 +838,39 @@ export function createThreadFollowSync({
         settled();
         schedule();
       })();
+    },
+    async setIfAbsent(key: string, follow: boolean, isCurrent: () => boolean) {
+      if (!synced || !snapshotted()) throw new Error(UNSUPPORTED);
+      if (!ready) throw new Error(NOT_READY);
+      if (!complete || snapshot.status === "failed")
+        throw new Error(INCOMPLETE);
+      try {
+        await save((current, journal) => {
+          if (closed || !isCurrent())
+            throw new Error("Thread choice is no longer current");
+          if (!ready) throw new Error(NOT_READY);
+          if (!complete || snapshot.status === "failed")
+            throw new Error(INCOMPLETE);
+          if (!current.imported) throw new Error(NOT_READY);
+          const latest = shared(current, journal);
+          if (hasUnreadable(latest)) throw new Error(INCOMPLETE);
+          if (choicesFrom(latest, journal.clientId).has(key))
+            throw CHOICE_EXISTS;
+          const placed = place(latest, key, follow);
+          return {
+            ...placed.current,
+            state: tap(placed.current.state, placed.slot, key, follow, now()),
+          };
+        });
+      } catch (error) {
+        // Throwing aborts the journal transaction, so an existing choice
+        // does not even rewrite the surrounding record.
+        if (error === CHOICE_EXISTS) return false;
+        throw error;
+      }
+      settled();
+      schedule();
+      return true;
     },
     subscribe(listener: () => void) {
       listeners.add(listener);

@@ -12,9 +12,11 @@ import {
 } from "../../../browser-host/read-state.mjs";
 import type { RelayEvent } from "./events";
 import { createThreadFollowSync } from "./follow-manager";
+import { FOLLOW_PLAINTEXT_BYTES, FOLLOW_SLOTS, plaintext } from "./follow-sync";
 import { followCoordinate, type ReadStateHost } from "./read-state-host";
 import {
   newReadJournal,
+  newSlotId,
   readJournal,
   type ReadJournal,
   type ReadStateStorage,
@@ -148,6 +150,7 @@ function setup(
     beforeRead?: () => Promise<void>;
     capacity?: Parameters<typeof createThreadFollowSync>[0]["capacity"];
     snapshot?: boolean;
+    synced?: boolean;
     reader?: RelayReader;
     lock?: ReturnType<typeof mutex>;
     broadcastName?: string;
@@ -180,7 +183,7 @@ function setup(
   return createThreadFollowSync({
     viewer,
     reader,
-    host,
+    host: options.synced === false ? undefined : host,
     storage,
     lock: options.lock ?? mutex(),
     legacy: options.legacy ?? memoryThreadFollows(),
@@ -209,6 +212,293 @@ it("a tap resolves only once saved, then a fresh reader sees it", async () => {
   await sync.flush();
   expect(sync.snapshot().status).toBe("synchronized");
   expect(await fresh(r)).toBe(true);
+});
+
+it("adds a missing choice without changing other keys and survives reopen", async () => {
+  const r = relay();
+  const clock = { now: 1000 };
+  const disk = memoryStorage();
+  const sync = setup(r, clock, { storage: disk.storage });
+  await sync.refresh();
+  const other = keyOf(101);
+  await sync.set(other, true);
+
+  expect(await sync.setIfAbsent(K, false, () => true)).toBe(true);
+  expect(sync.read().get(K)).toBe(false);
+  expect(sync.read().get(other)).toBe(true);
+  expect(r.published).toHaveLength(0);
+
+  const reopened = setup(r, clock, { storage: disk.storage });
+  await reopened.refresh();
+  expect(reopened.read().get(K)).toBe(false);
+  expect(reopened.read().get(other)).toBe(true);
+  await reopened.flush();
+  expect(await fresh(r)).toBe(false);
+  const reader = setup(r, { now: 1 });
+  await reader.refresh();
+  expect(reader.read().get(other)).toBe(true);
+});
+
+it("leaves either existing explicit choice and its journal untouched", async () => {
+  const r = relay();
+  const clock = { now: 1000 };
+  const disk = memoryStorage();
+  const sync = setup(r, clock, { storage: disk.storage });
+  await sync.refresh();
+
+  for (const choice of [true, false]) {
+    await sync.set(K, choice);
+    const before = JSON.stringify(disk.backup());
+    expect(await sync.setIfAbsent(K, false, () => true)).toBe(false);
+    expect(JSON.stringify(disk.backup())).toBe(before);
+    expect(sync.read().get(K)).toBe(choice);
+  }
+});
+
+it("does not overwrite a manual Follow that commits while the request waits", async () => {
+  const r = relay();
+  const clock = { now: 1000 };
+  const disk = memoryStorage();
+  let release!: () => void;
+  let started!: () => void;
+  let holdNext = false;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const startedPromise = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const storage: ReadStateStorage = {
+    ...disk.storage,
+    async update(change) {
+      if (holdNext) {
+        holdNext = false;
+        started();
+        await held;
+      }
+      return disk.storage.update(change);
+    },
+  };
+  const sync = setup(r, clock, { storage });
+  await sync.refresh();
+
+  holdNext = true;
+  const automatic = sync.setIfAbsent(K, false, () => true);
+  await startedPromise;
+  await sync.set(K, true);
+  const afterManualFollow = JSON.stringify(disk.backup());
+  release();
+
+  await expect(automatic).resolves.toBe(false);
+  expect(sync.read().get(K)).toBe(true);
+  expect(JSON.stringify(disk.backup())).toBe(afterManualFollow);
+});
+
+it("lets a manual Follow replace an automatic Unfollow", async () => {
+  const r = relay();
+  const sync = setup(r, { now: 1000 });
+  await sync.refresh();
+  expect(await sync.setIfAbsent(K, false, () => true)).toBe(true);
+  await sync.set(K, true);
+  expect(sync.read().get(K)).toBe(true);
+});
+
+it("refuses the legacy whole-map path without changing its choices", async () => {
+  const r = relay();
+  const disk = memoryStorage();
+  const legacy = memoryThreadFollows();
+  legacy.write(
+    new Map(Array.from({ length: 1001 }, (_, index) => [keyOf(index), true])),
+  );
+  const before = JSON.stringify([...legacy.read()]);
+  const sync = setup(
+    r,
+    { now: 1000 },
+    {
+      storage: disk.storage,
+      legacy,
+      synced: false,
+    },
+  );
+  await sync.refresh();
+
+  await expect(sync.setIfAbsent(K, false, () => true)).rejects.toThrow(
+    "Safe follow updates are unavailable",
+  );
+  expect(JSON.stringify([...legacy.read()])).toBe(before);
+  expect(disk.backup().follows?.state.edits[K]).toBeUndefined();
+});
+
+it("refuses an incomplete snapshot without changing the journal", async () => {
+  const r = relay();
+  const disk = memoryStorage();
+  const sync = setup(
+    r,
+    { now: 1000 },
+    { storage: disk.storage, snapshot: false },
+  );
+  await sync.refresh();
+  const before = JSON.stringify(disk.backup());
+
+  await expect(sync.setIfAbsent(K, false, () => true)).rejects.toThrow(
+    "Safe follow updates are unavailable",
+  );
+  expect(JSON.stringify(disk.backup())).toBe(before);
+});
+
+it("refuses a full set of slots without evicting any choice", async () => {
+  const r = relay();
+  const initial = newReadJournal();
+  const slots = Array.from({ length: FOLLOW_SLOTS }, newSlotId);
+  const threads = { [K]: { follow: true, at: 1 } };
+  const base = {
+    clientId: initial.clientId,
+    threads,
+  };
+  const padLength =
+    FOLLOW_PLAINTEXT_BYTES -
+    new TextEncoder().encode(plaintext({ ...base, extra: { pad: "" } }))
+      .byteLength;
+  const payload = { ...base, extra: { pad: "x".repeat(padLength) } };
+  expect(new TextEncoder().encode(plaintext(payload)).byteLength).toBe(
+    FOLLOW_PLAINTEXT_BYTES,
+  );
+  const full = {
+    ...initial,
+    follows: {
+      state: {
+        heads: Object.fromEntries(
+          slots.map((slot, index) => [
+            slot,
+            {
+              id: (index + 1).toString(16).padStart(64, "0"),
+              created_at: 1000,
+              payload,
+            },
+          ]),
+        ),
+        edits: {},
+        packets: {},
+        reserved: 1000,
+        observed: 1000,
+      },
+      slots,
+      imported: true,
+    },
+  } as unknown as ReadJournal;
+  const disk = memoryStorage(full);
+  const sync = setup(r, { now: 1000 }, { storage: disk.storage });
+  await sync.refresh();
+  const before = JSON.stringify(disk.backup());
+
+  await expect(sync.setIfAbsent(keyOf(200), false, () => true)).rejects.toThrow(
+    "Follow choices are full",
+  );
+  expect(JSON.stringify(disk.backup())).toBe(before);
+});
+
+it("keeps competing conditional writes in the last available slot", async () => {
+  const r = relay();
+  const initial = newReadJournal();
+  const slots = Array.from({ length: FOLLOW_SLOTS - 1 }, newSlotId);
+  const base = {
+    clientId: initial.clientId,
+    threads: { [keyOf(0)]: { follow: true, at: 1 } },
+  };
+  const padLength =
+    FOLLOW_PLAINTEXT_BYTES -
+    new TextEncoder().encode(plaintext({ ...base, extra: { pad: "" } }))
+      .byteLength;
+  const payload = { ...base, extra: { pad: "x".repeat(padLength) } };
+  expect(new TextEncoder().encode(plaintext(payload)).byteLength).toBe(
+    FOLLOW_PLAINTEXT_BYTES,
+  );
+  const threadsBySlot = Object.fromEntries(
+    slots.map((slot, index) => {
+      const { threads: _threads, ...rest } = payload;
+      return [
+        slot,
+        {
+          ...rest,
+          threads: { [keyOf(index)]: { follow: true, at: 1 } },
+        },
+      ];
+    }),
+  );
+  const full = {
+    ...initial,
+    follows: {
+      state: {
+        heads: Object.fromEntries(
+          slots.map((slot, index) => [
+            slot,
+            {
+              id: (index + 1).toString(16).padStart(64, "0"),
+              created_at: 1000,
+              payload: threadsBySlot[slot],
+            },
+          ]),
+        ),
+        edits: {},
+        packets: {},
+        reserved: 1000,
+        observed: 1000,
+      },
+      slots,
+      imported: true,
+    },
+  } as unknown as ReadJournal;
+  const disk = memoryStorage(full);
+  let releaseRace: () => void = () => {};
+  let updateCount = 0;
+  let racing = false;
+  const atDecision = new Promise<void>((resolve) => {
+    releaseRace = resolve;
+  });
+  const slotCounts: number[] = [];
+  const storage: ReadStateStorage = {
+    ...disk.storage,
+    async update(change) {
+      if (!racing) return disk.storage.update(change);
+      updateCount++;
+      if (updateCount === 2) releaseRace();
+      await atDecision;
+      return disk.storage.update((current) => {
+        slotCounts.push(current?.follows?.slots.length ?? 0);
+        return change(current);
+      });
+    },
+  };
+  const first = setup(r, { now: 1000 }, { storage });
+  const second = setup(r, { now: 1000 }, { storage });
+  await Promise.all([first.refresh(), second.refresh()]);
+
+  const keys = [keyOf(100), keyOf(101)] as const;
+  const writers = [
+    [first, keys[0]],
+    [second, keys[1]],
+  ] as const;
+  racing = true;
+  const outcomes = await Promise.allSettled(
+    writers.map(([sync, key]) => sync.setIfAbsent(key, false, () => true)),
+  );
+
+  expect(outcomes).toEqual([
+    { status: "fulfilled", value: true },
+    { status: "fulfilled", value: true },
+  ]);
+  expect(slotCounts.sort()).toEqual([FOLLOW_SLOTS - 1, FOLLOW_SLOTS]);
+  const saved = disk.backup().follows;
+  expect(saved?.slots).toHaveLength(FOLLOW_SLOTS);
+  expect(Object.keys(saved?.state.heads ?? {})).toHaveLength(FOLLOW_SLOTS - 1);
+  expect(keys.filter((key) => saved?.state.edits[key])).toHaveLength(2);
+  expect(keys.filter((key) => !saved?.state.edits[key])).toHaveLength(0);
+  const preservedKeys = Object.values(saved?.state.heads ?? {})
+    .flatMap((head) => Object.keys(head.payload?.threads ?? {}))
+    .sort();
+  expect(preservedKeys).toEqual(
+    Array.from({ length: FOLLOW_SLOTS - 1 }, (_, index) => keyOf(index)).sort(),
+  );
 });
 
 it("C1: a second tap while the first is being signed is never lost", async () => {
@@ -314,6 +604,19 @@ it("a failed save rejects the tap and leaves the choice unchanged", async () => 
   expect(sync.read().get(K)).toBeUndefined();
 });
 
+it("a failed conditional save leaves the choice unchanged", async () => {
+  const r = relay();
+  const disk = memoryStorage();
+  const sync = setup(r, { now: 1000 }, { storage: disk.storage });
+  await sync.refresh();
+  disk.fail(true);
+  await expect(sync.setIfAbsent(K, false, () => true)).rejects.toThrow(
+    "Storage unavailable",
+  );
+  expect(sync.read().get(K)).toBeUndefined();
+  expect(disk.backup().follows?.state.edits[K]).toBeUndefined();
+});
+
 it("an unreadable own head refuses taps and holds retained packets", async () => {
   const r = relay();
   const clock = { now: 1000 };
@@ -347,6 +650,11 @@ it("an unreadable own head refuses taps and holds retained packets", async () =>
     ) as RelayEvent,
   );
   await sync.refresh();
+  const before = JSON.stringify(disk.backup());
+  await expect(sync.setIfAbsent(keyOf(1), false, () => true)).rejects.toThrow(
+    "complete read",
+  );
+  expect(JSON.stringify(disk.backup())).toBe(before);
   fail = false;
   await sync.flush();
   expect(sync.snapshot()).toMatchObject({ status: "failed", complete: false });

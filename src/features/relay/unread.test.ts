@@ -22,7 +22,7 @@ import {
   type UnreadSnapshot,
 } from "./unread";
 import type { SavedHead } from "./persistence";
-import type { ReadStateSigning } from "./read-state-host";
+import type { ReadStateSigning, ThreadFollowsSigning } from "./read-state-host";
 import { READ_RESERVE_KEYS, retainReadState } from "./read-state-retention";
 import { SOLO_LABEL } from "../solo/labels";
 import {
@@ -36,7 +36,9 @@ import {
 } from "./testing";
 import {
   decodeReadState,
+  decodeThreadFollows,
   signReadState,
+  signThreadFollows,
   // @ts-expect-error Test the production Node codec with disposable identities.
 } from "../../../browser-host/read-state.mjs";
 
@@ -53,6 +55,7 @@ function setup(
   signer = true,
   preloaded?: (journal: ReadJournal) => ReadJournal,
   workflowAuthority = false,
+  syncFollows = false,
 ) {
   const viewer = keypair(),
     relay = keypair(),
@@ -96,6 +99,7 @@ function setup(
     close() {},
   };
   let incoming: (events: readonly RelayEvent[]) => void = () => {};
+  const followEvents: RelayEvent[] = [];
   const query = vi.fn(
     async (_filters: readonly import("./events").ReadFilter[]) =>
       [] as RelayEvent[],
@@ -108,6 +112,22 @@ function setup(
       signReadState(intent, viewer.secret),
     ),
     publish: vi.fn(async () => {}),
+    ...(syncFollows
+      ? {
+          communityId: "example-community",
+          decodeFollows: async (events: readonly RelayEvent[]) =>
+            decodeThreadFollows(events, viewer.secret),
+          signFollows: async (intent: ThreadFollowsSigning) =>
+            signThreadFollows(
+              intent,
+              viewer.secret,
+              intent.createdAt,
+            ) as RelayEvent,
+          publishFollows: async (event: RelayEvent) => {
+            followEvents.push(event);
+          },
+        }
+      : {}),
   };
   const owner = createRelaySession(
     {
@@ -117,6 +137,9 @@ function setup(
       query,
       media: () => undefined,
       readState: signer ? host : { decode: host.decode },
+      ...(syncFollows
+        ? { readStateSnapshot: async () => [...followEvents] }
+        : {}),
       subscribe(callbacks) {
         incoming = callbacks.receive;
         return { update() {}, retry() {}, dispose() {} };
@@ -144,6 +167,7 @@ function setup(
     alice,
     host,
     query,
+    followEvents,
     storage,
     emit,
     grant,
@@ -201,12 +225,26 @@ function requireCapturedRead(
   return unread.markCapturedMessagesRead(messageIds);
 }
 
+function conditionalUnfollow(
+  unread: UnreadCapability,
+  channelId: string,
+  rootId: string,
+  signal: AbortSignal,
+) {
+  if (!unread.unfollowIfUnspecified)
+    throw new Error("Conditional thread unfollows are unavailable");
+  return unread.unfollowIfUnspecified(channelId, rootId, { signal });
+}
+
 it("keeps older hosts without captured reads structurally compatible", () => {
-  const { markCapturedMessagesRead, ...olderHost } = setup().session.unread;
+  const { markCapturedMessagesRead, unfollowIfUnspecified, ...olderHost } =
+    setup().session.unread;
 
   expect(markCapturedMessagesRead).toBeTypeOf("function");
+  expect(unfollowIfUnspecified).toBeTypeOf("function");
   const currentHost: UnreadCapability = olderHost;
   expect(currentHost.markCapturedMessagesRead).toBeUndefined();
+  expect(currentHost.unfollowIfUnspecified).toBeUndefined();
 });
 
 it("a read reply that needs no conversation lookup is not reported pending", async () => {
@@ -8624,3 +8662,111 @@ it("marking a reply unread follows its thread, for good, unless agents coordinat
   await flush();
   expect(unread.following("room", agents.id)).toBe(false);
 });
+
+it("conditionally unfollows an automatically followed thread after a local save", async () => {
+  const h = setup({}, true, undefined, false, true);
+  h.grant("room");
+  const root = message(h.alice, "room", "root", 10);
+  const reply = message(h.viewer, "room", "reply", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root, reply]);
+  const unread = h.session.unread;
+  await unread.retrySync();
+  expect(unread.following("room", root.id)).toBe(true);
+
+  const added = await conditionalUnfollow(
+    unread,
+    "room",
+    root.id,
+    new AbortController().signal,
+  );
+
+  expect(added).toBe(true);
+  expect(unread.following("room", root.id)).toBe(false);
+  expect(h.journal()?.follows?.state.edits[`room:${root.id}`]).toMatchObject({
+    origin: "explicit",
+    entry: { follow: false },
+  });
+  expect(h.followEvents).toEqual([]);
+});
+
+it.each([true, false])(
+  "leaves an existing explicit Follow=%s unchanged",
+  async (choice) => {
+    const h = setup({}, true, undefined, false, true);
+    h.grant("room");
+    const root = message(h.alice, "room", "root", 10);
+    h.emit([root]);
+    const unread = h.session.unread;
+    await unread.retrySync();
+    await unread.follow("room", root.id, choice);
+    const before = JSON.stringify(h.journal());
+
+    await expect(
+      conditionalUnfollow(
+        unread,
+        "room",
+        root.id,
+        new AbortController().signal,
+      ),
+    ).resolves.toBe(false);
+
+    expect(unread.following("room", root.id)).toBe(choice);
+    expect(JSON.stringify(h.journal())).toBe(before);
+  },
+);
+
+it("does not replace a manual Follow that commits while automatic Unfollow waits", async () => {
+  const h = setup({}, true, undefined, false, true);
+  h.grant("room");
+  const root = message(h.alice, "room", "root", 10);
+  h.emit([root]);
+  const unread = h.session.unread;
+  await unread.retrySync();
+  const held = h.holdSaveStarted();
+  const automatic = conditionalUnfollow(
+    unread,
+    "room",
+    root.id,
+    new AbortController().signal,
+  );
+  await held.started;
+  await unread.follow("room", root.id, true);
+  const afterManualFollow = JSON.stringify(h.journal());
+  held.release();
+
+  await expect(automatic).resolves.toBe(false);
+  expect(unread.following("room", root.id)).toBe(true);
+  expect(JSON.stringify(h.journal())).toBe(afterManualFollow);
+});
+
+it.each(["withdrawn", "revoked", "disposed"] as const)(
+  "refuses automatic Unfollow when intent is %s before the durable write",
+  async (action) => {
+    const h = setup({}, true, undefined, false, true);
+    h.grant("room");
+    const root = message(h.alice, "room", "root", 10);
+    h.emit([root]);
+    const unread = h.session.unread;
+    await unread.retrySync();
+    const before = JSON.stringify(h.journal());
+    const controller = new AbortController();
+    const held = h.holdSaveStarted();
+    const pending = conditionalUnfollow(
+      unread,
+      "room",
+      root.id,
+      controller.signal,
+    );
+    await held.started;
+
+    if (action === "withdrawn") controller.abort();
+    if (action === "revoked") h.emit([roster(h.relay, "room", [], 20)]);
+    if (action === "disposed") h.dispose();
+    held.release();
+
+    await expect(pending).rejects.toThrow();
+    expect(JSON.stringify(h.journal())).toBe(before);
+  },
+);

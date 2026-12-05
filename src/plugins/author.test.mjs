@@ -115,6 +115,14 @@ export function apply(ctx: Context) {
   ctx.notifications.dockBadge(dockBadge);
   const unread: UnreadCapability = ctx.relay.snapshot().session.unread;
   const conversations: ReturnType<UnreadCapability["inbox"]> = unread.inbox();
+  if (unread.unfollowIfUnspecified) {
+    const added: Promise<boolean> = unread.unfollowIfUnspecified(
+      "example-channel",
+      "0".repeat(64),
+      { signal: new AbortController().signal },
+    );
+    void added;
+  }
   if (unread.markCapturedMessagesRead) {
     const capturedRead: Promise<ReadMutationResult> =
       unread.markCapturedMessagesRead(["example-message-id"]);

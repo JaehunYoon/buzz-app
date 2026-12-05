@@ -99,6 +99,39 @@ Each line is the main call. Read the types for every field.
 | `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`, and `Menu` (newer hosts: check `ui.Menu`). `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. Fall back to plain elements when missing. |
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
+### Thread follow choices
+
+Newer hosts may provide `unfollowIfUnspecified` on
+`ctx.relay.snapshot().session.unread`. Check that the optional method exists
+before calling it; older hosts omit it. It adds an explicit Unfollow only when
+the thread has no explicit Follow or Unfollow, and it rechecks current channel
+access, the caller's `AbortSignal`, and the saved choice in the same journal
+transaction. Pass a signal tied to the automation's current intent:
+
+```ts
+const unread = ctx.relay.snapshot().session.unread;
+const controller = new AbortController();
+// Abort when this automation no longer targets the thread.
+const signal = controller.signal;
+if (unread.unfollowIfUnspecified) {
+  const added = await unread.unfollowIfUnspecified(channelId, rootId, {
+    signal,
+  });
+  // `added` means saved locally, not synced to every device.
+}
+```
+
+The call resolves `false` when an existing explicit choice is left alone. It
+rejects without writing when the signal or access is stale, a complete synced
+snapshot is unavailable, the choice cannot fit, or safe storage is unsupported.
+Storage failures also reject without committing a choice. It never uses the
+legacy device-only whole-map writer. It reuses the existing
+synced journal and choice format, so it adds no data migration or wire change.
+The journal check is local, not a relay-wide compare-and-set: a change from
+another device after this device's last complete snapshot may still arrive.
+A `true` result confirms local durability only; use `unread.sync()` for sync
+status.
+
 One eligible plugin owner can replace the macOS Dock unread dot with a positive,
 bounded attention count. Host-shipped plugins take precedence. If none contribute,
 exactly one external plugin must contribute for its badges to be eligible.
