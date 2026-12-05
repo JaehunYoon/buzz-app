@@ -275,13 +275,23 @@ test("the agent toast stays put under a drag and leaves by its X, sliding down",
   expect((await note.boundingBox())?.y).toBe(box.y);
   await page.mouse.up();
   await expect(note).not.toHaveAttribute("data-removed", "true");
+  // Record where it is on every frame from before the click, so the short
+  // exit can't slip between polls.
+  await note.evaluate((el) => {
+    const ys = [];
+    window.composerToastExit = ys;
+    const sample = () => {
+      if (!el.isConnected) return;
+      ys.push(el.getBoundingClientRect().y);
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
   await note.getByRole("button", { name: "Dismiss notification" }).click();
-  await expect(note).toHaveAttribute("data-removed", "true");
-  // It slides down behind the composer before it goes.
-  await expect
-    .poll(async () => (await note.boundingBox())?.y ?? 0)
-    .toBeGreaterThan(box.y + 8);
   await expect(note).toHaveCount(0);
+  // It slid down behind the composer before it went.
+  const ys = await page.evaluate(() => window.composerToastExit);
+  expect(Math.max(...ys)).toBeGreaterThan(box.y + 8);
 });
 
 // Nobody can be added to a DM, so there is no choice to ask about.
