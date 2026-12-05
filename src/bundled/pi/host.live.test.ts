@@ -38,9 +38,30 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 const originalOpen = Harness.open;
 let openedHarness;
 let failPlaces = false;
+let failConversationCreation = false;
 let refusedSubmissions = 0;
+const setupRetrySubmissions = [];
 Harness.open = async (...args) => {
   openedHarness = await originalOpen(...args);
+  const createConversation = openedHarness.createConversation.bind(openedHarness);
+  openedHarness.createConversation = async (...args) => {
+    if (failConversationCreation) {
+      failConversationCreation = false;
+      throw new Error("Conversation storage failed");
+    }
+    const created = await createConversation(...args);
+    return new Proxy(created, {
+      get(target, key) {
+        if (key === "submit") return async (input, ...rest) => {
+          if (input.type === "input" && input.requestId === "SETUP_RETRY")
+            setupRetrySubmissions.push(input.requestId);
+          return target.submit(input, ...rest);
+        };
+        const value = target[key];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  };
   const commit = openedHarness.commit.bind(openedHarness);
   openedHarness.commit = (write, ...rest) => failPlaces ? commit((tx) =>
     write(new Proxy(tx, { get(target, key) {
@@ -484,6 +505,18 @@ out.standaloneRefusal = await pi.rpc("once", { ...turn("NO_MODEL", "do not submi
 out.standaloneRefusal.calls = faux.state.callCount - beforeRefusal;
 out.gatewayRefusal = await pi.rpc("once", { ...turn("NO_GATEWAY_MODEL", "do not submit"), gatewayTurn: {}, model: "nope" }).catch((error) => ({ code: error.code, message: error.message }));
 out.gatewayRefusal.calls = faux.state.callCount - beforeRefusal;
+failConversationCreation = true;
+const setupRetry = turn("SETUP_RETRY", "retry the same request");
+out.conversationRefusal = await pi.rpc("once", setupRetry).catch((error) => ({ code: error.code, message: error.message }));
+out.conversationRefusal.calls = faux.state.callCount - beforeRefusal;
+out.conversationRefusal.submissions = [...setupRetrySubmissions];
+faux.setResponses([fauxAssistantMessage("Retried")]);
+const setupRetryResult = await pi.rpc("once", setupRetry);
+await pi.rpc("wait", { agent, submission: setupRetryResult.submission });
+out.conversationRetry = {
+  calls: faux.state.callCount - beforeRefusal,
+  submissions: setupRetrySubmissions,
+};
 failPlaces = true;
 out.addressedRefusal = await pi.rpc("deliver", turn("PLACES_FAILURE", "do not submit")).catch((error) => ({ code: error.code, message: error.message }));
 out.addressedRefusal.submissions = refusedSubmissions;
@@ -911,6 +944,16 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       code: "preflight",
       message: "Pi has no model nope from faux",
       calls: 0,
+    });
+    expect(out.conversationRefusal).toEqual({
+      code: "preflight",
+      message: "Conversation storage failed",
+      calls: 0,
+      submissions: [],
+    });
+    expect(out.conversationRetry).toEqual({
+      calls: 1,
+      submissions: ["SETUP_RETRY"],
     });
     expect(out.sourceFailure).toEqual({
       message: "Host stopped after acceptance",

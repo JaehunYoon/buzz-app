@@ -3043,15 +3043,16 @@ export function serve({
      * destination for its tools. Nothing watches it: it has no other
      * requests, and no Activity. */
     async once({ agent, gatewayTurn, ...turn }) {
-      const opened = await agentOf(agent);
-      opened.compaction.use(turn.compactAt);
-      const conversation = await opened.harness.createConversation(
-        { ownership: { kind: "ownerless" } },
-        context,
-      );
-      // Without the gateway, as on main.
+      let opened;
+      let conversation;
       let bound;
       try {
+        opened = await agentOf(agent);
+        opened.compaction.use(turn.compactAt);
+        conversation = await opened.harness.createConversation(
+          { ownership: { kind: "ownerless" } },
+          context,
+        );
         if (gatewayTurn)
           bound = await bind(opened, turn, {
             gatewayTurn,

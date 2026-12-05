@@ -32381,6 +32381,37 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("does not repeat a compacted timer after a takeover between custody checks", async () => {
+    const files = sharedFiles();
+    const first = await armed(files.open());
+    await vi.advanceTimersByTimeAsync(50_000);
+    const resumed = runnerGate<boolean>();
+    first.native.claim.mockImplementation(() => resumed.promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const second = await setup({ storage: files.open(), identities: [echo] });
+    try {
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(first.run).not.toHaveBeenCalled();
+        expect(second.run).toHaveBeenCalledOnce();
+        expect(await second.storage.scan(WAKE_PREFIX)).toEqual({});
+      } finally {
+        await second.ctx.fiber.dispose();
+      }
+
+      resumed.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.run).not.toHaveBeenCalled();
+      expect(first.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(first.run).toHaveBeenCalledOnce();
+    } finally {
+      resumed.resolve(true);
+      await first.ctx.fiber.dispose();
+    }
+  });
+
   it("keeps the old timer producer from claiming after takeover and compaction", async () => {
     const files = sharedFiles();
     const delayed = gated(files.open());
