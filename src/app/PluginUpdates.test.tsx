@@ -504,6 +504,106 @@ it("keeps a release waiting after a reload until the saved interval ends", async
   }
 });
 
+it("pops up every plugin one check finds, even when their results arrive apart", async () => {
+  vi.useFakeTimers();
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const f = fixture();
+  const repository = "https://example.com/tasks.git";
+  const tasks: PluginInfo = {
+    ...f.plugin,
+    manifest: { ...f.plugin.manifest, id: "example.tasks", name: "Tasks" },
+    updateSource: { ...f.source, repository },
+  };
+  const configuration = f.state().configuration;
+  if (configuration.status !== "ready") throw new Error("Expected a catalog");
+  configuration.catalog.plugins.push(tasks);
+  let finishTasks: (() => void) | undefined;
+  f.imports.checkGit.mockResolvedValueOnce(f.discovered).mockImplementationOnce(
+    () =>
+      new Promise<ImportPreview>((resolve) => {
+        finishTasks = () =>
+          resolve({
+            ...f.discovered,
+            source: repository,
+            candidates: [{ ...f.candidate, manifest: tasks.manifest }],
+          });
+      }),
+  );
+  const view = f.mount();
+  try {
+    await after(0);
+    if (!finishTasks) throw new Error("Expected the second plugin's check");
+    await act(async () => finishTasks?.());
+    await after(0);
+    expect(screen.getByText("Update Notes")).toBeInTheDocument();
+    expect(screen.getByText("Update Tasks")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    visibility.mockRestore();
+  }
+});
+
+it.each([
+  "another release is installed",
+  "update checks are turned off and on",
+  "the release is withdrawn",
+] as const)(
+  "holds a later release for the interval after a notice ends because %s",
+  async (change) => {
+    vi.useFakeTimers();
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("visible");
+    setUpdateNoticeInterval("4h");
+    const f = fixture();
+    const release = (revision: string) =>
+      f.imports.checkGit.mockResolvedValue({
+        ...f.discovered,
+        candidates: [{ ...f.candidate, revision }],
+      });
+    const notices = () =>
+      screen.queryAllByRole("button", { name: "Update and reload" });
+    const view = f.mount();
+    try {
+      await after(0);
+      expect(notices()).toHaveLength(1);
+      if (change === "another release is installed") {
+        await act(async () => {
+          f.plugin.revision = "installed elsewhere";
+          f.emit({});
+        });
+      } else if (change === "update checks are turned off and on") {
+        await act(async () => {
+          f.plugin.updateChecks = false;
+          f.emit({});
+        });
+        await after(0);
+        await act(async () => {
+          f.plugin.updateChecks = true;
+          f.emit({});
+        });
+      } else {
+        release(f.plugin.revision);
+        await after(3_600_000);
+      }
+      await after(0);
+      expect(notices()).toHaveLength(0);
+
+      release("newer");
+      await after(3_600_000);
+      expect(f.installRequests.updates?.getSnapshot().candidates).toMatchObject(
+        [{ candidateRevision: "newer" }],
+      );
+      expect(notices()).toHaveLength(0);
+    } finally {
+      view.unmount();
+      visibility.mockRestore();
+    }
+  },
+);
+
 it.each([true, false])(
   "lets the user override the plugin's default check policy (%s)",
   async (defaultEnabled) => {

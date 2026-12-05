@@ -469,34 +469,42 @@ export function PluginUpdates({
   const schedule = useUpdateNoticeSchedule();
   const [admitted, setAdmitted] = useState<Admissions>(() => new Map());
   const [due, setDue] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a changed interval, another window's notice or the end of the wait admits again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a changed interval, another window's notice, the end of the wait or the end of a check admits again.
   useEffect(() => {
     if (!store) return;
-    // A notice stays admitted while a refresh or a new store drops its
-    // candidate, until Later hides it or its release is installed.
-    const next = new Map<string, PluginUpdate>(
-      [...admitted].filter(([id, shown]) => {
-        const current = updates.find((update) => update.id === id);
-        const plugin = catalog?.plugins.find((p) => p.manifest.id === id);
-        return (
-          !current?.candidate &&
-          !store.hidden(shown) &&
-          !installs(
-            shown,
-            current?.installedRevision ?? plugin?.revision,
-            current ? current.installedPublisher : (plugin?.publisher ?? null),
-          )
-        );
-      }),
-    );
+    const status = store.capability.getSnapshot().status;
+    const next = new Map<string, PluginUpdate>();
+    for (const [id, shown] of admitted) {
+      const current = updates.find((update) => update.id === id);
+      // A notice the person acts on follows the candidate its refresh found.
+      if (
+        current?.candidate &&
+        !store.hidden(current) &&
+        (pendingUpdate?.id === id || action?.id === id)
+      )
+        next.set(id, current);
+      // A check, a new store, a failed check or a refused review can drop the
+      // candidate until the next check. The notice stays only while the
+      // plugin keeps the same target; a check that finds no release ends it.
+      else if (
+        !current?.candidate &&
+        (current?.error || status === "checking" || status === "stale") &&
+        !store.hidden(shown) &&
+        sameTarget(shown, installedTarget(plugins, id))
+      )
+        next.set(id, shown);
+    }
     const waiting: PluginUpdate[] = [];
     for (const update of updates) {
-      if (!update.candidate || store.hidden(update)) continue;
+      if (!update.candidate || store.hidden(update) || next.has(update.id))
+        continue;
       if (onScreen(admitted, store, update)) next.set(update.id, update);
       else waiting.push(update);
     }
     const wait = waiting.length ? updateNoticeWait() : 0;
-    if (waiting.length && !wait) {
+    // A check publishes each plugin's result as it arrives. Admit them as one
+    // batch when the check ends, so the first doesn't hold back the rest.
+    if (waiting.length && !wait && status !== "checking") {
       for (const update of waiting) next.set(update.id, update);
       recordUpdateNotice();
     }
@@ -504,7 +512,17 @@ export function PluginUpdates({
     if (!wait) return;
     const timer = setTimeout(() => setDue((count) => count + 1), wait);
     return () => clearTimeout(timer);
-  }, [store, updates, catalog, admitted, schedule, due]);
+  }, [
+    store,
+    updates,
+    state,
+    queueRevision,
+    pendingUpdate,
+    action,
+    admitted,
+    schedule,
+    due,
+  ]);
   // A failed check stays on its Settings row. A dismissed update stays in the
   // Profile menu and Settings. An update under review stays listed, so the
   // top-bar action keeps its shape and can take focus back.
@@ -659,9 +677,39 @@ const noticeKey = (update: PluginUpdate) =>
     update.candidate?.revision,
     update.candidate?.publisher ?? null,
   ]);
+type Target = Pick<
+  PluginUpdate,
+  "installedRevision" | "installedPublisher" | "source" | "updateChoice"
+>;
+/** What the plugin runs and where it checks, from the catalog. */
+const installedTarget = (
+  plugins: PluginManager,
+  id: string,
+): Target | undefined => {
+  const { configuration } = plugins.snapshot();
+  const plugin =
+    configuration.status === "ready"
+      ? configuration.catalog.plugins.find((item) => item.manifest.id === id)
+      : undefined;
+  const source = pluginUpdateSource(plugins, id);
+  return plugin && source
+    ? {
+        installedRevision: plugin.revision,
+        installedPublisher: plugin.publisher ?? null,
+        source,
+        updateChoice: plugin.updateChecks ?? null,
+      }
+    : undefined;
+};
+const sameTarget = (a: Target, b: Target | undefined) =>
+  !!b &&
+  a.installedRevision === b.installedRevision &&
+  a.installedPublisher === b.installedPublisher &&
+  updateSourceKey(a.source) === updateSourceKey(b.source) &&
+  a.updateChoice === b.updateChoice;
 /** A plugin's notice, once shown, takes its newer releases in place until
- * Later hides it or its release is installed; a release after either waits
- * for the next interval. */
+ * Later hides it. A release for a changed target (installed release, source
+ * or check choice) waits for the next interval. */
 const onScreen = (
   admitted: Admissions,
   store: Updates,
@@ -670,18 +718,10 @@ const onScreen = (
   const shown = admitted.get(update.id);
   return (
     !!shown &&
-    !installs(shown, update.installedRevision, update.installedPublisher) &&
+    sameTarget(shown, update) &&
     (noticeKey(shown) === noticeKey(update) || !store.hidden(shown))
   );
 };
-/** Whether the plugin now runs the release this notice offered. */
-const installs = (
-  shown: PluginUpdate,
-  revision: string | undefined,
-  publisher: string | null,
-) =>
-  revision === shown.candidate?.revision &&
-  publisher === (shown.candidate?.publisher ?? null);
 const sameAdmissions = (a: Admissions, b: Admissions) =>
   a.size === b.size && [...b].every(([id, update]) => a.get(id) === update);
 
