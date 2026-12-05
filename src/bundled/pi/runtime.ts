@@ -1,3 +1,4 @@
+import { scopedAttentionTools } from "../../buzz-mcp/scoped-attention";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -82,6 +83,7 @@ import type {
   SessionControlAction,
   SessionPlace,
   SessionState,
+  ScopedAttentionTurn,
   StandaloneTurn,
   TurnResult,
 } from "../../features/agents/service";
@@ -1160,6 +1162,119 @@ export class PiRuntime {
       throw error;
     }
   }
+  async runScopedWake({
+    delivery,
+    destination,
+    key,
+    signal: deadline,
+    prompt,
+    approvedTools,
+  }: ScopedAttentionTurn): Promise<TurnResult> {
+    const { agent } = delivery;
+    if (agent.protection || delivery.gateway || delivery.gatewayFallback)
+      return {
+        ok: false,
+        error:
+          "Scoped Attention is unavailable with Pi protection or model gateway routing.",
+      };
+    const stopped = new AbortController();
+    const signal = AbortSignal.any([deadline, stopped.signal]);
+    const settings = config(delivery.config);
+    let scope: ReturnType<typeof scopedAttentionTools> | undefined;
+    let answered = false;
+    const worker = new Pi(
+      () => this.spawn,
+      {
+        event: () => {},
+        tool: async (call, toolSignal) => {
+          const callSignal = AbortSignal.any([signal, toolSignal]);
+          try {
+            callSignal.throwIfAborted();
+            if (!scope || call.agent !== agent.key)
+              throw new Error("No active scoped Attention wake.");
+            const client = (check: () => void) => {
+              const reads = this.reads(agent.key);
+              return appClient(agent, {
+                check,
+                signal: callSignal,
+                relayAuthor: reads?.relayAuthor?.(),
+                signingAuthority: relayKeyOf(reads),
+                searchFrom: reads?.searchFrom?.(),
+                read: (path) =>
+                  this.readFile(path, { cwd: settings.workspace }),
+                memories: (slug, strong) =>
+                  this.memories(agent.key, slug, strong),
+                remembered: () => this.forgetMemory(agent.key),
+              });
+            };
+            const args = call.arguments;
+            const reply = await scope.call(client, call.name, args);
+            const final = isFinalMessage(call.name, args);
+            if (final) answered = true;
+            return { content: content(reply), ...(final && { final }) };
+          } catch (error) {
+            return {
+              content: [{ type: "text", text: errorText(error) }],
+              isError: true,
+            };
+          }
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    let stopping: Promise<void> | undefined;
+    const stop = () => {
+      stopping ??= worker.dispose();
+    };
+    delivery.interruptible?.(async () => {
+      stopped.abort(new Error("The owner stopped the Attention wake"));
+      await stopping;
+    });
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      await worker.request("scopedReady");
+      signal.throwIfAborted();
+      const text = await prompt();
+      signal.throwIfAborted();
+      if (text === undefined || !delivery.current()) return { ok: true };
+      scope = scopedAttentionTools(
+        {
+          delivery,
+          signal,
+          ...(destination && { destination }),
+          approvedTools,
+          prompt,
+          key,
+        },
+        this.added,
+      );
+      await worker.request("scopedWake", {
+        agent: agent.key,
+        tools: scope.tools,
+        text,
+        request: crypto.randomUUID(),
+        provider: settings.provider,
+        model: settings.model,
+        thinking: settings.effort,
+        pick: { model: delivery.model, thinking: delivery.effort },
+        cwd: settings.workspace,
+        instructions: settings.instructions,
+      });
+      return { ok: true };
+    } catch (error) {
+      return answered ? { ok: true } : { ok: false, error: errorText(error) };
+    } finally {
+      scope = undefined;
+      signal.removeEventListener("abort", stop);
+      stop();
+      await stopping;
+    }
+  }
+
   private async standalone(
     { delivery, key, signal, prompt }: StandaloneTurn,
     community = false,

@@ -202,7 +202,8 @@ const sealed = (attention: AgentRecord["attention"], id: string) => {
     value?.type === "interest" &&
     (value.paused === true ||
       value.title !== undefined ||
-      value.summary !== undefined)
+      value.summary !== undefined ||
+      value.approved_tools !== undefined)
   );
 };
 const group = (value: AttentionValue) =>

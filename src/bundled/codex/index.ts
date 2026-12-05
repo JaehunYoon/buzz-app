@@ -456,6 +456,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         component: ActivityTab,
       },
     ],
+    runScopedWake: (turn) => runtime.runScopedWake(turn),
     // A mention during the first download waits for it, within its deadline.
     ...codexRun(runtime, async (signal, agent) => {
       if (await ctx.agents.inspectExecution(agent)) return;

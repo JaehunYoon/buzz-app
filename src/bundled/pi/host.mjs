@@ -46,6 +46,7 @@ import {
   section,
   UsageDoc,
 } from "@earendil-works/pi-durable";
+import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
@@ -1197,6 +1198,7 @@ export function serve({
   models,
   packages = { extensions: [], errors: [] },
   protectedAgent,
+  scoped = false,
   dir = piDir(),
   input = process.stdin,
   output = process.stdout,
@@ -1688,7 +1690,12 @@ export function serve({
    * search are deferred: the model finds them with `tool_search`, which
    * `hint` says what it can find with. */
   function buzz(opened, tools, hint) {
-    const text = hint ? `${TOOL_NAMES} ${hint}` : TOOL_NAMES;
+    const restricted = protectedAgent || scoped;
+    const text = scoped
+      ? "This wake can use the Buzz tools provided with this request."
+      : hint
+        ? `${TOOL_NAMES} ${hint}`
+        : TOOL_NAMES;
     return defineExtension({
       name: "buzz",
       sections: [
@@ -1706,7 +1713,7 @@ export function serve({
           { tag: false },
         ),
       ],
-      hooks: protectedAgent
+      hooks: restricted
         ? []
         : [
             hook(ToolTask, {
@@ -2797,6 +2804,48 @@ export function serve({
       void delivered.then(done, done);
       return delivered;
     },
+    scopedReady() {
+      if (!scoped) throw new Error("No scoped Pi worker");
+    },
+    async scopedWake({ agent, tools, ...turn }) {
+      if (!scoped || !AGENT_KEY.test(agent))
+        throw new Error("No scoped Pi worker");
+      const registry = createRegistry();
+      const opened = {
+        agent,
+        cores: new Map(),
+        contexts: new Map(),
+      };
+      registry.install(buzz(opened, tools, undefined));
+      const harness = await Harness.open(
+        new MemoryStorage(),
+        { models, registry },
+        context,
+      );
+      try {
+        const conversation = await harness.createConversation(
+          { ownership: { kind: "ownerless" } },
+          context,
+        );
+        const { submission } = await submit(
+          { ...opened, harness },
+          conversation,
+          turn,
+          false,
+        );
+        const record = await (
+          await harness.submission(submission, context)
+        ).wait(context);
+        if (record.status !== "done")
+          throw new Error(
+            record.detail ||
+              CUT_OFF[record.reason] ||
+              "The Pi wake did not finish",
+          );
+      } finally {
+        await harness.close(context);
+      }
+    },
     /** A one-off turn in a conversation of its own, with no default
      * destination for its tools. Nothing watches it: it has no other
      * requests, and no Activity. */
@@ -3036,7 +3085,10 @@ export function serve({
 
   async function handle({ id, method, params }) {
     try {
-      const run = methods[method];
+      const run =
+        scoped && method !== "scopedWake" && method !== "scopedReady"
+          ? undefined
+          : methods[method];
       if (!run) throw new Error(`Unknown method ${method}`);
       write({ id, result: (await run(params ?? {})) ?? {} });
     } catch (error) {
@@ -3085,10 +3137,18 @@ if (process.env.BUZZ_PI_HOST === "1") {
   const models = builtinModels({
     credentials: new AuthFile(join(dir, "auth.json")),
   });
-  const packages = await loadPackages(dir);
-  for (const provider of packages.providers) models.setProvider(provider);
-  for (const { source, error } of packages.errors)
+  const scoped = process.env.BUZZ_PI_SCOPED === "1";
+  const packages = scoped ? undefined : await loadPackages(dir);
+  for (const provider of packages?.providers ?? [])
+    models.setProvider(provider);
+  for (const { source, error } of packages?.errors ?? [])
     console.error(`Pi could not load the package ${source}: ${error}`);
-  const { stop } = serve({ data: process.argv[1], models, packages, dir });
+  const { stop } = serve({
+    data: process.argv[1],
+    models,
+    packages,
+    dir,
+    scoped,
+  });
   process.on("SIGTERM", stop);
 }

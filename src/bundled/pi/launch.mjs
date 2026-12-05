@@ -71,6 +71,7 @@ const {
   host,
   package: pkg,
   lock,
+  scoped,
 } = await firstLine()
   .then(JSON.parse)
   .catch((error) => fail(`Pi could not start: ${error.message}`));
@@ -205,5 +206,6 @@ if (!existsSync(file)) {
 }
 process.chdir(deps);
 process.env.BUZZ_PI_HOST = "1";
+process.env.BUZZ_PI_SCOPED = scoped === true ? "1" : "0";
 process.argv[1] = dir;
 await import(pathToFileURL(file).href);

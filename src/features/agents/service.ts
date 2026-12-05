@@ -1019,6 +1019,12 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
    * Undefined means it is no longer wanted, so no turn starts. */
   prompt(): Promise<string | undefined>;
 }>;
+export type ScopedAttentionTurn<Config = unknown> = StandaloneTurn<Config> &
+  Readonly<{
+    destination?: Pick<ConversationWake, "channel" | "root" | "topLevel">;
+    /** Initial admission ceiling intersected with the owner's current approval. */
+    approvedTools(): readonly string[];
+  }>;
 /** How a standalone turn ended. */
 export type TurnResult = Readonly<{ ok: boolean; error?: string }>;
 /** Where a turn lives: its channel, at the top level or in the thread of
@@ -1454,6 +1460,8 @@ export type AgentType<Config = unknown> = {
    * `turn.signal` aborts. With it, the host runs watches and timers as
    * standalone turns in their Interest's lane, and `run` gets only mentions. */
   runOnce?(turn: StandaloneTurn<Config>): Promise<TurnResult>;
+  /** Runs an isolated Attention turn with its own restricted tool registry. */
+  runScopedWake?(turn: ScopedAttentionTurn<Config>): Promise<TurnResult>;
   /** Reads a file for an unprotected agent outside its turns, as its tools
    * read one they send: relative to its saved workspace, where it runs.
    * Rejects where only a conversation's session has a place to read it, as

@@ -59,6 +59,9 @@ if that desktop app is up and running.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, readable in its **Memory** tab.
 - **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time.
+  In a local Interest’s **Tool access**, save exact Buzz tool IDs for its timers and event watches.
+  An empty list grants zero tools. **Use default tools** restores ordinary access for future wakes.
+  Scoped wakes use an isolated turn. Support depends on the installed Pi or Codex runtime and its model configuration.
 - **Huddles**: voice calls in a channel or DM, which your own agents can join.
 - **Workflows**: automations that run in a channel on a message, reaction,
   schedule or webhook.

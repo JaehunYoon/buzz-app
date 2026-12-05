@@ -30,9 +30,16 @@ const shared = join(root, "desktop");
 const data = join(root, "data");
 const isolated = join(data, "codex-home");
 const servers = [];
+const scopedBinary = process.env.SCOPED_CODEX_BINARY;
+const modelRequests = [];
 const model = createServer((request, response) => {
-  request.resume();
+  let body = "";
+  request.on("data", (part) => {
+    body += part;
+  });
   request.on("end", () => {
+    modelRequests.push(JSON.parse(body));
+
     const item = {
       type: "message",
       id: "fixture-message",
@@ -109,7 +116,9 @@ requires_openai_auth = false
   });
   const { AppServer } = await import(join(root, "rpc.mjs"));
   const { CodexLauncher } = await import(join(root, "launcher.mjs"));
-  const codex = execFileSync("which", ["codex"], { encoding: "utf8" }).trim();
+  const codex =
+    scopedBinary ||
+    execFileSync("which", ["codex"], { encoding: "utf8" }).trim();
   const env = { ...process.env, HOME: root, CODEX_HOME: shared };
   let release = "0.1.0";
   /** A process the launcher starts, wrapped as the host wraps one. */
@@ -146,8 +155,29 @@ requires_openai_auth = false
       for (const [name, value] of Object.entries(options.env ?? {}))
         if (value === null) delete childEnv[name];
         else childEnv[name] = value;
+      const isScoped = !!options.env?.CODEX_SQLITE_HOME;
+      const fixtureArgs = isScoped
+        ? [
+            "-c",
+            'model_provider="fixture"',
+            "-c",
+            `model_providers.fixture={name="Fixture",base_url="http://127.0.0.1:${model.address().port}/v1",wire_api="responses",requires_openai_auth=false}`,
+          ]
+        : [];
+      if (isScoped) {
+        assert.equal(childEnv.BUZZ_CREDENTIAL_PROVIDER, undefined);
+        assert.equal(
+          await lstat(join(childEnv.CODEX_HOME, "config.toml")).catch(
+            () => null,
+          ),
+          null,
+        );
+      }
       return started(
-        spawn(codex, options.args ?? [], { env: childEnv }),
+        spawn(codex, [...(options.args ?? []), ...fixtureArgs], {
+          env: childEnv,
+          ...(isScoped && { cwd: options.cwd }),
+        }),
         options,
       );
     },
@@ -255,6 +285,73 @@ requires_openai_auth = false
     assert.ok(name, `no rollout for ${id} in ${home}`);
     return join(sessions, name);
   };
+  if (scopedBinary) {
+    release = "0.174.0";
+    await writeFile(
+      join(shared, "config.toml"),
+      `${configuration}\n[features]\ngoals = true\nshell_tool = true\n`,
+    );
+    const startScoped = async () => {
+      const rpc = new AppServer();
+      servers.push(rpc);
+      await rpc.open((_, options) =>
+        launcher.spawn("scoped-app-server", options),
+      );
+      return rpc;
+    };
+    let previous;
+    for (const [wake, names] of [
+      ["timer", ["fixture_allowed"]],
+      ["watch", []],
+    ]) {
+      const rpc = await startScoped();
+      if (previous) {
+        await assert.rejects(
+          rpc.request("thread/resume", { threadId: previous }),
+          /no rollout found/,
+        );
+      }
+      const { thread } = await rpc.request("thread/start", {
+        ephemeral: true,
+        approvalPolicy: "never",
+        sandbox: "read-only",
+        model: "gpt-5.4",
+        dynamicTools: names.length
+          ? [
+              {
+                type: "namespace",
+                name: "buzz",
+                description: "Approved Buzz tools",
+                tools: names.map((name) => ({
+                  type: "function",
+                  name,
+                  description: "Fixture",
+                  inputSchema: { type: "object" },
+                })),
+              },
+            ]
+          : [],
+      });
+      previous = thread.id;
+      const before = modelRequests.length;
+      await turn(rpc, thread.id, `Synthetic ${wake} wake`);
+      const captured = modelRequests.slice(before);
+      assert.ok(captured.length > 0);
+      for (const request of captured)
+        assert.deepEqual(
+          request.tools.flatMap(
+            (tool) => tool.tools?.map((inner) => inner.name) ?? [tool.name],
+          ),
+          names,
+        );
+      await rpc.close();
+    }
+    console.log(
+      "PASS: scoped launcher ignores shared tool settings, advertises only approved tools, and cannot resume the previous ephemeral thread",
+    );
+    release = "0.1.0";
+    await writeFile(join(shared, "config.toml"), configuration);
+  }
   const desktop = await open(true);
   const desktopId = await create(desktop, "Desktop fixture stays in desktop");
   await desktop.close();

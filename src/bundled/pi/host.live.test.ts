@@ -92,7 +92,7 @@ const tools = [
 const out = {};
 let blockTools = false, rewriteTools = false, rewriteCommand = false, blockedMessages = [], statusGate, staleSnapshot = false, failRead = false;
 const hookEvents = [];
-function start(prompt = async () => undefined, extensions = [nesting]) {
+function start(prompt = async () => undefined, extensions = [nesting], scoped = false) {
   const input = new PassThrough(), output = new PassThrough();
   const events = [], tools = [], pending = new Map();
   let id = 0;
@@ -127,7 +127,7 @@ function start(prompt = async () => undefined, extensions = [nesting]) {
     pending.set(++id, { resolve, reject });
     input.write(JSON.stringify({ id, method, params }) + "\\n");
   });
-  const { stop } = serve({ data, models, packages: { extensions, errors: [] }, dir: data, input, output, exit: () => {} });
+  const { stop } = serve({ data, models, packages: { extensions, errors: [] }, dir: data, input, output, exit: () => {}, scoped });
   return { rpc, events, tools, stop };
 }
 const turn = (request, text) => ({ agent, key: "chan/root", at: 100, context: { channel: "chan", root: "root" }, text, steer: "steer: " + text, request, provider: "faux", model: "faux-1", instructions: "Test.", cwd: data });
@@ -135,6 +135,47 @@ const held = () => { let release; const gate = new Promise((resolve) => (release
 const abortable = (gate, signal) => Promise.race([gate, new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }))]);
 const started = (events, request) => new Promise((resolve) => { const check = () => events.some((event) => event.type === "placed" && event.request === request) ? resolve() : setTimeout(check, 5); check(); });
 
+if (process.argv[3] === "scoped") {
+const scoped = start(undefined, [nesting], true);
+const discovered = [];
+faux.setResponses([
+  (request) => {
+    const names = new Set((request.tools ?? []).map((tool) => tool.name));
+    for (const message of request.messages) {
+      for (const tool of message.toolsRemoved ?? []) names.delete(tool.name);
+      for (const tool of message.toolsAdded ?? []) names.add(tool.name);
+    }
+    discovered.push([...names]);
+    return fauxAssistantMessage([
+      fauxToolCall("bash", {}),
+      fauxToolCall("buzz_watch_add", {}),
+      fauxToolCall("buzz_send", { text: "scoped" }),
+    ], { stopReason: "toolUse" });
+  },
+  (request) => {
+    const names = new Set((request.tools ?? []).map((tool) => tool.name));
+    for (const message of request.messages) {
+      for (const tool of message.toolsRemoved ?? []) names.delete(tool.name);
+      for (const tool of message.toolsAdded ?? []) names.add(tool.name);
+    }
+    discovered.push([...names]);
+    return fauxAssistantMessage("Scoped answer");
+  },
+]);
+await scoped.rpc("scopedReady", {});
+await scoped.rpc("scopedWake", { ...turn("SCOPED", "a wake"), tools: [tools[0]] });
+out.scoped = {
+  discovered,
+  calls: scoped.tools.map((call) => call.name),
+  durableRoute: await scoped.rpc("open", { agent, tools }).catch((error) => error.message),
+};
+await scoped.stop();
+const ordinary = start();
+await ordinary.rpc("open", { agent, tools });
+out.scoped.normalRecovery = (await ordinary.rpc("unfinished", { agent })).submissions.map((row) => row.request);
+await ordinary.stop();
+console.log(JSON.stringify(out));
+} else {
 let pi = start();
 await pi.rpc("open", { agent, tools });
 // A provider only a Pi package adds is not one Buzz's Pi has.
@@ -659,6 +700,7 @@ await pi.rpc("wait", { agent: dropAgent, submission: keep.submission });
 out.keptTools = pi.tools.splice(0).map((tool) => tool.context);
 await pi.stop();
 console.log(JSON.stringify(out));
+}
 `;
 
 /** Loads the Pi packages in a Pi folder's settings, then runs a turn on the
@@ -852,6 +894,29 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       folders.map((folder) => rm(folder, { recursive: true, force: true })),
     );
   });
+
+  it("offers only the scoped registry to a synthetic model and rejects other calls", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "buzz-pi-scoped-"));
+    folders.push(folder);
+    await symlink(
+      join(DEPS ?? "", "node_modules"),
+      join(folder, "node_modules"),
+    );
+    await writeFile(join(folder, "host.mjs"), host);
+    await writeFile(join(folder, "driver.mjs"), DRIVER);
+    const { stdout } = await run(
+      process.execPath,
+      [join(folder, "driver.mjs"), folder, "scoped"],
+      { cwd: folder, timeout: 8_000 },
+    );
+    const out = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}");
+    expect(out.scoped).toMatchObject({
+      discovered: [["buzz_send"], ["buzz_send"]],
+      calls: ["send"],
+      durableRoute: "Unknown method open",
+    });
+    expect(out.scoped.normalRecovery).not.toContain("SCOPED");
+  }, 10_000);
 
   it("runs, steers, ends and resumes turns", async () => {
     const folder = await mkdtemp(join(tmpdir(), "buzz-pi-live-"));

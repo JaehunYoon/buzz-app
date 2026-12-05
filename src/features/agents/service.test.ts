@@ -93,6 +93,7 @@ import {
   type AgentVoiceSeat,
   type ConfigBinding,
   type Delivery,
+  type ScopedAttentionTurn,
   type StandaloneTurn,
   type Trigger,
   type TurnResult,
@@ -272,6 +273,7 @@ async function setup({
   pendingChannels = [] as string[],
   timeoutMs = 60_000,
   runOnce = undefined as AgentType<Config>["runOnce"],
+  runScopedWake = undefined as AgentType<Config>["runScopedWake"],
   voice = undefined as AgentType<Config>["voice"],
   jev = undefined as FakeJev | undefined,
   binding = undefined as ((agent: Agent) => ConfigBinding) | undefined,
@@ -440,6 +442,7 @@ async function setup({
     ...(retire ? { retire } : {}),
     ...(readFile ? { readFile } : {}),
     ...(runOnce ? { runOnce } : {}),
+    ...(runScopedWake ? { runScopedWake } : {}),
     ...(sessionControls
       ? {
           sessionControls: {
@@ -20343,28 +20346,42 @@ describe("a timer turn that fails before it starts", () => {
     ]);
   });
 
-  it("is reported at the channel level when its root is not in the channel", async () => {
-    const { service, run, native } = await setup();
-    await service.create({ type: "example/echo", name: "Echo" });
-    native.query.mockResolvedValue([]);
-    await service.save(bot, {
-      attentionEnabled: true,
-      attention: { "watch/weekly": timer(1, "e".repeat(64)) },
-    });
-    await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(async () =>
-      expect(await published(native, 9)).toHaveLength(1),
-    );
-    expect(run).not.toHaveBeenCalled();
-    const [notice] = await published(native, 9);
-    expect(notice.content).toBe(
-      "⚠️ My timer weekly woke me but its turn couldn't start: The delivery root is not in its channel",
-    );
-    expect(notice.tags).toEqual([
-      ["h", channel],
-      ["p", viewer],
-    ]);
-  });
+  it.each([false, true])(
+    "is reported at the channel level when its root is not in the channel (scoped: %s)",
+    async (scoped) => {
+      const runScopedWake = vi.fn(async () => ({ ok: true }));
+      const { service, run, native } = await setup({ runScopedWake });
+      await service.create({ type: "example/echo", name: "Echo" });
+      native.query.mockResolvedValue([]);
+      await service.save(bot, {
+        attentionEnabled: true,
+        attention: {
+          "watch/weekly": timer(1, "e".repeat(64)),
+          ...(scoped && {
+            "interest/default": {
+              type: "interest",
+              instructions: "Check.",
+              approved_tools: ["send"],
+            },
+          }),
+        },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(async () =>
+        expect(await published(native, 9)).toHaveLength(1),
+      );
+      expect(run).not.toHaveBeenCalled();
+      expect(runScopedWake).not.toHaveBeenCalled();
+      const [notice] = await published(native, 9);
+      expect(notice.content).toBe(
+        "⚠️ My timer weekly woke me but its turn couldn't start: The delivery root is not in its channel",
+      );
+      expect(notice.tags).toEqual([
+        ["h", channel],
+        ["p", viewer],
+      ]);
+    },
+  );
 });
 
 it("delivers matched events to their configured address rather than the listening channel", async () => {
@@ -27112,6 +27129,9 @@ describe("agent gateway gate", () => {
     runOnce?: (
       turn: StandaloneTurn<Record<string, never>>,
     ) => Promise<TurnResult>,
+    runScopedWake?: (
+      turn: ScopedAttentionTurn<Record<string, never>>,
+    ) => Promise<TurnResult>,
   ) {
     ready.mockResolvedValue(eligible);
     const f = await setup();
@@ -27122,6 +27142,7 @@ describe("agent gateway gate", () => {
       defaults: () => ({ config: {} }),
       run,
       ...(runOnce ? { runOnce } : {}),
+      ...(runScopedWake ? { runScopedWake } : {}),
       gateway: { harness: "relay" },
     });
     await f.service.create({ type: "example/relay", name: "Relay" });
@@ -27138,6 +27159,105 @@ describe("agent gateway gate", () => {
     max_occurrences: 1,
     expires_at: null,
     ...extra,
+  });
+
+  it("keeps addressed timers and event watches scoped across owner edits", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const watch = {
+        type: "event" as const,
+        interest_id: "default",
+        enabled: true,
+        since: 1,
+        channels: [channel],
+        kinds: [9],
+      };
+      const interest = { type: "interest" as const, instructions: "Check." };
+      const entered = runnerGate<void>();
+      const release = runnerGate<void>();
+      const scopes: string[][] = [];
+      const scoped = vi.fn(
+        async (turn: ScopedAttentionTurn<Record<string, never>>) => {
+          scopes.push([...turn.approvedTools()]);
+          if (turn.delivery.trigger.type === "timer") {
+            entered.resolve();
+            await release.promise;
+            scopes.push([...turn.approvedTools()]);
+          }
+          return { ok: true };
+        },
+      );
+      const ordinaryRelease = runnerGate<void>();
+      const normalOnce = vi.fn(async () => {
+        await ordinaryRelease.promise;
+        return { ok: true };
+      });
+      const f = await automated(
+        {
+          "interest/default": { ...interest, approved_tools: ["read"] },
+          "watch/tick": timer({ channel }),
+          "watch/deploys": watch,
+        },
+        normalOnce,
+        scoped,
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      await entered.promise;
+      try {
+        f.emit({
+          events: [event("f4", { pubkey: viewer, tags: [["h", channel]] })],
+        });
+        await f.service.save(bot, {
+          attention: { "interest/default": interest },
+        });
+      } finally {
+        release.resolve();
+      }
+      await vi.waitFor(() => expect(scoped).toHaveBeenCalledTimes(2));
+      expect(scopes).toEqual([["read"], [], []]);
+      expect(scoped.mock.calls[0]?.[0].destination).toMatchObject({
+        channel,
+        topLevel: true,
+      });
+      expect(scoped.mock.calls[1]?.[0].delivery.trigger.type).toBe("watch");
+      expect(f.run).not.toHaveBeenCalled();
+      expect(normalOnce).not.toHaveBeenCalled();
+
+      f.emit({
+        events: [event("f5", { pubkey: viewer, tags: [["h", channel]] })],
+      });
+      await vi.waitFor(() => expect(normalOnce).toHaveBeenCalledOnce());
+      try {
+        f.emit({
+          events: [event("f7", { pubkey: viewer, tags: [["h", channel]] })],
+        });
+        await f.service.save(bot, {
+          attention: {
+            "interest/default": { ...interest, approved_tools: ["send"] },
+          },
+        });
+      } finally {
+        ordinaryRelease.resolve();
+      }
+      await vi.waitFor(() => expect(scoped).toHaveBeenCalledTimes(3));
+      expect(scopes.at(-1)).toEqual(["send"]);
+      expect(normalOnce).toHaveBeenCalledOnce();
+
+      f.emit({
+        events: [
+          event("f6", {
+            pubkey: viewer,
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        ],
+      });
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("gives a timer that wakes a conversation its channel and no message", async () => {

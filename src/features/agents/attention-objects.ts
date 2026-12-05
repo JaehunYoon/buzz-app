@@ -292,6 +292,15 @@ export async function checkedWrite(
   const problem = value && validateObject(slug, value);
   if (problem) throw new AttentionError("invalid", problem);
   const was = record.attention[slug]?.value;
+  if (value?.type === "interest") {
+    if (value.approved_tools !== undefined)
+      throw new AttentionError(
+        "invalid-operation",
+        "Only the owner can approve Interest tools",
+      );
+    if (was?.type === "interest" && was.approved_tools !== undefined)
+      value = { ...value, approved_tools: was.approved_tools };
+  }
   // An interval the owner set stays editable; the agent cannot set a new one.
   if (
     value?.type === "timer" &&
@@ -357,6 +366,11 @@ export async function checkedWrite(
       `Interest ${value.interest_id} does not exist; set it first`,
     );
   if (!value && parsed.space === "interest") {
+    if (prior?.type === "interest" && prior.approved_tools !== undefined)
+      throw new AttentionError(
+        "invalid-operation",
+        "Only the owner can remove an Interest with approved tools",
+      );
     const users = watchSummaries(record, { interest: parsed.id }, now);
     if (users.length)
       throw new AttentionError(

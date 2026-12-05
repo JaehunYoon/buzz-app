@@ -1,3 +1,4 @@
+import type { ScopedAttentionTurn } from "../../features/agents/service";
 import { promptSections } from "../../features/agents/activity-transcript";
 import { openVoice } from "./voice";
 import { Context } from "@deepseek-ai/cordis";
@@ -6854,6 +6855,88 @@ it("offers the tools plugins add, runs them as the agent here, and starts a new 
   expect(call).toHaveBeenCalledTimes(1);
   await f.complete();
 });
+
+it.each(["timer", "watch"] as const)(
+  "runs the scoped %s on a separate Codex worker with the approved registry",
+  async (kind) => {
+    const f = fixture();
+    let approved = ["send"];
+    const delivery = f.delivery("ordinary conversation");
+    const turn = {
+      delivery,
+      destination: { channel: delivery.channelId, topLevel: true },
+      key: `${kind}/fixture`,
+      signal: new AbortController().signal,
+      prompt: async () => "Fixture wake",
+      approvedTools: () => approved,
+    } as ScopedAttentionTurn;
+    const first = f.runtime.runScopedWake(turn);
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(f.spawn.mock.calls[0]?.[0]).toBe("scoped-app-server");
+    expect(
+      f.sent.find((request) => request.method === "thread/start")?.params,
+    ).toMatchObject({
+      ephemeral: true,
+      sandbox: "read-only",
+      dynamicTools: [
+        { name: "buzz", tools: [expect.objectContaining({ name: "send" })] },
+      ],
+    });
+    const args = { audience: "everyone", text: "Fixture output" };
+    expect((await f.tool("watch_add", args))?.result).toMatchObject({
+      success: false,
+    });
+    expect(
+      (await f.tool("send", { audience: "everyone", path: "report.md" }))
+        ?.result,
+    ).toMatchObject({ success: true });
+    expect(f.fileReads).toEqual([
+      { cwd: "/tmp/codex-test", path: "report.md" },
+    ]);
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+      content: "FILE CONTENT",
+    });
+    const reading = deferred<void>();
+    const release = deferred<Uint8Array<ArrayBuffer>>();
+    f.launcher.readFile.mockImplementationOnce(async () => {
+      reading.resolve();
+      return release.promise;
+    });
+    const pending = f.tool("send", { audience: "everyone", path: "late.md" });
+    await reading.promise;
+    approved = [];
+    release.resolve(new TextEncoder().encode("Revoked output"));
+    expect((await pending)?.result).toMatchObject({ success: false });
+    expect((await f.tool("send", args))?.result).toMatchObject({
+      success: false,
+    });
+    await f.complete(0, "");
+    await expect(first).resolves.toEqual({ ok: true });
+    expect(f.publish).toHaveBeenCalledOnce();
+    const reopened = fixture();
+    const retry = reopened.runtime.runScopedWake({
+      ...turn,
+      delivery: reopened.delivery("new worker"),
+    });
+    await vi.waitFor(() => expect(reopened.starts()).toHaveLength(1));
+    expect(
+      reopened.sent.find((request) => request.method === "thread/start")
+        ?.params,
+    ).toMatchObject({
+      ephemeral: true,
+      dynamicTools: [],
+    });
+    expect(
+      reopened.sent.some((request) => request.method === "thread/resume"),
+    ).toBe(false);
+    expect((await reopened.tool("send", args))?.result).toMatchObject({
+      success: false,
+    });
+    await reopened.complete(0, "");
+    await expect(retry).resolves.toEqual({ ok: true });
+    expect(reopened.publish).not.toHaveBeenCalled();
+  },
+);
 
 it("runs a watch or timer as a one-off ephemeral turn with the attention tools, and saves nothing", async () => {
   const f = fixture();

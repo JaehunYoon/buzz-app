@@ -23,6 +23,7 @@ import type {
   Agent,
   AgentHandle,
   Delivery,
+  ScopedAttentionTurn,
   StandaloneTurn,
 } from "../../features/agents/service";
 import type { EventData, RelayEvent } from "../../features/relay/events";
@@ -269,6 +270,109 @@ const assign = (store: AgentStore, conversation = `${channel}/${root.id}`) =>
     conversation,
     "/repos/worktree",
   );
+
+it.each(["timer", "watch"] as const)(
+  "offers and dispatches only approved Pi tools for a %s",
+  async (kind) => {
+    let approved = ["send", "fixture_regular", "fixture_operation"];
+    const plugin = vi.fn(async () => "Plugin fixture");
+    const operation = vi.fn(async () => "Should never run");
+    const descriptor = {
+      description: "Fixture",
+      inputSchema: { type: "object" },
+    };
+    const f = setup(
+      {
+        async scopedWake(params, worker) {
+          expect(params.tools).toEqual(
+            approved.length
+              ? [
+                  expect.objectContaining({ name: "send" }),
+                  expect.objectContaining({ name: "fixture_regular" }),
+                ]
+              : [],
+          );
+          const call = (name: string) =>
+            worker.tool({
+              agent: self,
+              conversation: 1,
+              context: { channel: "ignored" },
+              name,
+              arguments: { path: "report.md", audience: "everyone" },
+            });
+          for (const name of [
+            "bash",
+            "tool_search",
+            "watch_add",
+            "fixture_operation",
+          ]) {
+            const denied = await call(name);
+            expect(denied.result).toMatchObject({ isError: true });
+          }
+          const result = await call("send");
+          if (approved.length) {
+            expect(result.result).not.toMatchObject({ isError: true });
+            expect((await call("fixture_regular")).result).not.toMatchObject({
+              isError: true,
+            });
+            const pending = call("send");
+            await reading.promise;
+            approved = [];
+            release.resolve();
+            expect((await pending).result).toMatchObject({ isError: true });
+            expect((await call("send")).result).toMatchObject({
+              isError: true,
+            });
+          } else {
+            expect(result.result).toMatchObject({ isError: true });
+          }
+        },
+      },
+      [
+        { ...descriptor, name: "fixture_regular", call: plugin },
+        {
+          ...descriptor,
+          name: "fixture_operation",
+          call: operation,
+          operation: {} as NonNullable<AddedTool["operation"]>,
+        },
+      ],
+    );
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    const readFile = vi.fn(async () => new TextEncoder().encode("Scoped file"));
+    readFile.mockImplementation(async () => {
+      reading.resolve();
+      await release.promise;
+      return new TextEncoder().encode("Revoked output");
+    });
+    readFile.mockResolvedValueOnce(new TextEncoder().encode("Scoped file"));
+    Object.assign(f.desktop, { readFile });
+    const turn = {
+      delivery: { agent: f.agent, config: DEFAULT_CONFIG, current: () => true },
+      destination: { channel, topLevel: true },
+      prompt: async () => "Check the fixture",
+      signal: new AbortController().signal,
+      key: `${kind}/example`,
+      approvedTools: () => approved,
+    } as unknown as ScopedAttentionTurn;
+    await expect(f.runtime.runScopedWake(turn)).resolves.toEqual({ ok: true });
+    await expect(f.runtime.runScopedWake(turn)).resolves.toEqual({ ok: true });
+    expect(f.published).toHaveLength(1);
+    expect(plugin).toHaveBeenCalledOnce();
+    expect(operation).not.toHaveBeenCalled();
+    expect(f.published[0]?.content).toBe("Scoped file");
+    expect(readFile.mock.calls).toEqual([
+      ["report.md", { cwd: DEFAULT_CONFIG.workspace }],
+      ["report.md", { cwd: DEFAULT_CONFIG.workspace }],
+    ]);
+    expect(f.published[0]?.tags).toContainEqual(["h", channel]);
+    expect(f.host.processes).toHaveLength(2);
+    expect(f.host.requests("open")).toEqual([]);
+    expect(f.host.requests("unfinished")).toEqual([]);
+    expect(f.host.requests("scopedWake")).toHaveLength(2);
+  },
+);
 
 it("stamps a message with the context size its Pi conversation reported", async () => {
   const f = setup();

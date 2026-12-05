@@ -191,6 +191,7 @@ export class Pi {
     private readonly protectedLaunch?: ProtectedLaunch,
     /** The agent whose own environment variables this host starts with. */
     private readonly envAgent?: string,
+    private readonly scoped = false,
   ) {}
 
   /** Asks the host, starting it first if it is not running. */
@@ -408,10 +409,11 @@ export class Pi {
         : undefined;
     const processId = boot ? "pi-protected-sh" : windows ? "node" : "pi-sh";
     const starting = this.spawn()(processId, {
-      ...(!boot && {
-        secrets: ["agent-env"],
-        ...(this.envAgent && { envAgent: pubkeyOf(this.envAgent) }),
-      }),
+      ...(!boot &&
+        !this.scoped && {
+          secrets: ["agent-env"],
+          ...(this.envAgent && { envAgent: pubkeyOf(this.envAgent) }),
+        }),
       args:
         boot && runtime
           ? [
@@ -447,7 +449,9 @@ export class Pi {
               hiddenPaths: protectedLaunch.gate.processProtection.hiddenPaths,
             },
           }
-        : {}),
+        : this.scoped
+          ? { env: { BUZZ_CREDENTIAL_PROVIDER: null } }
+          : {}),
       onStdout: (data) => {
         buffer += data;
         let newline = buffer.indexOf("\n");
@@ -478,7 +482,7 @@ export class Pi {
     if (!protectedLaunch)
       void connection.process
         .write(
-          `${JSON.stringify({ host, package: packageJson, lock: packageLock })}\n`,
+          `${JSON.stringify({ host, package: packageJson, lock: packageLock, scoped: this.scoped })}\n`,
         )
         // A host that never has its source waits for it; it stops instead.
         .catch(() => void connection.process.kill().catch(() => undefined));

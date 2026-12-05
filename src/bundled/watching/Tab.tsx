@@ -8,6 +8,14 @@ import {
 } from "../../shared/design-system/icons";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
+import { Field } from "../../shared/design-system/ui/Field";
+import { Input } from "../../shared/design-system/ui/Input";
+import {
+  PopoverPopup,
+  PopoverRoot,
+  PopoverTitle,
+  PopoverTrigger,
+} from "../../shared/design-system/ui/Popover";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { AttentionStatus } from "./AttentionStatus";
@@ -197,6 +205,103 @@ function createAttentionComponents({
       </details>
     );
   }
+  function InterestTools({
+    agent,
+    object,
+  }: {
+    agent: Agent;
+    object: Agent["attention"][string];
+  }) {
+    const interest = object.value;
+    const [draft, setDraft] = React.useState<{
+      expected: typeof object;
+      text: string;
+    }>();
+    const action = useAction();
+    if (interest.type !== "interest") return null;
+    const save = (approved: readonly string[] | undefined) =>
+      action.run(async () => {
+        if (draft?.expected.value.type !== "interest") return;
+        const { approved_tools: _, ...value } = draft.expected.value;
+        await agents.save(agent.key, {
+          attentionExpected: { [object.slug]: draft.expected },
+          attention: {
+            [object.slug]:
+              approved === undefined
+                ? value
+                : { ...value, approved_tools: approved },
+          },
+        });
+        setDraft(undefined);
+      });
+    return (
+      <PopoverRoot
+        open={draft !== undefined}
+        onOpenChange={(next) => {
+          if (action.pending) return;
+          if (next) {
+            action.reset();
+            setDraft({
+              expected: object,
+              text: interest.approved_tools?.join(", ") ?? "",
+            });
+          } else setDraft(undefined);
+        }}
+      >
+        <PopoverTrigger
+          render={
+            <Button {...button}>
+              {interest.approved_tools === undefined
+                ? "Tool access"
+                : `Tool access (${interest.approved_tools.length})`}
+            </Button>
+          }
+        />
+        <PopoverPopup align="end">
+          <PopoverTitle>Attention tool access</PopoverTitle>
+          <form
+            className="grid gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (draft)
+                void save([
+                  ...new Set(draft.text.split(/[\s,]+/).filter(Boolean)),
+                ]);
+            }}
+          >
+            <Field
+              label="Approved tool IDs"
+              description="Enter names such as read or send, separated by commas. Saving an empty list grants zero tools."
+            >
+              <Input
+                value={draft?.text ?? ""}
+                onValueChange={(text) => {
+                  if (draft) setDraft({ ...draft, text });
+                }}
+                disabled={action.pending}
+              />
+            </Field>
+            {problem(action.error)}
+            <div className="flex flex-wrap justify-end gap-2">
+              {interest.approved_tools !== undefined && (
+                <Button
+                  type="button"
+                  {...button}
+                  disabled={action.pending}
+                  onClick={() => void save(undefined)}
+                >
+                  Use default tools
+                </Button>
+              )}
+              <Button type="submit" size="sm" disabled={action.pending}>
+                Save
+              </Button>
+            </div>
+          </form>
+        </PopoverPopup>
+      </PopoverRoot>
+    );
+  }
   function Interest({
     object,
     subscriptions,
@@ -235,6 +340,7 @@ function createAttentionComponents({
         >
           <div className="attention-interest-head">
             <h4 className="text-label">{label}</h4>
+            <InterestTools agent={agent} object={object} />
             <InterestStatus
               agent={agent}
               slug={object.slug}

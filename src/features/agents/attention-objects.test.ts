@@ -9,7 +9,14 @@ import {
   token,
   watchSummaries,
 } from "./attention-objects";
-import { setAttention, type AgentRecord } from "./store";
+import {
+  readRecords,
+  recordKey,
+  recordText,
+  setAttention,
+  type AgentRecord,
+} from "./store";
+import { memoryStorage } from "./test-fakes";
 
 const channel = "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d";
 const now = 10_000;
@@ -107,6 +114,40 @@ describe("expected-state tokens", () => {
 });
 
 describe("checked writes", () => {
+  it("preserves owner-approved tools through storage and agent instruction edits", async () => {
+    const start = setAttention(
+      record(),
+      "interest/triage",
+      {
+        ...interest("Initial"),
+        approved_tools: ["read"],
+      },
+      now,
+    );
+    const storage = memoryStorage();
+    await storage.set(recordKey(start.pubkey), recordText(start));
+    const saved = readRecords(storage)[start.pubkey];
+    if (!saved) throw new Error("The saved fixture record was not read");
+    expect(saved.attention["watch/asks"]?.value).toEqual(
+      start.attention["watch/asks"]?.value,
+    );
+    const edited = await write(saved, "interest/triage", interest("Edited"));
+    expect(edited.attention["interest/triage"]?.value).toEqual({
+      ...interest("Edited"),
+      approved_tools: ["read"],
+    });
+    await expect(
+      write(edited, "interest/triage", {
+        ...interest("Widened"),
+        approved_tools: ["send"],
+      }),
+    ).rejects.toThrow("Only the owner");
+    const withoutWatch = await write(edited, "watch/asks", null);
+    await expect(write(withoutWatch, "interest/triage", null)).rejects.toThrow(
+      "Only the owner",
+    );
+  });
+
   it("keep a scoped caller to its own Interest", async () => {
     const start = record();
     await expect(show(start, "watch/asks", now, "other")).rejects.toThrow(

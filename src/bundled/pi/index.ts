@@ -192,6 +192,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     models: (agent) => runtime.models(agent),
     run: (delivery) => runtime.run(delivery),
     runOnce: (turn) => runtime.runOnce(turn),
+    runScopedWake: (turn) => runtime.runScopedWake(turn),
     // Its host reader cannot be stopped once started.
     readFile: (agent, path, signal) => {
       signal.throwIfAborted();

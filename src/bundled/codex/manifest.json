@@ -20,7 +20,8 @@
       "codex-home",
       "codex-login",
       "codex-review-home",
-      "codex-review-state"
+      "codex-review-state",
+      "codex-attention-home"
     ],
     "processes": [
       {

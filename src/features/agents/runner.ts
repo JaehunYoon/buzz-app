@@ -317,6 +317,7 @@ type Job = {
    * timer edited, disabled, rearmed, replaced or turned off and on again since
    * then does not run it. */
   matched?: { object: AttentionObject; epoch: number };
+  approvedTools?: readonly string[] | undefined;
   sourceCurrent?: () => boolean;
   guardedWake?: {
     current(): boolean;
@@ -1248,6 +1249,7 @@ export class AgentRunners {
       throw new Error("This copy of Buzz does not run that agent");
     const job = {
       trigger,
+      approvedTools: trigger.interest?.approved_tools,
       matched: { object, epoch: runner.epoch },
       sourceCurrent,
     };
@@ -2679,6 +2681,7 @@ export class AgentRunners {
           events: list.map(({ event }) => ({ event })),
           ...(skipped && key === slug ? { skipped } : {}),
         },
+        approvedTools: interest?.approved_tools,
         matched: {
           object: agent.attention[key] as AttentionObject,
           epoch: runner.epoch,
@@ -2794,6 +2797,7 @@ export class AgentRunners {
         ...(channelId ? { channelId } : {}),
         ...(trigger.type === "watch"
           ? {
+              approvedTools: trigger.interest?.approved_tools,
               matched: {
                 object: agent.attention[trigger.slug] as AttentionObject,
                 epoch: runner.epoch,
@@ -3242,6 +3246,8 @@ export class AgentRunners {
         ...(interest?.type === "interest" ? { interest } : {}),
         spent: timerSpent(timer, ran, ran.nextDue),
       },
+      approvedTools:
+        interest?.type === "interest" ? interest.approved_tools : undefined,
       matched: { object, epoch: runner.epoch },
     };
   }
@@ -3634,6 +3640,17 @@ export class AgentRunners {
       agent,
     );
     const trigger = job.trigger;
+    const interestId = interestOf(trigger);
+    const currentTools = () => {
+      if (interestId === undefined) return undefined;
+      const interest = this.host.agent(agent.key)?.attention[
+        `interest/${interestId}`
+      ]?.value;
+      return interest?.type === "interest"
+        ? interest.approved_tools
+        : undefined;
+    };
+    const ceiling = job.approvedTools ?? currentTools();
     const named =
       trigger.type === "mention"
         ? (title: string) => this.host.named(agent, trigger.event, title)
@@ -3843,6 +3860,7 @@ export class AgentRunners {
           : routing;
       const routingTrigger = addressed(job.trigger) ? job.trigger : anchor;
       const routeConversation = this.host.routeConversation;
+      const approved = ceiling ?? currentTools();
       const delivery = Object.freeze({
         trigger: job.trigger,
         ...(routingTrigger && routeConversation
@@ -3923,10 +3941,46 @@ export class AgentRunners {
         ...(named ? { named } : {}),
         current: () =>
           !lifetime.aborted &&
+          (approved !== undefined || currentTools() === undefined) &&
           this.stillCurrent(runner, job) &&
           (!destination ||
             this.host.member(agent, wakeAnchor(destination)) === true),
       });
+      if (!addressed(trigger) && anchor?.root) {
+        if (!delivery.current()) return;
+        if (!(await this.rootInChannel(agent, anchor.channel, anchor.root))) {
+          rootRefused = true;
+          throw new Error("The delivery root is not in its channel");
+        }
+      }
+      if (!addressed(trigger) && approved !== undefined) {
+        if (!delivery.current()) return;
+        const runScopedWake = type.runScopedWake?.bind(type);
+        if (trigger.type === "source" || !runScopedWake)
+          throw new Error(
+            "This Attention wake cannot enforce its approved tool list.",
+          );
+        delivery.workingUntil(
+          standalone(lifetime, async (signal) => {
+            if (!delivery.current()) return { ok: true };
+            const id = trigger.slug.replace(/^watch\//, "");
+            woke();
+            return runScopedWake({
+              delivery,
+              key: `${trigger.type}/${id}`,
+              signal,
+              ...(anchor && { destination: anchor }),
+              approvedTools: () => {
+                if (!delivery.current() || signal.aborted) return [];
+                const current = currentTools() ?? [];
+                return approved.filter((name) => current.includes(name));
+              },
+              prompt: () => wakePrompt(handle, trigger, id, delivery.current),
+            });
+          }),
+        );
+        return;
+      }
       const runOnce = type.runOnce?.bind(type);
       if (addressed(trigger)) {
         if (job.guardedWake && !delivery.current()) return;
@@ -3934,13 +3988,6 @@ export class AgentRunners {
       }
       if (anchor) {
         if (!delivery.current()) return;
-        if (anchor.root) {
-          if (!(await this.rootInChannel(agent, anchor.channel, anchor.root))) {
-            rootRefused = true;
-            throw new Error("The delivery root is not in its channel");
-          }
-          if (!delivery.current()) return;
-        }
         const wakeText = async () => {
           const text = await wakePrompt(
             handle,

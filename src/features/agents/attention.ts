@@ -25,6 +25,8 @@ export type Interest = Readonly<{
   summary?: string;
   instructions: string;
   paused?: boolean;
+  /** Tool IDs approved by the owner. An empty list grants none. */
+  approved_tools?: readonly string[];
 }>;
 export type ClassifierQuestion = Readonly<{
   question: string;
@@ -358,7 +360,25 @@ export function validateObject(
     if (parsed.space === "interest") {
       if (object.type !== "interest")
         fail('An interest/ value has type "interest"');
-      fields(object, ["type", "instructions"], ["title", "summary", "paused"]);
+      fields(
+        object,
+        ["type", "instructions"],
+        ["title", "summary", "paused", "approved_tools"],
+      );
+      const tools = object.approved_tools;
+      if (
+        tools !== undefined &&
+        (!Array.isArray(tools) ||
+          tools.length > 256 ||
+          new Set(tools).size !== tools.length ||
+          tools.some(
+            (name) =>
+              typeof name !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(name),
+          ))
+      )
+        fail(
+          "Choose up to 256 distinct tool IDs (letters, numbers, underscores or hyphens)",
+        );
       if (object.paused !== undefined && typeof object.paused !== "boolean")
         fail("paused must be true or false");
       filled(object.instructions, "instructions", TEXT_LIMIT);

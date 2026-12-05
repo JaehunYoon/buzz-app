@@ -28,6 +28,7 @@ import {
 } from "./home";
 import type { PluginModule } from "../../plugins/api";
 import type { Spawn } from "./rpc";
+import { SCOPED_CODEX_RELEASE, scopedCodexArgs } from "./scoped-config";
 import { chatgptWorkspace } from "./steps";
 
 /** The host commands Codex's home and launch use. */
@@ -347,6 +348,46 @@ export class CodexLauncher {
   /** `codex` and `app-server` in Buzz's home; other processes start as
    * declared. */
   readonly spawn: Spawn = async (id, options) => {
+    if (id === "scoped-app-server") {
+      if (
+        this.host.windows ||
+        (await this.host.managed.current("codex")) !== SCOPED_CODEX_RELEASE
+      )
+        throw new Error(
+          "This Codex installation has no verified Attention tool inventory.",
+        );
+      const { shared } = await this.prepare();
+      const root = await this.host.privateFolder("codex-attention-home");
+      const home = await this.host.resolveDirectory(
+        join(root, crypto.randomUUID()),
+      );
+      const cleanup = () =>
+        this.host.deletePrivate(home).catch(() => undefined);
+      try {
+        await this.host.link(
+          join(shared, "auth.json"),
+          join(home, "auth.json"),
+        );
+        const process = await this.codex(
+          home,
+          ["app-server", ...scopedCodexArgs],
+          { ...options, cwd: home, args: [], version: SCOPED_CODEX_RELEASE },
+          {
+            CODEX_HOME: home,
+            CODEX_SQLITE_HOME: home,
+            HOME: home,
+            XDG_CONFIG_HOME: home,
+            BUZZ_CREDENTIAL_PROVIDER: null,
+            CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: "1",
+          },
+        );
+        void process.exited.then(cleanup, cleanup);
+        return process;
+      } catch (error) {
+        await cleanup();
+        throw error;
+      }
+    }
     if (id !== "codex" && id !== "app-server")
       return this.host.spawn(id, options);
     const { home } = await this.prepare();
