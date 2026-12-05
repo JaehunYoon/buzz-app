@@ -20,6 +20,7 @@ import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
 import {
+  mergeTimerCheckpoint,
   restoredWakeCompletion,
   settleRestored,
   WAKE_PREFIX,
@@ -112,6 +113,7 @@ type Native = Readonly<{
   /** Saves `value` only if no file holds `key`, in one step; resolves with
    * what the file held when one did, else null. */
   add?(key: string, value: string): Promise<string | null>;
+  compareAndSwap?: AgentStore["compareAndSwap"];
 }>;
 
 const native: Native = {
@@ -122,6 +124,12 @@ const native: Native = {
   },
   add: (key, value) =>
     invoke("app_agent_state_set", { key, value, absent: true }),
+  compareAndSwap: (key, expected, value) =>
+    invoke("app_agent_state_set", {
+      key,
+      value,
+      expected: { value: expected },
+    }),
 };
 
 /** Agent storage holds this key once every agent key in localStorage was
@@ -158,6 +166,7 @@ export async function loadAgentStorage(
             Object.entries(await files.load()).filter(([key]) => includes(key)),
           );
         }),
+      files.compareAndSwap,
     );
     const moved: string[] = [];
     for (let index = 0; index < local.length; index++) {
@@ -171,6 +180,10 @@ export async function loadAgentStorage(
       const value = local.getItem(key);
       const saved = storage.get(key);
       if (value === null || saved === value) continue;
+      if (await mergeTimerCheckpoint(storage, key, value)) {
+        copied.push(key);
+        continue;
+      }
       if (
         finished &&
         saved !== null &&
@@ -232,6 +245,7 @@ export function fileStore(
   },
   read?: (key: string) => Promise<string | null>,
   scan?: AgentStore["scan"],
+  compareAndSwap?: AgentStore["compareAndSwap"],
 ): AgentStore {
   /** What each key's file holds, as far as this program saved it. */
   const durable = new Map(items);
@@ -279,6 +293,28 @@ export function fileStore(
   };
   return Object.freeze({
     compactCompletedWakes: "timers" as const,
+    ...(compareAndSwap
+      ? {
+          compareAndSwap: async (
+            key: string,
+            expected: string | null,
+            value: string,
+          ) => {
+            const kept = await compareAndSwap(key, expected, value);
+            if (kept === null) {
+              durable.delete(key);
+              if (items.delete(key)) revision++;
+            } else {
+              durable.set(key, kept);
+              if (items.get(key) !== kept) {
+                items.set(key, kept);
+                revision++;
+              }
+            }
+            return kept;
+          },
+        }
+      : {}),
     ...(scan ? { shared: true as const } : {}),
     keys: () => [...items.keys()],
     get: (key: string) => items.get(key) ?? null,

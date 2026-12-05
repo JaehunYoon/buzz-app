@@ -46,6 +46,12 @@ export function sharedFiles(initial: Record<string, string> = {}) {
         const includes = savedKeys(prefix, omit);
         return Object.fromEntries([...disk].filter(([key]) => includes(key)));
       },
+      async (key, expected, value) => {
+        const held = disk.get(key) ?? null;
+        if (held !== expected) return held;
+        disk.set(key, value);
+        return value;
+      },
     );
   return { disk, open };
 }

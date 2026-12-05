@@ -143,6 +143,30 @@ impl AgentState {
         self.write(key, Some(value), true)
     }
 
+    fn compare_and_swap(
+        &self,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<Option<String>, String> {
+        let dir = self.dir()?;
+        fs::create_dir_all(dir).map_err(|_| "Could not create agent storage")?;
+        let gate = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(".compare-and-swap.lock"))
+            .map_err(|_| "Could not open agent storage lock")?;
+        fs2::FileExt::lock_exclusive(&gate).map_err(|_| "Could not lock agent storage")?;
+        let held = self.read(key)?;
+        if held.as_deref() != expected {
+            return Ok(held);
+        }
+        self.set(key, Some(value))?;
+        Ok(Some(value.to_owned()))
+    }
+
     fn write(
         &self,
         key: &str,
@@ -340,15 +364,25 @@ pub(crate) async fn app_agent_state_load(
     }
 }
 
-/// Saves or removes `value` under `key`. With `absent`, it saves only if no
-/// file holds the key, and returns what the file held when one did.
+#[derive(Deserialize)]
+pub(crate) struct ExpectedValue {
+    value: Option<String>,
+}
+
+/// Saves or removes `value` under `key`. Callers updating a shared checkpoint
+/// pass `expected` and receive the value kept under the storage lock.
 #[tauri::command]
 pub(crate) async fn app_agent_state_set(
     state: tauri::State<'_, AgentState>,
     key: String,
     value: Option<String>,
     absent: Option<bool>,
+    expected: Option<ExpectedValue>,
 ) -> Result<Option<String>, String> {
+    if let Some(expected) = expected {
+        let value = value.ok_or("A compared write requires a new value")?;
+        return state.compare_and_swap(&key, expected.value.as_deref(), &value);
+    }
     match (value, absent.unwrap_or(false)) {
         (Some(value), true) => state.add(&key, &value),
         (value, _) => state.set(&key, value.as_deref()).map(|_| None),
@@ -358,6 +392,38 @@ pub(crate) async fn app_agent_state_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_compared_write_cannot_replace_newer_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = AgentState::new(Ok(dir.path().to_path_buf()));
+        let second = AgentState::new(Ok(dir.path().to_path_buf()));
+        assert_eq!(
+            first
+                .compare_and_swap("checkpoint", None, "first")
+                .unwrap()
+                .as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            second
+                .compare_and_swap("checkpoint", Some("first"), "second")
+                .unwrap()
+                .as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            first
+                .compare_and_swap("checkpoint", Some("first"), "stale")
+                .unwrap()
+                .as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            second.read("checkpoint").unwrap().as_deref(),
+            Some("second")
+        );
+    }
 
     #[test]
     fn agents_root_preserves_startup_storage_errors() {

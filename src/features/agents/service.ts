@@ -1110,6 +1110,7 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
 export type TurnResult = Readonly<{
   ok: boolean;
   error?: string;
+  stopped?: true;
   /** The harness knows the prompt never reached its session. */
   undelivered?: true;
 }>;

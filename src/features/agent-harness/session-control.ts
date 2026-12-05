@@ -1,6 +1,8 @@
 import type { Delivery, TurnResult, SessionAction } from "../agents/service";
 import { abortable } from "./session-scope";
 
+class SessionWorkInterrupted extends Error {}
+
 /** A compact/reset owns its conversation until it ends. Deliveries wait for
  * that boundary; interruption cancels this operation, never a later turn. */
 export class SessionControls {
@@ -135,12 +137,16 @@ export class SessionControls {
     );
     try {
       await abortable(handoff.done, signal);
-      return result;
+      return handoff.signal.reason instanceof SessionWorkInterrupted
+        ? { ...result, stopped: true }
+        : result;
     } catch (error) {
-      if (!signal.aborted) throw error;
+      const stopped = handoff.signal.reason instanceof SessionWorkInterrupted;
+      if (!signal.aborted && !stopped) throw error;
       return {
         ok: false,
         error: error instanceof Error ? error.message : String(error),
+        ...(stopped ? { stopped: true } : {}),
       };
     }
   }
@@ -153,7 +159,11 @@ export class SessionControls {
     const change = this.changes.get(key);
     if (all || !change)
       for (const controller of this.pending.get(key) ?? [])
-        controller.abort(new Error("Session work interrupted"));
+        controller.abort(
+          all
+            ? new Error("Session work interrupted")
+            : new SessionWorkInterrupted("Session work interrupted"),
+        );
     change?.controller.abort(new Error("Session action interrupted"));
     return !!change;
   }

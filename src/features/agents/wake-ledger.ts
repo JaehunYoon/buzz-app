@@ -281,6 +281,33 @@ export function fenceTimer(
 const agentPrefix = (agent: AgentKey) => `${WAKE_PREFIX}${agent}:`;
 const keyOf = (agent: AgentKey, id: string, part?: Part) =>
   `${agentPrefix(agent)}${id}${part ? `.${part}` : ""}`;
+const checkpointId = (timer: TimerOccurrence) =>
+  `timer-${hash([timer.slug, timer.generation])}`;
+const isCheckpoint = (entry: WakeEntry) => entry.id.startsWith("timer-");
+
+function readTimerCheckpoint(text: string | null) {
+  const marker = readTombstone(text);
+  return marker?.terminal === "completed" && marker.timer ? marker : undefined;
+}
+
+export async function mergeTimerCheckpoint(
+  storage: AgentStore,
+  key: string,
+  value: string,
+) {
+  const candidate = readTimerCheckpoint(value)?.timer?.occurrence;
+  if (!candidate || !key.endsWith(`:${checkpointId(candidate)}`)) return false;
+  if (!storage.compareAndSwap) return false;
+  let held = await storage.read(key);
+  while (held !== value) {
+    const saved = readTimerCheckpoint(held)?.timer?.occurrence;
+    if (saved && saved.n >= candidate.n) return true;
+    if (held !== null && !saved)
+      throw new Error("The timer checkpoint can't be read");
+    held = await storage.compareAndSwap(key, held, value);
+  }
+  return true;
+}
 
 export function stateOf(entry: WakeEntry): WakeState {
   if (entry.tombstone) return entry.tombstone.terminal;
@@ -354,7 +381,12 @@ function readTombstone(text: string | null | undefined) {
 }
 
 export type Prepared =
-  | Readonly<{ id: string; entry: WakeEntry; created: boolean }>
+  | Readonly<{
+      id: string;
+      entry: WakeEntry;
+      created: boolean;
+      checkpoint?: NonNullable<WakeTombstone["timer"]>;
+    }>
   | Readonly<{ conflict: string }>;
 
 /** The occurrences of each agent this program knows, read from storage once
@@ -432,7 +464,7 @@ export class WakeLedger {
       const current = this.entry(agent, entry.id);
       if (
         current !== before?.get(entry.id) ||
-        current?.tombstone ||
+        (current?.tombstone && !isCheckpoint(current)) ||
         (!entry.record && !entry.tombstone)
       )
         continue;
@@ -450,7 +482,10 @@ export class WakeLedger {
     for (const [agent, entries] of this.entries) {
       const pending = new Map<string, WakeEntry>();
       for (const [id, entry] of entries) {
-        if (entry.tombstone || stateOf(entry) === "completed")
+        if (
+          (entry.tombstone || stateOf(entry) === "completed") &&
+          !isCheckpoint(entry)
+        )
           settled.push(keyOf(agent, id));
         else pending.set(id, entry);
       }
@@ -524,6 +559,9 @@ export class WakeLedger {
   ): Promise<Prepared> {
     const id = recordId(record);
     return this.locked(id, async () => {
+      const before = await this.coveringTimerCheckpoint(record);
+      if (before)
+        return { id, entry: { id }, checkpoint: before, created: false };
       const own = this.own.get(record.agent) ?? new Set<string>();
       this.own.set(record.agent, own);
       const alreadyOwned = own.has(id);
@@ -535,6 +573,14 @@ export class WakeLedger {
       let held: string;
       try {
         held = await this.storage.add(keyOf(record.agent, id), text);
+        if (held === text) {
+          const checkpoint = await this.coveringTimerCheckpoint(record);
+          if (checkpoint) {
+            await this.storage.set(keyOf(record.agent, id), null);
+            own.delete(id);
+            return { id, entry: { id }, checkpoint, created: false };
+          }
+        }
       } catch (error) {
         if (!alreadyOwned) own.delete(id);
         throw error;
@@ -722,17 +768,44 @@ export class WakeLedger {
     });
   }
   private async claimHasHead(agent: AgentKey, id: string, record?: WakeRecord) {
-    if (!record || !("timer" in record)) return true;
-    // The old holder can win an insert only after a completed timer's claim
+    if (!record) return false;
+    // The old holder can win an insert only after a completed wake's claim
     // is removed. Compaction replaces or removes its head first.
     const head = await this.storage.read(keyOf(agent, id));
-    if (readRecord(head)) return true;
+    const saved = readRecord(head);
+    if (saved) {
+      if (
+        saved.agent !== agent ||
+        saved.occurrence !== record.occurrence ||
+        saved.anchor.id !== record.anchor.id
+      )
+        return false;
+      if (!(await this.coveringTimerCheckpoint(saved))) return true;
+    }
     const tombstone = readTombstone(head);
     if (tombstone) this.put(agent, { id, tombstone });
     else this.entries.get(agent)?.delete(id);
     this.own.get(agent)?.delete(id);
     await this.storage.set(keyOf(agent, id, "claim"), null);
     return false;
+  }
+  async coveringTimerCheckpoint(record: WakeRecord) {
+    if (!("timer" in record) || record.retryOf || !this.storage.compareAndSwap)
+      return;
+    const { timer } = record;
+    const saved = await this.storage.read(
+      keyOf(record.agent, checkpointId(timer)),
+    );
+    if (saved === null) return;
+    const marker = readTimerCheckpoint(saved);
+    const completed = marker?.timer?.occurrence;
+    if (
+      !completed ||
+      completed.slug !== timer.slug ||
+      completed.generation !== timer.generation
+    )
+      throw new Error("The timer checkpoint can't be read");
+    if (completed.n >= timer.n) return marker?.timer;
   }
   /** Voids the occurrence before any dispatch: resolves whether it is
    * cancelled, false when a dispatch claimed it first. */
@@ -926,7 +999,16 @@ export class WakeLedger {
       if (!current()) return;
       if (
         tombstone
-          ? tombstone.forget || claim || outcome || done || left || revision
+          ? tombstone.forget ||
+            claim ||
+            outcome ||
+            done ||
+            left ||
+            revision ||
+            (this.storage.compareAndSwap &&
+              tombstone.terminal === "completed" &&
+              tombstone.timer &&
+              id !== checkpointId(tombstone.timer.occurrence))
           : record
             ? record.at < now - KEEP_MS ||
               (done && this.compactsCompleted(record))
@@ -990,7 +1072,23 @@ export class WakeLedger {
       tombstone = kept;
       await this.storage.set(keyOf(agent, id), JSON.stringify(tombstone));
     }
-    this.put(agent, { id, tombstone });
+    const checkpoint =
+      tombstone.timer && checkpointId(tombstone.timer.occurrence);
+    if (
+      checkpoint &&
+      id !== checkpoint &&
+      tombstone.terminal === "completed" &&
+      (await mergeTimerCheckpoint(
+        this.storage,
+        keyOf(agent, checkpoint),
+        JSON.stringify(tombstone),
+      ))
+    ) {
+      await this.storage.set(keyOf(agent, id), null);
+      this.entries.get(agent)?.delete(id);
+    } else {
+      this.put(agent, { id, tombstone });
+    }
     this.own.get(agent)?.delete(id);
   }
   private async timerProgressSaved(

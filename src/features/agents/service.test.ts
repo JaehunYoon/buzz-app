@@ -131,7 +131,13 @@ import {
   readInterrupted,
   writeInterrupted,
 } from "./interrupted";
-import { WAKE_PREFIX, WakeLedger, stateOf, wakeId } from "./wake-ledger";
+import {
+  WAKE_PREFIX,
+  WakeLedger,
+  stateOf,
+  wakeId,
+  type WakeRecord,
+} from "./wake-ledger";
 import type { TimerWatch } from "./attention";
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
@@ -31410,6 +31416,44 @@ describe("saved wakes", () => {
     },
   );
 
+  it("does not replay a recovered plugin wake stopped during admission", async () => {
+    vi.useFakeTimers();
+    const first = await start("keyed", memoryStorage(), async (delivery) => {
+      delivery.dropWake?.("pending");
+    });
+    await first.plugin.agents.wake(bot, wake, guard);
+    const storage = crashed(first.storage);
+    await first.ctx.fiber.dispose();
+
+    const controls = new SessionControls(() => {});
+    const pending = runnerGate();
+    const blocked = controls.deliver("community", () => pending.promise, true);
+    const sent = vi.fn();
+    const second = await start("keyed", storage, (delivery) =>
+      controls.admit("community", delivery, async (admitted) => {
+        if (!(await admitted.dispatching?.({ payload: "input" }))) return;
+        sent();
+        admitted.received?.();
+      }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const work = second.activity.reader.work().find((row) => row.stoppable);
+      if (!work) throw new Error("Expected a stoppable recovered plugin wake");
+      await second.activity.reader.interrupt?.(work);
+      pending.resolve();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sent).not.toHaveBeenCalled();
+      await expect(wakeStates(storage)).resolves.toEqual([
+        { occurrence: wake.occurrence, state: "cancelled" },
+      ]);
+    } finally {
+      pending.resolve();
+      await blocked.done;
+      await second.ctx.fiber.dispose();
+    }
+  });
+
   it("parks a recovered plugin wake after repeated setup failures until the owner retries", async () => {
     vi.useFakeTimers();
     const first = await start("keyed", memoryStorage(), async (d) => {
@@ -32079,6 +32123,52 @@ describe("saved wakes", () => {
     await first.ctx.fiber.dispose();
   });
 
+  it("does not authorize a delayed plugin claim after another holder compacts it", async () => {
+    const files = sharedFiles();
+    const { store, when } = gated(files.open());
+    const first = new WakeLedger(store);
+    const now = Date.now();
+    const saved = await first.prepare({
+      v: 1,
+      agent: bot,
+      plugin: "example",
+      occurrence: wake.occurrence,
+      text: wake.text,
+      route: { channel, root: wake.root },
+      anchor: { id: "e".repeat(64), at: now },
+      at: now,
+    });
+    if ("conflict" in saved) throw new Error(saved.conflict);
+    const entered = runnerGate();
+    const pending = runnerGate();
+    when(async (key) => {
+      if (!key.endsWith(".claim")) return;
+      entered.resolve();
+      await pending.promise;
+    });
+    const claim = first.claim(bot, saved.id, "old", { payload: "input" });
+    try {
+      await entered.promise;
+      const second = new WakeLedger(files.open());
+      await second.load(bot);
+      await expect(
+        second.claim(bot, saved.id, "new", { payload: "input" }),
+      ).resolves.toBe(true);
+      await second.accept(bot, saved.id);
+      await second.complete(bot, saved.id);
+      await second.prune(bot, now + 8 * 24 * 60 * 60 * 1000);
+      expect(files.disk.has(`${WAKE_PREFIX}${bot}:${saved.id}.claim`)).toBe(
+        false,
+      );
+    } finally {
+      pending.resolve();
+    }
+    await expect(claim).resolves.toBe(false);
+    await expect(wakeStates(files.open())).resolves.toEqual([
+      { occurrence: undefined, state: "completed" },
+    ]);
+  });
+
   it("keeps the delivered outcome when compaction stops before deleting the claim", async () => {
     vi.useFakeTimers();
     const first = await start("keyed", memoryStorage());
@@ -32370,7 +32460,7 @@ describe("saved timer occurrences", () => {
       });
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(f.run).toHaveBeenCalledTimes(5);
-      await compactedTimers(store, 5);
+      await compactedTimers(store, store.compareAndSwap ? 1 : 5);
       expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(5);
       await f.ctx.fiber.dispose();
     },
@@ -32488,13 +32578,30 @@ describe("saved timer occurrences", () => {
 
   it("does not repeat a compacted timer after an unrelated stale settings write", async () => {
     const files = sharedFiles();
-    const holder = await armed(files.open());
+    const disk = files.open();
+    let firstReservation: WakeRecord | undefined;
+    const holder = await armed({
+      ...disk,
+      async add(key, value) {
+        if (key.startsWith(WAKE_PREFIX) && /:[0-9a-f]{64}$/.test(key))
+          firstReservation ??= JSON.parse(value) as WakeRecord;
+        return disk.add(key, value);
+      },
+    });
     const stale = await setup({ storage: files.open(), identities: [echo] });
     stale.native.claim.mockResolvedValue(false);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(holder.run).toHaveBeenCalledOnce();
-    expect(holder.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(holder.run).toHaveBeenCalledTimes(3);
+    expect(holder.service.find(bot)?.timers["watch/tick"]?.used).toBe(3);
     await compactedTimers(holder.storage);
+    if (!firstReservation) throw new Error("Expected the first reservation");
+    const replay = await new WakeLedger(files.open()).prepare(firstReservation);
+    expect(replay).toMatchObject({
+      created: false,
+      checkpoint: { occurrence: { n: 3 } },
+    });
+    expect(replay).not.toHaveProperty("entry.tombstone");
+    expect(replay).not.toHaveProperty("entry.record");
     expect(stale.run).not.toHaveBeenCalled();
     expect(stale.service.find(bot)?.timers["watch/tick"]?.used ?? 0).toBe(0);
 
@@ -32504,10 +32611,10 @@ describe("saved timer occurrences", () => {
     const reopened = await setup({ storage: files.open(), identities: [echo] });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(reopened.run).not.toHaveBeenCalled();
-    expect(reopened.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+    expect(reopened.service.find(bot)?.timers["watch/tick"]?.used).toBe(3);
     await vi.advanceTimersByTimeAsync(55_000);
     expect(reopened.run).toHaveBeenCalledOnce();
-    expect(reopened.service.find(bot)?.timers["watch/tick"]?.used).toBe(2);
+    expect(reopened.service.find(bot)?.timers["watch/tick"]?.used).toBe(4);
     await reopened.ctx.fiber.dispose();
   });
 
@@ -33723,6 +33830,58 @@ describe("saved timer occurrences", () => {
       }
     },
   );
+
+  it("keeps a standalone timer retry cancelled when Interrupt stops its admission", async () => {
+    const controls = new SessionControls(() => {});
+    const blocked = runnerGate();
+    const admitting = runnerGate();
+    const sent = vi.fn();
+    let attempts = 0;
+    const f = await setup({
+      identities: [echo],
+      wakeReceipts: true,
+      standaloneWakeReceipts: true,
+      runOnce: async ({ delivery, prompt, signal }) => {
+        if (++attempts === 1) {
+          if (await prompt()) delivery.dropWake?.("refused");
+          return { ok: false, error: "The harness refused the prompt" };
+        }
+        const next = controls.wake("community", signal, async () => {
+          if (await prompt()) {
+            sent();
+            delivery.received?.();
+          }
+          return { ok: true };
+        });
+        admitting.resolve();
+        return next;
+      },
+    });
+    const earlier = controls.deliver("community", () => blocked.promise, true);
+    try {
+      await f.service.save(bot, {
+        attention: { "watch/tick": timer({ max_occurrences: 1 }) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const [notice] = f.service.interruptedWakes(bot);
+      if (!notice) throw new Error("Expected a refused standalone timer");
+      await f.service.retryInterruptedWake(bot, notice.id);
+      await vi.advanceTimersByTimeAsync(0);
+      await admitting.promise;
+      controls.interrupt("community");
+      blocked.resolve();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sent).not.toHaveBeenCalled();
+      expect(attempts).toBe(2);
+      expect(f.service.interruptedWakes(bot)).toMatchObject([
+        { id: notice.id },
+      ]);
+    } finally {
+      blocked.resolve();
+      await earlier.done;
+      await f.ctx.fiber.dispose();
+    }
+  });
 
   it.each([false, true])(
     "voids a pending timer retry after restart when its cancellation write failed (legacy: %s)",

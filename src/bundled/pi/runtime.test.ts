@@ -3180,6 +3180,37 @@ it("cancels a mention still being handed over when Interrupt is pressed", async 
   expect(host.requests("deliver")).toHaveLength(1);
 });
 
+it.each(["channel", "thread"] as const)(
+  "reports a %s plugin wake stopped before submission",
+  async (scope) => {
+    const placing = deferred<unknown>();
+    const { host, deliver, settled, runtime } = setup({
+      place: () => placing.promise,
+    });
+    const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+    const turn = deliver(pluginWake(scope === "thread" ? root.id : undefined), {
+      config: { ...DEFAULT_CONFIG, scope },
+      interruptible,
+      place:
+        scope === "channel"
+          ? { channel, topLevel: true }
+          : { channel, root: root.id },
+    });
+    try {
+      await vi.waitFor(() => expect(host.requests("place")).toHaveLength(1));
+      await interruptible.mock.calls[0]?.[0]();
+      placing.resolve({ seen: 0 });
+      await turn.run;
+      await expect(settled(turn)).resolves.toMatchObject({ stopped: true });
+      expect(host.requests("deliver")).toEqual([]);
+    } finally {
+      placing.resolve({ seen: 0 });
+      await turn.run;
+      runtime.dispose();
+    }
+  },
+);
+
 it("hands over no queued mention of an agent removed while it waited", async () => {
   const first = deferred<object>();
   let delivers = 0;

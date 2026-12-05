@@ -48,6 +48,12 @@ export type AgentStore = Readonly<{
   /** Saves `value` only if no program saved a value under `key`. Resolves
    * with the value then kept: `value`, or what another program saved first. */
   add(key: string, value: string): Promise<string>;
+  /** Replaces a checkpoint only if its saved value matches, and returns the value kept. */
+  compareAndSwap?(
+    key: string,
+    expected: string | null,
+    value: string,
+  ): Promise<string | null>;
   /** Counts changes to this program's copy. A store without it can change
    * unseen, as localStorage does from another window. */
   revision?(): number;
@@ -87,8 +93,24 @@ export function storeMemo<T>(store: AgentStore) {
 export function localStore(
   storage: Storage = globalThis.localStorage,
 ): AgentStore {
+  const locks = globalThis.navigator?.locks;
   return Object.freeze({
     compactCompletedWakes: true as const,
+    ...(locks
+      ? {
+          compareAndSwap: (
+            key: string,
+            expected: string | null,
+            value: string,
+          ) =>
+            locks.request(key, () => {
+              const held = storage.getItem(key);
+              if (held !== expected) return held;
+              storage.setItem(key, value);
+              return value;
+            }),
+        }
+      : {}),
     keys: () =>
       Array.from({ length: storage.length }, (_, index) =>
         storage.key(index),

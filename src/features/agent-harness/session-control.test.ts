@@ -201,6 +201,7 @@ it("reports a queued wake interrupted before admission as unfinished", async () 
   await first.done;
   await expect(queued).resolves.toMatchObject({
     ok: false,
+    stopped: true,
     error: expect.stringContaining("interrupted"),
   });
   expect(run).not.toHaveBeenCalled();
