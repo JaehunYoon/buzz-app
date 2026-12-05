@@ -1598,3 +1598,43 @@ fn a_chosen_spawn_runs_its_first_argument_from_the_childs_path() {
         assert_eq!(refused.unwrap_err(), "Plugin is not installed");
     });
 }
+
+#[cfg(windows)]
+#[test]
+fn on_windows_a_chosen_name_is_found_only_on_the_childs_path() {
+    let declared = |program: &str| -> HostProcess {
+        serde_json::from_value(
+            serde_json::json!({ "id": "harness", "program": program, "chosen": true }),
+        )
+        .unwrap()
+    };
+    let bin = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(bin.path().join("chosen-probe.exe"), "").unwrap();
+    // Also in Buzz's working folder, which Windows itself would search.
+    let cwd = std::env::current_dir().unwrap().join("chosen-probe.exe");
+    std::fs::write(&cwd, "").unwrap();
+    let path = |program: &str, path: &std::path::Path| {
+        program_path(
+            &declared(program),
+            || unreachable!(),
+            path.as_os_str(),
+            None,
+        )
+    };
+    let found = [
+        path("chosen-probe", bin.path()),
+        path("chosen-probe.exe", bin.path()),
+        path("chosen-probe", std::path::Path::new("")),
+        path("chosen-probe.exe", std::path::Path::new("")),
+        path("chosen-probe", other.path()),
+        path("chosen-probe.exe", other.path()),
+    ];
+    std::fs::remove_file(&cwd).unwrap();
+    let probe = bin.path().join("chosen-probe.exe");
+    assert_eq!(found[0].as_ref().unwrap(), &probe);
+    assert_eq!(found[1].as_ref().unwrap(), &probe);
+    for missing in &found[2..] {
+        assert!(missing.as_ref().unwrap_err().contains("not found"));
+    }
+}

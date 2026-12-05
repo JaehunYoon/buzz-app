@@ -502,6 +502,33 @@ fn compose_path(
 #[cfg(windows)]
 const WINDOWS_EXTENSIONS: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
+/// Where a program its caller named runs from, or `None` when it isn't found.
+/// As `resolve_program`, except that on Windows a name with no folder, with an
+/// extension or not, is searched for only on `path`: never on Buzz's own PATH,
+/// app folder or working folder, as Windows would search a bare name.
+pub(crate) fn resolve_chosen(program: &str, path: &OsStr) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if !program.contains(['/', '\\']) {
+        let lower = program.to_ascii_lowercase();
+        let names: Vec<String> = if WINDOWS_EXTENSIONS
+            .iter()
+            .any(|extension| lower.ends_with(&format!(".{extension}")))
+        {
+            vec![program.to_owned()]
+        } else {
+            WINDOWS_EXTENSIONS
+                .iter()
+                .map(|extension| format!("{program}.{extension}"))
+                .collect()
+        };
+        return std::env::split_paths(path)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+            .find(|path| std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()));
+    }
+    Some(resolve_program(program, path))
+}
+
 pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf {
     // A name with a folder in it runs from there, never from PATH.
     #[cfg(target_os = "macos")]

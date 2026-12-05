@@ -13,7 +13,8 @@ use protection::ProcessProtection;
 
 use crate::credential_service::{CredentialService, Issued, ProtectedLaunch};
 use crate::host_command::{
-    effective_path, load_login_shell_environment, login_shell_environment, resolve_program,
+    effective_path, load_login_shell_environment, login_shell_environment, resolve_chosen,
+    resolve_program,
 };
 use crate::{with_manager, PluginManager};
 use buzzodz_plugins::{HostProcess, ProcessArtifact};
@@ -1314,6 +1315,14 @@ fn program_path(
         let version = version.ok_or("A managed process needs a version")?;
         let root = crate::managed::root(&managed.dir)?;
         return crate::managed::program(&root, managed, &declared.program, version);
+    }
+    if declared.chosen {
+        return resolve_chosen(&declared.program, path).ok_or_else(|| {
+            format!(
+                "Could not start {}: not found on its PATH",
+                declared.program
+            )
+        });
     }
     if !declared.bundled {
         return Ok(resolve_program(&declared.program, path));
