@@ -5691,6 +5691,38 @@ describe("keyed plugin wakes", () => {
     },
   );
 
+  it("reports a stopped addressed timer as unsent when its claim finishes", async () => {
+    peer = keyedPeer(null);
+    const f = fixture();
+    const wake = keyed(f);
+    const { trigger } = wake.delivery;
+    if (trigger.type !== "plugin") throw new Error("Expected a wake");
+    const claim = deferred<boolean>();
+    const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+    wake.dispatching.mockReturnValue(claim.promise);
+    try {
+      await f.runtime.run({
+        ...wake.delivery,
+        trigger: { ...trigger, type: "attention" },
+        interruptible,
+      });
+      await vi.waitFor(() => expect(wake.dispatching).toHaveBeenCalledOnce());
+      const stop = interruptible.mock.lastCall?.[0];
+      if (!stop) throw new Error("Expected Stop during the dispatch claim");
+      const stopping = stop();
+      claim.resolve(true);
+      await stopping;
+      await vi.waitFor(() =>
+        expect(wake.dropWake).toHaveBeenCalledWith("refused"),
+      );
+      expect(wakes(f)).toEqual([]);
+      expect(wake.received).not.toHaveBeenCalled();
+    } finally {
+      claim.resolve(true);
+      f.runtime.dispose();
+    }
+  });
+
   it("sends nothing when the handoff can't be marked", async () => {
     peer = keyedPeer(null);
     const f = fixture();

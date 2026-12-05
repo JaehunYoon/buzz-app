@@ -1,3 +1,4 @@
+import { SessionControls } from "../agent-harness/session-control";
 import { codexWakeKey, keyedStoreKey } from "../agent-harness/codex-wake-key";
 import { createHuddleVoices } from "../huddle/voice";
 import type { McpList } from "./mcp-servers";
@@ -31938,7 +31939,12 @@ describe("saved wakes", () => {
     expect(ledger.interrupted(bot)).toMatchObject([{ id: parent, record }]);
   });
 
-  it.each(["claim failure", "failed startup", "access refused"] as const)(
+  it.each([
+    "claim failure",
+    "failed startup",
+    "access refused",
+    "stopped",
+  ] as const)(
     "keeps owner plugin retries actionable after %s",
     async (failure) => {
       const source = Object.freeze({ id: "reminders", revision: "one" });
@@ -31955,6 +31961,7 @@ describe("saved wakes", () => {
       await first.ctx.fiber.dispose();
       let active = failure !== "access refused";
       const startup = vi.fn();
+      const stopped = runnerGate();
       const sent = vi.fn();
       const second = await setup({
         storage: store,
@@ -31964,6 +31971,13 @@ describe("saved wakes", () => {
         pluginActive: (id) => id !== source.id || active,
         answer: async (d) => {
           startup();
+          if (failure === "stopped" && startup.mock.calls.length === 1) {
+            d.interruptible?.(async () => stopped.resolve());
+            d.workingUntil(
+              stopped.promise.then(() => ({ ok: false, stopped: true })),
+            );
+            return;
+          }
           if (failure === "failed startup" && startup.mock.calls.length === 1)
             throw new Error("Could not save the session");
           if (!(await d.dispatching?.({ payload: "input" }))) return;
@@ -31988,6 +32002,16 @@ describe("saved wakes", () => {
       await second.service.retryInterruptedWake(bot, parent.id);
       if (failure === "failed startup")
         await vi.waitFor(() => expect(startup).toHaveBeenCalledOnce());
+      if (failure === "stopped") {
+        const work = await vi.waitFor(() => {
+          const row = second.activity.reader
+            .work()
+            .find((row) => row.stoppable);
+          if (!row) throw new Error("Expected Stop during plugin retry");
+          return row;
+        });
+        await second.activity.reader.interrupt?.(work);
+      }
       if (claimWarning) {
         await vi.waitFor(() =>
           expect(claimWarning).toHaveBeenCalledWith(
@@ -31999,12 +32023,15 @@ describe("saved wakes", () => {
       await vi.waitFor(() =>
         expect(wakeStates(store)).resolves.toContainEqual({
           occurrence: `retry:${wake.occurrence}`,
-          state: failure === "access refused" ? "cancelled" : "prepared",
+          state:
+            failure === "access refused" || failure === "stopped"
+              ? "cancelled"
+              : "prepared",
         }),
       );
       expect(sent).not.toHaveBeenCalled();
       when(undefined);
-      if (failure === "access refused") {
+      if (failure === "access refused" || failure === "stopped") {
         expect(second.service.interruptedWakes(bot)).toHaveLength(1);
         active = true;
         await second.service.retryInterruptedWake(bot, parent.id);
@@ -32173,6 +32200,18 @@ describe("saved timer occurrences", () => {
     }) as TimerWatch;
   const states = async (storage: AgentStore) =>
     (await wakeStates(storage)).map(({ state }) => state);
+  const compactedTimers = async (storage: AgentStore, count = 1) => {
+    const saved = await storage.scan(WAKE_PREFIX);
+    const markers = Object.values(saved).map((value) => JSON.parse(value));
+    expect(markers).toHaveLength(count);
+    for (const marker of markers) {
+      expect(marker).toMatchObject({
+        terminal: "completed",
+        timer: { occurrence: { slug: "watch/tick" } },
+      });
+      expect(marker.timer.occurrence).not.toHaveProperty("content");
+    }
+  };
   const armed = async (
     storage: AgentStore,
     answer?: AgentType<Config>["run"],
@@ -32331,7 +32370,7 @@ describe("saved timer occurrences", () => {
       });
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(f.run).toHaveBeenCalledTimes(5);
-      expect(await store.scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(store, 5);
       expect(f.service.find(bot)?.timers["watch/tick"]?.used).toBe(5);
       await f.ctx.fiber.dispose();
     },
@@ -32361,7 +32400,7 @@ describe("saved timer occurrences", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(first.run).toHaveBeenCalledOnce();
       expect(second.run).not.toHaveBeenCalled();
-      expect(await stale.scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(stale);
       await first.ctx.fiber.dispose();
 
       fail = readFails;
@@ -32394,7 +32433,7 @@ describe("saved timer occurrences", () => {
         await vi.advanceTimersByTimeAsync(5_000);
         expect(first.run).not.toHaveBeenCalled();
         expect(second.run).toHaveBeenCalledOnce();
-        expect(await second.storage.scan(WAKE_PREFIX)).toEqual({});
+        await compactedTimers(second.storage);
       } finally {
         await second.ctx.fiber.dispose();
       }
@@ -32434,17 +32473,42 @@ describe("saved timer occurrences", () => {
     try {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(later).toEqual(["check in"]);
-      expect(await second.storage.scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(second.storage);
       claim.resolve();
       await vi.advanceTimersByTimeAsync(0);
       expect(earlier).toEqual([]);
       expect(later).toEqual(["check in"]);
-      expect(await second.storage.scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(second.storage);
     } finally {
       claim.resolve();
       await first.ctx.fiber.dispose();
       await second.ctx.fiber.dispose();
     }
+  });
+
+  it("does not repeat a compacted timer after an unrelated stale settings write", async () => {
+    const files = sharedFiles();
+    const holder = await armed(files.open());
+    const stale = await setup({ storage: files.open(), identities: [echo] });
+    stale.native.claim.mockResolvedValue(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(holder.run).toHaveBeenCalledOnce();
+    expect(holder.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+    await compactedTimers(holder.storage);
+    expect(stale.run).not.toHaveBeenCalled();
+    expect(stale.service.find(bot)?.timers["watch/tick"]?.used ?? 0).toBe(0);
+
+    await stale.service.save(bot, { attention: chat });
+    await stale.ctx.fiber.dispose();
+    await holder.ctx.fiber.dispose();
+    const reopened = await setup({ storage: files.open(), identities: [echo] });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reopened.run).not.toHaveBeenCalled();
+    expect(reopened.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(reopened.run).toHaveBeenCalledOnce();
+    expect(reopened.service.find(bot)?.timers["watch/tick"]?.used).toBe(2);
+    await reopened.ctx.fiber.dispose();
   });
 
   it("persists a revert to the local snapshot after refreshing the timer holder's record", async () => {
@@ -32490,7 +32554,7 @@ describe("saved timer occurrences", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(first.run).toHaveBeenCalledOnce();
       expect(Object.keys(scannedBeforeCompaction)).toHaveLength(1);
-      expect(await writer.scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(writer);
       await first.ctx.fiber.dispose();
 
       const reader = files.open();
@@ -32521,7 +32585,7 @@ describe("saved timer occurrences", () => {
       });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(second.run).not.toHaveBeenCalled();
-      expect(await reader.scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(reader);
       await vi.advanceTimersByTimeAsync(55_000);
       expect(second.run).toHaveBeenCalledOnce();
       await second.ctx.fiber.dispose();
@@ -32561,7 +32625,7 @@ describe("saved timer occurrences", () => {
       handoff.resolve();
       await vi.advanceTimersByTimeAsync(0);
       expect(sent).toEqual(["check in"]);
-      expect(await writer.scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(writer);
       await first.ctx.fiber.dispose();
 
       finishEdit.resolve();
@@ -32572,7 +32636,7 @@ describe("saved timer occurrences", () => {
       const second = await setup({ storage: reader, identities: [echo] });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(second.run).not.toHaveBeenCalled();
-      expect(await reader.scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(reader);
       await vi.advanceTimersByTimeAsync(55_000);
       expect(second.run).toHaveBeenCalledOnce();
       await second.ctx.fiber.dispose();
@@ -32598,19 +32662,24 @@ describe("saved timer occurrences", () => {
       const second = await setup({ storage: files.open(), identities: [echo] });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(second.run).toHaveBeenCalledOnce();
-      expect(await files.open().scan(WAKE_PREFIX)).toEqual({});
+      await compactedTimers(files.open());
       await second.ctx.fiber.dispose();
 
-      pending.resolve();
-      await vi.advanceTimersByTimeAsync(0);
-      await expect(states(files.open())).resolves.toEqual(["prepared"]);
       if (olderWriter) {
         const store = files.open();
+        const [marker] = Object.keys(await store.scan(WAKE_PREFIX));
+        if (!marker) throw new Error("Expected the compacted timer marker");
+        await store.set(marker, null);
         const key = `buzz.agent.v1:${bot}`;
         const record = JSON.parse((await store.read(key)) ?? "null");
         delete record.timers["watch/tick"].reservationId;
         await store.set(key, JSON.stringify(record));
       }
+      pending.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(states(files.open())).resolves.toEqual([
+        olderWriter ? "prepared" : "completed",
+      ]);
       const third = await setup({ storage: files.open(), identities: [echo] });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(third.run).not.toHaveBeenCalled();
@@ -33589,15 +33658,21 @@ describe("saved timer occurrences", () => {
     },
   );
 
-  it.each(["clean", "failed", "cancellation save fails"] as const)(
+  it.each(["clean", "failed", "admission", "cancellation save fails"] as const)(
     "does not replay a manually retried channel timer stopped before handoff (%s)",
     async (mode) => {
       const { store, when } = gated();
       const stopped = runnerGate();
+      const admitted = vi.fn(async () => {});
+      const controls = new SessionControls(() => {});
+      if (mode === "admission")
+        void controls.deliver("community", () => stopped.promise, true).done;
       const sent = vi.fn();
       let attempts = 0;
       const f = await armed(store, async (delivery) => {
         if (++attempts === 2) {
+          if (mode === "admission")
+            return controls.admit("community", delivery, admitted);
           delivery.interruptible?.(async () => stopped.resolve());
           delivery.workingUntil(
             stopped.promise.then(() =>
@@ -33631,11 +33706,13 @@ describe("saved timer occurrences", () => {
           });
         }
         await f.activity.reader.interrupt?.(work);
+        if (mode === "admission") stopped.resolve();
         await vi.advanceTimersByTimeAsync(10_000);
         expect(sent).not.toHaveBeenCalled();
         when(undefined);
         await vi.advanceTimersByTimeAsync(5_000);
         expect(f.run).toHaveBeenCalledTimes(2);
+        expect(admitted).not.toHaveBeenCalled();
         expect(sent).not.toHaveBeenCalled();
         expect(f.service.interruptedWakes(bot)).toMatchObject([
           { id: notice.id },
@@ -33644,6 +33721,77 @@ describe("saved timer occurrences", () => {
         stopped.resolve();
         await f.ctx.fiber.dispose();
       }
+    },
+  );
+
+  it.each([false, true])(
+    "voids a pending timer retry after restart when its cancellation write failed (legacy: %s)",
+    async (legacy) => {
+      const { base, store, when } = gated();
+      const preparing = runnerGate();
+      let attempts = 0;
+      const first = await armed(store, async (delivery) => {
+        if (++attempts === 2) await preparing.promise;
+        if (await delivery.dispatching?.({ payload: "check in" }))
+          delivery.dropWake?.("refused");
+      });
+      await first.service.save(bot, {
+        attention: { "watch/tick": timer({ channel }) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const [notice] = first.service.interruptedWakes(bot);
+      if (!notice) throw new Error("Expected a refused timer");
+      await first.service.retryInterruptedWake(bot, notice.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.run).toHaveBeenCalledTimes(2);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      when((key) => {
+        if (key.endsWith(".claim"))
+          throw new Error("Cancellation write failed");
+      });
+      await first.watching?.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        first.service.find(bot)?.timers["watch/tick"]?.cancellationId,
+      ).toBeTruthy();
+      await showAttention(first.ctx, "two");
+      await expect(states(base)).resolves.toEqual(
+        expect.arrayContaining(["prepared", "interrupted"]),
+      );
+      const saved = crashed(base);
+      if (legacy) {
+        const key = `buzz.agent.v1:${bot}`;
+        const settings = saved.get(key);
+        if (!settings) throw new Error("Expected saved settings");
+        const { timerRetryCancellationId: _, ...olderSettings } =
+          JSON.parse(settings);
+        await saved.set(key, JSON.stringify(olderSettings));
+        const records = await saved.scan(WAKE_PREFIX);
+        for (const [key, value] of Object.entries(records)) {
+          const { timerRetryCancellationId, ...olderWake } = JSON.parse(value);
+          if (timerRetryCancellationId !== undefined)
+            await saved.set(key, JSON.stringify(olderWake));
+        }
+      }
+      await first.ctx.fiber.dispose();
+      preparing.resolve();
+
+      const sent: string[] = [];
+      const next = await setup({
+        storage: saved,
+        identities: [echo],
+        wakeReceipts: true,
+        answer: receipted(Promise.resolve(), sent),
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent).toEqual([]);
+      expect(next.service.interruptedWakes(bot)).toMatchObject([
+        { id: notice.id },
+      ]);
+      await next.service.retryInterruptedWake(bot, notice.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+      await next.ctx.fiber.dispose();
     },
   );
 
@@ -34265,10 +34413,10 @@ describe("saved timer occurrences", () => {
     const [entry] = await restarted.load(bot);
     expect(entry?.tombstone).toMatchObject({
       terminal: "completed",
-      forget: true,
+      timer: { occurrence: { slug: "watch/tick", n: 1 } },
     });
     await restarted.prune(bot, now);
-    expect(Object.keys(await saved.scan(WAKE_PREFIX))).toEqual([]);
+    await compactedTimers(saved);
   });
 
   it("admits new turns while an old timer occurrence is being archived", async () => {

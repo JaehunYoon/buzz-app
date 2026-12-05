@@ -1162,17 +1162,27 @@ export class AgentRunners {
       },
       at: Date.now(),
     };
-    if ("timer" in retry && !retry.timer.content) {
-      const timer = agent.attention[retry.timer.slug]?.value;
-      if (timer?.type !== "timer" || revisionOf(timer) !== retry.timer.revision)
-        throw new Error("The original reminder text is unavailable");
+    if ("timer" in retry) {
       retry = {
         ...retry,
-        timer: {
-          ...retry.timer,
-          content: timerWakeContent(timer, agent.attention),
-        },
+        timerRetryCancellationId:
+          this.host.record(key).timerRetryCancellationId ?? null,
       };
+      if (!retry.timer.content) {
+        const timer = agent.attention[retry.timer.slug]?.value;
+        if (
+          timer?.type !== "timer" ||
+          revisionOf(timer) !== retry.timer.revision
+        )
+          throw new Error("The original reminder text is unavailable");
+        retry = {
+          ...retry,
+          timer: {
+            ...retry.timer,
+            content: timerWakeContent(timer, agent.attention),
+          },
+        };
+      }
     }
     for (;;) {
       const prior = wakes.entry(key, recordId(retry));
@@ -3709,6 +3719,21 @@ export class AgentRunners {
     };
     return save();
   }
+  private timerRetryCurrent(
+    record: Extract<WakeRecord, { timer: TimerOccurrence }>,
+  ) {
+    const saved = this.host.record(record.agent);
+    const cancellationId = saved.timerRetryCancellationId ?? null;
+    if (record.timerRetryCancellationId !== undefined)
+      return record.timerRetryCancellationId === cancellationId;
+    // Older prepared retries only had the timer's own cancellation fence.
+    const legacy = saved.timers?.[record.timer.slug]?.cancellationId;
+    return (
+      cancellationId === null &&
+      (legacy === undefined || legacy === record.timer.cancellationId)
+    );
+  }
+
   /** Whether `job`, already started, should still run: the rule `current()`
    * applies to a queued job, asked again for work a type queued itself. */
   private stillCurrent(
@@ -3763,6 +3788,8 @@ export class AgentRunners {
         return (
           job.timerRetryEpoch === runner.epoch &&
           !!record?.retryOf &&
+          "timer" in record &&
+          this.timerRetryCurrent(record) &&
           agent.attentionEnabled === true
         );
       return (
@@ -3959,6 +3986,15 @@ export class AgentRunners {
       return false;
     }
     if (saved && runner.cancelling.has(saved.id)) return false;
+    if (saved?.tombstone) {
+      const completed = saved.tombstone.timer;
+      return this.restoreTimerProgress(
+        current,
+        completed?.occurrence ?? timer,
+        completed?.reservationId ?? due.record.anchor.id,
+        saved.tombstone.terminal === "cancelled",
+      );
+    }
     if (
       saved &&
       record &&
@@ -4021,6 +4057,14 @@ export class AgentRunners {
         !this.runs(runner.key)
       )
         return;
+      if (entry.tombstone?.timer) {
+        this.restoreTimerProgress(
+          current,
+          entry.tombstone.timer.occurrence,
+          entry.tombstone.timer.reservationId,
+          entry.tombstone.terminal === "cancelled",
+        );
+      }
       // One this copy saved is its own to send.
       if (!entry.record || this.inflight.has(entry.id)) continue;
       const state = stateOf(entry);
@@ -4201,6 +4245,10 @@ export class AgentRunners {
       return;
     }
     const { timer } = record;
+    if (record.retryOf && !this.timerRetryCurrent(record)) {
+      void this.cancelSavedWake(runner, entry.id, "voided");
+      return;
+    }
     const fence = record.retryOf
       ? undefined
       : fenceTimer(timer, { ...agent, timers: this.host.timers(agent.key) });
@@ -5799,10 +5847,10 @@ export class AgentRunners {
             !lifetime.aborted &&
             this.stillCurrent(runner, job);
           if (
-            job.timerRetryEpoch !== undefined &&
-            (stopped ||
-              job.timerRetryEpoch !== runner.epoch ||
-              (!claimFailed && ownerTimerSetup && !failed))
+            (record?.retryOf && stopped) ||
+            (job.timerRetryEpoch !== undefined &&
+              (job.timerRetryEpoch !== runner.epoch ||
+                (!claimFailed && ownerTimerSetup && !failed)))
           ) {
             const cancelled = await this.cancelSavedWake(
               runner,

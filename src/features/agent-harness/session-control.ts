@@ -103,13 +103,18 @@ export class SessionControls {
     });
     delivery.workingUntil(
       handoff.done.then(
-        (): TurnResult =>
+        (): TurnResult & { stopped?: true } =>
           handoff.signal.aborted
-            ? { ok: false, error: "Session work interrupted" }
+            ? {
+                ok: false,
+                error: "Session work interrupted",
+                ...(stopped ? { stopped: true } : {}),
+              }
             : { ok: true },
-        (error: unknown): TurnResult => ({
+        (error: unknown): TurnResult & { stopped?: true } => ({
           ok: false,
           error: error instanceof Error ? error.message : String(error),
+          ...(stopped ? { stopped: true } : {}),
         }),
       ),
     );

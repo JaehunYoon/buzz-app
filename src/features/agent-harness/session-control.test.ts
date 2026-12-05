@@ -146,11 +146,12 @@ it("replays Stop when the admitted runtime registers its handler late", async ()
     entered = resolve;
   });
   let cancelled = false;
+  const workingUntil = vi.fn();
   const run = controls.admit(
     "shared",
     {
       signal: new AbortController().signal,
-      workingUntil() {},
+      workingUntil,
       interruptible: (cancel: () => Promise<void>) => {
         stop = cancel;
       },
@@ -170,6 +171,10 @@ it("replays Stop when the admitted runtime registers its handler late", async ()
     release();
     await run;
     expect(cancelled).toBe(true);
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+      ok: false,
+      stopped: true,
+    });
   } finally {
     release();
     await run;

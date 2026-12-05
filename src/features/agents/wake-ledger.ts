@@ -83,7 +83,10 @@ export type WakeRecord = Readonly<{
         text: string;
         recover?: true;
       }>
-    | Readonly<{ timer: TimerOccurrence }>
+    | Readonly<{
+        timer: TimerOccurrence;
+        timerRetryCancellationId?: string | null;
+      }>
   );
 /** What the harness was handed, bound as it was handed over. */
 export type WakeBinding = Readonly<{
@@ -132,6 +135,10 @@ type WakeTombstone = Readonly<{
   request: string;
   terminal: TerminalState;
   retryOf?: string;
+  timer?: Readonly<{
+    occurrence: Omit<TimerOccurrence, "content">;
+    reservationId: string;
+  }>;
   forget?: true;
 }>;
 export type WakeEntry = Readonly<{
@@ -546,12 +553,13 @@ export class WakeLedger {
       const sameTimer =
         "timer" in record &&
         !record.retryOf &&
-        saved &&
-        "timer" in saved &&
-        !saved.retryOf &&
-        saved.timer.slug === record.timer.slug &&
-        saved.timer.generation === record.timer.generation &&
-        saved.timer.n === record.timer.n;
+        (tombstone ||
+          (saved &&
+            "timer" in saved &&
+            !saved.retryOf &&
+            saved.timer.slug === record.timer.slug &&
+            saved.timer.generation === record.timer.generation &&
+            saved.timer.n === record.timer.n));
       const samePayload = saved
         ? hash(payloadOf(saved)) === request
         : tombstone?.request === request ||
@@ -956,15 +964,18 @@ export class WakeLedger {
           !(entry.outcome?.state === "interrupted" && entry.outcome.dismissed))
       )
         return;
-      const forget = "timer" in record && !record.retryOf;
-      if (forget && !(await this.timerProgressSaved(agent, record.timer)))
-        return;
+      let timerProgress: WakeTombstone["timer"];
+      if ("timer" in record && !record.retryOf) {
+        if (!(await this.timerProgressSaved(agent, record.timer))) return;
+        const { content: _, ...occurrence } = record.timer;
+        timerProgress = { occurrence, reservationId: record.anchor.id };
+      }
       tombstone = {
         v: VERSION,
         request: tombstoneRequest(record),
         terminal,
         ...(record.retryOf ? { retryOf: record.retryOf } : {}),
-        ...(forget ? { forget: true } : {}),
+        ...(timerProgress ? { timer: timerProgress } : {}),
       };
       // The replacement keeps the outcome even if deleting the parts stops.
       await this.storage.set(keyOf(agent, id), JSON.stringify(tombstone));
@@ -975,10 +986,9 @@ export class WakeLedger {
     for (const part of PARTS)
       await this.storage.set(keyOf(agent, id, part), null);
     if (tombstone.forget) {
-      await this.storage.set(keyOf(agent, id), null);
-      this.entries.get(agent)?.delete(id);
-      this.own.get(agent)?.delete(id);
-      return;
+      const { forget: _, ...kept } = tombstone;
+      tombstone = kept;
+      await this.storage.set(keyOf(agent, id), JSON.stringify(tombstone));
     }
     this.put(agent, { id, tombstone });
     this.own.get(agent)?.delete(id);

@@ -5627,7 +5627,7 @@ export class CodexRuntime {
           (await this.dispatching(request, input, threadId)) && current();
         if (!wakeId && !(await beforeSend(startInput))) {
           restoreNotes(request);
-          if (request.unaddressed) request.dropWake?.("refused");
+          request.dropWake?.("refused");
           request.answered();
           active.finished = true;
           ready();
