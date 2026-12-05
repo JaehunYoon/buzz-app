@@ -20,7 +20,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-async function deniedAlert() {
+async function deniedAlert({ system = true } = {}) {
   const ctx = new Context();
   contexts.push(ctx);
   const runtime = new PluginRuntime(ctx, async () => ({ apply() {} }));
@@ -33,15 +33,22 @@ async function deniedAlert() {
       label: "Test",
       permission: async () => "denied",
       requestPermission: async () => "denied",
-      openSettings,
+      ...(system && { openSettings }),
       show: vi.fn(async () => {}),
       dispose() {},
     },
   );
   service.selectViewer("a".repeat(64));
-  render(<MissedAlertsNotice notifications={service} />, {
-    wrapper: ToastProvider,
-  });
+  const onOpenSettings = vi.fn();
+  render(
+    <MissedAlertsNotice
+      notifications={service}
+      onOpenSettings={onOpenSettings}
+    />,
+    {
+      wrapper: ToastProvider,
+    },
+  );
   await service.admit(
     "mention",
     "Mentions",
@@ -49,7 +56,7 @@ async function deniedAlert() {
     () => true,
     () => true,
   );
-  return { service, openSettings };
+  return { openSettings, onOpenSettings };
 }
 
 it("sends a denied alert's owner to System Settings", async () => {
@@ -65,14 +72,14 @@ it("sends a denied alert's owner to System Settings", async () => {
   );
 });
 
-it("turns desktop alerts off for an owner who doesn't want them", async () => {
-  const { service } = await deniedAlert();
+it("sends a browser owner to Buzz's notification settings", async () => {
+  const { onOpenSettings } = await deniedAlert({ system: false });
   await userEvent
     .setup()
     .click(
-      await screen.findByRole("button", { name: "Turn off desktop alerts" }),
+      await screen.findByRole("button", { name: "Notification settings" }),
     );
-  expect(service.snapshot().preferences.enabled).toBe(false);
+  expect(onOpenSettings).toHaveBeenCalledOnce();
   await waitFor(() =>
     expect(
       screen.queryByText("Notifications are off for Buzz"),

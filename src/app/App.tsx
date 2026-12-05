@@ -1069,7 +1069,10 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             relay={services.relay}
           />
           <InterruptedNotice agents={services.agents} />
-          <MissedAlertsNotice notifications={services.notifications} />
+          <MissedAlertsNotice
+            notifications={services.notifications}
+            onOpenSettings={() => openSettingsSection("notifications")}
+          />
           <ShellNotices notices={services.notices} plugins={plugins} />
           <MediaMenuDownloadNotice />
           <CreationReview agents={services.agents} />

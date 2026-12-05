@@ -7,8 +7,11 @@ import type { NotificationsService } from "./service";
  * system never asks again, so only its own settings can turn alerts back on. */
 export function MissedAlertsNotice({
   notifications,
+  onOpenSettings,
 }: {
   notifications: NotificationsService;
+  /** Buzz's own Notifications settings, for hosts that can't open the system's. */
+  onOpenSettings: () => void;
 }) {
   const state = useSyncExternalStore(
     notifications.subscribe,
@@ -25,31 +28,21 @@ export function MissedAlertsNotice({
           : "Buzz couldn’t show you an alert just now. Allow notifications for this site in your browser so you don’t miss mentions and direct messages."
       }
       tone="warning"
-      onDismiss={notifications.dismissReminder}
-      closeLabel="Dismiss notifications reminder"
     >
-      {state.opensSettings && (
-        <Button
-          type="button"
-          size="sm"
-          variant="prominent"
-          onClick={() => {
-            notifications.openSettings();
-            notifications.dismissReminder();
-          }}
-        >
-          Open System Settings
-        </Button>
-      )}
       <Button
         type="button"
         size="sm"
+        variant="prominent"
         onClick={() => {
-          notifications.updatePreferences({ enabled: false });
+          if (state.opensSettings) notifications.openSettings();
+          else onOpenSettings();
           notifications.dismissReminder();
         }}
       >
-        Turn off desktop alerts
+        {state.opensSettings ? "Open System Settings" : "Notification settings"}
+      </Button>
+      <Button type="button" size="sm" onClick={notifications.dismissReminder}>
+        Not now
       </Button>
     </ToastNotice>
   );
