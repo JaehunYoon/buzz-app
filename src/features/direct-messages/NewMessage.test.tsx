@@ -1180,6 +1180,14 @@ it("sends someone named outside the new DM as a reference", async () => {
   await waitFor(() =>
     expect(screen.getByRole("textbox")).toHaveTextContent(text),
   );
+  // The draft names who is outside the recipients, and only them.
+  const notice = await screen.findByRole("status", {
+    name: "People outside this DM",
+  });
+  expect(notice).toHaveTextContent(
+    "Person 3 isn't in this DM and won't be notified.",
+  );
+  expect(notice).not.toHaveTextContent("Person 1");
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
   const [, , mentions, , , references] = t.messages.send.mock.calls[0] ?? [];

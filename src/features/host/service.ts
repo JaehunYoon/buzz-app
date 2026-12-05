@@ -111,6 +111,18 @@ export type HostByteResponse = Readonly<{
   headers: Readonly<Record<string, string>>;
   body: Uint8Array;
 }>;
+/** Raw byte POST to an exact declared HTTPS origin. Desktop only. */
+export type HostBytePostRequest = Readonly<{
+  url: string;
+  headers?: Readonly<Record<string, string>>;
+  /** 1–180000 milliseconds; defaults to 30000. */
+  timeoutMs?: number;
+}>;
+export type HostBytePostResponse = Readonly<{
+  status: number;
+  headers: Readonly<Record<string, string>>;
+  body: Uint8Array;
+}>;
 /** What a public page names in its head for a link preview. URLs are
  * absolute HTTPS; read the image with `requestBytes` and `host.publicImages`. */
 export type HostPagePreview = Readonly<{
@@ -385,6 +397,11 @@ export interface Host {
   ) => Promise<HostResponse>;
   /** No automatic replay protection or text/array fallback. */
   requestBytes?: (input: HostByteRequest) => Promise<HostByteResponse>;
+  /** POST raw bytes to an exact declared HTTPS origin; returns raw response bytes. Desktop only. */
+  postBytes?: (
+    bytes: Uint8Array,
+    input: HostBytePostRequest,
+  ) => Promise<HostBytePostResponse>;
   /** One GET for a public HTTPS page, for a plugin whose manifest declares
    * `host.publicPages`. No cookies and no redirects followed. Desktop only. */
   readPage?: (
@@ -1088,6 +1105,44 @@ export class HostService extends Service implements Host {
     }
   }
 
+  async postBytes(
+    bytes: Uint8Array,
+    input: HostBytePostRequest,
+  ): Promise<HostBytePostResponse> {
+    const ctx = this.ctx;
+    const owner = ctx.pluginOwner;
+    if (!owner || !isTauri())
+      throw new Error("Byte requests require an installed desktop plugin");
+    if (
+      !(bytes instanceof Uint8Array) ||
+      bytes.byteLength > POST_BYTE_LIMIT ||
+      typeof input?.url !== "string" ||
+      (input.timeoutMs !== undefined &&
+        (!Number.isInteger(input.timeoutMs) ||
+          input.timeoutMs < 1 ||
+          input.timeoutMs > 180_000))
+    )
+      throw new Error("Invalid byte post request");
+    const snapshot = new Uint8Array(bytes);
+    const metadata = asciiJson({
+      id: owner.id,
+      revision: owner.revision,
+      request: input,
+    });
+    if (metadata.length > UPLOAD_METADATA_LIMIT)
+      throw new Error("Byte post metadata is too large");
+    const lifetime = byteLifetime(ctx);
+    try {
+      const frame = await invoke<unknown>("plugin_host_post_bytes", snapshot, {
+        headers: { "x-buzz-post-bytes": metadata },
+      }).catch(rethrow);
+      lifetime.active();
+      return decodeByteFrame(frame, BYTE_LIMIT);
+    } finally {
+      lifetime.release();
+    }
+  }
+
   async readPage(
     url: string,
     options?: Readonly<{ timeoutMs?: number }>,
@@ -1286,6 +1341,7 @@ async function protectedCall<T>(
   return result;
 }
 
+const POST_BYTE_LIMIT = 1024 * 1024;
 const BYTE_LIMIT = 16 * 1024 * 1024;
 
 /** Per-operation cooperative lifetime, deliberately independent of POST context. */

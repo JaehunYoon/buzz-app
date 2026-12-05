@@ -16,7 +16,7 @@ import { DocAuthor, DocTime } from "./DocMetadata";
 import readerStyles from "./DocsPage.module.css";
 import { useDocsUi } from "./ui";
 import { DocImageNotice, useDocImages } from "./doc-images";
-import { DOC_PAGE, docUrl, type Doc, type DocCard } from "./model";
+import { DOC_BODY_PAGE, docUrl, type Doc, type DocCard } from "./model";
 import type { DocsWorkspace } from "./workspace";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -310,7 +310,7 @@ export function DocHistoryMenu({
 }: {
   doc: Doc;
   workspace: DocsWorkspace;
-  onSelect(revision: string, offset: number): void;
+  onSelect(revision: string): void;
 }) {
   const [open, setOpen] = useState(false);
   const [offset, setOffset] = useState(0);
@@ -319,7 +319,7 @@ export function DocHistoryMenu({
     doc,
     workspace,
     offset,
-    cursors[offset / DOC_PAGE - 1],
+    cursors[offset / DOC_BODY_PAGE - 1],
     open,
   );
   const authors = useMemo(
@@ -377,7 +377,7 @@ export function DocHistoryMenu({
           <MenuItem
             key={revision.revision}
             disabled={busy || !!error}
-            onClick={() => onSelect(revision.revision, offset)}
+            onClick={() => onSelect(revision.revision)}
           >
             <span aria-hidden="true" className="shrink-0">
               <DocAuthor
@@ -423,8 +423,8 @@ export function DocHistoryMenu({
             onClick={() => {
               const next = page.nextCursor;
               if (next)
-                setCursors([...cursors.slice(0, offset / DOC_PAGE), next]);
-              setOffset(offset + DOC_PAGE);
+                setCursors([...cursors.slice(0, offset / DOC_BODY_PAGE), next]);
+              setOffset(offset + DOC_BODY_PAGE);
             }}
           >
             Load older revisions
@@ -440,7 +440,7 @@ export function DocHistoryMenu({
             disabled={busy}
             closeOnClick={false}
             onClick={() => {
-              setOffset(Math.max(0, offset - DOC_PAGE));
+              setOffset(Math.max(0, offset - DOC_BODY_PAGE));
             }}
           >
             Newer revisions
@@ -473,7 +473,7 @@ export function DocHistory({
   error: string;
   onRestore(revision: Doc): void;
   onClose(): void;
-  selection: { revision?: string; offset?: number };
+  selection: { revision?: string };
   trigger: RefObject<HTMLElement | null>;
 }) {
   const revision = selection.revision;

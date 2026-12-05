@@ -480,8 +480,6 @@ export type AgentViewProps<Config = unknown> = {
   settingsHost?: AgentSettingsHost;
   /** Optional presentation split for providers that declare splitSettings. */
   settingsSection?: "identity" | "runtime";
-  /** Host management rows, shown before provider diagnostics. */
-  settingsContent?: ReactNode;
 };
 /** What a type's part of the New agent dialog receives: the new agent's
  * starting config, from `defaults`, to fill in. The app owns its key, name and
@@ -536,6 +534,36 @@ export type AgentAddedTab = Readonly<{
   subscribe?: (listener: () => void) => () => void;
 }>;
 export type RegisteredAgentAddedTab = Contribution<AgentAddedTab>;
+/** A tab a plugin adds to the agent avatar picker, after its own tabs. The
+ * source paints the strip under the picker's preview and picks a seed with
+ * `choose`. The host calls `image` once for that pick, shows the result,
+ * uploads that same result on Save and stores the uploaded URL, so a saved
+ * avatar stays an ordinary image without the plugin. */
+export type AgentAvatarSource = Readonly<{
+  id: string;
+  /** The tab's accessible name and tooltip. */
+  title: string;
+  /** The tab's icon. */
+  icon: ReactNode;
+  /** The picture for a seed `choose` gave: a PNG, JPEG, GIF or WebP as a
+   * Blob or `data:` URL, under 380 KiB. One seed always gives one picture.
+   * If it rejects or takes too long, Save refuses with its error until the
+   * user picks again. */
+  image(seed: string): Promise<Blob | string>;
+  component: ComponentType<{
+    /** The agent's name as typed so far. */
+    name: string;
+    /** This picker's pick from this source, if any: the seed last given to
+     * `choose`, from the moment it was given. */
+    seed: string | undefined;
+    disabled: boolean;
+    /** Picks the avatar for `seed`, of 1 to 256 characters. The newest pick
+     * wins; the same seed again keeps its picture. Ignored once the tab is
+     * gone. */
+    choose(seed: string): void;
+  }>;
+}>;
+export type RegisteredAgentAvatarSource = Contribution<AgentAvatarSource>;
 /** Standing instructions a plugin gives every turn of every agent this copy
  * of the app runs, or of those `when` accepts, while the plugin is on. */
 export type AgentInstructions = Readonly<{
@@ -626,6 +654,8 @@ export type UsageObservation = Readonly<{
 export type SessionUsage = Readonly<{
   /** The harness's own session id, opaque to others. */
   id: string;
+  /** The gateway/launcher session id saved beside this harness session, when present. */
+  launcherSessionId?: string;
   /** Equal for two reads that saw the same usage. Opaque and unordered: it
    * says whether a snapshot changed, not which is newer. */
   revision: string;
@@ -1767,6 +1797,10 @@ export type NewAgent = Readonly<{
   /** Its starting config, from the type's `Create`; else the type's defaults.
    * Hosted setup retains it until the provider has applied it. */
   config?: unknown;
+  /** The community the caller prepared it for, such as where `picture` was
+   * uploaded. `create` writes nothing, with `CommunityChanged`, if another
+   * one is selected. */
+  community?: string;
 }>;
 /** A plugin's recommended agent setup for this launch,
  * `{recommendedBy?, description?, candidates}`; see `Agents.recommend`. */
@@ -1841,6 +1875,15 @@ function promptOf(trigger: Trigger) {
           : trigger.text;
   return text.slice(-ROUTE_PROMPT_CHARS);
 }
+/** The selected community is not the one a creation was prepared for. */
+export class CommunityChanged extends Error {
+  constructor() {
+    super(
+      "The community changed while saving. Save again to create the agent here.",
+    );
+    this.name = "CommunityChanged";
+  }
+}
 export type Agents = {
   readonly invocationSubthreads?: true;
   readonly invocationIntentVersion?: 1;
@@ -1910,6 +1953,10 @@ export type Agents = {
   registerTab(tab: AgentAddedTab): void;
   /** The tabs active plugins add now. */
   addedTabs(): readonly RegisteredAgentAddedTab[];
+  /** Adds a tab to the agent avatar picker while the plugin is on. */
+  registerAvatarSource(source: AgentAvatarSource): void;
+  /** Active avatar sources, in contribution key order. */
+  avatarSources(): readonly RegisteredAgentAvatarSource[];
   /** Says the calling plugin shows Attention. Agents' Attention runs on this
    * device only while such a plugin is on; with none, it is off for every
    * agent. */
@@ -2076,6 +2123,10 @@ export type Agents = {
     event: RelayEvent,
     options?: Readonly<{ note?: string }>,
   ): Promise<import("./runner").MentionDelivery>;
+  /** Whether this copy of the app currently runs `agent` and can accept
+   * mention deliveries for it: its harness has a runner, its community is
+   * live, and no other copy holds custody. Feature-detect. */
+  canDeliverMention?(agent: AgentKey): boolean;
   snapshot(): AgentsSnapshot;
   subscribe(listener: () => void): () => void;
   /** Calls `listener` when a turn this copy of the app runs for the agent
@@ -2776,6 +2827,8 @@ export class AgentsService extends Service implements Agents {
     string,
     (agent: Agent) => Promise<Models>
   >();
+  private readonly avatarSourceContributions;
+  private sortedAvatarSources: readonly RegisteredAgentAvatarSource[] = [];
   private readonly attentionControls;
   private readonly addedTools;
   private readonly operationNames = new Set<string>();
@@ -2948,6 +3001,8 @@ export class AgentsService extends Service implements Agents {
     this.contributions = createContributions<HostedAgentType>(ctx);
     this.hookContributions = createAgentHooks(ctx);
     this.tabContributions = createContributions<AgentAddedTab>(ctx);
+    this.avatarSourceContributions =
+      createContributions<AgentAvatarSource>(ctx);
     this.attentionControls = createContributions<{ id: string }>(ctx);
     this.addedTools = createContributions<AddedTool & { id: string }>(ctx);
     this.addedInstructions = createContributions<AgentInstructions>(ctx);
@@ -3947,6 +4002,15 @@ export class AgentsService extends Service implements Agents {
           this.state = Object.freeze({ ...this.state });
           this.notify();
         }),
+        // Key order, so activation or re-enable order never moves a tab.
+        this.avatarSourceContributions.subscribe(() => {
+          this.sortedAvatarSources = freezeArray(
+            [...this.avatarSourceContributions.snapshot()].sort((a, b) =>
+              a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+            ),
+          );
+          this.notify();
+        }),
         communities.subscribe(() => {
           const { viewer } = communities.snapshot();
           const kept = this.requests.filter(
@@ -4108,6 +4172,29 @@ export class AgentsService extends Service implements Agents {
       );
   }
   addedTabs = () => this.tabContributions.snapshot();
+  registerAvatarSource(source: AgentAvatarSource) {
+    const component: unknown = source?.component;
+    if (
+      typeof source?.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(source.id) ||
+      typeof source.title !== "string" ||
+      !source.title.trim() ||
+      source.title.length > 64 ||
+      typeof source.image !== "function" ||
+      // Any ComponentType: a function, or React.memo/forwardRef/lazy.
+      !(
+        typeof component === "function" ||
+        (typeof component === "object" &&
+          component !== null &&
+          "$$typeof" in component)
+      )
+    )
+      throw new Error(
+        "Avatar sources need an id, a title of up to 64 characters, an image function and a component",
+      );
+    this.avatarSourceContributions.register(this.ctx, source);
+  }
+  avatarSources = () => this.sortedAvatarSources;
   controlAttention() {
     this.attentionControls.register(this.ctx, { id: "attention" });
   }
@@ -5169,6 +5256,9 @@ export class AgentsService extends Service implements Agents {
     useOpenTranscript,
   });
   readonly supportsGuardedWake = true as const;
+  canDeliverMention(key: AgentKey): boolean {
+    return !!this.ready(key) && this.runners.runs(key);
+  }
   async deliverMention(
     key: AgentKey,
     event: RelayEvent,
@@ -5689,8 +5779,15 @@ export class AgentsService extends Service implements Agents {
     return value;
   };
 
-  async create({ type, name, picture, config }: NewAgent) {
+  async create({ type, name, picture, config, community }: NewAgent) {
     if (!name.trim()) throw new Error("Name the agent");
+    // Checked against the store, not a rendered prop; every write below
+    // reads the same selection in this same turn.
+    if (
+      community !== undefined &&
+      originOf(community) !== this.selectedBinding().origin
+    )
+      throw new CommunityChanged();
     const remote = this.types().find((entry) => entry.key === type)?.remote;
     if (remote) {
       const listed = recordPicture(picture);

@@ -148,6 +148,7 @@ import { ResourcePicker } from "../../bundled/repos/ResourcePicker";
 import { entityHref } from "../repos/routes";
 import type { Entity, RepositoryHome } from "../repos/destinations";
 import { HELPFUL_HINT_REST_MS } from "../../shared/design-system/ui/hoverIntent";
+import { MENTION_END_KEYS } from "./mention-draft";
 
 // Pass-through spies: the real renderers run; tests count chip redraws.
 vi.mock("./MessageMarkdown", async (importOriginal) => {
@@ -848,6 +849,9 @@ it("carries a held edit not yet saved to the target confirmed in the same render
   c.holdReplies(false, { threadRootId: "root" });
   expect(c.input()).toHaveAccessibleName("Reply to thread");
   expect(c.input()).toHaveProperty("value", "Quick words");
+  // Typing continues after the carried text, also once effects replay.
+  expect(c.input()).toHaveFocus();
+  expect(c.input()).toHaveProperty("selectionStart", "Quick words".length);
   expect(tool()).toHaveAttribute("data-held", "false");
   expect(tool()).not.toHaveAttribute("data-draft");
   expect(tool()).not.toHaveAttribute("data-release");
@@ -1605,6 +1609,7 @@ function mountTypeahead(mounted?: (query: string) => void, viewer?: string) {
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -9107,6 +9112,7 @@ function mountEmojiTypeahead() {
       id: "typeahead",
       key: "buzz.emoji/typeahead",
       pluginId: "buzz.emoji",
+      endKeys: [":"],
       revision: "1",
       title: "Emoji",
       match: ({ text, start }) => emojiQuery(text, start),
@@ -12363,6 +12369,21 @@ it("sends someone outside a DM as a reference without asking", async () => {
     h.commands().insertMention(first);
     h.commands().insertMention(second);
   });
+  // The draft already says who is only named: a muted chip and a notice with
+  // nothing to decide. The member's chip is not muted.
+  expect(
+    within(h.input()).getByRole("img", {
+      name: /^Person Honey, .*not in this DM, won't be notified$/,
+    }),
+  ).toBeInTheDocument();
+  expect(
+    within(h.input()).getAllByRole("img", { name: /won't be notified/ }),
+  ).toHaveLength(1);
+  const notice = screen.getByRole("status", { name: "People outside this DM" });
+  expect(notice).toHaveTextContent(
+    `${first.name} isn't in this DM and won't be notified.`,
+  );
+  expect(within(notice).queryByRole("switch")).toBeNull();
   fireEvent.submit(screen.getByRole("form"));
   await act(async () => {});
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -17342,6 +17363,15 @@ it("sends now a shared Solo chat message whose only tag is a reference, like unt
     h.commands().insertText("what did they say?");
   });
   await choicesLoaded();
+  // The draft shows the reference before it sends.
+  expect(
+    within(h.input()).getByRole("img", {
+      name: "Person Teammate, not in this chat, won't be notified",
+    }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("status", { name: "People outside this chat" }),
+  ).toHaveTextContent("Teammate isn't in this chat and won't be notified.");
   h.submit();
   // A reference addresses nobody: with a person in the chat this is
   // conversation, which goes out now, not a queued agent follow-up.
@@ -18286,6 +18316,7 @@ function folderChips() {
     id: "folders",
     key: "buzz.mentions/folders",
     pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
     revision: "bundled",
     title: "Folder",
     match: ({ text, start }) => mentionQuery(text, start),
@@ -18355,6 +18386,7 @@ function mountPendingMention(
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18474,6 +18506,7 @@ it("leaves Space literal beside a loaded longer member name and selects that nam
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18539,6 +18572,7 @@ function mountDirectoryMention(
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),
@@ -18935,6 +18969,7 @@ function mountSavedSoloMention() {
       id: "mentions",
       key: "buzz.mentions/mentions",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),

@@ -14979,6 +14979,68 @@ describe("gateway turns", () => {
     ).toBe(previous);
     await f.complete(2);
   });
+
+  it("populates launcherSessionId on SessionUsage from saved gateway bindings and omits absent or malformed ones", async () => {
+    const { f, gatewayed } = routed();
+    await f.runtime.run(gatewayed("@Codex bound"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    await finish(f, 0);
+    const launcherId = headersOf(methods(f, "thread/start")[0])?.[
+      "x-gw-launcher-session"
+    ];
+    expect(launcherId).toBeTruthy();
+    // Add an invalid gateway binding alongside the valid saved thread.
+    const key = [...f.storage.keys()].find((k) =>
+      /^buzz\.codex\.sessions\.v\d+:/.test(k),
+    );
+    expect(key).toBeTruthy();
+    const raw = JSON.parse(f.storage.get(key ?? "") ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    raw[JSON.stringify(["bad-channel", "channel"])] = {
+      threadId: "thread-bad",
+      workspace: "~/.buzz",
+      gateway: { v: 1, client_session_id: "invalid" },
+    };
+    f.storage.set(key ?? "", JSON.stringify(raw));
+    // Re-read from storage by checking a fresh usage list via withLauncherSessionIds
+    // (update in-memory entry to match storage as well).
+    const entries = (
+      f.runtime as unknown as {
+        entries: Map<string, { saved: Record<string, unknown> }>;
+      }
+    ).entries;
+    const entry = entries.get(pubkey);
+    if (entry)
+      entry.saved[JSON.stringify(["bad-channel", "channel"])] =
+        raw[JSON.stringify(["bad-channel", "channel"])];
+
+    const usage = (id: string) => ({
+      id,
+      revision: id,
+      gaps: [],
+      startedAt: 1,
+      lastAt: 2,
+      observations: [],
+    });
+    const decorated = await f.runtime.withLauncherSessionIds(pubkey, [
+      usage("thread-1"),
+      usage("thread-unbound"),
+      usage("thread-bad"),
+    ]);
+    expect(decorated).toEqual([
+      {
+        ...usage("thread-1"),
+        launcherSessionId: launcherId,
+        revision: expect.any(String),
+      },
+      usage("thread-unbound"),
+      usage("thread-bad"),
+    ]);
+    expect(decorated[1]).not.toHaveProperty("launcherSessionId");
+    expect(decorated[2]).not.toHaveProperty("launcherSessionId");
+  });
 });
 
 it("reports identified items from the exact native turn without replay freshness", async () => {

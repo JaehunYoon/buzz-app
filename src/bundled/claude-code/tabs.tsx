@@ -1356,7 +1356,6 @@ export function createTabs({
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     const saved = readConfig(agent.config);
@@ -1760,7 +1759,6 @@ export function createTabs({
             execution?.remote === undefined
           }
         />
-        {settingsSection !== "identity" && settingsContent}
       </form>
     );
   }

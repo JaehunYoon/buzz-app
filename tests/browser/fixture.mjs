@@ -81,6 +81,7 @@ export const test = base.extend({
   channelWriteKinds: [null, { option: true }],
   sidebarUnread: [false, { option: true }],
   savedSidebar: [false, { option: true }],
+  savedSidebarAssignments: [{}, { option: true }],
   ownSoloChannels: [[], { option: true }],
   soloAgentNames: [[], { option: true }],
   soloOutsideAgentNames: [[], { option: true }],
@@ -191,6 +192,7 @@ export const test = base.extend({
       channelWriteKinds,
       sidebarUnread,
       savedSidebar,
+      savedSidebarAssignments,
       ownSoloChannels,
       soloAgentNames,
       soloOutsideAgentNames,
@@ -470,7 +472,7 @@ export const test = base.extend({
                     ]
                   : []),
               ],
-              assignments: { beta: "work" },
+              assignments: { beta: "work", ...savedSidebarAssignments },
             },
           ],
           [

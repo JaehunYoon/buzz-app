@@ -107,6 +107,7 @@ import {
 import { DEFAULT_THINKING, PiSetup, runsAt } from "./setup";
 import { readTranscript } from "./transcript";
 import { readUsage } from "./usage";
+import { parseBinding } from "../../features/agents/gateway/contract";
 import { answerGateway, gatewayRoute, type GatewaySeam } from "./gateway";
 
 export type Config = Readonly<{
@@ -162,6 +163,8 @@ export type Place = Readonly<
     channelId: string;
     community?: true;
     root?: string;
+    /** The gateway/launcher session id saved beside this conversation, when present. */
+    launcherSessionId?: string;
     /** When the newest message it was shown was sent. */
     at: number;
   }
@@ -451,7 +454,12 @@ export class PiRuntime {
   /** The agent's Buzz conversations, most recently active first. */
   async places(agent: AgentKey): Promise<Place[]> {
     const { places } = await this.pi.request<{
-      places: { key: string; conversation: number; seen: number }[];
+      places: {
+        key: string;
+        conversation: number;
+        seen: number;
+        gateway?: unknown;
+      }[];
     }>("places", { agent });
     if (!this.known.has(agent)) this.known.set(agent, new Map());
     let changed = false;
@@ -459,18 +467,20 @@ export class PiRuntime {
       changed = this.remember(agent, key, conversation, seen) || changed;
     if (changed) this.notify();
     return places
-      .map(({ key, conversation, seen }) => {
+      .map(({ key, conversation, seen, gateway }) => {
         const { channelId, root, ...location } = sessionSource(
           this.storage,
           agent,
           key,
         );
+        const launcherSessionId = parseBinding(gateway)?.client_session_id;
         return {
           key,
           conversation,
           ...location,
           channelId,
           ...(root ? { root } : {}),
+          ...(launcherSessionId ? { launcherSessionId } : {}),
           at: seen * 1000,
         };
       })
