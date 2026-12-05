@@ -26,6 +26,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { RelaySession } from "../relay/session";
 import * as modelStorage from "../messages/solo-model-picks-storage";
+import { forgetSoloModelPicks } from "../messages/solo-model-picks";
 import { readView, writeView } from "../../shared/view-state";
 import { linkedDraftKey, type LinkedChat } from "./linked-chat";
 import { SoloDraft, resetNewChatProject } from "./SoloDraft";
@@ -56,6 +57,7 @@ import { channelQuery } from "../../bundled/channels/channel-query";
 import type { ComposerCompletion } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
 import type { SoloRegionSource } from "../channel-navigation/solo-navigation-contract";
+import { MENTION_END_KEYS } from "../messages/mention-draft";
 
 vi.mock(
   "../messages/solo-model-picks-storage",
@@ -106,6 +108,7 @@ beforeEach(() => {
     async (_profiles, _viewer, keys) => new Set(keys),
   );
   localStorage.clear();
+  forgetSoloModelPicks();
   Object.defineProperty(navigator, "locks", {
     configurable: true,
     value: { request: async (_name: string, run: () => unknown) => run() },
@@ -1277,6 +1280,15 @@ it.each([true, false])(
       <SoloDraft session={test.session} scope="test" onStarted={onStarted} />,
     );
     await user.click(screen.getByRole("textbox"));
+    // Only a complete agent read can call the person a reference.
+    const notice = screen.queryByRole("status", {
+      name: "People outside this chat",
+    });
+    if (complete)
+      expect(notice).toHaveTextContent(
+        "Pat isn't in this chat and won't be notified.",
+      );
+    else expect(notice).toBeNull();
     await user.keyboard("{Enter}");
     if (!complete) {
       // A partial agent read cannot tell that key from one of your agents.
@@ -2024,7 +2036,7 @@ it("`#` chooses New chat's workspace without leaving text, and Send files the ch
     screen.getByRole("button", { name: "Workspace: Other" }),
   ).toBeVisible();
   expect(screen.queryByRole("option")).toBeNull();
-  await user.type(input, "it");
+  await user.type(input, "it", { skipClick: true });
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(started).toHaveBeenCalledOnce());
   expect(f.assign).toHaveBeenCalledWith(expect.any(String), "other");
@@ -3820,6 +3832,7 @@ function soloDraftWithInventory(
       id: "typeahead",
       key: "buzz.mentions/typeahead",
       pluginId: "buzz.mentions",
+      endKeys: MENTION_END_KEYS,
       revision: "1",
       title: "Mention",
       match: ({ text, start }) => mentionQuery(text, start),

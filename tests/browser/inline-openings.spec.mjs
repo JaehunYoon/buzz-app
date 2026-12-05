@@ -385,10 +385,53 @@ test.describe("Inline", () => {
     });
   });
 
-  test("a pinned reply opens its thread as a tab from the Pinned panel", async ({
+  test("an empty Pinned panel opens from channel actions", async ({
     page,
     app,
   }) => {
+    await open(page, app);
+    const pin = page.getByRole("button", {
+      name: "Pinned messages",
+      exact: true,
+    });
+    await expect(pin).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Channel actions", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "View pinned messages", exact: true })
+      .click();
+    await expect(pin).toHaveAttribute("aria-expanded", "true");
+    const tab = side(page).getByRole("tab", { name: "Pinned", exact: true });
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await tab.hover();
+    await side(page).getByRole("button", { name: "Close Pinned tab" }).click();
+    await expect(pin).toHaveCount(0);
+  });
+
+  test("a pinned reply opens from the Pinned panel without pin writes", async ({
+    page,
+    app,
+  }) => {
+    await page.route("**/api/relay/primary/session", async (route) => {
+      const response = await route.fetch();
+      const session = await response.json();
+      await route.fulfill({
+        response,
+        json: {
+          ...session,
+          writeKinds: session.writeKinds.filter(
+            (kind) => kind !== 40010 && kind !== 40011,
+          ),
+        },
+      });
+    });
+    const own = app.append(
+      "primary",
+      "alpha",
+      "Pinned launch checklist",
+      false,
+    );
     // The relay's pin list names a reply from the seeded history.
     const reply = () =>
       app.histories
@@ -407,6 +450,7 @@ test.describe("Inline", () => {
               ["d", "alpha"],
               ["h", "alpha"],
               ["e", reply().id],
+              ["e", own.id],
             ],
             created_at: Math.floor(Date.now() / 1000),
           }),
@@ -414,9 +458,15 @@ test.describe("Inline", () => {
       });
     });
     await open(page, app);
-    await page
-      .getByRole("button", { name: "Pinned messages", exact: true })
-      .click();
+    const ownRow = page.locator(`[data-message-id="${own.id}"]`);
+    await ownRow.getByText("Pinned launch checklist").hover();
+    await ownRow.getByRole("button", { name: "View pinned messages" }).click();
+    await expect(
+      side(page).getByRole("list", { name: "Pinned messages" }),
+    ).toBeVisible();
+    await expect(
+      side(page).getByRole("button", { name: /^Unpin message/ }),
+    ).toHaveCount(0);
     // The panel sits in the side pane, so the thread opens there.
     await page
       .getByRole("list", { name: "Pinned messages" })
@@ -427,6 +477,12 @@ test.describe("Inline", () => {
       side(page).getByRole("tab", { selected: true }),
     ).toHaveAttribute("data-tab-value", /^thread:alpha:/);
     await expect(side(page).getByText("Broadcast reply")).toBeVisible();
+    await side(page)
+      .getByRole("button", { name: "View pinned messages", exact: true })
+      .click();
+    await expect(
+      side(page).getByRole("tab", { name: "Pinned", selected: true }),
+    ).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
   });
 

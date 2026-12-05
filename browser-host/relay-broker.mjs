@@ -66,6 +66,7 @@ import {
 import { directMessageRefusal } from "../src/features/relay/direct-message-policy.ts";
 import { SocketRequestError } from "../src/features/relay/socket-requests.ts";
 import { CANVAS_MAX_EVENT_BYTES } from "../src/features/channel-templates/canvas-limits.ts";
+import { artifactFrameLimit } from "../src/features/relay/artifact-event-limits.ts";
 import {
   ARTIFACT_SYNC_MAX_VIEWS,
   artifactSyncFilter,
@@ -394,6 +395,8 @@ async function relayAuthority(fetch, relay) {
       nip11.supported_extensions.includes("buzz-solo-member-role"),
     // NIP-AR sync: REQ with `"artifact": "current"` keeps a set current.
     artifactSync: nip11.artifacts?.sync?.version === 1,
+    artifactSummaries: nip11.artifacts?.summary?.version === 1,
+    artifactFrameBytes: artifactFrameLimit(nip11),
     artifactSupport:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("nip-ar"),
@@ -401,6 +404,10 @@ async function relayAuthority(fetch, relay) {
     searchSort:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-search-sort"),
+    // Bridge search accepts `search_from: "people" | "agents"`.
+    searchFrom:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-search-from"),
     // NIP-PM is not advertised: a relay without it refuses the commands. Its
     // lists are verified by `self`, so without it no pin can be shown.
     pins: nip11.self === author,
@@ -3343,7 +3350,17 @@ export function relayBrokerPlugin({
             !readPublishing &&
             !snapshot &&
             !channelActivity &&
-            !validFilters(filters)
+            !validFilters(filters) &&
+            !(
+              route === "/api/relay/query" &&
+              Array.isArray(filters) &&
+              filters.length === 1 &&
+              filters[0]?.artifact === "summary" &&
+              ["current", "head", "history"].includes(
+                filters[0].query?.artifact,
+              ) &&
+              validFilters([filters[0].query])
+            )
           )
             return json(res, 400, { error: "Read filter rejected" });
           if (publishing || readPublishing) {
@@ -3390,7 +3407,11 @@ export function relayBrokerPlugin({
                 failure?.sent === false &&
                 (failure.reason?.startsWith("invalid:") ||
                   ([40010, 40011].includes(filters.kind) &&
-                    failure.reason?.startsWith("restricted:"))) &&
+                    failure.reason?.startsWith("restricted:")) ||
+                  // A policy refusal of read state is not a lost send, so
+                  // the client must not resend it on its own.
+                  (readPublishing &&
+                    /^(blocked|restricted):/.test(failure.reason ?? ""))) &&
                 !(
                   readPublishing &&
                   failure.refusal === READ_STATE_TIMESTAMP_REFUSAL

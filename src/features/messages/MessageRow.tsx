@@ -54,7 +54,11 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { ReplySummary } from "./ReplySummary";
 import { usePresenceStatus } from "../presence/react";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
-import { useMessageDensity } from "../../shared/theme/message-density";
+import {
+  MESSAGE_AVATAR,
+  useMessageAvatarSize,
+  useMessageDensity,
+} from "../../shared/theme/message-density";
 import { useLocalDay } from "../../shared/use-local-day";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -98,7 +102,7 @@ import {
 } from "../conversation/ContributionBoundary";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { AgentDeclineNotes } from "./AgentDeclineNotes";
-import { plainText } from "../notifications/content";
+import { plainText } from "../markdown/plain-text";
 import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
@@ -112,7 +116,8 @@ import {
 } from "../relay/message-content";
 import styles from "./Messages.module.css";
 import { LinkPreviews } from "./LinkPreviews";
-import { previewLinks } from "./preview-links";
+import { LinkDismissalScope } from "./LinkDismissalScope";
+import { previewCards } from "./preview-links";
 import { usesLargeEmojiPresentation } from "./emoji-size";
 import { MessageReactionControls, MessageReactions } from "./MessageReactions";
 
@@ -122,13 +127,14 @@ import {
 } from "./MessageManagement";
 import { MessageActionBar } from "./MessageActionBar";
 import { useForwardMessage } from "./ForwardMessage";
+import { useReplyHold } from "./reply-hold";
 import {
   FlagIcon,
   ListBulletsIcon,
   PinIcon,
   ThreadIcon,
 } from "../../shared/design-system/icons";
-import { usePinnedMessages } from "./use-pins";
+import { OpenPinnedMessagesContext, usePinnedMessages } from "./use-pins";
 import {
   MenuIcon,
   MenuItem,
@@ -137,10 +143,9 @@ import {
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
 } from "../../shared/design-system/ui/Menu";
-import { ToastNotice } from "../../shared/design-system/ui/Toast";
-import { ReportMessageDialog } from "./ReportMessageDialog";
+import { useReportMessage } from "./ReportMessageDialog";
 import { messageCopyLink, messageCopyText } from "./message-copy";
-import { avatarMedia } from "../../shared/avatar-source";
+import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { useSavedThreadDraft, useThreadDraft } from "./draft-places";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 
@@ -200,7 +205,11 @@ export type MessageRowProps = {
   quickControls?: ReactNode;
   overflowItems?: ReactNode;
   layout?: "timeline" | "thread" | "continuation";
+  /** A nested reply: the small avatar in bubbles, the chosen size in a flat list. */
   compactAvatar?: boolean;
+  /** The small avatar in every density, for rows beside other content such
+   * as media comments. */
+  smallAvatar?: boolean;
   viewer?: string | undefined;
   stackPrevious?: boolean;
   stackNext?: boolean;
@@ -327,6 +336,7 @@ function MessageRowContent({
   participantProfiles,
   layout = "timeline",
   compactAvatar = false,
+  smallAvatar = false,
   viewer = session?.viewer,
   stackPrevious = layout === "continuation",
   stackNext = false,
@@ -346,6 +356,7 @@ function MessageRowContent({
   const [avatarFocused, setAvatarFocused] = useState(false);
   // Compact is a flat list: everyone's rows start at the left, with no own surface.
   const flat = useMessageDensity() === "compact";
+  const pictureSize = useMessageAvatarSize();
   const resolveName = useChannelIdentityNames(references, row.channelId);
   const directory = useReferenceDirectory(references, participantProfiles);
   const reactions = row.reactions;
@@ -645,7 +656,8 @@ function MessageRowContent({
   }, []);
   const active = useConversationPresentation();
   const forward = useForwardMessage();
-  const [reporting, setReporting] = useState<"open" | "sent">();
+  const replyHeld = useReplyHold().held;
+  const openReport = useReportMessage();
   // The instance, not its key: a reinstalled plugin must not reopen a dialog.
   const [openAction, setOpenAction] = useState<{
     action: RowAction;
@@ -703,10 +715,9 @@ function MessageRowContent({
     // no moment unpinned between the two.
     setMediaPlaying([...attachmentLists.current].some(playingIn));
   }, []);
-  const keepAlive =
-    reporting !== undefined || !!opened || mediaPlaying || lent > 0;
-  // The dialog, pending submit, notice, playing media and the playback a
-  // reader will hand back live in this row; eviction loses them.
+  const keepAlive = !!opened || mediaPlaying || lent > 0;
+  // An action's dialog, playing media and the playback a reader will hand
+  // back live in this row; eviction loses them.
   useEffect(() => {
     const release = keepAlive ? keepMounted?.(row.id) : undefined;
     // Dialog focus restoration runs in a microtask after unmount; releasing a
@@ -723,12 +734,16 @@ function MessageRowContent({
     (!row.delivery || ["accepted", "seen"].includes(row.delivery))
       ? session?.messages.report
       : undefined;
-  const reportItem = report && (
+  const reportItem = openReport && report && (
     <>
       <MenuSeparator />
       <MenuItem
-        disabled={reporting === "open"}
-        onClick={() => setReporting("open")}
+        onClick={() =>
+          openReport({
+            report: (type, note) => report(row.id, type, note),
+            finalFocus: menuTrigger,
+          })
+        }
       >
         <MenuIcon>
           <FlagIcon />
@@ -814,10 +829,10 @@ function MessageRowContent({
     (!messageRenderer || messageRenderer === failedRenderer);
   const editedInBody = markdownBody && !row.forward;
   const linkPreviewRegistry = extensions?.linkPreviews;
-  const previewUrls = useMemo(
+  const previewed = useMemo(
     () =>
       linkPreviewRegistry && markdownBody && !row.agentEnvelope
-        ? previewLinks(
+        ? previewCards(
             displayRow.content,
             row.attachments.map((attachment) => attachment.url),
           )
@@ -983,21 +998,26 @@ function MessageRowContent({
         }
       />
     ) : (
-      <MessageMarkdown
-        directory={directory}
-        session={references}
-        scope={scope}
-        row={displayRow}
-        extensions={extensions}
-        media={media}
-        onOpenLink={openLink}
-        canOpenLink={canOpenLink}
-        participantProfiles={participantProfiles}
-        largeEmoji={emojiOnly}
-        edited={editedInBody && displayRow.edited}
-      />
+      <LinkDismissalScope row={shown} session={session}>
+        <MessageMarkdown
+          directory={directory}
+          session={references}
+          scope={scope}
+          row={displayRow}
+          extensions={extensions}
+          media={media}
+          onOpenLink={openLink}
+          canOpenLink={canOpenLink}
+          participantProfiles={participantProfiles}
+          largeEmoji={emojiOnly}
+          edited={editedInBody && displayRow.edited}
+        />
+      </LinkDismissalScope>
     ));
-  const avatarSize = compactAvatar && !flat ? "small" : "default";
+  // Nested thread replies keep a smaller avatar; every other row follows the
+  // profile picture size from Appearance.
+  const nestedAvatar = smallAvatar || (compactAvatar && !flat);
+  const avatarSize = nestedAvatar ? "small" : MESSAGE_AVATAR[pictureSize];
   const authorName = (
     <>
       {/* Inside the name, so the byline keeps the text baseline. */}
@@ -1032,7 +1052,13 @@ function MessageRowContent({
       onFocusChange={setAvatarFocused}
       trigger={
         <IconButton
-          size="sm"
+          size={
+            avatarSize === "xlarge"
+              ? "lg"
+              : avatarSize === "large"
+                ? "md"
+                : "sm"
+          }
           shape="round"
           aria-label={`View ${name} profile`}
           aria-describedby={presence !== "unknown" ? presenceId : undefined}
@@ -1094,6 +1120,7 @@ function MessageRowContent({
       }
       onSendToChannel={
         session &&
+        !replyHeld &&
         listed &&
         !archived &&
         !readOnly &&
@@ -1209,21 +1236,6 @@ function MessageRowContent({
           />
         </ContributionBoundary>
       )}
-      {report && reporting === "open" && (
-        <ReportMessageDialog
-          report={(type, note) => report(row.id, type, note)}
-          close={(submitted) => setReporting(submitted ? "sent" : undefined)}
-          finalFocus={menuTrigger}
-        />
-      )}
-      {active && reporting === "sent" && (
-        <ToastNotice
-          tone="success"
-          timeout={5000}
-          title="Report submitted to community moderators"
-          onDismiss={() => setReporting(undefined)}
-        />
-      )}
     </>
   );
   // Accessories may only point at a thread the row could open or start.
@@ -1318,7 +1330,13 @@ function MessageRowContent({
                         return (
                           <Avatar
                             key={agent.pubkey}
-                            src={avatarMedia(agent.avatar, media)}
+                            src={avatarMedia(
+                              identityPicture(
+                                participantProfiles?.get(agent.pubkey),
+                                agent.avatar,
+                              ),
+                              media,
+                            )}
                             alt=""
                             fallback={name}
                             size="compact"
@@ -1476,6 +1494,7 @@ function MessageRowContent({
         data-thread-open={threadOpen || undefined}
         data-layout={layout}
         data-full-width={fullWidth || undefined}
+        data-nested-avatar={nestedAvatar || undefined}
         data-stack-previous={stackPrevious || undefined}
         data-stack-next={stackNext || undefined}
         data-viewer-message={
@@ -1601,10 +1620,15 @@ function MessageRowContent({
                   </span>
                 )}
                 {!stackPrevious && (
-                  <MessageTimestamp
-                    createdAt={row.createdAt}
-                    visible={showTime}
-                  />
+                  <span className={styles.timestampWithPin}>
+                    <MessageTimestamp
+                      createdAt={row.createdAt}
+                      visible={showTime}
+                    />
+                    {session?.relayAuthor && !row.membership && !row.huddle && (
+                      <PinnedLineMark session={session} row={row} />
+                    )}
+                  </span>
                 )}
                 {!stackPrevious && canViewTranscript && taskCompleted && (
                   <span className="text-caption">
@@ -1636,10 +1660,13 @@ function MessageRowContent({
                   />
                 )}
               </div>
+              {stackPrevious &&
+                session?.relayAuthor &&
+                !row.membership &&
+                !row.huddle && (
+                  <PinnedLineMark session={session} row={row} continuation />
+                )}
             </div>
-            {session?.relayAuthor && !row.membership && !row.huddle && (
-              <PinnedMarker session={session} row={row} />
-            )}
             {row.sentFromThread && (
               <div className={styles.sentFromThread}>
                 Sent from{" "}
@@ -1720,14 +1747,16 @@ function MessageRowContent({
                   {reactionsInBubble && !withoutReactions && reactionContent}
                 </div>
               )}
-              {previewUrls.length > 0 && (
-                <LinkPreviews
-                  urls={previewUrls}
-                  messageId={row.id}
-                  registry={linkPreviewRegistry}
-                  onOpenLink={openLink}
-                  settings={extensions?.settings}
-                />
+              {previewed.length > 0 && (
+                <LinkDismissalScope row={shown} session={session}>
+                  <LinkPreviews
+                    links={previewed}
+                    messageId={row.id}
+                    registry={linkPreviewRegistry}
+                    onOpenLink={openLink}
+                    settings={extensions?.settings}
+                  />
+                </LinkDismissalScope>
               )}
               {attachmentContent()}
               {!editedInBody && !editedInBubble && shown.edited && (
@@ -2439,9 +2468,6 @@ function ThreadTitleRow(props: MessageRowProps) {
                   <EditedMarker />
                 </span>
               )}
-              {session?.relayAuthor && (
-                <PinnedLineMark session={session} row={row} />
-              )}
               {summary && (
                 <span className={styles.threadTitleSummary}>{summary}</span>
               )}
@@ -2451,6 +2477,9 @@ function ThreadTitleRow(props: MessageRowProps) {
                   visible={showTime}
                 />
               </span>
+              {session?.relayAuthor && (
+                <PinnedLineMark session={session} row={row} />
+              )}
               {toolbar}
             </div>
             {(reactions || response) && (
@@ -2499,7 +2528,9 @@ type RowAction = ReturnType<
 >[number];
 /** The registered actions that `select` keeps and that match the row, read on
  * every render as before. A registry change that leaves them as they were
- * returns the same array, so it renders nothing. */
+ * returns the same array, so it renders nothing. An action with `subscribe`
+ * says when `matches` may answer differently for this row, such as when an
+ * asynchronous check settles, and the row matches again. */
 function useRowActions(
   registry: ConversationExtensions["actions"] | undefined,
   row: ChannelMessage,
@@ -2507,14 +2538,20 @@ function useRowActions(
   select: (action: RowAction) => boolean,
 ) {
   const shown = useRef<readonly RowAction[]>(none);
+  // Counts the notices of actions' own subscriptions, which leave the
+  // registry snapshot as it was.
+  const changes = useRef(0);
   // React reads the snapshot during render and again after commit. Reads of
   // one registry snapshot by this render's closure share one matcher pass;
   // the next render matches again with its own row and session.
   let matched: readonly RowAction[] | undefined;
+  let matchedChanges = -1;
   const read = () => {
     const all = registry && session ? registry.snapshot() : none;
-    if (all === matched) return shown.current;
+    if (all === matched && changes.current === matchedChanges)
+      return shown.current;
     matched = all;
+    matchedChanges = changes.current;
     const next =
       all !== none && session
         ? all.filter((action) => {
@@ -2535,8 +2572,51 @@ function useRowActions(
     shown.current = next;
     return next;
   };
-  return useSyncExternalStore(registry?.subscribe ?? noSubscribe, read, read);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!registry) return noStop;
+      let stops: (() => void)[] = [];
+      const stopActions = () => {
+        for (const stop of stops) {
+          try {
+            stop();
+          } catch {
+            // Ignore teardown failures from optional actions.
+          }
+        }
+        stops = [];
+      };
+      const changed = () => {
+        changes.current++;
+        listener();
+      };
+      const follow = () => {
+        stopActions();
+        for (const action of registry.snapshot()) {
+          if (!action.subscribe) continue;
+          try {
+            const stop = action.subscribe(changed);
+            if (typeof stop === "function") stops.push(stop);
+          } catch {
+            // A broken optional action leaves the row usable.
+          }
+        }
+      };
+      follow();
+      const stopRegistry = registry.subscribe(() => {
+        follow();
+        listener();
+      });
+      return () => {
+        stopRegistry();
+        stopActions();
+      };
+    },
+    [registry],
+  );
+  return useSyncExternalStore(subscribe, read, read);
 }
+const noStop = () => {};
 function RowActions({
   registry,
   row,
@@ -2632,40 +2712,43 @@ function useThreadAgents(
   };
 }
 
-/** A thread title's line has no body for the pinned line, so a pin shows
- * beside its title. */
 function PinnedLineMark({
   session,
   row,
+  continuation,
 }: {
   session: RelaySession;
   row: ChannelMessage;
+  continuation?: boolean;
 }) {
+  const openPinned = useContext(OpenPinnedMessagesContext);
   const pins = usePinnedMessages(session, row.channelId);
   if (!pins.set.has(row.id)) return null;
-  return (
-    <span className={styles.relayedSubtle} role="img" aria-label="Pinned">
-      <PinIcon size={12} aria-hidden="true" />
-    </span>
-  );
-}
-
-/** A quiet line on a message that is pinned in its channel. */
-function PinnedMarker({
-  session,
-  row,
-}: {
-  session: RelaySession;
-  row: ChannelMessage;
-}) {
-  const pins = usePinnedMessages(session, row.channelId);
-  if (!pins.set.has(row.id)) return null;
-  return (
-    <div className={styles.pinnedMarker}>
-      <span>
-        <PinIcon size={12} aria-hidden="true" />
-        Pinned
+  const mark =
+    openPinned?.channelId === row.channelId ? (
+      <span className={styles.pinnedMarker}>
+        <IconButton
+          size="xs"
+          variant="glyph"
+          data-message-pin=""
+          aria-label="View pinned messages"
+          title="View pinned messages"
+          icon={<PinIcon size={12} aria-hidden="true" />}
+          onClick={(event) => {
+            event.stopPropagation();
+            openPinned.open(row.channelId, event.currentTarget);
+          }}
+        />
       </span>
-    </div>
-  );
+    ) : (
+      <span
+        className={styles.pinnedMarker}
+        role="img"
+        aria-label="Pinned"
+        title="Pinned"
+      >
+        <PinIcon size={12} aria-hidden="true" />
+      </span>
+    );
+  return continuation ? <div className={styles.byline}>{mark}</div> : mark;
 }

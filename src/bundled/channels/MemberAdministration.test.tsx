@@ -464,6 +464,7 @@ it("cancels an addition from the split menu and retains the search and keyboard 
   await t.user.click(
     screen.getByRole("button", { name: /^Add Morgan .* as$/ }),
   );
+  await screen.findByRole("menu");
   await t.user.keyboard("{Escape}");
   await vi.waitFor(() =>
     expect(
