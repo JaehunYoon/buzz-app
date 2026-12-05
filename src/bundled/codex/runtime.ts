@@ -250,6 +250,7 @@ type VoiceContinuation = {
   threadId: string;
   requests: TextRequest[];
   leaving?: true;
+  typedOnly?: true;
 };
 /** `at` is when the binding last took in a message or ended a turn; bindings
  * saved before it existed have none. `tools` is the `addedKey` of the
@@ -565,6 +566,9 @@ function noteOf(request: Request, continuation?: VoiceContinuation) {
       : request.resumed
         ? RESUMED_PROMPT
         : undefined,
+    continuation?.typedOnly
+      ? "Continue only the typed work. Keep the Huddle's spoken requests and responses out of this conversation."
+      : undefined,
     ...request.notes,
     turnNote(
       request.agent,
@@ -2577,17 +2581,19 @@ export class CodexRuntime {
           ) {
             // execute installs the normal Request synchronously, before the next RPC tool call.
             const previous = lane.tail;
-            const wake: ConversationWake | undefined = inOrigin
-              ? {
-                  type: "plugin",
-                  plugin: "buzz.huddles",
-                  id: p.turn.id,
-                  at: Date.now(),
-                  channel: channelId,
-                  ...(root && { root }),
-                  text: "Continue the preceding spoken request in the existing Codex session.",
-                }
-              : undefined;
+            // A shared origin can include people who never joined the room.
+            const wake: ConversationWake | undefined =
+              inOrigin && solo
+                ? {
+                    type: "plugin",
+                    plugin: "buzz.huddles",
+                    id: p.turn.id,
+                    at: Date.now(),
+                    channel: channelId,
+                    ...(root && { root }),
+                    text: "Continue the preceding spoken request in the existing Codex session.",
+                  }
+                : undefined;
             const delegated = this.execute(
               {
                 ...request,
@@ -3516,14 +3522,14 @@ export class CodexRuntime {
     canStopWaiting = request.settings.scope === "community",
     forVoice = false,
   ): Promise<void> {
-    if (request.voiceContinuation) {
+    if (!forVoice && request.voiceContinuation) {
       for (const pending of request.voiceContinuation.requests) {
         pending.current = () => false;
         pending.answered(true);
       }
       return Promise.resolve();
     }
-    if (entry.waiting.has(request)) {
+    if (!forVoice && entry.waiting.has(request)) {
       if (!canStopWaiting)
         return Promise.reject(
           new Error("Codex has not started on this message yet"),
@@ -5014,6 +5020,7 @@ export class CodexRuntime {
         if (request.current && !request.current()) {
           if (continuation) {
             continuing = true;
+            ready();
             return true;
           }
           restoreNotes(request);
@@ -5052,6 +5059,7 @@ export class CodexRuntime {
           signal.throwIfAborted();
           if (continuation && !again) {
             continuing = true;
+            ready();
             return true;
           }
           restoreNotes(request);
@@ -5069,7 +5077,18 @@ export class CodexRuntime {
           const current = this.currentVoiceRequests(continuation);
           if (!current.some((pending) => pending === request)) {
             continuing = true;
+            ready();
             return true;
+          }
+          if (active.voiceHandoff) {
+            // Retire this preparation without settling the requests it inherited.
+            const handoff = { ...continuation, requests: current };
+            active.voiceHandoff.push(handoff);
+            for (const pending of current) pending.voiceContinuation = handoff;
+            continuing = true;
+            active.finished = true;
+            ready();
+            return;
           }
           active.requests = [...current];
           for (const pending of current) {
@@ -5217,7 +5236,13 @@ export class CodexRuntime {
             !!taken.event && !taken.unaddressed && taken.finalDelivery !== true,
         );
         if (active.voiceHandoff && pending.length) {
-          const handoff = { entry, key, threadId, requests: pending };
+          const handoff = {
+            entry,
+            key,
+            threadId,
+            requests: pending,
+            ...(continuation?.typedOnly && { typedOnly: true as const }),
+          };
           active.voiceHandoff.push(handoff);
           for (const taken of pending) {
             taken.voiceContinuation = handoff;
@@ -5256,7 +5281,6 @@ export class CodexRuntime {
       const threadToResume = active.threadId;
       const resumeSpeech =
         speechHandoff &&
-        speechEvent &&
         threadToResume &&
         !active.stopped &&
         !entry.abort.signal.aborted &&
@@ -5319,7 +5343,10 @@ export class CodexRuntime {
         this.status(agent.key, key, "Stopped", notice);
       } else if (resumeSpeech && active.resumeSpeechInText === speechHandoff) {
         const { adopted: _adopted, ...rest } = request;
-        const resumed: TextRequest = { ...rest, event: speechEvent };
+        const resumed: TextRequest | undefined = speechEvent && {
+          ...rest,
+          event: speechEvent,
+        };
         const pending = active.requests
           .filter(
             (taken): taken is TextRequest =>
@@ -5327,13 +5354,14 @@ export class CodexRuntime {
               !taken.unaddressed &&
               taken.finalDelivery !== true,
           )
-          .map((taken) => (taken === request ? resumed : taken));
+          .map((taken) => (taken === request && resumed ? resumed : taken));
         if (pending.length) {
           const handoff = {
             entry,
             key,
             threadId: threadToResume,
             requests: pending,
+            ...(!resumed && { typedOnly: true as const }),
           };
           for (const taken of pending) {
             taken.voiceContinuation = handoff;
