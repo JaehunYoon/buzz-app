@@ -2718,7 +2718,8 @@ export class AgentsService extends Service implements Agents {
         "This runtime cannot safely change its execution provider",
       );
     await this.runners.retype(key, member.name, () =>
-      this.typeChange(member, async () => {
+      this.typeChange(member, async (retire) => {
+        await retire();
         await this.executions.bind(this.ctx, key, member.type, binding);
       }),
     );
@@ -7411,8 +7412,15 @@ export class AgentsService extends Service implements Agents {
       reviewed && base
         ? this.configAgent(destination, reviewed.config as object)
         : undefined;
-    const retyped = async () => {
+    const retyped = async (retire: () => Promise<void>) => {
       // Its home can move its settings in while custody is claimed.
+      if (interrupts) {
+        if (base && "instructions" in base)
+          this.refuseStaleInstructions(identity, base.instructions ?? null);
+        this.typePublication(identity, type, base, draft);
+      } else {
+        await retire();
+      }
       this.refuseWhileMoving(identity);
       const plan = this.retypePlan(identity, kinds.get(identity.type), kind);
       const config = configure(plan);
@@ -7425,37 +7433,39 @@ export class AgentsService extends Service implements Agents {
           "instructions",
         );
       // Its other devices take the type its synced settings name.
-      await this.publishType(
+      const published = await this.publishType(
         identity,
         draft ?? this.configAgent(destination, config as object),
         base,
         onRevision,
         draft !== undefined,
       );
+      if (interrupts) {
+        this.runners.stopTurns(key);
+        await retire();
+        if (published)
+          this.typePublication(
+            identity,
+            type,
+            { settings: published.id },
+            draft,
+          );
+      }
       await this.applyType(identity, type, config);
       return plan.preview.dropped;
-    };
-    const interrupt = () => {
-      if (base && "instructions" in base)
-        this.refuseStaleInstructions(identity, base.instructions ?? null);
-      this.typePublication(identity, type, base, draft);
-      this.runners.stopTurns(key);
     };
     return this.runners.retype(
       key,
       identity.name,
-      () =>
-        this.typeChange(identity, retyped, interrupts ? interrupt : undefined),
+      () => this.typeChange(identity, retyped),
       interrupts,
     );
   }
   /** Runs a change of `identity`'s type once its home's attach in flight
-   * settles, with no attach of it anywhere until the change ends; `retiring`
-   * runs just before its old type is retired. */
+   * settles, with no attach of it anywhere until the change ends. */
   private async typeChange<T>(
     identity: AgentIdentity,
-    change: () => Promise<T>,
-    retiring?: () => void,
+    change: (retire: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     const { pubkey } = identity;
     if (this.retyping.has(pubkey))
@@ -7463,7 +7473,7 @@ export class AgentsService extends Service implements Agents {
     this.retyping.add(pubkey);
     try {
       const home = this.communityConfigs.get(this.configHome(identity));
-      const retireThenChange = async () => {
+      const changeExclusively = async () => {
         const previous = this.types().find(
           (type) => type.key === identity.type,
         );
@@ -7471,15 +7481,15 @@ export class AgentsService extends Service implements Agents {
           throw new Error(
             "The protected runtime cannot safely change its type",
           );
-        retiring?.();
-        for (const member of this.identities)
-          if (member.pubkey === pubkey && !member.deleted)
-            await previous?.retire?.(member.key);
-        return change();
+        return change(async () => {
+          for (const member of this.identities)
+            if (member.pubkey === pubkey && !member.deleted)
+              await previous?.retire?.(member.key);
+        });
       };
       return await (home
-        ? home.exclusive(pubkey, retireThenChange)
-        : retireThenChange());
+        ? home.exclusive(pubkey, changeExclusively)
+        : changeExclusively());
     } finally {
       this.retyping.delete(pubkey);
       // Attaches it with the type it has now.
@@ -7551,6 +7561,7 @@ export class AgentsService extends Service implements Agents {
           : "This agent's config isn't synced here yet; try again",
       );
     onRevision?.("settings", result.head.id);
+    return result.head;
   }
   /** Makes the agent `type` here with `config`, as its type's change saves. */
   private async applyType(
@@ -7619,7 +7630,10 @@ export class AgentsService extends Service implements Agents {
       kind,
     );
     const exclusive = () =>
-      this.typeChange(identity, () => this.applyType(identity, type, adopted));
+      this.typeChange(identity, async (retire) => {
+        await retire();
+        await this.applyType(identity, type, adopted);
+      });
     // The copy that runs it holds its runners while its type changes.
     void (
       this.runners.runs(identity.key)

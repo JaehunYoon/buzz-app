@@ -7058,7 +7058,7 @@ describe("an agent in several communities", () => {
       warn.mockRestore();
     });
 
-    it("uses the reviewed revision if the agent's settings change during retirement", async () => {
+    it("does not take its published harness if settings change during retirement", async () => {
       const c = channels("home synced", "example/echo");
       let release!: () => void;
       const retiring = new Promise<void>((resolve) => {
@@ -7091,7 +7091,11 @@ describe("an agent in several communities", () => {
         release();
       }
       await rejected;
-      expect(c.get(home)?.save).not.toHaveBeenCalled();
+      expect(c.get(home)?.save).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "other/relay" }),
+        {},
+        { settings: opened },
+      );
       expect(f.native.setType).not.toHaveBeenCalled();
     });
 
@@ -7158,6 +7162,74 @@ describe("an agent in several communities", () => {
       );
       expect(aborted()).toBe(false);
       expect(f.native.setType).not.toHaveBeenCalled();
+    });
+
+    it("keeps working if harness publication fails and resumes the original reply once after retry", async () => {
+      const c = channels("home synced", "example/echo");
+      const f = await joined({ ...synced, resumes: false });
+      const request = signedMention("Keep this reply in its original thread");
+      const reply = vi.fn<NonNullable<AgentType<Config>["run"]>>(
+        async ({ agent }) => {
+          await agent.publish({
+            kind: 9,
+            content: "Resumed once",
+            tags: [
+              ["h", channel],
+              ["e", request.id, "", "reply"],
+            ],
+          });
+        },
+      );
+      f.ctx
+        .extend({
+          pluginOwner: Object.freeze({ id: "other", revision: "one" }),
+        })
+        .agents.register({
+          id: "relay",
+          title: "Relay",
+          defaults: () => ({ config: {} }),
+          ...synced,
+          resumes: true,
+          run: reply,
+        });
+      f.second.history.push(request);
+      let signal: AbortSignal | undefined;
+      f.run.mockImplementationOnce(async (turn) => {
+        signal = turn.signal;
+        turn.workingUntil(new Promise<void>(() => {}));
+      });
+      f.second.emit({ events: [request] });
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+      const save = c.get(home)?.save;
+      if (!save) throw new Error("Missing home settings fixture");
+      save.mockImplementationOnce(async () => ({}));
+      const attempt = () => f.service.retype(bot, "other/relay");
+
+      await expect(attempt()).rejects.toThrow("config isn't synced here yet");
+      expect(signal?.aborted).toBe(false);
+      expect(f.service.snapshot().interrupted).toEqual([]);
+      expect(readInterrupted(f.storage)).toEqual({});
+      expect(f.native.setType).not.toHaveBeenCalled();
+
+      await attempt();
+      expect(signal?.aborted).toBe(true);
+      expect(f.service.find(bot)?.type).toBe("other/relay");
+      f.service.resumeInterrupted();
+      f.service.resumeInterrupted();
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledOnce());
+      expect(reply.mock.calls[0]?.[0].trigger).toMatchObject({
+        type: "mention",
+        event: { id: request.id },
+        resumed: true,
+      });
+      await vi.waitFor(async () => {
+        const replies = (await published(f.native, 9)).filter(
+          (event) => event.content === "Resumed once",
+        );
+        expect(replies).toHaveLength(1);
+        expect(replies[0]?.tags).toContainEqual(["e", request.id, "", "reply"]);
+      });
+      expect(f.run).toHaveBeenCalledOnce();
     });
 
     it("saves reviewed instructions as well as the new harness", async () => {
