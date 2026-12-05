@@ -58,14 +58,15 @@ function createAttentionComponents({
     label,
     hasWatches,
     returnFocus,
+    trigger,
   }: {
     agent: Agent;
     slug: string;
     label: string;
     hasWatches: boolean;
     returnFocus: React.RefObject<HTMLElement | null>;
+    trigger: React.RefObject<HTMLButtonElement | null>;
   }) {
-    const trigger = React.useRef<HTMLButtonElement>(null);
     const cancel = React.useRef<HTMLButtonElement>(null);
     const popup = React.useRef<HTMLDivElement>(null);
     const [confirming, setConfirming] = React.useState(false);
@@ -109,7 +110,7 @@ function createAttentionComponents({
         )
           returnFocus.current?.focus();
       },
-      [returnFocus],
+      [returnFocus, trigger],
     );
     return (
       <>
@@ -321,6 +322,7 @@ function createAttentionComponents({
     session?: RelaySession | undefined;
     returnFocus: React.RefObject<HTMLElement | null>;
   }) {
+    const status = React.useRef<HTMLButtonElement>(null);
     const id = object.slug.slice("interest/".length);
     const interest = object.value;
     const instructions =
@@ -349,6 +351,7 @@ function createAttentionComponents({
                 subscriptions.length > 0 || skippedWatches(agent, id).length > 0
               }
               returnFocus={returnFocus}
+              trigger={status}
             />
           </div>
           {interest?.type === "interest" && interest.summary && (
@@ -385,7 +388,7 @@ function createAttentionComponents({
                 find={find}
                 scope={scope}
                 session={session}
-                returnFocus={returnFocus}
+                returnFocus={status}
               />
             ))}
           </ul>
