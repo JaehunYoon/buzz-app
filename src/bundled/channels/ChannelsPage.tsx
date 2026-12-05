@@ -188,6 +188,7 @@ import styles from "./Channels.module.css";
 import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import type { CommunityReader } from "../../features/communities/service";
 import { avatarMedia } from "../../shared/avatar-source";
+import { navigationRecords } from "../../features/navigation/decision-records";
 
 /** The open Solo conversation's Archive, published for the shortcut while its visit is live. */
 export type ArchiveShortcut = {
@@ -277,17 +278,36 @@ export function ChannelsPage({
   }, [navigation, retireDetail, session.status, session.scope]);
   useEffect(() => {
     if (!navigation || !sessionNavigation) return;
-    if (session.status === "disconnected" && navigation.target.kind === "page")
-      sessionNavigation.complete({ status: "opened" });
+    if (
+      session.status === "disconnected" &&
+      navigation.target.kind === "page"
+    ) {
+      const accepted = sessionNavigation.complete({ status: "opened" });
+      navigationRecords?.record("page-complete", {
+        origin: "session-disconnected",
+        navigation: sessionNavigation,
+        accepted,
+      });
+    }
     // A connection that is retrying on its own keeps the visit pending; the
     // visit deadline bounds the wait and the host reopens it once connected.
-    else if (session.status === "error" && !session.cached && !session.retrying)
-      sessionNavigation.complete(
+    else if (
+      session.status === "error" &&
+      !session.cached &&
+      !session.retrying
+    ) {
+      const accepted = sessionNavigation.complete(
         // A refusal is explained in place, beside its own Try again.
         session.denied
           ? { status: "failed", reason: "denied", presented: true }
           : { status: "failed", reason: "unavailable" },
       );
+      navigationRecords?.record("page-complete", {
+        origin: "session-error",
+        navigation: sessionNavigation,
+        accepted,
+      });
+    }
   }, [
     navigation,
     sessionNavigation,
@@ -609,7 +629,15 @@ function ChannelWorkspace({
       .catch(() => {
         if (!controller.signal.aborted && !navigation.signal.aborted) {
           setResolved({ request: navigation, available: false });
-          navigation.complete({ status: "failed", reason: "unavailable" });
+          const accepted = navigation.complete({
+            status: "failed",
+            reason: "unavailable",
+          });
+          navigationRecords?.record("page-complete", {
+            origin: "channel-unresolved",
+            navigation,
+            accepted,
+          });
         }
       });
     return () => controller.abort();
@@ -785,7 +813,12 @@ function ChannelWorkspace({
   useEffect(() => {
     if (navigation?.signal.aborted) return;
     if (composingMessage || draft) {
-      navigation?.complete({ status: "opened" });
+      const accepted = navigation?.complete({ status: "opened" });
+      navigationRecords?.record("page-complete", {
+        origin: "composing",
+        navigation,
+        accepted,
+      });
       return;
     }
     if (
@@ -799,15 +832,30 @@ function ChannelWorkspace({
           list !== initialList.current &&
           metadataPending &&
           !emptyDestination))
-    )
-      navigation?.complete({ status: "failed", reason: "unavailable" });
+    ) {
+      const accepted = navigation?.complete({
+        status: "failed",
+        reason: "unavailable",
+      });
+      navigationRecords?.record("page-complete", {
+        origin: "channel-missing",
+        navigation,
+        accepted,
+      });
+    }
     if (
       !requestedChannel &&
       !current &&
       list.status === "ready" &&
       (!metadataPending || emptyDestination)
-    )
-      navigation?.complete({ status: "opened" });
+    ) {
+      const accepted = navigation?.complete({ status: "opened" });
+      navigationRecords?.record("page-complete", {
+        origin: "no-channel",
+        navigation,
+        accepted,
+      });
+    }
     if (!requestedChannel && current && navigation && viewer) {
       // Resolve the saved default within this attempt, keeping its caller and deadline.
       navigation.resolve({
@@ -2004,7 +2052,17 @@ function ChannelWorkspace({
           if (detailSource && !detailReply) tabState.selectMain(undefined);
           // The panel's tab is open again; the layer's view stays in front.
           if (over) tabState.selectThread(over.channelId, over.rootId);
-        } else navigation.complete({ status: "failed", reason: "unavailable" });
+        } else {
+          const accepted = navigation.complete({
+            status: "failed",
+            reason: "unavailable",
+          });
+          navigationRecords?.record("page-complete", {
+            origin: "detail-unavailable",
+            navigation,
+            accepted,
+          });
+        }
       }
       // Reselect it over the restored selection and give it its own visit.
       if (reopen) open(reopen);

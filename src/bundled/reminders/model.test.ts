@@ -190,18 +190,44 @@ describe("time presets", () => {
     expect(todayDateString()).toBe(day(0));
   });
 
-  it("reports a custom time moved by the spring-forward gap", () => {
+  it("reports a custom time moved by the spring-forward gap", ({ task }) => {
+    // A hosted run once spent 11 s here. Wall and thread-CPU time per phase
+    // ride on the task's metadata to the reporter, outside the timed body.
+    const phases: { phase: string; wallMs: number; cpuUs?: number }[] = [];
+    const stamp = (phase: string) => {
+      try {
+        const cpu = process.threadCpuUsage?.();
+        phases.push({
+          phase,
+          wallMs: performance.now(),
+          ...(cpu && { cpuUs: cpu.user + cpu.system }),
+        });
+      } catch {
+        // Diagnostics never replace the test's own outcome.
+      }
+    };
     const zone = process.env.TZ;
-    process.env.TZ = "America/Los_Angeles";
     try {
+      stamp("assign");
+      process.env.TZ = "America/Los_Angeles";
+      stamp("assigned");
       const skipped = parseCustomDateTime("2099-03-08", "02:30");
       expect(skipped).not.toBeNull();
       expect(shiftedFrom("02:30", skipped ?? 0)).toBe(true);
+      stamp("gap-checked");
       const ordinary = parseCustomDateTime("2099-03-08", "04:30");
       expect(shiftedFrom("04:30", ordinary ?? 0)).toBe(false);
+      stamp("ordinary-checked");
     } finally {
+      stamp("restore");
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;
+      stamp("restored");
+      try {
+        Object.assign(task.meta, { springForwardPhases: phases });
+      } catch {
+        // Diagnostics never replace the test's own outcome.
+      }
     }
   });
 });

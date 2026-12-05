@@ -541,7 +541,7 @@ test.describe("Inline thread placement", () => {
   test("a side-tab link verifies its own reply while a different thread stays inline", async ({
     page,
     app,
-  }) => {
+  }, testInfo) => {
     await page.addInitScript(() => {
       const key = "buzzodz.plugins.v1";
       const choices = JSON.parse(localStorage.getItem(key) ?? "null") ?? {
@@ -600,26 +600,45 @@ test.describe("Inline thread placement", () => {
         exact: true,
       }),
     ).toBeFocused();
-    await activate(
-      side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
-    );
-    await expect(side.locator(row(page, linked.id))).toBeVisible();
-    await expect
-      .poll(() => offers(page))
-      .toEqual([
-        {
-          scope: scope(app),
-          channelId: "alpha",
-          messageId: linked.id,
-          threadRootId: linkedRoot.id,
-        },
-      ]);
-    await expect(
-      sheet(page).getByText("Inline thread", { exact: true }),
-    ).toBeVisible();
-    await dismiss(page);
-    await expect(sheet(page)).toHaveCount(0);
-    await expect(linkedTab).toHaveAttribute("aria-selected", "true");
+    // Hosted runs have missed this offer; record which reader and guard decide it.
+    const armed = await page.evaluate(() => {
+      const records = window.fixtureMessageLinks.records;
+      records?.arm();
+      return !!records;
+    });
+    try {
+      await activate(
+        side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
+      );
+      await expect(side.locator(row(page, linked.id))).toBeVisible();
+      await expect
+        .poll(() => offers(page))
+        .toEqual([
+          {
+            scope: scope(app),
+            channelId: "alpha",
+            messageId: linked.id,
+            threadRootId: linkedRoot.id,
+          },
+        ]);
+      await expect(
+        sheet(page).getByText("Inline thread", { exact: true }),
+      ).toBeVisible();
+      await dismiss(page);
+      await expect(sheet(page)).toHaveCount(0);
+      await expect(linkedTab).toHaveAttribute("aria-selected", "true");
+    } finally {
+      const drained = await page
+        .evaluate(() => ({
+          records: window.fixtureMessageLinks.records?.drain(),
+          seen: window.fixtureMessageLinks.seen.length,
+        }))
+        .catch((error) => ({ error: String(error) }));
+      await testInfo.attach("message-link-records", {
+        body: JSON.stringify({ armed, ...drained }, null, 2),
+        contentType: "application/json",
+      });
+    }
   });
 
   test("closing an inline thread cancels the pending offer and retires its visit", async ({

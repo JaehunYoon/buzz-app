@@ -17,6 +17,7 @@ import {
   type OpenTarget,
 } from "./targets";
 import type { RelayData, RelaySnapshot } from "../relay/service";
+import { navigationRecords } from "./decision-records";
 
 export type PageReloadHandler = () => boolean;
 
@@ -365,6 +366,11 @@ function bindPresentation(
           );
         },
         subscribe: relay.subscribe,
+      });
+      navigationRecords?.record("presentation-bound", {
+        presentation: bound.request,
+        entryId: request.entryId.slice(0, 8),
+        offer: !!messageLink,
       });
       if (messageLink)
         messageLinkOffers.set(bound.request, {
