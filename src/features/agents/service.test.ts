@@ -324,6 +324,7 @@ async function setup({
   revision = "one",
   /** The example type's id, "echo" unless a test needs a real harness's. */
   typeId = "echo",
+  currentModel = "fast",
   conversationFolders = undefined as true | undefined,
   conversationSections = undefined as true | undefined,
   execution = undefined as true | undefined,
@@ -455,7 +456,7 @@ async function setup({
       },
     }),
     models: async () => ({
-      current: "fast",
+      current: currentModel,
       models: [
         {
           id: "fast",
@@ -31416,43 +31417,101 @@ describe("saved wakes", () => {
     },
   );
 
-  it("does not replay a recovered plugin wake stopped during admission", async () => {
-    vi.useFakeTimers();
-    const first = await start("keyed", memoryStorage(), async (delivery) => {
-      delivery.dropWake?.("pending");
-    });
-    await first.plugin.agents.wake(bot, wake, guard);
-    const storage = crashed(first.storage);
-    await first.ctx.fiber.dispose();
+  it.each(["admission", "provider setup", "model selection"] as const)(
+    "does not replay a recovered plugin wake stopped during %s",
+    async (mode) => {
+      vi.useFakeTimers();
+      const first = await start("keyed", memoryStorage(), async (delivery) => {
+        delivery.dropWake?.("pending");
+      });
+      await first.plugin.agents.wake(bot, wake, guard);
+      const storage = crashed(first.storage);
+      await first.ctx.fiber.dispose();
 
-    const controls = new SessionControls(() => {});
-    const pending = runnerGate();
-    const blocked = controls.deliver("community", () => pending.promise, true);
-    const sent = vi.fn();
-    const second = await start("keyed", storage, (delivery) =>
-      controls.admit("community", delivery, async (admitted) => {
-        if (!(await admitted.dispatching?.({ payload: "input" }))) return;
+      const controls = new SessionControls(() => {});
+      const pending = runnerGate();
+      const blocked = controls.deliver(
+        "community",
+        () => pending.promise,
+        true,
+      );
+      const sent = vi.fn();
+      const stopped = runnerGate();
+      const send = async (delivery: Delivery) => {
+        if (!(await delivery.dispatching?.({ payload: "input" }))) return;
         sent();
-        admitted.received?.();
-      }),
-    );
-    try {
-      await vi.advanceTimersByTimeAsync(0);
-      const work = second.activity.reader.work().find((row) => row.stoppable);
-      if (!work) throw new Error("Expected a stoppable recovered plugin wake");
-      await second.activity.reader.interrupt?.(work);
-      pending.resolve();
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(sent).not.toHaveBeenCalled();
-      await expect(wakeStates(storage)).resolves.toEqual([
-        { occurrence: wake.occurrence, state: "cancelled" },
-      ]);
-    } finally {
-      pending.resolve();
-      await blocked.done;
-      await second.ctx.fiber.dispose();
-    }
-  });
+        delivery.received?.();
+      };
+      let attempts = 0;
+      const select = vi.fn(({ signal }: { signal: AbortSignal }) => {
+        if (attempts > 1) return Promise.resolve({ model: "deep" });
+        return new Promise<undefined>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          }),
+        );
+      });
+      const second = await setup({
+        storage,
+        identities: [echo],
+        supportsGuardedWake: true,
+        wakeReceipts: true,
+        starting: true,
+        currentModel: mode === "model selection" ? "route:auto" : "fast",
+        answer: async (delivery) => {
+          if (++attempts > 1) return send(delivery);
+          if (mode === "admission")
+            return controls.admit("community", delivery, send);
+          if (mode === "model selection") {
+            await delivery.route?.();
+            return;
+          }
+          delivery.interruptible?.(async () => stopped.resolve());
+          delivery.workingUntil(
+            stopped.promise.then(async () => {
+              await pending.promise;
+              return { ok: true };
+            }),
+          );
+        },
+      });
+      if (mode === "model selection")
+        second.ctx
+          .extend({
+            pluginOwner: bundledOwner(
+              Object.freeze({ id: "org.example", revision: "bundled" }),
+            ),
+          })
+          .agents.registerModelRouter({
+            id: "router",
+            routes: () => ({ routes: [{ id: "auto", label: "Auto" }] }),
+            select,
+          });
+      second.settleStartup();
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        if (mode === "model selection") expect(select).toHaveBeenCalledOnce();
+        const work = second.activity.reader.work().find((row) => row.stoppable);
+        if (!work)
+          throw new Error("Expected a stoppable recovered plugin wake");
+        await second.activity.reader.interrupt?.(work);
+        await expect(wakeStates(storage)).resolves.toEqual([
+          { occurrence: wake.occurrence, state: "cancelled" },
+        ]);
+        pending.resolve();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sent).not.toHaveBeenCalled();
+        await expect(wakeStates(storage)).resolves.toEqual([
+          { occurrence: wake.occurrence, state: "cancelled" },
+        ]);
+      } finally {
+        stopped.resolve();
+        pending.resolve();
+        await blocked.done;
+        await second.ctx.fiber.dispose();
+      }
+    },
+  );
 
   it("parks a recovered plugin wake after repeated setup failures until the owner retries", async () => {
     vi.useFakeTimers();
@@ -31988,6 +32047,7 @@ describe("saved wakes", () => {
     "failed startup",
     "access refused",
     "stopped",
+    "stopped without provider flag",
   ] as const)(
     "keeps owner plugin retries actionable after %s",
     async (failure) => {
@@ -32006,6 +32066,8 @@ describe("saved wakes", () => {
       let active = failure !== "access refused";
       const startup = vi.fn();
       const stopped = runnerGate();
+      const stop =
+        failure === "stopped" || failure === "stopped without provider flag";
       const sent = vi.fn();
       const second = await setup({
         storage: store,
@@ -32015,10 +32077,14 @@ describe("saved wakes", () => {
         pluginActive: (id) => id !== source.id || active,
         answer: async (d) => {
           startup();
-          if (failure === "stopped" && startup.mock.calls.length === 1) {
+          if (stop && startup.mock.calls.length === 1) {
             d.interruptible?.(async () => stopped.resolve());
             d.workingUntil(
-              stopped.promise.then(() => ({ ok: false, stopped: true })),
+              stopped.promise.then(() =>
+                failure === "stopped"
+                  ? { ok: false, stopped: true }
+                  : { ok: true },
+              ),
             );
             return;
           }
@@ -32046,7 +32112,7 @@ describe("saved wakes", () => {
       await second.service.retryInterruptedWake(bot, parent.id);
       if (failure === "failed startup")
         await vi.waitFor(() => expect(startup).toHaveBeenCalledOnce());
-      if (failure === "stopped") {
+      if (stop) {
         const work = await vi.waitFor(() => {
           const row = second.activity.reader
             .work()
@@ -32068,14 +32134,12 @@ describe("saved wakes", () => {
         expect(wakeStates(store)).resolves.toContainEqual({
           occurrence: `retry:${wake.occurrence}`,
           state:
-            failure === "access refused" || failure === "stopped"
-              ? "cancelled"
-              : "prepared",
+            failure === "access refused" || stop ? "cancelled" : "prepared",
         }),
       );
       expect(sent).not.toHaveBeenCalled();
       when(undefined);
-      if (failure === "access refused" || failure === "stopped") {
+      if (failure === "access refused" || stop) {
         expect(second.service.interruptedWakes(bot)).toHaveLength(1);
         active = true;
         await second.service.retryInterruptedWake(bot, parent.id);

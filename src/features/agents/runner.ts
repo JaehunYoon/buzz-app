@@ -5113,6 +5113,10 @@ export class AgentRunners {
           );
       // The harness's Stop for this request, once it offers one.
       let harnessStop: (() => Promise<void>) | undefined;
+      const offerStop = (stop: () => Promise<void>) =>
+        job.work?.interruptible(async () => {
+          await Promise.all([handoff?.stopBeforeHandoff(), stop()]);
+        });
       let selecting = false;
       let chosen: Promise<TurnPick | undefined> | undefined;
       // Asked by the harness as the turn starts, once: Stop meanwhile ends
@@ -5123,7 +5127,7 @@ export class AgentRunners {
           (chosen ??= (async () => {
             const stop = new AbortController();
             selecting = true;
-            job.work?.interruptible(async () => {
+            offerStop(async () => {
               stop.abort(new Error("The owner stopped the request"));
               await harnessStop?.().catch(() => {});
             });
@@ -5144,7 +5148,7 @@ export class AgentRunners {
               throw error;
             } finally {
               selecting = false;
-              if (harnessStop) job.work?.interruptible(harnessStop);
+              if (harnessStop) offerStop(harnessStop);
             }
           })()));
       // A route's pick is the turn's, chosen as it starts.
@@ -5298,7 +5302,7 @@ export class AgentRunners {
               interruptible: (stop: () => Promise<void>) => {
                 harnessStop = stop;
                 // While a route chooses, its Stop calls this one too.
-                if (!selecting) job.work?.interruptible(stop);
+                if (!selecting) offerStop(stop);
               },
               action: (eventId: string, observedAt?: number) =>
                 job.work?.action(eventId, observedAt),
@@ -5316,6 +5320,7 @@ export class AgentRunners {
         ...(named ? { named } : {}),
         current: () =>
           !lifetime.aborted &&
+          !handoff?.stopRequested() &&
           (!job.occurrence || this.runs(agent.key)) &&
           this.stillCurrent(runner, job, false, () =>
             handoff?.drop("pending"),
@@ -5586,6 +5591,7 @@ export class AgentRunners {
     };
     let claim: Promise<boolean> | undefined;
     let handedOff = false;
+    let stopCancellation: Promise<boolean | undefined> | undefined;
     let ending = false;
     let claimFailed = false;
     let receipt: Promise<boolean> | undefined;
@@ -5742,6 +5748,26 @@ export class AgentRunners {
       }
     };
     return {
+      stopRequested: () => stopCancellation !== undefined,
+      stopBeforeHandoff: () => {
+        if (
+          trigger.type !== "plugin" ||
+          job.guardedWake ||
+          job.recoveringWake ||
+          handedOff ||
+          ending ||
+          lifetime.aborted ||
+          runner.custodyGeneration !== custodyGeneration ||
+          !this.runs(agent.key)
+        )
+          return;
+        stopCancellation ??= this.cancelSavedWake(
+          runner,
+          id,
+          "not handed over",
+        );
+        return stopCancellation;
+      },
       dispatching: async (binding: WakeBinding, signal = lifetime) => {
         if (job.recoveringWake) return false;
         // A timer occurrence is sent as its timer is once a change saving
@@ -5753,6 +5779,7 @@ export class AgentRunners {
           if (
             signal.aborted ||
             lifetime.aborted ||
+            stopCancellation ||
             runner.custodyGeneration !== custodyGeneration ||
             !this.runs(agent.key) ||
             !this.stillCurrent(runner, job)
@@ -5845,6 +5872,13 @@ export class AgentRunners {
           if (!claimed && found && stateOf(found) === "dispatching") {
             this.retryWakeLater(runner);
             return settle({ status: "dropped", reason: "pending" });
+          }
+          if (!claimed && stopCancellation) {
+            const cancelled = await stopCancellation;
+            return settle({
+              status: "dropped",
+              reason: cancelled ? "refused" : "pending",
+            });
           }
           if (
             claimed ||
