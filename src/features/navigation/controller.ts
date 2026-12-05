@@ -1,4 +1,3 @@
-import { navigationRecords } from "./decision-records";
 import {
   coversWorkspace,
   joinBeneath,
@@ -655,7 +654,7 @@ export function createNavigationController(
     },
     /** Normalize a pending presentation, not a new intent; never reset its deadline. */
     resolve(attempt: OpenAttempt, input: OpenTarget, keepAddress = false) {
-      const resolved = transaction(() => {
+      return transaction(() => {
         if (
           disposed ||
           attempt !== active.attempt ||
@@ -688,12 +687,6 @@ export function createNavigationController(
           resolving = undefined;
         }
       });
-      navigationRecords?.record("controller-resolve", {
-        attempt,
-        attemptId: attempt.id.slice(0, 8),
-        accepted: resolved,
-      });
-      return resolved;
     },
     /** Acknowledge only the exact active attempt after actual presentation. */
     complete(
@@ -701,7 +694,7 @@ export function createNavigationController(
       result: Extract<OpenResult, { status: "opened" | "failed" }>,
       address?: OpenTarget,
     ) {
-      const completed = transaction(() => {
+      return transaction(() => {
         if (
           disposed ||
           attempt !== active.attempt ||
@@ -722,14 +715,6 @@ export function createNavigationController(
         finish(active, result, "answer");
         return true;
       });
-      navigationRecords?.record("controller-complete", {
-        attempt,
-        attemptId: attempt.id.slice(0, 8),
-        status: result.status,
-        fallback: !!address,
-        accepted: completed,
-      });
-      return completed;
     },
     /** While registered, the page presenting visit `entryId` reports through
      * `passes` whether it holds anything to come back to. When it holds

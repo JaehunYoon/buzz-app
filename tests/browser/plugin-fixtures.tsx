@@ -24,7 +24,6 @@ import { PanelSubview } from "../../src/features/panels/PanelSubview";
 import { FolderOpenIcon } from "../../src/shared/design-system/icons";
 import type { PanelProps } from "../../src/features/panels/service";
 import type { NotificationInput } from "../../src/features/notifications/service";
-import { navigationRecords } from "../../src/features/navigation/decision-records";
 
 function DrillInFixture({ target, context }: PanelProps) {
   const [log, setLog] = useState(false);
@@ -107,8 +106,6 @@ declare global {
       seen: unknown[];
       signal?: AbortSignal;
       release?: () => void;
-      /** Offer decision records, present only in diagnostics builds. */
-      records?: { arm(): void; drain(): unknown };
     };
   }
 }
@@ -194,55 +191,6 @@ function MessageDestinationDraft({ companion }: Pick<PageProps, "companion">) {
   );
 }
 
-// Navigation transitions join the offer records while a journey holds them armed.
-function messageLinkRecords() {
-  const records = navigationRecords;
-  if (!records)
-    throw new Error("Message link records need a diagnostics build");
-  let stop = () => {};
-  return {
-    arm() {
-      stop();
-      records.arm();
-      const navigation = window.fixtureNavigation;
-      if (!navigation) {
-        records.record("transitions-unavailable");
-        return;
-      }
-      let last = "";
-      const observe = () => {
-        const state = navigation.snapshot();
-        const aborted = state.attempt.signal.aborted;
-        const key = [
-          state.attempt.id,
-          state.entry.id,
-          state.status,
-          state.reason,
-          aborted,
-        ].join("|");
-        if (key === last) return;
-        last = key;
-        records.record("transition", {
-          attempt: state.attempt,
-          attemptId: state.attempt.id.slice(0, 8),
-          entryId: state.entry.id.slice(0, 8),
-          status: state.status,
-          reason: state.reason,
-          aborted,
-          ingress: !!state.ingress,
-        });
-      };
-      observe();
-      stop = navigation.subscribe(observe);
-    },
-    drain() {
-      stop();
-      stop = () => {};
-      return records.drain();
-    },
-  };
-}
-
 export const fixturePlugins: readonly BundledPlugin[] = [
   {
     manifest: {
@@ -257,7 +205,6 @@ export const fixturePlugins: readonly BundledPlugin[] = [
         const control: NonNullable<Window["fixtureMessageLinks"]> = {
           mode: "match",
           seen: [],
-          ...(navigationRecords && { records: messageLinkRecords() }),
         };
         window.fixtureMessageLinks = control;
         ctx.pages.register({

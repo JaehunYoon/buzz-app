@@ -541,7 +541,8 @@ test.describe("Inline thread placement", () => {
   test("a side-tab link verifies its own reply while a different thread stays inline", async ({
     page,
     app,
-  }, testInfo) => {
+  }) => {
+    await page.clock.install();
     await page.addInitScript(() => {
       const key = "buzzodz.plugins.v1";
       const choices = JSON.parse(localStorage.getItem(key) ?? "null") ?? {
@@ -600,45 +601,35 @@ test.describe("Inline thread placement", () => {
         exact: true,
       }),
     ).toBeFocused();
-    // Hosted runs have missed this offer; record which reader and guard decide it.
-    const armed = await page.evaluate(() => {
-      const records = window.fixtureMessageLinks.records;
-      records?.arm();
-      return !!records;
-    });
+    const offered = [
+      {
+        scope: scope(app),
+        channelId: "alpha",
+        messageId: linked.id,
+        threadRootId: linkedRoot.id,
+      },
+    ];
+    // Ownership is the question here, not root latency: paused, the reader's
+    // root-proof hold cannot expire under host load while the real proof and
+    // provider run. The reveal waits for frames, so resume before checking it.
     try {
+      await pauseClock(page);
       await activate(
         side.locator(row(page, source.id)).locator(`a[href="${url}"]`),
       );
-      await expect(side.locator(row(page, linked.id))).toBeVisible();
-      await expect
-        .poll(() => offers(page))
-        .toEqual([
-          {
-            scope: scope(app),
-            channelId: "alpha",
-            messageId: linked.id,
-            threadRootId: linkedRoot.id,
-          },
-        ]);
-      await expect(
-        sheet(page).getByText("Inline thread", { exact: true }),
-      ).toBeVisible();
-      await dismiss(page);
-      await expect(sheet(page)).toHaveCount(0);
-      await expect(linkedTab).toHaveAttribute("aria-selected", "true");
+      await expect.poll(() => offers(page)).toEqual(offered);
     } finally {
-      const drained = await page
-        .evaluate(() => ({
-          records: window.fixtureMessageLinks.records?.drain(),
-          seen: window.fixtureMessageLinks.seen.length,
-        }))
-        .catch((error) => ({ error: String(error) }));
-      await testInfo.attach("message-link-records", {
-        body: JSON.stringify({ armed, ...drained }, null, 2),
-        contentType: "application/json",
-      });
+      await page.clock.resume();
     }
+    await expect(side.locator(row(page, linked.id))).toBeVisible();
+    await expect.poll(async () => (await state(page)).status).toBe("opened");
+    await expect(
+      sheet(page).getByText("Inline thread", { exact: true }),
+    ).toBeVisible();
+    await dismiss(page);
+    await expect(sheet(page)).toHaveCount(0);
+    await expect(linkedTab).toHaveAttribute("aria-selected", "true");
+    expect(await offers(page)).toEqual(offered);
   });
 
   test("closing an inline thread cancels the pending offer and retires its visit", async ({

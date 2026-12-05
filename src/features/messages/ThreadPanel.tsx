@@ -80,7 +80,6 @@ import { Reading, readingPositioned } from "./use-reading";
 import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
 import { useMessageLinkOffer } from "./use-message-link-offer";
-import { navigationRecords } from "../navigation/decision-records";
 import { usePendingRequest } from "./use-pending-request";
 import {
   replyTarget,
@@ -764,17 +763,6 @@ function ThreadMessages({
   );
   const stableActivity = useStableRowActivity();
   const resolvedRoot = snapshot.root?.id;
-  // Identifies this reader in diagnostic records.
-  const reader = useRef({});
-  useLayoutEffect(() => {
-    navigationRecords?.record("reader-request", {
-      reader: reader.current,
-      active,
-      navigation,
-      linkNavigation,
-      entryId: (linkNavigation ?? navigation)?.entryId.slice(0, 8),
-    });
-  }, [active, navigation, linkNavigation]);
   const reportRoot = useRef(onResolvedRoot);
   reportRoot.current = onResolvedRoot;
   // The relay answering without this thread's root confirms it missing, so a
@@ -1162,13 +1150,7 @@ function ThreadMessages({
     captureResizePosition();
     readingSettled.current = true;
     readingPositioned(scroller.current);
-    const accepted = navigation?.complete({ status: "opened" });
-    navigationRecords?.record("reader-complete", {
-      reader: reader.current,
-      origin: "target-positioned",
-      navigation,
-      accepted,
-    });
+    navigation?.complete({ status: "opened" });
   }, [captureResizePosition, navigation, selectedOffset]);
   const prepareTarget = useCallback(() => {
     follow.current = false;
@@ -1236,7 +1218,6 @@ function ThreadMessages({
     (snapshot.status === "loading" && snapshot.targetStatus === "ready") ||
       ((snapshot.status === "loading" || snapshot.resumed) &&
         snapshot.root?.id === messageId),
-    reader.current,
   );
   useLayoutEffect(() => {
     if (
@@ -1245,15 +1226,8 @@ function ThreadMessages({
       (snapshot.targetStatus === "ready" ||
         snapshot.status === "ready" ||
         snapshot.status === "error")
-    ) {
-      const accepted = linkNavigation.complete({ status: "opened" });
-      navigationRecords?.record("reader-complete", {
-        reader: reader.current,
-        origin: "link-reveal",
-        navigation: linkNavigation,
-        accepted,
-      });
-    }
+    )
+      linkNavigation.complete({ status: "opened" });
   }, [linkNavigation, offeringLink, snapshot.status, snapshot.targetStatus]);
   useEffect(() => {
     if (resolvedRoot && !linkNavigation) reportRoot.current?.(resolvedRoot);
@@ -1545,17 +1519,7 @@ function ThreadMessages({
   useEffect(() => {
     if (!navigation || navigation.signal.aborted || !failure) return;
     // Each failure is shown in the thread, next to its own Try again.
-    const accepted = navigation.complete({
-      status: "failed",
-      reason: failure,
-      presented: true,
-    });
-    navigationRecords?.record("reader-complete", {
-      reader: reader.current,
-      origin: "thread-failure",
-      navigation,
-      accepted,
-    });
+    navigation.complete({ status: "failed", reason: failure, presented: true });
   }, [navigation, failure]);
   const [sent, setSent] = useState<string>();
   const [replyFocus, setReplyFocus] = useState(0);
@@ -1764,13 +1728,7 @@ function ThreadMessages({
       revealed.current !== navigation.signal
     ) {
       revealed.current = navigation.signal;
-      const accepted = navigation.complete({ status: "opened" });
-      navigationRecords?.record("reader-complete", {
-        reader: reader.current,
-        origin: "background-verified",
-        navigation,
-        accepted,
-      });
+      navigation.complete({ status: "opened" });
     }
     // A mounted ordinary thread acknowledges the visit before slow history can
     // exhaust navigation's deadline. Positioning still waits for bounded loading.
@@ -1781,13 +1739,7 @@ function ThreadMessages({
       revealed.current !== navigation.signal
     ) {
       revealed.current = navigation.signal;
-      const accepted = navigation.complete({ status: "opened" });
-      navigationRecords?.record("reader-complete", {
-        reader: reader.current,
-        origin: "root-mounted",
-        navigation,
-        accepted,
-      });
+      navigation.complete({ status: "opened" });
     }
     const openLatest =
       active &&

@@ -27,7 +27,6 @@ import type {
 import { isBuiltInSettingsSection } from "./settings-sections";
 import { linkedPage, linkedPageTarget } from "../features/pages/plugin-link";
 import { offerMessageLink } from "../features/pages/message-link";
-import { navigationRecords } from "../features/navigation/decision-records";
 
 const channelsKey = "buzz.channels/channels";
 const isMessageLink = (target: OpenTarget) =>
@@ -509,52 +508,29 @@ export function useAppNavigation(
             signal,
             access.signal,
           ]);
-          // The first failed check, in the order the offer depends on them.
-          const refusal = () => {
+          const live = () => {
             const state = navigation.snapshot();
             const channel = channels.get?.(link.channelId);
-            if (attempt.aborted) return "aborted";
-            if (state.attempt !== owner.attempt) return "attempt";
-            if (state.ingress) return "ingress";
-            if (state.status !== "opening") return "status";
-            if (!valid()) return "registration-or-scope";
-            if (connection.status !== "ready") return "connection";
-            if (connection.cached) return "connection-cached";
-            if (connection.origin !== link.scope.communityOrigin)
-              return "origin";
-            if (connection.viewer !== link.scope.viewer) return "viewer";
-            if (!channel) return "channel";
-            if (channel.cached) return "channel-cached";
-            if (channel.pending) return "channel-pending";
-            if (channel.huddle) return "channel-huddle";
-            if (channel.metadataPending) return "channel-metadata";
-            if (!verified()) return "unverified";
-            return undefined;
+            return (
+              !attempt.aborted &&
+              state.attempt === owner.attempt &&
+              !state.ingress &&
+              state.status === "opening" &&
+              valid() &&
+              connection.status === "ready" &&
+              !connection.cached &&
+              connection.origin === link.scope.communityOrigin &&
+              connection.viewer === link.scope.viewer &&
+              !!channel &&
+              !channel.cached &&
+              !channel.pending &&
+              !channel.huddle &&
+              !channel.metadataPending &&
+              verified()
+            );
           };
-          let refused: string | undefined;
-          const live = () => {
-            const reason = refusal();
-            if (reason !== refused) {
-              refused = reason;
-              navigationRecords?.record("offer-live", {
-                attempt: owner.attempt,
-                attemptId: owner.attempt.id.slice(0, 8),
-                refusal: reason,
-              });
-            }
-            return !reason;
-          };
-          navigationRecords?.record("offer-run", {
-            attempt: owner.attempt,
-            attemptId: owner.attempt.id.slice(0, 8),
-            entryId: owner.attempt.entry.id.slice(0, 8),
-          });
           if (!live()) return;
           const budget = remaining();
-          navigationRecords?.record("offer-budget", {
-            attempt: owner.attempt,
-            budget: Math.round(budget),
-          });
           if (budget <= 0) return;
           const stop = channels.subscribeList(() => {
             if (!live()) access.abort();
