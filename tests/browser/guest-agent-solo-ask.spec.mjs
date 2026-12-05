@@ -651,7 +651,13 @@ for (const away of [false, true])
     await dialog.getByRole("button", { name: "Ask in a Solo chat" }).click();
     await expect(composer).not.toContainText("Thursday");
     const form = page.locator("form").filter({ has: composer });
-    await form.getByLabel("Choose attachments").setInputFiles({
+    // The composer stays locked for a moment after the hand-off, and a file
+    // set on the hidden input then is dropped. The visible button waits for it.
+    const choosing = page.waitForEvent("filechooser");
+    await form
+      .getByRole("button", { name: "Attach files", exact: true })
+      .click();
+    await (await choosing).setFiles({
       name: "later.txt",
       mimeType: "text/plain",
       buffer: Buffer.from("later"),
