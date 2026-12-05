@@ -7628,15 +7628,21 @@ export class AgentsService extends Service implements Agents {
     this.followedType.set(identity.pubkey, head.id);
     const failed = (error: unknown) =>
       console.warn(`Agent ${identity.name} didn't take its new type`, error);
-    const { adopted } = this.retypePlan(
-      identity,
-      this.types().find((candidate) => candidate.key === identity.type),
-      kind,
-    );
+    let plan: ReturnType<AgentsService["retypePlan"]>;
+    try {
+      plan = this.retypePlan(
+        identity,
+        this.types().find((candidate) => candidate.key === identity.type),
+        kind,
+      );
+    } catch (error) {
+      failed(error);
+      return;
+    }
     const exclusive = () =>
       this.typeChange(identity, async (retire) => {
         await retire();
-        await this.applyType(identity, type, adopted);
+        await this.applyType(identity, type, plan.adopted);
       });
     // The copy that runs it holds its runners while its type changes.
     void (

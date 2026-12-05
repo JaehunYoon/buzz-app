@@ -7170,113 +7170,151 @@ describe("an agent in several communities", () => {
       },
     );
 
-    it("runs the next mention and an interrupted request on the winning harness after a stale switch", async () => {
-      const c = channels("home synced", "example/echo");
-      const retirement = runnerGate();
-      const retire = vi.fn(() => retirement.promise);
-      const f = await joined({ ...synced, resumes: false, retire });
-      await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
-      relayType(f);
-      const request = signedMention("Preserve this original reply root");
-      f.second.history.push(request);
-      const latest = vi.fn<NonNullable<AgentType<Config>["run"]>>(
-        async ({ agent, trigger }) => {
-          if (trigger.type !== "mention") return;
-          await agent.publish({
-            kind: 9,
-            content: "Reply from the winning harness",
-            tags: [
-              ["h", channel],
-              ["e", trigger.event.id, "", "reply"],
-            ],
+    it.each([false, true])(
+      "recovers an ordinary mention and an interrupted request after a stale switch (first adoption throws: %s)",
+      async (adoptionFails) => {
+        const c = channels("home synced", "example/echo");
+        const retirement = runnerGate();
+        const retire = vi.fn(() => retirement.promise);
+        const f = await joined({ ...synced, resumes: false, retire });
+        await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+        relayType(f);
+        const request = signedMention("Preserve this original reply root");
+        f.second.history.push(request);
+        const latest = vi.fn<NonNullable<AgentType<Config>["run"]>>(
+          async ({ agent, trigger }) => {
+            if (trigger.type !== "mention") return;
+            await agent.publish({
+              kind: 9,
+              content: "Reply from the winning harness",
+              tags: [
+                ["h", channel],
+                ["e", trigger.event.id, "", "reply"],
+              ],
+            });
+          },
+        );
+        const adoptionError = new Error("Unsupported source config");
+        const adopt = vi.fn((_carry: unknown, config: Config) => config);
+        if (adoptionFails)
+          adopt.mockImplementationOnce(() => {
+            throw adoptionError;
           });
-        },
-      );
-      f.ctx
-        .extend({
-          pluginOwner: Object.freeze({ id: "winner", revision: "one" }),
-        })
-        .agents.register({
-          id: "native",
-          title: "Winner",
-          defaults: () => ({ config: {} }),
-          ...synced,
-          resumes: true,
-          run: latest,
-        });
-      f.run.mockImplementationOnce(async ({ workingUntil }) =>
-        workingUntil(new Promise<void>(() => {})),
-      );
-      f.second.emit({ events: [request] });
-      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
-      const store = internals(f.service).configStore;
-      const side = settings(home);
-      const opened = store.state(side).head?.id;
-      if (!opened) throw new Error("Missing initial settings");
-      const saving = f.service.retype(
-        bot,
-        "other/relay",
-        { config: {} },
-        { settings: opened },
-      );
-      const rejected = expect(saving).rejects.toThrow(
-        "settings changed while changing harnesses",
-      );
-      try {
-        await vi.waitFor(() => expect(retire).toHaveBeenCalled());
-        await vi.waitFor(() =>
-          expect(readInterrupted(f.storage)[away]?.[request.id]).toMatchObject({
-            switched: true,
-          }),
+        f.ctx
+          .extend({
+            pluginOwner: Object.freeze({ id: "winner", revision: "one" }),
+          })
+          .agents.register({
+            id: "native",
+            title: "Winner",
+            defaults: () => ({ config: {} }),
+            ...synced,
+            resumes: true,
+            adopt,
+            run: latest,
+          });
+        f.run.mockImplementationOnce(async ({ workingUntil }) =>
+          workingUntil(new Promise<void>(() => {})),
         );
-        store.applyRead(side, store.capture(side), {
-          kind: "head",
-          event: settingsFor("winner/native"),
+        f.second.emit({ events: [request] });
+        await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+        const store = internals(f.service).configStore;
+        const side = settings(home);
+        const opened = store.state(side).head?.id;
+        if (!opened) throw new Error("Missing initial settings");
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const saving = f.service.retype(
+          bot,
+          "other/relay",
+          { config: {} },
+          { settings: opened },
+        );
+        const rejected = expect(saving).rejects.toThrow(
+          "settings changed while changing harnesses",
+        );
+        try {
+          await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+          await vi.waitFor(() =>
+            expect(
+              readInterrupted(f.storage)[away]?.[request.id],
+            ).toMatchObject({
+              switched: true,
+            }),
+          );
+          store.applyRead(side, store.capture(side), {
+            kind: "head",
+            event: settingsFor("winner/native"),
+          });
+        } finally {
+          retirement.resolve();
+        }
+        try {
+          await rejected;
+          expect(f.native.setType).not.toHaveBeenCalledWith(bot, "other/relay");
+          if (adoptionFails) {
+            expect(warn).toHaveBeenCalledWith(
+              expect.stringContaining("didn't take its new type"),
+              adoptionError,
+            );
+            expect(f.service.find(bot)?.type).toBe("example/echo");
+            expect(
+              readInterrupted(f.storage)[away]?.[request.id],
+            ).toMatchObject({
+              switched: true,
+            });
+            store.applyRead(side, store.capture(side), {
+              kind: "head",
+              event: settingsFor("winner/native"),
+            });
+          }
+        } finally {
+          warn.mockRestore();
+        }
+        const ordinary = signedMention("Next ordinary request");
+        f.second.history.push(ordinary);
+        f.second.emit({ events: [ordinary] });
+        await vi.waitFor(() => expect(latest).toHaveBeenCalledOnce());
+        expect(latest.mock.calls[0]?.[0].trigger).toMatchObject({
+          type: "mention",
+          event: { id: ordinary.id },
         });
-      } finally {
-        retirement.resolve();
-      }
-      await rejected;
-      const ordinary = signedMention("Next ordinary request");
-      f.second.history.push(ordinary);
-      f.second.emit({ events: [ordinary] });
-      await vi.waitFor(() => expect(latest).toHaveBeenCalledOnce());
-      expect(latest.mock.calls[0]?.[0].trigger).toMatchObject({
-        type: "mention",
-        event: { id: ordinary.id },
-      });
-      expect(f.native.setType).not.toHaveBeenCalledWith(bot, "other/relay");
-      expect(f.service.find(bot)?.type).toBe("winner/native");
+        expect(f.service.find(bot)?.type).toBe("winner/native");
 
-      const interrupted = f.service
-        .snapshot()
-        .interrupted.find((entry) => entry.key === away);
-      expect(interrupted && f.service.interruptedBySwitch(interrupted)).toBe(
-        true,
-      );
-      f.service.resumeInterrupted();
-      f.service.resumeInterrupted();
-      await vi.waitFor(async () => {
-        const replies = (await published(f.native, 9)).filter(
-          (event) => event.content === "Reply from the winning harness",
+        const interrupted = f.service
+          .snapshot()
+          .interrupted.find((entry) => entry.key === away);
+        expect(interrupted && f.service.interruptedBySwitch(interrupted)).toBe(
+          true,
         );
-        expect(replies).toHaveLength(2);
-        expect(replies[0]?.tags).toContainEqual([
-          "e",
-          ordinary.id,
-          "",
-          "reply",
-        ]);
-        expect(replies[1]?.tags).toContainEqual(["e", request.id, "", "reply"]);
-      });
-      expect(latest.mock.calls[1]?.[0].trigger).toMatchObject({
-        type: "mention",
-        event: { id: request.id },
-        resumed: true,
-      });
-      expect(latest).toHaveBeenCalledTimes(2);
-      expect(f.run).toHaveBeenCalledOnce();
-    });
+        f.service.resumeInterrupted();
+        f.service.resumeInterrupted();
+        await vi.waitFor(async () => {
+          const replies = (await published(f.native, 9)).filter(
+            (event) => event.content === "Reply from the winning harness",
+          );
+          expect(replies).toHaveLength(2);
+          expect(replies[0]?.tags).toContainEqual([
+            "e",
+            ordinary.id,
+            "",
+            "reply",
+          ]);
+          expect(replies[1]?.tags).toContainEqual([
+            "e",
+            request.id,
+            "",
+            "reply",
+          ]);
+        });
+        expect(latest.mock.calls[1]?.[0].trigger).toMatchObject({
+          type: "mention",
+          event: { id: request.id },
+          resumed: true,
+        });
+        expect(latest).toHaveBeenCalledTimes(2);
+        expect(f.run).toHaveBeenCalledOnce();
+      },
+    );
 
     it("keeps a running turn when its home can't publish the new harness", async () => {
       const c = channels("home synced", "example/echo");
