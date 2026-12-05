@@ -7433,7 +7433,7 @@ export class AgentsService extends Service implements Agents {
           "instructions",
         );
       // Its other devices take the type its synced settings name.
-      const published = await this.publishType(
+      const accepted = await this.publishType(
         identity,
         draft ?? this.configAgent(destination, config as object),
         base,
@@ -7443,11 +7443,11 @@ export class AgentsService extends Service implements Agents {
       if (interrupts) {
         this.runners.stopTurns(key);
         await retire();
-        if (published)
+        if (accepted)
           this.typePublication(
             identity,
             type,
-            { settings: published.id },
+            { settings: accepted.id },
             draft,
           );
       }
@@ -7509,9 +7509,8 @@ export class AgentsService extends Service implements Agents {
         "The agent’s instructions changed while changing harnesses.",
       );
   }
-  /** The synced settings head and home community that saving them as `type`'s
-   * publishes against, or undefined when there is nothing to publish; throws
-   * what that save would refuse. */
+  /** The synced settings head and, if it needs a write, the home community
+   * that publishes it. A harness without synced settings returns neither. */
   private typePublication(
     identity: AgentIdentity,
     type: string,
@@ -7528,7 +7527,7 @@ export class AgentsService extends Service implements Agents {
       settingsType(head) === type &&
       (!draft || !changes("settings", draft, draft.config, head))
     )
-      return undefined;
+      return { head };
     const live = this.communityConfigs.get(this.configHome(identity));
     if (!live) throw new Error("Connect to the community to change its type");
     return { head, live };
@@ -7550,6 +7549,7 @@ export class AgentsService extends Service implements Agents {
     );
     if (!publication) return;
     const { head, live } = publication;
+    if (!live) return head;
     const saved = await live.save(destination, destination.config, {
       settings: head?.id ?? null,
     });

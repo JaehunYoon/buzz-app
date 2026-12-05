@@ -7058,46 +7058,67 @@ describe("an agent in several communities", () => {
       warn.mockRestore();
     });
 
-    it("does not take its published harness if settings change during retirement", async () => {
-      const c = channels("home synced", "example/echo");
-      let release!: () => void;
-      const retiring = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const retire = vi.fn(() => retiring);
-      const f = await joined({ retire });
-      await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
-      relayType(f);
-      const store = internals(f.service).configStore;
-      const side = settings(home);
-      const opened = store.state(side).head?.id;
-      if (!opened) throw new Error("Missing reviewed settings");
-      const retyping = f.service.retype(
-        bot,
-        "other/relay",
-        { config: {} },
-        { settings: opened },
-      );
-      const rejected = expect(retyping).rejects.toThrow(
-        "settings changed while changing harnesses",
-      );
-      try {
-        await vi.waitFor(() => expect(retire).toHaveBeenCalled());
-        store.applyRead(side, store.capture(side), {
-          kind: "head",
-          event: settingsFor("example/echo"),
+    it.each([false, true])(
+      "does not take a stale harness if settings change during retirement (already matched: %s)",
+      async (alreadyMatched) => {
+        const c = channels("home synced", "example/echo");
+        let release!: () => void;
+        const retiring = new Promise<void>((resolve) => {
+          release = resolve;
         });
-      } finally {
-        release();
-      }
-      await rejected;
-      expect(c.get(home)?.save).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "other/relay" }),
-        {},
-        { settings: opened },
-      );
-      expect(f.native.setType).not.toHaveBeenCalled();
-    });
+        const retire = vi.fn(() => retiring);
+        const f = await joined({ retire });
+        await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+        relayType(f);
+        const store = internals(f.service).configStore;
+        const side = settings(home);
+        const matching = settingsFor("other/relay");
+        const opened = alreadyMatched
+          ? matching.id
+          : store.state(side).head?.id;
+        const coordinator = c.get(home);
+        if (!opened || !coordinator)
+          throw new Error("Missing reviewed settings");
+        if (alreadyMatched)
+          coordinator.exclusive.mockImplementationOnce(
+            async (_pubkey: string, work: () => Promise<unknown>) => {
+              store.applyRead(side, store.capture(side), {
+                kind: "head",
+                event: matching,
+              });
+              return work();
+            },
+          );
+        const retyping = f.service.retype(
+          bot,
+          "other/relay",
+          { config: {} },
+          { settings: opened },
+        );
+        const rejected = expect(retyping).rejects.toThrow(
+          "settings changed while changing harnesses",
+        );
+        try {
+          await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+          store.applyRead(side, store.capture(side), {
+            kind: "head",
+            event: settingsFor("example/echo"),
+          });
+        } finally {
+          release();
+        }
+        await rejected;
+        if (alreadyMatched) expect(coordinator.save).not.toHaveBeenCalled();
+        else
+          expect(coordinator.save).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "other/relay" }),
+            {},
+            { settings: opened },
+          );
+        expect(f.native.setType).not.toHaveBeenCalled();
+        expect(f.service.find(bot)?.type).toBe("example/echo");
+      },
+    );
 
     const synced = {
       syncedSettings: { schema: {}, withSynced: (config: Config) => config },
