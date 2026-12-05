@@ -282,7 +282,13 @@ test("continues editing through creation and a background save", async ({
 test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
   const paragraph =
     "The survey crew records shoreline changes and access notes at each station. Bring the staff gauge and keep the transect markers in view.";
-  const markdown = `## Survey overview\n\n${`${paragraph}\n\n`.repeat(1_890)}## Field notes`;
+  const overview = `## Survey overview\n\n${`${paragraph}\n\n`.repeat(1_890)}`;
+  const fieldNotes = "\n\n## Field notes";
+  const saveLimit = 256 * 1024;
+  const padding = "x".repeat(
+    saveLimit - 12 - overview.length - fieldNotes.length,
+  );
+  const markdown = overview + padding + fieldNotes;
   await page.goto("/tests/fixtures/bundled-docs.html");
   const docLink = page.getByRole("link", {
     name: "Connected docs plan",
@@ -305,13 +311,16 @@ test("edits and saves a near-limit doc in formatted text", async ({ page }) => {
 
   await pageAction(page, article, "Markdown source");
   const source = article.getByRole("textbox", { name: "Markdown" });
-  const oversizedMarkdown = `${markdown}
-
-${"x".repeat(16_384)}`;
-  await source.fill(oversizedMarkdown);
-  await expect(source).toHaveValue(oversizedMarkdown);
+  const oversizedText = "x".repeat(saveLimit - markdown.length + 1);
+  await source.focus();
+  await source.evaluate((input) => {
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+  await page.keyboard.insertText(oversizedText);
+  await expect(source).toHaveValue(markdown + oversizedText);
   await expect(article.getByRole("status")).toHaveText("Save paused");
-  await source.fill(markdown);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(source).toHaveValue(markdown);
   await pageAction(page, article, "Formatted text");
 
   await firstHeading.click();
@@ -323,7 +332,6 @@ ${"x".repeat(16_384)}`;
     selection.removeAllRanges();
     selection.addRange(range);
   });
-  const oversizedText = "x".repeat(16_384);
   await page.keyboard.insertText(oversizedText);
   await expect(article.getByRole("status")).toHaveText("Save paused");
   await expect(editor.getByRole("heading").first()).toHaveText(
