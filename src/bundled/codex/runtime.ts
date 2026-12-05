@@ -251,6 +251,7 @@ type VoiceContinuation = {
   requests: TextRequest[];
   leaving?: true;
   typedOnly?: true;
+  cancelTerminals?: () => Promise<void>;
 };
 /** `at` is when the binding last took in a message or ended a turn; bindings
  * saved before it existed have none. `tools` is the `addedKey` of the
@@ -1035,16 +1036,20 @@ export class CodexRuntime {
     if (action === "interrupt") {
       if (this.controls.interrupt(control)) return;
       const community = key === scopedKey("community", "");
-      for (const request of entry.waiting)
-        if (
-          request.voiceContinuation?.key === key ||
-          (community && request.settings.scope === "community")
-        ) {
+      const handoffs = new Set<VoiceContinuation>();
+      for (const request of entry.waiting) {
+        const handoff = request.voiceContinuation;
+        if (handoff?.key === key) handoffs.add(handoff);
+        else if (community && request.settings.scope === "community") {
           request.current = () => false;
           request.answered(true);
         }
+      }
       const active = entry.lanes.get(key)?.active;
-      if (active) await this.interrupt(entry, key, active.reply);
+      await Promise.all([
+        ...Array.from(handoffs, (handoff) => this.cancelVoiceWork(handoff)),
+        active && this.interrupt(entry, key, active.reply),
+      ]);
       return;
     }
     if (this.sessionState(agent, place) !== "idle")
@@ -2493,8 +2498,7 @@ export class CodexRuntime {
         signal.throwIfAborted();
         const sections = this.showSections(agent.key, entry, key, loaded);
         // The native turn can start a shell before its start notice reaches Buzz.
-        const captureTerminals = () =>
-          this.terminalIds(rpc, threadId).catch(() => undefined);
+        const captureTerminals = () => this.terminalIds(rpc, threadId);
         let earlierTerminals = inOrigin ? captureTerminals() : undefined;
         await earlierTerminals;
         signal.throwIfAborted();
@@ -2555,8 +2559,13 @@ export class CodexRuntime {
               inOrigin &&
               method === "turn/completed" &&
               p.turn?.status === "completed"
-            )
-              earlierTerminals = captureTerminals();
+            ) {
+              earlierTerminals = captureTerminals().catch((error) => {
+                if (!signal.aborted) lane.voice?.end(new Error(message(error)));
+                throw error;
+              });
+              void earlierTerminals.catch(() => {});
+            }
           }
           const active = lane.active;
           if (
@@ -3533,13 +3542,8 @@ export class CodexRuntime {
     canStopWaiting = request.settings.scope === "community",
     forVoice = false,
   ): Promise<void> {
-    if (!forVoice && request.voiceContinuation) {
-      for (const pending of request.voiceContinuation.requests) {
-        pending.current = () => false;
-        pending.answered(true);
-      }
-      return Promise.resolve();
-    }
+    if (!forVoice && request.voiceContinuation)
+      return this.cancelVoiceWork(request.voiceContinuation);
     if (!forVoice && entry.waiting.has(request)) {
       if (!canStopWaiting)
         return Promise.reject(
@@ -3628,6 +3632,15 @@ export class CodexRuntime {
     }
   }
 
+  private async cancelVoiceWork(continuation: VoiceContinuation) {
+    for (const pending of continuation.requests) {
+      if (pending.voiceContinuation !== continuation) continue;
+      pending.current = () => false;
+      pending.answered(true);
+    }
+    await continuation.cancelTerminals?.();
+  }
+
   private currentVoiceRequests(continuation: VoiceContinuation) {
     const { entry } = continuation;
     continuation.requests = continuation.requests.filter((pending) => {
@@ -3664,7 +3677,7 @@ export class CodexRuntime {
     rpc: AppServer,
     threadId: string,
     turnId: string,
-    existing?: Promise<Set<string> | undefined>,
+    existing?: Promise<Set<string>>,
   ) {
     // This turn cannot use the seat's signal: closing media aborts it.
     const followed = follow(rpc, undefined, {
@@ -3688,8 +3701,9 @@ export class CodexRuntime {
     rpc: AppServer,
     threadId: string,
     turn?: { id: string; completed: Promise<string> },
-    existing?: Promise<Set<string> | undefined>,
+    existing?: Promise<Set<string>>,
     stopping?: Promise<void>,
+    shouldClean?: () => boolean,
   ) {
     try {
       if (turn) {
@@ -3701,7 +3715,8 @@ export class CodexRuntime {
           INTERRUPTED_TURN_COMPLETION_MS,
         );
       }
-      await this.terminals(rpc, threadId, STOP_LINGER_MS, existing);
+      if (shouldClean?.() !== false)
+        await this.terminals(rpc, threadId, STOP_LINGER_MS, existing);
     } catch {
       await rpc.close();
     }
@@ -4236,6 +4251,41 @@ export class CodexRuntime {
     return ids;
   }
 
+  private async terminateProcesses(
+    rpc: AppServer,
+    threadId: string,
+    ids: Iterable<string>,
+  ) {
+    await Promise.all(
+      [...ids].map((processId) =>
+        rpc.request("thread/backgroundTerminals/terminate", {
+          threadId,
+          processId,
+        }),
+      ),
+    );
+  }
+
+  private async cancelHandoffTerminals(
+    rpc: AppServer,
+    threadId: string,
+    ids: Set<string> | undefined,
+  ) {
+    try {
+      if (!ids)
+        throw new Error("Codex could not identify the interrupted shells");
+      const running = await this.terminalIds(rpc, threadId);
+      await this.terminateProcesses(
+        rpc,
+        threadId,
+        [...ids].filter((id) => running.has(id)),
+      );
+    } catch (error) {
+      await rpc.close("background terminal cleanup");
+      throw error;
+    }
+  }
+
   /** Stops the thread's shells. `linger` keeps looking that long: a command
    * a stopped turn was waiting on becomes a background terminal only just
    * after the turn ends. */
@@ -4243,13 +4293,11 @@ export class CodexRuntime {
     rpc: AppServer,
     threadId: string,
     linger = 0,
-    existing?: Promise<Set<string> | undefined>,
+    existing?: Promise<Set<string>>,
   ) {
-    // If the shared thread's baseline is unknown, leave its shells alone.
-    const preserve = await existing;
-    if (existing && !preserve) return;
     // Interrupt acknowledges the turn, not the death of separately grouped shells.
     try {
+      const preserve = await existing;
       if (!preserve)
         await rpc.request("thread/backgroundTerminals/clean", { threadId });
       const until = Date.now() + linger;
@@ -4264,15 +4312,12 @@ export class CodexRuntime {
           limit: 100,
           cursor,
         });
-        await Promise.all(
+        await this.terminateProcesses(
+          rpc,
+          threadId,
           page.data
             .filter(({ processId }) => !preserve?.has(processId))
-            .map(({ processId }) =>
-              rpc.request("thread/backgroundTerminals/terminate", {
-                threadId,
-                processId,
-              }),
-            ),
+            .map(({ processId }) => processId),
         );
         cursor = page.nextCursor;
         if (cursor) continue;
@@ -4795,7 +4840,7 @@ export class CodexRuntime {
     entry: Entry,
     next?: Next,
     continuation?: VoiceContinuation,
-    earlierTerminals?: Promise<Set<string> | undefined>,
+    earlierTerminals?: Promise<Set<string>>,
   ) {
     const { adopted } = request;
     const requests = continuation?.requests ?? [request];
@@ -5247,15 +5292,28 @@ export class CodexRuntime {
           (taken): taken is TextRequest =>
             !!taken.event && !taken.unaddressed && taken.finalDelivery !== true,
         );
-        if (active.voiceHandoff && pending.length) {
+        const handoffs = active.voiceHandoff;
+        // Capture the interrupted task's shells before a new turn can start.
+        const preserved =
+          handoffs && pending.length
+            ? await this.terminalIds(rpc, threadId).catch(() => undefined)
+            : undefined;
+        if (handoffs && active.voiceHandoff === handoffs && pending.length) {
+          let cleanup: Promise<void> | undefined;
           const handoff = {
             entry,
             key,
             threadId,
             requests: pending,
+            cancelTerminals: () =>
+              (cleanup ??= this.cancelHandoffTerminals(
+                rpc,
+                threadId,
+                preserved,
+              )),
             ...(continuation?.typedOnly && { typedOnly: true as const }),
           };
-          active.voiceHandoff.push(handoff);
+          handoffs.push(handoff);
           for (const taken of pending) {
             taken.voiceContinuation = handoff;
             entry.waiting.add(taken);
@@ -5291,14 +5349,6 @@ export class CodexRuntime {
       const speechHandoff = active.resumeSpeechInText;
       const speechEvent = request.event;
       const threadToResume = active.threadId;
-      const resumeSpeech =
-        speechHandoff &&
-        threadToResume &&
-        !active.stopped &&
-        !entry.abort.signal.aborted &&
-        (!active.finished || active.terminalStatus === "interrupted");
-      if (!resumeSpeech && !(active.adopted && active.stopped))
-        for (const taken of active.requests) taken.failActivity(message(error));
       const ended = active.finished;
       const drainingWake = waitForNative && signal.aborted;
       const drainingSpeech = earlierTerminals && signal.aborted;
@@ -5309,7 +5359,7 @@ export class CodexRuntime {
       // its turn rather than ending the process.
       if (
         signal.aborted &&
-        (!ended || drainingWake) &&
+        (!ended || drainingWake || drainingSpeech) &&
         active.threadId &&
         active.turnId
       ) {
@@ -5327,6 +5377,7 @@ export class CodexRuntime {
               : { id: turnId, completed: followed.completed },
             earlierTerminals,
             active.stopping,
+            () => active.terminalStatus !== "completed",
           );
         } else if (drainingWake) {
           await this.drainInterruptedTurn(
@@ -5353,7 +5404,17 @@ export class CodexRuntime {
       if (active.adopted && active.stopped) {
         for (const taken of active.requests) taken.answered(true);
         this.status(agent.key, key, "Stopped", notice);
-      } else if (resumeSpeech && active.resumeSpeechInText === speechHandoff) {
+      } else if (speechHandoff && active.terminalStatus === "completed") {
+        for (const taken of active.requests) taken.answered();
+        this.status(agent.key, key, "Idle", notice);
+      } else if (
+        speechHandoff &&
+        threadToResume &&
+        active.resumeSpeechInText === speechHandoff &&
+        !entry.abort.signal.aborted &&
+        (active.terminalStatus === undefined ||
+          active.terminalStatus === "interrupted")
+      ) {
         const { adopted: _adopted, ...rest } = request;
         const resumed: TextRequest | undefined = speechEvent && {
           ...rest,
@@ -5382,6 +5443,8 @@ export class CodexRuntime {
           speechHandoff.push(handoff);
           continuing = true;
         }
+      } else {
+        for (const taken of active.requests) taken.failActivity(message(error));
       }
       const why = explain?.();
       if (!signal.aborted) {

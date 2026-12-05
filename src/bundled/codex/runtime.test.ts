@@ -15474,6 +15474,43 @@ it("keeps interrupted text work when leaving during Huddle continuation setup", 
   }
 });
 
+it("stops the interrupted text shell when Stop cancels its queued Huddle handoff", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture([{ processId: "typed-shell" }]);
+  const d = f.delivery("finish my work");
+  const { agent, config } = scoped(d, "channel");
+  f.soloChannels.add("channel");
+  const preparing = deferred<void>();
+  const proceed = deferred<void>();
+  try {
+    await f.runtime.run({ ...d, config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    f.core.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+      preparing.resolve();
+      await proceed.promise;
+      return null;
+    });
+    const connection = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+      resumeOnClose: () => true,
+    });
+    await preparing.promise;
+    await f.runtime.session(agent, { channelId: "channel" }, "interrupt");
+    expect(
+      f.sent.find(
+        (wire) => wire.method === "thread/backgroundTerminals/terminate",
+      )?.params,
+    ).toEqual({ threadId: "thread-1", processId: "typed-shell" });
+    proceed.resolve();
+    await connection.close();
+    expect(f.starts()).toHaveLength(1);
+  } finally {
+    proceed.resolve();
+    await f.runtime.dispose();
+  }
+});
+
 it.each([
   { solo: true, interruptedFirst: false },
   { solo: true, interruptedFirst: true },
@@ -15688,6 +15725,103 @@ it.each([true, false])(
   },
 );
 
+it("refuses a parent-bound voice seat when it cannot establish which shells to preserve", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("spoken work");
+  f.failing.add("thread/backgroundTerminals/list");
+  try {
+    await expect(
+      join(f, d, {
+        conversation: { channelId: "channel" },
+        resumeOnClose: () => true,
+      }),
+    ).rejects.toThrow();
+    expect(openVoice).not.toHaveBeenCalled();
+  } finally {
+    await f.runtime.dispose();
+  }
+});
+
+it("retires a parent-bound voice seat when its terminal baseline refresh fails", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("spoken work");
+  const ended = vi.fn();
+  const connection = await join(f, d, {
+    conversation: { channelId: "channel" },
+    resumeOnClose: () => true,
+    ended,
+  });
+  try {
+    f.emit({
+      method: "turn/started",
+      params: { threadId: "thread-1", turn: { id: "speech-1" } },
+    });
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
+    );
+    f.failing.add("thread/backgroundTerminals/list");
+    f.emit({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "speech-1", status: "completed" },
+      },
+    });
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+  } finally {
+    await connection.close();
+    await f.runtime.dispose();
+  }
+});
+
+it("does not resume a spoken turn that completes during hangup", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("spoken work");
+  const { config } = scoped(d, "channel");
+  f.soloChannels.add("channel");
+  f.delayedInterruptCompletions.add("speech-1");
+  const abort = new AbortController();
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel" },
+    signal: abort.signal,
+    resumeOnClose: () => true,
+  });
+  try {
+    f.emit({
+      method: "turn/started",
+      params: { threadId: "thread-1", turn: { id: "speech-1" } },
+    });
+    await vi.waitFor(() =>
+      expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
+    );
+    abort.abort();
+    await vi.waitFor(() =>
+      expect(f.sent.some((wire) => wire.method === "turn/interrupt")).toBe(
+        true,
+      ),
+    );
+    f.emit({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "speech-1", status: "completed" },
+      },
+    });
+    await connection.close();
+    await f.runtime.run({ ...d, config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(inputText(f.starts()[0])).not.toContain("preceding spoken request");
+    await f.complete(0);
+  } finally {
+    abort.abort();
+    await f.runtime.dispose();
+  }
+});
+
 it.each(["thread", "channel", "community"] as const)(
   "supplies the parent Solo Canvas to a %s-scoped voice seat",
   async (sessionScope) => {
@@ -15753,51 +15887,64 @@ it("restores a cleared Solo Canvas after typed work in a community Huddle", asyn
   }
 });
 
-it("preserves an earlier typed terminal when interrupted speech resumes after hangup", async () => {
-  vi.stubGlobal("RTCPeerConnection", class {});
-  const terminals = [{ processId: "typed-server" }];
-  const f = fixture(terminals);
-  const write = f.process.write;
-  f.process.write = async (data) => {
-    const wire: Wire = JSON.parse(data);
-    if (wire.method === "thread/backgroundTerminals/terminate") {
-      const { processId } = wire.params as { processId: string };
-      const index = terminals.findIndex(
-        (terminal) => terminal.processId === processId,
-      );
-      if (index >= 0) terminals.splice(index, 1);
-    }
-    return write(data);
-  };
-  f.soloChannels.add("channel");
-  const d = f.delivery("spoken work");
-  const { config } = scoped(d, "channel");
-  const signal = new AbortController();
-  const connection = await join(f, d, {
-    config,
-    conversation: { channelId: "channel" },
-    signal: signal.signal,
-    resumeOnClose: () => true,
-  });
-  try {
-    terminals.push({ processId: "spoken-process" });
-    f.emit({
-      method: "turn/started",
-      params: { threadId: "thread-1", turn: { id: "speech-1" } },
+it.each([false, true])(
+  "cleans spoken terminals and preserves earlier typed work on hangup (already interrupted: %s)",
+  async (interruptedFirst) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const terminals = [{ processId: "typed-server" }];
+    const f = fixture(terminals);
+    const write = f.process.write;
+    f.process.write = async (data) => {
+      const wire: Wire = JSON.parse(data);
+      if (wire.method === "thread/backgroundTerminals/terminate") {
+        const { processId } = wire.params as { processId: string };
+        const index = terminals.findIndex(
+          (terminal) => terminal.processId === processId,
+        );
+        if (index >= 0) terminals.splice(index, 1);
+      }
+      return write(data);
+    };
+    f.soloChannels.add("channel");
+    const d = f.delivery("spoken work");
+    const { config } = scoped(d, "channel");
+    const signal = new AbortController();
+    const connection = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+      signal: signal.signal,
+      resumeOnClose: () => true,
     });
-    await vi.waitFor(() =>
-      expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
-    );
-    signal.abort();
-    await connection.close();
-    expect(terminals).toEqual([{ processId: "typed-server" }]);
-    expect(
-      f.sent.some((wire) => wire.method === "thread/backgroundTerminals/clean"),
-    ).toBe(false);
-    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    await f.complete(0);
-  } finally {
-    signal.abort();
-    await f.runtime.dispose();
-  }
-});
+    try {
+      terminals.push({ processId: "spoken-process" });
+      f.emit({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "speech-1" } },
+      });
+      await vi.waitFor(() =>
+        expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
+      );
+      if (interruptedFirst)
+        f.emit({
+          method: "turn/completed",
+          params: {
+            threadId: "thread-1",
+            turn: { id: "speech-1", status: "interrupted" },
+          },
+        });
+      signal.abort();
+      await connection.close();
+      expect(terminals).toEqual([{ processId: "typed-server" }]);
+      expect(
+        f.sent.some(
+          (wire) => wire.method === "thread/backgroundTerminals/clean",
+        ),
+      ).toBe(false);
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      await f.complete(0);
+    } finally {
+      signal.abort();
+      await f.runtime.dispose();
+    }
+  },
+);
