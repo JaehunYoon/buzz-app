@@ -271,8 +271,8 @@ export const timerOccurrence = (
 
 /** Whether a timer occurrence may still run: its timer is on, of the same
  * schedule generation, under attention that is on. With attention off, as
- * while plugins start, it waits (`off`) rather than being voided. A state saved before
- * generations, at the same `armed_at`, is the same one. */
+ * while plugins start, it waits (`off`) rather than being voided. A state
+ * without a generation can only match a legacy occurrence at its armed time. */
 export function fenceTimer(
   occurrence: TimerOccurrence,
   agent: Readonly<{
@@ -302,9 +302,9 @@ export function fenceTimer(
   const state = agent.timers?.[occurrence.slug];
   if (!settled && state?.cancellationId !== occurrence.cancellationId)
     return { current: false, reason: "suppressed" };
-  const same = state?.generation
-    ? state.generation === occurrence.generation
-    : (state?.armedAt ?? timer.armed_at) === occurrence.armedAt;
+  const generation =
+    state?.generation ?? `legacy-${state?.armedAt ?? timer.armed_at}`;
+  const same = generation === occurrence.generation;
   return same
     ? {
         current: true,

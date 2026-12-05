@@ -110,13 +110,18 @@ export class SessionControls {
             ? {
                 ok: false,
                 error: "Session work interrupted",
-                ...(stopped ? { stopped: true } : {}),
+                ...(stopped ||
+                handoff.signal.reason instanceof SessionWorkInterrupted
+                  ? { stopped: true }
+                  : {}),
               }
             : { ok: true },
         (error: unknown): TurnResult & { stopped?: true } => ({
           ok: false,
           error: error instanceof Error ? error.message : String(error),
-          ...(stopped ? { stopped: true } : {}),
+          ...(stopped || handoff.signal.reason instanceof SessionWorkInterrupted
+            ? { stopped: true }
+            : {}),
         }),
       ),
     );

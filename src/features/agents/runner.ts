@@ -527,6 +527,7 @@ type Runner = {
   readonly parked: Set<string>;
   readonly reserving: Set<string>;
   readonly wakeBackoff: Set<string>;
+  readonly checkpointBlocked: Set<string>;
   readonly retriedWakeSetup: Set<string>;
   readonly wakeRecovery: Map<string, number>;
   readonly cancelling: Set<string>;
@@ -1973,6 +1974,7 @@ export class AgentRunners {
       parked: new Set(),
       reserving: new Set(),
       wakeBackoff: new Set(),
+      checkpointBlocked: new Set(),
       retriedWakeSetup: new Set(),
       wakeRecovery: new Map(),
       cancelling: new Set(),
@@ -3815,7 +3817,7 @@ export class AgentRunners {
   // so one whose runs outlast its interval cannot hold back the others.
   private dueTimer(
     agent: Agent,
-    idle: (interest: string) => boolean,
+    idle: (interest: string, slug: string) => boolean,
   ): Reservation | undefined {
     // Off, timers keep their saved state; one overdue runs once when back on.
     if (!agent.attentionEnabled) return undefined;
@@ -3851,7 +3853,7 @@ export class AgentRunners {
       )
         continue;
       // Its Interest's lane is busy: it goes once that lane is free.
-      if (!idle(timer.interest_id)) continue;
+      if (!idle(timer.interest_id, object.slug)) continue;
       if (!next || state.nextDue < next.state.nextDue)
         next = { slug: object.slug, timer, state };
     }
@@ -4082,26 +4084,16 @@ export class AgentRunners {
         this.reconcileDispatch(runner, current, entry)
       )
         continue;
-      if (state === "prepared") {
-        const completed = await wakes.coveringTimerCheckpoint(entry.record);
-        if (completed) {
-          this.restoreTimerProgress(
-            current,
-            completed.occurrence,
-            completed.reservationId,
-            false,
-          );
-          await wakes.refreshOccurrence(runner.key, entry.id);
-          const saved = wakes.entry(runner.key, entry.id);
-          if (saved && stateOf(saved) === "prepared")
-            await this.cancelSavedWake(
-              runner,
-              entry.id,
-              "superseded reservation",
-            );
-          continue;
-        }
-      }
+      if (
+        state === "prepared" &&
+        (await this.checkTimerCheckpoint(
+          runner,
+          current,
+          entry.id,
+          entry.record,
+        ))
+      )
+        continue;
       if (state === "dispatching" || state === "accepted")
         await this.recoverWakeNotice(runner, entry);
       else if (
@@ -4111,6 +4103,39 @@ export class AgentRunners {
         this.redispatch(runner, current, entry);
     }
     this.host.interrupted.changed();
+  }
+  private async checkTimerCheckpoint(
+    runner: Runner,
+    agent: Agent,
+    id: string,
+    record: WakeRecord,
+  ) {
+    const { wakes } = this.host;
+    let completed: Awaited<ReturnType<WakeLedger["coveringTimerCheckpoint"]>>;
+    try {
+      completed = await wakes.coveringTimerCheckpoint(record);
+    } catch (error) {
+      console.warn(
+        `Agent ${agent.name}'s timer checkpoint could not be read`,
+        error,
+      );
+      runner.checkpointBlocked.add(id);
+      this.retryWakeLater(runner, id);
+      return true;
+    }
+    runner.checkpointBlocked.delete(id);
+    if (!completed) return false;
+    this.restoreTimerProgress(
+      agent,
+      completed.occurrence,
+      completed.reservationId,
+      false,
+    );
+    await wakes.refreshOccurrence(runner.key, id);
+    const saved = wakes.entry(runner.key, id);
+    if (saved && stateOf(saved) === "prepared")
+      await this.cancelSavedWake(runner, id, "superseded reservation");
+    return true;
   }
   private reconcileDispatch(runner: Runner, agent: Agent, entry: WakeEntry) {
     const { record, claim } = entry;
@@ -4729,8 +4754,20 @@ export class AgentRunners {
           if (runner.wakeBackoff.has(id)) continue;
           runner.parked.delete(id);
           const entry = this.host.wakes.entry(runner.key, id);
-          if (!entry || this.inflight.has(id)) continue;
+          if (!entry || this.inflight.has(id)) {
+            runner.checkpointBlocked.delete(id);
+            continue;
+          }
           const state = stateOf(entry);
+          if (runner.checkpointBlocked.has(id)) {
+            if (
+              state === "prepared" &&
+              entry.record &&
+              (await this.checkTimerCheckpoint(runner, agent, id, entry.record))
+            )
+              continue;
+            runner.checkpointBlocked.delete(id);
+          }
           if (state === "prepared") this.redispatch(runner, agent, entry);
           else if (
             state === "dispatching" &&
@@ -4828,6 +4865,7 @@ export class AgentRunners {
     }
     if (!runner.wakesRead) return undefined;
     const parkedInterests = new Set<string>();
+    const blockedTimers = new Set<string>();
     for (const id of runner.parked) {
       const entry = this.host.wakes.entry(agent.key, id);
       const record = entry?.record;
@@ -4840,12 +4878,20 @@ export class AgentRunners {
       )
         continue;
       const timer = agent.attention[record.timer.slug]?.value;
-      if (timer?.type === "timer") parkedInterests.add(timer.interest_id);
+      if (runner.checkpointBlocked.has(id)) {
+        const fence = fenceTimer(record.timer, {
+          ...agent,
+          timers: this.host.timers(agent.key),
+        });
+        if (fence.current) blockedTimers.add(record.timer.slug);
+      } else if (timer?.type === "timer")
+        parkedInterests.add(timer.interest_id);
     }
     // A due timer, of an Interest with nothing running or waiting.
     const reserve = this.dueTimer(
       agent,
-      (interest) =>
+      (interest, slug) =>
+        !blockedTimers.has(slug) &&
         !waitingInterests.has(interest) &&
         !runner.reserving.has(interest) &&
         !runner.busy.has(`interest/${interest}`) &&
@@ -4989,7 +5035,11 @@ export class AgentRunners {
     this.showWork(runner, job, anchor);
     const handoff = this.handoff(runner, agent, job, lifetime);
     // Whether the harness marks the handoff and its receipt itself.
-    let receipts = !!type.wakeReceipts;
+    const runOnce = type.runOnce?.bind(type);
+    const runsAlone = !addressed(job.trigger) && !anchor && !!runOnce;
+    const receipts = runsAlone
+      ? !!type.standaloneWakeReceipts
+      : !!type.wakeReceipts;
     const handle = this.handleFor(runner, agent, true, job.work);
     const destination = !addressed(job.trigger) ? anchor : undefined;
     const working = this.working(
@@ -5083,7 +5133,6 @@ export class AgentRunners {
       const owned = await pickFor(job.trigger, agent, type);
       // A watch or timer run as a standalone turn keeps its own picks: the
       // harness starts it on its default, so no route chooses for it.
-      const runsAlone = !addressed(trigger) && !anchor && !!type.runOnce;
       const choose = runsAlone
         ? undefined
         : await this.host.route?.(
@@ -5320,7 +5369,6 @@ export class AgentRunners {
           (!destination ||
             this.host.member(agent, wakeAnchor(destination)) === true),
       });
-      const runOnce = type.runOnce?.bind(type);
       if (addressed(trigger)) {
         if ((job.occurrence || job.guardedWake) && !delivery.current()) return;
         return invoke(
@@ -5365,7 +5413,6 @@ export class AgentRunners {
         );
       }
       if (!runOnce) return invoke(delivery, "");
-      receipts = !!type.standaloneWakeReceipts;
       // A watch or timer is a standalone turn; this lane is held until it ends.
       delivery.workingUntil(
         wake(

@@ -32391,18 +32391,18 @@ describe("saved timer occurrences", () => {
 
   beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
 
-  it.each(["refused", "unknown"] as const)(
+  it.each(["refused", "unknown", "standalone receipts only"] as const)(
     "settles a saved standalone timer from its submission evidence (%s)",
     async (mode) => {
       let attempts = 0;
       const f = await setup({
         identities: [echo],
-        wakeReceipts: true,
+        wakeReceipts: mode === "standalone receipts only" ? undefined : true,
         standaloneWakeReceipts: true,
         runOnce: async ({ delivery, prompt }) => {
           const input = await prompt();
           if (!input) throw new Error("Expected a claimed prompt");
-          if (++attempts === 1) {
+          if (++attempts === 1 && mode !== "standalone receipts only") {
             if (mode === "refused") delivery.dropWake?.("refused");
             return { ok: true };
           }
@@ -32414,6 +32414,13 @@ describe("saved timer occurrences", () => {
         attention: { "watch/tick": timer({ max_occurrences: 1 }) },
       });
       await vi.advanceTimersByTimeAsync(60_000);
+      if (mode === "standalone receipts only") {
+        expect(attempts).toBe(1);
+        expect(f.service.interruptedWakes(bot)).toEqual([]);
+        await expect(states(f.storage)).resolves.toEqual(["completed"]);
+        await f.ctx.fiber.dispose();
+        return;
+      }
       const [entry] = f.service.interruptedWakes(bot);
       expect(entry?.uncertain).toBe(mode === "unknown" ? true : undefined);
       await expect(states(f.storage)).resolves.toEqual(["interrupted"]);
@@ -32602,6 +32609,79 @@ describe("saved timer occurrences", () => {
     } finally {
       resumed.resolve(true);
       await first.ctx.fiber.dispose();
+    }
+  });
+
+  it("allows a legacy restart with the same armed time to use its reset budget", async () => {
+    const files = sharedFiles();
+    const first = await armed(files.open());
+    await vi.advanceTimersByTimeAsync(60_000);
+    await compactedTimers(first.storage);
+    const disk = files.open();
+    const key = `buzz.agent.v1:${bot}`;
+    const saved = JSON.parse(disk.get(key) ?? "{}");
+    expect(saved.timers["watch/tick"].used).toBe(1);
+    saved.timers["watch/tick"] = { armedAt: 1_000, nextDue: 1_060, used: 0 };
+    await first.ctx.fiber.dispose();
+    await disk.set(key, JSON.stringify(saved));
+    const next = await setup({ storage: disk, identities: [echo] });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(next.run).toHaveBeenCalledOnce();
+      expect(next.service.find(bot)?.timers["watch/tick"]?.used).toBe(1);
+    } finally {
+      await next.ctx.fiber.dispose();
+    }
+  });
+
+  it("recovers healthy timers while a prepared timer's checkpoint cannot be read", async () => {
+    const files = sharedFiles();
+    const disk = files.open();
+    let checkpoint: string | undefined;
+    const blocked = runnerGate();
+    const first = await armed(
+      {
+        ...disk,
+        read(key) {
+          if (key.includes(":timer-")) checkpoint = key;
+          return disk.read(key);
+        },
+      },
+      receipted(blocked.promise, []),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(checkpoint).toBeDefined();
+    await expect(states(first.storage)).resolves.toEqual(["prepared"]);
+    await first.service.save(bot, {
+      attention: {
+        "watch/healthy": timer({ armed_at: 1_060, prompt: "healthy" }),
+      },
+    });
+    await first.ctx.fiber.dispose();
+    blocked.resolve();
+    let readable = false;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sent: string[] = [];
+    const next = await setup({
+      storage: {
+        ...disk,
+        async read(key) {
+          if (!readable && key === checkpoint) throw new Error("Read failed");
+          return disk.read(key);
+        },
+      },
+      identities: [echo],
+      answer: receipted(Promise.resolve(), sent),
+      wakeReceipts: true,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sent).toEqual(["healthy"]);
+      readable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent).toEqual(["healthy", "check in"]);
+    } finally {
+      await next.ctx.fiber.dispose();
     }
   });
 
@@ -33829,21 +33909,28 @@ describe("saved timer occurrences", () => {
     },
   );
 
-  it.each(["clean", "failed", "admission", "cancellation save fails"] as const)(
+  it.each([
+    "clean",
+    "failed",
+    "admission",
+    "session-wide admission",
+    "cancellation save fails",
+  ] as const)(
     "does not replay a manually retried channel timer stopped before handoff (%s)",
     async (mode) => {
       const { store, when } = gated();
       const stopped = runnerGate();
       const admitted = vi.fn(async () => {});
       const controls = new SessionControls(() => {});
-      if (mode === "admission")
+      const admission =
+        mode === "admission" || mode === "session-wide admission";
+      if (admission)
         void controls.deliver("community", () => stopped.promise, true).done;
       const sent = vi.fn();
       let attempts = 0;
       const f = await armed(store, async (delivery) => {
         if (++attempts === 2) {
-          if (mode === "admission")
-            return controls.admit("community", delivery, admitted);
+          if (admission) return controls.admit("community", delivery, admitted);
           delivery.interruptible?.(async () => stopped.resolve());
           delivery.workingUntil(
             stopped.promise.then(() =>
@@ -33876,8 +33963,9 @@ describe("saved timer occurrences", () => {
             if (key.endsWith(".claim")) throw new Error("Disk unavailable");
           });
         }
-        await f.activity.reader.interrupt?.(work);
-        if (mode === "admission") stopped.resolve();
+        if (mode === "session-wide admission") controls.interrupt("community");
+        else await f.activity.reader.interrupt?.(work);
+        if (admission) stopped.resolve();
         await vi.advanceTimersByTimeAsync(10_000);
         expect(sent).not.toHaveBeenCalled();
         when(undefined);

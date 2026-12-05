@@ -939,7 +939,7 @@ describe("a session without hooks", () => {
       if (cancellation === "Stop") session.interrupt();
       else current = false;
       await vi.advanceTimersByTimeAsync(100);
-      await sent;
+      expect(await sent).toMatchObject({ undelivered: true });
       expect(harness.sent("session/prompt")).toHaveLength(1);
       expect(delivered).not.toHaveBeenCalled();
       expect(refused).toHaveBeenCalledOnce();

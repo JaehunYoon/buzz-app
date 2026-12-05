@@ -743,7 +743,15 @@ export class AcpSession {
             current,
           );
           if (result === HELD_PROMPT_CANCELLED) {
-            if (this.confirmPrompt === confirm) refused?.();
+            if (this.confirmPrompt === confirm) {
+              refused?.();
+              if (waiter)
+                this.discard(waiter, {
+                  ok: true,
+                  undelivered: true,
+                  ...(this.stopped ? { stopped: true } : {}),
+                });
+            }
             this.cancelEnded();
             continue;
           }
