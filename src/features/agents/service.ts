@@ -3135,7 +3135,11 @@ export class AgentsService extends Service implements Agents {
           if (!identity.deleted) this.followRecommendedHarness(identity);
       },
       watchReadFailuresChanged: () => queueMicrotask(() => this.notify()),
-      transitionChanged: () => this.notify(),
+      transitionChanged: (pubkey) => {
+        const identity = this.liveMember(pubkey);
+        if (identity) this.followType(identity);
+        this.notify();
+      },
       ready: (key) => this.ready(key),
       reloading: (key) => this.reloading(key),
       settle: async (agent, signal, gateway) => {
