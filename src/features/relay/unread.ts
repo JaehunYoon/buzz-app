@@ -3265,10 +3265,11 @@ export function createUnread({
       if (closed || !allowed(channelId) || !/^[0-9a-f]{64}$/i.test(rootId))
         throw new Error("Thread unavailable");
       signal.throwIfAborted();
+      const valid = channelIntentValid(channelId);
       if (!follows.setIfAbsent)
         throw new Error("Safe thread follow updates are unavailable");
       const key = conversationKey(channelId, rootId.toLowerCase());
-      const isCurrent = () => !signal.aborted && !closed && allowed(channelId);
+      const isCurrent = () => !signal.aborted && valid();
       const changed = await follows.setIfAbsent(key, false, isCurrent);
       if (!changed) return false;
       saved = undefined;

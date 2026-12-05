@@ -209,6 +209,17 @@ it("merges slots by greater `at`, unfollow winning ties", () => {
   );
 });
 
+it("keeps conditional Unfollow rank low while reserving the current clock", () => {
+  const state = recovered(head(100, {}));
+  const next = tap(state, SLOT, K, false, 300, "explicit", undefined, 0);
+
+  expect(next.edits[K]).toMatchObject({
+    origin: "explicit",
+    r: 300,
+    entry: { follow: false, at: 0 },
+  });
+});
+
 it("a future-dated head that pushes the reservation past the host window fails visibly, never clamped", () => {
   const now = 1_000;
   let w = recovered(head(now + 100, { [K]: { follow: true, at: now + 100 } }));

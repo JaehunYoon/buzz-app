@@ -239,6 +239,42 @@ it("adds a missing choice without changing other keys and survives reopen", asyn
   expect(reader.read().get(other)).toBe(true);
 });
 
+it("keeps a Follow published after another device's snapshot", async () => {
+  const r = relay();
+  const aClock = { now: 1000 };
+  const bClock = { now: 2000 };
+  const aDisk = memoryStorage();
+  const bDisk = memoryStorage();
+  const a = setup(r, aClock, { storage: aDisk.storage });
+  const b = setup(r, bClock, { storage: bDisk.storage });
+
+  try {
+    await a.refresh();
+    await b.refresh();
+    expect(a.read().get(K)).toBeUndefined();
+
+    await b.set(K, true);
+    await b.flush();
+    expect(r.published).toHaveLength(1);
+    expect(a.read().get(K)).toBeUndefined();
+
+    aClock.now = 3000;
+    await expect(a.setIfAbsent(K, false, () => true)).resolves.toBe(true);
+    expect(aDisk.backup().follows?.state.edits[K]).toMatchObject({
+      origin: "explicit",
+      r: 3000,
+      entry: { follow: false, at: 0 },
+    });
+
+    await a.flush();
+    expect(r.published).toHaveLength(2);
+    expect(await fresh(r)).toBe(true);
+  } finally {
+    a.dispose();
+    b.dispose();
+  }
+});
+
 it("leaves either existing explicit choice and its journal untouched", async () => {
   const r = relay();
   const clock = { now: 1000 };

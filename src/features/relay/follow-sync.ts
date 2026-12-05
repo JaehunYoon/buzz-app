@@ -105,6 +105,8 @@ export function tap(
   /** One reservation shared by a batch of distinct keys saved together
    * (legacy import), so a large import doesn't run the clock ahead. */
   shared?: number,
+  /** Entry rank may be lower than the reservation clock for conditional writes. */
+  entryAt = origin === "legacy-import" ? 0 : now,
 ): FollowSyncState {
   const head = state.heads[slot];
   if (head && !head.payload)
@@ -115,8 +117,7 @@ export function tap(
       : head?.payload?.threads[key];
   const [next, r] =
     shared === undefined ? reserve(state, now) : [state, shared];
-  const at = origin === "legacy-import" ? 0 : now;
-  if (!uint32(at)) throw new Error("Invalid follow choice time");
+  if (!uint32(entryAt)) throw new Error("Invalid follow choice time");
   return {
     ...next,
     edits: {
@@ -125,7 +126,7 @@ export function tap(
         slot,
         entry: {
           follow,
-          at,
+          at: entryAt,
           ...(previous?.extra ? { extra: previous.extra } : {}),
         },
         r,

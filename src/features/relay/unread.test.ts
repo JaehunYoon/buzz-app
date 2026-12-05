@@ -8691,6 +8691,36 @@ it("conditionally unfollows an automatically followed thread after a local save"
   expect(h.followEvents).toEqual([]);
 });
 
+it("reports a conditional Unfollow saved when the sync closes after commit", async () => {
+  const h = setup({}, true, undefined, false, true);
+  h.grant("room");
+  const root = message(h.alice, "room", "root", 10);
+  h.emit([root]);
+  const unread = h.session.unread;
+  await unread.retrySync();
+  const held = h.holdCommit();
+  const pending = conditionalUnfollow(
+    unread,
+    "room",
+    root.id,
+    new AbortController().signal,
+  );
+  const result = expect(pending).resolves.toBe(true);
+
+  try {
+    await held.committed;
+    h.dispose();
+  } finally {
+    held.release();
+  }
+
+  await result;
+  expect(h.journal()?.follows?.state.edits[`room:${root.id}`]).toMatchObject({
+    origin: "explicit",
+    entry: { follow: false, at: 0 },
+  });
+});
+
 it.each([true, false])(
   "leaves an existing explicit Follow=%s unchanged",
   async (choice) => {
@@ -8741,7 +8771,7 @@ it("does not replace a manual Follow that commits while automatic Unfollow waits
   expect(JSON.stringify(h.journal())).toBe(afterManualFollow);
 });
 
-it.each(["withdrawn", "revoked", "disposed"] as const)(
+it.each(["withdrawn", "revoked", "revoked-and-regranted", "disposed"] as const)(
   "refuses automatic Unfollow when intent is %s before the durable write",
   async (action) => {
     const h = setup({}, true, undefined, false, true);
@@ -8763,6 +8793,10 @@ it.each(["withdrawn", "revoked", "disposed"] as const)(
 
     if (action === "withdrawn") controller.abort();
     if (action === "revoked") h.emit([roster(h.relay, "room", [], 20)]);
+    if (action === "revoked-and-regranted") {
+      h.emit([roster(h.relay, "room", [], 20)]);
+      h.grant("room", 21);
+    }
     if (action === "disposed") h.dispose();
     held.release();
 

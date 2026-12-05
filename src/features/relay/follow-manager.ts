@@ -309,7 +309,7 @@ export function createThreadFollowSync({
     });
     stored = saved.follows ?? EMPTY_STORED;
     clientId = saved.clientId;
-    broadcast?.postMessage(FOLLOWS_CHANGED);
+    if (!closed) broadcast?.postMessage(FOLLOWS_CHANGED);
     return saved;
   }
   /** Loads the latest journal into this owner without writing it back. */
@@ -859,7 +859,17 @@ export function createThreadFollowSync({
           const placed = place(latest, key, follow);
           return {
             ...placed.current,
-            state: tap(placed.current.state, placed.slot, key, follow, now()),
+            // An unseen remote Follow must still outrank this conditional edit.
+            state: tap(
+              placed.current.state,
+              placed.slot,
+              key,
+              follow,
+              now(),
+              "explicit",
+              undefined,
+              0,
+            ),
           };
         });
       } catch (error) {
