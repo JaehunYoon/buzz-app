@@ -33542,6 +33542,7 @@ describe("saved timer occurrences", () => {
       ran.resolve();
 
       const sent = vi.fn();
+      const attempted = vi.fn();
       let open = false;
       const second = await setup({
         storage: crashed(store),
@@ -33549,6 +33550,7 @@ describe("saved timer occurrences", () => {
         wakeReceipts: true,
         standaloneWakeReceipts: true,
         runOnce: async ({ delivery, prompt }) => {
+          attempted();
           if (!open) {
             if (refused) delivery.dropWake?.("refused");
             return { ok: false, error: "Cannot open the harness" };
@@ -33568,8 +33570,18 @@ describe("saved timer occurrences", () => {
       if (!notice) throw new Error("Expected a retryable wake");
       expect(notice.uncertain).toBeUndefined();
 
-      open = true;
+      attempted.mockClear();
       await second.service.retryInterruptedWake(bot, notice.id);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(attempted).toHaveBeenCalledTimes(refused ? 1 : 2);
+      expect(sent).not.toHaveBeenCalled();
+      const [stillInterrupted] = second.service.interruptedWakes(bot);
+      expect(second.service.interruptedWakes(bot)).toHaveLength(1);
+      if (!stillInterrupted) throw new Error("Expected a retryable wake");
+      expect(stillInterrupted.uncertain).toBeUndefined();
+
+      open = true;
+      await second.service.retryInterruptedWake(bot, stillInterrupted.id);
       await vi.advanceTimersByTimeAsync(0);
       expect(sent).toHaveBeenCalledOnce();
       expect(second.service.interruptedWakes(bot)).toEqual([]);
