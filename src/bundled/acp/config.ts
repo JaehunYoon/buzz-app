@@ -86,11 +86,11 @@ export function withPreset(current: Config, id: string): Config {
   };
 }
 
-/** Absolute paths on any OS: `/…`, `C:\…` or `C:/…`, and `\\server\…`. */
-const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
+/** Absolute paths on any OS: `/…`, `C:\…` or `C:/…`, and `\\server\share`. */
+const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/;
 /** The forms the native host accepts for a process directory: an absolute
  * path, or one under the home folder written `~/…` or `~\…`. */
-const DIRECTORY = /^(\/|[A-Za-z]:[\\/]|\\\\|~$|~[\\/])/;
+const DIRECTORY = new RegExp(`${ABSOLUTE.source}|^(~$|~[\\\\/])`);
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Names reserved for the agent's identity; the host strips inherited ones but
  * lets a caller set them, so a harness must never get them from settings. */
@@ -105,8 +105,10 @@ export function problems(value: Config): string[] {
   else if (command.startsWith("-"))
     found.push("The command can't start with `-`.");
   else if (command.includes("=")) found.push("The command can't contain `=`.");
-  else if (command.startsWith("~\\"))
-    found.push("The command can't start with `~\\`. Use its full path.");
+  else if (/^~[\\/]/.test(command))
+    found.push(
+      "The command can't start with `~/` or `~\\`. Use its full path.",
+    );
   else if (!ABSOLUTE.test(command) && /\s/.test(command))
     found.push(
       "The command can't contain spaces. Put arguments under Arguments.",

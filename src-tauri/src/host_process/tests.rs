@@ -1540,3 +1540,61 @@ fn a_protected_launch_never_runs_a_chosen_program() {
     let store = tempfile::tempdir().unwrap();
     assert!(protected_program_path(&process, || unreachable!(), store.path()).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_spawn_runs_its_first_argument_from_the_childs_path() {
+    tauri::async_runtime::block_on(async {
+        let f = crate::host_files::managed_tests::Fixture::new(false, false);
+        f.manager.change("enable", "buzz.acp").unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        crate::test_executable::write_executable(
+            &bin.path().join("chosen-tool"),
+            "#!/bin/sh\nprintf '%s|' \"$@\"\n",
+        );
+        let spawn = |revision: &str, events: Channel<ProcessEvent>| {
+            plugin_host_process_spawn(
+                f.app.handle().clone(),
+                f.app.state(),
+                f.app.state(),
+                "buzz.acp".into(),
+                revision.into(),
+                "harness".into(),
+                vec!["chosen-tool".into(), "acp".into(), "x y".into()],
+                None,
+                Some(HashMap::from([(
+                    "PATH".into(),
+                    Some(format!("/usr/bin:/bin:{}", bin.path().display())),
+                )])),
+                events,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let (sender, mut received) = mpsc::unbounded_channel();
+        let events = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(json) = body {
+                let _ = sender.send(serde_json::from_str::<serde_json::Value>(&json).unwrap());
+            }
+            Ok(())
+        });
+        spawn("bundled", events).await.unwrap();
+        let mut stdout = String::new();
+        while let Some(event) = received.recv().await {
+            match event["type"].as_str() {
+                Some("stdout") => stdout += event["data"].as_str().unwrap(),
+                Some("exit") => break,
+                _ => {}
+            }
+        }
+        assert_eq!(stdout, "acp|x y|");
+        let refused = spawn("installed", Channel::new(|_| Ok(()))).await;
+        // No grant exists at any other revision of a bundled plugin.
+        assert_eq!(refused.unwrap_err(), "Plugin is not installed");
+    });
+}

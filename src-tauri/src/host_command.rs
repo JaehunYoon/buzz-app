@@ -508,7 +508,9 @@ pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf 
     if !program.contains('/') {
         use std::os::unix::fs::PermissionsExt;
 
+        // An empty entry would mean Buzz's own working folder.
         if let Some(executable) = std::env::split_paths(effective_path)
+            .filter(|dir| !dir.as_os_str().is_empty())
             .map(|path| path.join(program))
             .find(|path| {
                 std::fs::metadata(path).is_ok_and(|metadata| {
@@ -532,6 +534,7 @@ pub(crate) fn resolve_program(program: &str, effective_path: &OsStr) -> PathBuf 
     {
         // Appended, so a dotted name such as `python3.12` keeps its dot.
         if let Some(executable) = std::env::split_paths(effective_path)
+            .filter(|dir| !dir.as_os_str().is_empty())
             .flat_map(|dir| {
                 WINDOWS_EXTENSIONS.map(|extension| dir.join(format!("{program}.{extension}")))
             })
@@ -1176,6 +1179,16 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_empty_path_entry_is_never_the_working_folder() {
+        let cwd = std::env::current_dir().unwrap();
+        crate::test_executable::write_executable(&cwd.join("cwd-only-tool"), "");
+        let found = super::resolve_program("cwd-only-tool", std::ffi::OsStr::new(":"));
+        fs::remove_file(cwd.join("cwd-only-tool")).unwrap();
+        assert_eq!(found, PathBuf::from("cwd-only-tool"));
+    }
+
     #[tokio::test]
     async fn env_shebang_uses_the_path_that_resolved_the_command() {
         let directory = tempfile::tempdir().unwrap();
@@ -1494,6 +1507,13 @@ mod windows_tests {
             super::resolve_program("python3.12", &path),
             second.path().join("python3.12.exe")
         );
+        // An empty entry never means Buzz's own working folder.
+        let cwd = std::env::current_dir().unwrap();
+        fs::write(cwd.join("cwd-only.exe"), "").unwrap();
+        let empty = std::env::join_paths([Path::new(""), second.path()]).unwrap();
+        let found = super::resolve_program("cwd-only", &empty);
+        fs::remove_file(cwd.join("cwd-only.exe")).unwrap();
+        assert_eq!(found, PathBuf::from("cwd-only"));
         // A name with its extension, or a path, is left to Windows.
         assert_eq!(
             super::resolve_program("named.EXE", &path),

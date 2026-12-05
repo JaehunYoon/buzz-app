@@ -828,7 +828,8 @@ fn child_path(environment: &HashMap<String, Option<String>>, path: &OsStr) -> Os
             name == "PATH"
         }
     };
-    match environment.iter().find(|(name, _)| named(name)) {
+    // The last spelling applied wins, as in `set_environment`.
+    match environment.iter().filter(|(name, _)| named(name)).last() {
         Some((_, value)) => value.as_deref().unwrap_or_default().into(),
         None => path.to_owned(),
     }
