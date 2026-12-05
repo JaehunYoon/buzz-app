@@ -2852,12 +2852,15 @@ export function serve({
       const delivered = (async () => {
         await prior?.catch(() => undefined);
         const { harness } = opened;
-        const place = (await harness.snapshot(Places, context))?.[key];
-        let conversation =
-          place && (await harness.conversation(place.conversation, context));
-        const fresh = !conversation;
-        if (!conversation) {
-          try {
+        let conversation;
+        let fresh;
+        let state;
+        try {
+          const place = (await harness.snapshot(Places, context))?.[key];
+          conversation =
+            place && (await harness.conversation(place.conversation, context));
+          fresh = !conversation;
+          if (!conversation) {
             conversation = await harness.createConversation(
               { ownership: { kind: "ownerless" } },
               context,
@@ -2873,11 +2876,12 @@ export function serve({
                 seen: 0,
               };
             }, context);
-          } catch (error) {
-            throw new PreflightRefusal(error);
           }
+          opened.conversations.add(conversation.id);
+          state = await watch(opened, conversation.id);
+        } catch (error) {
+          throw new PreflightRefusal(error);
         }
-        opened.conversations.add(conversation.id);
         // The conversation's tools follow a turn only once Pi takes it, so
         // one dropped before then leaves the running turn's.
         const accept = async () => {
@@ -2896,7 +2900,6 @@ export function serve({
           }, context);
           return () => opened.contexts.set(conversation.id, tools);
         };
-        const state = await watch(opened, conversation.id);
         // Recorded once Pi has the turn: one that could not start leaves the
         // messages it would have been shown for the next.
         const placed = async (submitted) => {

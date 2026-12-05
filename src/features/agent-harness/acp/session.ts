@@ -740,6 +740,7 @@ export class AcpSession {
           const lead = this.preamble;
           const result = await this.prompt(
             lead ? `${lead}\n\n${prompt}` : prompt,
+            current,
           );
           if (result === HELD_PROMPT_CANCELLED) {
             if (this.confirmPrompt === confirm) refused?.();
@@ -808,10 +809,14 @@ export class AcpSession {
 
   /** Sends a turn's prompt. One the harness refused as `heldByOther` goes again
    * until it is taken, the work stops, or `HELD_RETRY_MS` has passed. */
-  private async prompt(text: string): Promise<unknown> {
+  private async prompt(
+    text: string,
+    current?: () => boolean,
+  ): Promise<unknown> {
     const signal = this.work?.signal;
     const deadline = Date.now() + HELD_RETRY_MS;
     for (let wait = 100; ; wait = Math.min(wait * 2, 1_000)) {
+      if (current?.() === false) return HELD_PROMPT_CANCELLED;
       try {
         return await this.acp.request("session/prompt", {
           sessionId: this.id,

@@ -68,7 +68,7 @@ function fakeHarness(
     holdExit?: boolean;
     /** Rejects this many prompts first, as a harness signed out does. */
     rejectPrompts?: number;
-    /** Every prompt is answered with this error. */
+    /** Rejected prompts use this error, or every prompt when no count is given. */
     promptError?: { code: number; message: string; data?: unknown };
     /** Why a turn that ran ends. */
     stopReason?: string;
@@ -238,8 +238,18 @@ function fakeHarness(
             reply(id, "loadResult" in options ? options.loadResult : {});
           } else if (method === "session/prompt" && rejectPrompts > 0) {
             rejectPrompts--;
-            send({ id, error: { code: -32000, message: "Sign in first" } });
-          } else if (method === "session/prompt" && options.promptError)
+            send({
+              id,
+              error: options.promptError ?? {
+                code: -32000,
+                message: "Sign in first",
+              },
+            });
+          } else if (
+            method === "session/prompt" &&
+            options.rejectPrompts === undefined &&
+            options.promptError
+          )
             send({ id, error: options.promptError });
           else if (method === "session/prompt") {
             const sessionId = String(params.sessionId);
@@ -894,36 +904,51 @@ describe("a session without hooks", () => {
     expect(refused).toHaveBeenCalledOnce();
   });
 
-  it("reports a saved wake refused when Stop interrupts the held-prompt retry delay", async () => {
-    vi.useFakeTimers();
-    const harness = fakeHarness({
-      promptError: {
-        code: -32602,
-        message: "Invalid params",
-        data: "session already has an active Live run",
-      },
-    });
-    const acp = await start(
-      harness,
-      {},
-      { ...HOOKS, heldByOther: (error) => GOOSE.heldByOther?.(error) === true },
-    );
-    const session = await acp.open({ cwd: "/work", systemPrompt: "" });
-    const refused = vi.fn();
-    const delivered = vi.fn();
-    const sent = session.send("saved wake", {
-      dispatching: async () => true,
-      refused,
-      delivered,
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(harness.sent("session/prompt")).toHaveLength(1);
-    session.interrupt();
-    await sent;
-    expect(harness.sent("session/prompt")).toHaveLength(1);
-    expect(delivered).not.toHaveBeenCalled();
-    expect(refused).toHaveBeenCalledOnce();
-  });
+  it.each(["Stop", "Interest pause"] as const)(
+    "reports a saved wake refused when %s ends the held-prompt retry",
+    async (cancellation) => {
+      vi.useFakeTimers();
+      const harness = fakeHarness({
+        rejectPrompts: 1,
+        promptError: {
+          code: -32602,
+          message: "Invalid params",
+          data: "session already has an active Live run",
+        },
+      });
+      const acp = await start(
+        harness,
+        {},
+        {
+          ...HOOKS,
+          heldByOther: (error) => GOOSE.heldByOther?.(error) === true,
+        },
+      );
+      const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+      const refused = vi.fn();
+      const delivered = vi.fn();
+      let current = true;
+      const sent = session.send("saved wake", {
+        current: () => current,
+        dispatching: async () => true,
+        refused,
+        delivered,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.sent("session/prompt")).toHaveLength(1);
+      if (cancellation === "Stop") session.interrupt();
+      else current = false;
+      await vi.advanceTimersByTimeAsync(100);
+      await sent;
+      expect(harness.sent("session/prompt")).toHaveLength(1);
+      expect(delivered).not.toHaveBeenCalled();
+      expect(refused).toHaveBeenCalledOnce();
+      await expect(session.send("new explicit retry")).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(harness.sent("session/prompt")).toHaveLength(2);
+    },
+  );
 
   it("drops an earlier prompt's error code when a later one is refused", async () => {
     const harness = fakeHarness({ rejectPrompts: 1, stopReason: "refusal" });

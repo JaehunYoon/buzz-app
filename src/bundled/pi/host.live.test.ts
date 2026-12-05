@@ -39,10 +39,19 @@ const originalOpen = Harness.open;
 let openedHarness;
 let failPlaces = false;
 let failConversationCreation = false;
+let failSetupRead;
 let refusedSubmissions = 0;
 const setupRetrySubmissions = [];
 Harness.open = async (...args) => {
   openedHarness = await originalOpen(...args);
+  const snapshot = openedHarness.snapshot.bind(openedHarness);
+  openedHarness.snapshot = async (doc, ...args) => {
+    if (failSetupRead === "places-read" && doc.definition.kind === "buzz.places") {
+      failSetupRead = undefined;
+      throw new Error("Places read failed");
+    }
+    return snapshot(doc, ...args);
+  };
   const createConversation = openedHarness.createConversation.bind(openedHarness);
   openedHarness.createConversation = async (...args) => {
     if (failConversationCreation) {
@@ -77,9 +86,13 @@ Harness.open = async (...args) => {
     }})), ...rest) : commit(write, ...rest);
   const conversation = openedHarness.conversation.bind(openedHarness);
   openedHarness.conversation = async (...args) => {
+    if (failSetupRead === "conversation-read") {
+      failSetupRead = undefined;
+      throw new Error("Conversation read failed");
+    }
     const found = await conversation(...args);
     return found && new Proxy(found, { get: (target, key) => key === "submit"
-      ? async (...rest) => { if (rest[0]?.requestId === "PLACES_FAILURE") refusedSubmissions++; const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
+      ? async (...rest) => { if (rest[0]?.requestId === "PLACES_FAILURE") refusedSubmissions++; if (rest[0]?.type === "input" && rest[0]?.requestId?.startsWith("SETUP_RETRY")) setupRetrySubmissions.push(rest[0].requestId); const accepted = await target.submit(...rest); if (rest[0]?.requestId === "SOURCE_B") throw new Error("Host stopped after acceptance"); return accepted; }
       : typeof target[key] === "function" ? target[key].bind(target) : target[key] });
   };
   // While \`statusGate\` is set, reads of a request's status wait for it;
@@ -95,6 +108,10 @@ Harness.open = async (...args) => {
   // it follows, and that value still shows a run working.
   const observeConversation = openedHarness.observeConversation.bind(openedHarness);
   openedHarness.observeConversation = async (id, observer, ...rest) => {
+    if (failSetupRead === "observe") {
+      failSetupRead = undefined;
+      throw new Error("Conversation watch failed");
+    }
     const observation = await observeConversation(id, observer, ...rest);
     if (!staleSnapshot) return observation;
     observer.advance({ kind: "value", value: observation.value, ops: [], retired: false });
@@ -521,11 +538,17 @@ failPlaces = true;
 out.addressedRefusal = await pi.rpc("deliver", turn("PLACES_FAILURE", "do not submit")).catch((error) => ({ code: error.code, message: error.message }));
 out.addressedRefusal.submissions = refusedSubmissions;
 out.communitySetupRetries = [];
-for (const failure of ["conversation", "places"]) {
+for (const failure of ["conversation", "places", "places-read", "conversation-read", "observe"]) {
   const request = "SETUP_RETRY_" + failure;
   const input = { ...turn(request, "retry community setup"), key: "@community/" + failure };
+  if (failure === "conversation-read") {
+    faux.setResponses([fauxAssistantMessage("First community turn")]);
+    const seeded = await pi.rpc("deliver", { ...input, request: "SEED_CONVERSATION" });
+    await pi.rpc("wait", { agent, submission: seeded.submission });
+  }
   failConversationCreation = failure === "conversation";
   failPlaces = failure === "places";
+  failSetupRead = failure;
   const calls = faux.state.callCount;
   const refusal = await pi.rpc("deliver", input).catch((error) => ({ code: error.code, message: error.message }));
   const refused = { ...refusal, calls: faux.state.callCount - calls, submissions: setupRetrySubmissions.filter((id) => id === request) };
@@ -973,6 +996,9 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       [
         ["conversation", "Conversation storage failed"],
         ["places", "Places storage failed"],
+        ["places-read", "Places read failed"],
+        ["conversation-read", "Conversation read failed"],
+        ["observe", "Conversation watch failed"],
       ].map(([failure, message]) => ({
         refused: { code: "preflight", message, calls: 0, submissions: [] },
         calls: 1,
