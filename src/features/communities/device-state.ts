@@ -5,6 +5,7 @@ import { forgetQuickReactions } from "../messages/quick-reactions";
 import { relayPartition } from "../relay/partition";
 import { purgeRelayPartition } from "../relay/partition-purge";
 import { forgetThreadFollows } from "../relay/thread-follows";
+import { forgetDefaultMutes } from "../relay/default-mutes";
 import { clearViewScope } from "../../shared/view-state";
 import { saveLocalCommunityName } from "./names";
 import { saveRepositoriesFolder } from "./repositories";
@@ -58,6 +59,7 @@ export async function purgeCommunityDeviceState(
   await attempt("channel setups", () => forgetChannelSetups(scope));
   await attempt("quick reactions", () => forgetQuickReactions(scope));
   await attempt("thread follows", () => forgetThreadFollows(scope));
+  await attempt("default mutes", () => forgetDefaultMutes(scope));
   await purgeRelayPartition(origin, viewer, attempt);
   return failures;
 }

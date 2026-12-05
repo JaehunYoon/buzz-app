@@ -7,6 +7,7 @@ import { readView, writeView } from "../../shared/view-state";
 import { purgeCommunityDeviceState } from "./device-state";
 import { localCommunityNameKey } from "./names";
 import { repositoriesKey } from "./repositories";
+import { browserDefaultMutes } from "../relay/default-mutes";
 
 // The relay's stores record what they are asked to forget, in order.
 const relay = vi.hoisted(() => ({
@@ -90,7 +91,17 @@ it("forgets every store partitioned to the left community and viewer, and nothin
   localStorage.setItem(receipt(`${kept}:${viewer}`), "1");
   localStorage.setItem(follows(scope), "[]");
   localStorage.setItem(follows(`${kept}:${viewer}`), "[]");
+  for (const partition of [scope, `${kept}:${viewer}`, `${origin}:${other}`]) {
+    browserDefaultMutes(partition).set("automatic", true);
+    browserDefaultMutes(partition).set("dismissed", false);
+  }
   expect(await purgeCommunityDeviceState(origin, viewer)).toEqual([]);
+  expect(browserDefaultMutes(scope).read().size).toBe(0);
+  for (const partition of [`${kept}:${viewer}`, `${origin}:${other}`])
+    expect([...browserDefaultMutes(partition).read()]).toEqual([
+      ["automatic", true],
+      ["dismissed", false],
+    ]);
   expect(
     localStorage.getItem(localCommunityNameKey(origin, viewer)),
   ).toBeNull();
@@ -132,6 +143,7 @@ it("clears the remaining stores when one is unavailable and reports each failure
   expect(failures).toEqual([
     { store: "view state", error: denied },
     { store: "channel setups", error: denied },
+    { store: "default mutes", error: denied },
   ]);
   expect(localStorage.getItem(reactions(scope))).toBeNull();
   // Nothing retries a failed purge later, so each one is at least on record,
@@ -139,6 +151,7 @@ it("clears the remaining stores when one is unavailable and reports each failure
   expect(warn.mock.calls).toEqual([
     [`Couldn't clear view state for ${origin} on this device`, denied],
     [`Couldn't clear channel setups for ${origin} on this device`, denied],
+    [`Couldn't clear default mutes for ${origin} on this device`, denied],
   ]);
 });
 

@@ -160,7 +160,25 @@ export function ChannelNavigationProvider({
 }) {
   const connection = useRelayConnection(relay);
   const scope = connection.scope ?? "disconnected";
-  const mute = useOptimisticMute(connection.session.sidebarPreferences.setMute);
+  const preferences = connection.session.sidebarPreferences;
+  const writeMute = useCallback<RelaySession["sidebarPreferences"]["setMute"]>(
+    async (channelId, muted, signal) => {
+      // Discover at the click, not before the session's first preference read.
+      if (
+        !muted &&
+        (await preferences.dismissDefaultMute?.(
+          channelId,
+          signal ?? new AbortController().signal,
+        ))
+      )
+        return preferences.snapshot().data?.muted ?? [];
+      return signal
+        ? preferences.setMute(channelId, muted, signal)
+        : preferences.setMute(channelId, muted);
+    },
+    [preferences],
+  );
+  const mute = useOptimisticMute(writeMute);
   const muteRecovery = useRef<
     { focus(channelId: string): void; closeMenu(): void } | undefined
   >(undefined);

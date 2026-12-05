@@ -842,6 +842,12 @@ it("leave forgets the selected community: Personal space, a disposed session and
   writeView(primaryScope, "draft:general", "unsent");
   writeView(primaryScope, "channel", "general");
   writeView(secondaryScope, "draft:general", "kept");
+  const defaultKeys = ["mute:alpha", "dismiss:alpha"].map(
+    (choice) => `buzz.default-mutes.v1:${primaryScope}:${choice}`,
+  );
+  for (const key of defaultKeys) localStorage.setItem(key, "1");
+  const keptDefault = `buzz.default-mutes.v1:${secondaryScope}:mute:alpha`;
+  localStorage.setItem(keptDefault, "1");
   const sessions = () => requests.filter((url) => url.endsWith("/session"));
   const before = sessions().length;
   // Every store cleared, so there is nothing to report.
@@ -861,6 +867,8 @@ it("leave forgets the selected community: Personal space, a disposed session and
   expect(readView(primaryScope, "draft:general", "")).toBe("");
   expect(readView(primaryScope, "channel", "")).toBe("");
   expect(readView(secondaryScope, "draft:general", "")).toBe("kept");
+  for (const key of defaultKeys) expect(localStorage.getItem(key)).toBeNull();
+  expect(localStorage.getItem(keptDefault)).toBe("1");
   // The retained session was disposed: rejoining connects afresh.
   client.joined(
     { id: "primary", name: "Primary" },
@@ -914,7 +922,7 @@ it("leave still forgets the community when a store will not clear, and logs and 
     '[{"emoji":"🎉","count":1,"used":1}]',
   );
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  // Key enumeration is what the view and channel-setup sweeps rely on.
+  // These scoped stores enumerate keys to remove only this community's state.
   const denied = new Error("denied");
   vi.spyOn(localStorage, "key").mockImplementation(() => {
     throw denied;
@@ -929,6 +937,7 @@ it("leave still forgets the community when a store will not clear, and logs and 
   expect(failures).toEqual([
     { store: "view state", error: denied },
     { store: "channel setups", error: denied },
+    { store: "default mutes", error: denied },
   ]);
   expect(warn).toHaveBeenCalledWith(
     `Couldn't clear view state for ${origin} on this device`,
@@ -936,6 +945,10 @@ it("leave still forgets the community when a store will not clear, and logs and 
   );
   expect(warn).toHaveBeenCalledWith(
     `Couldn't clear channel setups for ${origin} on this device`,
+    denied,
+  );
+  expect(warn).toHaveBeenCalledWith(
+    `Couldn't clear default mutes for ${origin} on this device`,
     denied,
   );
 });

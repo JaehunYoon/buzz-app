@@ -1,6 +1,8 @@
+// @vitest-environment jsdom
 import { createServer } from "node:http";
+import { verifyDefaultMuteControls } from "../tests/default-mutes.mjs";
 import { createHash } from "node:crypto";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { brokerSocket, openBrokerSocket } from "../tests/broker-socket.mjs";
 import { generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools";
 import { SIDEBAR_HEAD_BYTES } from "./sidebar-preferences.mjs";
@@ -8,6 +10,28 @@ import { relayBrokerPlugin } from "./relay-broker.mjs";
 import { prepareSidebarMute } from "./sidebar-toggle.mjs";
 import { connectBrokerTransport } from "../src/features/relay/transport.ts";
 import { fixtureRelayUrl, fixtureAliases } from "../tests/relay-config.ts";
+
+vi.mock("node:worker_threads", async (original) => {
+  const actual = await original();
+  const { pathToFileURL } = await import("node:url");
+  const { resolve } = await import("node:path");
+  return {
+    ...actual,
+    Worker: class extends actual.Worker {
+      constructor(url, options) {
+        // Vite gives jsdom HTTP asset URLs; the real broker worker needs a file.
+        super(
+          url.pathname?.endsWith("/verify-signatures-worker.mjs")
+            ? pathToFileURL(
+                resolve("browser-host/verify-signatures-worker.mjs"),
+              )
+            : url,
+          options,
+        );
+      }
+    },
+  };
+});
 
 const disposals = [];
 afterEach(async () => {
@@ -75,11 +99,15 @@ async function harness({ connected = true } = {}) {
       expect(new URL(url).pathname).toBe("/query");
       if (queryFailure) return queryFailure;
       // Model an empty stale replica: only strong reads observe the writer head.
-      const head =
-        body[0].consistency === "strong"
-          ? heads.get(body[0]["#d"][0])
-          : undefined;
-      return Response.json(head ? [head] : []);
+      return Response.json(
+        body.flatMap((filter) => {
+          const head =
+            filter.consistency === "strong"
+              ? heads.get(filter["#d"]?.[0])
+              : undefined;
+          return head ? [head] : [];
+        }),
+      );
     },
   }).configureServer({
     httpServer: server,
@@ -131,6 +159,16 @@ async function harness({ connected = true } = {}) {
     },
   };
 }
+it.each([498, 500])(
+  "keeps local-default reversal reachable with %i signed choices",
+  async (manualCount) => {
+    await verifyDefaultMuteControls(async () => {
+      const h = await harness();
+      return { transport: h.transport, records: h.heads, secret: h.key };
+    }, manualCount);
+  },
+);
+
 it("real broker Mute roundtrip signs scoped requests and confirms before projecting", async () => {
   const h = await harness(),
     signal = new AbortController().signal;

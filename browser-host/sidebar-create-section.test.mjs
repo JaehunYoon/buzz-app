@@ -221,7 +221,13 @@ it("decodes all encrypted preferences despite oversized deleted text without rew
           "channel-stars",
         ),
         event(
-          { version: 1, channels: { beta: { muted: true, updatedAt: 1 } } },
+          {
+            version: 1,
+            channels: {
+              beta: { muted: true, updatedAt: 1 },
+              gamma: { muted: false, updatedAt: 2 },
+            },
+          },
           "channel-mutes",
         ),
         event({ version: 1, groups: { channels: "recent" } }, "channel-sort"),
@@ -234,6 +240,7 @@ it("decodes all encrypted preferences despite oversized deleted text without rew
     sectionOrder: [],
     starred: ["alpha"],
     muted: ["beta"],
+    muteChoices: { beta: true, gamma: false },
     sort: { channels: "recent" },
   });
   expect(decode(head)).toEqual({ ...blob, sectionOrder: [] });

@@ -34,6 +34,7 @@ it("reads metadata rather than stale legacy projections and preserves deletion r
     assignments: { a: "live" },
     starred: [],
     muted: [],
+    muteChoices: {},
   });
   const next = editSidebarRecord(
     "channel-sections",

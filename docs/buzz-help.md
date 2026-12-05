@@ -241,6 +241,9 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages.
   **Mute** on a conversation silences everything but mentions.
+  A plugin can supply a default mute on this device without using your synced
+  mute choices. **Unmute** dismisses that default, even when saved choices are
+  full. Choosing **Mute** yourself afterward saves an ordinary synced choice.
 - **Search** supports `from:people` (messages people wrote, leaving out agents
   and workflows; `from:agents` for the reverse), `from:`, `in:#channel`, `in:@person`, `after:`, `before:`,
   `"exact phrase"` and `-word`; type `?` for the full list. `ask:`

@@ -197,6 +197,7 @@ it("reads legacy preferences through the production session, transport, and boun
     const legacy = await owner.session.sidebarPreferences.read();
     expect(legacy).toEqual({
       ...expected,
+      muteChoices: {},
       sectionOrder: [],
     });
     expect(workspaceSectionOrder(legacy)).toEqual([
@@ -235,6 +236,7 @@ it("reads legacy preferences through the production session, transport, and boun
     ];
     expect(await owner.session.sidebarPreferences.read()).toEqual({
       ...expected,
+      muteChoices: { general: true, removed: false },
       sectionOrder: [],
       muted: ["general"],
       sort: { channels: "recent" },
@@ -343,6 +345,7 @@ it("reads legacy preferences through the production session, transport, and boun
       sectionOrder: [],
       starred: [],
       muted: [],
+      muteChoices: {},
     });
     upstream.mockImplementationOnce(async () =>
       Response.json({ error: "unavailable" }, { status: 503 }),
@@ -390,7 +393,10 @@ it("does not return a decoded result after caller cancellation or session dispos
 });
 
 it("bounds preference shape, strips orphan assignments, and honors unstar tombstones", () => {
-  expect(projectSidebarPreferences(groups, stars)).toEqual(expected);
+  expect(projectSidebarPreferences(groups, stars)).toEqual({
+    ...expected,
+    muteChoices: {},
+  });
   expect(() =>
     projectSidebarPreferences(
       { ...groups, sections: Array(101).fill(groups.sections[0]) },

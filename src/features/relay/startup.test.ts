@@ -477,9 +477,10 @@ describe("device-local startup", () => {
       expect(
         next.channels.list().channels.map((channel) => channel.id),
       ).toEqual(["beta"]);
-      expect(next.owner.session.sidebarPreferences.snapshot().data).toEqual(
-        layout,
-      );
+      expect(next.owner.session.sidebarPreferences.snapshot().data).toEqual({
+        ...layout,
+        muteChoices: {},
+      });
       expect(next.channels.window("alpha").rows).toEqual([]);
     },
   );

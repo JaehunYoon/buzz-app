@@ -1,4 +1,5 @@
 import type { LocalAgentSource } from "../agents/local-activity";
+import { browserDefaultMutes } from "./default-mutes";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
 import { mergeLegacyWorkspaces } from "./workspace-migration";
 import { npubEncode } from "nostr-tools/nip19";
@@ -2409,6 +2410,32 @@ export function createRelaySession(
     read: readPreferences,
     readAfterWrite: (signal) => readPreferences(signal, "strong"),
     available: !!transport?.decodeSidebarPreferences,
+    defaultMutes:
+      transport?.decodeSidebarPreferences &&
+      transport.writeSidebarMute &&
+      !options.cachedOnly &&
+      typeof window !== "undefined" &&
+      typeof localStorage !== "undefined"
+        ? browserDefaultMutes(transportPartition(transport))
+        : undefined,
+    canDefaultMute: (id) => {
+      const channel = channels.queries.get?.(id);
+      return (
+        !closed &&
+        !revoking &&
+        !cacheClearing &&
+        !!channel &&
+        !channel.cached &&
+        !channel.metadataCached &&
+        !channel.metadataPending &&
+        !channel.pending &&
+        !channel.archived &&
+        channels.canParticipate(id) &&
+        (channel.viewerMembership?.pubkey === transport?.viewer
+          ? channel.viewerMembership?.joined === true
+          : !!transport && !!channel.members?.includes(transport.viewer))
+      );
+    },
     write: assignWorkspace ? writeWorkspaceAssignment : undefined,
     writeStar: (() => {
       const write = transport?.writeSidebarStar;

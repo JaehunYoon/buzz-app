@@ -22,6 +22,8 @@ import type {
   SidebarFilterSettings,
 } from "./sidebar-preferences";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import { validSidebarChannelId } from "./sidebar-edits";
+import type { DefaultMuteResult, DefaultMuteStorage } from "./default-mutes";
 
 type MoveDestination =
   | { starred: boolean }
@@ -79,6 +81,8 @@ export function createSidebarPreferencesStore({
   writeOrder,
   createSection,
   writeFilter,
+  defaultMutes,
+  canDefaultMute,
 }: Readonly<{
   read: (signal?: AbortSignal) => Promise<SidebarPreferences>;
   /** Fresh authoritative reconciliation after writes or live invalidation. */
@@ -97,6 +101,8 @@ export function createSidebarPreferencesStore({
   writeOrder?: SidebarSectionOrderMutator | undefined;
   createSection?: SidebarSectionCreationMutator | undefined;
   writeFilter?: SidebarFilterMutator | undefined;
+  defaultMutes?: DefaultMuteStorage | undefined;
+  canDefaultMute?: ((channelId: string) => boolean) | undefined;
 }>) {
   const listeners = new Set<() => void>();
   const empty = (): Snapshot =>
@@ -283,6 +289,21 @@ export function createSidebarPreferencesStore({
     return windows;
   };
 
+  let localMuteChoices: ReadonlyMap<string, boolean> = new Map();
+  function withDefaultMutes(data: SidebarPreferences): SidebarPreferences {
+    if (!defaultMutes || !data.muteChoices) return data;
+    // Optional device storage must not make signed choices unreadable. Keep
+    // the last observed defaults; mutations still require a fresh local read.
+    try {
+      localMuteChoices = defaultMutes.read();
+    } catch {}
+    const muted = new Set(data.muted);
+    for (const [channelId, enabled] of localMuteChoices)
+      if (enabled && !Object.hasOwn(data.muteChoices, channelId))
+        muted.add(channelId);
+    return { ...data, muted: [...muted] };
+  }
+
   const retained = (data: SidebarPreferences): SidebarPreferences =>
     Object.freeze({
       sections: freezeArray(
@@ -297,6 +318,9 @@ export function createSidebarPreferencesStore({
         : {}),
       starred: freezeArray([...data.starred]),
       muted: freezeArray([...data.muted]),
+      ...(data.muteChoices
+        ? { muteChoices: Object.freeze({ ...data.muteChoices }) }
+        : {}),
       ...(data.workspaceMigrationPending
         ? { workspaceMigrationPending: true as const }
         : {}),
@@ -387,18 +411,20 @@ export function createSidebarPreferencesStore({
             ...(readTransient ? { transient: true as const } : {}),
           }),
       data: retained(
-        withPendingMoves({
-          ...confirmed,
-          ...(pendingSorts.size
-            ? { sort: withPendingSorts(confirmed.sort ?? {}) }
-            : {}),
-          ...(pendingFilters.size
-            ? {
-                filters: withPendingFilters(confirmed.filters ?? {}),
-                activeWindowSeconds: withPendingWindows(),
-              }
-            : {}),
-        }),
+        withDefaultMutes(
+          withPendingMoves({
+            ...confirmed,
+            ...(pendingSorts.size
+              ? { sort: withPendingSorts(confirmed.sort ?? {}) }
+              : {}),
+            ...(pendingFilters.size
+              ? {
+                  filters: withPendingFilters(confirmed.filters ?? {}),
+                  activeWindowSeconds: withPendingWindows(),
+                }
+              : {}),
+          }),
+        ),
       ),
     });
   };
@@ -751,6 +777,88 @@ export function createSidebarPreferencesStore({
     writeQueue = next.catch(() => {});
     return next;
   };
+  function editDefaultMute<T>(
+    channelId: string,
+    caller: AbortSignal,
+    edit: (
+      choices: Readonly<Record<string, boolean>>,
+      local: ReadonlyMap<string, boolean>,
+      storage: DefaultMuteStorage,
+    ) => T,
+  ): Promise<T> {
+    const epoch = generation;
+    const signal = AbortSignal.any([writeLifetime.signal, caller]);
+    const check = () => {
+      const allowed = canDefaultMute?.(channelId) === true;
+      signal.throwIfAborted();
+      if (
+        closed ||
+        epoch !== generation ||
+        !allowed ||
+        !defaultMutes ||
+        !writeMute ||
+        snapshot.status !== "ready" ||
+        snapshot.cached ||
+        !confirmed?.muteChoices ||
+        !validSidebarChannelId(channelId)
+      )
+        throw new Error("Default mutes are unavailable for this conversation");
+    };
+    const run = writeQueue
+      .catch(() => {})
+      .then(async () => {
+        check();
+        const version = invalidation;
+        const fresh = await readAfterWrite(signal);
+        if (!fresh.muteChoices || !defaultMutes)
+          throw new Error("This host cannot read explicit mute choices");
+        const local = Object.hasOwn(fresh.muteChoices, channelId)
+          ? new Map<string, boolean>()
+          : defaultMutes.read();
+        check();
+        if (invalidation !== version)
+          throw new Error(
+            "Saved mute choices changed; refresh before retrying",
+          );
+        const result = edit(fresh.muteChoices, local, defaultMutes);
+        mutation++;
+        confirmed = fresh;
+        project();
+        return result;
+      });
+    writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+  const applyDefaultMute = (channelId: string, signal: AbortSignal) =>
+    editDefaultMute<DefaultMuteResult>(
+      channelId,
+      signal,
+      (choices, local, storage) => {
+        if (Object.hasOwn(choices, channelId))
+          return { status: "preserved", muted: choices[channelId] === true };
+        if (local.has(channelId))
+          return { status: "preserved", muted: local.get(channelId) === true };
+        storage.set(channelId, true);
+        return {
+          status: "applied",
+          muted: storage.read().get(channelId) === true,
+        };
+      },
+    );
+  const dismissDefaultMute = (channelId: string, signal: AbortSignal) =>
+    editDefaultMute(channelId, signal, (choices, local, storage) => {
+      if (Object.hasOwn(choices, channelId) || !local.has(channelId))
+        return false;
+      if (local.get(channelId)) storage.set(channelId, false);
+      return true;
+    });
+  const stopDefaultMutes = defaultMutes?.subscribe(() => {
+    if (closed || !confirmed) return;
+    project();
+  });
   return {
     ready,
     async forgetDeletedFiling(channelId: string) {
@@ -1073,6 +1181,24 @@ export function createSidebarPreferencesStore({
       get muteWritable() {
         return !!writeMute && !snapshot.cached;
       },
+      /** Optional, on-device defaults; ensure fresh preferences before discovery. */
+      get applyDefaultMute() {
+        return defaultMutes &&
+          canDefaultMute &&
+          writeMute &&
+          confirmed?.muteChoices
+          ? applyDefaultMute
+          : undefined;
+      },
+      /** True only when a local-only default was dismissed; never signs Unmute. */
+      get dismissDefaultMute() {
+        return defaultMutes &&
+          canDefaultMute &&
+          writeMute &&
+          confirmed?.muteChoices
+          ? dismissDefaultMute
+          : undefined;
+      },
       setMute(channelId: string, muted: boolean, signal?: AbortSignal) {
         if (closed || !writeMute || !snapshot.data || snapshot.cached)
           return Promise.reject(
@@ -1090,13 +1216,19 @@ export function createSidebarPreferencesStore({
               throw new Error("Sidebar mutes are unavailable");
             writeSignal.throwIfAborted();
             const mutes = await writeMute({ channelId, muted }, writeSignal);
+            // The signed writer may have retained another device's explicit
+            // Unmute. Its true-only result cannot safely project local defaults.
+            const fresh =
+              defaultMutes && confirmed?.muteChoices
+                ? await readAfterWrite(writeSignal)
+                : undefined;
             if (closed || generation !== writeGeneration)
               throw new Error("Sidebar mutes are unavailable");
             writeSignal.throwIfAborted();
             const current = confirmed;
             if (!current) throw new Error("Sidebar mutes are unavailable");
             mutation++;
-            confirmed = { ...current, muted: [...mutes] };
+            confirmed = fresh ?? { ...current, muted: [...mutes] };
             project();
             return mutes;
           });
@@ -1153,7 +1285,8 @@ export function createSidebarPreferencesStore({
         return data.starred;
       },
       // Keep explicit one-shot reads compatible; views use the retained snapshot.
-      read,
+      read: async (signal?: AbortSignal) =>
+        withDefaultMutes(await read(signal)),
       snapshot: () => snapshot,
       subscribe(listener: () => void) {
         if (closed) return () => {};
@@ -1196,6 +1329,7 @@ export function createSidebarPreferencesStore({
     },
     dispose() {
       closed = true;
+      stopDefaultMutes?.();
       writeLifetime.abort();
       generation++;
       invalidation = reconciled = 0;

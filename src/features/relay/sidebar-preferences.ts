@@ -474,6 +474,8 @@ export type SidebarPreferences = SidebarGroups &
   Readonly<{
     starred: readonly string[];
     muted: readonly string[];
+    /** Host-decoded signed choices, including explicit Unmute. Not local defaults. */
+    muteChoices?: Readonly<Record<string, boolean>>;
     sort?: Readonly<Record<string, SidebarSortMode>>;
     filters?: Readonly<Record<string, SidebarFilterMode>>;
     activeWindowSeconds?: Readonly<Record<string, number>>;
@@ -565,11 +567,13 @@ export function projectSidebarPreferences(
     filters?: Record<string, SidebarFilterMode>;
     activeWindowSeconds?: Record<string, number>;
     muted: string[];
+    muteChoices: Record<string, boolean>;
   } = {
     sections: [],
     assignments: {},
     starred: [],
     muted: [],
+    muteChoices: {},
   };
   if (sections !== undefined) {
     const data = workspaceRecord
@@ -763,6 +767,10 @@ export function projectSidebarPreferences(
         entry.updatedAt < 0
       )
         throw new Error("Invalid channel mute");
+      Object.defineProperty(result.muteChoices, id, {
+        value: entry.muted,
+        enumerable: true,
+      });
       if (entry.muted) result.muted.push(id);
     }
   }

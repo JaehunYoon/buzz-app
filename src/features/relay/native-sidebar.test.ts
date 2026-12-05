@@ -1,4 +1,6 @@
+// @vitest-environment jsdom
 import { assert, beforeEach, expect, it, vi } from "vitest";
+import { verifyDefaultMuteControls } from "../../../tests/default-mutes.mjs";
 import { invoke } from "@tauri-apps/api/core";
 import { finalizeEvent, nip44 } from "nostr-tools";
 import { connectNativeTransport as connectNative } from "./native";
@@ -172,6 +174,20 @@ beforeEach(() => {
       throw new Error(`Unexpected native command: ${command}`);
     });
 });
+
+it.each([498, 500])(
+  "keeps local-default reversal reachable with %i signed choices",
+  async (manualCount) => {
+    await verifyDefaultMuteControls(
+      async () => ({
+        transport: await connectNativeTransport(community),
+        records,
+        secret: viewer.secret,
+      }),
+      manualCount,
+    );
+  },
+);
 
 it("decodes four self-encrypted coordinates through the narrow IPC command", async () => {
   for (const coordinate of [

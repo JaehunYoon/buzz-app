@@ -311,6 +311,47 @@ built-in and other members' names are advisory. Concurrent writers in other
 sessions or devices can still race. The ordinary two-argument `add` retains
 its existing replacement behavior.
 
+## Default channel mutes
+
+For an automatic, **on-device** default, use these optional methods on
+`ctx.relay.snapshot().session.sidebarPreferences`:
+
+```ts
+applyDefaultMute?(channelId: string, signal: AbortSignal): Promise<{
+  status: "applied" | "preserved";
+  muted: boolean;
+}>;
+dismissDefaultMute?(channelId: string, signal: AbortSignal): Promise<boolean>;
+```
+
+Call `ensure()` first and require a fresh `ready` snapshot, then check for the
+methods. They require a currently joined, accessible channel. Older hosts or
+writers that cannot read explicit choices omit them. Never substitute
+`setMute(channelId, true)` when a default is unsupported or fails: `setMute`
+always requests an ordinary synced choice and uses manual mute capacity.
+
+`applied` means a local default was committed. `preserved` means an existing
+signed Mute or Unmute, local default, or local dismissal was observed and kept;
+`muted` reports the observed effective state. Absence from the public `muted`
+list does not establish absence of an explicit Unmute. The host re-reads signed
+choices before saving, and signed choices always take precedence. Defaults
+use none of the 500 synced manual-choice slots.
+
+The ordinary **Unmute** control dismisses a local-only default even when manual
+storage is full. A later deliberate **Mute**, and its subsequent **Unmute**,
+use the ordinary synced writer. A consumer offering its own dismissal can call
+`dismissDefaultMute`: `true` means an existing local default/dismissal is now
+dismissed without a signed choice being observed; `false` means there was no
+local-only default to dismiss and no local write was made. Rejection or
+cancellation is not `false` and never authorizes a fallback signed write.
+
+Bind the required signal to the current session and the still-wanted action.
+The host rechecks cancellation and access before its synchronous local save;
+cancellation cannot undo a committed save. These are not leases or all-device
+promises. They do not serialize other devices' signed writes. Defaults and
+dismissals survive restart on this device only; older Buzz versions do not
+apply them. Do not replay saved write intents on upgrade or unmute on teardown.
+
 ## Migration writes
 
 Check `ctx.relay.snapshot().session.supportsMigrationWrites === true` before
