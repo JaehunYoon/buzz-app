@@ -433,8 +433,6 @@ it("with the Activity dot lights only for what Activity counts, and follows a ch
   const root = message(h.viewer, "room", "my thread", 13);
   arrive([root]);
   expect(h.project).toHaveBeenLastCalledWith(false);
-  arrive([
-    message(h.peer, "room", "reply", 14, [["e", root.id, "", "reply"]]),
-  ]);
+  arrive([message(h.peer, "room", "reply", 14, [["e", root.id, "", "reply"]])]);
   expect(h.project).toHaveBeenLastCalledWith(true);
 });

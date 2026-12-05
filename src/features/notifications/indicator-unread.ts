@@ -30,7 +30,12 @@ function observeCommunityActivity(
         muted,
         gates &&
           ((channelId) =>
-            gates.allows({ version: 1, kind: "conversation", scope, channelId })),
+            gates.allows({
+              version: 1,
+              kind: "conversation",
+              scope,
+              channelId,
+            })),
       ),
     );
   };
