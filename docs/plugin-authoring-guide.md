@@ -88,6 +88,7 @@ Each line is the main call. Read the types for every field.
 | `conversation` | Composer and message UI | `registerAccessory`, `registerMessage`, `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card), `registerSendGate`, and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings | `ctx.shortcuts.register({ id, title, binding, run })` |
+| `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive attention count; competing external owners leave the host dot in place. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
@@ -204,7 +205,35 @@ confirm the target.
 
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 
-A contributed page can opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged.
+To refresh plugin-owned data whenever the owner chooses ordinary **Reload Buzz**,
+declare `"shortcuts"` in `inject` and register once during `apply`, not in a page:
+
+```js
+export const inject = ["shortcuts"];
+export function apply(ctx) {
+  ctx.shortcuts.onReload?.(async () => {
+    await refreshData();
+  });
+}
+```
+
+`onReload?(listener: () => void | Promise<void>): () => void` observes the accepted
+command from any screen, even when none of the plugin's pages has ever opened.
+It follows **Reload Buzz**'s current binding, not a particular key. Each listener
+runs once, without arguments, after normal synchronous reload dispatch, whether
+a page handled the reload or Buzz reloaded communities. Buzz does not await
+listeners; return values cannot consume the command, and a throw or rejection
+is logged without stopping other listeners. Keep synchronous work short.
+The notification means the command was accepted, not that community
+reconnection has completed or its data is fresh. Another command can notify
+the same listener while its previous asynchronous work is still pending.
+The returned cleanup is idempotent. Registrations and queued callbacks are
+revoked when their Cordis scope ends or their plugin becomes inactive, including
+disable, replacement, or failed activation. Feature-detect the method as above
+to keep the plugin usable on older hosts. It does not observe **Reload Buzz and
+restart agents**, page refreshes, or background community reconnects.
+
+A contributed page can separately opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged. If a plugin uses both APIs, keep the page's contextual work distinct from its app-wide refresh to avoid doing the same work twice.
 
 ### Search supplements
 

@@ -56,6 +56,12 @@ export function apply(ctx: Context) {
   const settings: DeviceSettings | undefined = ctx.reflect.get("deviceSettings");
   const mode: SettingState | undefined = settings?.get("appearance.mode");
   void mode?.schema.type;
+  const stopReload: (() => void) | undefined = ctx.shortcuts.onReload?.(async () => {});
+  stopReload?.();
+  // @ts-expect-error Reload observers receive no context or event payload.
+  ctx.shortcuts.onReload?.((event: KeyboardEvent) => {});
+  // @ts-expect-error Old hosts omit the observer API; feature-detect it.
+  ctx.shortcuts.onReload(() => {});
   const seen: Seen | undefined = ctx.reflect.get("seen");
   const key = "example.plugin/welcome";
   if (seen?.has(key) === false) seen.mark(key);

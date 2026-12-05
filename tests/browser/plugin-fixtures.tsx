@@ -100,6 +100,7 @@ declare global {
     capturedPendingRequest?: PageNavigation | undefined;
     pendingMounted?: boolean;
     fixtureRelay?: RelayData;
+    fixtureReload?: { commands: number; mounts: number };
     revocationProbe?: "complete" | "resolve";
     revocationAccepted?: boolean;
     fixtureMessageLinks?: {
@@ -956,8 +957,13 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     },
     enabledByDefault: false,
     module: {
-      inject: ["pages"],
+      inject: ["pages", "shortcuts"],
       apply(ctx) {
+        const observed = { commands: 0, mounts: 0 };
+        window.fixtureReload = observed;
+        ctx.shortcuts.onReload?.(() => {
+          observed.commands++;
+        });
         let counts = { first: 0, second: 0 };
         const listeners = new Set<() => void>();
         const subscribe = (listener: () => void) => {
@@ -977,6 +983,9 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           title: string;
           navigation?: PageNavigation;
         }) {
+          useEffect(() => {
+            observed.mounts++;
+          }, []);
           const snapshot = useSyncExternalStore(subscribe, () => counts);
           const [consume, setConsume] = useState(true);
           const [draft, setDraft] = useState("");

@@ -114,6 +114,11 @@ if that desktop app is up and running.
   empty. Once you’ve typed, they move to the start or end of the line. ⌘[ and ⌘]
   work either way. If a plugin uses ⌘← or ⌘→, change Go back or Go forward in
   Settings → Shortcuts to give it the key.
+- **Reload Buzz** (⌘R; Ctrl+R elsewhere) keeps running agents. Active plugins
+  can also refresh their data from any screen; you do not need to open their
+  pages. A visible plugin page may handle the reload in place. Change the key
+  in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
+  is a separate command.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
