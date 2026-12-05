@@ -3637,7 +3637,7 @@ export class AgentsService extends Service implements Agents {
             )
           : Promise.resolve(),
       timers: (key) => this.timersOf(key),
-      refreshTimerRecord: (key) => this.refreshTimerRecord(key),
+      refreshTimerRecord: (key, slug) => this.refreshTimerRecord(key, slug),
       progress: (key, ran) => this.progress(key, ran),
       start: async (agent) => {
         await this.checkExecution(agent.key, agent.type);
@@ -9924,8 +9924,28 @@ export class AgentsService extends Service implements Agents {
   }
   /** A previous holder may have compacted wakes after saving their counts.
    * Read that record before using this copy's cached timer schedule. */
-  private async refreshTimerRecord(key: AgentKey) {
+  private async refreshTimerRecord(key: AgentKey, slug?: string) {
     if (!this.storage.compactCompletedWakes) return;
+    if (slug && this.progressing.has(key)) {
+      const saved = await readSavedRecord(this.storage, key);
+      const current = this.records[key];
+      // A reservation needs its own saved count and settings. Other counts
+      // can keep saving without holding up this Interest.
+      const reservationRecord = (record: AgentRecord) => {
+        const timer = record.timers?.[slug];
+        return recordText({
+          ...record,
+          timers: timer ? { [slug]: timer } : {},
+        });
+      };
+      if (
+        current &&
+        saved &&
+        !this.changing.has(key) &&
+        reservationRecord(current) === reservationRecord(saved)
+      )
+        return;
+    }
     await this.queued(key, async () => {
       const saved = await readSavedRecord(this.storage, key);
       if (!saved) return;

@@ -53,7 +53,7 @@ Harness.open = async (...args) => {
     return new Proxy(created, {
       get(target, key) {
         if (key === "submit") return async (input, ...rest) => {
-          if (input.type === "input" && input.requestId === "SETUP_RETRY")
+          if (input.type === "input" && input.requestId?.startsWith("SETUP_RETRY"))
             setupRetrySubmissions.push(input.requestId);
           return target.submit(input, ...rest);
         };
@@ -515,11 +515,25 @@ const setupRetryResult = await pi.rpc("once", setupRetry);
 await pi.rpc("wait", { agent, submission: setupRetryResult.submission });
 out.conversationRetry = {
   calls: faux.state.callCount - beforeRefusal,
-  submissions: setupRetrySubmissions,
+  submissions: [...setupRetrySubmissions],
 };
 failPlaces = true;
 out.addressedRefusal = await pi.rpc("deliver", turn("PLACES_FAILURE", "do not submit")).catch((error) => ({ code: error.code, message: error.message }));
 out.addressedRefusal.submissions = refusedSubmissions;
+out.communitySetupRetries = [];
+for (const failure of ["conversation", "places"]) {
+  const request = "SETUP_RETRY_" + failure;
+  const input = { ...turn(request, "retry community setup"), key: "@community/" + failure };
+  failConversationCreation = failure === "conversation";
+  failPlaces = failure === "places";
+  const calls = faux.state.callCount;
+  const refusal = await pi.rpc("deliver", input).catch((error) => ({ code: error.code, message: error.message }));
+  const refused = { ...refusal, calls: faux.state.callCount - calls, submissions: setupRetrySubmissions.filter((id) => id === request) };
+  faux.setResponses([fauxAssistantMessage("Community retry")]);
+  const accepted = await pi.rpc("deliver", input);
+  await pi.rpc("wait", { agent, submission: accepted.submission });
+  out.communitySetupRetries.push({ refused, calls: faux.state.callCount - calls, submissions: setupRetrySubmissions.filter((id) => id === request) });
+}
 // Each turn shows the core memory as it read it, so an edit reaches a running
 // conversation at its next turn; a turn that could not read it keeps what the
 // conversation was shown. A conversation that could not read it is shown
@@ -955,6 +969,16 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       calls: 1,
       submissions: ["SETUP_RETRY"],
     });
+    expect(out.communitySetupRetries).toEqual(
+      [
+        ["conversation", "Conversation storage failed"],
+        ["places", "Places storage failed"],
+      ].map(([failure, message]) => ({
+        refused: { code: "preflight", message, calls: 0, submissions: [] },
+        calls: 1,
+        submissions: [`SETUP_RETRY_${failure}`],
+      })),
+    );
     expect(out.sourceFailure).toEqual({
       message: "Host stopped after acceptance",
     });

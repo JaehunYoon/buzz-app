@@ -2857,21 +2857,25 @@ export function serve({
           place && (await harness.conversation(place.conversation, context));
         const fresh = !conversation;
         if (!conversation) {
-          conversation = await harness.createConversation(
-            { ownership: { kind: "ownerless" } },
-            context,
-          );
-          // Recorded before it has the turn, so a host that stops before it
-          // answers leaves the next one the conversation to find the turn in,
-          // by its request, when it is asked again.
-          await harness.commit(async (tx) => {
-            const places = await tx.doc(Places);
-            places[key] = {
-              conversation: conversation.id,
-              context: tools,
-              seen: 0,
-            };
-          }, context);
+          try {
+            conversation = await harness.createConversation(
+              { ownership: { kind: "ownerless" } },
+              context,
+            );
+            // Recorded before it has the turn, so a host that stops before it
+            // answers leaves the next one the conversation to find the turn in,
+            // by its request, when it is asked again.
+            await harness.commit(async (tx) => {
+              const places = await tx.doc(Places);
+              places[key] = {
+                conversation: conversation.id,
+                context: tools,
+                seen: 0,
+              };
+            }, context);
+          } catch (error) {
+            throw new PreflightRefusal(error);
+          }
         }
         opened.conversations.add(conversation.id);
         // The conversation's tools follow a turn only once Pi takes it, so

@@ -403,52 +403,71 @@ it("interrupts a saved wake a start without agent storage left unfinished, and k
   });
 });
 
-it("preserves a compacted fallback wake after a partial native migration", async () => {
-  const agent = "a".repeat(64);
-  const local = memoryStorage();
-  const native = files({ [MOVED_KEY]: "1" });
-  const occurrence = "fallback";
-  const id = wakeId(agent, occurrence, "example");
-  const key = `${WAKE_PREFIX}${agent}:${id}`;
-  local.setItem(
-    key,
-    JSON.stringify({
-      v: 1,
-      agent,
-      plugin: "example",
-      occurrence,
-      anchor: { id: "f".repeat(64), at: 1 },
-      route: { channel: "c" },
-      text: "wake",
-      at: 1,
-    }),
-  );
-  const save = native.set.getMockImplementation();
-  if (!save) throw new Error("Missing native storage fixture");
-  native.set.mockImplementation(async (key, value) => {
-    if (key.endsWith(".outcome")) throw new Error("disk full");
-    await save(key, value);
-  });
-  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-  try {
-    const fallback = new WakeLedger(await loadAgentStorage(local, native));
-    expect((await fallback.load(agent)).map(stateOf)).toEqual(["prepared"]);
-    await fallback.accept(agent, id);
-    await fallback.complete(agent, id);
-    await fallback.prune(agent);
-    expect(fallback.entry(agent, id)?.tombstone?.terminal).toBe("completed");
-    native.set.mockImplementation(save);
-    native.set.mockRejectedValueOnce(new Error("disk full"));
-    const stillFallback = new WakeLedger(await loadAgentStorage(local, native));
-    expect((await stillFallback.load(agent)).map(stateOf)).toEqual([
-      "completed",
-    ]);
-    const restored = new WakeLedger(await loadAgentStorage(local, native));
-    expect((await restored.load(agent))[0]?.tombstone?.terminal).toBe(
-      "completed",
+it.each([".outcome", ".done"])(
+  "preserves a compacted fallback wake after native migration fails on %s",
+  async (failedPart) => {
+    const agent = "a".repeat(64);
+    const local = memoryStorage();
+    const native = files({ [MOVED_KEY]: "1" });
+    const occurrence = "fallback";
+    const id = wakeId(agent, occurrence, "example");
+    const key = `${WAKE_PREFIX}${agent}:${id}`;
+    local.setItem(
+      key,
+      JSON.stringify({
+        v: 1,
+        agent,
+        plugin: "example",
+        occurrence,
+        anchor: { id: "f".repeat(64), at: 1 },
+        route: { channel: "c" },
+        text: "wake",
+        at: 1,
+      }),
     );
-    expect(local.getItem(key)).toBeNull();
-  } finally {
-    logged.mockRestore();
-  }
-});
+    const save = native.set.getMockImplementation();
+    if (!save) throw new Error("Missing native storage fixture");
+    if (failedPart === ".done") {
+      const fallback = new WakeLedger(await loadAgentStorage(local, undefined));
+      await fallback.load(agent);
+      await fallback.accept(agent, id);
+      await fallback.complete(agent, id);
+    }
+    native.set.mockImplementation(async (key, value) => {
+      if (key.endsWith(failedPart)) throw new Error("disk full");
+      await save(key, value);
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fallback = new WakeLedger(await loadAgentStorage(local, native));
+      expect((await fallback.load(agent)).map(stateOf)).toEqual([
+        failedPart === ".done" ? "completed" : "prepared",
+      ]);
+      if (failedPart === ".outcome") {
+        await fallback.accept(agent, id);
+        await fallback.complete(agent, id);
+      }
+      if (failedPart === ".done") {
+        expect((await native.load())[`${key}.outcome`]).toContain('"accepted"');
+        expect((await native.load())[`${key}.done`]).toBeUndefined();
+      }
+      await fallback.prune(agent);
+      expect(fallback.entry(agent, id)?.tombstone?.terminal).toBe("completed");
+      native.set.mockImplementation(save);
+      native.set.mockRejectedValueOnce(new Error("disk full"));
+      const stillFallback = new WakeLedger(
+        await loadAgentStorage(local, native),
+      );
+      expect((await stillFallback.load(agent)).map(stateOf)).toEqual([
+        "completed",
+      ]);
+      const restored = new WakeLedger(await loadAgentStorage(local, native));
+      expect((await restored.load(agent))[0]?.tombstone?.terminal).toBe(
+        "completed",
+      );
+      expect(local.getItem(key)).toBeNull();
+    } finally {
+      logged.mockRestore();
+    }
+  },
+);

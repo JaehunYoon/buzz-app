@@ -32656,6 +32656,51 @@ describe("saved timer occurrences", () => {
     await f.ctx.fiber.dispose();
   });
 
+  it("runs another Interest's timer while saving earlier timer progress", async () => {
+    const { store, when } = gated(sharedFiles().open());
+    const saving = runnerGate();
+    const firstTurn = runnerGate();
+    const started = vi.fn();
+    const sent: string[] = [];
+    const f = await armed(store, async (delivery) => {
+      if (delivery.trigger.type !== "timer") return;
+      const { slug } = delivery.trigger;
+      if (slug === "watch/tick") await firstTurn.promise;
+      if (await delivery.dispatching?.({ payload: slug })) {
+        sent.push(slug);
+        delivery.received?.();
+      }
+    });
+    await f.service.save(bot, {
+      attention: {
+        "interest/other": { type: "interest", instructions: "Other" },
+        "watch/other": timer({
+          interest_id: "other",
+          interval_secs: 61,
+          expires_at: 1_066,
+        }),
+      },
+    });
+    when((key) => {
+      if (key.startsWith("buzz.agent.v1:")) {
+        started();
+        return saving.promise;
+      }
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(started).toHaveBeenCalledOnce();
+      expect(f.run).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(sent).toEqual(["watch/other"]);
+    } finally {
+      saving.resolve();
+      firstTurn.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await f.ctx.fiber.dispose();
+    }
+  });
+
   it("runs a saved timer in a separate Interest when the oldest reservation cannot save", async () => {
     const base = memoryStorage();
     const store: AgentStore = {

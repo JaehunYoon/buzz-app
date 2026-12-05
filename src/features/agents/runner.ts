@@ -792,7 +792,7 @@ export type RunnerHost = {
   changed(key: AgentKey): Promise<void>;
   /** Its timers' run state, with progress still being saved. */
   timers(key: AgentKey): Readonly<Record<string, TimerState>>;
-  refreshTimerRecord(key: AgentKey): Promise<void>;
+  refreshTimerRecord(key: AgentKey, slug?: string): Promise<void>;
   /** Saves a timer pass's progress. Its timers see it at once, and it stays
    * in memory even if the save fails, so a timer does not run again at once. */
   progress(key: AgentKey, progress: TimerProgress): void;
@@ -3912,7 +3912,7 @@ export class AgentRunners {
     }
     await this.host.changed(agent.key);
     // A holder can compact this occurrence before a stale reservation saves it.
-    await this.host.refreshTimerRecord(agent.key);
+    await this.host.refreshTimerRecord(agent.key, timer.slug);
     if (
       this.runners.get(runner.key) !== runner ||
       !this.runs(runner.key) ||

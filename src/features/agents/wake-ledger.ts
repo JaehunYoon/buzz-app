@@ -1025,11 +1025,14 @@ export function restoredWakeCompletion(
   const completion = readTombstone(restored);
   if (completion?.terminal !== "completed") return false;
   const record = readRecord(saved);
+  const outcome = storage.get(`${key}.outcome`);
   return (
     record !== undefined &&
     completion.request === tombstoneRequest(record) &&
     completion.retryOf === record.retryOf &&
-    storage.get(`${key}.outcome`) === null
+    (outcome === null ||
+      (parse<Outcome>(outcome)?.state === "accepted" &&
+        storage.get(`${key}.done`) === null))
   );
 }
 
