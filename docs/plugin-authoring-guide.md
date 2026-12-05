@@ -47,6 +47,7 @@ export function apply(ctx) {
 ## Contract rules
 
 - **Manifest:** `id`, `name`, `apiVersion` (`1`), and optional `description`, `discovery` and `host`. Unknown keys reject the whole folder.
+- **Minimum Buzz:** optional `"minBuzzVersion": "1.2.0"` names the oldest Buzz release the plugin runs on, as `MAJOR.MINOR.PATCH`. An older Buzz refuses to install the plugin, or to update, reload or roll it back to that version, and keeps the installed copy. Previews and betas count as their release. Development and debug builds (`pnpm tauri dev`, `tauri build --debug`) don't check it; any other bundle checks against its configured version, so a local or distributor release bundle must set its real version (as `--config` does for official releases) or it refuses plugins that need a newer Buzz than `tauri.conf.json` says. A Buzz from before the field rejects it as an unknown key, so it refuses too, with a less helpful message. Buzz doesn't save the field in its list of installed plugins, so downgrading to such a Buzz affects only the plugins that set it. Other manifest fields that a Buzz doesn't know, such as a newer `host` grant, are saved, and after a downgrade they stop that Buzz from reading any installed plugin. Set it when a release starts using host features that older Buzz lacks, instead of feature-detecting them.
 - **Plugin id:** lowercase letters, digits, `.` and `-`, starting with a letter, at most 80 bytes, no empty segments, no underscores. Bundled plugins’ IDs are reserved. Use `buzz.*` for new Buzz-owned bundled plugins and a publisher-specific namespace for external plugins. Before bundling an existing plugin under its published ID, verify an upgrade from an installed copy. Updates match on `id`.
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
@@ -79,6 +80,7 @@ Each line is the main call. Read the types for every field.
 | --- | --- | --- |
 | `pages` | A page, optionally in navigation | `ctx.pages.register({ id, title, component, primary? })` |
 | `pages` | A quick view: a body in the host's search-style palette | `ctx.pages.registerQuickView({ id, title, component })`, then `ctx.pages.openQuickView(id)`, for example from a shortcut. The component gets `close()`; call it after opening something. Check that `registerQuickView` exists first; older hosts lack it. |
+| `pages` | A group of your rows in Buzz search | `ctx.pages.registerSearchSupplement?.({ id, title, search(request), subscribe? })`, below. Older hosts lack it. |
 | `panels` | A side panel for a link or target | `ctx.panels.register({ id, title, matches(target), component })` |
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
@@ -201,6 +203,39 @@ confirm the target.
 For `ctx.agents.ui.Transcript`, give each turn a unique `turnId` that stays the same across reads. Return a new turn when it changes. Leave previously returned turns and their items untouched.
 
 A contributed page can opt into handling **Reload Buzz** (`⌘R` / `Ctrl+R`, or the user's rebound shortcut) while it is the visible, uncovered page by registering a synchronous handler on its `navigation` prop inside an effect (check `navigation?.onReload` for older hosts): `useEffect(() => navigation?.onReload?.(() => { refresh(); return true; }), [navigation])`. Return `true` synchronously to consume the reload and handle async refresh work yourself; return `false` to fall back to Buzz's ordinary community reload. The handler unregisters automatically when the page navigates away, its plugin disables or reloads, or its `navigation.forSession(...)` binding changes; still return the unregister function from `useEffect` cleanup. Pages covered by Settings, another modal, or a focused or covering companion panel stay suspended until uncovered (modeless dialogs leave the page eligible). **Reload Buzz and restart agents** (`⌘⇧R` / `Ctrl+Shift+R`) is unchanged.
+
+### Search supplements
+
+A search supplement adds one group, named by its `title`, to Buzz search.
+Search asks `search({ query, scope, limit, signal })` each time the typed text
+changes, so answer from data the plugin already holds: never make a relay or
+network request per call. Return `{ items, status? }`. Each item has an `id`,
+a one-line `label`, an optional one-line `detail` that tells equal labels
+apart, and a `target`. `status` is one quiet line below the group.
+
+A `target` must be a version 1 `page` target for one of your own registered
+pages, with the request's `scope` and no `join`. The request and its `scope`
+are frozen. Search reads only the first `limit` items and drops invalid ones
+and repeated ids. If reading the answer throws, the group shows that it could
+not load. A row whose page you unregister leaves search. The page's route
+validator still decides whether its route applies when the row opens.
+`subscribe(listener)` tells search to ask again when your data changes; search
+subscribes only while it can ask. From the moment you call the listener until
+your next answer arrives, the rows already shown stay in place. A row chosen
+then opens once that answer arrives, if it still has the row. Your group keeps
+its place even when another group has the same title. Answer within one
+second: a slower answer counts as failed, and search aborts its `signal`.
+Each search gets its own second, but Enter and Ask wait at most one second
+for your answers to the same text: calling the listener does not extend that
+wait. Your next answer starts a fresh one.
+
+Search asks only for plain typed text in a connected community: not in a
+conversation's search, with filters, or with `ask:`. The group ranks with the
+other groups by its best label, and an exact label leads it. Otherwise your
+order stands. An exact label also comes before a chat with the same exact
+name when no other built-in group has an exact match, so Enter opens your row;
+the chat stays in the list. A newer query, a change of community, viewer or connection, or
+your plugin stopping aborts the `signal` and stops older rows from opening.
 
 ### Installed plugin artifact hash
 
@@ -424,6 +459,15 @@ It has no menu, so the keyboard can move its neighbours past it but not the
 card itself. An older host ignores `header` and draws the title row.
 
 `register` is a shorthand for a card whose body lists `rows` with `Row`.
+
+When `sidebarSections.soloRegionCards === true`, a plugin that registered a
+non-composing Solo region with `soloNavigation.registerSource` can pass its
+returned handle as `registerCard({ id, title, icon?, soloRegion })`. Buzz
+renders that source's native Solo region body, header actions, workspace and
+conversation controls, reveal, and recovery inside the movable card frame
+instead of a separate Solo region section. The handle must belong to the same
+plugin, its card `title` must match the source's title so reveal and recovery
+name the same section, and `component`, `actions`, and `header` are omitted.
 
 ## Solo draft titles
 

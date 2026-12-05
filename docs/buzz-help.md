@@ -86,8 +86,10 @@ if that desktop app is up and running.
   or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
-  same. Cards that plugins add start at the bottom. Drag any card to move it,
-  or its bottom edge to choose how many rows it shows.
+  same. Cards that plugins add, including extra Solo sections, start at the
+  bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
+  menu. Plugin cards and extra Solo sections keep their position on this device.
+  Drag a card's bottom edge to choose how many rows it shows.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you
@@ -123,7 +125,8 @@ if that desktop app is up and running.
   with your account, or enter your private key. None of these create a new
   identity, and a sign-in to an account with no identity yet asks before making
   one. **Join with an invite link** joins a community by its invite link or
-  address.
+  address. If the browser tab stays open after you sign in, **Return to Buzz**
+  on it brings Buzz to the front.
 - **Find an old identity on your Mac.** If Buzz has not found the old app, choose
   **Find my Buzz identity on this Mac**. Buzz checks only when you click and uses
   the identity it finds to sign you in. Your Mac may ask you to allow access.
@@ -151,7 +154,12 @@ if that desktop app is up and running.
 
 - **Mentions.** Pick people and agents from the **@** picker so they're
   notified. Mentioning someone who isn't in the conversation offers to add them.
-  Mentioning a team mentions each member.
+  Mentioning a team mentions each member. Pasted `@handles` become mention chips
+  when they exactly match one member's name or verified username. Unknown or
+  ambiguous handles, code, links and quotes stay literal. Sending waits for pending
+  handles; if one cannot be resolved, that send keeps the draft for you to check.
+  Copies from other apps that contain handles inside code, quotes or links may
+  keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to

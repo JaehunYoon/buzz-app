@@ -238,10 +238,12 @@ function ScopedSidebar({
                       {slots
                         .filter(
                           (slot) =>
-                            slot.scope === "team" &&
-                            (!restriction ||
-                              slot.source.component ===
-                                teamSidebarSource.component),
+                            (slot.scope === "team" &&
+                              (!restriction ||
+                                slot.source.component ===
+                                  teamSidebarSource.component)) ||
+                            slot.source.component ===
+                              soloSidebarSource.component,
                         )
                         .map((slot) => (
                           <SidebarSectionSlotView key={slot.key} slot={slot} />
@@ -311,7 +313,12 @@ function ScopedSidebar({
                         >
                           {teamContent}
                           {slots
-                            .filter((slot) => slot.scope === "solo")
+                            .filter(
+                              (slot) =>
+                                slot.scope === "solo" &&
+                                slot.source.component !==
+                                  soloSidebarSource.component,
+                            )
                             .map((slot) => (
                               <SidebarSectionSlotView
                                 key={slot.key}

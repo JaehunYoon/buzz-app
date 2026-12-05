@@ -35,6 +35,10 @@ export type {
   Pages,
   QuickView,
   QuickViewProps,
+  SearchSupplement,
+  SearchSupplementItem,
+  SearchSupplementRequest,
+  SearchSupplementResult,
 } from "../features/pages/service";
 export type { Seen } from "../features/seen/service";
 export type {

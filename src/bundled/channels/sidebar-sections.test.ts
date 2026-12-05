@@ -97,6 +97,77 @@ it("saves a moved card into the local order without losing hidden keys", () => {
   ).toEqual(["plugin:b", "plugin:a", "plugin:off"]);
 });
 
+it("keeps a hidden Solo card ahead of its sibling when a built-in card moves past", () => {
+  const builtIns = ["starred", "solo", "channels"];
+  const saved = [
+    "starred",
+    "solo-region:host",
+    "solo-region:indep",
+    "solo",
+    "channels",
+  ];
+  const next = mergeSidebarOrder(
+    saved,
+    ["solo-region:indep", "starred", "solo", "channels"],
+    builtIns,
+    "starred",
+  );
+  expect(next).toEqual([
+    "solo-region:host",
+    "solo-region:indep",
+    "starred",
+    "solo",
+    "channels",
+  ]);
+});
+
+it("keeps a disabled sibling after Favorites when an independent card moves above Favorites", () => {
+  const builtIns = ["starred", "channels", "dms"];
+  const saved = [
+    "starred",
+    "solo-region:host",
+    "solo-region:indep",
+    "channels",
+    "dms",
+  ];
+  const next = mergeSidebarOrder(
+    saved,
+    ["solo-region:indep", "starred", "channels", "dms"],
+    builtIns,
+    "solo-region:indep",
+  );
+  expect(next).toEqual([
+    "solo-region:indep",
+    "starred",
+    "solo-region:host",
+    "channels",
+    "dms",
+  ]);
+});
+
+it("preserves the displayed post-move order when a built-in section crosses a card after sync", () => {
+  const builtIns = ["pages", "channels", "starred", "solo", "dms"];
+  const saved = [
+    "starred",
+    "solo-region:host",
+    "channels",
+    "solo-region:indep",
+    "dms",
+  ];
+  const displayed = [
+    "pages",
+    "channels",
+    "starred",
+    "solo-region:indep",
+    "solo-region:host",
+    "solo",
+    "dms",
+  ];
+  expect(mergeSidebarOrder(saved, displayed, builtIns, "starred")).toEqual(
+    displayed,
+  );
+});
+
 const row = (
   id: string,
   extra: Partial<ChannelSummary> = {},

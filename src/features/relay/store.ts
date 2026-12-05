@@ -340,6 +340,8 @@ export function createChannelStore(
         };
         /** `ids` names the channels that lost access when known; omitted means any. */
         revokeAccess(commit: () => void, ids?: readonly string[]): void;
+        /** Discard evidence of an abandoned pending chat before publishing the list. */
+        abandonAccess?(commit: () => void): void;
         previewAccessRestored?(): void;
         /** A complete roster read applied. A replica can lag, so a channel it
          * left out may still list the viewer; `unlisted` asks the writer. */
@@ -764,10 +766,13 @@ export function createChannelStore(
     state.snapshot = idleWindow(state.channelId);
     notify(windowListeners.get(state.channelId));
   }
-  function trim() {
+  function trim(protectedWindow?: WindowState) {
     while (windows.size > maxWindows) {
       const oldest = [...windows.values()].find(
-        (state) => !prepared || !windowListeners.get(state.channelId)?.size,
+        (state) =>
+          !prepared ||
+          (state !== protectedWindow &&
+            !windowListeners.get(state.channelId)?.size),
       );
       if (!oldest) break; // Never discard a mounted reader's anchor for speculation.
       evict(oldest);
@@ -803,7 +808,9 @@ export function createChannelStore(
       generation: 0,
     };
     windows.set(channelId, state);
-    trim();
+    // A reader can ensure its window before attaching its listener. Keep the
+    // new window through insertion so live demand can find it.
+    trim(state);
     return state;
   }
   const authorized = (id: string) => discovery?.canAccess(id) ?? false;
@@ -4363,10 +4370,16 @@ export function createChannelStore(
       setList({ ...list, channels: discovery.channels() }, true);
     },
     abandon(channelId: string) {
+      const wasAuthorized = authorized(channelId);
       if (!discovery?.abandon(channelId)) return;
-      const state = windows.get(channelId);
-      if (state && !authorized(channelId)) evict(state);
-      setList({ ...list, channels: discovery.channels() }, true);
+      const commit = () => {
+        const state = windows.get(channelId);
+        if (state && !authorized(channelId)) evict(state);
+        setList({ ...list, channels: discovery.channels() }, true);
+      };
+      if (wasAuthorized && !authorized(channelId) && transport?.abandonAccess)
+        transport.abandonAccess(commit);
+      else commit();
     },
     resolve,
     searchPublic,

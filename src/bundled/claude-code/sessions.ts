@@ -102,6 +102,8 @@ export type SessionsOptions = Readonly<{
   /** Called when a conversation's process starts, is sent a message, or
    * stops. */
   onChange?(): void;
+  /** The live process for this conversation was removed. */
+  onClose?(key: string): void;
 }>;
 
 type DeliveryOptions = Readonly<{
@@ -911,6 +913,7 @@ export class AgentSessions {
     clearTimeout(live.timer);
     if (this.live.get(key) === live) {
       this.live.delete(key);
+      this.options.onClose?.(key);
       this.options.onChange?.();
     }
     void live.process.kill();

@@ -35,6 +35,8 @@ vi.mock("./use-reading", () => ({
   readingPositioned: vi.fn(),
   readingDocumentActive: () => true,
 }));
+// Reply-hold release positioning has its own browser journey.
+vi.mock("./reply-hold", () => ({ useReplyHold: () => ({ held: false }) }));
 const hooks = vi.hoisted(() => ({
   refs: [] as { current: unknown }[],
   states: [] as unknown[],
