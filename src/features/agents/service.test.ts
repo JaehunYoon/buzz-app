@@ -33947,9 +33947,14 @@ describe("saved timer occurrences", () => {
     }
   });
 
-  it.each([false, true])(
-    "voids a pending timer retry after restart when its cancellation write failed (legacy: %s)",
-    async (legacy) => {
+  it.each([
+    "Attention",
+    "legacy Attention",
+    "Interest",
+    "removed timer Interest",
+  ] as const)(
+    "voids a pending timer retry after restart when its cancellation write failed (%s)",
+    async (setting) => {
       const { base, store, when } = gated();
       const preparing = runnerGate();
       let attempts = 0;
@@ -33964,6 +33969,8 @@ describe("saved timer occurrences", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       const [notice] = first.service.interruptedWakes(bot);
       if (!notice) throw new Error("Expected a refused timer");
+      if (setting === "removed timer Interest")
+        await first.service.save(bot, { attention: { "watch/tick": null } });
       await first.service.retryInterruptedWake(bot, notice.id);
       await vi.advanceTimersByTimeAsync(0);
       expect(first.run).toHaveBeenCalledTimes(2);
@@ -33972,17 +33979,31 @@ describe("saved timer occurrences", () => {
         if (key.endsWith(".claim"))
           throw new Error("Cancellation write failed");
       });
-      await first.watching?.dispose();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(
-        first.service.find(bot)?.timers["watch/tick"]?.cancellationId,
-      ).toBeTruthy();
-      await showAttention(first.ctx, "two");
+      const interest =
+        first.service.find(bot)?.attention["interest/default"]?.value;
+      if (interest?.type !== "interest")
+        throw new Error("Expected the timer's Interest");
+      if (setting === "Interest" || setting === "removed timer Interest") {
+        await first.service.save(bot, {
+          attention: { "interest/default": { ...interest, paused: true } },
+        });
+        if (setting === "removed timer Interest")
+          await first.service.save(bot, {
+            attention: { "interest/default": interest },
+          });
+      } else {
+        await first.watching?.dispose();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(
+          first.service.find(bot)?.timers["watch/tick"]?.cancellationId,
+        ).toBeTruthy();
+        await showAttention(first.ctx, "two");
+      }
       await expect(states(base)).resolves.toEqual(
         expect.arrayContaining(["prepared", "interrupted"]),
       );
       const saved = crashed(base);
-      if (legacy) {
+      if (setting === "legacy Attention") {
         const key = `buzz.agent.v1:${bot}`;
         const settings = saved.get(key);
         if (!settings) throw new Error("Expected saved settings");
@@ -33991,7 +34012,11 @@ describe("saved timer occurrences", () => {
         await saved.set(key, JSON.stringify(olderSettings));
         const records = await saved.scan(WAKE_PREFIX);
         for (const [key, value] of Object.entries(records)) {
-          const { timerRetryCancellationId, ...olderWake } = JSON.parse(value);
+          const {
+            timerRetryCancellationId,
+            timerRetryInterestPauseId: _,
+            ...olderWake
+          } = JSON.parse(value);
           if (timerRetryCancellationId !== undefined)
             await saved.set(key, JSON.stringify(olderWake));
         }
@@ -34011,16 +34036,33 @@ describe("saved timer occurrences", () => {
       expect(next.service.interruptedWakes(bot)).toMatchObject([
         { id: notice.id },
       ]);
+      if (setting === "Interest") {
+        await expect(
+          next.service.retryInterruptedWake(bot, notice.id),
+        ).rejects.toThrow(/resume the interest/i);
+        await next.service.save(bot, {
+          attention: { "interest/default": interest },
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(sent).toEqual([]);
+      }
       await next.service.retryInterruptedWake(bot, notice.id);
       await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
       expect(sent).toHaveLength(1);
       await next.ctx.fiber.dispose();
     },
   );
 
-  it.each(["setup", "claim"] as const)(
-    "voids a pending timer retry across an Attention off/on cycle (%s)",
-    async (phase) => {
+  it.each([
+    ["Attention off/on", "setup"],
+    ["Attention off/on", "claim"],
+    ["Interest pause/resume", "setup"],
+    ["Interest pause/resume", "claim"],
+  ] as const)(
+    "voids a pending timer retry across %s (%s)",
+    async (cycle, phase) => {
       const { store, when } = gated();
       const pending = runnerGate();
       const release = runnerGate();
@@ -34058,10 +34100,30 @@ describe("saved timer occurrences", () => {
         await pending.promise;
         expect(f.run).toHaveBeenCalledTimes(2);
 
-        await f.watching?.dispose();
-        expect(f.service.find(bot)?.attentionEnabled).toBe(false);
-        await showAttention(f.ctx, "two");
-        expect(f.service.find(bot)?.attentionEnabled).toBe(true);
+        if (cycle === "Attention off/on") {
+          await f.watching?.dispose();
+          expect(f.service.find(bot)?.attentionEnabled).toBe(false);
+          await showAttention(f.ctx, "two");
+          expect(f.service.find(bot)?.attentionEnabled).toBe(true);
+        } else {
+          const interest = f.service.find(bot)?.attention["interest/default"];
+          if (interest?.value.type !== "interest")
+            throw new Error("Expected the timer's Interest");
+          const pausing = f.service.save(bot, {
+            attention: {
+              "interest/default": { ...interest.value, paused: true },
+            },
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          if (phase === "claim") {
+            when(undefined);
+            release.resolve();
+          }
+          await pausing;
+          await f.service.save(bot, {
+            attention: { "interest/default": interest.value },
+          });
+        }
         when(undefined);
         release.resolve();
         await vi.advanceTimersByTimeAsync(5_000);
@@ -34075,6 +34137,8 @@ describe("saved timer occurrences", () => {
 
         await f.service.retryInterruptedWake(bot, remaining.id);
         await vi.advanceTimersByTimeAsync(0);
+        expect(sent).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(5_000);
         expect(sent).toHaveBeenCalledOnce();
       } finally {
         when(undefined);

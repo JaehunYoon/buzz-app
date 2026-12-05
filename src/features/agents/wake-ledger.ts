@@ -27,7 +27,7 @@ import {
   type TimerWatch,
 } from "./attention";
 import type { AgentKey } from "./membership";
-import { readSavedRecord, type AgentStore } from "./store";
+import { readSavedRecord, type AgentRecord, type AgentStore } from "./store";
 
 export const WAKE_PREFIX = "buzz.agents.wake.v1:";
 export const WAKE_DISCOVERY_INTERVAL_MS = 30_000;
@@ -86,8 +86,44 @@ export type WakeRecord = Readonly<{
     | Readonly<{
         timer: TimerOccurrence;
         timerRetryCancellationId?: string | null;
+        timerRetryInterestPauseId?: string | null | false;
       }>
   );
+
+export function timerRetryInterestPauseId(
+  saved: AgentRecord,
+  timer: TimerWatch,
+) {
+  const slug = `interest/${timer.interest_id}`;
+  return saved.attention[slug]?.value.type === "interest"
+    ? (saved.interestPauseIds?.[slug] ?? null)
+    : false;
+}
+
+export function timerRetryCurrent(
+  record: Extract<WakeRecord, { timer: TimerOccurrence }>,
+  saved: AgentRecord,
+) {
+  if (
+    (record.timerRetryCancellationId ?? null) !==
+    (saved.timerRetryCancellationId ?? null)
+  )
+    return false;
+  const current = saved.attention[record.timer.slug]?.value;
+  const timer =
+    record.timer.content?.timer ??
+    (current?.type === "timer" ? current : undefined);
+  if (!timer || interestPaused(saved.attention, timer.interest_id))
+    return false;
+  if (record.timerRetryInterestPauseId !== undefined)
+    return (
+      record.timerRetryInterestPauseId ===
+      timerRetryInterestPauseId(saved, timer)
+    );
+  // Older retries can only be checked against the timer's cancellation fence.
+  const legacy = saved.timers?.[record.timer.slug]?.cancellationId;
+  return legacy === undefined || legacy === record.timer.cancellationId;
+}
 /** What the harness was handed, bound as it was handed over. */
 export type WakeBinding = Readonly<{
   payload: string;

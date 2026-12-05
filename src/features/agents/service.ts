@@ -200,6 +200,7 @@ import {
   fenceTimer,
   revisionOf,
   stateOf,
+  timerRetryCurrent,
   timerWakeContent,
   wakeId,
   WakeLedger,
@@ -9890,13 +9891,13 @@ export class AgentsService extends Service implements Agents {
   private async settleTimerWakes(key: AgentKey, next: AgentRecord) {
     for (const entry of this.wakes.list(key)) {
       const record = entry.record;
-      if (
-        !record ||
-        !("timer" in record) ||
-        record.retryOf ||
-        stateOf(entry) !== "prepared"
-      )
+      if (!record || !("timer" in record) || stateOf(entry) !== "prepared")
         continue;
+      if (record.retryOf) {
+        if (!timerRetryCurrent(record, next))
+          await this.runners.cancelTimerWake(key, entry.id, "voided");
+        continue;
+      }
       const fence = fenceTimer(record.timer, {
         ...next,
         attentionEnabled: this.attentionShown(),
