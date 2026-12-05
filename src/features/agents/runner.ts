@@ -340,6 +340,7 @@ type Job = {
     epoch: number;
     revision?: string | undefined;
   };
+  timerRetryEpoch?: number;
   sourceCurrent?: () => boolean;
   recoveringWake?: WakeBinding;
   guardedWake?: {
@@ -1129,6 +1130,7 @@ export class AgentRunners {
     const agent = this.host.ready(key);
     if (!runner || !agent || !this.runs(key))
       throw new Error("This copy of Buzz does not run that agent");
+    const epoch = runner.epoch;
     const { wakes } = this.host;
     if (wakes.shared) {
       await wakes.refreshOccurrence(key, id);
@@ -1180,8 +1182,12 @@ export class AgentRunners {
     const prepared = await wakes.prepare(retry);
     this.host.interrupted.changed();
     if ("conflict" in prepared) throw new Error(prepared.conflict);
-    if (stateOf(prepared.entry) === "prepared")
-      this.redispatch(runner, agent, prepared.entry);
+    if (stateOf(prepared.entry) !== "prepared") return;
+    if ("timer" in retry && epoch !== runner.epoch) {
+      await this.cancelSavedWake(runner, prepared.entry.id, "voided");
+      return;
+    }
+    this.redispatch(runner, agent, prepared.entry);
   }
   /** The mentions the app left `key` working on, each with its channel or
    * "" without one. */
@@ -1258,6 +1264,15 @@ export class AgentRunners {
               const record = this.host.wakes.entry(runner.key, id)?.record;
               if (!record || !("timer" in record)) continue;
               void this.cancelSavedWake(runner, id, "voided");
+            }
+            for (const entry of this.host.wakes.list(runner.key)) {
+              const { record } = entry;
+              if (
+                record?.retryOf &&
+                "timer" in record &&
+                stateOf(entry) === "prepared"
+              )
+                void this.cancelSavedWake(runner, entry.id, "voided");
             }
           }
         }
@@ -3745,7 +3760,11 @@ export class AgentRunners {
         job.occurrence.id,
       )?.record;
       if (trigger.type === "timer" && trigger.frozen)
-        return !!record?.retryOf && agent.attentionEnabled === true;
+        return (
+          job.timerRetryEpoch === runner.epoch &&
+          !!record?.retryOf &&
+          agent.attentionEnabled === true
+        );
       return (
         job.matched?.epoch === runner.epoch &&
         !!record &&
@@ -4243,6 +4262,7 @@ export class AgentRunners {
           ),
         },
         occurrence,
+        timerRetryEpoch: runner.epoch,
       });
       return;
     }
@@ -5314,6 +5334,7 @@ export class AgentRunners {
           ok: !lifetime.aborted && working.ok() && attempted,
           receipts,
           failed: working.failed(),
+          stopped: working.stopped(),
         });
         job.guardedWake?.current();
         job.guardedWake?.drop();
@@ -5696,7 +5717,13 @@ export class AgentRunners {
         ok,
         receipts,
         failed,
-      }: Readonly<{ ok: boolean; receipts: boolean; failed: boolean }>) => {
+        stopped,
+      }: Readonly<{
+        ok: boolean;
+        receipts: boolean;
+        failed: boolean;
+        stopped: boolean;
+      }>) => {
         ending = true;
         let requeued = false;
         try {
@@ -5771,7 +5798,12 @@ export class AgentRunners {
             !dropped &&
             !lifetime.aborted &&
             this.stillCurrent(runner, job);
-          if (!claimFailed && ownerTimerSetup && !failed) {
+          if (
+            job.timerRetryEpoch !== undefined &&
+            (stopped ||
+              job.timerRetryEpoch !== runner.epoch ||
+              (!claimFailed && ownerTimerSetup && !failed))
+          ) {
             const cancelled = await this.cancelSavedWake(
               runner,
               id,
@@ -6254,6 +6286,7 @@ export class AgentRunners {
     };
     let holds = 1;
     let outcome: WorkOutcome = { ok: true };
+    let reportedStop = false;
     const lifetime = runner.controller.signal;
     let stopped!: () => void;
     const settled = new Promise<void>((resolve) => {
@@ -6278,6 +6311,8 @@ export class AgentRunners {
     lifetime.addEventListener("abort", abort, { once: true });
     const release = (result?: unknown) => {
       if (holds <= 0) return;
+      if (result && typeof result === "object" && "stopped" in result)
+        reportedStop ||= result.stopped === true;
       if (
         result &&
         typeof result === "object" &&
@@ -6332,6 +6367,7 @@ export class AgentRunners {
       },
       ok: () => outcome.ok && !outcome.stopped,
       failed: () => !outcome.ok,
+      stopped: () => reportedStop,
       /** Settles once the run and all it handed off have, or it is retired. */
       settled,
       hold(pending: PromiseLike<unknown>) {
