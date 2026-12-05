@@ -15600,6 +15600,7 @@ it("preserves an earlier typed terminal when interrupted speech resumes after ha
     resumeOnClose: () => true,
   });
   try {
+    terminals.push({ processId: "spoken-process" });
     f.emit({
       method: "turn/started",
       params: { threadId: "thread-1", turn: { id: "speech-1" } },
@@ -15607,7 +15608,6 @@ it("preserves an earlier typed terminal when interrupted speech resumes after ha
     await vi.waitFor(() =>
       expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
     );
-    terminals.push({ processId: "spoken-process" });
     signal.abort();
     await connection.close();
     expect(terminals).toEqual([{ processId: "typed-server" }]);

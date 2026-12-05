@@ -2479,6 +2479,12 @@ export class CodexRuntime {
         signal.throwIfAborted();
         const sections = this.showSections(agent.key, entry, key, loaded);
         const threadId = loaded.threadId;
+        // The native turn can start a shell before its start notice reaches Buzz.
+        const captureTerminals = () =>
+          this.terminalIds(rpc, threadId).catch(() => undefined);
+        let earlierTerminals = inOrigin ? captureTerminals() : undefined;
+        await earlierTerminals;
+        signal.throwIfAborted();
         lane.voice = {
           loaded,
           signal,
@@ -2522,7 +2528,7 @@ export class CodexRuntime {
           const p = params as
             | {
                 threadId?: string;
-                turn?: { id: string };
+                turn?: { id: string; status?: string };
                 role?: string;
                 text?: string;
               }
@@ -2531,6 +2537,12 @@ export class CodexRuntime {
           if (method === "turn/started" || method === "turn/completed") {
             delegatedThinking = method === "turn/started";
             thinking();
+            if (
+              inOrigin &&
+              method === "turn/completed" &&
+              p.turn?.status === "completed"
+            )
+              earlierTerminals = captureTerminals();
           }
           const active = lane.active;
           if (
@@ -2545,9 +2557,7 @@ export class CodexRuntime {
               rpc,
               threadId,
               p.turn.id,
-              inOrigin
-                ? this.terminalIds(rpc, threadId).catch(() => undefined)
-                : undefined,
+              earlierTerminals,
             );
             active.rejectedSpeech = drained;
             void close({ typed: active, drained });
@@ -2589,9 +2599,7 @@ export class CodexRuntime {
               entry,
               undefined,
               undefined,
-              inOrigin
-                ? this.terminalIds(rpc, threadId).catch(() => undefined)
-                : undefined,
+              earlierTerminals,
             );
             lane.tail = Promise.all([previous, delegated]).then(() => {});
           }
