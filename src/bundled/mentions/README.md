@@ -455,8 +455,8 @@ own agents take the switch too.
 The toast behind the composer offers **Remove** after sending, and only for the
 agents this send added: one toast names them all, and its **Remove** takes them
 all out. An agent someone else added in the meantime isn't in it. Once the
-removal confirms, the button itself reads "Removed" and the toast leaves 3
-seconds later; a failure replaces the toast's words, or comes as a toast of
+removal confirms, the toast's words change to "Removed *name* from
+*channel*", its button goes, and the toast leaves 3 seconds later; a failure replaces the toast's words, or comes as a toast of
 its own once that toast is leaving or gone. The composer variant of the shared
 Toast owns this lifecycle; see the design system's DESIGN.md. **Remove** stops
 each agent's turn on that message through the same controls as Stop, local or

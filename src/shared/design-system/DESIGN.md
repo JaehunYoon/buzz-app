@@ -178,17 +178,20 @@ local focus rings.
 
 ## Action feedback
 
-When an action's success can show in the button that did it, show it there,
-not in a new toast: Remove becomes a check and "Removed", Copy becomes a check
-and "Copied", without changing width. Build the label with `ActionLabel` in
-`ui/ActionLabel.tsx`. A toast that holds the button stays for 3 seconds after
-it changes, then leaves on its own; `useComposerToast` does this for its
-actions. A failure still says in words what went wrong and how to recover.
+Show an action's success where it happened, not in a new toast. A button
+that stays in place, such as Copy, becomes a check and "Copied" without
+changing width; build its label with `ActionLabel` in `ui/ActionLabel.tsx`.
+An action in a toast instead changes the toast's words to say what happened,
+such as "Removed Ivy from #design", and the button goes, so the button never
+holds room for words it isn't showing. While it runs, the button shows it's
+busy. The toast stays for 3 seconds after it changes, then leaves on its own;
+`useComposerToast` does this for its actions. If the button held focus, focus
+moves to the toast's X. A failure still says in words what went wrong and how
+to recover.
 
 Screen readers hear the result too: a status announces it, either the
 surface's own live region, as the composer toast's does, or one beside the
-button, as copy's does. The button keeps its accessible name, unless pressing
-it again would do nothing, as with "Removed".
+button, as copy's does. The button keeps its accessible name.
 
 A new copy button that stays in view shows a copy that works this way, for 1.5
 seconds, and raises no toast. The button keeps its accessible name, and a

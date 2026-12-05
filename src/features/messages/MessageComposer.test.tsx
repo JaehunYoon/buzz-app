@@ -9649,8 +9649,9 @@ for (const threadRootId of [undefined, "f".repeat(64)])
     expect(send).toHaveBeenCalledOnce();
     expect(retry).not.toHaveBeenCalled();
     expect(send.mock.calls[0]?.[threadRootId ? 3 : 2]).toEqual([first.pubkey]);
-    // The toast behind the composer offers Remove, which shows its result in
-    // its own button only once the relay confirms, then leaves 3 seconds on.
+    // The toast behind the composer offers Remove. Only once the relay
+    // confirms do its words say so, without the button, and 3 seconds on it
+    // leaves.
     const updates = screen.getByRole("region", { name: "Send updates" });
     const title = await within(updates).findByText(/^Added Honey to /);
     const note = title.closest<HTMLElement>("[data-sonner-toast]");
@@ -9671,15 +9672,11 @@ for (const threadRootId of [undefined, "f".repeat(64)])
       expect(undo.calls.map((call) => call.slice(2, 4))).toEqual([
         ["channel", [first.pubkey]],
       ]);
-      expect(
-        within(note).queryByRole("button", { name: "Removed" }),
-      ).toBeNull();
+      expect(note).toHaveTextContent(/^Added Honey to /);
       await act(async () => undo.settle());
       await act(() => vi.advanceTimersByTimeAsync(0));
-      expect(
-        within(note).getByRole("button", { name: "Removed" }),
-      ).toBeVisible();
-      expect(note).toHaveTextContent(/^Added Honey to /);
+      expect(note).toHaveTextContent(/^Removed Honey from /);
+      expect(within(note).queryByRole("button", { name: "Remove" })).toBeNull();
       await act(() => vi.advanceTimersByTimeAsync(2999));
       expect(note).not.toHaveAttribute("data-removed", "true");
       // Sonner applies a dismissal over two animation frames.

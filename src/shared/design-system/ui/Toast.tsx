@@ -14,9 +14,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Toaster, toast } from "sonner";
-import { CheckIcon, XIcon } from "../icons";
+import { XIcon } from "../icons";
 import { focusWithKeyboard } from "../useKeyboardFocusVisibility";
-import { ActionLabel } from "./ActionLabel";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 
@@ -244,6 +243,9 @@ type ToastCardProps = {
   tone: Tone;
   closeLabel?: string;
   onClose?: (() => void) | undefined;
+  /** Move focus to the close button, as when the action that held focus
+   * has gone from the toast. */
+  focusClose?: boolean | undefined;
   navigation?: { label: string; open(): void } | undefined;
 };
 
@@ -258,11 +260,16 @@ function ToastCard({
   tone,
   closeLabel = "Dismiss notification",
   onClose,
+  focusClose,
   navigation,
 }: ToastCardProps) {
   const titleId = useId();
   const descriptionId = useId();
   const card = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (focusClose) closeButton.current?.focus({ preventScroll: true });
+  }, [focusClose]);
   useEffect(() => {
     const item = card.current?.closest<HTMLElement>("[data-sonner-toast]");
     if (exiting && reachableOverModal && item === document.activeElement)
@@ -296,6 +303,7 @@ function ToastCard({
         {children}
         {onClose && (
           <IconButton
+            ref={closeButton}
             size="xs"
             variant="ghost"
             aria-label={closeLabel}
@@ -546,13 +554,14 @@ export function useToastNotification() {
 }
 
 type ComposerToastTone = "success" | "error" | "info";
-/** An action a composer toast offers, which reports its result in its own
- * button: "Remove" becomes a check and "Removed". */
+/** An action a composer toast offers. Once it works, the toast's words say
+ * so and the button goes. */
 export type ComposerToastAction = {
   label: string;
-  /** The button's words once the action works, such as "Removed". */
+  /** The toast's words once the action works, such as "Removed Ivy from
+   * #design". */
   done: string;
-  /** May return a promise; the button shows `done` once it settles. */
+  /** May return a promise; the button shows it's working until it settles. */
   onClick(): unknown;
   /** The toast's words if the action fails. */
   failed(error: unknown): string;
@@ -580,8 +589,8 @@ const COMPOSER_TOASTER_LINGER_MS = 1000;
  * Escape sends it away. The edge holds one toast: a newer
  * one replaces it.
  *
- * An action reports in its own button and the same toast stays a moment to
- * show it. A failure replaces the toast's words. A failure the composer can't
+ * When an action works, the toast's words say so, its button goes, and the
+ * toast stays a moment to show it. A failure replaces the toast's words. A failure the composer can't
  * show, because its toast has gone or the composer isn't `presented` or
  * mounted, comes as an app toast instead; a success it can't show is dropped.
  */
@@ -666,7 +675,7 @@ export function useComposerToast({ presented }: { presented: boolean }) {
           if (content.tone === "error") app.current(content.title, "error");
         },
       };
-      const act = (offered: ComposerToastAction) => {
+      const act = (offered: ComposerToastAction, button: HTMLElement) => {
         if (closed || result !== "none") return;
         result = "pending";
         render(Infinity);
@@ -676,7 +685,12 @@ export function useComposerToast({ presented }: { presented: boolean }) {
             () => {
               if (closed) return;
               result = "done";
-              render(Infinity);
+              content = {
+                title: offered.done,
+                tone: "success",
+                action: undefined,
+              };
+              render(Infinity, button.contains(document.activeElement));
               // It leaves on time even under the pointer or focus that just
               // pressed it: the result is shown and announced.
               setTimeout(() => {
@@ -697,13 +711,15 @@ export function useComposerToast({ presented }: { presented: boolean }) {
                 return;
               }
               result = "none";
+              const focused = button.contains(document.activeElement);
               content = { title: words, tone: "error", action: undefined };
-              render(COMPOSER_QUIET_MS);
+              render(COMPOSER_QUIET_MS, focused);
             },
           );
       };
       // Updating a toast restarts its timer.
-      function render(duration: number) {
+      // A button that goes while it holds focus hands focus to the X.
+      function render(duration: number, focusClose = false) {
         const offered = content.action;
         toast.custom(
           () => (
@@ -712,18 +728,16 @@ export function useComposerToast({ presented }: { presented: boolean }) {
               title={content.title}
               tone={content.tone}
               onClose={dismiss}
+              focusClose={focusClose}
             >
               {offered ? (
-                <Button size="xs" variant="ghost" onClick={() => act(offered)}>
-                  <ActionLabel
-                    label={offered.label}
-                    done={offered.done}
-                    result={
-                      result === "done"
-                        ? { Icon: CheckIcon, text: offered.done }
-                        : undefined
-                    }
-                  />
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  loading={result === "pending"}
+                  onClick={(event) => act(offered, event.currentTarget)}
+                >
+                  {offered.label}
                 </Button>
               ) : null}
             </ToastCard>
