@@ -33589,6 +33589,47 @@ describe("saved timer occurrences", () => {
     },
   );
 
+  it("does not replay a manually retried channel timer stopped before handoff", async () => {
+    const stopped = runnerGate();
+    const sent = vi.fn();
+    let attempts = 0;
+    const f = await armed(memoryStorage(), async (delivery) => {
+      if (++attempts === 2) {
+        delivery.interruptible?.(async () => stopped.resolve());
+        delivery.workingUntil(stopped.promise.then(() => ({ ok: true })));
+        return;
+      }
+      if (!(await delivery.dispatching?.({ payload: "check in" }))) return;
+      if (attempts === 1) delivery.dropWake?.("refused");
+      else {
+        sent();
+        delivery.received?.();
+      }
+    });
+    try {
+      await f.service.save(bot, {
+        attention: { "watch/tick": timer({ channel, max_occurrences: 1 }) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const [notice] = f.service.interruptedWakes(bot);
+      if (!notice) throw new Error("Expected a refused timer");
+      await f.service.retryInterruptedWake(bot, notice.id);
+      await vi.advanceTimersByTimeAsync(0);
+      const work = f.activity.reader.work().find((row) => row.stoppable);
+      if (!work) throw new Error("Expected the retry to offer Stop");
+      await f.activity.reader.interrupt?.(work);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(f.run).toHaveBeenCalledTimes(2);
+      expect(sent).not.toHaveBeenCalled();
+      expect(f.service.interruptedWakes(bot)).toMatchObject([
+        { id: notice.id },
+      ]);
+    } finally {
+      stopped.resolve();
+      await f.ctx.fiber.dispose();
+    }
+  });
+
   it.each([false, true])(
     "leaves a counted, unclaimed timer prepared after custody loss (reclaimed: %s)",
     async (reclaimed) => {

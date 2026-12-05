@@ -5188,6 +5188,55 @@ describe("keyed plugin wakes", () => {
     f.runtime.dispose();
   });
 
+  it("can retry an unsent keyed steer after the Codex session is reset", async () => {
+    peer = keyedPeer();
+    const f = fixture();
+    try {
+      await f.runtime.run(f.delivery("@Codex start work"));
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      const wake = keyed(f);
+      await f.runtime.run({
+        ...wake.delivery,
+        dispatching: async () => {
+          await f.complete(0);
+          return true;
+        },
+      });
+      await vi.waitFor(() =>
+        expect(wake.dropWake).toHaveBeenCalledWith("refused"),
+      );
+      expect(peer.inputs).toHaveLength(0);
+      expect(
+        f.sent.filter(({ method }) => method === "turn/steer"),
+      ).toHaveLength(0);
+      const { agent, config } = wake.delivery;
+      await f.runtime.session(
+        { ...agent, config } as unknown as Agent,
+        { channelId: "channel", root },
+        "new",
+      );
+
+      const retry = keyed(f, "e".repeat(64));
+      const { trigger } = retry.delivery;
+      if (trigger.type !== "plugin") throw new Error("Expected a plugin wake");
+      await f.runtime.run({
+        ...retry.delivery,
+        trigger: { ...trigger, retryOf: WAKE_ID, retryAfterNonDelivery: true },
+      });
+      await vi.waitFor(() => expect(retry.received).toHaveBeenCalledOnce());
+      expect(peer.inputs).toHaveLength(1);
+      expect(f.starts()).toHaveLength(2);
+      const [original, retried] = wakes(f);
+      expect(retried?.threadId).not.toBe(original?.threadId);
+      expect(retry.received).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: retried?.threadId }),
+      );
+      await f.complete(1, "");
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it.each(["marker saved", "marker lost"] as const)(
     "can retry a refused first input without the empty Codex thread (%s)",
     async (marker) => {

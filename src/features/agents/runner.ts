@@ -5765,13 +5765,23 @@ export class AgentRunners {
             (!dropped ||
               dropped === "unavailable" ||
               (dropped === "refused" && !record?.retryOf));
-          const retryingTimerSetup =
+          const ownerTimerSetup =
             job.trigger.type === "timer" &&
             record?.retryOf &&
             !dropped &&
-            failed &&
             !lifetime.aborted &&
             this.stillCurrent(runner, job);
+          if (!claimFailed && ownerTimerSetup && !failed) {
+            const cancelled = await this.cancelSavedWake(
+              runner,
+              id,
+              "not handed over",
+            );
+            return settle({
+              status: "dropped",
+              reason: cancelled ? "refused" : "pending",
+            });
+          }
           if (
             (claimFailed &&
               (job.trigger.type !== "plugin" || !job.guardedWake)) ||
@@ -5779,7 +5789,7 @@ export class AgentRunners {
             (dropped === "pending" && (!job.guardedWake || record?.retryOf)) ||
             retryingPluginSetup
           ) {
-            if (!claimFailed && (retryingPluginSetup || retryingTimerSetup)) {
+            if (!claimFailed && (retryingPluginSetup || ownerTimerSetup)) {
               if (runner.retriedWakeSetup.has(id))
                 return await saveDrop("interrupted", () =>
                   wakes.interrupt(agent.key, id, true),

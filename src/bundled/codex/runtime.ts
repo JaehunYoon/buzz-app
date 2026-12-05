@@ -4937,11 +4937,7 @@ export class CodexRuntime {
         if (
           parent &&
           !parent.refused &&
-          !(
-            request.wake.retryAfterNonDelivery &&
-            parent.method === "turn/start" &&
-            !parent.receipt
-          )
+          !(request.wake.retryAfterNonDelivery && !parent.receipt)
         )
           return parent.routing.threadId;
       }
