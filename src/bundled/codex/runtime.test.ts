@@ -10101,7 +10101,7 @@ it("uses the default local flow without opening or claiming execution", async ()
 
 function scoped(
   d: Pick<Delivery, "config" | "agent">,
-  scope: "channel" | "community" = "community",
+  scope: "thread" | "channel" | "community" = "community",
 ) {
   const config = { ...(d.config as object), scope };
   return { config, agent: { ...d.agent, config } as unknown as Agent };
@@ -10895,6 +10895,52 @@ describe("a conversation given its own folder", () => {
       "These folders hold code that is relevant to this chat: `/repos/app`, `/repos/trees`. They are for reading.",
     );
     expect(turn).not.toContain("create a new worktree");
+  });
+
+  it("keeps the assigned folder's Canvas rules when spoken work resumes in text", async () => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = await withFolder(folders(), "/repos/assigned", "channel");
+    asSoloChat(f);
+    f.snapshot.session.canvas.available = true;
+    f.snapshot.session.canvas.read.mockResolvedValue(
+      canvasHead(
+        workspaceCanvas({
+          folders: ["/repos/reference"],
+          canvas: "Use tokens.",
+        }),
+      ),
+    );
+    const d = f.delivery("spoken work");
+    const { config } = scoped(d, "channel");
+    const abort = new AbortController();
+    const connection = await join(f, d, {
+      config,
+      conversation: { channelId: "channel" },
+      signal: abort.signal,
+      resumeOnClose: () => true,
+    });
+    try {
+      expect(vi.mocked(openVoice).mock.lastCall?.[5]).toContain(
+        "`/repos/reference`. They are for reading.",
+      );
+      f.emit({
+        method: "turn/started",
+        params: { threadId: "thread-1", turn: { id: "speech-1" } },
+      });
+      await vi.waitFor(() =>
+        expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
+      );
+      abort.abort();
+      await connection.close();
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      expect(inputText(f.starts()[0])).toContain(
+        "`/repos/reference`. They are for reading.",
+      );
+      await f.complete(0);
+    } finally {
+      abort.abort();
+      await f.runtime.dispose();
+    }
   });
 
   it("steers a Solo chat's running turn with the Canvas rule of where it works", async () => {
@@ -15641,6 +15687,71 @@ it.each([true, false])(
     }
   },
 );
+
+it.each(["thread", "channel", "community"] as const)(
+  "supplies the parent Solo Canvas to a %s-scoped voice seat",
+  async (sessionScope) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const f = fixture();
+    const d = f.delivery("spoken work");
+    const { config } = scoped(d, sessionScope);
+    f.soloChannels.add("channel");
+    f.snapshot.session.canvas.available = true;
+    f.snapshot.session.canvas.read.mockResolvedValue(
+      canvasHead("CURRENT_SOLO_CANVAS"),
+    );
+    try {
+      const connection = await join(f, d, {
+        config,
+        conversation: { channelId: "channel" },
+        resumeOnClose: () => true,
+      });
+      expect(vi.mocked(openVoice).mock.lastCall?.[5]).toContain(
+        "CURRENT_SOLO_CANVAS",
+      );
+      await connection.close();
+    } finally {
+      await f.runtime.dispose();
+    }
+  },
+);
+
+it("restores a cleared Solo Canvas after typed work in a community Huddle", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  const d = f.delivery("typed work");
+  const { config } = scoped(d);
+  f.soloChannels.add("channel");
+  f.snapshot.session.canvas.available = true;
+  f.snapshot.session.canvas.read.mockResolvedValue(
+    canvasHead("OLD_SOLO_CANVAS"),
+  );
+  const connection = await join(f, d, {
+    config,
+    conversation: { channelId: "channel" },
+    resumeOnClose: () => true,
+  });
+  try {
+    await f.runtime.run({ ...d, config });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    f.snapshot.session.canvas.read.mockResolvedValue(null);
+    await f.complete(0);
+    await vi.waitFor(() => {
+      const restored = f.sent.find(
+        (wire) =>
+          wire.method === "thread/inject_items" &&
+          JSON.stringify(wire.params).includes("For the next spoken request"),
+      );
+      expect(JSON.stringify(restored?.params)).toContain(
+        "No workspace Canvas now",
+      );
+      expect(JSON.stringify(restored?.params)).not.toContain("OLD_SOLO_CANVAS");
+    });
+  } finally {
+    await connection.close();
+    await f.runtime.dispose();
+  }
+});
 
 it("preserves an earlier typed terminal when interrupted speech resumes after hangup", async () => {
   vi.stubGlobal("RTCPeerConnection", class {});

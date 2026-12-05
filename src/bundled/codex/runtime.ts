@@ -2249,11 +2249,15 @@ export class CodexRuntime {
     const solo =
       inOrigin && (await reads.soloChat(agent.owner, channelId, seat.signal));
     const readChannelCanvas = reads.canvas?.bind(reads);
-    const canvasRead =
-      solo && readChannelCanvas
-        ? await readCanvas(() => readChannelCanvas(channelId, agent.owner))
-        : undefined;
-    const canvas = canvasRead && project(canvasRead.text, false);
+    const readOriginCanvas = () =>
+      readCanvas(
+        solo && readChannelCanvas
+          ? () => readChannelCanvas(channelId, agent.owner)
+          : undefined,
+      );
+    let canvasRead = await readOriginCanvas();
+    const canvasAt = (elsewhere: boolean) =>
+      project(canvasRead?.text, elsewhere);
     const routing = this.route(agent);
     if (routing) await routing;
     await rememberCommunitySource(
@@ -2308,10 +2312,10 @@ export class CodexRuntime {
       settings,
       team: seat.team ?? "",
       ...(solo && { solo: true }),
-      ...(canvas && {
-        canvas,
-        ...(settings.scope !== "community" && { project: canvas.section }),
-      }),
+      ...(solo &&
+        settings.scope !== "community" && {
+          projectAt: (elsewhere: boolean) => canvasAt(elsewhere).section,
+        }),
       ...(root && { toolRoot: root, replyRoot: root, sourceRoot: root }),
       ...(seat.synced ? { synced: seat.synced } : {}),
       activityScope: channelId,
@@ -2439,17 +2443,22 @@ export class CodexRuntime {
             );
         }
         const memory = await this.core(agent.key, signal);
-        const policy = () =>
-          settings.scope === "community"
-            ? [
-                (request.canvas ?? NO_PROJECT).section,
-                turnNote(agent, channelId, root, !root),
-              ]
-                .filter(Boolean)
-                .join("\n\n")
-            : "";
-        const voiceInstructions = (updates?: string | null) =>
-          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor every spoken request, apply the room's current source policy below, replacing policies retained from other conversations.\n${policy()}\nVoice work acts for owner ${agent.owner}. Buzz tools default to the existing conversation in channel ${channelId}${root ? `, thread ${root}` : " at top level"}. A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
+        const policy = (elsewhere: boolean) =>
+          [
+            solo || settings.scope === "community"
+              ? canvasAt(elsewhere).section
+              : undefined,
+            settings.scope === "community"
+              ? turnNote(agent, channelId, root, !root)
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+        const voiceInstructions = (
+          elsewhere: boolean,
+          updates?: string | null,
+        ) =>
+          `${contextText(agent, settings, request.team, memory, this.repositories(reads.scope), updates)}\nFor every spoken request, apply the room's current source policy below, replacing policies retained from other conversations.\n${policy(elsewhere)}\nVoice work acts for owner ${agent.owner}. Buzz tools default to the existing conversation in channel ${channelId}${root ? `, thread ${root}` : " at top level"}. A turn that starts with <realtime_delegation> is a spoken request: the voice model speaks only your final answer, so put the result there in a few plain spoken sentences, not in a send. When you delegate, say only a short acknowledgement, then wait: never state a fact the delegated work has not returned yet.`;
         loaded = await this.loadThread(
           request,
           entry,
@@ -2457,12 +2466,13 @@ export class CodexRuntime {
           signal,
           server,
           rpc,
-          voiceInstructions(),
+          voiceInstructions,
         );
         // Realtime start has a size limit and adds its instructions as a
         // later developer message, so they leave the section updates to the
         // injected message, which the thread keeps.
-        const instructions = voiceInstructions(null);
+        const { elsewhere, threadId } = loaded;
+        const instructions = voiceInstructions(elsewhere, null);
         // A resumed thread keeps its first developer message, not resume's.
         if (!loaded.fresh)
           await rpc.request("thread/inject_items", {
@@ -2474,7 +2484,7 @@ export class CodexRuntime {
                 content: [
                   {
                     type: "input_text",
-                    text: voiceInstructions(loaded.updates),
+                    text: voiceInstructions(elsewhere, loaded.updates),
                   },
                 ],
               },
@@ -2482,7 +2492,6 @@ export class CodexRuntime {
           });
         signal.throwIfAborted();
         const sections = this.showSections(agent.key, entry, key, loaded);
-        const threadId = loaded.threadId;
         // The native turn can start a shell before its start notice reaches Buzz.
         const captureTerminals = () =>
           this.terminalIds(rpc, threadId).catch(() => undefined);
@@ -2500,8 +2509,9 @@ export class CodexRuntime {
             seat.ended(error);
           },
           restore: async () => {
-            if (settings.scope !== "community") return;
             try {
+              canvasRead =
+                (await abortable(readOriginCanvas(), signal)) ?? canvasRead;
               await rpc.request("thread/inject_items", {
                 threadId,
                 items: [
@@ -2511,14 +2521,14 @@ export class CodexRuntime {
                     content: [
                       {
                         type: "input_text",
-                        text: `For the next spoken request in this room, replace the previous source policy:\n${policy()}`,
+                        text: `For the next spoken request in this room, replace the previous source policy:\n${policy(elsewhere)}`,
                       },
                     ],
                   },
                 ],
               });
               signal.throwIfAborted();
-              entry.project.resolve(channelId, request.canvas ?? NO_PROJECT);
+              entry.project.resolve(channelId, canvasAt(elsewhere));
             } catch (error) {
               if (!signal.aborted) {
                 void close();
@@ -2597,6 +2607,7 @@ export class CodexRuntime {
             const delegated = this.execute(
               {
                 ...request,
+                ...(solo && { canvas: canvasAt(elsewhere) }),
                 ...(wake && { wake, event: wakeAnchor(wake) }),
                 adopted: p.turn.id,
               },
@@ -2639,7 +2650,7 @@ export class CodexRuntime {
         );
         signal.throwIfAborted();
         if (settings.scope === "community")
-          entry.project.resolve(channelId, request.canvas ?? NO_PROJECT);
+          entry.project.resolve(channelId, canvasAt(elsewhere));
         this.save(request, entry, key, {
           threadId,
           workspace: loaded.workspace,
@@ -4600,7 +4611,7 @@ export class CodexRuntime {
     signal: AbortSignal,
     server: Server,
     rpc: AppServer,
-    voiceInstructions?: string,
+    voiceInstructions?: (elsewhere: boolean) => string,
   ) {
     const { settings, agent } = request;
     // The process host expands ~/… and creates the directory; Codex's RPC needs
@@ -4625,13 +4636,14 @@ export class CodexRuntime {
       request.conversation,
     );
     const { model, effort, summary, bridge, base, choices } = prepared;
+    const elsewhere = worksElsewhere(home && workspace, choices);
     let { params } = prepared;
     if (voiceInstructions) {
       Object.assign(params.config, {
         "realtime.type": "conversational",
         "features.realtime_conversation": true,
       });
-      params.developerInstructions += `\n${voiceInstructions}`;
+      params.developerInstructions += `\n${voiceInstructions(elsewhere)}`;
     }
     // A voice seat retains its subscription; its turns use that setup.
     const { gateway } = request;
@@ -4762,7 +4774,7 @@ export class CodexRuntime {
         facts,
         sections,
         // Where it works, which its Canvas states the rule from.
-        elsewhere: worksElsewhere(home && workspace, choices),
+        elsewhere,
         updates: fresh
           ? ""
           : sectionUpdates(existing?.sections, facts, choices),
