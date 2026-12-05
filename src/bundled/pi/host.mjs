@@ -2969,14 +2969,18 @@ export function serve({
             if (session !== undefined) Object.assign(submitted, { session });
             return placed(submitted);
           }
-          bound = await bind(opened, turn, {
-            key,
-            fresh,
-            gatewayTurn,
-            reply,
-            notice,
-            conversation: conversation.id,
-          });
+          try {
+            bound = await bind(opened, turn, {
+              key,
+              fresh,
+              gatewayTurn,
+              reply,
+              notice,
+              conversation: conversation.id,
+            });
+          } catch (error) {
+            throw new PreflightRefusal(error);
+          }
           // A run steers only with a turn of its own mode: one through the
           // gateway, or not, starts once Pi holds no work in the other mode.
           const withdrawn =

@@ -129,7 +129,7 @@ const Replies=defineDoc({kind:'buzz.replies',version:1,scope:'session',initial:(
 const destinations=async()=>(await harness.snapshot(Replies,context))??{};
 // The plugin: Buzz tools, protection, and the shared gateway contract answering
 // as answerGateway does, with Buzz sessions numbered in the order minted.
-let gate=Promise.resolve(), sessions=0;
+let gate=Promise.resolve(), sessions=0, refuseBinding=false;
 Object.defineProperty(crypto,'randomUUID',{value:()=>'00000000-0000-4000-8000-'+String(++sessions).padStart(12,'0')});
 const IDENTITY={community_id:'22222222-2222-4222-8222-222222222222',human_pubkey:'a'.repeat(64),agent_pubkey:agent};
 const CHAN='33333333-3333-4333-8333-333333333333', names=new Map();
@@ -155,6 +155,7 @@ function start(protectedAgent,options={}) {
    // Applied only at the agent's current revision; the other agents' are taken as current.
    if(op==='deny'){denies.push(m.params);const applied=m.params.agent!==agent||m.params.revision===revision;if(applied&&m.params.agent===agent)admit=()=>({ok:false,message:'gateway mode is checking access again.'});return answer(m,{ok:true,applied});}
    binds.push(m.params);await gate;
+   if(refuseBinding)return answer(m,{ok:false,message:'Gateway binding refused'});
    const bound=bindSession({identity:identityOf(m.params.agent)},saved,event);
    if(!bound.ok)return answer(m,{ok:false,message:bound.message});
    const bundle=inferenceBundle(P,bound.binding,turn);
@@ -170,7 +171,7 @@ function start(protectedAgent,options={}) {
   }
   else if(m.method==='tool'){toolCalls.push(m.params);answer(m,{content:[{type:'text',text:POSTED}]});}
   else if(m.method==='hook')answer(m,null);
-  else if(m.id!==undefined){const p=pending.get(m.id);pending.delete(m.id);m.error?p?.reject(new Error(m.error)):p?.resolve(m.result);}
+  else if(m.id!==undefined){const p=pending.get(m.id);pending.delete(m.id);m.error?p?.reject(Object.assign(new Error(m.error),{code:m.errorCode})):p?.resolve(m.result);}
  });
  const rpc=(method,params)=>new Promise((resolve,reject)=>{pending.set(++id,{resolve,reject});input.write(JSON.stringify({id,method,params})+'\n');});
  const server=serve({data,models,dir:data,protectedAgent,input,output,exit:()=>{},...options});
@@ -1102,6 +1103,25 @@ const refusal=()=>new Response('{"error":{"message":"denied"}}',{status:401,head
   await pi.rpc('close',{agent:who});
   result.ordinary=true;}
  await pi.stop();}
+{
+ pi=start();
+ const who='9'.repeat(64);
+ const request='community-setup-retry';
+ await pi.rpc('open',{agent:who,tools:[]});
+ const delivery=turn(request,{agent:who,key:'@community'});
+ const from=requests.length;
+ refuseBinding=true;
+ await assert.rejects(pi.rpc('deliver',delivery),{code:'preflight',message:'Gateway binding refused'});
+ refuseBinding=false;
+ assert.equal((await harness.inspect(context)).submissions.length,0);
+ assert.equal(requests.length,from);
+ replies.push(say('Community retry'));
+ const {submission}=await pi.rpc('deliver',delivery);
+ assert.equal((await pi.rpc('wait',{agent:who,submission,request})).text,'Community retry');
+ assert.deepEqual(sent(from).map(msg),[request]);
+ await pi.stop();
+ result.communitySetupRetry=true;
+}
 // PI_WIRE_CAPTURE names a file for every model request's headers, as evidence.
 if(process.env.PI_WIRE_CAPTURE){const {writeFileSync}=await import('node:fs');writeFileSync(process.env.PI_WIRE_CAPTURE,JSON.stringify(requests.map(r=>({url:r.url.replace(ORIGIN,'<gateway>'),compaction:summary(r.body),stream:r.body.stream,body:Object.keys(r.body).sort(),headers:Object.fromEntries(Object.entries(r.headers).filter(([k])=>!/authorization|api-key/i.test(k)))})),null,1));}
 console.log(JSON.stringify(result));
@@ -1166,6 +1186,7 @@ it.skipIf(!deps)(
             "left",
             "bounded",
             "ordinary",
+            "communitySetupRetry",
           ].map((key) => [key, true]),
         ),
       );
