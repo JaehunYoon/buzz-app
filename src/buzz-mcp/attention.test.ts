@@ -191,7 +191,7 @@ describe("the tool list", () => {
     );
     // Cleared ones say none apply now.
     expect(turnNote(client, "c")).toMatch(
-      /<owner-instructions source="acme.tasks">\nYour owner has no standing instructions for you in this conversation now\./,
+      /<owner-instructions source="acme.tasks">\nNo owner instructions now\./,
     );
     // A conversation without any, or a turn with none, says nothing of them.
     expect(turnNote(client, "d")).not.toContain("<owner-instructions");

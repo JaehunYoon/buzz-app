@@ -121,6 +121,7 @@ import {
   readInterrupted,
   writeInterrupted,
 } from "./interrupted";
+import type { RunnerHost } from "./runner";
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
 import { memoryStorage } from "./test-fakes";
@@ -130,7 +131,7 @@ import { NoTeamChannel, type TeamSent } from "./team-ops";
 import { importedTeamId } from "./config-channels";
 import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
 import { NoticesService, type ShownNotice } from "../notices/service";
-import { readTeams, writeTeams, type AgentRecord } from "./store";
+import { readTeams, writeRecord, writeTeams, type AgentRecord } from "./store";
 import { createPluginRequests } from "../../plugins/requests";
 import {
   createDeviceSettings,
@@ -281,6 +282,7 @@ async function setup({
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
   protection = undefined as true | undefined,
+  protectionUnavailable = undefined as string | undefined,
   retire = undefined as AgentType<Config>["retire"],
   readFile = undefined as AgentType<Config>["readFile"],
   /** How `run` answers, from the first delivery on. */
@@ -431,6 +433,7 @@ async function setup({
     run,
     ...(voice ? { voice } : {}),
     ...(protection ? { protection } : {}),
+    ...(protectionUnavailable ? { protectionUnavailable } : {}),
     ...(retire ? { retire } : {}),
     ...(readFile ? { readFile } : {}),
     ...(runOnce ? { runOnce } : {}),
@@ -5576,7 +5579,7 @@ describe("a type without synced settings", () => {
     channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
     type: "buzz.agent.settings",
   };
-  /** This device once had a synced settings revision of the agent. */
+  /** This device once had synced settings for the agent's previous harness. */
   const withHistory = () => {
     const storage = memoryStorage();
     const store = new AgentConfigStore(storage);
@@ -5586,8 +5589,8 @@ describe("a type without synced settings", () => {
         created_at: 1,
         content: JSON.stringify({
           version: 1,
-          agentType: "example/echo",
-          settings: {},
+          agentType: "example/previous",
+          settings: { model: "old-model" },
         }),
         tags: [["op", "create"]],
       },
@@ -5710,7 +5713,7 @@ describe("a type without synced settings", () => {
   });
 
   it.each(["local", "migrating"] as const)(
-    "refuses to start when settings are %s but this device had a synced revision",
+    "refuses to start when settings are %s but the confirmed revision names an earlier harness",
     async (mode) => {
       await refused(await mention(mode, withHistory()));
     },
@@ -7055,42 +7058,67 @@ describe("an agent in several communities", () => {
       warn.mockRestore();
     });
 
-    it("uses the reviewed revision if the agent's settings change during retirement", async () => {
-      const c = channels("home synced", "example/echo");
-      let release!: () => void;
-      const retiring = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const retire = vi.fn(() => retiring);
-      const f = await joined({ retire });
-      await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
-      relayType(f);
-      const store = internals(f.service).configStore;
-      const side = settings(home);
-      const opened = store.state(side).head?.id;
-      if (!opened) throw new Error("Missing reviewed settings");
-      const retyping = f.service.retype(
-        bot,
-        "other/relay",
-        { config: {} },
-        { settings: opened },
-      );
-      const rejected = expect(retyping).rejects.toThrow(
-        "settings changed while changing harnesses",
-      );
-      try {
-        await vi.waitFor(() => expect(retire).toHaveBeenCalled());
-        store.applyRead(side, store.capture(side), {
-          kind: "head",
-          event: settingsFor("example/echo"),
+    it.each([false, true])(
+      "does not take a stale harness if settings change during retirement (already matched: %s)",
+      async (alreadyMatched) => {
+        const c = channels("home synced", "example/echo");
+        let release!: () => void;
+        const retiring = new Promise<void>((resolve) => {
+          release = resolve;
         });
-      } finally {
-        release();
-      }
-      await rejected;
-      expect(c.get(home)?.save).not.toHaveBeenCalled();
-      expect(f.native.setType).not.toHaveBeenCalled();
-    });
+        const retire = vi.fn(() => retiring);
+        const f = await joined({ retire });
+        await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+        relayType(f);
+        const store = internals(f.service).configStore;
+        const side = settings(home);
+        const matching = settingsFor("other/relay");
+        const opened = alreadyMatched
+          ? matching.id
+          : store.state(side).head?.id;
+        const coordinator = c.get(home);
+        if (!opened || !coordinator)
+          throw new Error("Missing reviewed settings");
+        if (alreadyMatched)
+          coordinator.exclusive.mockImplementationOnce(
+            async (_pubkey: string, work: () => Promise<unknown>) => {
+              store.applyRead(side, store.capture(side), {
+                kind: "head",
+                event: matching,
+              });
+              return work();
+            },
+          );
+        const retyping = f.service.retype(
+          bot,
+          "other/relay",
+          { config: {} },
+          { settings: opened },
+        );
+        const rejected = expect(retyping).rejects.toThrow(
+          "settings changed while changing harnesses",
+        );
+        try {
+          await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+          store.applyRead(side, store.capture(side), {
+            kind: "head",
+            event: settingsFor("example/echo"),
+          });
+        } finally {
+          release();
+        }
+        await rejected;
+        if (alreadyMatched) expect(coordinator.save).not.toHaveBeenCalled();
+        else
+          expect(coordinator.save).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "other/relay" }),
+            {},
+            { settings: opened },
+          );
+        expect(f.native.setType).not.toHaveBeenCalled();
+        expect(f.service.find(bot)?.type).toBe("example/echo");
+      },
+    );
 
     const synced = {
       syncedSettings: { schema: {}, withSynced: (config: Config) => config },
@@ -7142,6 +7170,152 @@ describe("an agent in several communities", () => {
       },
     );
 
+    it.each([false, true])(
+      "recovers an ordinary mention and an interrupted request after a stale switch (first adoption throws: %s)",
+      async (adoptionFails) => {
+        const c = channels("home synced", "example/echo");
+        const retirement = runnerGate();
+        const retire = vi.fn(() => retirement.promise);
+        const f = await joined({ ...synced, resumes: false, retire });
+        await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+        relayType(f);
+        const request = signedMention("Preserve this original reply root");
+        f.second.history.push(request);
+        const latest = vi.fn<NonNullable<AgentType<Config>["run"]>>(
+          async ({ agent, trigger }) => {
+            if (trigger.type !== "mention") return;
+            await agent.publish({
+              kind: 9,
+              content: "Reply from the winning harness",
+              tags: [
+                ["h", channel],
+                ["e", trigger.event.id, "", "reply"],
+              ],
+            });
+          },
+        );
+        const adoptionError = new Error("Unsupported source config");
+        const adopt = vi.fn((_carry: unknown, config: Config) => config);
+        if (adoptionFails)
+          adopt.mockImplementationOnce(() => {
+            throw adoptionError;
+          });
+        f.ctx
+          .extend({
+            pluginOwner: Object.freeze({ id: "winner", revision: "one" }),
+          })
+          .agents.register({
+            id: "native",
+            title: "Winner",
+            defaults: () => ({ config: {} }),
+            ...synced,
+            resumes: true,
+            adopt,
+            run: latest,
+          });
+        f.run.mockImplementationOnce(async ({ workingUntil }) =>
+          workingUntil(new Promise<void>(() => {})),
+        );
+        f.second.emit({ events: [request] });
+        await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+        const store = internals(f.service).configStore;
+        const side = settings(home);
+        const opened = store.state(side).head?.id;
+        if (!opened) throw new Error("Missing initial settings");
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const saving = f.service.retype(
+          bot,
+          "other/relay",
+          { config: {} },
+          { settings: opened },
+        );
+        const rejected = expect(saving).rejects.toThrow(
+          "settings changed while changing harnesses",
+        );
+        try {
+          await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+          await vi.waitFor(() =>
+            expect(
+              readInterrupted(f.storage)[away]?.[request.id],
+            ).toMatchObject({
+              switched: true,
+            }),
+          );
+          store.applyRead(side, store.capture(side), {
+            kind: "head",
+            event: settingsFor("winner/native"),
+          });
+        } finally {
+          retirement.resolve();
+        }
+        try {
+          await rejected;
+          expect(f.native.setType).not.toHaveBeenCalledWith(bot, "other/relay");
+          if (adoptionFails) {
+            expect(warn).toHaveBeenCalledWith(
+              expect.stringContaining("didn't take its new type"),
+              adoptionError,
+            );
+            expect(f.service.find(bot)?.type).toBe("example/echo");
+            expect(
+              readInterrupted(f.storage)[away]?.[request.id],
+            ).toMatchObject({
+              switched: true,
+            });
+            store.applyRead(side, store.capture(side), {
+              kind: "head",
+              event: settingsFor("winner/native"),
+            });
+          }
+        } finally {
+          warn.mockRestore();
+        }
+        const ordinary = signedMention("Next ordinary request");
+        f.second.history.push(ordinary);
+        f.second.emit({ events: [ordinary] });
+        await vi.waitFor(() => expect(latest).toHaveBeenCalledOnce());
+        expect(latest.mock.calls[0]?.[0].trigger).toMatchObject({
+          type: "mention",
+          event: { id: ordinary.id },
+        });
+        expect(f.service.find(bot)?.type).toBe("winner/native");
+
+        const interrupted = f.service
+          .snapshot()
+          .interrupted.find((entry) => entry.key === away);
+        expect(interrupted && f.service.interruptedBySwitch(interrupted)).toBe(
+          true,
+        );
+        f.service.resumeInterrupted();
+        f.service.resumeInterrupted();
+        await vi.waitFor(async () => {
+          const replies = (await published(f.native, 9)).filter(
+            (event) => event.content === "Reply from the winning harness",
+          );
+          expect(replies).toHaveLength(2);
+          expect(replies[0]?.tags).toContainEqual([
+            "e",
+            ordinary.id,
+            "",
+            "reply",
+          ]);
+          expect(replies[1]?.tags).toContainEqual([
+            "e",
+            request.id,
+            "",
+            "reply",
+          ]);
+        });
+        expect(latest.mock.calls[1]?.[0].trigger).toMatchObject({
+          type: "mention",
+          event: { id: request.id },
+          resumed: true,
+        });
+        expect(latest).toHaveBeenCalledTimes(2);
+        expect(f.run).toHaveBeenCalledOnce();
+      },
+    );
+
     it("keeps a running turn when its home can't publish the new harness", async () => {
       const c = channels("home synced", "example/echo");
       const f = await joined(synced);
@@ -7155,6 +7329,74 @@ describe("an agent in several communities", () => {
       );
       expect(aborted()).toBe(false);
       expect(f.native.setType).not.toHaveBeenCalled();
+    });
+
+    it("keeps working if harness publication fails and resumes the original reply once after retry", async () => {
+      const c = channels("home synced", "example/echo");
+      const f = await joined({ ...synced, resumes: false });
+      const request = signedMention("Keep this reply in its original thread");
+      const reply = vi.fn<NonNullable<AgentType<Config>["run"]>>(
+        async ({ agent }) => {
+          await agent.publish({
+            kind: 9,
+            content: "Resumed once",
+            tags: [
+              ["h", channel],
+              ["e", request.id, "", "reply"],
+            ],
+          });
+        },
+      );
+      f.ctx
+        .extend({
+          pluginOwner: Object.freeze({ id: "other", revision: "one" }),
+        })
+        .agents.register({
+          id: "relay",
+          title: "Relay",
+          defaults: () => ({ config: {} }),
+          ...synced,
+          resumes: true,
+          run: reply,
+        });
+      f.second.history.push(request);
+      let signal: AbortSignal | undefined;
+      f.run.mockImplementationOnce(async (turn) => {
+        signal = turn.signal;
+        turn.workingUntil(new Promise<void>(() => {}));
+      });
+      f.second.emit({ events: [request] });
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+      const save = c.get(home)?.save;
+      if (!save) throw new Error("Missing home settings fixture");
+      save.mockImplementationOnce(async () => ({}));
+      const attempt = () => f.service.retype(bot, "other/relay");
+
+      await expect(attempt()).rejects.toThrow("config isn't synced here yet");
+      expect(signal?.aborted).toBe(false);
+      expect(f.service.snapshot().interrupted).toEqual([]);
+      expect(readInterrupted(f.storage)).toEqual({});
+      expect(f.native.setType).not.toHaveBeenCalled();
+
+      await attempt();
+      expect(signal?.aborted).toBe(true);
+      expect(f.service.find(bot)?.type).toBe("other/relay");
+      f.service.resumeInterrupted();
+      f.service.resumeInterrupted();
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledOnce());
+      expect(reply.mock.calls[0]?.[0].trigger).toMatchObject({
+        type: "mention",
+        event: { id: request.id },
+        resumed: true,
+      });
+      await vi.waitFor(async () => {
+        const replies = (await published(f.native, 9)).filter(
+          (event) => event.content === "Resumed once",
+        );
+        expect(replies).toHaveLength(1);
+        expect(replies[0]?.tags).toContainEqual(["e", request.id, "", "reply"]);
+      });
+      expect(f.run).toHaveBeenCalledOnce();
     });
 
     it("saves reviewed instructions as well as the new harness", async () => {
@@ -7193,6 +7435,183 @@ describe("an agent in several communities", () => {
       expect(f.service.find(bot)?.type).toBe("other/relay");
       expect(store.state(instructionsSide).head?.id).toBe(savedInstructions.id);
     });
+
+    it.each([false, true])(
+      "retries a partial harness Save using its own instructions revision (external edit: %s)",
+      async (externalEdit) => {
+        const c = channels("home synced", "example/echo");
+        const f = await joined();
+        await vi.waitFor(() => expect(c.get(home)?.attach).toHaveBeenCalled());
+        relayType(f);
+        const store = internals(f.service).configStore;
+        const subject = instructions(home);
+        const originalSettings = store.state(settings(home)).head?.id ?? null;
+        let base = {
+          settings: originalSettings,
+          instructions: store.state(subject).head?.id ?? null,
+        };
+        const saved = revision("Reviewed instructions");
+        const save = c.get(home)?.save;
+        if (!save) throw new Error("Missing home settings fixture");
+        save
+          .mockImplementationOnce(async () => {
+            store.applyRead(subject, store.capture(subject), {
+              kind: "head",
+              event: saved,
+            });
+            return { instructions: { status: "saved", head: saved } };
+          })
+          .mockRejectedValueOnce(new Error("Settings publication failed"));
+        const attempt = () =>
+          f.service.retype(
+            bot,
+            "other/relay",
+            { config: { instructions: "Reviewed instructions" } },
+            base,
+            (side, id) => {
+              base = { ...base, [side]: id };
+            },
+          );
+
+        await expect(attempt()).rejects.toThrow("Settings publication failed");
+        expect(base).toEqual({
+          instructions: saved.id,
+          settings: originalSettings,
+        });
+        expect(f.native.setType).not.toHaveBeenCalled();
+
+        if (externalEdit) {
+          const external = revision("Another device edited instructions");
+          store.applyRead(subject, store.capture(subject), {
+            kind: "head",
+            event: external,
+          });
+          await expect(attempt()).rejects.toThrow(/instructions changed/);
+          expect(save).toHaveBeenCalledTimes(2);
+          expect(store.state(subject).head?.id).toBe(external.id);
+          expect(f.native.setType).not.toHaveBeenCalled();
+        } else {
+          await attempt();
+          expect(save).toHaveBeenCalledTimes(3);
+          expect(f.service.find(bot)?.type).toBe("other/relay");
+        }
+      },
+    );
+
+    it.each(["edited", "unchanged", "external edit"])(
+      "retries a published harness draft after local application failed (%s)",
+      async (retry) => {
+        const channelsByOrigin = channels("home synced", "example/echo");
+        const f = await joined();
+        const subject = settings(home);
+        const destination = "other/relay";
+        const { configStore } = internals(f.service);
+        const save = channelsByOrigin.get(home)?.save;
+        const setType = f.native.setType.getMockImplementation();
+        if (!save || !setType) throw new Error("Missing settings fixture");
+        f.ctx
+          .extend({
+            pluginOwner: Object.freeze({ id: "other", revision: "one" }),
+          })
+          .agents.register({
+            id: "relay",
+            title: "Relay",
+            defaults: () => ({ config: { effort: "low" } }),
+            syncedSettings: {
+              schema: { effort: ["low", "max"] },
+              withSynced: (config, values) => ({ ...config, ...values }),
+            },
+            run: vi.fn(),
+          });
+        let revision = 1;
+        save.mockImplementation(async (agent: ConfigAgent, config: object) => {
+          const previous = configStore.state(subject).head;
+          const event = finalizeEvent(
+            {
+              kind: 45010,
+              created_at: ++revision,
+              content: JSON.stringify(
+                fields("settings", agent, config, previous),
+              ),
+              tags: [["op", "update"]],
+            },
+            generateSecretKey(),
+          ) as RelayEvent;
+          configStore.applyRead(subject, configStore.capture(subject), {
+            kind: "head",
+            event,
+          });
+          return { settings: { status: "saved", head: event } };
+        });
+        let allowApply = false;
+        f.native.setType.mockImplementation(async (pubkey, type) => {
+          if (!allowApply && type === destination)
+            throw new Error("Local application failed");
+          return setType(pubkey, type);
+        });
+        let base = { settings: configStore.state(subject).head?.id ?? null };
+        const attempt = (effort: string) =>
+          f.service.retype(
+            bot,
+            destination,
+            { config: { effort } },
+            base,
+            (side, id) => {
+              base = { ...base, [side]: id };
+            },
+          );
+        const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          await expect(attempt("low")).rejects.toThrow(
+            "Local application failed",
+          );
+          await settle();
+          expect(f.service.find(bot)?.type).toBe("example/echo");
+          const head = () =>
+            JSON.parse(configStore.state(subject).head?.content ?? "{}");
+          expect(head()).toMatchObject({
+            agentType: destination,
+            settings: { effort: "low" },
+          });
+          expect(save).toHaveBeenCalledOnce();
+          if (retry === "external edit") {
+            const external = finalizeEvent(
+              {
+                kind: 45010,
+                created_at: ++revision,
+                content: JSON.stringify({
+                  ...head(),
+                  settings: { effort: "max" },
+                }),
+                tags: [["op", "update"]],
+              },
+              generateSecretKey(),
+            ) as RelayEvent;
+            configStore.applyRead(subject, configStore.capture(subject), {
+              kind: "head",
+              event: external,
+            });
+            await settle();
+            await expect(attempt("low")).rejects.toThrow(/settings changed/);
+            expect(save).toHaveBeenCalledOnce();
+            expect(f.service.find(bot)?.type).toBe("example/echo");
+            expect(configStore.state(subject).head?.id).toBe(external.id);
+            return;
+          }
+          allowApply = true;
+          const effort = retry === "edited" ? "max" : "low";
+          await attempt(effort);
+          expect(f.service.find(bot)?.type).toBe(destination);
+          expect(internals(f.service).records[bot]?.config).toMatchObject({
+            effort,
+          });
+          expect(head().settings.effort).toBe(effort);
+          expect(save).toHaveBeenCalledTimes(retry === "edited" ? 2 : 1);
+        } finally {
+          warning.mockRestore();
+        }
+      },
+    );
 
     it("keeps the Automatic mark and tag in the synced settings when it follows the recommended harness", async () => {
       vi.spyOn(console, "info").mockImplementation(() => {});
@@ -7803,10 +8222,10 @@ describe("an agent in several communities", () => {
 
   const signedMention = (text: string) =>
     eventDto(message(author, channel, text, nowSeconds(), [["p", bot]]));
-  /** Echo working on a resumable mention in each community, and Relay,
+  /** Echo working on a mention in each community, and Relay,
    * another harness that resumes, registered beside it. */
-  async function answering() {
-    const f = await joined({ resumes: true });
+  async function answering(resumes = true) {
+    const f = await joined({ resumes });
     const relay = vi.fn<NonNullable<AgentType<{ prompt: string }>["run"]>>(
       async () => {},
     );
@@ -7865,6 +8284,175 @@ describe("an agent in several communities", () => {
     expect(f.run).toHaveBeenCalledTimes(2);
     expect(f.service.snapshot().interrupted).toEqual([]);
     expect(readInterrupted(f.storage)).toEqual({});
+  });
+
+  it("offers Resume after switching away from a harness without restart recovery", async () => {
+    const f = await answering(false);
+    expect(readInterrupted(f.storage)).toEqual({});
+
+    await f.service.retype(bot, "other/relay");
+    expect(interruptedKeys(f.service)).toEqual([bot, away].sort());
+    expect(
+      Object.fromEntries(
+        Object.values(readInterrupted(f.storage)).flatMap(Object.entries),
+      ),
+    ).toEqual({
+      [f.here.id]: expect.objectContaining({ switched: true }),
+      [f.there.id]: expect.objectContaining({ switched: true }),
+    });
+
+    f.service.resumeInterrupted();
+    f.service.resumeInterrupted();
+    await vi.waitFor(() => expect(f.relay).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(f.resumed(f.relay)).toEqual([f.here.id, f.there.id].sort());
+    expect(f.service.snapshot().interrupted).toEqual([]);
+    expect(readInterrupted(f.storage)).toEqual({});
+  });
+
+  it.each([false, true])(
+    "reopens a queued Resume only if a later switch interrupted it again (%s)",
+    async (interruptedAgain) => {
+      const f = await answering();
+      const plain = vi.fn<NonNullable<AgentType<{ prompt: string }>["run"]>>(
+        async () => {},
+      );
+      f.ctx
+        .extend({
+          pluginOwner: Object.freeze({ id: "plain", revision: "one" }),
+        })
+        .agents.register<{ prompt: string }>({
+          id: "plain",
+          title: "Plain",
+          defaults: () => ({ config: { prompt: "" } }),
+          run: plain,
+        });
+      await f.service.retype(bot, "other/relay");
+      f.relay.mockImplementationOnce(
+        async ({ signal }) =>
+          new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+      );
+      const blocker = signedMention("Hold the home lane");
+      f.emit({ events: [blocker] });
+      await vi.waitFor(() => expect(f.relay).toHaveBeenCalledOnce());
+
+      f.service.resumeInterrupted();
+      await vi.waitFor(() => expect(f.resumed(f.relay)).toEqual([f.there.id]));
+      await settle();
+      expect(readInterrupted(f.storage)[bot]?.[f.here.id]).toBeDefined();
+
+      if (interruptedAgain)
+        plain.mockImplementationOnce(
+          async ({ signal }) =>
+            new Promise<void>((resolve) =>
+              signal.addEventListener("abort", () => resolve(), { once: true }),
+            ),
+        );
+      await f.service.retype(bot, "plain/plain");
+      await vi.waitFor(() => expect(f.resumed(plain)).toEqual([f.here.id]));
+      await settle();
+      expect(readInterrupted(f.storage)[bot]).toEqual({
+        [blocker.id]: expect.objectContaining({ switched: true }),
+      });
+      if (interruptedAgain) {
+        await f.service.retype(bot, "example/echo");
+        expect(readInterrupted(f.storage)[bot]?.[f.here.id]).toMatchObject({
+          switched: true,
+        });
+      }
+      await f.ctx.fiber.dispose();
+
+      const reopened = await setup({
+        storage: f.storage,
+        typeId: interruptedAgain ? "echo" : "plain",
+        resumes: interruptedAgain,
+        history: [f.here, blocker],
+        identities: [
+          {
+            pubkey: bot,
+            relay: "wss://relay.example.test",
+            owner: viewer,
+            name: "Echo",
+            deleted: false,
+            type: interruptedAgain ? "example/echo" : "example/plain",
+          },
+        ],
+      });
+      await vi.waitFor(() =>
+        expect(reopened.service.snapshot().interrupted).toHaveLength(1),
+      );
+      reopened.service.resumeInterrupted();
+      reopened.service.resumeInterrupted();
+      const recovered = interruptedAgain
+        ? [blocker.id, f.here.id].sort()
+        : [blocker.id];
+      await vi.waitFor(() =>
+        expect(f.resumed(reopened.run)).toEqual(recovered),
+      );
+      await settle();
+      expect(f.resumed(reopened.run)).toEqual(recovered);
+      expect(readInterrupted(reopened.storage)).toEqual({});
+    },
+  );
+
+  it("keeps a newer interruption when an earlier Resume read needs to retry", async () => {
+    const f = await answering();
+    await f.service.retype(bot, "other/relay");
+    const reading = runnerGate();
+    const failed = runnerGate();
+    const read = vi.mocked(f.session.readRemote);
+    const original = read.getMockImplementation();
+    if (!original) throw new Error("Missing relay read fixture");
+    read.mockImplementation(async (filters, options) => {
+      if (!filters[0]?.ids?.includes(f.here.id))
+        return original(filters, options);
+      reading.resolve();
+      await failed.promise;
+      throw new Error("Offline");
+    });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      f.service.resumeInterrupted();
+      await reading.promise;
+      await vi.waitFor(() => expect(f.resumed(f.relay)).toEqual([f.there.id]));
+      const later = signedMention("Started during recovery");
+      f.relay.mockImplementationOnce(async ({ workingUntil }) =>
+        workingUntil(new Promise<void>(() => {})),
+      );
+      f.emit({ events: [later] });
+      await vi.waitFor(() =>
+        expect(
+          f.relay.mock.calls.some(
+            ([{ trigger }]) =>
+              trigger.type === "mention" && trigger.event.id === later.id,
+          ),
+        ).toBe(true),
+      );
+      await f.service.retype(bot, "example/echo");
+      const beforeRetry = f.service.snapshot();
+      failed.resolve();
+      await vi.waitFor(() => expect(warning).toHaveBeenCalled());
+      await settle();
+      const home = f.service
+        .snapshot()
+        .interrupted.find(({ key }) => key === bot);
+      if (!home) throw new Error("Missing interruption on the home agent");
+      expect(f.service.snapshot()).not.toBe(beforeRetry);
+      expect(
+        f.service
+          .interruptedTurns(home)
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([f.here.id, later.id].sort());
+      expect(Object.keys(readInterrupted(f.storage)[bot] ?? {}).sort()).toEqual(
+        [f.here.id, later.id].sort(),
+      );
+    } finally {
+      failed.resolve();
+      warning.mockRestore();
+    }
   });
 
   it("collects mentions across repeated harness changes, and forgets them all on Don't resume", async () => {
@@ -11898,6 +12486,65 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(delivery?.agent.notes?.(channel)).toEqual(["Answer up top."]);
   });
 
+  it("retains the saved placement and notes when a switch stops Resume during startup", async () => {
+    const asked = mention();
+    const placement = { root: "a".repeat(64) };
+    const notes = ["Answer in the project thread."];
+    const storage = memoryStorage();
+    await writeInterrupted(storage, bot, {
+      [asked.id]: { channel, switched: true, mention: { placement, notes } },
+    });
+    const app = await setup({ storage, identities: [echo], history: [asked] });
+    const run = vi.fn<NonNullable<AgentType<Config>["run"]>>(async () => {});
+    app.ctx
+      .extend({ pluginOwner: Object.freeze({ id: "other", revision: "one" }) })
+      .agents.register<Config>({
+        id: "relay",
+        title: "Relay",
+        defaults: () => ({ config: { reply: "Done" } }),
+        resumes: true,
+        run,
+      });
+    const { host } = (
+      app.service as unknown as {
+        runners: { host: Pick<RunnerHost, "start"> };
+      }
+    ).runners;
+    const start = host.start.bind(host);
+    const entered = runnerGate();
+    const release = runnerGate();
+    const gate = vi
+      .spyOn(host, "start")
+      .mockImplementationOnce(async (agent) => {
+        entered.resolve();
+        await release.promise;
+        return start(agent);
+      });
+    try {
+      await settle();
+      app.service.resumeInterrupted();
+      await entered.promise;
+      expect(app.run).not.toHaveBeenCalled();
+      await app.service.retype(bot, "other/relay");
+      expect(readInterrupted(storage)[bot]?.[asked.id]).toMatchObject({
+        switched: true,
+        mention: { placement, notes },
+      });
+      release.resolve();
+      app.service.resumeInterrupted();
+      app.service.resumeInterrupted();
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      const delivery = run.mock.calls[0]?.[0];
+      expect(resumedOf(run)).toEqual(["Echo, go on (resumed)"]);
+      expect(delivery?.place).toEqual({ channel, ...placement });
+      expect(delivery?.agent.notes?.(channel)).toEqual(notes);
+      expect(app.run).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      gate.mockRestore();
+    }
+  });
+
   it("hands the owner's top-level mention the place and note a plugin chose, and never asks about a thread reply or someone else's mention", async () => {
     const app = await setup({ identities: [echo] });
     const place = vi.fn(async () => ({
@@ -12325,10 +12972,40 @@ describe("a turn closing or reloading the app stopped", () => {
   });
 
   it.each([true, false])(
-    "after a reopen, a harness that can't resume takes a switch-stopped mention (%s) and forgets one Buzz stopped",
+    "after reopening on a local-settings harness, completes only the switch-stopped request (%s)",
     async (switched) => {
       const asked = mention();
       const storage = memoryStorage() as AgentStore;
+      const subject: Subject = {
+        owner: echo.owner,
+        community: "https://relay.example.test",
+        subject: echo.pubkey,
+        channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
+        type: "buzz.agent.settings",
+      };
+      const store = new AgentConfigStore(storage);
+      store.markBound(subject);
+      store.applyRead(subject, store.capture(subject), {
+        kind: "head",
+        event: finalizeEvent(
+          {
+            kind: 45010,
+            created_at: 1,
+            content: JSON.stringify({
+              version: 1,
+              agentType: echo.type,
+              settings: {},
+            }),
+            tags: [["op", "update"]],
+          },
+          generateSecretKey(),
+        ) as RelayEvent,
+      });
+      await writeRecord(storage, {
+        pubkey: bot,
+        attention: {},
+        config: { reply: "Using the destination's saved settings" },
+      });
       await writeInterrupted(storage, bot, {
         [asked.id]: switched ? { channel, switched: true } : channel,
       });
@@ -12336,14 +13013,44 @@ describe("a turn closing or reloading the app stopped", () => {
         storage,
         identities: [echo],
         history: [asked],
+        answer: async ({ agent, config, trigger }) => {
+          if (trigger.type !== "mention") throw new Error("Expected a mention");
+          await agent.publish({
+            kind: 9,
+            content: config.reply,
+            tags: [
+              ["h", channel],
+              ["e", trigger.event.id, "", "reply"],
+            ],
+          });
+        },
       });
       await settle();
       expect(names(app.service.snapshot().interrupted)).toEqual(["Echo"]);
       app.service.resumeInterrupted();
-      await settle();
+      app.service.resumeInterrupted();
+      if (switched)
+        await vi.waitFor(() =>
+          expect(app.activity.reader.work()).toContainEqual(
+            expect.objectContaining({ messageId: asked.id, state: "done" }),
+          ),
+        );
       await settle();
       expect(resumedOf(app.run)).toEqual(
         switched ? ["Echo, go on (resumed)"] : [],
+      );
+      expect(await published(app.native, 9)).toEqual(
+        switched
+          ? [
+              expect.objectContaining({
+                content: "Using the destination's saved settings",
+                tags: [
+                  ["h", channel],
+                  ["e", asked.id, "", "reply"],
+                ],
+              }),
+            ]
+          : [],
       );
       expect(readInterrupted(storage)).toEqual({});
     },
@@ -18689,6 +19396,186 @@ it("binds run-only placement to the owner, community and just-created confirmed 
   }
 });
 
+it("lets a local agent find filing while keeping workspace assignments off the wire", async () => {
+  const f = await setup();
+  const authority = "f".repeat(64);
+  const workspace = { id: "work", name: "Work" };
+  const filed = [
+    channel,
+    "public",
+    "private",
+    "dm",
+    "other-dm",
+    "regional",
+    "left",
+    "archived",
+    "unlisted",
+    "forged",
+  ];
+  const metadata = (id: string, type: string, ...flags: string[][]) =>
+    event(`meta-${id}`, {
+      kind: 39000,
+      pubkey: authority,
+      tags: [["d", id], ["name", id], ["t", type], ...flags],
+    });
+  const discovery = [
+    metadata(channel, "stream", ["private"], ["t", "buzz.solo"]),
+    {
+      ...metadata("public", "stream", ["public"]),
+      content: JSON.stringify({ name: "Public display name" }),
+    },
+    metadata("private", "stream", ["private"]),
+    metadata("dm", "dm", ["private"]),
+    metadata("other-dm", "dm", ["private"]),
+    metadata(
+      "regional",
+      "stream",
+      ["private"],
+      ["t", "buzz.solo"],
+      ["t", "buzz.region:example:work"],
+    ),
+    metadata("left", "stream", ["private"]),
+    metadata("archived", "forum", ["public"], ["archived"]),
+    metadata("unlisted", "stream", ["public"], ["unlisted"]),
+    { ...metadata("forged", "stream", ["public"]), pubkey: other },
+  ];
+  const members = new Set([channel, "dm", "regional", "left"]);
+  f.native.query.mockImplementation(async (_agent, filters) =>
+    filters.flatMap((raw) => {
+      const filter = raw as ReadFilter;
+      const rows = filter.kinds?.includes(39000) ? discovery : [];
+      const rosters = filter.kinds?.includes(39002)
+        ? [...members].map((id) =>
+            event(`roster-${id}`, {
+              kind: 39002,
+              pubkey: authority,
+              tags: [
+                ["d", id],
+                ["p", bot],
+                ...(id === "left" ? [] : [["p", viewer]]),
+              ],
+            }),
+          )
+        : [];
+      return [...rows, ...rosters].filter(
+        (row) =>
+          filter["#d"] === undefined ||
+          filter["#d"].includes(row.tags[0]?.[1] ?? ""),
+      );
+    }),
+  );
+  Object.assign(f.session, {
+    relayAuthor: authority,
+    snapshotRead: async () => {
+      throw new Error("Conversation lookup must read as the agent");
+    },
+    sidebarPreferences: {
+      refresh: async () => {},
+      writable: true,
+      snapshot: () => ({
+        status: "ready",
+        data: {
+          sections: [workspace],
+          assignments: Object.fromEntries(
+            filed.map((id) => [id, workspace.id]),
+          ),
+        },
+      }),
+    },
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  const client = appClient(handle, {
+    read: async () => new Uint8Array(),
+    memories: async () => ({ entries: [], partial: false }),
+  });
+  const call = async (
+    tool: "conversation_workspace" | "workspace_conversations",
+    args: Record<string, unknown>,
+  ) => {
+    const response = await callTool(client, { channel }, tool, args);
+    if (typeof response !== "string")
+      throw new Error("Expected a JSON response");
+    return JSON.parse(response);
+  };
+  const inventory = async (include_archived = false) =>
+    call("workspace_conversations", {
+      workspace: workspace.id,
+      include_archived,
+    });
+  try {
+    expect(await call("conversation_workspace", {})).toEqual(workspace);
+    expect(
+      await call("conversation_workspace", { channel: "unlisted" }),
+    ).toEqual(workspace);
+    expect(
+      await call("conversation_workspace", { channel: "other-dm" }),
+    ).toBeNull();
+    expect(
+      await call("conversation_workspace", { channel: "private" }),
+    ).toBeNull();
+
+    for (const hidden of ["regional", "left"])
+      expect(
+        await call("conversation_workspace", { channel: hidden }),
+      ).toBeNull();
+
+    f.native.query.mockClear();
+    expect(await inventory()).toEqual({
+      workspace,
+      complete: true,
+      conversations: [
+        {
+          id: channel,
+          name: channel,
+          type: "solo",
+          archived: false,
+          url: `buzz://channel/${channel}`,
+        },
+        {
+          id: "public",
+          name: "Public display name",
+          type: "stream",
+          archived: false,
+          url: "buzz://channel/public",
+        },
+        {
+          id: "dm",
+          name: "dm",
+          type: "dm",
+          archived: false,
+          url: "buzz://channel/dm",
+        },
+      ],
+    });
+    for (const [agent, filters] of f.native.query.mock.calls) {
+      expect(agent.pubkey).toBe(bot);
+      expect(JSON.stringify(filters)).not.toContain('"#d"');
+      expect(JSON.stringify(filters)).not.toContain(workspace.id);
+    }
+    expect((await inventory(true)).conversations).toContainEqual(
+      expect.objectContaining({ id: "archived", archived: true }),
+    );
+
+    members.add("private");
+    expect(
+      await call("conversation_workspace", { channel: "private" }),
+    ).toEqual(workspace);
+    expect((await inventory()).conversations).toContainEqual(
+      expect.objectContaining({ id: "private" }),
+    );
+    members.delete("private");
+    expect(
+      await call("conversation_workspace", { channel: "private" }),
+    ).toBeNull();
+    expect((await inventory()).conversations).not.toContainEqual(
+      expect.objectContaining({ id: "private" }),
+    );
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
 /** A session with workspace `work` and relay state for conversation `chat`. */
 function workspaceSession(
   f: Awaited<ReturnType<typeof setup>>,
@@ -19888,6 +20775,7 @@ it.each(
       throw new Error("Expected conversation delivery");
     expect(trigger.text).toContain("Be brief.");
     expect(trigger.text).toContain("spent: true");
+    expect(trigger.text.match(/<attention>/g) ?? []).toHaveLength(1);
     expect(trigger.text).not.toContain("no default destination");
     expect(activity.reader.work()[0]).toMatchObject({
       agent: bot,
@@ -25059,6 +25947,39 @@ it("fails a protected delivery before calling a runtime that has no protection i
     expect(f.activity.reader.work()[0]).toMatchObject({
       state: "error",
       error: expect.stringContaining("does not support"),
+    }),
+  );
+  expect(f.run).not.toHaveBeenCalled();
+});
+
+it("fails a protected delivery with the type's reason when it has no protection integration", async () => {
+  const identities: AgentIdentity[] = [];
+  const reason = "This type can't enforce protection policies yet.";
+  const f = await setup({ identities, protectionUnavailable: reason });
+  await f.service.create({ type: "example/echo", name: "Worker" });
+  const identity = identities[0];
+  if (!identity) throw new Error("Expected native identity");
+  identities[0] = {
+    ...identity,
+    protection: { provider: "example", policy: {} },
+    protectionRevision: 1,
+  };
+  await f.service.refresh();
+  f.emit({
+    events: [
+      event("protected-reason", {
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() =>
+    expect(f.activity.reader.work()[0]).toMatchObject({
+      state: "error",
+      error: expect.stringContaining(reason),
     }),
   );
   expect(f.run).not.toHaveBeenCalled();

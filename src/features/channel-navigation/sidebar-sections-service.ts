@@ -73,6 +73,11 @@ export type SidebarCardBodyProps = Readonly<{
  * collapse, drag and order, and a Retry when the body fails. The body is the
  * plugin's own component. A body taller than the card's limit scrolls inside
  * the card.
+ *
+ * With `header: false` the body is the whole card: no title row, so nothing
+ * to collapse it with and no header actions. The title still names the card
+ * to assistive technology and wherever the host lists it, and the card is
+ * dragged by its body.
  */
 export type SidebarCardContribution = Readonly<{
   id: string;
@@ -80,6 +85,8 @@ export type SidebarCardContribution = Readonly<{
   /** Shown before the title; a card without one shows its title alone. */
   icon?: ReactNode;
   actions?: readonly SidebarSectionAction[];
+  /** False draws no title row. Absent on older hosts, which draw one. */
+  header?: false;
   component: ComponentType<SidebarCardBodyProps>;
 }>;
 
@@ -203,6 +210,10 @@ export class SidebarSectionsService extends Service implements SidebarSections {
       !validActions(card.actions)
     )
       throw new Error("A sidebar card needs an id, title and component");
+    if (card.header !== undefined && card.header !== false)
+      throw new Error("A sidebar card's header must be false or left out");
+    if (card.header === false && card.actions?.length)
+      throw new Error("A sidebar card without a header has no header actions");
     this.cards.register(this.ctx, card);
   }
 

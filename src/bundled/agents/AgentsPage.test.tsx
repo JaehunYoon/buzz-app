@@ -1307,6 +1307,7 @@ it("saves a reviewed provider change with the destination settings", async () =>
     "test/relay",
     { config: { endpoint: "wss://relay.example" } },
     base,
+    expect.any(Function),
   );
   await user.clear(endpoint);
   await user.type(endpoint, "wss://custom.example");
@@ -1316,6 +1317,7 @@ it("saves a reviewed provider change with the destination settings", async () =>
     "test/relay",
     { config: { endpoint: "wss://custom.example" } },
     base,
+    expect.any(Function),
   );
   expect(
     screen.getByRole("button", { name: "Change harness from Relay" }),
@@ -2811,8 +2813,14 @@ it("makes a team of chosen agents and lists it with its members", async () => {
     screen.getByRole("textbox", { name: "Instructions" }),
     "Ada leads.",
   );
+  const memberOrder = () =>
+    screen
+      .getAllByRole("checkbox")
+      .map((box) => box.closest("label")?.textContent);
   await user.click(screen.getByRole("checkbox", { name: "Ada" }));
   await user.click(screen.getByRole("checkbox", { name: "Cy" }));
+  // Checking moves no row.
+  expect(memberOrder()).toEqual(["Ada", "Bo", "Cy"]);
   await user.click(screen.getByRole("button", { name: "Create team" }));
 
   expect(agents.saveTeam).toHaveBeenCalledWith({
@@ -2829,6 +2837,8 @@ it("makes a team of chosen agents and lists it with its members", async () => {
 
   await user.click(card);
   const form = screen.getByRole("form", { name: "Edit Crew" });
+  // Editing lists the team's members first.
+  expect(memberOrder()).toEqual(["Ada", "Cy", "Bo"]);
   expect(form).toHaveTextContent("Only on this Mac");
   // A move that fails while the editor is open shows at once.
   agents.teamSync.mockReturnValue({ local: "failed" });
@@ -4329,6 +4339,7 @@ it("opens provider setup before staging an unready provider, and leaves the swit
     target.key,
     { config: expect.anything() },
     undefined,
+    expect.any(Function),
   );
 });
 

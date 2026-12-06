@@ -2,7 +2,9 @@ import { expect, it } from "vitest";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
 import {
+  mergeSidebarOrder,
   orderContributedSidebarSections,
+  placeContributedSidebarCards,
   isChannelSectionKey,
   sidebarDropRowKinds,
   sidebarSections,
@@ -19,6 +21,80 @@ it("keeps contributed order stable and lets saved preferences lead", () => {
       ({ key }) => key,
     ),
   ).toEqual(["plugin/c", "plugin/a", "plugin/b"]);
+});
+
+it("keeps plugin cards beside the built-in section they were placed after", () => {
+  const builtIns = ["starred", "channels", "dms"];
+  const order = (saved: readonly string[], shown = builtIns) => {
+    const cards = orderContributedSidebarSections(
+      [{ key: "plugin:a" }, { key: "plugin:b" }, { key: "plugin:c" }],
+      saved,
+    ).map(({ key }) => key);
+    const placed = placeContributedSidebarCards(shown, cards, saved);
+    return [
+      ...shown.map((key, index) => ({ key, index })),
+      ...cards.map((key) => ({ key, index: placed.get(key) ?? 0 })),
+    ]
+      .sort((a, b) => a.index - b.index)
+      .map(({ key }) => key);
+  };
+  // Saved before cards could move among the built-ins: they all follow them.
+  expect(order(["plugin:b", "plugin:a"])).toEqual([
+    "starred",
+    "channels",
+    "dms",
+    "plugin:b",
+    "plugin:a",
+    "plugin:c",
+  ]);
+  const saved = [
+    "plugin:a",
+    "starred",
+    "plugin:b",
+    "channels",
+    "dms",
+    "plugin:c",
+  ];
+  expect(order(saved)).toEqual(saved);
+  // Another device moved Starred last: plugin:b stays right after it.
+  expect(order(saved, ["channels", "dms", "starred"])).toEqual([
+    "plugin:a",
+    "channels",
+    "dms",
+    "starred",
+    "plugin:b",
+    "plugin:c",
+  ]);
+});
+
+it("saves a moved card into the local order without losing hidden keys", () => {
+  const builtIns = ["starred", "channels"];
+  // An earlier version saved only plugin keys, here with a disabled one.
+  const saved = ["plugin:a", "solo-region:x", "plugin:off", "plugin:b"];
+  const next = mergeSidebarOrder(
+    saved,
+    ["plugin:b", "starred", "plugin:a", "channels"],
+    builtIns,
+  );
+  expect(next).toEqual([
+    "plugin:b",
+    "starred",
+    "plugin:a",
+    "solo-region:x",
+    "plugin:off",
+    "channels",
+  ]);
+  expect(
+    [
+      ...placeContributedSidebarCards(
+        builtIns,
+        ["plugin:b", "plugin:a", "plugin:off"],
+        next,
+      ),
+    ]
+      .sort(([, a], [, b]) => a - b)
+      .map(([key]) => key),
+  ).toEqual(["plugin:b", "plugin:a", "plugin:off"]);
 });
 
 const row = (

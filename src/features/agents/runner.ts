@@ -1,3 +1,4 @@
+import type { ArtifactSummaryFilter } from "../relay/artifact-summaries";
 import { interestPaused } from "./attention";
 import {
   hasInvocationIntent,
@@ -584,7 +585,7 @@ export type RunnerHost = {
   ownershipChanged?(): void;
   /** A failed watch read set or cleared its retry status. */
   watchReadFailuresChanged(): void;
-  transitionChanged?(): void;
+  transitionChanged?(pubkey: string): void;
   /** The agent, while its community is live to run it in. */
   ready(key: AgentKey): Agent | undefined;
   /** Whether the agent's community is reloading in place: it starts nothing
@@ -813,6 +814,7 @@ export type RunnerHost = {
         | "release"
         | "publish"
         | "query"
+        | "artifactSummaries"
         | "effectiveEdit"
         | "searchProfiles"
         | "upload"
@@ -1526,12 +1528,12 @@ export class AgentRunners {
       return await change();
     } finally {
       this.transitions.delete(pubkey);
-      for (const other of this.runners.values()) {
-        if (other.member.pubkey !== pubkey) continue;
-        other.transitioning = false;
-        void this.drain(other);
-      }
-      this.host.transitionChanged?.();
+      for (const other of this.runners.values())
+        if (other.member.pubkey === pubkey) other.transitioning = false;
+      // Let a newer synced harness reserve all memberships before work drains.
+      this.host.transitionChanged?.(pubkey);
+      for (const other of this.runners.values())
+        if (other.member.pubkey === pubkey) void this.drain(other);
     }
   }
   /** Retires every runner, as when the host stops. */
@@ -2164,10 +2166,9 @@ export class AgentRunners {
   }
   /** Once the owner chose to resume them, gives the agent again the mention
    * turns the app left it working on, when its community is connected: each
-   * read again from the relay, as only its id was saved. Each stays saved
-   * until its new turn ends, so closing the app again first loses none; one
-   * the relay no longer has, or that was given meanwhile, is forgotten. A
-   * failed read leaves them for the next try. */
+   * read again from the relay, as only its id was saved. A queued mention
+   * stays saved until the harness that starts it takes over recovery. A
+   * failed read leaves the missing mentions for the next try. */
   private resumeTurns(runner: Runner) {
     const left = this.left[runner.key];
     const agent = this.host.ready(runner.key);
@@ -2264,15 +2265,12 @@ export class AgentRunners {
             epoch,
           });
         }
-        if (retry.length) {
-          this.left = {
-            ...this.left,
-            [runner.key]: Object.fromEntries(
-              retry.map((id) => [id, left[id] ?? ""]),
-            ),
-          };
-        }
-        // A turn's own run forgets it when it settles.
+        if (retry.length)
+          this.restoreInterrupted(
+            runner.key,
+            Object.fromEntries(retry.map((id) => [id, left[id] ?? ""])),
+          );
+        // The run handles recovery for mentions that make it onto the queue.
         const kept = new Set<string>();
         // Oldest first, as they were sent: a later correction stays last.
         const proven = (events.filter(hasEventProof) as RelayEvent[]).sort(
@@ -2302,19 +2300,18 @@ export class AgentRunners {
           ),
         );
         this.host.abandonFollowUps?.(agent, forgotten);
-        // A harness that can't resume saves none of its turns, so a stopped
-        // turn it takes as new is forgotten once queued.
-        this.unmark(runner.key, [
-          ...Object.keys(forgotten),
-          ...(runner.type?.resumes ? [] : kept),
-        ]);
+        this.unmark(runner.key, Object.keys(forgotten));
       },
       (error) => {
-        this.left = { ...this.left, [runner.key]: left };
+        this.restoreInterrupted(runner.key, left);
         if (!community.controller.signal.aborted)
           console.warn(`Agent ${agent.name} could not resume its turns`, error);
       },
     );
+  }
+  private restoreInterrupted(key: AgentKey, turns: InterruptedTurns) {
+    this.left = { ...this.left, [key]: { ...turns, ...this.left[key] } };
+    if (!this.resuming.has(key)) this.host.interrupted.changed();
   }
   private mark(key: AgentKey, id: string, entry: InterruptedTurns[string]) {
     return this.saveTurns(key, {
@@ -2322,12 +2319,10 @@ export class AgentRunners {
       [key]: { ...this.turns[key], [id]: entry },
     });
   }
-  /** Keeps the saved turn `id` that a change of harness stopped for the owner
-   * to resume or forget, as one the app left working. */
-  private leave(key: AgentKey, id: string) {
-    const saved = this.turns[key]?.[id];
-    if (saved === undefined) return;
-    const entry = switchedEntry(saved);
+  /** Keeps a turn the change of harness stopped for the owner to resume or
+   * forget. */
+  private leave(key: AgentKey, id: string, current: InterruptedTurns[string]) {
+    const entry = switchedEntry(this.turns[key]?.[id] ?? current);
     // Saved too, so it is offered again after a reload.
     void this.mark(key, id, entry);
     this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
@@ -4004,6 +3999,7 @@ export class AgentRunners {
             trigger,
             trigger.slug.replace(/^watch\//, ""),
             delivery.current,
+            { includeReview: !type.conversationAddsAttention },
           );
           if (text !== undefined) job.work?.requestText(text);
           return text;
@@ -4248,6 +4244,19 @@ export class AgentRunners {
           lifetime.throwIfAborted();
           return this.require().query(agent, filters);
         },
+        artifactSummaries: async (
+          filter: ArtifactSummaryFilter,
+          signal: AbortSignal,
+        ) => {
+          const active = AbortSignal.any([signal, lifetime]);
+          active.throwIfAborted();
+          const native = this.require();
+          if (!native.artifactSummaries)
+            throw new Error("Artifact summaries are unavailable.");
+          const summaries = await native.artifactSummaries(agent, filter);
+          active.throwIfAborted();
+          return summaries;
+        },
         effectiveEdit: async (id: string, channel: string) => {
           lifetime.throwIfAborted();
           return this.require().effectiveEdit(agent, id, channel);
@@ -4344,6 +4353,21 @@ export class AgentRunners {
           workspaces: {
             list: (signal?: AbortSignal) =>
               workspaces.list(
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            conversations: (
+              workspace: string,
+              includeArchived: boolean,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.conversations(
+                workspace,
+                includeArchived,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            locate: (channel: string, signal?: AbortSignal) =>
+              workspaces.locate(
+                channel,
                 AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
               ),
             defaults: (
@@ -4451,10 +4475,11 @@ export class AgentRunners {
    * activity stays on this device. */
   private working(
     runner: Runner,
-    { trigger, channelId, nativePlacement, work }: Job,
+    job: Job,
     agent: Agent,
     lifetime: AbortSignal,
   ) {
+    const { trigger, channelId, nativePlacement, work } = job;
     work?.started();
     // A plugin wake types where it posts: its thread, a Solo chat, or the
     // channel explicitly addressed by a subscription, never its own id.
@@ -4470,16 +4495,14 @@ export class AgentRunners {
       event && (channelId ?? event.tags.find((tag) => tag[0] === "h")?.[1]);
     // Saved while it works, so a reload that stops it gives it again. A
     // plugin's wake has no event to read again.
-    const resumable =
-      trigger.type === "mention" && runner.type?.resumes
-        ? trigger.event.id
-        : undefined;
+    const mentionId = trigger.type === "mention" ? trigger.event.id : undefined;
+    const resumable = runner.type?.resumes ? mentionId : undefined;
     let savedNative: Promise<void> | undefined;
     let typing: (() => void) | undefined;
     // The turn's place, once the run has worked it out.
     let place: TurnPlace | undefined;
     // What a plugin gave it, saved with it so it resumes with them.
-    let given: InterruptedMention | undefined;
+    let given = job.placed;
     const entry = (native: boolean): InterruptedTurns[string] =>
       given
         ? {
@@ -4491,6 +4514,8 @@ export class AgentRunners {
           ? (channel ?? "")
           : { channel: channel ?? "", placement: "pending" };
     if (resumable) this.mark(runner.key, resumable, entry(!!nativePlacement));
+    else if (trigger.type === "mention" && trigger.resumed)
+      this.unmark(runner.key, [trigger.event.id]);
     const beginTyping = () => {
       if (typing || !event || !channel) return;
       // Where the turn lives, when the run decided it; otherwise read the
@@ -4534,9 +4559,9 @@ export class AgentRunners {
       runner.working--;
       this.noteWorking();
       typing?.();
-      if (!resumable) return;
-      if (switched) this.leave(runner.key, resumable);
-      else this.unmark(runner.key, [resumable]);
+      if (switched && mentionId)
+        this.leave(runner.key, mentionId, entry(!!job.nativePlacement));
+      else if (resumable) this.unmark(runner.key, [resumable]);
     };
     const abort = () => {
       work?.remove();

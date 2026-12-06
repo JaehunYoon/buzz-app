@@ -3479,7 +3479,7 @@ it("settles a pending chip into its recipient's current name, keeping the caret 
   act(() => {
     id = h.input.insertPendingMention("example", { start: 3, end: 11 }) || "";
   });
-  await h.user.type(h.input, "there");
+  await h.user.type(h.input, "there", { skipClick: true });
   expect(h.input).toHaveValue("hi @example there");
   act(() => h.input.setSelectionRange(14, 14));
   act(() => expect(h.input.settlePendingMention(id, example)).toBe(true));
@@ -3594,7 +3594,7 @@ it("extends a pending chip over the typed words that complete a longer name, kee
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 3, end: 8 }) || "";
   });
-  await h.user.type(h.input, "Example there");
+  await h.user.type(h.input, "Example there", { skipClick: true });
   expect(h.input).toHaveValue("hi @mira Example there");
   act(() => expect(h.input.extendPendingMention(id, " Example")).toBe(true));
   expect(h.input).toHaveValue("hi @mira Example there");
@@ -3627,7 +3627,7 @@ it("refuses to extend a pending chip over text that no longer begins with the wo
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 0, end: 5 }) || "";
   });
-  await h.user.type(h.input, "Exam");
+  await h.user.type(h.input, "Exam", { skipClick: true });
   act(() => expect(h.input.extendPendingMention(id, " Example")).toBe(false));
   act(() => expect(h.input.extendPendingMention(id, "")).toBe(false));
   act(() => expect(h.input.extendPendingMention("other", " Exam")).toBe(false));
@@ -3643,7 +3643,7 @@ it("extends a pending chip while the editor is read-only, and settling it to tex
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 0, end: 5 }) || "";
   });
-  await h.user.type(h.input, "Example");
+  await h.user.type(h.input, "Example", { skipClick: true });
   act(() => {
     h.input.readOnly = true;
   });
@@ -3662,7 +3662,7 @@ it("holds an extension that lands during a composition until the composition end
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 0, end: 5 }) || "";
   });
-  await h.user.type(h.input, "Example");
+  await h.user.type(h.input, "Example", { skipClick: true });
   act(() => fireEvent.compositionStart(h.input));
   let held: boolean | Promise<boolean> = false;
   act(() => {
@@ -3683,7 +3683,7 @@ it("answers a held extension false when the composition committed name character
   act(() => {
     id = h.input.insertPendingMention("mira", { start: 0, end: 5 }) || "";
   });
-  await h.user.type(h.input, "Example");
+  await h.user.type(h.input, "Example", { skipClick: true });
   act(() => fireEvent.compositionStart(h.input));
   let held: boolean | Promise<boolean> = false;
   act(() => {

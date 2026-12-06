@@ -31,9 +31,12 @@ function restore(scope: string): SidebarView {
     contributionOrder: Array.isArray(saved.contributionOrder)
       ? saved.contributionOrder
           .filter((key): key is string => typeof key === "string")
-          // Earlier orders saved raw `<plugin>/<id>` keys; section keys are prefixed.
+          // Earlier orders saved raw `<plugin>/<id>` keys; section keys are
+          // prefixed, and built-in keys like `dms` have neither.
           .map((key) =>
-            key.includes(":") ? key : contributedSidebarSectionKey(key),
+            key.includes(":") || !key.includes("/")
+              ? key
+              : contributedSidebarSectionKey(key),
           )
       : [],
     scrollTop:

@@ -61,6 +61,85 @@ export function orderContributedSidebarSections<T extends { key: string }>(
     .map(({ section }) => section);
 }
 
+/**
+ * Where each plugin card sits among Buzz's own sidebar sections, as a drag
+ * index on the sections' own scale: a card follows the built-in section it
+ * was saved after, so it stays beside that section when the synced section
+ * order changes on another device. A card saved before every built-in leads;
+ * one saved after every built-in, never placed, or saved by an earlier
+ * version that kept plugin cards apart, follows them all. `cards` come in
+ * their saved order.
+ */
+export function placeContributedSidebarCards(
+  builtIns: readonly string[],
+  cards: readonly string[],
+  saved: readonly string[],
+): Map<string, number> {
+  const builtInIndex = new Map(builtIns.map((key, index) => [key, index]));
+  const savedBuiltIns = saved.flatMap((key, index) =>
+    builtInIndex.has(key) ? [index] : [],
+  );
+  const first = savedBuiltIns[0];
+  const last = savedBuiltIns.at(-1);
+  const groups = new Map<number, string[]>();
+  const end: string[] = [];
+  for (const card of cards) {
+    const at = saved.indexOf(card);
+    if (first === undefined || last === undefined || at < 0 || at > last) {
+      end.push(card);
+      continue;
+    }
+    let base = -1;
+    for (let index = at; index >= first; index--) {
+      const anchor = builtInIndex.get(saved[index] ?? "");
+      if (anchor !== undefined) {
+        base = anchor;
+        break;
+      }
+    }
+    groups.set(base, [...(groups.get(base) ?? []), card]);
+  }
+  const placed = new Map<string, number>();
+  for (const [base, keys] of groups)
+    for (const [index, key] of keys.entries())
+      placed.set(key, base + (index + 1) / (keys.length + 1));
+  for (const [index, key] of end.entries())
+    placed.set(key, builtIns.length + index);
+  return placed;
+}
+
+/**
+ * Save a new sidebar order into the local one. Keys this sidebar doesn't
+ * show now (disabled plugins, Solo regions) keep their slots; an order saved
+ * before plugin cards could join the built-in sections counts as one that
+ * listed every built-in section first.
+ */
+export function mergeSidebarOrder(
+  saved: readonly string[],
+  order: readonly string[],
+  builtIns: readonly string[],
+) {
+  const builtInKeys = new Set(builtIns);
+  const base = saved.some((key) => builtInKeys.has(key))
+    ? saved
+    : [...builtIns, ...saved];
+  const active = new Set(order);
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  let next = 0;
+  for (const key of base) {
+    if (!active.has(key)) {
+      merged.push(key);
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(order[next++] ?? key);
+  }
+  merged.push(...order.slice(next));
+  return merged;
+}
+
 function compareName(a: ChannelSummary, b: ChannelSummary) {
   return a.name.toLowerCase() < b.name.toLowerCase()
     ? -1

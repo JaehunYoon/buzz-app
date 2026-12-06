@@ -12,9 +12,9 @@ function sameCommunity(left: string, right: string) {
   }
 }
 
-// A candidate array published through freezeArray, such as a channel's member
-// list, is immutable by contract (not engine-frozen in production), so its
-// normalized scope is kept instead of sorting and joining it per lookup.
+// A stable candidate array (frozen or published through publishStable), such as
+// a channel's member list, never changes, so its normalized scope is kept
+// instead of sorting and joining it per lookup.
 const normalized = new WeakMap<
   readonly string[],
   { selected: ReadonlySet<string>; selection: readonly string[]; id: string }

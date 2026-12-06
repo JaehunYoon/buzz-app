@@ -170,12 +170,31 @@ export function composerClipboard(
               { start: node.attrs.order, ...spread(node) },
               0,
             ],
-            list_item: (node) => ["li", spread(node), 0],
+            list_item: (node) => [
+              "li",
+              {
+                ...spread(node),
+                // A slice that selects only nested items can omit this label.
+                "data-buzz-checked":
+                  node.firstChild?.type === composerSchema.nodes.paragraph
+                    ? node.attrs.checked
+                    : null,
+              },
+              0,
+            ],
           },
           serializer.marks,
         )
       : serializer;
   const fragment = writer.serializeFragment(doc.content, { document });
+  for (const item of fragment.querySelectorAll("li[data-buzz-checked]")) {
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.disabled = true;
+    checkbox.defaultChecked = item.getAttribute("data-buzz-checked") === "true";
+    item.removeAttribute("data-buzz-checked");
+    item.firstElementChild?.prepend(checkbox, " ");
+  }
   // Spoilers have no HTML of their own: their delimiters stay visible inside
   // the mark's span, marked so this app's paste reads the mark alone.
   for (const spoiler of fragment.querySelectorAll("[data-spoiler]"))
@@ -515,15 +534,20 @@ function alignTokens(
   return out;
 }
 
-function markdownRanges(plain: string): {
-  blocked: TextRange[];
-  inlineCodes: TextRange[];
-  bareHosts: TextRange[];
-} {
+/** `undefined` past the parse limits, where the scan has no tree to find code
+ * and links in. */
+function markdownRanges(plain: string):
+  | {
+      blocked: TextRange[];
+      inlineCodes: TextRange[];
+      bareHosts: TextRange[];
+    }
+  | undefined {
   const blocked: TextRange[] = [];
   const inlineCodes: TextRange[] = [];
   const bareHosts: TextRange[] = [];
-  const { tree } = scanMarkdown(plain);
+  const { tree, tooDeep } = scanMarkdown(plain);
+  if (tooDeep) return;
   const pending = [tree];
   while (pending.length) {
     const node = pending.pop();
@@ -890,7 +914,9 @@ export function externalLinkMarkdown(
     matchedNonLinkWords === 0
   )
     return;
-  const { blocked, inlineCodes, bareHosts } = markdownRanges(plain);
+  const ranges = markdownRanges(plain);
+  if (!ranges) return;
+  const { blocked, inlineCodes, bareHosts } = ranges;
   const replacements: Array<{ start: number; end: number; text: string }> = [];
   let tokenCursor = 0;
   for (const link of links) {

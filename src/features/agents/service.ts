@@ -1,3 +1,4 @@
+import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -122,6 +123,11 @@ import {
 } from "./settings-proposal";
 import { nativeRelayInfo } from "../relay/native";
 import { AgentRunners, type Connection, TIMEOUT_LIMIT_MS } from "./runner";
+import {
+  workspaceLookups,
+  type WorkspaceInventory,
+  type WorkspaceSummary,
+} from "./workspace-lookup";
 import { CoreMemoryCache } from "./core-memory-cache";
 import {
   createAgentHooks,
@@ -680,6 +686,15 @@ export type Workspaces = Readonly<{
   list(
     signal: AbortSignal,
   ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+  conversations(
+    workspace: string,
+    includeArchived: boolean,
+    signal: AbortSignal,
+  ): Promise<WorkspaceInventory>;
+  locate(
+    channel: string,
+    signal: AbortSignal,
+  ): Promise<WorkspaceSummary | null>;
   /** As New chat for a Solo chat with `members`, or New channel. */
   defaults(
     workspace: string,
@@ -751,6 +766,7 @@ export type AgentHandle = Readonly<{
     options?: PublishOptions,
   ): Promise<RelayEvent>;
   /** Reads the community as the agent, seeing only what it may see. */
+  artifactSummaries?: ArtifactSummaryReader;
   query(filters: readonly object[]): Promise<RelayEvent[]>;
   effectiveEdit(id: string, channel: string): Promise<RelayEvent>;
   /** Finds profiles by `name` or `display_name`, as the agent, best match
@@ -791,6 +807,15 @@ export type AgentHandle = Readonly<{
     list(
       signal?: AbortSignal,
     ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+    conversations(
+      workspace: string,
+      includeArchived: boolean,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceInventory>;
+    locate(
+      channel: string,
+      signal?: AbortSignal,
+    ): Promise<WorkspaceSummary | null>;
     defaults(
       workspace: string,
       chat: WorkspaceChat,
@@ -1196,6 +1221,8 @@ export type AgentType<Config = unknown> = {
   /** Checks Delivery.current() and signal after waits, immediately before each
    * prompt/steer handoff, then calls Delivery.accepted() at that handoff. */
   readonly supportsGuardedWake?: true;
+  /** Adds the current Attention review when building a conversation turn. */
+  conversationAddsAttention?: true;
   /** Carries Delivery.session into tool context and sessionContext into the prompt. */
   sessionAdmission?: true;
   /** Resolves Delivery.routeConversation before selecting the provider session. */
@@ -2170,6 +2197,7 @@ export type Agents = {
     type: string,
     change?: Readonly<{ config: unknown }>,
     base?: ConfigBase,
+    onRevision?: (side: Side, revision: string) => void,
   ): Promise<readonly (keyof Carry)[]>;
   /** Stops it for good, leaves its channels and archives it in its
    * community, and only then deletes its record, key and settings. When that
@@ -2690,7 +2718,8 @@ export class AgentsService extends Service implements Agents {
         "This runtime cannot safely change its execution provider",
       );
     await this.runners.retype(key, member.name, () =>
-      this.typeChange(member, async () => {
+      this.typeChange(member, async (retire) => {
+        await retire();
         await this.executions.bind(this.ctx, key, member.type, binding);
       }),
     );
@@ -3106,7 +3135,11 @@ export class AgentsService extends Service implements Agents {
           if (!identity.deleted) this.followRecommendedHarness(identity);
       },
       watchReadFailuresChanged: () => queueMicrotask(() => this.notify()),
-      transitionChanged: () => this.notify(),
+      transitionChanged: (pubkey) => {
+        const identity = this.liveMember(pubkey);
+        if (identity) this.followType(identity);
+        this.notify();
+      },
       ready: (key) => this.ready(key),
       reloading: (key) => this.reloading(key),
       settle: async (agent, signal, gateway) => {
@@ -3229,7 +3262,7 @@ export class AgentsService extends Service implements Agents {
       interrupted: {
         read: () => readInterrupted(this.storage),
         write: (key, turns) => writeInterrupted(this.storage, key, turns),
-        changed: () => this.update(),
+        changed: () => this.update(true),
       },
       scope: (agent) => this.bindingOf(agent)?.scope,
       attentionShown: () => this.attentionShown(),
@@ -3564,7 +3597,7 @@ export class AgentsService extends Service implements Agents {
                 "The requesting agent's community is no longer connected",
               );
           };
-          const list = async (signal: AbortSignal) => {
+          const readFiling = async (signal: AbortSignal) => {
             check(signal);
             if (!binding.session.snapshotRead || !binding.session.relayAuthor)
               throw new Error("Workspace authority is unavailable");
@@ -3578,10 +3611,30 @@ export class AgentsService extends Service implements Agents {
               !preferences.writable
             )
               throw new Error(state.error ?? "Workspaces are unavailable");
-            return (state.data?.sections ?? []).map(({ id, name }) => ({
+            return state.data ?? { sections: [], assignments: {} };
+          };
+          const list = async (signal: AbortSignal) =>
+            (await readFiling(signal)).sections.map(({ id, name }) => ({
               id,
               name,
             }));
+          const lookup = async (signal: AbortSignal) => {
+            const authority = binding.session.relayAuthor;
+            if (!native || !authority)
+              throw new Error("Workspace authority is unavailable");
+            const filing = await readFiling(signal);
+            return workspaceLookups(
+              filing,
+              agent.pubkey,
+              binding.viewer,
+              authority,
+              async (filters) => {
+                check(signal);
+                const events = await native.query(agent, filters);
+                check(signal);
+                return events;
+              },
+            );
           };
           const known = async (workspace: string, signal: AbortSignal) => {
             if (!(await list(signal)).some(({ id }) => id === workspace))
@@ -3631,10 +3684,17 @@ export class AgentsService extends Service implements Agents {
                 regionLabels(channelIdentity(metadata).labels).length > 0,
             };
           };
-          return { check, list, known, conversation };
+          return { check, list, known, conversation, lookup };
         };
         return {
           list: async (signal: AbortSignal) => operation().list(signal),
+          conversations: async (workspace, includeArchived, signal) =>
+            (await operation().lookup(signal)).conversations(
+              workspace,
+              includeArchived,
+            ),
+          locate: async (channel, signal) =>
+            (await operation().lookup(signal)).locate(channel),
           defaults: async (workspace, chat, signal) => {
             const { binding, check, known } = operation();
             await known(workspace, signal);
@@ -4850,6 +4910,7 @@ export class AgentsService extends Service implements Agents {
             signal,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             check: () => {
               handle.attention.enabled();
               if (reads().connection !== source.connection)
@@ -4874,7 +4935,8 @@ export class AgentsService extends Service implements Agents {
                 options.cwd === undefined ? undefined : { cwd: options.cwd },
               );
             },
-            memories: (slug) => reads().memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              reads().memoryListing(signal, slug, strong),
           });
           return (message) =>
             respond(
@@ -5428,6 +5490,7 @@ export class AgentsService extends Service implements Agents {
             check,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            searchFrom: source.searchFrom?.(),
             // Where the agent's type reads them outside its turns, if it can.
             read: async (path) => {
               const current = this.agent(key);
@@ -5444,7 +5507,8 @@ export class AgentsService extends Service implements Agents {
                 );
               return bytes;
             },
-            memories: (slug) => source.memoryListing(signal, slug),
+            memories: (slug, strong) =>
+              source.memoryListing(signal, slug, strong),
           });
           return (message) => {
             check();
@@ -7312,7 +7376,7 @@ export class AgentsService extends Service implements Agents {
       key,
       type,
       ({ adopted }) => (change ? change.config : adopted),
-      { reviewed: !!change, base, onRevision, interrupts: true },
+      { reviewed: change, base, onRevision, interrupts: true },
     );
   }
   /** `retype`, with the new type's config from the plan made inside the
@@ -7325,12 +7389,12 @@ export class AgentsService extends Service implements Agents {
     type: string,
     configure: (plan: RetypePlan) => unknown,
     {
-      reviewed = false,
+      reviewed,
       base,
       onRevision,
       interrupts = false,
     }: Readonly<{
-      reviewed?: boolean;
+      reviewed?: Readonly<{ config: unknown }> | undefined;
       interrupts?: boolean;
       base?: ConfigBase | undefined;
       onRevision?: ((side: Side, revision: string) => void) | undefined;
@@ -7347,8 +7411,20 @@ export class AgentsService extends Service implements Agents {
     await this.checkExecutionType(identity.pubkey, type);
     if (type === identity.type) return [];
     this.refuseWhileMoving(identity);
-    const retyped = async () => {
+    const destination = { ...identity, type };
+    const draft =
+      reviewed && base
+        ? this.configAgent(destination, reviewed.config as object)
+        : undefined;
+    const retyped = async (retire: () => Promise<void>) => {
       // Its home can move its settings in while custody is claimed.
+      if (interrupts) {
+        if (base && "instructions" in base)
+          this.refuseStaleInstructions(identity, base.instructions ?? null);
+        this.typePublication(identity, type, base, draft);
+      } else {
+        await retire();
+      }
       this.refuseWhileMoving(identity);
       const plan = this.retypePlan(identity, kinds.get(identity.type), kind);
       const config = configure(plan);
@@ -7361,37 +7437,39 @@ export class AgentsService extends Service implements Agents {
           "instructions",
         );
       // Its other devices take the type its synced settings name.
-      await this.publishType(
+      const accepted = await this.publishType(
         identity,
-        type,
-        config as object,
+        draft ?? this.configAgent(destination, config as object),
         base,
         onRevision,
+        draft !== undefined,
       );
+      if (interrupts) {
+        this.runners.stopTurns(key);
+        await retire();
+        if (accepted)
+          this.typePublication(
+            identity,
+            type,
+            { settings: accepted.id },
+            draft,
+          );
+      }
       await this.applyType(identity, type, config);
       return plan.preview.dropped;
-    };
-    const interrupt = () => {
-      if (base && "instructions" in base)
-        this.refuseStaleInstructions(identity, base.instructions ?? null);
-      this.typePublication(identity, type, base);
-      this.runners.stopTurns(key);
     };
     return this.runners.retype(
       key,
       identity.name,
-      () =>
-        this.typeChange(identity, retyped, interrupts ? interrupt : undefined),
+      () => this.typeChange(identity, retyped),
       interrupts,
     );
   }
   /** Runs a change of `identity`'s type once its home's attach in flight
-   * settles, with no attach of it anywhere until the change ends; `retiring`
-   * runs just before its old type is retired. */
+   * settles, with no attach of it anywhere until the change ends. */
   private async typeChange<T>(
     identity: AgentIdentity,
-    change: () => Promise<T>,
-    retiring?: () => void,
+    change: (retire: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     const { pubkey } = identity;
     if (this.retyping.has(pubkey))
@@ -7399,7 +7477,7 @@ export class AgentsService extends Service implements Agents {
     this.retyping.add(pubkey);
     try {
       const home = this.communityConfigs.get(this.configHome(identity));
-      const retireThenChange = async () => {
+      const changeExclusively = async () => {
         const previous = this.types().find(
           (type) => type.key === identity.type,
         );
@@ -7407,15 +7485,15 @@ export class AgentsService extends Service implements Agents {
           throw new Error(
             "The protected runtime cannot safely change its type",
           );
-        retiring?.();
-        for (const member of this.identities)
-          if (member.pubkey === pubkey && !member.deleted)
-            await previous?.retire?.(member.key);
-        return change();
+        return change(async () => {
+          for (const member of this.identities)
+            if (member.pubkey === pubkey && !member.deleted)
+              await previous?.retire?.(member.key);
+        });
       };
       return await (home
-        ? home.exclusive(pubkey, retireThenChange)
-        : retireThenChange());
+        ? home.exclusive(pubkey, changeExclusively)
+        : changeExclusively());
     } finally {
       this.retyping.delete(pubkey);
       // Attaches it with the type it has now.
@@ -7435,41 +7513,50 @@ export class AgentsService extends Service implements Agents {
         "The agent’s instructions changed while changing harnesses.",
       );
   }
-  /** The synced settings head and home community that saving them as `type`'s
-   * publishes against, or undefined when there is nothing to publish; throws
-   * what that save would refuse. */
+  /** The synced settings head and, if it needs a write, the home community
+   * that publishes it. A harness without synced settings returns neither. */
   private typePublication(
     identity: AgentIdentity,
     type: string,
     base?: ConfigBase,
+    draft?: ConfigAgent,
   ) {
     const settings = this.configBinding(identity).settings;
     if (!settings || !isSynced(this.configStore, settings)) return undefined;
     const head = this.configStore.state(settings.subject).head;
     if (base && (head?.id ?? null) !== (base.settings ?? null))
       throw new Error("The agent’s settings changed while changing harnesses.");
-    if (head && settingsType(head) === type) return undefined;
+    if (
+      head &&
+      settingsType(head) === type &&
+      (!draft || !changes("settings", draft, draft.config, head))
+    )
+      return { head };
     const live = this.communityConfigs.get(this.configHome(identity));
     if (!live) throw new Error("Connect to the community to change its type");
     return { head, live };
   }
-  /** Saves synced settings as `type`'s, unless they already are. */
+  /** Publishes the destination settings when the type or reviewed draft changed. */
   private async publishType(
     identity: AgentIdentity,
-    type: string,
-    config: object,
+    destination: ConfigAgent,
     base?: ConfigBase,
     onRevision?: (side: Side, revision: string) => void,
+    reviewed = false,
   ) {
-    await this.checkExecutionType(identity.pubkey, type);
-    const publication = this.typePublication(identity, type, base);
+    await this.checkExecutionType(identity.pubkey, destination.type);
+    const publication = this.typePublication(
+      identity,
+      destination.type,
+      base,
+      reviewed ? destination : undefined,
+    );
     if (!publication) return;
     const { head, live } = publication;
-    const saved = await live.save(
-      this.configAgent({ ...identity, type }, config),
-      config,
-      { settings: head?.id ?? null },
-    );
+    if (!live) return head;
+    const saved = await live.save(destination, destination.config, {
+      settings: head?.id ?? null,
+    });
     const result = saved.settings;
     if (result?.status !== "saved")
       throw new Error(
@@ -7478,6 +7565,7 @@ export class AgentsService extends Service implements Agents {
           : "This agent's config isn't synced here yet; try again",
       );
     onRevision?.("settings", result.head.id);
+    return result.head;
   }
   /** Makes the agent `type` here with `config`, as its type's change saves. */
   private async applyType(
@@ -7540,13 +7628,22 @@ export class AgentsService extends Service implements Agents {
     this.followedType.set(identity.pubkey, head.id);
     const failed = (error: unknown) =>
       console.warn(`Agent ${identity.name} didn't take its new type`, error);
-    const { adopted } = this.retypePlan(
-      identity,
-      this.types().find((candidate) => candidate.key === identity.type),
-      kind,
-    );
+    let plan: ReturnType<AgentsService["retypePlan"]>;
+    try {
+      plan = this.retypePlan(
+        identity,
+        this.types().find((candidate) => candidate.key === identity.type),
+        kind,
+      );
+    } catch (error) {
+      failed(error);
+      return;
+    }
     const exclusive = () =>
-      this.typeChange(identity, () => this.applyType(identity, type, adopted));
+      this.typeChange(identity, async (retire) => {
+        await retire();
+        await this.applyType(identity, type, plan.adopted);
+      });
     // The copy that runs it holds its runners while its type changes.
     void (
       this.runners.runs(identity.key)
@@ -9280,15 +9377,19 @@ export class AgentsService extends Service implements Agents {
         state: "unavailable" as const,
         reason: "This agent left the community that keeps its config",
       };
-    const merge = this.types().find(
-      (type) => type.key === agent.type,
-    )?.syncedSettings;
-    if (!merge && isSynced(this.configStore, settings))
-      return {
-        ok: false as const,
-        state: "invalid" as const,
-        reason: "This agent type has no synced settings",
-      };
+    const type = this.types().find((type) => type.key === agent.type);
+    let merge = type?.syncedSettings;
+    if (settings && !merge && isSynced(this.configStore, settings)) {
+      const { head } = this.configStore.state(settings.subject);
+      if (!type || !head || settingsType(head) !== type.key)
+        return {
+          ok: false as const,
+          state: "invalid" as const,
+          reason: "This agent type has no synced settings",
+        };
+      // A harness change publishes its type even when its settings stay local.
+      merge = { schema: {}, withSynced: (config) => config };
+    }
     return resolveStart({
       store: this.configStore,
       local: local as object,
@@ -9838,7 +9939,7 @@ export class AgentsService extends Service implements Agents {
   // reconnects; one is retired only when its agent is deleted or its Remove
   // starts, and its run is aborted when the agent's type is replaced.
   /** Rebuilds the snapshot's rows; true when it notified. */
-  private update() {
+  private update(interruptedChanged = false) {
     let notified = false;
     const identities = this.identities.filter((identity) => !identity.deleted);
     const alive: Agent[] = [];
@@ -9915,6 +10016,7 @@ export class AgentsService extends Service implements Agents {
     if (
       !same(agents, this.state.agents) ||
       !same(running, this.state.running) ||
+      interruptedChanged ||
       !same(interrupted, this.state.interrupted) ||
       syncsTeams !== !!this.state.syncsTeams
     ) {

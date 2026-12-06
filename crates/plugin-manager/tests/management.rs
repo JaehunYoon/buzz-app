@@ -1428,13 +1428,15 @@ fn bundled_defaults_preserve_saved_choices_and_only_channels_is_required() {
         let id = plugin.manifest.id.as_str();
         let default = !matches!(
             id,
-            "buzz.docs"
+            "buzz.acp"
+                | "buzz.docs"
                 | "buzz.pi"
                 | "buzz.usage"
                 | "buzz.reminders"
                 | "buzz.workflows"
                 | "buzz.mesh-compute"
                 | "buzz.focus"
+                | "buzz.community-marketplace"
                 | "buzz.drafts-and-sent"
                 | "buzz.changesets"
                 | "buzz.charts"

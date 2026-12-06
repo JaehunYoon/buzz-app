@@ -177,6 +177,11 @@ test("ordinary and composed workspace headers reorder, cancel and restore", asyn
       work.locator(`[data-solo-destination-id="${alpha}"]`),
     ).toBeVisible();
     await expect(sidebar.getByRole("alert")).toHaveCount(0);
+    // The reloaded New chat composer claims focus late; let it settle so it
+    // can't take focus back from the header's actions button before Enter.
+    await expect(
+      page.getByRole("textbox", { name: "Message your agents" }),
+    ).toBeFocused();
 
     await sidebar
       .getByRole("button", {

@@ -304,6 +304,11 @@
   line-height: var(--text-body-sm--line-height);
   letter-spacing: var(--text-body-sm--letter-spacing);
 }
+.timestampWithPin {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+}
 .byline time {
   color: var(--text-subtle);
   font-size: var(--text-caption);
@@ -479,7 +484,13 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
     .reactionItem
     button:enabled:not([aria-disabled="true"]):hover
     .reactionGlyph
-    > :not(.reactionCount) {
+    > :is(
+      .reactionNativeEmoji,
+      .reactionCustomEmoji,
+      .reactionPlaceholder,
+      [data-reaction-artwork],
+      .reactionFallbackLabel
+    ) {
     transform: translateY(calc(-1 * var(--space-half)))
       rotate(clamp(-8deg, var(--reaction-tilt, -6deg), 8deg)) scale(1.5);
     transition-duration: var(--duration-state);
@@ -489,7 +500,13 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
     .reactionItem
     button:enabled:not([aria-disabled="true"]):hover:active
     .reactionGlyph
-    > :not(.reactionCount) {
+    > :is(
+      .reactionNativeEmoji,
+      .reactionCustomEmoji,
+      .reactionPlaceholder,
+      [data-reaction-artwork],
+      .reactionFallbackLabel
+    ) {
     transform: scale(0.96);
     transition-duration: var(--duration-fast);
   }
@@ -718,11 +735,6 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
 }
 .attachmentImage video {
   object-fit: contain;
-}
-/* The scale hides the blur's faded edge. */
-.attachmentImage img[data-thumbnail] {
-  filter: blur(12px);
-  transform: scale(1.1);
 }
 .mediaGridBadge {
   position: absolute;
@@ -4658,12 +4670,16 @@ html[data-keyboard-navigation]
 }
 
 .pinnedMarker {
-  composes: sentFromThread;
-}
-.pinnedMarker > span {
   display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+  flex: none;
+  align-self: center;
+  color: var(--text-subtle);
+}
+.relayedHeader > .pinnedMarker {
+  position: relative;
+}
+.message:not([data-viewer-message]) .byline > .pinnedMarker:only-child {
+  margin-inline-start: auto;
 }
 
 /* A thread sheet's own reply box has taken the composer's place. */
@@ -4735,6 +4751,18 @@ html[data-keyboard-navigation]
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--details-lines);
+}
+/* Past a parse limit, the body is one block of text: its first lines show. */
+.detailsClip > .plainText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--details-lines);
+  max-height: calc(
+    var(--details-lines) *
+    var(--text-message) *
+    var(--text-message--line-height)
+  );
+  overflow: hidden;
 }
 .detailsPreview .detailsClip .text > :is(h1, h2, h3, h4, h5, h6) {
   margin-bottom: 0;
