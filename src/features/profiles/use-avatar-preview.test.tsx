@@ -11,6 +11,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { URL as FileURL } from "node:url";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ViteDevServer } from "vite";
@@ -236,6 +238,32 @@ describe("an animated avatar", () => {
       await decoded.promise;
     });
     expect(result.current).toBe(full);
+  });
+
+  it("plays a GIF saved before descriptors, but keeps one over the playback budget still", async () => {
+    const gif = readFileSync(
+      new FileURL(
+        "../../../tests/fixtures/attachment-media/animated.gif",
+        import.meta.url,
+      ),
+    );
+    const small = `${community}/media/${"c".repeat(64)}.gif`;
+    const large = `${community}/media/${"d".repeat(64)}.gif`;
+    const full = (url: string) =>
+      `/api/relay/${encodeURIComponent(community)}/media?url=${encodeURIComponent(url)}`;
+    const sources = preloads(() => Promise.resolve());
+    vi.stubGlobal("fetch", async (url: string) =>
+      url === full(small)
+        ? new Response(gif)
+        : url === full(large)
+          ? new Response(gif, { headers: { "content-length": "8000000" } })
+          : Response.json({}),
+    );
+    const playing = renderHook(() => useAvatarAnimation(small, community));
+    const oversized = renderHook(() => useAvatarAnimation(large, community));
+    await waitFor(() => expect(playing.result.current).toBe(full(small)));
+    expect(oversized.result.current).toBeUndefined();
+    expect(sources).toEqual([full(small)]);
   });
 
   /** The system's reduced-motion setting, changeable while mounted. */

@@ -110,6 +110,17 @@ export function animatedAvatar(
   return { poster, animation };
 }
 
+/** A plain relay GIF or WebP picture, as old Buzz and agents saved animated
+ * avatars before descriptors: it may be its own animation. */
+export function savedAnimation(
+  picture: unknown,
+): { animation: string; type: "image/gif" | "image/webp" } | undefined {
+  if (typeof picture !== "string") return;
+  const extension = relayMedia(picture)?.pathname.split(".")[1];
+  if (extension === "gif" || extension === "webp")
+    return { animation: picture, type: `image/${extension}` };
+}
+
 /** The descriptor for two uploaded blobs; throws unless it reads back as them. */
 export function animatedAvatarPicture(poster: string, animation: string) {
   const picture = `${poster}${animationMark}${encodeURIComponent(animation)}`;

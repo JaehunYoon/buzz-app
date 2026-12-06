@@ -97,6 +97,36 @@ function fitsAvatarAnimation(
   );
 }
 
+/** Whether a GIF or WebP moves, and if so whether it fits an avatar's
+ * playback budget: the same rule for new uploads and saved pictures. */
+export function avatarAnimation(
+  bytes: Uint8Array,
+  type: "image/gif" | "image/webp",
+): "fits" | "still-only" | undefined {
+  if (type === "image/gif") {
+    const gif = readGif(bytes);
+    if (gif.frames < 2) return;
+    return fitsAvatarAnimation(gif.width, gif.height, gif.frames, bytes.length)
+      ? "fits"
+      : "still-only";
+  }
+  const chunks = webpChunks(bytes);
+  const frames = chunks.filter(({ kind }) => kind === "ANMF").length;
+  if (!frames) return;
+  const header = chunks.find(({ kind }) => kind === "VP8X")?.payload;
+  if (header?.length !== 10) throw new Error("This WebP image is damaged.");
+  const view = new DataView(
+    header.buffer,
+    header.byteOffset,
+    header.byteLength,
+  );
+  const width = 1 + (view.getUint32(4, true) & 0xff_ffff);
+  const height = 1 + (view.getUint32(6, true) >>> 8);
+  return fitsAvatarAnimation(width, height, frames, bytes.length)
+    ? "fits"
+    : "still-only";
+}
+
 /** Prepare an animation and the still used in small avatars and reduced motion. */
 export async function readAnimatedAvatarImage(
   file: File,
@@ -109,30 +139,10 @@ export async function readAnimatedAvatarImage(
   signal.throwIfAborted();
   const type = imageType(bytes);
   if (type !== file.type) return;
-  let clean: Blob;
-  if (type === "image/gif") {
-    const gif = readGif(bytes);
-    if (gif.frames < 2) return;
-    if (!fitsAvatarAnimation(gif.width, gif.height, gif.frames, file.size))
-      return "still-only";
-    clean = gif.toBlob();
-  } else {
-    const chunks = webpChunks(bytes);
-    const frames = chunks.filter(({ kind }) => kind === "ANMF").length;
-    if (!frames) return;
-    const header = chunks.find(({ kind }) => kind === "VP8X")?.payload;
-    if (header?.length !== 10) throw new Error("This WebP image is damaged.");
-    const view = new DataView(
-      header.buffer,
-      header.byteOffset,
-      header.byteLength,
-    );
-    const width = 1 + (view.getUint32(4, true) & 0xff_ffff);
-    const height = 1 + (view.getUint32(6, true) >>> 8);
-    if (!fitsAvatarAnimation(width, height, frames, file.size))
-      return "still-only";
-    clean = cleanWebp(bytes, true);
-  }
+  const motion = avatarAnimation(bytes, type);
+  if (motion !== "fits") return motion;
+  const clean =
+    type === "image/gif" ? readGif(bytes).toBlob() : cleanWebp(bytes, true);
   const poster = await prepareAvatarStill(clean, signal);
   return { poster, animation: new File([clean], file.name, { type }) };
 }
