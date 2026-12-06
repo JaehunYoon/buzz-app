@@ -5077,6 +5077,8 @@ export function createChannelStore(
   return {
     queries,
     roster: () => rosterRefresh,
+    /** The signed roster discovery holds for the channel, saved or read. */
+    rosterVersion: (id: string) => discovery?.rosterVersion(id),
     /** A full roster read is still due: the last one did not verify, a
      * retired exact confirmation left a strong read owed, or a metadata
      * confirmation failed. */

@@ -310,6 +310,16 @@ export type ChannelReference =
        * first answer or after access/cache reset; retained during rechecks. */
       answered?: true;
     }>;
+/** A joined channel's roster that live traffic keeps current (see
+ * `ChannelQueries.heldRoster`). */
+export type HeldRoster = Readonly<{
+  members: readonly string[];
+  owners: readonly string[];
+  /** The live connection it holds for; a reconnect changes it. */
+  generation: number;
+  /** The signed roster version's `created_at`, in Unix seconds. */
+  asOf: number;
+}>;
 /** Reads are side-effect-free; snapshots retain identity until their value changes.
  * Commands are idempotent requests; the store decides whether network work is needed. */
 export interface ChannelQueries {
@@ -390,6 +400,17 @@ export interface ChannelQueries {
   }>;
   /** Current reference state from local evidence; never reads. */
   describe?(channelId: string): ChannelReference;
+  /** The roster of a channel the viewer has joined, while the live stream
+   * keeps it current: the connection is up, the channel's live route was
+   * established on this connection and is live, its replay was continuous
+   * from a roster known current or a roster read that started after the
+   * route established confirmed it, and it is not one saved on this device.
+   * A removal can still pass until its live update arrives, and a frame the
+   * relay drops unannounced is not seen. Otherwise undefined: read the roster
+   * fresh. Local evidence; never reads. Keeps identity while unchanged. */
+  heldRoster?(channelId: string): HeldRoster | undefined;
+  /** Hears each change that can change `heldRoster`, with the list's. */
+  subscribeHeldRosters?(listener: () => void): () => void;
   /** Whether the relay ended the viewer's access to this channel itself: it
    * denied a read of the channel, or the channel's roster dropped the viewer.
    * The channel has left `list()` by then, and unlike other missing channels

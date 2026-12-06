@@ -90,8 +90,10 @@ import { objectBody } from "./body";
 import { agentAudience, detailsBrief, messageAudience } from "./audience";
 import type {
   ChannelList,
+  ChannelQueries,
   ChannelReadOptions,
   ChannelSummary,
+  HeldRoster,
 } from "./contracts";
 import { createChannelActivity } from "./channel-activity";
 import {
@@ -1284,6 +1286,64 @@ export function createRelaySession(
   );
   /** When the last full channel-list read completed, whatever started it. */
   let rosterReadAt = 0;
+  /** Each channel's last live establishment, for `heldRoster`. `mark` orders
+   * it among roster reads. `confirmed`: the held roster was the relay's
+   * current one when the route established, as a continuous replay from a
+   * confirmed roster shows, or a roster read that started after it has
+   * confirmed it since. Live traffic keeps a confirmed roster current. */
+  type HeldRoute = {
+    generation: number;
+    cleared: number;
+    mark: number;
+    confirmed: boolean;
+  };
+  const heldRoutes = new Map<string, HeldRoute>();
+  let heldMark = 0;
+  /** The mark of the full roster read in flight. */
+  let rosterPassMark: number | undefined;
+  const heldListeners = new Set<() => void>();
+  let heldNotice = false;
+  const heldChanged = () => {
+    if (heldNotice || !heldListeners.size) return;
+    heldNotice = true;
+    queueMicrotask(() => {
+      heldNotice = false;
+      if (!closed) for (const listener of [...heldListeners]) listener();
+    });
+  };
+  /** A roster read that started at `mark` confirms the rosters of the
+   * channels established before it: `id`'s, or every one. */
+  const confirmHeld = (mark: number, id?: string) => {
+    let changed = false;
+    for (const held of id ? [heldRoutes.get(id)] : heldRoutes.values())
+      if (held && !held.confirmed && held.mark < mark) {
+        held.confirmed = true;
+        changed = true;
+      }
+    if (changed) heldChanged();
+  };
+  /** Each roster's last `heldRoster` answer, kept while it stays the same. */
+  const heldRosters = new WeakMap<
+    RelayEvent,
+    { generation: number; value: HeldRoster }
+  >();
+  /** The live route that carries the channel, from the latest snapshot. */
+  const routeIndex = new WeakMap<
+    LiveSnapshot["routes"],
+    ReadonlyMap<string, LiveSnapshot["routes"][number]>
+  >();
+  const liveRoute = (channelId: string) => {
+    let index = routeIndex.get(liveSnapshot.routes);
+    if (!index) {
+      index = new Map(
+        liveSnapshot.routes.flatMap((route) =>
+          route.channelId ? [[route.channelId, route] as const] : [],
+        ),
+      );
+      routeIndex.set(liveSnapshot.routes, index);
+    }
+    return index.get(channelId);
+  };
   const channels = createChannelStore(
     transport
       ? {
@@ -1305,7 +1365,10 @@ export function createRelaySession(
           revokeAccess,
           abandonAccess,
           previewAccessRestored: activity.refreshLocal,
-          rosterComplete: dropStrandedSends,
+          rosterComplete: () => {
+            if (rosterPassMark !== undefined) confirmHeld(rosterPassMark);
+            dropStrandedSends();
+          },
           // The viewer's own lookups make a channel known to the viewer's
           // traffic, as without any `attend`; rechecks do not.
           resolved: (ids) => {
@@ -1316,8 +1379,10 @@ export function createRelaySession(
           verifyStored: transport.verifyStored?.bind(transport),
           demand: (channelId) => demandChannel(channelId),
           rosterChanged: (strong) => {
-            if (channels.roster().state === "verified")
-              rosterReadAt = Date.now();
+            const { state } = channels.roster();
+            if (state === "verified") rosterReadAt = Date.now();
+            // A full read starts; only one runs at a time.
+            else if (state === "pending") rosterPassMark = ++heldMark;
             settleHintConfirmations(strong);
             publishLive();
           },
@@ -1397,6 +1462,54 @@ export function createRelaySession(
   });
   let channelActivityRevision = channelActivity.revision();
   const projectedChannels = new WeakMap<ChannelSummary, ChannelSummary>();
+  const noOwners: readonly string[] = freezeArray([]);
+  // Optional in the session's type too, as other channel queries lack them.
+  const heldQueries: Pick<
+    ChannelQueries,
+    "heldRoster" | "subscribeHeldRosters"
+  > = {
+    heldRoster(channelId: string) {
+      if (closed || liveSnapshot.status !== "connected") return undefined;
+      const held = heldRoutes.get(channelId);
+      if (
+        !held?.confirmed ||
+        held.generation !== liveGeneration ||
+        held.cleared !== cacheClearEpoch ||
+        liveRoute(channelId)?.status !== "live" ||
+        // A joined channel's roster, not one saved on this device.
+        !channels.canParticipate(channelId)
+      )
+        return undefined;
+      const roster = channels.rosterVersion(channelId);
+      const summary = channels.queries.get?.(channelId);
+      if (!roster || !summary?.members || summary.cached) return undefined;
+      const owners = summary.owners ?? noOwners;
+      const last = heldRosters.get(roster);
+      if (
+        last?.generation === liveGeneration &&
+        last.value.members === summary.members &&
+        last.value.owners === owners
+      )
+        return last.value;
+      const value: HeldRoster = Object.freeze({
+        members: summary.members,
+        owners,
+        generation: liveGeneration,
+        asOf: roster.created_at,
+      });
+      heldRosters.set(roster, { generation: liveGeneration, value });
+      return value;
+    },
+    subscribeHeldRosters(listener: () => void) {
+      const notice = () => listener();
+      heldListeners.add(notice);
+      const offChannels = channels.queries.subscribeList(listener);
+      return () => {
+        heldListeners.delete(notice);
+        offChannels();
+      };
+    },
+  };
   const channelQueries = Object.freeze({
     ...channels.queries,
     // Viewer surfaces promote their lookups by default. Explicit agent lookups
@@ -1474,6 +1587,7 @@ export function createRelaySession(
         offActivity();
       };
     },
+    ...heldQueries,
   });
   const readScope = transport
     ? transportPartition(transport)
@@ -2037,10 +2151,52 @@ export function createRelaySession(
         "A selected recipient is no longer a channel member; remove them or refresh membership",
       );
   }
+  /** The channel an exact strong read of its relay-signed roster names. The
+   * membership check reads the channel's metadata alongside the roster. */
+  const exactRoster = (filters: readonly ReadFilter[]) => {
+    const id =
+      filters[0]?.["#d"]?.length === 1 ? filters[0]["#d"][0] : undefined;
+    const exact = (filter: ReadFilter) =>
+      filter.consistency === "strong" &&
+      filter.kinds?.length === 1 &&
+      (filter.kinds[0] === 39002 || filter.kinds[0] === 39000) &&
+      filter.authors?.length === 1 &&
+      filter.authors[0] === transport?.relayAuthor &&
+      filter["#d"]?.length === 1 &&
+      filter["#d"][0] === id &&
+      Object.keys(filter).every((key) =>
+        ["kinds", "authors", "#d", "limit", "consistency"].includes(key),
+      );
+    return id !== undefined &&
+      filters.every(exact) &&
+      filters.filter((filter) => filter.kinds?.[0] === 39002).length === 1
+      ? id
+      : undefined;
+  };
+  // A membership check's own roster read confirms the roster it returns.
+  const membershipReads: RelayReader = {
+    ...verified,
+    async read(filters, settings) {
+      const id = exactRoster(filters);
+      const mark = id === undefined ? 0 : ++heldMark;
+      const events = await verified.read(filters, settings);
+      if (
+        id !== undefined &&
+        events.some(
+          (event) =>
+            event.kind === 39002 &&
+            event.pubkey === transport?.relayAuthor &&
+            event.tags.some(([name, value]) => name === "d" && value === id),
+        )
+      )
+        confirmHeld(mark, id);
+      return events;
+    },
+  };
   const channelWrites = createChannelWrites(
     writes?.outbox,
     channels.queries,
-    verified,
+    membershipReads,
     lifetime.signal,
     writes?.local,
     async (id) => {
@@ -4450,6 +4606,7 @@ export function createRelaySession(
       )
         refreshRoster();
       liveSnapshot = snapshot;
+      heldChanged();
       // Only live profiles traffic keeps unwatched authors' statuses current.
       statuses.live(
         snapshot.status === "connected" &&
@@ -4519,6 +4676,19 @@ export function createRelaySession(
       for (const id of typeof channelId === "string"
         ? [channelId]
         : channelId) {
+        // A continuous replay keeps a roster known current until the drop;
+        // after any other, only a roster read that starts now confirms it.
+        const prior = heldRoutes.get(id);
+        heldRoutes.set(id, {
+          generation: liveGeneration,
+          cleared: cacheClearEpoch,
+          mark: ++heldMark,
+          confirmed:
+            !!continuous?.includes(id) &&
+            !!prior?.confirmed &&
+            prior.cleared === cacheClearEpoch,
+        });
+        heldChanged();
         if (!channels.canAccess(id)) continue;
         // The replay delivered every event in the channel since the dropped
         // connection last heard the relay: a view live at the drop is
@@ -4609,6 +4779,8 @@ export function createRelaySession(
         channelWrites.cancelPendingRosterReads();
         cancelUploads();
         cacheClearEpoch++;
+        heldRoutes.clear();
+        heldChanged();
         ownerMentionStore?.clear();
         dropHintConfirmations();
         activity.clear();
