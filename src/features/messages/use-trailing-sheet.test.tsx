@@ -78,3 +78,41 @@ it("tells reading when a mounted card's rest height changes", () => {
       .style.getPropertyValue("--timeline-trailing-rest"),
   ).toBe("200px");
 });
+
+it("places Jump to latest over a resting card without a layout read, and over its growth once it scrolls", () => {
+  const rects = vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockImplementation(() => new DOMRect(0, 0, 400, 300));
+  const offsets = vi.spyOn(Element.prototype, "scrollTop", "get");
+  const rest: { current?: () => void } = {};
+  const { rerender } = render(<Host onReveal={() => {}} rest={rest} />);
+  rerender(<Host onReveal={() => {}} rest={rest} restHeight={200} />);
+  const history = screen.getByRole("region", { name: "History" });
+  expect(history.style.getPropertyValue("--timeline-trailing-rest")).toBe(
+    "200px",
+  );
+  expect(rects).not.toHaveBeenCalled();
+  expect(offsets).not.toHaveBeenCalled();
+  const layer = screen.getByRole("article", { name: "Resting card" })
+    .parentElement?.parentElement as HTMLElement;
+  offsets.mockReturnValue(40);
+  fireEvent.scroll(layer);
+  expect(history.style.getPropertyValue("--timeline-trailing-rest")).toBe(
+    "240px",
+  );
+  rerender(<Host onReveal={() => {}} rest={rest} restHeight={124} />);
+  expect(history.style.getPropertyValue("--timeline-trailing-rest")).toBe(
+    "164px",
+  );
+  offsets.mockReturnValue(0);
+  fireEvent.scroll(layer);
+  rects.mockClear();
+  offsets.mockClear();
+  rerender(<Host onReveal={() => {}} rest={rest} restHeight={200} />);
+  expect(history.style.getPropertyValue("--timeline-trailing-rest")).toBe(
+    "200px",
+  );
+  expect(rects).not.toHaveBeenCalled();
+  expect(offsets).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+});

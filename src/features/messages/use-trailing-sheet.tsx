@@ -20,10 +20,13 @@ function sheetFull(sheet: HTMLElement) {
     sheet.scrollHeight - sheet.clientHeight,
   );
 }
-/** How far a trailing sheet has grown its card past the rest height. */
-function sheetGrowth(sheet: HTMLElement | null) {
+/**
+ * How far a trailing sheet has grown its card past the rest height. A sheet
+ * that has not scrolled from its top has not grown it, which needs no layout.
+ */
+function sheetGrowth(sheet: HTMLElement | null, scrolled: boolean) {
   const spacer = sheet?.firstElementChild;
-  return sheet && spacer
+  return scrolled && sheet && spacer
     ? Math.min(sheet.scrollTop, spacer.getBoundingClientRect().height)
     : 0;
 }
@@ -48,6 +51,8 @@ export function useTrailingSheet(
   // takes over.
   const sheetTarget = useRef<number>(undefined);
   const sheetPointer = useRef("");
+  // The sheet its last scroll event left off its top, if one did.
+  const scrolledSheet = useRef<Element | null>(null);
   const [expanded, setExpanded] = useState(false);
   const hasTrailing = !!trailing;
   const restHeight = trailing?.restHeight;
@@ -56,7 +61,7 @@ export function useTrailingSheet(
     if (restHeight !== undefined)
       scroller.current?.style.setProperty(
         "--timeline-trailing-rest",
-        `${restHeight + sheetGrowth(sheet.current)}px`,
+        `${restHeight + sheetGrowth(sheet.current, scrolledSheet.current === sheet.current)}px`,
       );
   }, [restHeight, scroller]);
   // A new rest height moves the card's top over other rows; reading measures
@@ -138,6 +143,7 @@ export function useTrailingSheet(
   // Jump to latest and a send return the card to its rest height.
   const rest = useCallback(() => {
     sheetTarget.current = undefined;
+    scrolledSheet.current = null;
     if (sheet.current) sheet.current.scrollTop = 0;
     setExpanded(false);
   }, []);
@@ -215,9 +221,10 @@ export function useTrailingSheet(
       }
       onTouchStart={() => (sheetTarget.current = undefined)}
       onScroll={(event) => {
+        const top = event.currentTarget.scrollTop;
+        scrolledSheet.current = top > 0 ? event.currentTarget : null;
         placeJumpToLatest();
         onReveal();
-        const top = event.currentTarget.scrollTop;
         const target = sheetTarget.current;
         if (target !== undefined) {
           if (Math.abs(top - target) >= 1) return;
