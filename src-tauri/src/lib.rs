@@ -103,6 +103,8 @@ use local_skills::local_skills_list;
 use os_idle::get_os_idle_seconds;
 use repositories_folder::{repositories_folder_list, repositories_folder_validate};
 mod ffmpeg_install;
+#[cfg(target_os = "macos")]
+mod page_recovery;
 mod relaunch;
 mod relay;
 mod relay_admin;
@@ -1333,7 +1335,9 @@ pub fn run() {
     let builder = builder
         .manage(TitleBarFillFrames::default())
         .menu(close_menu::menu)
-        .on_menu_event(close_menu::handle);
+        .on_menu_event(close_menu::handle)
+        // Replaces Tauri's own handler, which only reloads.
+        .on_web_content_process_terminate(page_recovery::terminated);
     // Register the updater only in configured release builds; omit it locally.
     #[cfg(buzz_updater_enabled)]
     let builder = if tauri::is_dev() {
@@ -1421,6 +1425,8 @@ pub fn run() {
                 eprintln!("OAuth callback cleanup failed: {error}");
             }
             if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                #[cfg(target_os = "macos")]
+                page_recovery::started();
                 webview.state::<HostCalls>().page_load();
                 webview.state::<pairing::Pairing>().cancel_all();
                 webview.state::<NsecBackupHost>().document_load();
