@@ -388,7 +388,7 @@ function setup(
       }),
     ),
     save: vi.fn(async () => {}),
-    previewRetype: vi.fn(
+    previewRetype: vi.fn<Agents["previewRetype"]>(
       () =>
         ({
           config: { endpoint: "wss://relay.example" },
@@ -408,7 +408,12 @@ function setup(
           ],
         }) as const,
     ),
-    retype: vi.fn(async (pubkey, typeKey, change) => {
+    retype: vi.fn<Agents["retype"]>(async (pubkey, typeKey, change, base) => {
+      const current = snapshot.agents.find((saved) => saved.pubkey === pubkey);
+      if (base && base.settings !== current?.configBase?.settings)
+        throw new Error(
+          "The agent’s settings changed while changing harnesses.",
+        );
       const changed = snapshot.agents.map((saved) =>
         saved.pubkey === pubkey
           ? { ...saved, type: typeKey, config: change?.config ?? {} }
@@ -1182,7 +1187,7 @@ it("keeps name edits inline and lets a failed save retry", async () => {
   );
 });
 
-it("saves a reviewed provider change with the destination settings", async () => {
+it("requires a fresh harness preview after another device edits settings", async () => {
   const user = userEvent.setup();
   const RelaySettings = ({
     agent,
@@ -1232,7 +1237,8 @@ it("saves a reviewed provider change with the destination settings", async () =>
     ],
   } as unknown as RegisteredAgentType;
   const base = { settings: "settings-shown", instructions: null };
-  const { agents } = setup([{ ...agent("Ada", 1), configBase: base }], {
+  const original = { ...agent("Ada", 1), configBase: base };
+  const { agents, show } = setup([original], {
     more: [relay],
     dirtySettings: true,
   });
@@ -1311,13 +1317,56 @@ it("saves a reviewed provider change with the destination settings", async () =>
   );
   await user.clear(endpoint);
   await user.type(endpoint, "wss://custom.example");
+  const external = {
+    ...original,
+    config: { reply: "Edited on another device" },
+    configBase: { ...base, settings: "settings-from-another-device" },
+  };
+  act(() => show([external]));
   await user.click(save);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /settings changed/i,
+  );
   expect(agents.retype).toHaveBeenLastCalledWith(
     "1".repeat(64),
     "test/relay",
     { config: { endpoint: "wss://custom.example" } },
     base,
     expect.any(Function),
+  );
+  expect(agents.find(original.key)).toEqual(external);
+
+  agents.previewRetype.mockReturnValueOnce({
+    config: { endpoint: "wss://fresh.example" },
+    moved: ["instructions"],
+    dropped: [],
+    settings: [],
+  });
+  await user.click(screen.getByRole("button", { name: "Reload settings" }));
+  expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue(
+    "Edited on another device",
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Change harness from Echo" }),
+  );
+  await user.click(await screen.findByRole("menuitemradio", { name: "Relay" }));
+  const fresh = await screen.findByRole("dialog", {
+    name: "Move Ada to Relay?",
+  });
+  expect(
+    within(fresh).getByText("Instructions").parentElement,
+  ).toHaveTextContent("InstructionsMoves");
+  expect(agents.find(original.key)).toEqual(external);
+  await user.click(within(fresh).getByRole("button", { name: "Continue" }));
+  expect(screen.getByRole("textbox", { name: "Endpoint" })).toHaveValue(
+    "wss://fresh.example",
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(agents.find(original.key)).toMatchObject({
+      type: "test/relay",
+      config: { endpoint: "wss://fresh.example" },
+    }),
   );
   expect(
     screen.getByRole("button", { name: "Change harness from Relay" }),

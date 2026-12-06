@@ -81,6 +81,12 @@ export function useAgentSettingsHost({
   const [pendingType, setPendingType] = useState<StagedType>();
   const stagedType =
     agent && pendingType?.key !== agent.type ? pendingType : undefined;
+  const reloadSettings =
+    stagedType &&
+    (stagedType.base?.settings !== agent?.configBase?.settings ||
+      stagedType.base?.instructions !== agent?.configBase?.instructions)
+      ? () => setPendingType(undefined)
+      : undefined;
   const settingsType =
     types.find((item) => item.key === stagedType?.key) ?? type;
   const settingsAgent =
@@ -135,6 +141,7 @@ export function useAgentSettingsHost({
                       action={action}
                       selected={stagedType?.key ?? agent.type}
                       onSelect={setPendingType}
+                      reloadSettings={reloadSettings}
                     />
                   ),
                 }
@@ -160,6 +167,7 @@ function TypeField({
   selected,
   onSelect,
   action,
+  reloadSettings,
 }: {
   agents: Agents;
   agent: Agent;
@@ -169,6 +177,7 @@ function TypeField({
   selected: string;
   action?: ReactNode;
   onSelect(type: StagedType | undefined): void;
+  reloadSettings?: (() => void) | undefined;
 }) {
   const others = types.filter((item) => item.key !== agent.type);
   const unavailable = others.filter((item) => type?.remote || item.remote);
@@ -339,6 +348,17 @@ function TypeField({
           </div>
         }
       />
+      {reloadSettings && (
+        <PreferenceRow
+          title="Settings have changed"
+          subtitle="Reload to discard this draft and choose the harness again."
+          trailing={
+            <Button variant="outline" size="sm" onClick={reloadSettings}>
+              Reload settings
+            </Button>
+          }
+        />
+      )}
       {error && !migration && (
         <p role="alert" className="m-0 mt-1 text-body-sm text-danger">
           {error}
