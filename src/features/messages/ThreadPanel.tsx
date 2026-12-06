@@ -1741,12 +1741,14 @@ function ThreadMessages({
       revealed.current = navigation.signal;
       navigation.complete({ status: "opened" });
     }
+    // The height is read last: it lays out the commit, which only an
+    // unhandled request to open at the latest reply needs.
     const openLatest =
       active &&
-      element.clientHeight > 0 &&
       latestRequest &&
       !latestRequest.aborted &&
-      positionedLatestRequest.current !== latestRequest;
+      positionedLatestRequest.current !== latestRequest &&
+      element.clientHeight > 0;
     if (
       (revealSelected && !inlineReveal) ||
       (revealSignal && revealed.current !== revealSignal) ||

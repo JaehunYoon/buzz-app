@@ -471,6 +471,36 @@ it("keeps initial rows pending until positioned, exposes errors, and lets readin
   h.render();
   expect(h.element.scrollTop).toBe(500);
 });
+it("lays out no loading commit to position a thread that has nothing to position yet", () => {
+  const h = messagesHarness(ordinaryNavigation());
+  h.snapshot.status = "loading";
+  h.render();
+  const heights = vi.spyOn(HTMLElement.prototype, "clientHeight", "get");
+  const reads = () =>
+    heights.mock.contexts.filter((context) => context === h.element).length;
+  const before = reads();
+  // Each row that arrives while loading commits again.
+  for (const id of ["one", "two"]) {
+    h.snapshot.replies = [
+      ...h.snapshot.replies,
+      {
+        ...row,
+        id,
+        content: id,
+        createdAt: 2,
+        replyCount: 0,
+        threadRootId: row.id,
+        replyParentId: row.id,
+      },
+    ];
+    h.render();
+  }
+  expect(h.element).toHaveAttribute("data-positioning");
+  expect(reads() - before).toBe(0);
+  h.snapshot.status = "ready";
+  h.render();
+  expect(h.element).not.toHaveAttribute("data-positioning");
+});
 it("starts a single older page after scrolling through 80% of loaded history, capped at 2400px on tall threads", () => {
   const h = messagesHarness();
   h.snapshot.direction = "older";
