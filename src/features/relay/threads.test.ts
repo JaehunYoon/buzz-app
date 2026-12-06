@@ -566,6 +566,26 @@ it("retains the displayed root but withdraws its proof across an unverified stre
   thread.view.dispose();
 });
 
+it("a reopened long thread shows the newest page of resumed rows", async () => {
+  const replies = Array.from({ length: 200 }, (_, i) =>
+    reply(`Reply ${i}`, 10 + i),
+  );
+  const closing = direct([root, ...replies]);
+  await closing.view.refresh();
+  while (closing.view.snapshot().canLoadMore) await closing.view.loadMore();
+  expect(closing.view.snapshot().replies).toHaveLength(200);
+  const resume = closing.resume();
+  closing.view.dispose();
+  if (typeof resume !== "object") throw new Error("No resume");
+  const view = direct([root, ...replies], { resume });
+  const shown = view.view.snapshot();
+  const page = replies.slice(-50);
+  expect(shown).toMatchObject({ resumed: true, canLoadMore: true });
+  expect(shown.replies.map((row) => row.id)).toEqual(
+    page.map((event) => event.id),
+  );
+});
+
 it("drops a resumed row its repair does not read again", async () => {
   const resume = await closed();
   // The relay omits a deleted row, and its deletion with it.

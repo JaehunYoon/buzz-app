@@ -1214,11 +1214,16 @@ export function createThreadView({
         !direction
       )
         return undefined;
+      // Pending local sends are the outbox's to show, not a resume's.
+      const sent = replies.filter((row) => !row.delivery);
+      // A reopened view mounts every resumed row at once, and its first
+      // refresh reads only the newest window: keep one page there, and read
+      // the rest on demand as a new view would.
+      const kept = sent.slice(-PAGE_SIZE);
       return Object.freeze({
         root,
-        // Pending local sends are the outbox's to show, not a resume's.
-        replies: replies.filter((row) => !row.delivery),
-        canLoadMore,
+        replies: kept,
+        canLoadMore: canLoadMore || kept.length < sent.length,
         limited,
       });
     },
