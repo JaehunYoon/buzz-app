@@ -7,16 +7,16 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { useContext, useState } from "react";
+import { Profiler, useContext, useState } from "react";
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReadingCovers } from "../../features/messages/use-reading";
 import { asideLayout, WorkspaceRow } from "./WorkspaceRow";
 
 let width = 1200;
-const observers = new Set<() => void>();
+const observers = new Set<(entries: ResizeObserverEntry[]) => void>();
 class TestResizeObserver {
-  constructor(private callback: () => void) {}
+  constructor(private callback: (entries: ResizeObserverEntry[]) => void) {}
   observe() {
     observers.add(this.callback);
   }
@@ -28,7 +28,7 @@ class TestResizeObserver {
 function resize(next: number) {
   width = next;
   act(() => {
-    for (const callback of observers) callback();
+    for (const callback of observers) callback([]);
   });
 }
 
@@ -172,6 +172,91 @@ it("closes the aside as it floats and restores the docked state after", () => {
   expect(plan()).not.toBeVisible();
   // The reader never remounts.
   expect(screen.getByText("History")).toBe(reader);
+});
+
+it("a resize moves the aside and wakes reading only when its place changes, and reports the row's width itself", () => {
+  let commits = 0;
+  render(
+    <Profiler id="row" onRender={() => commits++}>
+      <Page />
+    </Profiler>,
+  );
+  const history = screen.getByText("History");
+  const row = history.parentElement?.parentElement as HTMLElement;
+  let woken = 0;
+  history.addEventListener("reading-positioned", () => woken++);
+  const reads = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+  const report = (inlineSize: number) =>
+    act(() => {
+      const entry = {
+        target: row,
+        borderBoxSize: [{ inlineSize, blockSize: 600 }],
+      } as unknown as ResizeObserverEntry;
+      for (const callback of observers) callback([entry]);
+    });
+  // React may render once more to see that an unchanged width changes nothing.
+  report(1200);
+  commits = 0;
+  reads.mockClear();
+  for (let index = 0; index < 3; index += 1) report(1200);
+  // Only the aside's place is read; it has not moved.
+  expect(reads).toHaveBeenCalledTimes(6);
+  expect(woken, "reading woken").toBe(0);
+  expect(commits, "row commits").toBe(0);
+  const box = plan()?.parentElement as HTMLElement;
+  reads.mockImplementation(function (this: HTMLElement) {
+    return this === history
+      ? new DOMRect(0, 40, width, 560)
+      : new DOMRect(0, 0, width, 600);
+  });
+  report(1200);
+  expect(woken).toBe(1);
+  expect(box.style.getPropertyValue("--aside-top")).toBe("40px");
+  report(1200);
+  expect(woken).toBe(1);
+  // The reported width, not a fresh read, places the aside.
+  report(800);
+  expect(box).toHaveAttribute("data-workspace-aside", "floating");
+});
+
+it("places a history that appears later at its next resize report, without reading layout as it mounts", async () => {
+  function Loading() {
+    const [loaded, setLoaded] = useState(false);
+    return (
+      <WorkspaceRow
+        aside={<aside aria-label="Plan" />}
+        width={undefined}
+        open={undefined}
+        onOpenChange={undefined}
+        onFloatingChange={undefined}
+      >
+        <button type="button" onClick={() => setLoaded(true)}>
+          Load
+        </button>
+        {loaded && <div data-message-scroller>History</div>}
+      </WorkspaceRow>
+    );
+  }
+  render(<Loading />);
+  const reads = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+  reads.mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-message-scroller")
+      ? new DOMRect(0, 40, width, 560)
+      : new DOMRect(0, 0, width, 600);
+  });
+  reads.mockClear();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+  });
+  expect(reads, "layout reads as the history mounts").toHaveBeenCalledTimes(0);
+  const history = screen.getByText("History");
+  let woken = 0;
+  history.addEventListener("reading-positioned", () => woken++);
+  resize(width);
+  expect(plan()?.parentElement?.style.getPropertyValue("--aside-top")).toBe(
+    "40px",
+  );
+  expect(woken).toBe(1);
 });
 
 it("an aside that first measures narrow starts closed", () => {
