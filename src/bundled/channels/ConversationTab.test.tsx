@@ -14,6 +14,7 @@ import type { RelaySession } from "../../features/relay/session";
 import type { RelayEvent } from "../../features/relay/events";
 import { createOutbox, type OutgoingEvent } from "../../features/relay/outbox";
 import { keypair, signed } from "../../features/relay/testing";
+import { useConversation } from "../../features/conversation/Conversation";
 import { ConversationTab } from "./ConversationTab";
 import {
   HeldReplies,
@@ -64,6 +65,10 @@ vi.mock("../../features/messages/ThreadPanel", () => ({
 const threadOpeners = vi.hoisted(
   () => [] as ((id: string, root: string, intent?: "reply") => void)[],
 );
+const panelAnswers = vi.hoisted(() => [] as (boolean | undefined)[]);
+const linkCheckers = vi.hoisted(
+  () => [] as (((target: string) => boolean) | undefined)[],
+);
 vi.mock("./ChannelBody", () => ({
   ChannelBody: ({
     holding,
@@ -81,6 +86,9 @@ vi.mock("./ChannelBody", () => ({
     trailing?: { content(state: object): import("react").ReactNode };
   }) => {
     threadOpeners.push(onOpenThread);
+    const canOpenLink = useConversation().canOpenLink;
+    linkCheckers.push(canOpenLink);
+    panelAnswers.push(canOpenLink?.("buzz://panel"));
     return (
       <div
         data-holding={holding}
@@ -671,7 +679,7 @@ it("a released composer stays held until the reader shows it is the target's", (
   expect(composer).toHaveAttribute("data-release");
 });
 
-it("a retained conversation tab gives its rows one thread opener that reaches the latest handler", () => {
+it("a retained conversation tab gives its rows one thread opener and link check that reach the latest handlers", () => {
   const c = openingAt([]);
   const tab = {
     id: "conversation:beta",
@@ -681,16 +689,48 @@ it("a retained conversation tab gives its rows one thread opener that reaches th
   const first = vi.fn();
   const latest = vi.fn();
   threadOpeners.length = 0;
+  linkCheckers.length = 0;
   const view = render(
-    <ConversationTab {...c.props} tab={tab} openThread={first} />,
+    <ConversationTab
+      {...c.props}
+      tab={tab}
+      openThread={first}
+      canOpenLink={() => false}
+    />,
   );
   // The page re-renders its retained tabs with new handlers.
-  view.rerender(<ConversationTab {...c.props} tab={tab} openThread={latest} />);
+  view.rerender(
+    <ConversationTab
+      {...c.props}
+      tab={tab}
+      openThread={latest}
+      canOpenLink={(target) => target === "buzz://latest"}
+    />,
+  );
   expect(threadOpeners.length).toBeGreaterThan(1);
   expect(new Set(threadOpeners).size).toBe(1);
+  expect(new Set(linkCheckers).size).toBe(1);
   threadOpeners[0]?.("reply", "root", "reply");
   expect(latest).toHaveBeenCalledWith("reply", "root", "reply");
   expect(first).not.toHaveBeenCalled();
+  expect(linkCheckers[0]?.("buzz://latest")).toBe(true);
+  // New targets, as a registered panel adds, give the rows a new check that
+  // answers for them while they render.
+  const before = linkCheckers[0];
+  linkCheckers.length = 0;
+  panelAnswers.length = 0;
+  view.rerender(
+    <ConversationTab
+      {...c.props}
+      tab={tab}
+      openThread={latest}
+      canOpenLink={(target) => target === "buzz://panel"}
+      linkTargets={["panel"]}
+    />,
+  );
+  expect(new Set(linkCheckers).size).toBe(1);
+  expect(linkCheckers[0]).not.toBe(before);
+  expect(new Set(panelAnswers)).toEqual(new Set([true]));
 });
 
 it("a conversation tab opens a reply at its message as the thread", () => {

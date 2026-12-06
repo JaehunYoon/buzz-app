@@ -1020,6 +1020,7 @@ export function useConversationTabs({
                   openConversationLink(channel.id, url, origin, tabPane(tab))
                 }
                 canOpenLink={canOpenLink}
+                linkTargets={available}
                 openThread={(id, root, intent) =>
                   openConversationThread(channel.id, id, root, intent)
                 }
@@ -1267,6 +1268,7 @@ export function useConversationTabs({
                 openConversationLink(target.id, url, origin, tabPane(tab))
               }
               canOpenLink={canOpenLink}
+              linkTargets={available}
               openThread={(id, root, intent) =>
                 openConversationThread(target.id, id, root, intent)
               }

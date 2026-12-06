@@ -56,6 +56,9 @@ type ConversationTabProps = {
   extensions?: ConversationExtensions | undefined;
   openLink(target: string, origin?: MessageLinkOrigin): boolean;
   canOpenLink(target: string): boolean;
+  /** Changes when the targets `canOpenLink` accepts change, as the registered
+   * panels do; its rows then decide again which links they can open. */
+  linkTargets?: unknown;
   openThread(messageId: string, rootId: string, intent?: "reply"): void;
   close(): void;
   /** The current route's request, only for the thread it addresses. */
@@ -83,6 +86,7 @@ export function ConversationTab({
   extensions,
   openLink,
   canOpenLink,
+  linkTargets,
   openThread,
   close,
   navigation,
@@ -146,10 +150,21 @@ export function ConversationTab({
   const media = useMediaReview();
   // A retained tab re-renders with its page. Its memoized rows open links and
   // threads through stable openers that consult the latest handlers when chosen.
-  const latest = useRef({ openLink, openThread });
+  const latest = useRef({ openLink, canOpenLink, linkTargets, openThread });
   useLayoutEffect(() => {
-    latest.current = { openLink, openThread };
+    latest.current = { openLink, canOpenLink, linkTargets, openThread };
   });
+  // A new identity re-renders every row, so it follows only the openable
+  // targets, not each page render.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the check consults the latest handler; rows decide which links open while rendering, so only new targets need a new identity.
+  const canOpen = useCallback(
+    (target: string) =>
+      // Until this render commits, the latest handler is for the old targets.
+      (latest.current.linkTargets === linkTargets
+        ? latest.current.canOpenLink
+        : canOpenLink)(target),
+    [linkTargets],
+  );
   const onOpenLink = useCallback(
     (url: string, origin?: MessageLinkOrigin) =>
       latest.current.openLink(url, origin),
@@ -170,7 +185,7 @@ export function ConversationTab({
         active={active && visit}
         interactions={{
           onOpenLink,
-          canOpenLink,
+          canOpenLink: canOpen,
           onOpenMediaReview: media.open,
         }}
         mediaReview={media.review}
