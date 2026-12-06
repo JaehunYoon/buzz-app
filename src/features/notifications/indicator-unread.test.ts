@@ -8,12 +8,7 @@ import type {
   SidebarMuteMutator,
 } from "../relay/sidebar-preferences";
 import { keypair, message, metadata, roster, signed } from "../relay/testing";
-import type { DockDot } from "./indicator";
-import {
-  bindUnreadIndicator,
-  type IndicatorDot,
-  type IndicatorGates,
-} from "./indicator-unread";
+import { bindUnreadIndicator, type IndicatorGates } from "./indicator-unread";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -93,8 +88,8 @@ function setup(
     relay: { snapshot: () => relayState, subscribe },
   } as unknown as Communities;
   const project = vi.fn();
-  const bind = (gates?: IndicatorGates, dot?: IndicatorDot) => {
-    const stop = bindUnreadIndicator(communities, project, gates, dot);
+  const bind = (gates?: IndicatorGates, activity?: (count: number) => void) => {
+    const stop = bindUnreadIndicator(communities, project, gates, activity);
     cleanups.push(stop);
     return stop;
   };
@@ -391,48 +386,38 @@ it("relights the Dock projection for attention arriving during a background visi
   expect(h.project).toHaveBeenLastCalledWith(true);
 });
 
-it("with the Activity dot lights only for what Activity counts, and follows a change of choice", async () => {
+it("counts the conversations Activity counts, apart from ordinary unread", async () => {
   vi.useFakeTimers();
   cleanups.push(() => vi.useRealTimers());
   const h = setup();
   h.grant();
+  h.grant("side", 10);
   // Activity coalesces live arrivals before it projects them.
   const arrive = (events: readonly RelayEvent[]) => {
     h.emit(events);
     vi.runOnlyPendingTimers();
   };
-  let dot: DockDot = "activity";
-  const listeners = new Set<() => void>();
-  const choose = (next: DockDot) => {
-    dot = next;
-    for (const listener of listeners) listener();
-  };
-  h.bind(undefined, {
-    snapshot: () => dot,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-  });
-  const ordinary = message(h.peer, "room", "ordinary", 11);
-  arrive([ordinary]);
-  expect(h.project).toHaveBeenLastCalledWith(false);
-  choose("unread");
+  const activity = vi.fn();
+  h.bind(undefined, activity);
+  arrive([message(h.peer, "room", "ordinary", 11)]);
   expect(h.project).toHaveBeenLastCalledWith(true);
-  choose("activity");
-  expect(h.project).toHaveBeenLastCalledWith(false);
+  expect(activity).toHaveBeenLastCalledWith(0);
 
   const mention = message(h.peer, "room", "mention", 12, [
     ["p", h.viewer.pubkey],
   ]);
   arrive([mention]);
-  expect(h.project).toHaveBeenLastCalledWith(true);
+  expect(activity).toHaveBeenLastCalledWith(1);
+  arrive([
+    message(h.peer, "side", "another mention", 13, [["p", h.viewer.pubkey]]),
+  ]);
+  expect(activity).toHaveBeenLastCalledWith(2);
   await h.session.unread.markThrough(target, mention.id);
-  expect(h.project).toHaveBeenLastCalledWith(false);
+  expect(activity).toHaveBeenLastCalledWith(1);
 
-  const root = message(h.viewer, "room", "my thread", 13);
+  const root = message(h.viewer, "room", "my thread", 14);
   arrive([root]);
-  expect(h.project).toHaveBeenLastCalledWith(false);
-  arrive([message(h.peer, "room", "reply", 14, [["e", root.id, "", "reply"]])]);
-  expect(h.project).toHaveBeenLastCalledWith(true);
+  expect(activity).toHaveBeenLastCalledWith(1);
+  arrive([message(h.peer, "room", "reply", 15, [["e", root.id, "", "reply"]])]);
+  expect(activity).toHaveBeenLastCalledWith(2);
 });

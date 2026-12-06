@@ -71,16 +71,16 @@ export function activityConversation(
     : item.mention;
 }
 
-/** Whether any conversation in Activity is unread, with `muted` applied. */
-export function activityUnread(
+/** How many conversations Activity counts as unread, with `muted` applied. */
+export function activityCount(
   inbox: InboxSnapshot,
   muted: ReadonlySet<string>,
   allows: (channelId: string) => boolean = () => true,
 ) {
-  return inbox.items.some((item) => {
+  return inbox.items.filter((item) => {
     const visible = activityConversation(item, muted);
     return !!visible && hasUnread(visible) && allows(item.channelId);
-  });
+  }).length;
 }
 
 /**

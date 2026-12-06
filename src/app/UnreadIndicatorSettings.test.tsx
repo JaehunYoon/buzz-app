@@ -186,18 +186,20 @@ it("shows a Dock write error and retries through the existing permission check",
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-it("keeps the chosen dot rule across restarts", async () => {
+it("keeps the dot choice across restarts", async () => {
   localStorage.clear();
   const h = setup("enabled");
   await act(() => h.dock.refresh());
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("combobox", { name: "Show the dot for" }));
-  await user.click(await screen.findByRole("option", { name: "Activity" }));
-  expect(h.dock.snapshot().dot).toBe("activity");
+  await userEvent.setup().click(
+    screen.getByRole("switch", {
+      name: "Show a dot for other unread messages",
+    }),
+  );
+  expect(h.dock.snapshot().unreadDot).toBe(false);
   const restarted = createUnreadIndicator({
     permission: async () => "enabled",
     set: async () => {},
   });
   cleanups.push(restarted.dispose);
-  expect(restarted.snapshot().dot).toBe("activity");
+  expect(restarted.snapshot().unreadDot).toBe(false);
 });

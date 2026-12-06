@@ -291,8 +291,7 @@ it("desktop settings expose app-owned sounds and collapse them when alerts are d
   expect(html).toContain("@Mentions");
   expect(html).toContain("Thread replies");
   expect(html).toContain("Solo chat completions");
-  // Four sound rows and the Dock dot choice.
-  expect(html.match(/role="combobox"/g)).toHaveLength(5);
+  expect(html.match(/role="combobox"/g)).toHaveLength(4);
   expect(html).not.toContain("Preview flutter");
   expect(html).not.toContain("Check permission");
   expect(html).not.toContain("Allow notifications");
@@ -308,8 +307,7 @@ it("desktop settings expose app-owned sounds and collapse them when alerts are d
   );
   expect(disabled).toContain('aria-label="Desktop alerts"');
   expect(disabled).not.toContain('aria-label="Sound"');
-  // Only the Dock dot choice; the sound rows collapse.
-  expect(disabled.match(/role="combobox"/g)).toHaveLength(1);
+  expect(disabled).not.toContain('role="combobox"');
   expect(disabled).not.toContain("Notify while viewing");
 });
 

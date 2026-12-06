@@ -7,16 +7,14 @@ export type IndicatorPermission =
   | "disabled"
   | "denied"
   | "unavailable";
-/** What lights the dot: any unread row, or only what Activity counts. */
-export type DockDot = "unread" | "activity";
 // Device-wide, like the Dock itself. Builds without this choice ignore the key.
-const DOT_KEY = "buzz-dock-dot.v1";
+const DOT_KEY = "buzz-dock-unread-dot.v1";
 type DotStorage = Pick<Storage, "getItem" | "setItem">;
-function readDot(storage: DotStorage | undefined): DockDot {
+function readDot(storage: DotStorage | undefined) {
   try {
-    return storage?.getItem(DOT_KEY) === "activity" ? "activity" : "unread";
+    return storage?.getItem(DOT_KEY) !== "0";
   } catch {
-    return "unread";
+    return true;
   }
 }
 
@@ -57,12 +55,14 @@ export function createUnreadIndicator(
 ) {
   let closed = false,
     unread = false,
+    activity = 0,
     badgeCount: number | undefined;
   let state = Object.freeze({
     permission: "unavailable" as IndicatorPermission,
     requesting: false as boolean,
     error: null as string | null,
-    dot: readDot(storage),
+    /** Whether unread outside Activity shows a dot when Activity has none. */
+    unreadDot: readDot(storage),
   });
   const listeners = new Set<() => void>();
   let desired: string | null = null;
@@ -77,10 +77,10 @@ export function createUnreadIndicator(
   const failed = (error: unknown) =>
     publish({ error: error instanceof Error ? error.message : String(error) });
   function project() {
-    const count = badgeCountLabel(badgeCount);
+    const count = badgeCountLabel(badgeCount) ?? badgeCountLabel(activity);
     desired =
       !closed && state.permission === "enabled"
-        ? (count ?? (unread ? "•" : null))
+        ? (count ?? (unread && state.unreadDot ? "•" : null))
         : null;
     if (!platform || writing || desired === applied) return;
     let attempted = desired;
@@ -152,14 +152,15 @@ export function createUnreadIndicator(
     openSettings() {
       void platform?.openSettings?.().catch(failed);
     },
-    setDot(dot: DockDot) {
-      if (closed || dot === state.dot) return;
+    setUnreadDot(value: boolean) {
+      if (closed || value === state.unreadDot) return;
       try {
-        storage?.setItem(DOT_KEY, dot);
+        storage?.setItem(DOT_KEY, value ? "1" : "0");
       } catch {
         // Still applies for this run; the next launch starts from the default.
       }
-      publish({ dot });
+      publish({ unreadDot: value });
+      project();
     },
     setUnread(value: boolean) {
       if (!closed) {
@@ -167,7 +168,14 @@ export function createUnreadIndicator(
         project();
       }
     },
-    /** A plugin-owned count replaces the dot while positive; zero restores it. */
+    /** How many Activity conversations are unread; a positive count shows as a number. */
+    setActivity(count: number) {
+      if (!closed) {
+        activity = count;
+        project();
+      }
+    },
+    /** A plugin-owned count replaces Buzz's badge while positive; zero restores it. */
     setBadgeCount(value: number | undefined) {
       if (!closed) {
         badgeCount = value;

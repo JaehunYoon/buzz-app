@@ -2,12 +2,9 @@ import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { InlineHeader } from "../shared/design-system/ui/Header";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import { useSyncExternalStore } from "react";
-import type {
-  DockDot,
-  UnreadIndicator,
-} from "../features/notifications/indicator";
+import type { UnreadIndicator } from "../features/notifications/indicator";
 import { Button } from "../shared/design-system/ui/Button";
-import { Select } from "../shared/design-system/ui/Select";
+import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import { usePermissionCheck } from "./usePermissionCheck";
 
 export function UnreadIndicatorSettings({
@@ -24,31 +21,11 @@ export function UnreadIndicatorSettings({
     <div className="space-y-3">
       <InlineHeader title="Dock unread badge" />
       <SettingsGroup>
-        <Select
-          variant="preference"
-          label="Show the dot for"
-          description="For the selected community. An enabled plugin can replace the dot with its own count."
-          value={state.dot}
-          valueLabel={state.dot === "activity" ? "Activity" : "Any unread"}
-          onValueChange={(dot) => indicator.setDot(dot as DockDot)}
-          groups={[
-            {
-              label: "",
-              options: [
-                {
-                  value: "unread",
-                  label: "Any unread",
-                  description: "Any message you haven’t read",
-                },
-                {
-                  value: "activity",
-                  label: "Activity",
-                  description:
-                    "Mentions, direct messages and replies in threads you follow",
-                },
-              ],
-            },
-          ]}
+        <SwitchPreferenceRow
+          label="Show a dot for other unread messages"
+          description="For the selected community, the badge counts conversations in Activity: mentions, direct messages and replies in threads you follow. With this on, other unread messages show a dot. An enabled plugin can replace the badge with its own count."
+          checked={state.unreadDot}
+          onCheckedChange={indicator.setUnreadDot}
         />
       </SettingsGroup>
       <SettingsGroup layout="form">
