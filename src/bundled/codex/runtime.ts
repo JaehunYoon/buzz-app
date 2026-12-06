@@ -1273,6 +1273,16 @@ export class CodexRuntime {
     if (!this.entries.has(agent)) return;
     const views = this.sessions(agent);
     const view = { key, status, detail: detail.slice(0, 4000) };
+    const last = views.at(-1);
+    // Each notification rebuilds every listener's sessions, so a repeated
+    // observation of the newest session stays silent.
+    if (
+      views.length <= 32 &&
+      last?.key === key &&
+      last.status === view.status &&
+      last.detail === view.detail
+    )
+      return;
     const others = views.filter((other) => other.key !== key);
     this.views.set(agent, [...others.slice(-31), view]);
     // The session list uses the order of saved conversations. An existing

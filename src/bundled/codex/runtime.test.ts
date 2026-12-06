@@ -5956,6 +5956,8 @@ it.each(["local", "target"])(
     f.runtime.subscribe(notified);
     f.runtime.subscribeSessions(listed);
     step("ls");
+    // A repeated observation of the newest session notifies no one.
+    step("ls");
     expect(notified).toHaveBeenCalledOnce();
     expect(f.runtime.sessions(pubkey).at(-1)).toMatchObject({
       status: "Working",
