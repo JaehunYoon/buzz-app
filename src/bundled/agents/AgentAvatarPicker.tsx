@@ -1361,7 +1361,8 @@ export function AgentAvatarPicker({
           "still" in error ? (
             <div className="flex flex-wrap items-center gap-2">
               <p role="status" className="m-0 text-body-sm text-secondary">
-                This picture is too large to animate.
+                Too large to animate. Animations can be up to 512 × 512 pixels
+                and 3.5 MB.
               </p>
               <Button
                 size="sm"

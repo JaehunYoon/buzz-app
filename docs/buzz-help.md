@@ -285,11 +285,12 @@ if that desktop app is up and running.
   **Load earlier activity** to see more history.
 - **Animated picture**: in an agent's avatar picker choose **Upload image or
   Gloopie ZIP** and pick an animated GIF, WebP, or a Gloopie ZIP (one PNG and
-  one WebM). It plays on the agent's card and details page, keeps its
-  transparent background, and stays still with reduced motion. Animated GIF
-  and WebP uploads can be used as still pictures when they are too large to
-  animate. Gloopie ZIPs need FFmpeg with VP9 (libvpx) support. If FFmpeg is missing, Buzz offers to
-  install it.
+  one WebM). It plays on the agent's card and details page and in Attention,
+  keeps its transparent background, and stays still with reduced motion.
+  Animated GIFs and WebPs can be up to 512 × 512 pixels and 3.5 MB; a larger
+  one can be used as a still picture. GIF and WebP avatars saved earlier play
+  too, without uploading them again. Gloopie ZIPs need FFmpeg with VP9
+  (libvpx) support. If FFmpeg is missing, Buzz offers to install it.
 - **Settings → Agent details → Environment variables** sets variables one local
   Claude Code, Codex, Goose or Pi agent starts with, such as API keys. They're
   kept in the OS credential store on this computer, never synced, and values

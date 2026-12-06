@@ -23,6 +23,8 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { retryFailedImages } from "../../shared/design-system/useReadyImage";
 import { AvatarEditor } from "./AvatarEditor";
+import { webpChunks } from "../messages/image-metadata";
+import { ANIMATION_MAX } from "../relay/video-preparation";
 import { useAvatarAnimation, useAvatarPreview } from "./use-avatar-preview";
 
 const community = "https://unjoined.example";
@@ -240,30 +242,106 @@ describe("an animated avatar", () => {
     expect(result.current).toBe(full);
   });
 
-  it("plays a GIF saved before descriptors, but keeps one over the playback budget still", async () => {
-    const gif = readFileSync(
+  const fixture = (name: string) =>
+    readFileSync(
       new FileURL(
-        "../../../tests/fixtures/attachment-media/animated.gif",
+        `../../../tests/fixtures/attachment-media/${name}`,
         import.meta.url,
       ),
     );
+  const full = (url: string) =>
+    `/api/relay/${encodeURIComponent(community)}/media?url=${encodeURIComponent(url)}`;
+
+  it("plays a GIF saved before descriptors, but keeps saved animations over the playback budget still", async () => {
     const small = `${community}/media/${"c".repeat(64)}.gif`;
     const large = `${community}/media/${"d".repeat(64)}.gif`;
-    const full = (url: string) =>
-      `/api/relay/${encodeURIComponent(community)}/media?url=${encodeURIComponent(url)}`;
+    const wide = `${community}/media/${"e".repeat(64)}.webp`;
+    const elsewhere = `https://other.example/media/${"f".repeat(64)}.gif`;
+    const webp = fixture("animated.webp");
+    const canvas = webpChunks(webp).find(({ kind }) => kind === "VP8X");
+    canvas?.payload.set([0, 2, 0], 4); // 513 pixels wide.
+    let largeCancelled = false;
+    let wideRead = false;
+    const requests: { url: string; range: string | null }[] = [];
     const sources = preloads(() => Promise.resolve());
-    vi.stubGlobal("fetch", async (url: string) =>
-      url === full(small)
-        ? new Response(gif)
-        : url === full(large)
-          ? new Response(gif, { headers: { "content-length": "8000000" } })
-          : Response.json({}),
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      requests.push({ url, range: new Headers(init?.headers).get("range") });
+      if (url === full(small)) return new Response(fixture("animated.gif"));
+      if (url === full(large))
+        // No length up front, so only the byte cap stops it.
+        return new Response(
+          new ReadableStream({
+            pull: (stream) => stream.enqueue(new Uint8Array(1024 * 1024)),
+            cancel: () => {
+              largeCancelled = true;
+            },
+          }),
+        );
+      if (url === full(wide))
+        return new Response(
+          new ReadableStream({
+            start: (stream) => stream.enqueue(webp),
+            pull: (stream) => {
+              wideRead = true;
+              stream.close();
+            },
+          }),
+        );
+      return Response.json({});
+    });
+    const views = [small, large, wide, elsewhere].map((saved) =>
+      renderHook(() => useAvatarAnimation(saved, community)),
     );
-    const playing = renderHook(() => useAvatarAnimation(small, community));
-    const oversized = renderHook(() => useAvatarAnimation(large, community));
-    await waitFor(() => expect(playing.result.current).toBe(full(small)));
-    expect(oversized.result.current).toBeUndefined();
+    await waitFor(() => expect(views[0]?.result.current).toBe(full(small)));
+    await waitFor(() => expect(largeCancelled && wideRead).toBe(true));
+    await act(() => new Promise((settled) => setTimeout(settled, 0)));
+    expect(views.slice(1).map((view) => view.result.current)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
     expect(sources).toEqual([full(small)]);
+    // Never more than the budget is asked for, and never from another host.
+    expect(requests.filter(({ url }) => url.includes("media"))).toEqual(
+      [small, large, wide].map((saved) => ({
+        url: full(saved),
+        range: `bytes=0-${ANIMATION_MAX}`,
+      })),
+    );
+  });
+
+  it("keeps a saved GIF still after a failed download, then plays once a recovered connection serves it", async () => {
+    const saved = `${community}/media/${"1".repeat(64)}.gif`;
+    let online = false;
+    preloads(() => Promise.resolve());
+    vi.stubGlobal("fetch", async (url: string) =>
+      url !== full(saved)
+        ? Response.json({})
+        : online
+          ? new Response(fixture("animated.gif"))
+          : new Response(null, { status: 503 }),
+    );
+    const { result } = renderHook(() => useAvatarAnimation(saved, community));
+    await act(() => new Promise((settled) => setTimeout(settled, 0)));
+    expect(result.current).toBeUndefined();
+    online = true;
+    act(() => retryFailedImages());
+    await waitFor(() => expect(result.current).toBe(full(saved)));
+  });
+
+  it("cancels a saved animation's download once no avatar shows it", async () => {
+    const saved = `${community}/media/${"2".repeat(64)}.gif`;
+    let download: AbortSignal | undefined;
+    preloads(() => Promise.resolve());
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (url !== full(saved)) return Promise.resolve(Response.json({}));
+      download = init?.signal ?? undefined;
+      return new Promise<Response>(() => {});
+    });
+    const { unmount } = renderHook(() => useAvatarAnimation(saved, community));
+    await waitFor(() => expect(download).toBeDefined());
+    unmount();
+    expect(download?.aborted).toBe(true);
   });
 
   /** The system's reduced-motion setting, changeable while mounted. */
@@ -288,11 +366,16 @@ describe("an animated avatar", () => {
   it("never fetches the animation under reduced motion, and follows the setting live", async () => {
     const setReduced = motionSetting(true);
     const sources = preloads(() => Promise.resolve());
+    const fetcher = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetcher);
+    const saved = `${community}/media/${"3".repeat(64)}.gif`;
+    renderHook(() => useAvatarAnimation(saved, community));
     const { result } = renderHook(() =>
       useAvatarAnimation(descriptor, community),
     );
     await act(async () => {});
     expect(sources).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalledWith(full(saved), expect.anything());
     setReduced(false);
     await waitFor(() => expect(result.current).toBe(sources[0]));
     setReduced(true);

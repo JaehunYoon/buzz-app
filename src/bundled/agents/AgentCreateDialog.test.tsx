@@ -704,9 +704,8 @@ it.each(["zip", "webp"])(
 
 it("keeps an oversized animation as a still when the user chooses it", async () => {
   vi.mocked(readAnimatedAvatarImage).mockResolvedValueOnce("still-only");
-  vi.mocked(prepareAvatarStill).mockResolvedValueOnce(
-    new File(["poster"], "avatar.png", { type: "image/png" }),
-  );
+  const still = new File(["poster"], "avatar.png", { type: "image/png" });
+  vi.mocked(prepareAvatarStill).mockResolvedValueOnce(still);
   const picture = "https://a.example/still.png";
   vi.mocked(uploadAvatar).mockResolvedValueOnce(picture);
   const { agents, dialog, user } = setup(
@@ -731,6 +730,10 @@ it("keeps an oversized animation as a still when the user chooses it", async () 
       expect.objectContaining({ picture }),
     ),
   );
+  // Only the still is uploaded, never the oversized animation.
+  const uploads = vi.mocked(uploadAvatar).mock.calls;
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0]?.[0]).toBe(still);
 });
 
 it("can cancel an avatar while its still preview is being prepared", async () => {
