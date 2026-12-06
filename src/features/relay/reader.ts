@@ -17,6 +17,11 @@ export type Priority = "foreground" | "background";
 export type ReadOptions = {
   signal?: AbortSignal;
   priority?: Priority;
+  /** A person waits on this read to finish an action, such as a send's
+   * membership check. It runs as foreground, starts before every queued read
+   * when a slot frees, and the pending limit never refuses it, so a busy
+   * session cannot fail the action. Callers bound how many they start. */
+  urgent?: boolean;
   /** A write preflight must start after its intent, never join an older in-flight read. */
   fresh?: boolean;
   /** Replaces the reader's deadline for new work; a joining read keeps the
@@ -56,6 +61,7 @@ type Job = {
   key: string;
   filters: readonly ReadFilter[];
   priority: Priority;
+  urgent: boolean;
   controller: AbortController;
   consumers: Set<Consumer>;
   timer: ReturnType<typeof setTimeout>;
@@ -167,6 +173,7 @@ export function createRelayReader(
       const background = active.some((job) => job.priority === "background");
       const queued = [...jobs.values()].filter((job) => !job.running);
       const job =
+        queued.find((job) => job.urgent) ??
         queued.find((job) => job.priority === "foreground") ??
         (!background ? queued[0] : undefined);
       if (!job) return;
@@ -249,7 +256,8 @@ export function createRelayReader(
     filters: readonly ReadFilter[],
     {
       signal,
-      priority = "foreground",
+      priority: requested = "foreground",
+      urgent = false,
       fresh = false,
       deadlineMs = timeoutMs,
     }: ReadOptions = {},
@@ -323,9 +331,10 @@ export function createRelayReader(
     }
     if (profiles) key = `profile-names:${JSON.stringify(profiles)}`;
     if (fresh) key = `${key}:fresh:${++sequence}`;
+    const priority = urgent ? "foreground" : requested;
     let job = jobs.get(key);
     if (!job) {
-      if (jobs.size >= maxPending)
+      if (!urgent && jobs.size >= maxPending)
         return Promise.reject(
           new ReadError("unavailable", "Too many pending relay reads"),
         );
@@ -336,6 +345,7 @@ export function createRelayReader(
         key,
         filters: requestFilters,
         priority,
+        urgent,
         controller: new AbortController(),
         consumers: new Set(),
         running: false,
@@ -353,8 +363,10 @@ export function createRelayReader(
         ),
       };
       jobs.set(key, job);
-    } else if (!job.running && priority === "foreground")
+    } else if (!job.running && priority === "foreground") {
       job.priority = priority;
+      job.urgent ||= urgent;
+    }
     const owned = job;
     return new Promise<ReadValue>((resolve, reject) => {
       const release = () => signal?.removeEventListener("abort", abort);

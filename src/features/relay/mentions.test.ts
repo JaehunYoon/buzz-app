@@ -641,6 +641,28 @@ it("mentions a just-added member despite an older replica roster", async () => {
   expect(h.publish.mock.calls[0]?.[0].tags).toContainEqual(["p", honey.pubkey]);
 });
 
+it("sends a mention while the session's other reads fill the reader", async () => {
+  const h = setup();
+  await h.members();
+  // More reads than the reader holds; the ones it refuses wait out a retry
+  // backoff, so the reader stays full while the message sends.
+  for (let i = 0; i < 200; i++)
+    h.session
+      .read([{ ids: [i.toString(16).padStart(64, "0")], limit: 1 }])
+      .catch(() => {});
+  const id = h.session.messages.send("c", "@Honey help", [honey.pubkey]);
+  await flush();
+  expect(h.publish).not.toHaveBeenCalled();
+  h.next().respond([]);
+  await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.publish.mock.calls[0]?.[0].id).toBe(id);
+  await vi.waitFor(() =>
+    expect(
+      h.session.outbox?.snapshot().find((item) => item.event.id === id)
+        ?.delivery,
+    ).toBe("accepted"),
+  );
+});
 it("typed names create no recipient tags; unconfirmed or forged membership cannot grant mention permission", async () => {
   const h = setup();
   expect(() => h.session.messages.send("c", "@Honey", [honey.pubkey])).toThrow(

@@ -1997,7 +1997,9 @@ export function createRelaySession(
           limit: 1,
         },
       ],
-      { ...(signal ? { signal } : {}), priority: "foreground", fresh: true },
+      // The send waits on this read under its own deadline, so it must not
+      // queue behind the session's other reads.
+      { ...(signal ? { signal } : {}), urgent: true, fresh: true },
     );
     signal?.throwIfAborted();
     if (

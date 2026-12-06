@@ -186,6 +186,34 @@ it("fresh reads retain scheduler bounds but never join older or simultaneous equ
   await Promise.all([old, ...fresh]);
 });
 
+it("starts an urgent read before queued work and never refuses it when the reader is full", async () => {
+  const h = setup({ maxPending: ACTIVE_READS + 2 });
+  const running = Array.from({ length: ACTIVE_READS }, (_, i) =>
+    h.read(filter(`running-${i}`)),
+  );
+  const background = h.read(filter("background"), { priority: "background" });
+  const foreground = h.read(filter("foreground"));
+  await expect(h.read(filter("refused"))).rejects.toThrow("Too many");
+  const urgent = h.read(filter("urgent"), { urgent: true, fresh: true });
+  await expect(h.read(filter("still-refused"))).rejects.toThrow("Too many");
+  expect(h.pending).toHaveLength(ACTIVE_READS);
+
+  const started = () => h.pending.at(-1)?.filters[0]?.["#h"]?.[0];
+  h.next().respond([]);
+  await flush();
+  expect(started()).toBe("urgent");
+  h.pending.pop()?.respond([]);
+  await urgent;
+  await flush();
+  expect(started()).toBe("foreground");
+  h.pending.pop()?.respond([]);
+  await foreground;
+  await flush();
+  expect(started()).toBe("background");
+  while (h.pending.length) h.next().respond([]);
+  await Promise.all([...running, background]);
+});
+
 /** Real owner wiring; tests dispatch lifecycle events, never toggle a private gate. */
 function documentLife() {
   const frames = new Map<number, FrameRequestCallback>();
