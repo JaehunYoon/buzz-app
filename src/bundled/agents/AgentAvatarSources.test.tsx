@@ -256,7 +256,9 @@ it("restores the saved avatar, Save off, when a source goes before a pick", asyn
     ).not.toBeInTheDocument(),
   );
   expect(save()).toBeDisabled();
-  const selected = screen.getByRole("tab", { name: "Upload image" });
+  const selected = screen.getByRole("tab", {
+    name: "Upload image or Gloopie ZIP",
+  });
   expect(selected).toHaveAttribute("aria-selected", "true");
   // Focus inside the vanished tab returns to the selected tab.
   expect(selected).toHaveFocus();
@@ -452,7 +454,9 @@ it("restores the previous choice and moves focus when a picked source goes befor
   await waitFor(() => expect(save()).toBeDisabled());
   expect(screen.queryByRole("tab", { name: "Faces" })).not.toBeInTheDocument();
   expect(screen.queryByText(/source is off/)).not.toBeInTheDocument();
-  const selected = screen.getByRole("tab", { name: "Upload image" });
+  const selected = screen.getByRole("tab", {
+    name: "Upload image or Gloopie ZIP",
+  });
   expect(selected).toHaveAttribute("aria-selected", "true");
   // The focused tab itself went away; focus returns to the selected tab.
   expect(selected).toHaveFocus();
@@ -672,8 +676,10 @@ it("keeps a pick still drawing when the file dialog is canceled", async () => {
   setDraw(() => blue.promise);
   await user.click(screen.getByRole("tab", { name: "Faces" }));
   await user.click(screen.getByRole("button", { name: "Blue face" }));
-  // Upload image opens the file dialog; nothing is chosen there.
-  await user.click(screen.getByRole("tab", { name: "Upload image" }));
+  // Upload image or Gloopie ZIP opens the file dialog; nothing is chosen there.
+  await user.click(
+    screen.getByRole("tab", { name: "Upload image or Gloopie ZIP" }),
+  );
   await act(async () => blue.resolve(png("blue")));
   await waitFor(() => expect(showing("blue")).not.toBeNull());
   await user.click(save());
@@ -726,10 +732,9 @@ it("starts a same-id replacement empty, even after a failed Save", async () => {
   // An unsaved pick never passes to a new registration under the same id.
   setSources([{ ...source }]);
   await waitFor(() => expect(save()).toBeDisabled());
-  expect(screen.getByRole("tab", { name: "Upload image" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  expect(
+    screen.getByRole("tab", { name: "Upload image or Gloopie ZIP" }),
+  ).toHaveAttribute("aria-selected", "true");
   await user.click(screen.getByRole("tab", { name: "Faces" }));
   expect(screen.getByRole("button", { name: "Red face" })).toBeInTheDocument();
   // A failed Save's attempt stays, but never selects or seeds the replacement.

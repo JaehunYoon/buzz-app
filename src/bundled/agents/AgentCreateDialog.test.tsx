@@ -2658,7 +2658,7 @@ it("saves an untouched animated avatar as it was, never repainting it to a still
   const onSave = vi.fn().mockResolvedValue(undefined);
   render(
     <AgentCreateDialog
-      agents={{ create: vi.fn() } as unknown as Agents}
+      agents={{ ...noAvatarSources, create: vi.fn() } as unknown as Agents}
       types={[echo]}
       community={relay}
       onClose={vi.fn()}
