@@ -307,6 +307,7 @@ export function createTabs({
         )}
         <ModelPicker
           allowCustomModel={false}
+          groupByFamily
           models={models.value ?? []}
           loading={models.status === "loading"}
           value={value.model}
@@ -878,7 +879,6 @@ export function createTabs({
     save,
     settingsHost,
     settingsSection,
-    settingsContent,
   }: AgentViewProps<Config>) {
     const form = useId();
     const saved = readConfig(agent.config);
@@ -1049,7 +1049,6 @@ export function createTabs({
           disabled={!changed || unusable(draft, listing.value)}
           dirty={changed}
         />
-        {settingsSection !== "identity" && settingsContent}
       </form>
     );
   }

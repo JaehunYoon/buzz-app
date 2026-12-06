@@ -4,7 +4,9 @@ import { act, cleanup, render } from "@testing-library/react";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { eventMentions, searchText } from "../../app/shell/useSearchMessages";
-import { messagePreview, plainText } from "../notifications/content";
+import { LinkContentContext } from "../conversation/LinkLabelContext";
+import { plainText } from "../markdown/plain-text";
+import { messagePreview } from "../notifications/content";
 import { profileTarget } from "../profiles/target";
 import type { Profile } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
@@ -45,6 +47,7 @@ const starred = "4".repeat(64);
 const ann = "5".repeat(64);
 const annLee = "6".repeat(64);
 const jo = "7".repeat(64);
+const ash = "8".repeat(64);
 const list = { channels: [] };
 const profiles = new Map<string, Profile>([
   [tomb, { name: "tomb" } as Profile],
@@ -58,6 +61,17 @@ const profiles = new Map<string, Profile>([
   [ann, { name: "Ann" } as Profile],
   [annLee, { name: "Ann Lee" } as Profile],
   [jo, { name: "Jo  Doe" } as Profile],
+  [
+    ash,
+    {
+      name: "Alice Canonical",
+      verified: {
+        displayName: "Alice Canonical",
+        username: "asmith",
+        status: "checked",
+      },
+    } as unknown as Profile,
+  ],
   [
     riley,
     {
@@ -133,11 +147,49 @@ it("binds verified names and two-field mention references as messages do", () =>
   expect(chips(view)).toHaveLength(3);
 });
 
+it("binds a verified handle written in another case, as messages do", () => {
+  const view = preview("@ASmith please look", { mentions: [ash] });
+  expect(chips(view)).toEqual(["ASmith"]);
+  expect(targets(view)).toEqual([profileTarget(ash)]);
+});
+
 it("does not chip a name the message does not mention, or an edited body", () => {
   expect(chips(preview("ugh @tomb", { mentions: [] }))).toEqual([]);
   const edited = preview("hey @tomb", { mentions: [tomb], edited: true });
   expect(chips(edited)).toEqual([]);
   expect(edited).toHaveTextContent("hey @tomb");
+});
+
+it("does not chip a body that its conversation shows as text past the table budget", () => {
+  const table = (columns: number) =>
+    `|${"h|".repeat(columns)}\n|${"-|".repeat(columns)}\n${"|x|\n".repeat(60)}`;
+  // GFM pads the 60 one-cell rows to the header's 200 columns: 12,200 cells.
+  const over = preview(`hey @tomb\n\n${table(200)}`, { mentions: [tomb] });
+  expect(chips(over)).toEqual([]);
+  expect(over).toHaveTextContent("hey @tomb");
+  expect(
+    chips(preview(`hey @tomb\n\n${table(16)}`, { mentions: [tomb] })),
+  ).toEqual(["tomb"]);
+});
+
+it("does not chip a body that its conversation shows as text past the depth limit", () => {
+  // A footnote whose one line opens 5,000 list items.
+  const deep = preview(`hey @tomb\n\n[^1]: ${"- ".repeat(5_000)}x`, {
+    mentions: [tomb],
+  });
+  expect(chips(deep)).toEqual([]);
+  expect(deep).toHaveTextContent("hey @tomb");
+});
+
+it("does not chip a body whose inline parse costs more than a preview pays", () => {
+  // GFM reads the title as footnote text, and each `*` and `_` scans back
+  // through it.
+  const footnote = (n: number) =>
+    `hey @tomb\n\n[^1]\n\n[^1]: x "${"*a_ ".repeat(n)}"`;
+  const over = preview(footnote(4_000), { mentions: [tomb] });
+  expect(chips(over)).toEqual([]);
+  expect(over).toHaveTextContent("hey @tomb");
+  expect(chips(preview(footnote(100), { mentions: [tomb] }))).toEqual(["tomb"]);
 });
 
 it("keeps a mention a search snippet cuts beside as a chip", () => {
@@ -317,12 +369,105 @@ it("keeps chips beside a repaired wrapped link", () => {
   );
 });
 
-it("does not prepare a body without signed mentions", () => {
+it("does not prepare a body without signed mentions or channel links", () => {
   vi.mocked(renderedProfileMentionParts).mockClear();
-  const body = `**${"x ".repeat(5000)}** @tomb`;
+  const body = `**${"x ".repeat(5000)}** @tomb https://example.org/buzz`;
   const view = preview(body, { mentions: [] }, { text: messagePreview(body) });
   expect(chips(view)).toEqual([]);
   expect(renderedProfileMentionParts).not.toHaveBeenCalled();
+});
+
+it("names joined channels a link reads as, as the conversation does", () => {
+  const joined = {
+    ...session,
+    channels: {
+      list: () => ({
+        channels: [{ id: "beta", name: "Beta", channelType: "stream" }],
+      }),
+      subscribeList: () => () => {},
+    },
+  } as unknown as RelaySession;
+  const body =
+    "see buzz://channel/beta, <buzz://channel/beta>, `buzz://channel/beta`, [label](buzz://channel/beta), buzz://channel/gone";
+  const shown = (edited?: true) =>
+    render(
+      <PreviewText
+        text={messagePreview(body)}
+        mentions={{ content: body, mentions: [], ...(edited && { edited }) }}
+        session={joined}
+        channelId="room"
+      />,
+    ).container;
+  expect(shown()).toHaveTextContent(
+    "see #Beta, #Beta, buzz://channel/beta, label, buzz://channel/gone",
+  );
+  cleanup();
+  expect(shown(true)).toHaveTextContent("see #Beta, #Beta,");
+  cleanup();
+  // A protected entity or mention right after a link ends it, as in the
+  // conversation, and still reads after the channel's name.
+  const adjacent =
+    "buzz://channel/beta&#58;x, buzz://channel/beta&#46; and <buzz://channel/beta>@tomb";
+  const view = render(
+    <PreviewText
+      text={messagePreview(adjacent)}
+      mentions={{ content: adjacent, mentions: [tomb] }}
+      session={joined}
+      channelId="room"
+    />,
+  ).container;
+  expect(view).toHaveTextContent("#Beta:x, #Beta. and #Betatomb");
+  expect(chips(view)).toEqual(["tomb"]);
+});
+
+it("leads a joined channel's name with the icon its conversation link shows", () => {
+  const joined = {
+    ...session,
+    channels: {
+      list: () => ({
+        channels: [
+          { id: "beta", name: "Beta", channelType: "stream" },
+          { id: "vault", name: "Vault", channelType: "stream", private: true },
+          { id: "plan", name: "Plan", channelType: "solo" },
+          { id: "pat", name: "Pat", channelType: "dm", private: true },
+        ],
+      }),
+      subscribeList: () => () => {},
+    },
+  } as unknown as RelaySession;
+  const body = `buzz://channel/beta buzz://channel/vault buzz://channel/plan buzz://channel/pat buzz://channel/beta/${tomb} buzz://channel/gone`;
+  // Inside a link's hover card, whose link has a label of its own.
+  const view = render(
+    <LinkContentContext value="the hovered link">
+      <PreviewText
+        text={messagePreview(body)}
+        mentions={{ content: body, mentions: [] }}
+        session={joined}
+        channelId="room"
+      />
+    </LinkContentContext>,
+  ).container;
+  expect(
+    [...view.querySelectorAll("[data-link-kind]")].map((name) => [
+      name
+        .querySelector("svg")
+        ?.getAttribute("class")
+        ?.match(/icon-([\w-]+)/)?.[1],
+      name.textContent,
+    ]),
+  ).toEqual([
+    ["hash", "Beta"],
+    ["lock", "Vault"],
+    ["message-circle", "Plan"],
+    ["lock", "Pat"],
+    ["message-2", "Beta"],
+  ]);
+  // Readers hear each "#" once: no icon is read out.
+  expect(view).toHaveTextContent(
+    "#Beta #Vault Plan Pat Beta buzz://channel/gone",
+  );
+  expect(view.querySelector("svg:not([aria-hidden=true])")).toBeNull();
+  expect(view.querySelector("a, button")).toBeNull();
 });
 
 it("reads named identities before the optional mentioned ones, within budget", () => {
@@ -582,4 +727,37 @@ it("waits for a preview to near its scroll pane, not the window", () => {
     rect.mockRestore();
     vi.unstubAllGlobals();
   }
+});
+
+it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon otherwise", () => {
+  const pictured = new Map<string, Profile>([
+    [
+      tomb,
+      { name: "tomb", picture: "https://example.org/tomb.png" } as Profile,
+    ],
+    [mic, { name: "Mic", picture: "http://example.org/mic.png" } as Profile],
+  ]);
+  const media = vi.fn((url: string) => `${url}?small`);
+  const view = render(
+    <PreviewText
+      text="ping @tomb and @Mic"
+      mentions={{ mentions: [tomb, mic], content: "ping @tomb and @Mic" }}
+      session={
+        {
+          ...session,
+          media,
+          profiles: { subscribe: () => () => {}, snapshot: () => pictured },
+        } as unknown as RelaySession
+      }
+      channelId="room"
+    />,
+  ).container;
+  const [withPicture, unsafe] = view.querySelectorAll("[data-mention-kind]");
+  expect(withPicture?.querySelector("img")).toHaveAttribute(
+    "src",
+    "https://example.org/tomb.png?small",
+  );
+  expect(unsafe?.querySelector("img")).toBeNull();
+  expect(unsafe?.querySelector("svg")).not.toBeNull();
+  expect(media).toHaveBeenCalledWith("https://example.org/tomb.png", "small");
 });

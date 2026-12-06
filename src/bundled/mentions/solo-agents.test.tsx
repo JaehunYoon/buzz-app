@@ -12,6 +12,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { localAgentsFixture } from "../../features/agents/local-testing";
+import { AgentsContext } from "../../features/agents/react";
+import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { MentionPicker } from "./MentionPicker";
 import { MentionCompletion } from "./MentionCompletion";
@@ -62,6 +64,7 @@ import {
   profile,
   unsignedProfiles,
 } from "../../features/relay/testing";
+import { MENTION_END_KEYS } from "../../features/messages/mention-draft";
 // jsdom lacks scrollIntoView; the search highlight keeps its row in view.
 beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -632,7 +635,7 @@ it.each([1, 2])(
   },
 );
 
-it("installs addressed exact keys before the cap and keeps toggle order until reopening", async () => {
+it("installs addressed exact keys before the cap and keeps toggle order until reopening or searching", async () => {
   const test = setup(false),
     user = userEvent.setup();
   // More than 50 choices is intentional: sorting a capped list loses Zulu.
@@ -678,16 +681,19 @@ it("installs addressed exact keys before the cap and keeps toggle order until re
       : [...recipients, person];
     view.rerender(picker());
   });
+  // StrictMode runs the snapshot's render-time update twice.
   const picker = () => (
-    <MentionPicker
-      session={session}
-      scope="test"
-      channelId="parent"
-      disabled={false}
-      inviteAgents
-      audience={{ recipients, named: false, only: vi.fn(), toggle }}
-      select={() => true}
-    />
+    <StrictMode>
+      <MentionPicker
+        session={session}
+        scope="test"
+        channelId="parent"
+        disabled={false}
+        inviteAgents
+        audience={{ recipients, named: false, only: vi.fn(), toggle }}
+        select={() => true}
+      />
+    </StrictMode>
   );
   const view = render(picker());
   const open = () =>
@@ -724,6 +730,10 @@ it("installs addressed exact keys before the cap and keeps toggle order until re
     expect(zuluRow).toHaveAttribute("aria-pressed", "false");
     expect(shown()[0]).toBe("Zulu");
     expect(screen.getByRole("searchbox")).toBeVisible();
+    // A search changed and cleared lists who is addressed now first.
+    await user.type(screen.getByRole("searchbox"), "A");
+    await user.clear(screen.getByRole("searchbox"));
+    expect(shown()).toEqual(labels.slice(0, 50));
     await user.keyboard("{Escape}");
     await open();
     await screen.findByRole("button", {
@@ -1193,7 +1203,7 @@ it("navigates namesakes with arrows and selects the highlighted exact identity w
   // Focus stays in search; the first row is highlighted before typing, and
   // the arrows wrap.
   const search = screen.getByRole("searchbox");
-  expect(search).toHaveFocus();
+  await waitFor(() => expect(search).toHaveFocus());
   expect(search).toHaveAttribute("aria-activedescendant", first.id);
   expect(first).toHaveAttribute("data-selected");
   await user.keyboard("{ArrowUp}");
@@ -2360,15 +2370,37 @@ it("in a DM, names directory namesakes by owner and puts the viewer's verified a
     { snapshot: () => [provider], subscribe: () => () => {} },
   );
   const publish = vi.fn();
+  // The Agents page's inventory: its local source is unavailable at first.
+  let inventory = {
+    status: "unavailable",
+    agents: [] as { pubkey: string }[],
+    running: [],
+    teams: [],
+  };
+  const inventoryListeners = new Set<() => void>();
+  const page = {
+    snapshot: () => inventory,
+    subscribe: (listener: () => void) => {
+      inventoryListeners.add(listener);
+      return () => inventoryListeners.delete(listener);
+    },
+    joinable: () => [],
+  } as unknown as Agents;
+  const showInventory = (next: typeof inventory) => {
+    inventory = next;
+    for (const listener of inventoryListeners) listener();
+  };
   const menu = (text: string, revision: number) => (
-    <MentionCompletion
-      session={{ ...session, names }}
-      scope="test"
-      channelId="parent"
-      observation={{ revision, text, start: text.length, end: text.length }}
-      query={{ start: 0, end: text.length, query: text.slice(1) }}
-      publish={publish}
-    />
+    <AgentsContext.Provider value={page}>
+      <MentionCompletion
+        session={{ ...session, names }}
+        scope="test"
+        channelId="parent"
+        observation={{ revision, text, start: text.length, end: text.length }}
+        query={{ start: 0, end: text.length, query: text.slice(1) }}
+        publish={publish}
+      />
+    </AgentsContext.Provider>
   );
   // The profile cache starts cold: the first query finds the agent and reads
   // its profile, and the next query ranks it as verified.
@@ -2408,6 +2440,17 @@ it("in a DM, names directory namesakes by owner and puts the viewer's verified a
       [wesSol, "Wes’s Sol"],
     ]),
   );
+  // Only a loaded Agents page that lacks it calls it unlisted; one listing it,
+  // as an unfinished agent, does not.
+  const hint = () =>
+    (publish.mock.lastCall?.[0] as CompletionResult | undefined)?.items
+      .find((item) => item.id === mine)
+      ?.detail?.includes("Not in your Agents list");
+  expect(hint()).toBeFalsy();
+  act(() => showInventory({ ...inventory, status: "ready" }));
+  await waitFor(() => expect(hint()).toBe(true));
+  act(() => showInventory({ ...inventory, agents: [{ pubkey: mine }] }));
+  await waitFor(() => expect(hint()).toBeFalsy());
   names.dispose();
 });
 
@@ -3599,14 +3642,14 @@ it("does not answer a name search from the listing read for an empty query", asy
   );
   // The listing is a prefix of every query but is not a name search: a
   // member who joins or renames after it must still be found by name.
-  view.rerender(complete("mi"));
+  view.rerender(complete("mir"));
   expect(last()?.status).toBe("Searching community…");
   await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
   expect(people).toHaveBeenCalledTimes(2);
-  expect(people).toHaveBeenLastCalledWith("mi", 1, expect.any(AbortSignal));
+  expect(people).toHaveBeenLastCalledWith("mir", 1, expect.any(AbortSignal));
   expect(last()?.items.map((item) => item.label)).toEqual(["Mira Everly"]);
   // The finished name search still answers the queries extending it.
-  view.rerender(complete("mir"));
+  view.rerender(complete("mira"));
   expect(last()?.status).toBeUndefined();
   expect(last()?.items.map((item) => item.label)).toEqual(["Mira Everly"]);
   await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
@@ -3654,7 +3697,7 @@ it("scopes a retry to its query: later queries derive from a cached prefix page 
     .mockImplementation(async (query) => ({
       people: query.startsWith("mira")
         ? [{ pubkey: "e".repeat(64), name: "Mira Everly" }]
-        : query.startsWith("lu")
+        : query.startsWith("luc")
           ? [{ pubkey: "f".repeat(64), name: "Lucy Lu" }]
           : [],
       hasMore: false,
@@ -3671,15 +3714,15 @@ it("scopes a retry to its query: later queries derive from a cached prefix page 
   await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
   expect(people).toHaveBeenCalledTimes(2);
   expect(last()?.status).toBe(failed);
-  // Other consumers of the session settle complete `lu` and `mira` pages and
+  // Other consumers of the session settle complete `luc` and `mira` pages and
   // then an empty `zed` search meanwhile (a read clears the refuted prefix,
   // so the empty search comes last).
   const signal = new AbortController().signal;
-  await fetchMentionDirectoryPage(session, "lu", signal);
+  await fetchMentionDirectoryPage(session, "luc", signal);
   await fetchMentionDirectoryPage(session, "mira", signal);
   await fetchMentionDirectoryPage(session, "zed", signal);
   expect(people).toHaveBeenCalledTimes(5);
-  // The retry was `mira e`'s. `lucy` is answered from the `lu` page on the
+  // The retry was `mira e`'s. `lucy` is answered from the `luc` page on the
   // keystroke, and `zedd` is refuted by the empty `zed` search; neither reads.
   view.rerender(complete("lucy"));
   expect(last()?.status).toBeUndefined();
@@ -3948,6 +3991,7 @@ it("keeps still-matching directory people across the inline host's per-keystroke
     id: "typeahead",
     key: "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
     revision: "1",
     title: "Mention",
     match: ({ text, start }) => mentionQuery(text, start),

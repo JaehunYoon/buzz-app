@@ -2,6 +2,7 @@ import {
   GithubLogoIcon,
   GoogleDriveLogoIcon,
   FigmaLogoIcon,
+  NoteIcon,
   NotionLogoIcon,
   SlackLogoIcon,
   DropboxLogoIcon,
@@ -21,12 +22,7 @@ import {
   HashIcon,
   LockIcon,
 } from "../../shared/design-system/icons/index";
-import {
-  useContext,
-  useEffect,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { useContext, useEffect, type ReactNode } from "react";
 import {
   LinkLabelContext,
   LinkContentContext,
@@ -36,6 +32,7 @@ import {
 import { buzzLinkKind } from "../../features/navigation/buzz-links";
 import styles from "../../shared/InlineReference.module.css";
 import { channelIconClass } from "../../shared/inline-reference";
+import { parseDocLink } from "../docs/links";
 
 // Match actual host boundaries, never a service name found in a path or query.
 const serviceHosts = {
@@ -102,7 +99,8 @@ export function linkKind(href: string) {
   try {
     const url = new URL(href);
     if (url.protocol === "buzz:") {
-      return buzzLinkKind(href);
+      // Identify Docs links even when the reader has not enabled Docs.
+      return parseDocLink(href) ? "doc" : buzzLinkKind(href);
     }
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
     if (githubSkillLabel(href)) return "github";
@@ -151,30 +149,13 @@ const icons = {
   spreadsheet: TableIcon,
   presentation: PresentationIcon,
   plugin: SquaresFourIcon,
+  doc: NoteIcon,
   buzz: ChatCircleIcon,
   chat: ChatCircleIcon,
   channel: HashIcon,
   message: ThreadIcon,
   thread: ThreadIcon,
 };
-
-/** Anchor wrapper for the isolated lab; messages use LinkLabel in a host-owned anchor. */
-export function InlineLink({
-  href,
-  children,
-  ...props
-}: Omit<ComponentProps<"a">, "className" | "children"> & {
-  href: string;
-  children?: string;
-}) {
-  const kind = linkKind(href);
-  if (!kind) return <>{children ?? href}</>;
-  return (
-    <a {...props} href={href} className={styles.link} data-kind={kind}>
-      <LinkLabel href={href} label={children ?? href} />
-    </a>
-  );
-}
 
 export function LinkLabel({
   href,
@@ -199,6 +180,7 @@ export function LinkLabel({
     else if (kind === "message") label = "Message";
     else if (kind === "thread") label = "Thread";
     else if (kind === "plugin") label = "Plugin";
+    else if (kind === "doc") label = "Docs";
     else if (kind === "buzz") label = "Buzz";
   }
   // The channel icon already supplies the visual hash.

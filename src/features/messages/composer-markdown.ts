@@ -11,6 +11,7 @@ import {
 } from "mdast-util-gfm-strikethrough";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import type { Emphasis, PhrasingContent, Root, Text } from "mdast";
+import { parseCommonMark } from "../markdown/parse-cache";
 import type { MentionDraft } from "./mention-draft";
 import { prepareMarkdown } from "./markdown-preparation";
 import {
@@ -46,6 +47,9 @@ const strike: Handle & { peek?: Handle } = (node, parent, state, info) => {
 strike.peek = () => "~";
 
 export type ComposerMarkdownMode = "chat" | "document";
+
+// GFM task markers need content. Use an invisible label for an empty task.
+export const EMPTY_TASK_LABEL = "&nbsp;";
 
 /** Plain portions are authored Markdown, not rich-editor literal text. Keeping
  * their source verbatim avoids normalizing formats this slice does not edit.
@@ -279,8 +283,14 @@ function blocksMarkdown(
               ? "* "
               : "- ";
         const lines = blocksMarkdown(item, mode, exits).split("\n");
+        const task =
+          mode === "document" && item.attrs.checked !== null
+            ? `[${item.attrs.checked ? "x" : " "}] `
+            : "";
+        if (task && !lines[0]?.trim()) lines[0] = EMPTY_TASK_LABEL;
         items.push(
           prefix +
+            task +
             lines
               .map((line, index) =>
                 index ? " ".repeat(prefix.length) + line : line,
@@ -373,7 +383,12 @@ function authoredLiteralRanges(doc: EditorNode, mode: ComposerMarkdownMode) {
               context.ranges?.push({ start: from, end: to });
           } else if ("children" in node) node.children.forEach(visit);
         };
-        visit(fromMarkdown(context.source));
+        const scan = parseCommonMark(context.source);
+        // A rejected scan has no tree to find the literals in, so all of the
+        // run stays as authored.
+        if (scan.tooDeep)
+          context.ranges.push({ start: 0, end: context.source.length });
+        else visit(scan.tree as unknown as Root);
       }
       return context.ranges
         .filter((range) => range.start < end && range.end > start)
@@ -507,7 +522,7 @@ function paragraphMarkdown(
             source.slice(end);
       }
     }
-    visit(fromMarkdown(source));
+    visit(parseCommonMark(source).tree as unknown as Root);
     attention.set(node, spans);
     return spans;
   };

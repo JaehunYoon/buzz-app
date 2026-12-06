@@ -26,7 +26,7 @@ import { activeRoute, routeLabel } from "../../features/agents/model-routes";
 import { REQUEST_TIMEOUT_MS } from "./goose";
 import { gooseRun } from "./run";
 import { readModelSettings } from "../../features/agents/model-settings";
-import { explainTurn, GooseSetup, readNoProxy, REVIEW_REFUSED } from "./setup";
+import { explainTurn, GooseSetup, REVIEW_REFUSED } from "./setup";
 import { createTabs } from "./tabs";
 import { GooseHistory } from "./transcript";
 import { readUsage } from "./usage";
@@ -61,9 +61,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
           async () => {
             // Without a host to read them, a forwarded goose could send its
             // loopback requests to a proxy, so nothing opens.
-            if (!host.spawn)
+            if (!host.proxyEnvironment)
               throw new Error("No host to read proxy exceptions");
-            return readNoProxy(host.spawn.bind(host));
+            return host.proxyEnvironment("goose");
           },
         )
       : undefined,
@@ -148,10 +148,23 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // Declares its harness to the gateway, which forwards its agents' turns
     // where their membership routes through it.
     gateway: { harness: HARNESS },
+    voice: async (seat) => {
+      if (typeof RTCPeerConnection !== "function")
+        throw new Error("Voice is unsupported on this device");
+      if (seat.agent.protection)
+        throw new Error("Voice is unavailable for protected agents");
+      const handle = agents.handle(seat.agent.key);
+      if (!handle) throw new Error("The Goose agent is not running");
+      return runtime.voice(seat, handle);
+    },
+    // Voice is off until the owner turns it on for this device.
+    voiceReady: () => runtime.voiceSettings.enabled,
     retire: (pubkey) => runtime.retire(pubkey),
     protection: true,
     conversationFolders: true,
     conversationSections: true,
+    conversationAddsAttention: true,
+    skillFolders: ["~/.agents/skills"],
     notes: true,
     title: "Goose",
     icon: GooseLogoIcon,
@@ -251,15 +264,18 @@ export const apply: PluginModule["apply"] = (ctx) => {
     },
     ...(desktop && {
       usage: async (agent, { since, signal }) =>
-        runtime.withWakes(
+        runtime.withLauncherSessionIds(
           agent.key,
-          await readUsage(
-            history,
+          await runtime.withWakes(
             agent.key,
-            config(agent.config).workspace,
-            since,
-            signal,
-            [...new Set(runtime.folders(agent.key).values())],
+            await readUsage(
+              history,
+              agent.key,
+              config(agent.config).workspace,
+              since,
+              signal,
+              [...new Set(runtime.folders(agent.key).values())],
+            ),
           ),
         ),
     }),

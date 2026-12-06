@@ -5,6 +5,8 @@ import {
   MIN_FONT_SCALE,
   type Appearance,
   type ColorModePreference,
+  MESSAGE_AVATAR_SIZES,
+  type MessageAvatarSize,
   type MessageDensity,
 } from "./service";
 
@@ -59,6 +61,17 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       schema: { type: "string", enum: ["default", "compact"] },
       read: () => ({ value: now().density, unsaved: now().densityError }),
       write: (value) => appearance.setDensity(value as MessageDensity),
+      live,
+    },
+    {
+      key: "conversations.profile_picture_size",
+      description: "Size of people's profile pictures beside their messages.",
+      schema: { type: "string", enum: MESSAGE_AVATAR_SIZES },
+      read: () => ({
+        value: now().avatarSize,
+        unsaved: now().avatarSizeError,
+      }),
+      write: (value) => appearance.setAvatarSize(value as MessageAvatarSize),
       live,
     },
   ];

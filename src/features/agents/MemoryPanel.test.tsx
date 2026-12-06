@@ -347,9 +347,11 @@ it("links bare and labelled Buzz URLs in prose without changing code or nesting 
   expect(screen.getByText("buzz://unknown")).toBeVisible();
   expect(screen.getByText("Invalid").closest("a")).toBeNull();
   fireEvent.click(within(screen.getByText(/^Evidence:/)).getByRole("link"));
-  expect(screen.getByRole("status")).toHaveTextContent(
-    "This Buzz link couldn’t be opened here.",
-  );
+  expect(
+    screen.getByText("This Buzz link couldn’t be opened here.", {
+      selector: '[role="status"]',
+    }),
+  ).toBeVisible();
 });
 
 it("resolves shared message labels and icons only when expanded and opens the original destination", async () => {
@@ -944,4 +946,17 @@ it("keeps a failed page's memories through a pending and failed Retry, then reco
   ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /first/ })).toBeNull();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("shows an over-budget memory body as its exact source instead of Markdown", async () => {
+  // GFM pads the 60 one-cell rows to the header's 200 columns.
+  const body = `|${"h|".repeat(200)}\n|${"-|".repeat(200)}\n${"|x|\n".repeat(60)}`;
+  const { container } = setup(async () => ({
+    entries: [entry("core", body)],
+    partial: false,
+  }));
+  await openCore();
+  const source = container.querySelector('[class*="plain"]');
+  expect(source?.textContent).toBe(body);
+  expect(container.querySelector("table")).toBeNull();
 });

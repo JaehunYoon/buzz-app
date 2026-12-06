@@ -3,15 +3,13 @@ import type {
   HostProcess,
   HostProcessOptions,
 } from "../../features/host/service";
-import script from "./codex.sh?raw";
 import type { Spawn, Wire } from "./rpc";
 import {
+  type Releases,
   buzzHome,
   checkCodex,
   CodexSetup,
   explainTurn,
-  reviewHome,
-  withScript,
 } from "./setup";
 import manifest from "./manifest.json";
 
@@ -195,10 +193,12 @@ it("stops asking an app server that does not answer within the check's bound", a
 
 it("runs sign-in, shows its output, and checks again after", async () => {
   const { spawn, calls } = scripted({
-    login: { stdout: "Starting local login server…\n" },
     "codex --version": { stdout: "codex-cli 0.162.1\n" },
   });
-  const setup = new CodexSetup(spawn);
+  const setup = new CodexSetup(spawn, undefined, undefined, async (output) => {
+    output("Starting local login server…\n");
+    return 0;
+  });
   const run = setup.run("login");
   expect(setup.snapshot().running).toBe("login");
   await run;
@@ -207,9 +207,7 @@ it("runs sign-in, shows its output, and checks again after", async () => {
     output: "Starting local login server…\n",
     status: { state: "ready", version: "0.162.1" },
   });
-  // Signing in through the review home, which records its workspace.
   expect(calls.map((call) => `${call.id} ${call.args.join(" ")}`)).toEqual([
-    "login ",
     "codex --version",
     "codex login status",
   ]);
@@ -247,7 +245,7 @@ function releases(
   };
   const spawn = async (id: string, options: HostProcessOptions = {}) => {
     const args = options.args ?? [];
-    const version = options.env?.BUZZ_CODEX_VERSION ?? state.current;
+    const version = options.version ?? state.current;
     if (id === "app-server") {
       const server = Object.assign(
         appServer(version === broken ? 0 : 1, options),
@@ -257,14 +255,7 @@ function releases(
       return server;
     }
     let result: Result = { code: 0 };
-    if (id === "platform") result = { stdout: "Darwin arm64\n", code: 0 };
-    else if (id === "install") {
-      state.fetched.push(args.join(" "));
-      if (state.offline) result = { code: 1 };
-    } else if (id === "use") {
-      state.current = args[0];
-      state.used.push(args.join(" "));
-    } else if (args[0] === "--version")
+    if (args[0] === "--version")
       result = version
         ? { stdout: `codex-cli ${version}\n`, code: 0 }
         : { code: 127 };
@@ -285,12 +276,34 @@ function releases(
         : undefined;
     return { status: body ? 200 : 404, headers: {}, body: body ?? "" };
   };
-  return { spawn, request, requests, state };
+  let gate: Promise<void> | undefined;
+  const store: Releases = {
+    platform: async () => ({ os: "macos", arch: "aarch64" }),
+    install: async (version, url, sha256) => {
+      await gate;
+      const target = /codex-package-(.+)\.tar\.gz$/.exec(url)?.[1];
+      state.fetched.push(`${version} ${target} ${sha256}`);
+      if (state.offline) throw new Error("offline");
+    },
+    use: async (version) => {
+      state.current = version;
+      state.used.push(version);
+    },
+  };
+  /** Holds the next install until the returned function is called. */
+  const holdInstall = () => {
+    let release!: () => void;
+    gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    return release;
+  };
+  return { spawn, request, requests, state, store, holdInstall };
 }
 
 it("installs the latest release once it passes its test", async () => {
-  const { spawn, request, state } = releases("0.163.0");
-  const setup = new CodexSetup(spawn, request);
+  const { spawn, request, state, store } = releases("0.163.0");
+  const setup = new CodexSetup(spawn, request, store);
   await setup.run("install");
   expect(state.fetched).toEqual([`0.163.0 aarch64-apple-darwin ${CHECKSUM}`]);
   // The test ran the new release, not the copy in use, and closed it.
@@ -306,11 +319,11 @@ it("installs the latest release once it passes its test", async () => {
 });
 
 it("keeps the copy in use when a new release fails its test", async () => {
-  const { spawn, request, state } = releases("0.163.0", {
+  const { spawn, request, state, store } = releases("0.163.0", {
     current: "0.162.1",
     broken: "0.163.0",
   });
-  const setup = new CodexSetup(spawn, request);
+  const setup = new CodexSetup(spawn, request, store);
   await setup.update(false);
   expect(state.fetched).toHaveLength(1);
   expect(state.used).toEqual([]);
@@ -327,18 +340,18 @@ it("keeps the copy in use when a new release fails its test", async () => {
 });
 
 it("does nothing when the copy is already the latest", async () => {
-  const { spawn, request, state } = releases("0.162.1", {
+  const { spawn, request, state, store } = releases("0.162.1", {
     current: "0.162.1",
   });
-  await new CodexSetup(spawn, request).update(true);
+  await new CodexSetup(spawn, request, store).update(true);
   expect(state.fetched).toEqual([]);
 });
 
 it("refuses a release without a checksum for this computer", async () => {
-  const { spawn, request, state } = releases("0.163.0", {
+  const { spawn, request, state, store } = releases("0.163.0", {
     asset: "codex-package-x86_64-apple-darwin.tar.gz",
   });
-  const setup = new CodexSetup(spawn, request);
+  const setup = new CodexSetup(spawn, request, store);
   await setup.run("install");
   expect(state.fetched).toEqual([]);
   expect(setup.snapshot().output).toContain(
@@ -347,47 +360,24 @@ it("refuses a release without a checksum for this computer", async () => {
 });
 
 it("waits for a Codex agent before the first download", async () => {
-  const { spawn, request, requests } = releases("0.163.0");
-  const setup = new CodexSetup(spawn, request);
+  const { spawn, request, requests, store } = releases("0.163.0");
+  const setup = new CodexSetup(spawn, request, store);
   await setup.update(false);
   expect(requests).toEqual([]);
   await setup.update(true);
   expect(requests).toHaveLength(1);
 });
 
-it("starts Codex, its app server and install steps as steps of codex.sh", async () => {
-  const { spawn, calls } = scripted({});
-  const run = withScript(spawn);
-  await run("codex", { args: ["--version"] });
-  await run("app-server");
-  await run("use", { args: ["0.163.0"] });
-  await run("login");
-  await run("platform");
-  expect(calls).toEqual([
-    { id: "codex-sh", args: [script, "codex.sh", "run", "--version"] },
-    { id: "codex-sh", args: [script, "codex.sh", "run", "app-server"] },
-    { id: "codex-sh", args: [script, "codex.sh", "use", "0.163.0"] },
-    { id: "codex-sh", args: [script, "codex.sh", "login"] },
-    { id: "platform", args: [] },
-  ]);
-});
-
-it("looks up Buzz's homes, and refuses a step that prints no home", async () => {
-  const good = scripted({
-    home: { stdout: "/buzz/codex-home\n" },
-    review: { stdout: "/buzz/review-home\n/buzz/review-state\nworkspace-1\n" },
-  });
-  await expect(buzzHome(good.spawn)).resolves.toBe("/buzz/codex-home");
-  await expect(reviewHome(good.spawn)).resolves.toEqual({
-    home: "/buzz/review-home",
-    state: "/buzz/review-state",
-    workspace: "workspace-1",
-  });
-  const empty = scripted({ home: { stdout: "" }, review: { stdout: "/a\n" } });
-  await expect(buzzHome(empty.spawn)).rejects.toThrow("home is unavailable");
-  await expect(reviewHome(empty.spawn)).rejects.toThrow(
-    "review is unavailable",
-  );
+it("keeps Buzz's home once found, and looks a failure up again", async () => {
+  const home = vi
+    .fn<() => Promise<string>>()
+    .mockRejectedValueOnce(new Error("no home"))
+    .mockResolvedValue("/buzz/codex-home");
+  const launcher = { home };
+  await expect(buzzHome(launcher)).rejects.toThrow("no home");
+  await expect(buzzHome(launcher)).resolves.toBe("/buzz/codex-home");
+  await expect(buzzHome(launcher)).resolves.toBe("/buzz/codex-home");
+  expect(home).toHaveBeenCalledTimes(2);
 });
 
 /** `releases` whose first `id` process waits until `release` is called. */
@@ -412,10 +402,28 @@ function held(disk: ReturnType<typeof releases>, id: string) {
   return { spawn, waiting, release };
 }
 
+/** `releases` whose first install waits until `release` is called. */
+function heldInstall(disk: ReturnType<typeof releases>) {
+  const release = disk.holdInstall();
+  let started!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const install = disk.store.install;
+  disk.store = {
+    ...disk.store,
+    install: (...args) => {
+      started();
+      return install(...args);
+    },
+  };
+  return { spawn: disk.spawn, waiting, release };
+}
+
 it("holds a delivery while it downloads the first copy", async () => {
   const disk = releases("0.163.0");
-  const { spawn, waiting, release } = held(disk, "install");
-  const setup = new CodexSetup(spawn, disk.request);
+  const { spawn, waiting, release } = heldInstall(disk);
+  const setup = new CodexSetup(spawn, disk.request, disk.store);
   const update = setup.update(true);
   await waiting;
   let delivered = false;
@@ -433,8 +441,8 @@ it("holds a delivery while it downloads the first copy", async () => {
 
 it("stops holding a delivery when its deadline passes", async () => {
   const disk = releases("0.163.0");
-  const { spawn, waiting, release } = held(disk, "install");
-  const setup = new CodexSetup(spawn, disk.request);
+  const { spawn, waiting, release } = heldInstall(disk);
+  const setup = new CodexSetup(spawn, disk.request, disk.store);
   const update = setup.update(true);
   await waiting;
   const deadline = new AbortController();
@@ -447,8 +455,8 @@ it("stops holding a delivery when its deadline passes", async () => {
 
 it("does not hold deliveries while it updates a copy in use", async () => {
   const disk = releases("0.163.0", { current: "0.162.1" });
-  const { spawn, waiting, release } = held(disk, "install");
-  const setup = new CodexSetup(spawn, disk.request);
+  const { spawn, waiting, release } = heldInstall(disk);
+  const setup = new CodexSetup(spawn, disk.request, disk.store);
   const update = setup.update(false);
   await waiting;
   await setup.installed(new AbortController().signal);
@@ -459,7 +467,7 @@ it("does not hold deliveries while it updates a copy in use", async () => {
 it("holds a delivery that arrives while it first looks for its copy", async () => {
   const disk = releases("0.163.0");
   const { spawn, waiting, release } = held(disk, "codex");
-  const setup = new CodexSetup(spawn, disk.request);
+  const setup = new CodexSetup(spawn, disk.request, disk.store);
   const update = setup.update(true);
   await waiting;
   let used: string[] | undefined;
@@ -474,7 +482,7 @@ it("holds a delivery that arrives while it first looks for its copy", async () =
 
 it("tries the first download again when a mention finds no copy", async () => {
   const disk = releases("0.163.0");
-  const setup = new CodexSetup(disk.spawn, disk.request);
+  const setup = new CodexSetup(disk.spawn, disk.request, disk.store);
   disk.state.offline = true;
   await setup.update(true);
   expect(setup.snapshot().status).toEqual({ state: "missing" });
@@ -515,7 +523,7 @@ it("leaves a notice it can't explain exactly as Codex's runtime wrote it", () =>
   expect(explainTurn(notice, SETTINGS)).toBe(notice);
 });
 
-it("asks for no agent environment variables to install, use, sign in or find homes", async () => {
+it("asks for no agent environment variables to install or use a release", async () => {
   const asked: string[] = [];
   const watched =
     (spawn: Spawn): Spawn =>
@@ -523,18 +531,8 @@ it("asks for no agent environment variables to install, use, sign in or find hom
       if (options?.secrets?.includes("agent-env")) asked.push(id);
       return spawn(id, options);
     };
-  const { spawn, request, state } = releases("0.163.0");
-  await new CodexSetup(watched(spawn), request).run("install");
+  const { spawn, request, state, store } = releases("0.163.0");
+  await new CodexSetup(watched(spawn), request, store).run("install");
   expect(state.used).toEqual(["0.163.0"]);
-  const steps = scripted({
-    home: { stdout: "/buzz/codex-home\n" },
-    review: { stdout: "/buzz/review-home\n/buzz/review-state\nworkspace-1\n" },
-  });
-  await new CodexSetup(watched(steps.spawn)).run("login");
-  await buzzHome(watched(steps.spawn));
-  await reviewHome(watched(steps.spawn));
-  expect(steps.calls.map((call) => call.id)).toEqual(
-    expect.arrayContaining(["login", "home", "review"]),
-  );
   expect(asked).toEqual([]);
 });
