@@ -191,6 +191,7 @@ export function AttentionSonar({
             <Avatar
               src={animation ?? poster}
               alt=""
+              artworkSurface="transparent"
               fallback={name}
               fallbackContent={
                 <RobotIcon

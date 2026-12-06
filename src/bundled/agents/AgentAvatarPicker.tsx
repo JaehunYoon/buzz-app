@@ -1050,6 +1050,7 @@ export function AgentAvatarPicker({
                     fallback={name}
                     size="fill"
                     shape="squircle"
+                    artworkSurface="transparent"
                   />
                   <span className={styles.uploadCancel}>
                     <IconButton
@@ -1178,6 +1179,7 @@ export function AgentAvatarPicker({
                   fallback={name}
                   size="fill"
                   shape="squircle"
+                  artworkSurface="transparent"
                 />
               )}
               {/* Floats over the artwork so showing it never moves the card. */}
