@@ -2836,12 +2836,17 @@ export function serve({
         const record = await (
           await harness.submission(submission, context)
         ).wait(context);
-        if (record.status !== "done")
-          throw new Error(
-            record.detail ||
+        return {
+          models:
+            (await harness.snapshot(UsageDoc, conversation.id, context))
+              ?.models ?? {},
+          ...(record.status !== "done" && {
+            error:
+              record.detail ||
               CUT_OFF[record.reason] ||
               "The Pi wake did not finish",
-          );
+          }),
+        };
       } finally {
         await harness.close(context);
       }

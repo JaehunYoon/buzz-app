@@ -2,10 +2,10 @@
 export const SCOPED_CODEX_RELEASE = "0.174.0";
 
 export const SCOPED_CODEX_CONFIG = {
-  mcp_servers: {},
   web_search: "disabled",
   project_doc_max_bytes: 0,
   "features.plugins": false,
+  "features.hooks": false,
   "features.apps": false,
   "features.shell_tool": false,
   "features.unified_exec": false,

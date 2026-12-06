@@ -283,6 +283,7 @@ it.each(["timer", "watch"] as const)(
     };
     const f = setup(
       {
+        places: () => ({ places: [] }),
         async scopedWake(params, worker) {
           expect(params.tools).toEqual(
             approved.length
@@ -326,6 +327,7 @@ it.each(["timer", "watch"] as const)(
           } else {
             expect(result.result).toMatchObject({ isError: true });
           }
+          return { models: { "test/example": { input: 3, output: 4 } } };
         },
       },
       [
@@ -348,6 +350,10 @@ it.each(["timer", "watch"] as const)(
     });
     readFile.mockResolvedValueOnce(new TextEncoder().encode("Scoped file"));
     Object.assign(f.desktop, { readFile });
+    f.runtime.usageOn = () => true;
+    f.runtime.sync([
+      { key: self, pubkey: self, config: DEFAULT_CONFIG },
+    ] as never);
     const turn = {
       delivery: { agent: f.agent, config: DEFAULT_CONFIG, current: () => true },
       destination: { channel, topLevel: true },
@@ -371,6 +377,21 @@ it.each(["timer", "watch"] as const)(
     expect(f.host.requests("open")).toEqual([]);
     expect(f.host.requests("unfinished")).toEqual([]);
     expect(f.host.requests("scopedWake")).toHaveLength(2);
+    const usage = await f.runtime.usage(self, 0, new AbortController().signal);
+    expect(usage).toHaveLength(2);
+    expect(usage).toEqual(
+      Array.from({ length: 2 }, () =>
+        expect.objectContaining({
+          wake: `${kind}/example`,
+          observations: [
+            expect.objectContaining({
+              model: "example",
+              tokens: { input: 3, output: 4 },
+            }),
+          ],
+        }),
+      ),
+    );
   },
 );
 

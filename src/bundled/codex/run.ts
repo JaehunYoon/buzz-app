@@ -24,6 +24,7 @@ export const codexRun = (
   | "sessionControls"
   | "run"
   | "runOnce"
+  | "runScopedWake"
   | "timeoutMs"
   | "syncedSettings"
   | "resumes"
@@ -48,6 +49,10 @@ export const codexRun = (
   runOnce: async (turn) => {
     await ready?.(turn.signal, turn.delivery.agent.key);
     return runtime.runOnce(turn);
+  },
+  runScopedWake: async (turn) => {
+    await ready?.(turn.signal, turn.delivery.agent.key);
+    return runtime.runScopedWake(turn);
   },
   readFile: (agent, path, signal) => runtime.workspaceFile(agent, path, signal),
   timeoutMs: HANDOVER_MS,

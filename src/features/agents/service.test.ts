@@ -27161,6 +27161,19 @@ describe("agent gateway gate", () => {
     ...extra,
   });
 
+  it("refuses to save approved tools for a runtime that cannot enforce them", async () => {
+    const interest = { type: "interest" as const, instructions: "Check." };
+    const f = await automated({ "interest/default": interest });
+    await expect(
+      f.service.save(bot, {
+        attention: { "interest/default": { ...interest, approved_tools: [] } },
+      }),
+    ).rejects.toThrow("does not support scoped Attention tools");
+    expect(
+      f.service.snapshot().running[0]?.attention["interest/default"]?.value,
+    ).toEqual(interest);
+  });
+
   it("keeps addressed timers and event watches scoped across owner edits", async () => {
     vi.useFakeTimers({ now: 1_000_000 });
     try {

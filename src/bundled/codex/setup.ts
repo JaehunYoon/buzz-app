@@ -10,6 +10,7 @@ import type {
 } from "../../features/host/service";
 import type { CodexLauncher } from "./launcher";
 import { AppServer, listModels, needsSignIn, type Spawn } from "./rpc";
+import { SCOPED_CODEX_RELEASE } from "./scoped-config";
 
 export type CodexStatus =
   | Readonly<{ state: "missing" }>
@@ -49,8 +50,45 @@ export const managedReleases = (
   platform,
   install: (version, url, sha256) =>
     managed.install("codex", { version, url, sha256, archive: "tar.gz" }),
-  use: (version) => managed.use("codex", version, { keep: [], lock: ".lock" }),
+  use: (version) =>
+    managed.use("codex", version, {
+      keep: [SCOPED_CODEX_RELEASE],
+      lock: ".lock",
+    }),
 });
+
+type ReleaseMetadata = {
+  tag_name?: unknown;
+  assets?: { name?: unknown; digest?: unknown }[];
+};
+
+async function releaseMetadata(request: Request, path: string) {
+  const response = await request({ url: `${RELEASES}/${path}` });
+  if (response.status !== 200)
+    throw new Error(`releases.openai.com answered ${response.status}`);
+  return JSON.parse(response.body) as ReleaseMetadata;
+}
+
+async function downloadRelease(
+  releases: Releases,
+  version: string,
+  release: ReleaseMetadata,
+) {
+  const { os, arch } = await releases.platform();
+  const target = TARGETS[`${os} ${arch}`];
+  if (!target) throw new Error("Codex is not available for this computer");
+  const asset = `codex-package-${target}.tar.gz`;
+  const digest = release.assets?.find((item) => item.name === asset)?.digest;
+  const checksum =
+    typeof digest === "string" ? digest.replace(/^sha256:/, "") : "";
+  if (!/^[0-9a-f]{64}$/.test(checksum))
+    throw new Error(`Codex ${version} lists no checksum for ${target}`);
+  await releases.install(
+    version,
+    `${RELEASES}/releases/${version}/${asset}`,
+    checksum,
+  );
+}
 
 /** Runs a short process and returns its exit code and output. */
 async function collect(spawn: Spawn, id: string, args: readonly string[]) {
@@ -221,6 +259,7 @@ export class CodexSetup {
    * while Buzz has found no copy to run. */
   private holding: Promise<void> | undefined;
   private checked: Promise<CodexStatus> | undefined;
+  private scopedRelease: Promise<void> | undefined;
 
   constructor(
     private readonly spawn: Spawn | undefined,
@@ -317,6 +356,35 @@ export class CodexSetup {
       });
     }
   }
+
+  scopedInstalled(): Promise<void> {
+    const { request, releases, spawn } = this;
+    if (!request || !releases || !spawn)
+      return Promise.reject(new Error("Codex downloads need the desktop app"));
+    this.scopedRelease ??= (async () => {
+      const version = SCOPED_CODEX_RELEASE;
+      const installed = await collect(pinned(spawn, version), "codex", [
+        "--version",
+      ]).catch(() => undefined);
+      if (
+        installed?.code === 0 &&
+        installed.stdout.trim() === `codex-cli ${version}`
+      )
+        return;
+      const release = await releaseMetadata(
+        request,
+        `releases/${version}/release.json`,
+      );
+      if (release.tag_name !== `rust-v${version}`)
+        throw new Error(`Codex did not publish metadata for ${version}`);
+      await downloadRelease(releases, version, release);
+      await testRelease(spawn, version);
+    })().catch((error) => {
+      this.scopedRelease = undefined;
+      throw error;
+    });
+    return this.scopedRelease;
+  }
   /** Makes `work` what deliveries wait on, until it ends. */
   private hold(work: Promise<void>) {
     const held = work.finally(() => {
@@ -383,13 +451,7 @@ export class CodexSetup {
       throw new Error("Codex downloads need the desktop app");
     const status = await checkCodex(spawn);
     const current = "version" in status ? status.version : undefined;
-    const response = await this.request({ url: `${RELEASES}/channels/latest` });
-    if (response.status !== 200)
-      throw new Error(`releases.openai.com answered ${response.status}`);
-    const release = JSON.parse(response.body) as {
-      tag_name?: unknown;
-      assets?: { name?: unknown; digest?: unknown }[];
-    };
+    const release = await releaseMetadata(this.request, "channels/latest");
     const latest =
       typeof release.tag_name === "string"
         ? release.tag_name.replace(/^rust-v/, "")
@@ -398,24 +460,8 @@ export class CodexSetup {
       throw new Error("releases.openai.com did not name a release");
     if (latest === current || this.refused.has(latest) || this.cancelled)
       return;
-    const { os, arch } = await releases.platform();
-    const target = TARGETS[`${os} ${arch}`];
-    if (!target) throw new Error("Codex is not available for this computer");
-    const asset = `codex-package-${target}.tar.gz`;
-    const digest = release.assets?.find((item) => item.name === asset)?.digest;
-    const checksum =
-      typeof digest === "string" ? digest.replace(/^sha256:/, "") : "";
-    if (!/^[0-9a-f]{64}$/.test(checksum))
-      throw new Error(`Codex ${latest} lists no checksum for ${target}`);
     this.log(`Downloading Codex ${latest}…\n`);
-    await this.download(
-      releases.install(
-        latest,
-        `${RELEASES}/releases/${latest}/${asset}`,
-        checksum,
-      ),
-      "Download",
-    );
+    await this.download(downloadRelease(releases, latest, release), "Download");
     this.log(`Testing Codex ${latest}…\n`);
     try {
       await testRelease(spawn, latest);

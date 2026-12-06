@@ -1021,7 +1021,8 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
 }>;
 export type ScopedAttentionTurn<Config = unknown> = StandaloneTurn<Config> &
   Readonly<{
-    destination?: Pick<ConversationWake, "channel" | "root" | "topLevel">;
+    destination?: Pick<ConversationWake, "channel" | "root" | "topLevel"> &
+      Readonly<{ solo?: boolean }>;
     /** Initial admission ceiling intersected with the owner's current approval. */
     approvedTools(): readonly string[];
   }>;
@@ -6784,6 +6785,16 @@ export class AgentsService extends Service implements Agents {
     if (!identity)
       return this.exclusive(key, () => this.saveHosted(key, change));
     if (!this.native) throw new Error("No such agent on this device");
+    if (
+      Object.values(change.attention ?? {}).some(
+        (value) =>
+          value?.type === "interest" && value.approved_tools !== undefined,
+      ) &&
+      !this.types().find((type) => type.key === identity.type)?.runScopedWake
+    )
+      throw new Error(
+        "This agent's runtime does not support scoped Attention tools.",
+      );
     const { pubkey } = identity;
     if (change.config !== undefined && this.runners.transitioning(key))
       throw new Error(`${identity.name}'s provider is already changing`);

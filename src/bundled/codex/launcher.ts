@@ -349,10 +349,7 @@ export class CodexLauncher {
    * declared. */
   readonly spawn: Spawn = async (id, options) => {
     if (id === "scoped-app-server") {
-      if (
-        this.host.windows ||
-        (await this.host.managed.current("codex")) !== SCOPED_CODEX_RELEASE
-      )
+      if (this.host.windows)
         throw new Error(
           "This Codex installation has no verified Attention tool inventory.",
         );

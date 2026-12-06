@@ -571,6 +571,22 @@ function textOf(event: EventData, name: string) {
 /** A turn's run returns once Codex has it, so this bounds only the hand-over. */
 export const HANDOVER_MS = 2 * 60_000;
 
+function disabledMcpServers(
+  servers: Record<string, Record<string, unknown>> | undefined,
+) {
+  return Object.fromEntries(
+    Object.entries(servers ?? {}).map(([name, server]) => [
+      name,
+      {
+        ...(typeof server.command === "string"
+          ? { command: server.command }
+          : { url: server.url }),
+        enabled: false,
+      },
+    ]),
+  );
+}
+
 /** Local agents share one app-server. Each remote session owns its server.
  * Each conversation carries its agent's workspace, instructions and tools.
  * Tool calls find their agent by thread and turn. */
@@ -3147,9 +3163,7 @@ export class CodexRuntime {
       .catch((error) => console.warn("Codex handover failed", error));
   }
 
-  /** Runs an unaddressed wake without a default posting destination. Community
-   * scope retains it in the shared session; other scopes use an ephemeral
-   * thread. Asks for its prompt when admitted and logs failures without posting. */
+  /** Runs an Attention wake on an isolated worker with its approved tools. */
   async runScopedWake(turn: ScopedAttentionTurn): Promise<TurnResult> {
     const { delivery } = turn;
     const { agent } = delivery;
@@ -3218,25 +3232,43 @@ export class CodexRuntime {
     });
     try {
       signal.throwIfAborted();
+      const pick = delivery.route ? await delivery.route() : delivery;
+      signal.throwIfAborted();
+      if (!pick || !delivery.current()) return { ok: true };
       await rpc.open((_, options) => this.spawn("scoped-app-server", options));
       signal.throwIfAborted();
+      const { config: effective } = await rpc.request<{
+        config: { mcp_servers?: Record<string, Record<string, unknown>> };
+      }>("config/read", {});
       const selected = await this.turnModel(
         rpc,
         settings,
-        delivery,
+        pick,
         delivery.synced,
       );
       const text = await turn.prompt();
       signal.throwIfAborted();
       if (text === undefined || !delivery.current()) return { ok: true };
+      const memory = await this.core(agent.key, signal);
+      signal.throwIfAborted();
+      if (!delivery.current()) return { ok: true };
+      const scopedSettings: Config = { ...settings, scope: "thread" };
+      const base = composeBase(
+        baseFacts(scopedSettings, undefined, "standalone"),
+        agent.promptSections?.(
+          turn.destination?.channel,
+          turn.destination?.root,
+        ),
+      );
       scope = scopedAttentionTools({ ...turn, signal }, this.added);
       const started = await rpc.request<{ thread: { id: string } }>(
         "thread/start",
         {
           model: selected.model,
-          developerInstructions: settings.instructions,
+          developerInstructions: base.text,
           approvalPolicy: "never",
           sandbox: "read-only",
+          config: { mcp_servers: disabledMcpServers(effective.mcp_servers) },
           ephemeral: true,
           dynamicTools: scope.tools.length
             ? [
@@ -3261,6 +3293,13 @@ export class CodexRuntime {
         model: selected.model,
         effort: selected.effort,
         input: input(text),
+        additionalContext: turnContext(
+          agent,
+          scopedSettings,
+          delivery.team ?? "",
+          memory,
+          this.repositories(this.reads(agent.key)?.scope),
+        ),
       });
       active.turnId ??= begun.turn.id;
       const status = await followed.completed;
@@ -3270,6 +3309,7 @@ export class CodexRuntime {
     } catch (error) {
       return answered ? { ok: true } : { ok: false, error: message(error) };
     } finally {
+      stopped.abort(new Error("The scoped Attention worker ended"));
       scope = undefined;
       followed.stop();
       await rpc.close();
@@ -4314,20 +4354,7 @@ export class CodexRuntime {
       };
     }>("config/read", { cwd: workspace });
     const { model, effort } = await this.turnModel(rpc, settings, pick, synced);
-    const mcp = Object.fromEntries(
-      Object.entries(normalized.config.mcp_servers ?? {}).map(
-        ([name, server]) => [
-          name,
-          // CLI overrides replace this table; disabled servers still need a transport.
-          {
-            ...(typeof server.command === "string"
-              ? { command: server.command }
-              : { url: server.url }),
-            enabled: false,
-          },
-        ],
-      ),
-    );
+    const mcp = disabledMcpServers(normalized.config.mcp_servers);
     const features = normalized.config.features;
     const disabled = (features?.hooks ?? features?.codex_hooks) === false;
     const hooks =

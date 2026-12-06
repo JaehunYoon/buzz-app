@@ -65,7 +65,7 @@ import {
 } from "../../features/agents/conversation-folders";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
-import { withWakes } from "../../features/agents/session-usage";
+import { withRevision, withWakes } from "../../features/agents/session-usage";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import { type AgentReads, workflowMarked } from "../../features/agents/reads";
 import {
@@ -108,7 +108,7 @@ import {
 } from "./pi";
 import { DEFAULT_THINKING, PiSetup, runsAt } from "./setup";
 import { readTranscript } from "./transcript";
-import { readUsage } from "./usage";
+import { readUsage, scopedUsage } from "./usage";
 import { parseBinding } from "../../features/agents/gateway/contract";
 import { answerGateway, gatewayRoute, type GatewaySeam } from "./gateway";
 
@@ -578,7 +578,7 @@ export class PiRuntime {
     // it, and it is read whenever it last answered.
     const starts = standaloneSessions(this.storage, "pi", agent).list();
     const standalone = starts.map(({ id }) => ({ conversation: Number(id) }));
-    return withWakes(
+    const ordinary = await withWakes(
       await readUsage(
         this.pi,
         agent,
@@ -587,6 +587,21 @@ export class PiRuntime {
         signal,
       ),
       starts,
+    );
+    const scoped = await Promise.all(
+      this.scopedSessions(agent)
+        .snapshots()
+        .filter((snapshot) => snapshot?.lastAt >= since)
+        .map(withRevision),
+    );
+    return [...ordinary, ...scoped].sort((a, b) => b.lastAt - a.lastAt);
+  }
+
+  private scopedSessions(agent: AgentKey) {
+    return standaloneSessions<ReturnType<typeof scopedUsage>>(
+      this.storage,
+      "pi-scoped",
+      agent,
     );
   }
   /** The conversations a Buzz request of the agent's is working in. */
@@ -1236,11 +1251,17 @@ export class PiRuntime {
     signal.addEventListener("abort", stop, { once: true });
     try {
       signal.throwIfAborted();
+      const pick = delivery.route ? await delivery.route() : delivery;
+      signal.throwIfAborted();
+      if (!pick || !delivery.current()) return { ok: true };
       await worker.request("scopedReady");
       signal.throwIfAborted();
       const text = await prompt();
       signal.throwIfAborted();
       if (text === undefined || !delivery.current()) return { ok: true };
+      const memory = await this.core(agent.key);
+      signal.throwIfAborted();
+      if (!delivery.current()) return { ok: true };
       scope = scopedAttentionTools(
         {
           delivery,
@@ -1252,22 +1273,56 @@ export class PiRuntime {
         },
         this.added,
       );
-      await worker.request("scopedWake", {
+      const startedAt = Date.now();
+      const request = crypto.randomUUID();
+      const wake = this.usageOn() ? key : undefined;
+      const result = await worker.request<{
+        models?: Record<string, unknown>;
+        error?: string;
+      }>("scopedWake", {
         agent: agent.key,
         tools: scope.tools,
         text,
-        request: crypto.randomUUID(),
+        request,
         provider: settings.provider,
         model: settings.model,
         thinking: settings.effort,
-        pick: { model: delivery.model, thinking: delivery.effort },
+        pick: { model: pick.model, thinking: pick.effort },
         cwd: settings.workspace,
-        instructions: settings.instructions,
+        instructions: systemPrompt({
+          scope: "thread",
+          cwd: settings.workspace,
+          repositories: this.repositories(this.reads(agent.key)?.scope),
+          agent,
+          instructions: settings.instructions,
+          ...(delivery.team && { team: delivery.team }),
+          sections: agent.promptSections?.(
+            destination?.channel,
+            destination?.root,
+          ),
+          place: "standalone",
+        }),
+        ...(memory === undefined
+          ? {}
+          : { core: { text: coreMemorySection(memory) } }),
       });
+      if (result?.models) {
+        const usage = scopedUsage(
+          `scoped:${request}`,
+          startedAt,
+          Date.now(),
+          result.models,
+          wake,
+        );
+        if (usage.observations.length)
+          await this.scopedSessions(agent.key).add(usage.id, wake, usage);
+      }
+      if (result?.error) throw new Error(result.error);
       return { ok: true };
     } catch (error) {
       return answered ? { ok: true } : { ok: false, error: errorText(error) };
     } finally {
+      stopped.abort(new Error("The scoped Attention worker ended"));
       scope = undefined;
       signal.removeEventListener("abort", stop);
       stop();

@@ -53,6 +53,40 @@ const text = (content: unknown) =>
         .map((part) => str(object(part)?.text))
         .join("\n");
 
+export function scopedUsage(
+  id: string,
+  startedAt: number,
+  lastAt: number,
+  models: Readonly<Record<string, unknown>>,
+  wake?: string,
+): Omit<SessionUsage, "revision"> {
+  return {
+    id,
+    startedAt,
+    lastAt,
+    ...(wake && { wake }),
+    gaps: [],
+    observations: Object.entries(models).flatMap(([key, value]) => {
+      const total = object(value);
+      if (!total) return [];
+      const usd = count(object(total.cost)?.total);
+      return [
+        {
+          at: lastAt,
+          model: key.slice(key.indexOf("/") + 1) || "pi",
+          tokens: Object.fromEntries(
+            TOKENS.flatMap((name) => {
+              const tokens = count(total[name]);
+              return tokens === undefined ? [] : [[name, tokens]];
+            }),
+          ),
+          ...(usd ? { cost: { usd, source: "pi" as const } } : {}),
+        },
+      ];
+    }),
+  };
+}
+
 /** What was asked, from the conversation's first prompt. */
 function title(entries: readonly PiEntry[]) {
   const first = entries.find((entry) => entry.kind === "pi.user")?.model?.[0];

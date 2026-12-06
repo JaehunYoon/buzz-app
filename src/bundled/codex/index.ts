@@ -67,7 +67,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
   );
   const typeKey = `${ctx.pluginOwner?.id ?? "buzz.codex"}/${TYPE_ID}`;
   const runtime = new CodexRuntime(
-    start,
+    async (id, options) => {
+      if (id === "scoped-app-server") await setup.scopedInstalled();
+      return start(id, options);
+    },
     (key) =>
       ctx.agents.conversationReads?.(key) ??
       ownerReads(ctx.agents.relay(key), pubkeyOf(key)),
@@ -456,7 +459,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
         component: ActivityTab,
       },
     ],
-    runScopedWake: (turn) => runtime.runScopedWake(turn),
     // A mention during the first download waits for it, within its deadline.
     ...codexRun(runtime, async (signal, agent) => {
       if (await ctx.agents.inspectExecution(agent)) return;

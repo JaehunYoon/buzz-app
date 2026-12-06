@@ -57,7 +57,7 @@ function read(text: string | null): Entry[] {
 }
 
 /** The sessions one agent's one-off turns started, of one agent type. */
-export function standaloneSessions(
+export function standaloneSessions<Snapshot = never>(
   storage: AgentStore,
   type: string,
   agent: AgentKey,
@@ -89,10 +89,14 @@ export function standaloneSessions(
       kept().map(([id, at, wake]) =>
         short(wake) ? { id, at, wake } : { id, at },
       ),
+    snapshots: () =>
+      kept().flatMap(([, , , snapshot]) =>
+        snapshot === undefined ? [] : [snapshot as Snapshot],
+      ),
     /** Records a one-off turn's new session, and the turn's key when given,
      * then removes the days past keeping. A failed save is logged, never
      * thrown, so the agent keeps working. */
-    async add(id: string, wake?: string) {
+    async add(id: string, wake?: string, snapshot?: Snapshot) {
       try {
         // Read, changed and written with no wait between, so adds never
         // drop each other's sessions.
@@ -100,7 +104,13 @@ export function standaloneSessions(
         const at = now();
         const key = dayKey(type, agent, Math.floor(at / DAY));
         const sessions = read(storage.get(key));
-        sessions.push(short(wake) ? [id, at, wake] : [id, at]);
+        sessions.push(
+          snapshot === undefined
+            ? short(wake)
+              ? [id, at, wake]
+              : [id, at]
+            : [id, at, short(wake) ? wake : null, snapshot],
+        );
         const after = cutoff();
         const past = days().filter(({ day }) => (day + 1) * DAY <= after);
         await storage.set(

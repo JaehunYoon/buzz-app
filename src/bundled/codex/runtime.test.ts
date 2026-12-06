@@ -6861,7 +6861,10 @@ it.each(["timer", "watch"] as const)(
   async (kind) => {
     const f = fixture();
     let approved = ["send"];
-    const delivery = f.delivery("ordinary conversation");
+    const delivery = {
+      ...f.delivery("ordinary conversation"),
+      route: async () => ({ model: "deep-model", effort: "high" }),
+    };
     const turn = {
       delivery,
       destination: { channel: delivery.channelId, topLevel: true },
@@ -6878,9 +6881,19 @@ it.each(["timer", "watch"] as const)(
     ).toMatchObject({
       ephemeral: true,
       sandbox: "read-only",
+      model: "deep-model",
+      config: {
+        mcp_servers: {
+          "company.tools": { command: "secret-tool", enabled: false },
+        },
+      },
       dynamicTools: [
         { name: "buzz", tools: [expect.objectContaining({ name: "send" })] },
       ],
+    });
+    expect(f.starts()[0]?.params).toMatchObject({
+      model: "deep-model",
+      effort: "high",
     });
     const args = { audience: "everyone", text: "Fixture output" };
     expect((await f.tool("watch_add", args))?.result).toMatchObject({
@@ -6910,9 +6923,34 @@ it.each(["timer", "watch"] as const)(
     expect((await f.tool("send", args))?.result).toMatchObject({
       success: false,
     });
+    approved = ["send"];
+    const finalRead = deferred<void>();
+    const finalReadFinished = deferred<void>();
+    f.launcher.readFile.mockImplementationOnce(async () => {
+      finalRead.resolve();
+      await finalReadFinished.promise;
+      return new TextEncoder().encode("Late output");
+    });
+    const thread = f.starts()[0]?.params as { threadId: string } | undefined;
+    f.emit({
+      id: "ending-read",
+      method: "item/tool/call",
+      params: {
+        threadId: thread?.threadId,
+        turnId: "turn-1",
+        namespace: "buzz",
+        callId: "ending-read",
+        tool: "send",
+        arguments: { audience: "everyone", path: "after-completion.md" },
+      },
+    });
+    await finalRead.promise;
     await f.complete(0, "");
     await expect(first).resolves.toEqual({ ok: true });
+    finalReadFinished.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(f.publish).toHaveBeenCalledOnce();
+    approved = [];
     const reopened = fixture();
     const retry = reopened.runtime.runScopedWake({
       ...turn,

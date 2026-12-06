@@ -420,6 +420,35 @@ function heldInstall(disk: ReturnType<typeof releases>) {
   return { spawn: disk.spawn, waiting, release };
 }
 
+it("installs the verified scoped release without switching ordinary Codex", async () => {
+  const disk = releases("0.175.0", { current: "0.175.0" });
+  const spawn: Spawn = async (id, options) => {
+    if (options?.version === "0.174.0" && !disk.state.fetched.length)
+      throw new Error("not installed");
+    return disk.spawn(id, options);
+  };
+  const request = async ({ url }: { url: string }) => {
+    expect(url).toBe(
+      "https://releases.openai.com/codex/releases/0.174.0/release.json",
+    );
+    return {
+      status: 200,
+      headers: {},
+      body: JSON.stringify({
+        tag_name: "rust-v0.174.0",
+        assets: [{ name: ASSET, digest: `sha256:${CHECKSUM}` }],
+      }),
+    };
+  };
+  const setup = new CodexSetup(spawn, request, disk.store);
+  await Promise.all([setup.scopedInstalled(), setup.scopedInstalled()]);
+  expect(disk.state.fetched).toEqual([
+    `0.174.0 aarch64-apple-darwin ${CHECKSUM}`,
+  ]);
+  expect(disk.state.current).toBe("0.175.0");
+  expect(disk.state.used).toEqual([]);
+});
+
 it("holds a delivery while it downloads the first copy", async () => {
   const disk = releases("0.163.0");
   const { spawn, waiting, release } = heldInstall(disk);

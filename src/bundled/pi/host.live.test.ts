@@ -163,10 +163,11 @@ faux.setResponses([
   },
 ]);
 await scoped.rpc("scopedReady", {});
-await scoped.rpc("scopedWake", { ...turn("SCOPED", "a wake"), tools: [tools[0]] });
+const scopedResult = await scoped.rpc("scopedWake", { ...turn("SCOPED", "a wake"), tools: [tools[0]] });
 out.scoped = {
   discovered,
   calls: scoped.tools.map((call) => call.name),
+  models: scopedResult.models,
   durableRoute: await scoped.rpc("open", { agent, tools }).catch((error) => error.message),
 };
 await scoped.stop();
@@ -914,6 +915,12 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       discovered: [["buzz_send"], ["buzz_send"]],
       calls: ["send"],
       durableRoute: "Unknown method open",
+      models: {
+        "faux/faux-1": expect.objectContaining({
+          input: expect.any(Number),
+          output: expect.any(Number),
+        }),
+      },
     });
     expect(out.scoped.normalRecovery).not.toContain("SCOPED");
   }, 10_000);

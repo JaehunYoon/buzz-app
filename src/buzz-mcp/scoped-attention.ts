@@ -17,7 +17,7 @@ export function scopedAttentionTools(
     ? {
         channel: destination.channel,
         ...(destination.root && { root: destination.root }),
-        ...(destination.topLevel && { topLevel: true }),
+        ...(destination.solo && { topLevel: true }),
       }
     : {};
   return {

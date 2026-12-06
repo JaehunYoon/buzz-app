@@ -3963,13 +3963,19 @@ export class AgentRunners {
         delivery.workingUntil(
           standalone(lifetime, async (signal) => {
             if (!delivery.current()) return { ok: true };
+            const solo = anchor?.topLevel
+              ? (this.host.flatChannel?.(agent, anchor.channel) ??
+                (await this.host.soloChat(agent, anchor.channel, signal)))
+              : false;
+            signal.throwIfAborted();
+            if (!delivery.current()) return { ok: true };
             const id = trigger.slug.replace(/^watch\//, "");
             woke();
             return runScopedWake({
               delivery,
               key: `${trigger.type}/${id}`,
               signal,
-              ...(anchor && { destination: anchor }),
+              ...(anchor && { destination: { ...anchor, solo } }),
               approvedTools: () => {
                 if (!delivery.current() || signal.aborted) return [];
                 const current = currentTools() ?? [];
