@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 
 /** How long a new plugin update waits after the last automatic notice before
- * it pops up. Checks, the Plugins menu and Settings are not throttled. */
+ * it shows in the top bar. Checks, the Plugins menu and Settings are not
+ * throttled. */
 export type UpdateNoticeInterval = "1h" | "2h" | "4h" | "1d";
 
 const HOUR = 3_600_000;

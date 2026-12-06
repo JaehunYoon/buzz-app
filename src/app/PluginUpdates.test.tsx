@@ -417,7 +417,7 @@ async function after(ms: number) {
   await act(() => vi.advanceTimersByTimeAsync(1_000));
 }
 
-it("pops up a new update at most every 2 hours by default, then shows only the latest release", async () => {
+it("shows a new update in the top bar at most every 2 hours by default, then offers only the latest release", async () => {
   vi.useFakeTimers();
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
@@ -429,12 +429,14 @@ it("pops up a new update at most every 2 hours by default, then shows only the l
       candidates: [{ ...f.candidate, revision }],
     });
   const notices = () =>
-    screen.queryAllByRole("button", { name: "Update and reload" });
+    screen.queryAllByRole("button", { name: /^Update Notes\./ });
   const view = f.mount();
   try {
     await after(0);
     expect(notices()).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss Notes update" }),
+    );
     expect(notices()).toHaveLength(0);
 
     release("newer");
@@ -488,7 +490,7 @@ it("keeps a release waiting after a reload until the saved interval ends", async
   recordUpdateNotice(Date.now() - 30 * 60_000);
   const f = fixture();
   const notices = () =>
-    screen.queryAllByRole("button", { name: "Update and reload" });
+    screen.queryAllByRole("button", { name: /^Update Notes\./ });
   const view = f.mount();
   try {
     await after(0);
@@ -504,7 +506,7 @@ it("keeps a release waiting after a reload until the saved interval ends", async
   }
 });
 
-it("pops up every plugin one check finds, even when their results arrive apart", async () => {
+it("offers every plugin one check finds in the top bar, even when their results arrive apart", async () => {
   vi.useFakeTimers();
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
@@ -537,8 +539,9 @@ it("pops up every plugin one check finds, even when their results arrive apart",
     if (!finishTasks) throw new Error("Expected the second plugin's check");
     await act(async () => finishTasks?.());
     await after(0);
-    expect(screen.getByText("Update Notes")).toBeInTheDocument();
-    expect(screen.getByText("Update Tasks")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Update 2 plugins" }),
+    ).toBeInTheDocument();
   } finally {
     view.unmount();
     visibility.mockRestore();
@@ -564,7 +567,7 @@ it.each([
         candidates: [{ ...f.candidate, revision }],
       });
     const notices = () =>
-      screen.queryAllByRole("button", { name: "Update and reload" });
+      screen.queryAllByRole("button", { name: /^Update Notes\./ });
     const view = f.mount();
     try {
       await after(0);

@@ -1024,7 +1024,7 @@ export function PluginUpdateNoticeSetting() {
       <Select
         variant="preference"
         label="Update notices"
-        description="A new plugin update pops up at most this often. The Plugins menu lists every available update."
+        description="A new plugin update shows in the top bar at most this often. The Plugins menu lists every available update."
         value={interval}
         groups={[{ label: "Update notices", options: noticeChoices }]}
         onValueChange={(value) => {
