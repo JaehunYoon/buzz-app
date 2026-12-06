@@ -54,18 +54,18 @@ type EdgeTarget = {
   channelId: string;
 };
 type Edges = { above: EdgeTarget[]; below: EdgeTarget[] };
+/** An unread destination and the element whose box places it. */
+type Destination = EdgeTarget & { anchor: Element };
+type Box = Pick<DOMRectReadOnly, "top" | "bottom" | "width" | "height">;
 
 function unreadScrollport(list: HTMLElement) {
   return list.querySelector<HTMLElement>("[data-sidebar-page-rows]") ?? list;
 }
 
-/** Geometry over rendered unread destinations, not another unread store. */
-function unreadEdges(list: HTMLElement): Edges {
-  const edges: Edges = { above: [], below: [] };
-  const visible = new Set<string>();
-  const viewport = list.getBoundingClientRect();
+/** Rendered unread destinations in roster order, not another unread store. */
+function unreadDestinations(list: HTMLElement): Destination[] {
+  const destinations: Destination[] = [];
   const isCardPage = list.hasAttribute("data-sidebar-page-rows");
-  if (!list.clientHeight || !viewport.width) return edges;
   const rows = new Set<HTMLButtonElement>();
   // Only conversations that need you earn a cue; ordinary backlog stays bold.
   for (const marker of list.querySelectorAll(NEEDS_YOU)) {
@@ -91,12 +91,26 @@ function unreadEdges(list: HTMLElement): Edges {
       : undefined;
     if (clipped && !badge) continue;
     const anchor = closed?.querySelector("summary") ?? badge ?? row;
-    const rect = anchor.getBoundingClientRect();
-    if (!rect.height || !rect.width) continue;
-    const target = { row: badge ?? row, channelId };
-    if (rect.bottom <= viewport.top) edges.above.push(target);
-    else if (rect.top >= viewport.top + list.clientHeight)
-      edges.below.push(target);
+    destinations.push({ anchor, row: badge ?? row, channelId });
+  }
+  return destinations;
+}
+
+/** Sorts destinations to the cue above or below the list's view. */
+function edgesOf(
+  destinations: readonly Destination[],
+  boxOf: (anchor: Element) => Box | undefined,
+  view: Box,
+): Edges {
+  const edges: Edges = { above: [], below: [] };
+  if (!view.height || !view.width) return edges;
+  const visible = new Set<string>();
+  for (const { anchor, row, channelId } of destinations) {
+    const rect = boxOf(anchor);
+    if (!rect?.height || !rect.width) continue;
+    const target = { row, channelId };
+    if (rect.bottom <= view.top) edges.above.push(target);
+    else if (rect.top >= view.bottom) edges.below.push(target);
     else visible.add(channelId);
   }
   // Count destinations, not repeated rows. Any visible copy wins; otherwise
@@ -112,6 +126,87 @@ function unreadEdges(list: HTMLElement): Edges {
     if (edge === "above") edges[edge].reverse();
   }
   return edges;
+}
+
+/** The edges now, from layout this reads. */
+function unreadEdges(list: HTMLElement): Edges {
+  const { top, width } = list.getBoundingClientRect();
+  const height = list.clientHeight;
+  return edgesOf(
+    unreadDestinations(list),
+    (anchor) => anchor.getBoundingClientRect(),
+    { top, bottom: top + height, width, height },
+  );
+}
+
+const sameEdges = (previous: Edges, next: Edges) =>
+  (["above", "below"] as const).every(
+    (edge) =>
+      previous[edge].length === next[edge].length &&
+      previous[edge].every(
+        (target, i) =>
+          target.row === next[edge][i]?.row &&
+          target.channelId === next[edge][i]?.channelId,
+      ),
+  );
+
+/**
+ * Calls `report` with the edges after the next frame's layout. Agents change
+ * rows all the time; an intersection observer gets their boxes from the
+ * layout the engine does anyway, where reading them in the frame would lay
+ * out each change early.
+ */
+function edgeWatch(
+  scrollport: () => HTMLElement,
+  report: (edges: Edges) => void,
+) {
+  let frame = 0;
+  let destinations: Destination[] = [];
+  let observer: IntersectionObserver | undefined;
+  let observedRoot: HTMLElement | undefined;
+  // An observer's root is fixed, and an open card page scrolls its own rows.
+  const observerFor = (root: HTMLElement) => {
+    if (typeof IntersectionObserver === "undefined") return undefined;
+    if (observer && observedRoot === root) return observer;
+    observer?.disconnect();
+    observedRoot = root;
+    const next: IntersectionObserver = new IntersectionObserver(
+      (entries) => {
+        // Each pass asks once; later crossings come with their own pass.
+        next.disconnect();
+        if (next !== observer) return;
+        const view = entries[0]?.rootBounds;
+        if (!view) return;
+        const boxes = new Map(
+          entries.map((entry) => [entry.target, entry.boundingClientRect]),
+        );
+        report(edgesOf(destinations, (anchor) => boxes.get(anchor), view));
+      },
+      { root },
+    );
+    observer = next;
+    return next;
+  };
+  const measure = () => {
+    frame = 0;
+    const root = scrollport();
+    const current = observerFor(root);
+    if (!current) return report(unreadEdges(root));
+    // Collected in the frame, so every change before its layout counts.
+    current.disconnect();
+    destinations = unreadDestinations(root);
+    if (!destinations.length) return report({ above: [], below: [] });
+    for (const { anchor } of destinations) current.observe(anchor);
+  };
+  return {
+    schedule() {
+      if (!frame) frame = requestAnimationFrame(measure);
+    },
+    dispose() {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    },
+  };
 }
 
 export function SidebarUnread({
@@ -147,15 +242,14 @@ export function SidebarUnread({
       anchor.capture();
       if (captureScrollAnchor) captureScrollAnchor.current = anchor.capture;
     }
-    let frame = 0;
     let upperOffset = 0;
-    const measure = () => {
-      frame = 0;
-      const scrollport = unreadScrollport(viewport);
+    const scrollport = () => {
+      const port = unreadScrollport(viewport);
+      // Only an open card page offsets the upper cue; the main list reads no layout here.
       const top =
-        scrollport === viewport
+        port === viewport
           ? 0
-          : scrollport.getBoundingClientRect().top -
+          : port.getBoundingClientRect().top -
             viewport.getBoundingClientRect().top;
       if (top !== upperOffset) {
         upperOffset = top;
@@ -165,24 +259,12 @@ export function SidebarUnread({
         );
         schedulePosition();
       }
-      const next = unreadEdges(scrollport);
-      setEdges((previous) =>
-        (["above", "below"] as const).every(
-          (edge) =>
-            previous[edge].length === next[edge].length &&
-            previous[edge].every(
-              (target, i) =>
-                target.row === next[edge][i]?.row &&
-                target.channelId === next[edge][i]?.channelId,
-            ),
-        )
-          ? previous
-          : next,
-      );
+      return port;
     };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(measure);
-    };
+    const watch = edgeWatch(scrollport, (next) =>
+      setEdges((previous) => (sameEdges(previous, next) ? previous : next)),
+    );
+    const schedule = watch.schedule;
     const cue = lowerCue.current;
     const upper = upperCue.current;
     const action = floatingAction?.current;
@@ -344,7 +426,7 @@ export function SidebarUnread({
     });
     schedule();
     return () => {
-      cancelAnimationFrame(frame);
+      watch.dispose();
       cancelAnimationFrame(positionFrame);
       resize.disconnect();
       mutations.disconnect();
