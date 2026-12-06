@@ -21,10 +21,19 @@ export function useScrollEdges(axis: "inline" | "block") {
       scroller.toggleAttribute("data-overflow-start", scrolled > 1);
       scroller.toggleAttribute("data-overflow-end", hidden - scrolled > 1);
     };
-    update();
     scroller.addEventListener("scroll", update, { passive: true });
-    // Content added, removed or renamed changes the scroller without resizing it.
-    const content = new MutationObserver(update);
+    // A new scroller, and content added, removed or renamed, arrive right
+    // after a commit, while the page still needs a layout: measure once in
+    // the next frame rather than force one per commit.
+    let frame = 0;
+    const schedule = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        update();
+      });
+    };
+    schedule();
+    const content = new MutationObserver(schedule);
     content.observe(scroller, {
       childList: true,
       subtree: true,
@@ -40,6 +49,7 @@ export function useScrollEdges(axis: "inline" | "block") {
     return () => {
       scroller.removeEventListener("scroll", update);
       content.disconnect();
+      cancelAnimationFrame(frame);
       size?.disconnect();
     };
   }, [axis, scroller]);
