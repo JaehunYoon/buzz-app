@@ -60,6 +60,7 @@ import type {
   HuddleUpdate,
 } from "../../src/features/huddle/bridge";
 import { createRelaySession } from "../../src/features/relay/session";
+import type { Outbox } from "../../src/features/relay/outbox";
 import type {
   ChannelMessage,
   Profile,
@@ -185,8 +186,19 @@ const roomAdministration = {
   ...store.session.memberAdministration.snapshot(roomId),
   status: "ready" as const,
 };
+const transcriptionFixture = new URLSearchParams(location.search).has(
+  "transcription",
+);
 const session = {
   ...store.session,
+  ...(transcriptionFixture && {
+    outbox: {
+      snapshot: () => [],
+      send() {
+        throw new Error("The speech fixture does not publish transcripts");
+      },
+    } as unknown as Outbox,
+  }),
   scope: destination.scope,
   viewer,
   relayAuthor: viewer,
@@ -490,6 +502,9 @@ const openFixtureAudio: OpenHuddleAudio = async (...args) => {
         mute() {},
         play() {},
         participants() {},
+        ...(transcriptionFixture && {
+          transcriptionTrack: () => ({ enabled: false }) as MediaStreamTrack,
+        }),
         close() {
           settings.close();
         },
@@ -511,7 +526,13 @@ const speech: Speech = {
   subscribe: () => () => {},
   registerProvider: () => () => {},
   retireProvider() {},
-  listen: () => ({ stop() {}, cancel() {} }),
+  listen(options) {
+    options.onState?.("listening");
+    return {
+      stop: () => options.onState?.("idle"),
+      cancel: () => options.onState?.("idle"),
+    };
+  },
 };
 const huddles = createHuddles(
   relay,
