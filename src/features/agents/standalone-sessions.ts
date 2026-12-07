@@ -100,13 +100,17 @@ const count = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value
     : undefined;
+/** A name cut to `NAME_CHARS`, as saved; any other value as it is. */
+const clip = (value: unknown) =>
+  typeof value === "string" ? value.slice(0, NAME_CHARS) : value;
 const offset = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value);
 /** The usage saved of a turn that started at `start`, or undefined when it
  * is damaged or of a form this build does not know. A record with no
  * `models` is of the form earlier builds of this change saved, which
  * Usage still counts: `last` and each response's time absolute, and each
- * response's model by name. */
+ * response's model by name, its names cut to `NAME_CHARS` as `saved` cuts
+ * them now. */
 function recorded(value: unknown, start: number): TurnUsage | undefined {
   const saved = value as Partial<
     Omit<Recorded, "models" | "obs"> & { models: unknown; obs: unknown }
@@ -131,7 +135,7 @@ function recorded(value: unknown, start: number): TurnUsage | undefined {
     if (!Array.isArray(entry)) return undefined;
     const [time, name, ...counts] = entry;
     const model = earlier
-      ? name
+      ? clip(name)
       : typeof name === "number"
         ? (models as string[])[name]
         : undefined;
@@ -145,7 +149,12 @@ function recorded(value: unknown, start: number): TurnUsage | undefined {
     });
     observations.push({ at, model, tokens });
   }
-  const gaps = Array.isArray(saved.gaps) ? saved.gaps.filter(short) : [];
+  const gaps = Array.isArray(saved.gaps)
+    ? saved.gaps.flatMap((gap) => {
+        const found = earlier ? clip(gap) : gap;
+        return short(found) ? [found] : [];
+      })
+    : [];
   return { lastAt, gaps, observations };
 }
 /** `usage` as saved of a turn that started at `start`, its names cut to

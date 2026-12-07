@@ -333,6 +333,52 @@ it("reads a turn an earlier build recorded in its form, with its times, unknown 
   expect(sessions.list().map(({ id }) => id)).toEqual(["later"]);
 });
 
+it("reads a turn an earlier build recorded with a model or gap too long to save now, each cut to 256 characters, leaving what it saved as it is", async () => {
+  const items = new Map<string, string>();
+  const at = Date.UTC(2026, 0, 15, 12);
+  const key = `${STANDALONE_PREFIX}codex:${AGENT}:20468`;
+  // As 0908e5f21d's `record` saved a 257-character model and a
+  // 300-character gap.
+  const text = JSON.stringify({
+    version: 1,
+    sessions: [
+      [
+        "earlier",
+        at,
+        "timer/daily",
+        {
+          v: 1,
+          last: at + 5,
+          obs: [[at + 1, "m".repeat(257), 900, 20, 100, 0]],
+          gaps: ["g".repeat(300)],
+        },
+      ],
+    ],
+  });
+  items.set(key, text);
+  const sessions = standaloneSessions(memory(items), "codex", AGENT, () => at);
+  expect(sessions.list()).toEqual([
+    {
+      id: "earlier",
+      at,
+      wake: "timer/daily",
+      usage: {
+        lastAt: at + 5,
+        gaps: ["g".repeat(256)],
+        observations: [
+          {
+            at: at + 1,
+            model: "m".repeat(256),
+            tokens: { input: 900, output: 20, cacheRead: 100, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  ]);
+  await sessions.expire();
+  expect(items.get(key)).toBe(text);
+});
+
 it("records a turn whose model or gap is too long to save with its tokens, each cut to 256 characters", async () => {
   const items = new Map<string, string>();
   const at = Date.UTC(2026, 0, 15, 12);
