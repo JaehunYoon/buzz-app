@@ -2672,7 +2672,9 @@ export function ChannelMembersDialog({
                             </h3>
                           )}
                           {group.keys.length === 0 && (
-                            <p className="px-control-inset text-body-sm text-subtle">
+                            <p
+                              className={`${query ? styles.listNote : "px-control-inset"} text-body-sm text-subtle`}
+                            >
                               {query
                                 ? "No members match your search."
                                 : "No members match this filter."}
@@ -2748,7 +2750,9 @@ export function ChannelMembersDialog({
                   !search.loading &&
                   !search.error &&
                   !search.more && (
-                    <p className="px-control-inset text-body-sm text-subtle">
+                    <p
+                      className={`${query ? styles.listNote : "px-control-inset"} text-body-sm text-subtle`}
+                    >
                       {query
                         ? "No members match your search."
                         : accessFilter !== "All"
