@@ -104,6 +104,7 @@ it("publishes the unchanged signed event bytes through the host's /events reques
     "https://relay.test/events",
     JSON.stringify(event),
     controller.signal,
+    "foreground",
   );
 });
 it("sends a message while task artifacts wait for native HTTP capacity", async () => {
@@ -927,6 +928,7 @@ it("searches profile names through the host's signed /profiles/search request", 
     "https://relay.test/profiles/search",
     JSON.stringify({ query: "wes", limit: 40, page: 2 }),
     controller.signal,
+    "foreground",
   );
   // An older relay's missing route keeps its status for the NIP-50 fallback.
   reply = Response.json({ error: "not found" }, { status: 404 });

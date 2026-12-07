@@ -1,3 +1,4 @@
+import { telemetryEmitter } from "../telemetry/emitter";
 import {
   ARTIFACT_INCREMENTAL_LIMITS,
   ArtifactIncrementalError,
@@ -52,6 +53,7 @@ type Request = {
   path: string;
   method: string;
   body: string | null;
+  traceContext?: { traceparent?: string; correlationId?: string };
 };
 let discovery: Record<string, unknown> = {};
 let respond: (
@@ -60,6 +62,36 @@ let respond: (
   | { status?: number; body: unknown }
   | Promise<{ status?: number; body: unknown }>;
 const requests: Request[] = [];
+it("sends no correlation IPC field by default; valid provider context reaches native and the request event", async () => {
+  const events = vi.fn();
+  const unsubscribe = telemetryEmitter.subscribe("requests", events);
+  let remove = () => {};
+  try {
+    await nativeRelayRequest(community, "/query", []);
+    expect(requests.at(-1)).not.toHaveProperty("traceContext");
+    remove = telemetryEmitter.registerTraceContextProvider(() => ({
+      correlationId: "request-1",
+    }));
+    await nativeRelayRequest(community, "/query", [], undefined, "background");
+    expect(requests.at(-1)?.traceContext).toEqual({
+      correlationId: "request-1",
+    });
+    expect(events.mock.calls.at(-1)?.[0]).toMatchObject({
+      community,
+      operation: "query",
+      priority: "background",
+      traceContext: { correlationId: "request-1" },
+      outcome: "ok",
+      bytes: 2,
+    });
+    remove();
+    await nativeRelayRequest(community, "/query", []);
+    expect(requests.at(-1)).not.toHaveProperty("traceContext");
+  } finally {
+    remove();
+    unsubscribe();
+  }
+});
 const uploads: { bytes: Uint8Array; headers: Record<string, string> }[] = [];
 const received = new Map<string, Uint8Array[]>();
 let uploadResponse: () => { status?: number; body: unknown };
@@ -2376,6 +2408,71 @@ it.each([
     const transport = await connectNativeTransport(community);
     expect(transport.artifactSync).toBe(live ? true : undefined);
     expect(transport.artifactIncremental !== undefined).toBe(incremental);
+  },
+);
+
+it.each(["summary", "incremental", "readState"] as const)(
+  "reports admitted native %s read priority",
+  async (kind) => {
+    discovery = {
+      artifacts: {
+        summary: { version: 1 },
+        incremental: ARTIFACT_INCREMENTAL_LIMITS,
+      },
+      read_state_snapshot: {
+        version: 1,
+        community_id: "11111111-1111-4111-8111-111111111111",
+      },
+    };
+    const transport = await connectNativeTransport(
+      `https://priority-${kind.toLowerCase()}.test`,
+    );
+    const events = vi.fn();
+    const off = telemetryEmitter.subscribe("requests", events);
+    const signal = new AbortController().signal;
+    // An upstream refusal still completes a request observation. Keep decoder
+    // contracts out of this boundary test; assert only the actual admitted lane.
+    respond = () => ({
+      status: 422,
+      body: { error: "refused", code: "incremental_invalid" },
+    });
+    try {
+      const priorities =
+        kind === "incremental"
+          ? (["background"] as const)
+          : (["foreground", "background"] as const);
+      for (const priority of priorities) {
+        let pending: Promise<unknown>;
+        if (kind === "summary") {
+          assert.exists(transport.artifactSummaries);
+          pending = transport.artifactSummaries(
+            {
+              artifact: "summary",
+              query: { artifact: "current", kinds: [45010], limit: 1 },
+            },
+            signal,
+            priority,
+          );
+        } else if (kind === "incremental") {
+          assert.exists(transport.artifactIncremental);
+          pending = transport.artifactIncremental.delta(
+            { artifact: "current", kinds: [45010], "#type": ["task"] },
+            {},
+            signal,
+          );
+        } else {
+          assert.exists(transport.readStateSnapshot);
+          pending = transport.readStateSnapshot(signal, "read", priority);
+        }
+        await expect(pending).rejects.toThrow();
+        expect(events.mock.calls.at(-1)?.[0]).toMatchObject({
+          operation: "query",
+          priority,
+        });
+      }
+    } finally {
+      off();
+    }
   },
 );
 

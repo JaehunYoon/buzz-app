@@ -274,6 +274,60 @@ access and resolve the link again. Settings resumes an ordinary Channels visit.
 If Settings covered a contributed page, Buzz rechecks the link and preserves the
 page's local state when the same page and route return.
 
+## Telemetry (preview)
+
+Inject `telemetry` to observe operational events independently of developer
+metrics. The host does not collect, persist, export, choose levels or manage
+consent; those are the consuming plugin's responsibility.
+
+```ts
+export const inject = ["telemetry"];
+export function apply(ctx: Context) {
+  ctx.telemetry.subscribe("requests", (event) => {
+    // version: 1, type: "request"; no content, query text or raw errors.
+  });
+  ctx.telemetry.subscribe("livePhase", (event) => {});
+  ctx.telemetry.subscribe("ui", (event) => {});
+  ctx.telemetry.registerTraceContextProvider((request) => {
+    // Return undefined unless collection is enabled for request.community.
+    return undefined;
+  });
+}
+```
+
+Subscriptions and providers are automatically removed with the calling Cordis
+scope, even if the plugin forgets the returned disposer. Events are frozen;
+consumer exceptions never interrupt app work. In-flight operations deliver only
+to the subscriptions present at their start that are still active at completion.
+With no consumer/provider there are no telemetry timers, event buffers, clocks
+or extra wire fields (only the boundary's inactive check).
+
+Providers run synchronously, in registration order. The first valid nonempty
+`{ traceparent?, correlationId? }` wins; throwing/invalid providers fail open.
+`traceparent` accepts lowercase W3C version `00`, nonzero trace/span IDs, and
+exactly 55 characters. `correlationId` accepts 1–128 ASCII letters, digits,
+periods, underscores or hyphens. HTTP sends these as `traceparent` and
+`x-buzz-correlation-id`, scoped to the requested relay; emitted request events
+echo the context. No headers are sent when context is absent. Nostr WebSocket
+frames currently have no negotiated metadata support: providers are not called
+for them, and filters and signed events remain unchanged.
+
+`requests` currently observes renderer-issued native relay HTTP, known finite
+browser broker relay-I/O routes, and native WebSocket AUTH/EVENT/REQ through
+OK/EOSE/CLOSED. Host-owned native uploads/media and browser broker WebSocket
+request/phase forwarding are not implemented in this draft. HTTP timing ends
+when the host/broker returns its buffered response. Bytes are native response
+UTF-8 bytes, broker Content-Length when available (otherwise zero), or received
+WebSocket frame bytes through completion. These are response bytes, not a
+bandwidth accounting API. HTTP 4xx other than 429 maps to `network`; 429 maps to
+`rate_limited`, and 5xx to `http_5xx`. Live-stream reads are background work.
+`livePhase` currently reports native connect-to-AUTH and AUTH-to-initial-route-settlement timing;
+failed connection attempts do not emit a completed phase. UI timing currently
+covers explicit sidebar click/keyboard channel activation through the first
+viewport-intersecting message rows (or a settled empty/error state), never route-only or mount
+opens. Thread timing is deferred until an equally explicit input boundary is
+available.
+
 ## Speech providers
 
 The host owns speech to text end to end: the microphone, a WebRTC peer

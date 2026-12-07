@@ -121,7 +121,10 @@ it("draws a tile as its identity alone, named and selectable, with its unread on
     screen.queryByRole("button", { name: /^Remove / }),
   ).not.toBeInTheDocument();
   await userEvent.setup().click(tile);
-  expect(onSelect).toHaveBeenCalledWith("eng");
+  expect(onSelect).toHaveBeenCalledWith(
+    "eng",
+    expect.objectContaining({ type: "click" }),
+  );
 });
 
 it("opens its conversation when a file drag rests on it, unless already open", () => {

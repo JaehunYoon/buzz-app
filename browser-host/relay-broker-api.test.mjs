@@ -1,3 +1,4 @@
+import { telemetryEmitter } from "../src/features/telemetry/emitter.ts";
 import { createConsola } from "consola";
 import { Context } from "@deepseek-ai/cordis";
 import { HostService } from "../src/features/host/service.ts";
@@ -52,6 +53,7 @@ async function harness(
   capabilities = {},
   relayUrl = fixtureRelayUrl,
   builderlab = {},
+  authorityProbes = [],
 ) {
   const key = new Uint8Array(32);
   key[31] = 7;
@@ -75,7 +77,29 @@ async function harness(
     communityAliases: fixtureAliases,
     identity: () => key,
     socketFactory: socket.factory,
-    authority: async () => ({ relayAuthor: viewer, ...capabilities }),
+    authority: async (fetch, relay) => {
+      for (const probe of authorityProbes) {
+        const url = probe === "relay" ? `${relay}/probe` : probe;
+        const auth = finalizeEvent(
+          {
+            kind: 27235,
+            created_at: Math.floor(Date.now() / 1000),
+            content: "",
+            tags: [
+              ["u", url],
+              ["method", "GET"],
+            ],
+          },
+          key,
+        );
+        await fetch(url, {
+          headers: {
+            Authorization: `Nostr ${Buffer.from(JSON.stringify(auth)).toString("base64")}`,
+          },
+        });
+      }
+      return { relayAuthor: viewer, ...capabilities };
+    },
     upstreamFetch: async (url, init) => {
       const upstreamUrl = String(url);
       const authorization = new Headers(init?.headers).get("Authorization");
@@ -153,6 +177,102 @@ const filters = [{ kinds: [0], limit: 1 }];
 // Mirrors MAX_INFLIGHT in relay-broker.mjs (not exported).
 const MAX_INFLIGHT = 10;
 const QUEUED_LIMIT = 99;
+
+test("forwards valid telemetry correlation to the relay, fails open on invalid context, and leaves no wire fields when unset", async () => {
+  const h = await harness(() => Response.json([]));
+  const events = [];
+  const unsubscribe = telemetryEmitter.subscribe("requests", (event) =>
+    events.push(event),
+  );
+  let remove = () => {};
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    await transport.query(filters);
+    const query = () =>
+      h.calls.filter((call) => call.url.endsWith("/query")).at(-1);
+    expect(new Headers(query().headers).has("traceparent")).toBe(false);
+    expect(new Headers(query().headers).has("x-buzz-correlation-id")).toBe(
+      false,
+    );
+    remove = telemetryEmitter.registerTraceContextProvider(() => ({
+      correlationId: "client-request-1",
+    }));
+    await transport.query(filters);
+    expect(new Headers(query().headers).get("x-buzz-correlation-id")).toBe(
+      "client-request-1",
+    );
+    expect(events.at(-1)).toMatchObject({
+      type: "request",
+      operation: "query",
+      traceContext: { correlationId: "client-request-1" },
+      outcome: "ok",
+    });
+    remove();
+    remove = telemetryEmitter.registerTraceContextProvider(() => ({
+      correlationId: "bad\r\nheader",
+    }));
+    await transport.query(filters);
+    expect(new Headers(query().headers).has("x-buzz-correlation-id")).toBe(
+      false,
+    );
+    expect(events.at(-1)).not.toHaveProperty("traceContext");
+  } finally {
+    remove();
+    unsubscribe();
+    await h.close();
+  }
+});
+
+test("broker validates raw correlation headers independently of plugin providers", async () => {
+  const h = await harness(() => Response.json([]));
+  try {
+    for (const headers of [
+      { "x-buzz-correlation-id": "contains space" },
+      { "x-buzz-correlation-id": "a".repeat(129) },
+      { traceparent: `00-${"0".repeat(32)}-00f067aa0ba902b7-01` },
+    ]) {
+      const response = await fetch(`${h.base}/api/relay/query`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(filters),
+      });
+      expect(response.status).toBe(200);
+      const upstream = new Headers(h.calls.at(-1).headers);
+      expect(upstream.has("traceparent")).toBe(false);
+      expect(upstream.has("x-buzz-correlation-id")).toBe(false);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("broker correlation stays on the selected relay origin across upstream authority probes", async () => {
+  const foreign = "https://elsewhere.test/probe";
+  const h = await harness(() => Response.json({}), {}, fixtureRelayUrl, {}, [
+    "relay",
+    foreign,
+  ]);
+  try {
+    // Raw HTTP bypasses the plugin validator. Authority probes run under this
+    // real broker request's async context and use its fetchUpstream boundary.
+    const response = await fetch(`${h.base}/api/relay/session`, {
+      headers: { "x-buzz-correlation-id": "request-1" },
+    });
+    expect(response.status).toBe(200);
+    const local = h.calls.find(
+      (call) => call.url === `${fixtureRelayUrl}/probe`,
+    );
+    const other = h.calls.find((call) => call.url === foreign);
+    expect(local).toBeDefined();
+    expect(other).toBeDefined();
+    expect(new Headers(local.headers).get("x-buzz-correlation-id")).toBe(
+      "request-1",
+    );
+    expect(new Headers(other.headers).has("x-buzz-correlation-id")).toBe(false);
+  } finally {
+    await h.close();
+  }
+});
 
 test("signs compact artifact reads as the viewer and returns summary data", async () => {
   const row = {

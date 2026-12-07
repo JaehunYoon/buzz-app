@@ -1,3 +1,10 @@
+import { telemetryEmitter } from "../telemetry/emitter";
+import {
+  startRequest,
+  requestOperation,
+  requestFailure,
+  httpOutcome,
+} from "../telemetry/requests";
 import {
   artifactIncrementalCapability,
   artifactIncrementalFailure,
@@ -145,12 +152,20 @@ export async function nativeRelayRequest(
   path: string,
   body?: unknown,
   signal?: AbortSignal,
+  priority: "foreground" | "background" = "foreground",
 ): Promise<Response> {
   const bounded = AbortSignal.any([
     ...(signal ? [signal] : []),
     AbortSignal.timeout(30_000),
   ]);
   bounded.throwIfAborted();
+  const telemetry = telemetryEmitter.requestsActive()
+    ? startRequest({
+        community: communityDestination(community).url,
+        operation: requestOperation(path),
+        priority,
+      })
+    : undefined;
   const id =
     body !== undefined && CANCELLABLE_READS.has(path)
       ? crypto.randomUUID()
@@ -170,10 +185,15 @@ export async function nativeRelayRequest(
       method: body === undefined ? "GET" : "POST",
       body: body === undefined ? null : JSON.stringify(body),
       ...(id ? { id } : {}),
+      ...(telemetry?.context ? { traceContext: telemetry.context } : {}),
     });
     // The shared admission slot stays held until native work settles: at
     // once for a cancelled read, otherwise within its timeout.
     bounded.throwIfAborted();
+    telemetry?.finish(
+      httpOutcome(result.status),
+      new TextEncoder().encode(result.body).byteLength,
+    );
     const response = nativeResponse(result);
     // Only a signed request speaks for the session, as native decides (`send`
     // in relay.rs signs only POST): a refused GET says nothing about it.
@@ -183,6 +203,9 @@ export async function nativeRelayRequest(
     )
       await announceRefusal(community, response);
     return response;
+  } catch (error) {
+    telemetry?.finish(requestFailure(bounded.aborted ? bounded.reason : error));
+    throw error;
   } finally {
     if (id) bounded.removeEventListener("abort", cancel);
   }
@@ -394,7 +417,7 @@ export function nativeRelaySigner(community: string): Signer {
         }),
       );
     },
-    request(url, body, signal) {
+    request(url, body, signal, priority) {
       const target = new URL(url);
       if (target.origin !== origin || target.search || target.hash)
         throw new Error("Relay request changed community");
@@ -403,6 +426,7 @@ export function nativeRelaySigner(community: string): Signer {
         target.pathname,
         JSON.parse(body),
         signal,
+        priority,
       );
     },
     upload: (file, signal) => nativeUpload(origin, file, signal),
@@ -588,7 +612,14 @@ export async function connectNativeTransport(
               admitSignedRequest(
                 origin,
                 transport.viewer,
-                () => nativeRelayRequest(origin, "/query", [filter], signal),
+                () =>
+                  nativeRelayRequest(
+                    origin,
+                    "/query",
+                    [filter],
+                    signal,
+                    priority,
+                  ),
                 signal,
                 priority,
               ),
@@ -602,7 +633,14 @@ export async function connectNativeTransport(
               admitSignedRequest(
                 origin,
                 transport.viewer,
-                () => nativeRelayRequest(origin, "/query", [filter]),
+                () =>
+                  nativeRelayRequest(
+                    origin,
+                    "/query",
+                    [filter],
+                    undefined,
+                    "background",
+                  ),
                 signal,
                 "background",
                 artifactIncrementalFailure,
@@ -1069,6 +1107,8 @@ export async function connectNativeTransport(
                   origin,
                   "/query",
                   readSnapshotFilter(transport.viewer),
+                  undefined,
+                  priority,
                 ),
               signal,
               priority,

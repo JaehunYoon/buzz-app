@@ -310,7 +310,10 @@ it("keeps live unread updates and uses replacement session callbacks across row 
     screen.getByRole("img", { name: /2 observed unread/ }),
   ).toBeInTheDocument();
   await user.click(row);
-  expect(onSelect).toHaveBeenCalledWith("alpha");
+  expect(onSelect).toHaveBeenCalledWith(
+    "alpha",
+    expect.objectContaining({ type: "click" }),
+  );
   view.rerender(
     <ChannelSidebarItem
       {...props}
@@ -336,7 +339,10 @@ it("keeps live unread updates and uses replacement session callbacks across row 
     screen.getByRole("img", { name: /3 observed unread/ }),
   ).toBeInTheDocument();
   await user.click(activeRow);
-  expect(replacement).toHaveBeenCalledWith("alpha");
+  expect(replacement).toHaveBeenCalledWith(
+    "alpha",
+    expect.objectContaining({ type: "click" }),
+  );
   expect(onSelect).toHaveBeenCalledTimes(1);
 });
 

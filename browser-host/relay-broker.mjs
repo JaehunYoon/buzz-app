@@ -1,3 +1,4 @@
+import { validTraceContext } from "../src/features/telemetry/emitter.ts";
 import {
   isSidebarPreferencesBatch,
   decodeLegacyWorkspaceEnvelope,
@@ -1032,9 +1033,25 @@ export function relayBrokerPlugin({
       const relayFetch = upstreamFetch ?? upstream.fetch;
       /** Every relay request passes here, so a community refusal reaches the
        * browser whichever route met it and whatever it does with the body. */
+      const correlations = new WeakMap();
       const fetchUpstream = async (url, init) => {
-        const response = await relayFetch(url, init);
         const res = refusalTarget.getStore();
+        const correlation = res && correlations.get(res);
+        if (
+          correlation &&
+          new URL(url).origin === new URL(correlation.relay).origin
+        ) {
+          const headers = new Headers(init?.headers);
+          if (correlation.context.traceparent)
+            headers.set("traceparent", correlation.context.traceparent);
+          if (correlation.context.correlationId)
+            headers.set(
+              "x-buzz-correlation-id",
+              correlation.context.correlationId,
+            );
+          init = { ...init, headers };
+        }
+        const response = await relayFetch(url, init);
         if (
           res &&
           !res.headersSent &&
@@ -1396,6 +1413,11 @@ export function relayBrokerPlugin({
             return json(res, 403, { error: error.message });
           }
           const route = scoped ? `/api/relay/${parts[3]}` : url.pathname;
+          const context = validTraceContext({
+            traceparent: req.headers.traceparent,
+            correlationId: req.headers["x-buzz-correlation-id"],
+          });
+          if (context) correlations.set(res, { relay, context });
           if (route === "/api/relay/identity" && req.method === "GET")
             return json(res, 200, { viewer });
           if (route === "/api/relay/gif-info" && req.method === "GET") {

@@ -1,3 +1,4 @@
+import { telemetryEmitter } from "../telemetry/emitter";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import { getLogger, setLogLevel } from "../developer/logging";
 import {
@@ -155,6 +156,66 @@ function setup(
   assert.exists(first);
   return { key, sockets, callbacks, owner, first, signatures };
 }
+
+it("observes WS AUTH/REQ completion and live coverage without adding unsupported wire metadata", async () => {
+  const requests = vi.fn(),
+    phases = vi.fn(),
+    provider = vi.fn(() => ({ correlationId: "not-supported" }));
+  const offRequest = telemetryEmitter.subscribe("requests", requests);
+  const offPhase = telemetryEmitter.subscribe("livePhase", phases);
+  const offProvider = telemetryEmitter.registerTraceContextProvider(provider);
+  const h = setup(["a"]);
+  try {
+    await h.first.auth();
+    const completed = new Set<string>();
+    for (let round = 0; round < 20; round++) {
+      const pending = h.first
+        .requests()
+        .filter((frame) => !completed.has(frame[1]));
+      if (!pending.length) break;
+      for (const frame of pending) {
+        expect(
+          filtersOf(frame).every(
+            (filter) =>
+              !("traceContext" in filter) && !("correlationId" in filter),
+          ),
+        ).toBe(true);
+        completed.add(frame[1]);
+        await h.first.receive(["EOSE", frame[1]]);
+      }
+    }
+    expect(provider).not.toHaveBeenCalled();
+    expect(requests).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "request",
+        operation: "auth",
+        outcome: "ok",
+      }),
+    );
+    expect(requests).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "query",
+        outcome: "ok",
+        bytes: expect.any(Number),
+      }),
+    );
+    expect(phases).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "livePhase",
+        kind: "connect",
+        community: "https://relay.test",
+        routeErrors: 0,
+        authMs: expect.any(Number),
+        coverageMs: expect.any(Number),
+      }),
+    );
+  } finally {
+    h.owner.dispose();
+    offRequest();
+    offPhase();
+    offProvider();
+  }
+});
 
 describe("native live verification", () => {
   function gate() {
@@ -6828,5 +6889,34 @@ it("delivers a canonical sidebar event through the emitted wire into the real se
     expect(decode).toHaveBeenCalledTimes(2);
   } finally {
     owner.dispose();
+  }
+});
+
+it("completes a planned renewal's live phase only when its routes settle on the new socket", async () => {
+  vi.useFakeTimers();
+  const phases = vi.fn();
+  const off = telemetryEmitter.subscribe("livePhase", phases);
+  const h = setup([]);
+  try {
+    h.owner.update(["a", "b", "c"], ["a", "b"]);
+    await establish(h.first);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    for (const request of h.first.requests())
+      await h.first.receive(["EOSE", request[1]]);
+    phases.mockClear();
+    renew(h.first);
+    const second = h.sockets[1];
+    assert.exists(second);
+    await second.auth();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(second.requests().length).toBeGreaterThan(0);
+    // Carried routes still read as live in state, but none has its EOSE yet.
+    expect(phases).not.toHaveBeenCalled();
+    for (const request of second.requests())
+      await second.receive(["EOSE", request[1]]);
+    expect(phases).toHaveBeenCalledOnce();
+  } finally {
+    off();
+    h.owner.dispose();
   }
 });

@@ -4738,6 +4738,7 @@ mod federated_header {
                 (*method).into(),
                 body.map(str::to_owned),
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -4784,11 +4785,57 @@ mod federated_header {
                 "GET".into(),
                 None,
                 None,
+                None,
             )
             .await
             .is_err());
         }
     }
+    #[tokio::test]
+    async fn relay_http_correlation_is_optional_validated_and_sent_on_the_wire() {
+        use tauri::Manager;
+        let community = community(false).await;
+        let app = tauri::test::mock_builder()
+            .manage(community.host.clone())
+            .manage(community.fi.clone())
+            .build(crate::app_context())
+            .unwrap();
+        let server = community.serve(vec![reply("200 OK", "[]"); 3]);
+        for context in [
+            None,
+            Some(TraceContext {
+                traceparent: None,
+                correlation_id: Some("bad\r\nheader".into()),
+            }),
+            Some(TraceContext {
+                traceparent: Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()),
+                correlation_id: Some("request-1".into()),
+            }),
+        ] {
+            let response = relay_http(
+                app.state(),
+                app.state(),
+                community.origin.to_string(),
+                "/query".into(),
+                "POST".into(),
+                Some("[]".into()),
+                None,
+                context,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status, 200);
+        }
+        let heads = server.heads().await;
+        for head in &heads[..2] {
+            assert!(!head.to_ascii_lowercase().contains("traceparent:"));
+            assert!(!head.to_ascii_lowercase().contains("x-buzz-correlation-id:"));
+        }
+        assert!(heads[2]
+            .contains("traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
+        assert!(heads[2].contains("x-buzz-correlation-id: request-1"));
+    }
+
     #[tokio::test]
     async fn http_attaches_for_required_discovery() {
         http(true).await;
@@ -5281,6 +5328,7 @@ async fn a_rejected_assertion_is_dropped_so_the_next_try_gets_a_fresh_one() {
             Some("[]".into()),
             true,
             8192,
+            None,
         )
         .await
         .unwrap();

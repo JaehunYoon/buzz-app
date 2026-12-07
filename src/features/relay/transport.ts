@@ -1,3 +1,11 @@
+import { telemetryEmitter } from "../telemetry/emitter";
+import {
+  startRequest,
+  requestOperation,
+  requestFailure,
+  httpOutcome,
+  traceHeaders,
+} from "../telemetry/requests";
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
 import {
@@ -316,7 +324,12 @@ export interface Signer {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<VerifiedEvent>;
   /** The host authenticates and sends exact bytes without exposing credentials to JS. */
-  request(url: string, body: string, signal?: AbortSignal): Promise<Response>;
+  request(
+    url: string,
+    body: string,
+    signal?: AbortSignal,
+    priority?: "foreground" | "background",
+  ): Promise<Response>;
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(file: File, signal: AbortSignal): Promise<Response>;
   /** Native hosts serve relay `/media/` URLs through an authenticated proxy,
@@ -535,7 +548,7 @@ async function relayReadError(response: Response) {
 /** The broker marks any response whose upstream relay request met a community
  * refusal with `x-buzz-refusal` (`relay-broker.mjs`), whatever its route does
  * with the relay's body. Every broker request below goes through here. */
-function brokerRefusals() {
+function brokerRefusals(community: () => string) {
   const listeners = new Set<(kind: CommunityRefusal) => void>();
   return {
     observe(listener: (kind: CommunityRefusal) => void) {
@@ -543,7 +556,53 @@ function brokerRefusals() {
       return () => void listeners.delete(listener);
     },
     async fetch(input: RequestInfo | URL, init?: RequestInit) {
-      const response = await fetch(input, init);
+      const active = telemetryEmitter.requestsActive();
+      const path = active
+        ? (new URL(String(input), "http://localhost").pathname
+            .split("/")
+            .at(-1) ?? "")
+        : "";
+      // Only known relay I/O: session, signing, decoding, local library and
+      // stream-control routes must not masquerade as upstream requests.
+      const network =
+        active &&
+        /^(?:query|profile-search|channel-activity|presence-snapshot|publish|[a-z-]+-publish|agent-memories|sidebar-(?:sort|filter|mute|star|assignment|section-rename|section-order)|direct-message|media|upload)$/.test(
+          path,
+        );
+      const telemetry = network
+        ? startRequest({
+            community: community(),
+            operation: requestOperation(path),
+            priority:
+              new Headers(init?.headers).get("X-Buzz-Read-Priority") ===
+              "background"
+                ? "background"
+                : "foreground",
+          })
+        : undefined;
+      const extra = traceHeaders(telemetry?.context);
+      const headers = extra ? new Headers(init?.headers) : undefined;
+      if (headers && extra)
+        for (const [name, value] of Object.entries(extra))
+          headers.set(name, value);
+      let response: Response;
+      try {
+        response = await fetch(input, headers ? { ...init, headers } : init);
+        // The broker returns buffered responses. Content-Length, when supplied,
+        // is the wire byte count; unknown sizes stay zero (no body clone/buffer).
+        if (telemetry) {
+          const bytes = Number(response.headers.get("Content-Length"));
+          telemetry.finish(
+            httpOutcome(response.status),
+            Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : 0,
+          );
+        }
+      } catch (error) {
+        telemetry?.finish(
+          requestFailure(init?.signal?.aborted ? init.signal.reason : error),
+        );
+        throw error;
+      }
       const kind = response.headers.get(BROKER_REFUSAL_HEADER);
       if (kind === "sign-in" || kind === "access")
         for (const listener of [...listeners]) listener(kind);
@@ -613,7 +672,9 @@ export async function connectBrokerTransport(
   community?: string,
 ): Promise<ReadTransport> {
   // Every broker read below, the session's included, goes through here.
-  const { fetch, observe: observeRefusal } = brokerRefusals();
+  const { fetch, observe: observeRefusal } = brokerRefusals(() =>
+    session.relayUrl ? relayOrigin(session.relayUrl) : (community ?? ""),
+  );
   if (community) await registerBrokerCommunity(community, signal, base);
   const endpoint = `${base}/api/relay${community ? `/${encodeURIComponent(community)}` : ""}`;
   const profiling = createRelayProfiler();
@@ -1823,7 +1884,12 @@ async function signedPost(
     return dispatch(() => {
       signal?.throwIfAborted();
       return profiling.measureAsync("http.fetch", id, () =>
-        signer.request(url, body, signal),
+        signer.request(
+          url,
+          body,
+          signal,
+          priority === "background" ? "background" : "foreground",
+        ),
       );
     });
   }, priority);
