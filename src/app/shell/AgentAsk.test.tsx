@@ -43,14 +43,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("switches between recent chats and agents in the same panel", async () => {
+function fixture(recentCount = 0) {
   const first = { pubkey: "a".repeat(64), name: "First agent" };
   const second = { pubkey: "b".repeat(64), name: "Second agent" };
   const choices = readyAgentChoices([first, second]);
   const list = {
     status: "ready",
     channels: [
-      ...Array.from({ length: 5 }, (_, index) => ({
+      ...Array.from({ length: recentCount }, (_, index) => ({
         id: `recent-${index}`,
         name: `Recent chat ${index + 1}`,
         channelType: "solo",
@@ -85,7 +85,7 @@ it("switches between recent chats and agents in the same panel", async () => {
       sections: [{ id: "workspace", name: "Project workspace" }],
       assignments: {
         ...Object.fromEntries(
-          Array.from({ length: 5 }, (_, index) => [
+          Array.from({ length: recentCount }, (_, index) => [
             `recent-${index}`,
             askWorkspaceId(first.pubkey),
           ]),
@@ -146,10 +146,16 @@ it("switches between recent chats and agents in the same panel", async () => {
     snapshot: () => ({ attempt: { id: "current" } }),
     subscribe,
   } as unknown as Navigation;
+  return { session, navigation, assign };
+}
+
+it("limits recents to five and expands only unarchived chats", async () => {
+  const { session, navigation } = fixture(5);
   const user = userEvent.setup();
   render(<AgentAsk session={session} navigation={navigation} />);
   await user.click(screen.getByRole("button", { name: "Ask an agent" }));
   expect(screen.queryByRole("button", { name: "First chat" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Archived chat" })).toBeNull();
   for (let index = 1; index <= 5; index++)
     expect(
       screen.getByRole("button", { name: `Recent chat ${index}` }),
@@ -159,6 +165,15 @@ it("switches between recent chats and agents in the same panel", async () => {
   expect(screen.queryByRole("button", { name: "Archived chat" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "See fewer" }));
   expect(screen.queryByRole("button", { name: "First chat" })).toBeNull();
+});
+
+it("switches between recent chats and agents in the same panel", async () => {
+  const { session, navigation, assign } = fixture();
+  const user = userEvent.setup();
+  render(<AgentAsk session={session} navigation={navigation} />);
+  await user.click(screen.getByRole("button", { name: "Ask an agent" }));
+  expect(screen.getByRole("button", { name: "First chat" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Archived chat" })).toBeNull();
 
   await user.type(
     screen.getByRole("textbox", { name: "Message First agent" }),
