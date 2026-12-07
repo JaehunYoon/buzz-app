@@ -12,7 +12,10 @@
 // A harness whose one-off turns leave no transcript, as Codex's ephemeral
 // threads, records the turn's usage itself with `record`, only while Usage
 // is on: that record is then all Usage has of the turn. It sits in the same
-// entry, past the turn's key, where readers that predate it ignore it.
+// entry, past the turn's key, where readers that predate it ignore it. One
+// this build cannot read, as a newer build's, is left as it is until its day
+// goes, and neither listed nor cleaned up: only an entry with no record at
+// all is an earlier build's kept thread.
 //
 // Each day's starts are values of their own, so a turn rewrites only one of
 // its day's, and whole days past keeping are removed: the agent's at each of
@@ -76,36 +79,53 @@ export type TurnUsage = Readonly<{
   gaps: readonly string[];
   observations: readonly UsageObservation[];
 }>;
-/** `TurnUsage` as saved, short: each response is `[at, model, input,
- * output, cacheRead, cacheWrite]`, a count it did not report null. */
+/** `TurnUsage` as saved, short. Times are milliseconds after the one
+ * before: `last` after the turn's start, and each response after the
+ * response before it, the first after the start. Each response is `[time,
+ * model, input, output, cacheRead, cacheWrite]`, its model by place in
+ * `models`, a count it did not report null and dropped from the end. Each
+ * response's tokens stay its own: prices can depend on a response's size. */
 type Recorded = {
   v: 1;
   last: number;
-  obs: [number, string, ...(number | null)[]][];
+  models: string[];
+  obs: [number, number, ...(number | null)[]][];
   gaps?: string[];
 };
 const COUNTS = ["input", "output", "cacheRead", "cacheWrite"] as const;
+/** The longest model name or gap saved; a longer one is cut short. */
+const NAME_CHARS = 256;
 
 const count = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0
     ? value
     : undefined;
-/** The saved usage, or undefined when there is none or it is damaged. */
-function recorded(value: unknown): TurnUsage | undefined {
+const offset = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value);
+/** The usage saved of a turn that started at `start`, or undefined when it
+ * is damaged or of a form this build does not know. */
+function recorded(value: unknown, start: number): TurnUsage | undefined {
   const saved = value as Partial<Recorded> | null;
   if (
     !saved ||
     typeof saved !== "object" ||
     saved.v !== 1 ||
-    !validTime(saved.last) ||
+    !offset(saved.last) ||
+    !validTime(start + saved.last) ||
+    !Array.isArray(saved.models) ||
+    !saved.models.every(short) ||
     !Array.isArray(saved.obs)
   )
     return undefined;
   const observations: UsageObservation[] = [];
+  let at = start;
   for (const entry of saved.obs) {
     if (!Array.isArray(entry)) return undefined;
-    const [at, model, ...counts] = entry;
-    if (!validTime(at) || !short(model)) return undefined;
+    const [after, index, ...counts] = entry;
+    const model = typeof index === "number" ? saved.models[index] : undefined;
+    if (!offset(after) || !model) return undefined;
+    at += after;
+    if (!validTime(at)) return undefined;
     const tokens: { -readonly [K in keyof TokenCounts]: number } = {};
     COUNTS.forEach((name, index) => {
       const found = count(counts[index]);
@@ -114,8 +134,36 @@ function recorded(value: unknown): TurnUsage | undefined {
     observations.push({ at, model, tokens });
   }
   const gaps = Array.isArray(saved.gaps) ? saved.gaps.filter(short) : [];
-  return { lastAt: saved.last, gaps, observations };
+  return { lastAt: start + saved.last, gaps, observations };
 }
+/** `usage` as saved of a turn that started at `start`, its names cut to
+ * `NAME_CHARS` so that every response's tokens read back. */
+function saved(usage: TurnUsage, start: number): Recorded {
+  const models: string[] = [];
+  let at = start;
+  const obs = usage.observations.map(({ at: next, model, tokens }) => {
+    const name = model.slice(0, NAME_CHARS);
+    if (!models.includes(name)) models.push(name);
+    const counts = COUNTS.map((kind) => tokens[kind] ?? null);
+    while (counts.length && counts.at(-1) === null) counts.pop();
+    const after = next - at;
+    at = next;
+    return [after, models.indexOf(name), ...counts] as Recorded["obs"][number];
+  });
+  const gaps = usage.gaps.map((gap) => gap.slice(0, NAME_CHARS));
+  return {
+    v: 1,
+    last: usage.lastAt - start,
+    models,
+    obs,
+    ...(gaps.length ? { gaps } : {}),
+  };
+}
+/** Whether an entry has no recorded usage, as the entries of an earlier
+ * build's kept threads: any object past its key is a record, readable or
+ * not, and other fields there are kept unread, as before records. */
+const legacy = ([, , , record]: Entry) =>
+  !record || typeof record !== "object" || Array.isArray(record);
 
 /** The key of an agent's sessions that started on `day` (days since 1970,
  * UTC), of one agent type, or of the day's `part` past the first. */
@@ -169,7 +217,7 @@ async function remove(
 }
 
 const short = (value: unknown): value is string =>
-  typeof value === "string" && value.length > 0 && value.length <= 256;
+  typeof value === "string" && value.length > 0 && value.length <= NAME_CHARS;
 
 /** The stored sessions, entries without a valid id and start dropped. */
 function read(text: string | null): Entry[] {
@@ -242,16 +290,21 @@ export function standaloneSessions(
   return {
     /** The sessions kept, oldest first, with when each started and the key
      * of the turn that started it, when that was kept. A damaged key reads
-     * as none, so its session still counts. */
+     * as none, so its session still counts. One whose recorded usage this
+     * build cannot read is left out. */
     list: () =>
-      kept().map(([id, at, wake, saved]) => {
-        const usage = recorded(saved);
-        return {
-          id,
-          at,
-          ...(short(wake) ? { wake } : {}),
-          ...(usage ? { usage } : {}),
-        };
+      kept().flatMap((entry) => {
+        const [id, at, wake, record] = entry;
+        const usage = legacy(entry) ? undefined : recorded(record, at);
+        if (usage === undefined && !legacy(entry)) return [];
+        return [
+          {
+            id,
+            at,
+            ...(short(wake) ? { wake } : {}),
+            ...(usage ? { usage } : {}),
+          },
+        ];
       }),
     /** Records a one-off turn's new session, and the turn's key when given,
      * in its day's own value, then removes the agent's days past keeping. A failed save is logged,
@@ -279,26 +332,22 @@ export function standaloneSessions(
     async record(id: string, at: number, usage: TurnUsage, wake?: string) {
       try {
         const day = Math.floor(at / DAY);
+        // Only the day's values that may hold the session are read: a new
+        // one's id is in none of them, and every value saved names it as
+        // `JSON.stringify` writes it.
+        const named = JSON.stringify(id);
         await remove(
           storage,
-          partsOf(day).map(({ key }) => key),
+          partsOf(day)
+            .map(({ key }) => key)
+            .filter((key) => storage.get(key)?.includes(named)),
           new Set([id]),
         );
-        const saved: Recorded = {
-          v: 1,
-          last: usage.lastAt,
-          obs: usage.observations.map(({ at, model, tokens }) => [
-            at,
-            model,
-            ...COUNTS.map((name) => tokens[name] ?? null),
-          ]),
-          ...(usage.gaps.length ? { gaps: [...usage.gaps] } : {}),
-        };
         await append(
           storage,
           (part) => dayKey(type, agent, day, part),
           partsOf(day).map(({ part }) => part),
-          [[id, at, short(wake) ? wake : null, saved]],
+          [[id, at, short(wake) ? wake : null, saved(usage, at)]],
         );
         await prune();
       } catch (error) {
@@ -440,16 +489,35 @@ function readCleanup(storage: AgentStore, type: string) {
     )
     .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
+/** Each store's sessions with no recorded usage, by the value they are
+ * in, kept with the value's text as last read: a value is read again only
+ * once it changes, so a one-off turn reads only the values it wrote. */
+const unrecorded = new WeakMap<
+  AgentStore,
+  Map<string, { text: string; sessions: Entry[] }>
+>();
 /** Adds the sessions of `type`, of every agent, that have no recorded usage
  * to what is still to clean up, each by the day it started. */
 async function noteCleanup(storage: AgentStore, type: string) {
   const known = new Set(readCleanup(storage, type).map(({ id }) => id));
   const prefix = `${STANDALONE_PREFIX}${type}:`;
   const added = new Map<number, Entry[]>();
+  const seen = unrecorded.get(storage);
+  // The type's values are kept only while stored, so none removed is held.
+  const values = new Map(
+    [...(seen ?? [])].filter(([key]) => !key.startsWith(prefix)),
+  );
+  unrecorded.set(storage, values);
   for (const key of storage.keys()) {
     if (!key.startsWith(prefix)) continue;
-    for (const [id, at, , saved] of read(storage.get(key)))
-      if (!recorded(saved) && !known.has(id)) {
+    const text = storage.get(key);
+    if (text === null) continue;
+    let found = seen?.get(key);
+    if (found?.text !== text)
+      found = { text, sessions: read(text).filter(legacy) };
+    values.set(key, found);
+    for (const [id, at] of found.sessions)
+      if (!known.has(id)) {
         known.add(id);
         const day = Math.floor(at / DAY);
         const sessions = added.get(day) ?? [];

@@ -208,6 +208,30 @@ it("expires every agent's days past keeping with no one-off turn to run it, Usag
   expect(open).not.toHaveBeenCalled();
 });
 
+it("never deletes a one-off turn recorded in a form it cannot read, a newer build's, beside a turn recorded after a restart", async () => {
+  const items = new Map<string, string>();
+  items.set(
+    `${STANDALONE_PREFIX}codex:${AGENT}:0`,
+    JSON.stringify({
+      version: 1,
+      sessions: [["newer", 0, "timer/daily", { v: 2, turns: [] }]],
+    }),
+  );
+  await standaloneSessions(memory(items), "codex", AGENT, () => 5).record(
+    "valid",
+    1,
+    { lastAt: 2, gaps: [], observations: [] },
+    "watch/pr",
+  );
+  const { open } = servers(async () => ({}));
+  for (const now of [() => DAY, later])
+    await expect(
+      new LegacyCleanup(memory(items), open, () => false, 10, now).run(),
+    ).resolves.toEqual({ deleted: 0, left: 0 });
+  expect(open).not.toHaveBeenCalled();
+  expect(left(items)).toEqual([]);
+});
+
 it("yields to work that starts mid-delete: closes its server, keeps that id and asks for no other, and a later pass retries it", async () => {
   const items = await kept(["a", "b"]);
   const { open, opened, pending } = servers();

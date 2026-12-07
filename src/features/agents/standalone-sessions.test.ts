@@ -282,16 +282,86 @@ it("keeps a one-off turn's recorded usage with its session, replaced when record
   expect(sessions.list().filter(({ id }) => id === "t1")).toEqual([
     { id: "t1", at, wake: "timer/daily", usage: later },
   ]);
-  // A damaged record reads as none, and the session still lists.
-  const key = `${STANDALONE_PREFIX}codex:${AGENT}:${Math.floor(at / DAY)}`;
-  await storage.set(
-    key,
-    JSON.stringify({
-      version: 1,
-      sessions: [["t2", at, null, { v: 1, last: at, obs: [["x"]] }]],
-    }),
+});
+
+it("records a turn whose model or gap is too long to save with its tokens, each cut to 256 characters", async () => {
+  const items = new Map<string, string>();
+  const at = Date.UTC(2026, 0, 15, 12);
+  const tokens = { input: 900, output: 20, cacheRead: 100, cacheWrite: 0 };
+  await standaloneSessions(memory(items), "codex", AGENT, () => at + 9).record(
+    "t1",
+    at,
+    {
+      lastAt: at + 5,
+      gaps: ["g".repeat(300)],
+      observations: [
+        { at: at + 1, model: "m".repeat(257), tokens },
+        { at: at + 2, model: "gpt-a", tokens: { output: 7 } },
+      ],
+    },
+    "timer/daily",
   );
-  expect(sessions.list()).toEqual([{ id: "t2", at }]);
+  expect(
+    standaloneSessions(memory(items), "codex", AGENT, () => at + 9).list(),
+  ).toEqual([
+    {
+      id: "t1",
+      at,
+      wake: "timer/daily",
+      usage: {
+        lastAt: at + 5,
+        gaps: ["g".repeat(256)],
+        observations: [
+          { at: at + 1, model: "m".repeat(256), tokens },
+          { at: at + 2, model: "gpt-a", tokens: { output: 7 } },
+        ],
+      },
+    },
+  ]);
+});
+
+it("leaves a record it cannot read, a newer build's or a damaged one, as it is until its day is past keeping, unlisted and never to clean up, beside a turn recorded after a restart", async () => {
+  const items = new Map<string, string>();
+  const at = Date.UTC(2026, 0, 15, 12);
+  const key = `${STANDALONE_PREFIX}codex:${AGENT}:${Math.floor(at / DAY)}`;
+  const newer = ["newer", at, "timer/daily", { v: 2, turns: [[1, 2]] }];
+  const damaged = ["damaged", at + 1, null, { v: 1, last: 5, obs: [["x"]] }];
+  items.set(key, JSON.stringify({ version: 1, sessions: [newer, damaged] }));
+  let now = at + 9;
+  const opened = () =>
+    standaloneSessions(memory(items), "codex", AGENT, () => now);
+  const usage = (output: number) => ({
+    lastAt: at + 5,
+    gaps: [],
+    observations: [{ at: at + 3, model: "gpt-a", tokens: { output } }],
+  });
+  await opened().record("valid", at + 2, usage(1), "watch/pr");
+  // Reopened, as after a restart, and recorded again, as on a retry.
+  await opened().record("valid", at + 2, usage(2), "watch/pr");
+  expect(opened().list()).toEqual([
+    { id: "valid", at: at + 2, wake: "watch/pr", usage: usage(2) },
+  ]);
+  const stored = () =>
+    (JSON.parse(items.get(key) ?? "null") as { sessions: unknown[] } | null)
+      ?.sessions;
+  expect(stored()).toEqual([newer, damaged, expect.anything()]);
+  const drop = vi.fn(async () => {});
+  // On its last day kept, and once past keeping, nothing is due to clean
+  // up: it is no earlier build's kept thread.
+  for (const day of [STANDALONE_DAYS - 1, STANDALONE_DAYS + 1]) {
+    now = at + day * DAY;
+    await opened().expire();
+    expect(opened().due()).toBe(0);
+    await expect(opened().cleanup(drop)).resolves.toEqual({
+      deleted: 0,
+      left: 0,
+    });
+    if (day < STANDALONE_DAYS)
+      expect(stored()).toEqual([newer, damaged, expect.anything()]);
+  }
+  expect(drop).not.toHaveBeenCalled();
+  expect(cleanupIds(items)).toBeUndefined();
+  expect(items.has(key)).toBe(false);
 });
 
 /** The ids still to clean up, in every value of the cleanup record. */
@@ -306,6 +376,22 @@ const cleanupIds = (items: Map<string, string>) => {
     .map(([id]) => id);
   return ids.length ? ids : undefined;
 };
+
+it("notes a kept session saved after an earlier note into a value it read then, as an earlier build's turn does", async () => {
+  const items = new Map<string, string>();
+  const storage = memory(items);
+  let now = 0;
+  const sessions = standaloneSessions(storage, "codex", AGENT, () => now);
+  await sessions.record("u", 0, { lastAt: 1, gaps: [], observations: [] });
+  await sessions.expire();
+  expect(cleanupIds(items)).toBeUndefined();
+  // Into the same day's value.
+  now = 5;
+  await sessions.add("a");
+  now = (STANDALONE_DAYS + 1) * DAY;
+  await sessions.expire();
+  expect(cleanupIds(items)).toEqual(["a"]);
+});
 
 it("expires every agent's days past keeping, noting the kept sessions to clean up first", async () => {
   const items = new Map<string, string>();
@@ -607,14 +693,14 @@ it("spreads a busy day's recorded usage over values the native store takes, and 
   const at = Date.UTC(2026, 0, 15);
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const sessions = standaloneSessions(capped(items), "codex", AGENT, () => at);
-  // Each turn's 2,000 short responses, about 80 KB recorded: 60 of them are
-  // past one value's 4 MiB.
+  // Each turn's 2,000 short responses, about 40 KB recorded: 120 of them
+  // are past one value's 4 MiB.
   const observations = Array.from({ length: 2_000 }, (_, index) => ({
     at: at + index,
     model: "gpt-5.2",
     tokens: { input: 1_000 + index, output: 20, cacheRead: 300, cacheWrite: 0 },
   }));
-  for (let turn = 0; turn < 60; turn++)
+  for (let turn = 0; turn < 120; turn++)
     await sessions.record(
       `turn-${turn}`,
       at + turn,
@@ -636,12 +722,12 @@ it("spreads a busy day's recorded usage over values the native store takes, and 
   expect(largest(items)).toBeLessThanOrEqual(NATIVE_BYTES);
   const reopened = standaloneSessions(capped(items), "codex", AGENT, () => at);
   const listed = reopened.list();
-  expect(listed).toHaveLength(60);
+  expect(listed).toHaveLength(120);
   expect(listed.at(-1)).toEqual({
-    id: "turn-59",
-    at: at + 59,
+    id: "turn-119",
+    at: at + 119,
     wake: "timer/minute",
-    usage: { lastAt: at + 59, gaps: [], observations },
+    usage: { lastAt: at + 119, gaps: [], observations },
   });
   expect(listed.find(({ id }) => id === "turn-3")?.usage?.lastAt).toBe(at + 9);
   // A build that predates the parts reads only the day's own value, which

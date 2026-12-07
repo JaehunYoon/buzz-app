@@ -23,6 +23,7 @@ import { readUsage } from "./usage";
 import { apply, inject, MAINTENANCE_MS } from "./index";
 import {
   expireStandaloneSessions,
+  STANDALONE_PREFIX,
   standaloneEnds,
   standaloneSessions,
 } from "../../features/agents/standalone-sessions";
@@ -534,6 +535,42 @@ it("reports each one-off turn's recorded usage with its watch or timer, and read
     observations: [observation],
     revision: expect.any(String),
   });
+});
+
+it("never looks up in Codex a one-off turn recorded in a form it cannot read, a newer build's, and still counts its neighbor", async () => {
+  const storage = localStore(localStorage);
+  const key = "a".repeat(64);
+  const at = Date.now() - 5;
+  await storage.set(
+    `${STANDALONE_PREFIX}codex:${key}:${Math.floor(at / 86_400_000)}`,
+    JSON.stringify({
+      version: 1,
+      sessions: [["newer", at, "timer/daily", { v: 2, turns: [] }]],
+    }),
+  );
+  const observation = {
+    at: at + 1,
+    model: "gpt-a",
+    tokens: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 },
+  };
+  await standaloneSessions(storage, "codex", key).record(
+    "temporary",
+    at,
+    { lastAt: at + 1, gaps: [], observations: [observation] },
+    "watch/deploys",
+  );
+  vi.mocked(readUsage).mockResolvedValueOnce([]);
+  // Opened as after a restart, over the same storage.
+  const type = applied(undefined, apply, localStore(localStorage));
+  if (!type?.usage) throw new Error("Codex usage is not registered");
+  const found = await type.usage({ key, pubkey: key, name: "Sol" } as never, {
+    since: 0,
+    signal: new AbortController().signal,
+  });
+  expect(vi.mocked(readUsage).mock.calls[0]?.[4]).toEqual(new Set());
+  expect(found.map(({ id, wake }) => [id, wake])).toEqual([
+    ["temporary", "watch/deploys"],
+  ]);
 });
 
 it("gives a bound conversation its launcher session id beside a timer turn, which keeps its routine and counts once", async () => {
