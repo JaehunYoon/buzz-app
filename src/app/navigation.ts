@@ -23,7 +23,6 @@ import type {
   Navigation,
   NavigationOpenOptions,
   NavigationSnapshot,
-  OpenResult,
 } from "../features/navigation/controller";
 import { isBuiltInSettingsSection } from "./settings-sections";
 import { linkedPage, linkedPageTarget } from "../features/pages/plugin-link";
@@ -668,14 +667,11 @@ export function useAppNavigation(
   const select = useCallback(
     (
       key: string,
-      options?: Pick<
-        NavigationOpenOptions,
-        "focus" | "replace" | "onAttempt"
-      > & {
+      options?: Pick<NavigationOpenOptions, "focus" | "replace"> & {
         /** Settings only: open at this section. */
         section?: string;
       },
-    ): Promise<OpenResult> => {
+    ) => {
       const selectedClient = services.communities.snapshot();
       let destination: OpenTarget;
       if (key === "settings")
@@ -695,7 +691,7 @@ export function useAppNavigation(
         };
       else {
         const selected = pages.find((page) => page.key === key);
-        if (!selected) return Promise.resolve({ status: "cancelled" });
+        if (!selected) return;
         destination = {
           version: 1,
           kind: "page",
@@ -712,13 +708,12 @@ export function useAppNavigation(
             : { scope: null }),
         };
       }
-      return navigation.open(
+      void navigation.open(
         destination,
-        options?.focus || options?.replace || options?.onAttempt
+        options?.focus || options?.replace
           ? {
               ...(options.focus ? { focus: options.focus } : {}),
               ...(options.replace ? { replace: true } : {}),
-              ...(options.onAttempt ? { onAttempt: options.onAttempt } : {}),
             }
           : undefined,
       );

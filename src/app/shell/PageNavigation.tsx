@@ -13,10 +13,7 @@ import type {
   PagePreviewProps,
   RegisteredPage,
 } from "../../features/pages/service";
-import type {
-  NavigationOpenOptions,
-  OpenResult,
-} from "../../features/navigation/controller";
+import type { NavigationOpenOptions } from "../../features/navigation/controller";
 import {
   ContributionBoundary,
   contributionKey,
@@ -42,11 +39,7 @@ export function PageNavigation({
 }: {
   pages: readonly RegisteredPage[];
   selected: string;
-  onSelect(
-    key: string,
-    options?: Pick<NavigationOpenOptions, "focus" | "onAttempt">,
-    // biome-ignore lint/suspicious/noConfusingVoidType: Selectors that ignore the open result stay valid.
-  ): Promise<OpenResult> | void;
+  onSelect(key: string, options?: Pick<NavigationOpenOptions, "focus">): void;
   /** Show inactive page previews in this navigation surface on hover-capable devices. */
   previews?: boolean;
   /** Go to Plugins: numbers and spoken keys while its keyboard mode is on. */

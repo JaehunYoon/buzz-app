@@ -1108,12 +1108,12 @@ it("Go to Plugins in a narrow window opens only the drawer, so a hidden wide sid
     code: "KeyD",
     ctrlKey: true,
   });
-  expect(select).toHaveBeenCalledWith(
-    "example.listed/main",
-    expect.objectContaining({ focus: "content" }),
-  );
+  // The row's own click opens it.
+  expect(select).toHaveBeenCalledOnce();
+  expect(select).toHaveBeenCalledWith("example.listed/main");
   rerender(shell("second"));
   expect(nav).toHaveAttribute("aria-hidden", "true");
+  expect(document.getElementById("main-content")).toHaveFocus();
   resize(false);
   expect(nav).toHaveAttribute("aria-hidden", "true");
   expect(screen.getByRole("button", { name: "Show sidebar" })).toBeVisible();

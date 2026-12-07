@@ -8,7 +8,6 @@ import {
   Fragment,
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,7 +15,6 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import { Button } from "../shared/design-system/ui/Button";
 import {
-  resolveBindings,
   sameBinding,
   type KeyBinding,
   type NormalizedShortcut,
@@ -212,13 +210,9 @@ function useShortcutGroups({
   );
   const owners = useSyncExternalStore(plugins.subscribe, plugins.snapshot);
   const sendWithModEnter = useSendWithModEnterPreference();
-  // The dispatcher's own resolution, so this page shows exactly what fires.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: The registries and overrides read here are the snapshots above.
-  const resolved = useMemo(
-    () =>
-      resolveBindings(shortcuts.bindingRows(), (key) => bindings.resolve(key)),
-    [shortcuts, bindings, host, contributed, overrides],
-  );
+  // The dispatcher's own table, so this page shows exactly what fires. The
+  // registries and overrides above re-render it on every change.
+  const resolved = shortcuts.resolved();
 
   const row = (
     key: string,

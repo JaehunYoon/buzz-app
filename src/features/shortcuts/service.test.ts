@@ -634,3 +634,49 @@ it("reset after a plugin took the freed chord: the host action answers to its de
     bindings.dispose();
   }
 });
+
+it("a plugin shortcut saved on Ctrl+D takes it back from Go to Plugins once its plugin is enabled", async () => {
+  const b = browser(false),
+    root = new Context();
+  const plugged = vi.fn();
+  const runtime = new PluginRuntime(root, async () => ({
+    inject: ["shortcuts"],
+    apply(ctx) {
+      ctx.shortcuts.register(shortcut(plugged));
+    },
+  }));
+  const bindings = createShortcutBindings(undefined);
+  bindings.set("a/action", pluginsChord);
+  const service = new ShortcutsService(root, b.host, bindings);
+  try {
+    const dock = vi.fn();
+    service.registerHost(
+      {
+        id: "go-to-plugins",
+        title: "Go to Plugins",
+        binding: pluginsChord,
+        order: 72,
+        run: dock,
+      },
+      { yields: true },
+    );
+    // Without its plugin, the saved shortcut is not in play.
+    b.key("d");
+    expect(dock).toHaveBeenCalledTimes(1);
+    runtime.reconcile([plugin("a")]);
+    await vi.waitFor(() => expect(service.snapshot()).toHaveLength(1));
+    b.key("d");
+    expect(plugged).toHaveBeenCalledTimes(1);
+    expect(dock).toHaveBeenCalledTimes(1);
+    // With the plugin gone again, Ctrl+D is Go to Plugins..
+    runtime.reconcile([]);
+    await vi.waitFor(() => expect(service.snapshot()).toHaveLength(0));
+    b.key("d");
+    expect(dock).toHaveBeenCalledTimes(2);
+    expect(plugged).toHaveBeenCalledTimes(1);
+  } finally {
+    await runtime.dispose();
+    await root.fiber.dispose();
+    bindings.dispose();
+  }
+});

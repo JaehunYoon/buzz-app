@@ -45,11 +45,7 @@ import { rememberFirstAgent } from "./FirstAgentWelcome";
 import { PinnedBestie } from "./PinnedBestie";
 import { bestieInlineTarget, bestieRoute, bestieThreadTarget } from "./routes";
 import { BestieNavigationProvider } from "../../app/shell/BestieNavigation";
-import {
-  bestieFocusRequests,
-  useBestieConversation,
-  type BestieFocusRequest,
-} from "../../app/shell/bestie-context";
+import { useBestieConversation } from "../../app/shell/bestie-context";
 import type { RegisteredPage } from "../../features/pages/service";
 
 // jsdom has no virtualized layout. Keep the real rows, thread reader and React
@@ -109,7 +105,6 @@ const disposals: (() => void)[] = [];
 afterEach(() => {
   cleanup();
   for (const dispose of disposals.splice(0)) dispose();
-  bestieFocusRequests.clear();
   localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -751,6 +746,7 @@ async function threadHistoryFixture({ resolves = false } = {}) {
       target: entry.target,
       signal: attempt.signal,
       ...(attempt.focus ? { focus: attempt.focus } : {}),
+      ...(attempt.traversal ? { traversal: true } : {}),
       position: () => undefined,
       savePosition() {},
       passThrough: () => () => {},
@@ -761,14 +757,17 @@ async function threadHistoryFixture({ resolves = false } = {}) {
     };
     return request;
   };
-  const view = render(
-    f.element({ renderedNavigator: navigator, navigation: pageNavigation() }),
-    { reactStrictMode: true },
+  // The shell's main content, where an open leaves focus.
+  const page = () => (
+    <main id="main-content" tabIndex={-1}>
+      {f.element({
+        renderedNavigator: navigator,
+        navigation: pageNavigation(),
+      })}
+    </main>
   );
-  const rerender = () =>
-    view.rerender(
-      f.element({ renderedNavigator: navigator, navigation: pageNavigation() }),
-    );
+  const view = render(page(), { reactStrictMode: true });
+  const rerender = () => view.rerender(page());
 
   return { ...f, navigator, bestie, previous, rerender, view, pageNavigation };
 }
@@ -830,6 +829,88 @@ it("restores Bestie threads with Back and Forward and retires every explicitly c
   act(() => navigator.forward());
   expect(navigator.snapshot().entry.target).toEqual(bestie);
 });
+
+it("opening the DM puts the cursor in its composer; history back to it leaves focus alone", async () => {
+  setThreadPlacementPreference("side");
+  const f = await threadHistoryFixture();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await waitFor(() => expect(composer).toHaveFocus());
+  await userEvent.click(
+    await screen.findByRole("button", { name: "View thread: 1 reply" }),
+  );
+  f.rerender();
+  expect(await screen.findByLabelText("Thread")).toBeVisible();
+  act(() => document.getElementById("main-content")?.focus());
+  act(() => f.navigator.back());
+  f.rerender();
+  expect(composer).not.toHaveFocus();
+});
+
+it("opening the DM again over a main thread tab returns to the conversation, keeping its tabs and draft", async () => {
+  setThreadPlacementPreference("main");
+  const f = await threadHistoryFixture();
+  const user = userEvent.setup();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Pollen",
+  });
+  await user.type(composer, "Main draft");
+  await user.click(
+    await screen.findByRole("button", { name: "View thread: 1 reply" }),
+  );
+  f.rerender();
+  expect(await screen.findByLabelText("Thread")).toBeVisible();
+  const conversation = screen.getByRole("tab", { name: "Pollen" });
+  expect(conversation).toHaveAttribute("aria-selected", "false");
+  // The row's click: the page opens, then the main content has focus.
+  act(() => {
+    void f.navigator.open(f.bestie);
+    document.getElementById("main-content")?.focus();
+  });
+  f.rerender();
+  expect(conversation).toHaveAttribute("aria-selected", "true");
+  expect(composer).toHaveFocus();
+  expect(composer).toHaveTextContent("Main draft");
+  await user.keyboard("!");
+  expect(composer).toHaveTextContent("Main draft!");
+  // The thread is still a tab.
+  expect(screen.getByRole("tab", { name: /Are you there\?/ })).toBeVisible();
+});
+
+it.each([
+  ["a dialog", "main"],
+  ["a control clicked meanwhile", "side"],
+] as const)(
+  "opening the DM again leaves the keyboard with %s",
+  async (owner, placement) => {
+    setThreadPlacementPreference(placement);
+    const f = await threadHistoryFixture();
+    const composer = await screen.findByRole("textbox", {
+      name: "Message Pollen",
+    });
+    await waitFor(() => expect(composer).toHaveFocus());
+    await userEvent.click(
+      await screen.findByRole("button", { name: "View thread: 1 reply" }),
+    );
+    f.rerender();
+    const holder = document.createElement(
+      owner === "a dialog" ? "dialog" : "div",
+    );
+    if (holder instanceof HTMLDialogElement) holder.setAttribute("open", "");
+    const inside = document.createElement("button");
+    holder.append(inside);
+    document.body.append(holder);
+    act(() => {
+      void f.navigator.open(f.bestie);
+      document.getElementById("main-content")?.focus();
+      inside.focus();
+    });
+    f.rerender();
+    expect(inside).toHaveFocus();
+    holder.remove();
+  },
+);
 
 it("reads a Bestie thread's address inline under Inline after the page settled its visit", async () => {
   const f = await threadHistoryFixture();
@@ -1275,119 +1356,4 @@ it("opens the DM an addition lands in, when Bestie's Members starts or finds ano
       channelId: fizzDM,
     }),
   );
-});
-
-/** The dock's ⌘D ⌘D request for the visit the navigator holds now. */
-function composerRequest(
-  f: Awaited<ReturnType<typeof threadHistoryFixture>>,
-  patch: Partial<BestieFocusRequest> = {},
-): BestieFocusRequest {
-  return {
-    attempt: f.navigator.snapshot().attempt,
-    session: f.session,
-    channelId: pollenDM,
-    inScope: () => true,
-    cancelled: () => false,
-    expires: performance.now() + 1000,
-    ...patch,
-  };
-}
-
-it("the dock's request puts the cursor in the conversation composer once", async () => {
-  const f = await threadHistoryFixture();
-  const composer = await screen.findByRole("textbox", {
-    name: "Message Pollen",
-  });
-  const outside = document.createElement("button");
-  document.body.append(outside);
-  outside.focus();
-  const request = composerRequest(f);
-  act(() => bestieFocusRequests.post(request));
-  await waitFor(() => expect(composer).toHaveFocus());
-  expect(bestieFocusRequests.snapshot()).toBeUndefined();
-  // Consumed: a re-render does not take focus again.
-  outside.focus();
-  f.rerender();
-  expect(outside).toHaveFocus();
-  outside.remove();
-});
-
-it("the dock's request still applies after the open replaced its attempt token", async () => {
-  const f = await threadHistoryFixture();
-  const composer = await screen.findByRole("textbox", {
-    name: "Message Pollen",
-  });
-  const outside = document.createElement("button");
-  document.body.append(outside);
-  outside.focus();
-  // Resolving an address keeps the open's id and signal in a new object.
-  const token = Object.freeze({ ...f.navigator.snapshot().attempt });
-  act(() => bestieFocusRequests.post(composerRequest(f, { attempt: token })));
-  await waitFor(() => expect(composer).toHaveFocus());
-  expect(bestieFocusRequests.snapshot()).toBeUndefined();
-  outside.remove();
-});
-
-it("the dock's request selects the conversation over an open thread, which stays open", async () => {
-  setThreadPlacementPreference("side");
-  const f = await threadHistoryFixture();
-  await userEvent.click(
-    await screen.findByRole("button", { name: "View thread: 1 reply" }),
-  );
-  f.rerender();
-  const reply = await screen.findByRole("textbox", {
-    name: "Reply to thread",
-  });
-  reply.focus();
-  act(() => bestieFocusRequests.post(composerRequest(f)));
-  const composer = screen.getByRole("textbox", { name: "Message Pollen" });
-  await waitFor(() => expect(composer).toHaveFocus());
-  expect(
-    screen.getByRole("tab", { name: /Are you there\?/ }),
-  ).toBeInTheDocument();
-});
-
-it.each([
-  [
-    "another attempt",
-    (f: Awaited<ReturnType<typeof threadHistoryFixture>>) => ({
-      attempt: {
-        ...f.navigator.snapshot().attempt,
-        id: "another-attempt",
-        signal: new AbortController().signal,
-      },
-    }),
-  ],
-  ["a cancelled press", () => ({ cancelled: () => true })],
-  ["another community", () => ({ inScope: () => false })],
-  ["another DM", () => ({ channelId: "other-dm" })],
-  ["an expired request", () => ({ expires: performance.now() - 1 })],
-])(
-  "the dock's request for %s leaves focus alone and is dropped",
-  async (_, patch) => {
-    const f = await threadHistoryFixture();
-    await screen.findByRole("textbox", { name: "Message Pollen" });
-    const outside = document.createElement("button");
-    document.body.append(outside);
-    outside.focus();
-    act(() => bestieFocusRequests.post(composerRequest(f, patch(f))));
-    expect(outside).toHaveFocus();
-    expect(bestieFocusRequests.snapshot()).toBeUndefined();
-    outside.remove();
-  },
-);
-
-it("the dock's request is refused behind a dialog", async () => {
-  const f = await threadHistoryFixture();
-  await screen.findByRole("textbox", { name: "Message Pollen" });
-  const dialog = document.createElement("div");
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", "true");
-  const inside = document.createElement("button");
-  dialog.append(inside);
-  document.body.append(dialog);
-  inside.focus();
-  act(() => bestieFocusRequests.post(composerRequest(f)));
-  expect(inside).toHaveFocus();
-  dialog.remove();
 });

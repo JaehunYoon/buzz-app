@@ -232,7 +232,7 @@ export class ShortcutsService extends Service implements Shortcuts {
     return value;
   }
   /** Every dispatcher action in Settings order: host by order, then contributions. */
-  bindingRows(): BindingRow[] {
+  private bindingRows(): BindingRow[] {
     return [
       ...[...this.hostBindings.values()]
         .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1))

@@ -51,10 +51,7 @@ import {
   type OpenLayer,
 } from "../../features/messages/view-layer";
 import { MessageManagementStatus } from "../../features/messages/MessageManagement";
-import {
-  sameOpen,
-  type Navigation,
-} from "../../features/navigation/controller";
+import type { Navigation } from "../../features/navigation/controller";
 import type { PageNavigation } from "../../features/navigation/service";
 import { targetKey } from "../../features/navigation/targets";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
@@ -87,15 +84,6 @@ import {
   bestieInlineTarget,
 } from "./routes";
 import { FirstAgentWelcome, useFirstAgentWelcome } from "./FirstAgentWelcome";
-import {
-  bestieFocusRequests,
-  type BestieFocusRequest,
-} from "../../app/shell/bestie-context";
-import type { ComposerFocusRequest } from "../../features/messages/MessageComposer";
-import { activeModal } from "../../shared/design-system/overlayLayer";
-
-const nextFocus = (value: number | ComposerFocusRequest) =>
-  (typeof value === "number" ? value : value.seq) + 1;
 import styles from "./PinnedBestie.module.css";
 
 /** Bestie owns its pinned destination; Messages owns conversation tabs and readers. */
@@ -139,9 +127,7 @@ export function BestieConversation({
     setMembersOpen(true);
   };
   const [sent, setSent] = useState<string>();
-  const [composerFocus, focusComposer] = useState<
-    number | ComposerFocusRequest
-  >(0);
+  const [composerFocus, focusComposer] = useState(0);
   // The open layer (details) belongs to this visit and is not addressed: a
   // new visit closes it.
   const [layer, setLayer] = useState<OpenLayer>();
@@ -364,12 +350,52 @@ export function BestieConversation({
         !opener.closest('[inert], [aria-hidden="true"]')
       )
         opener.focus({ preventScroll: true });
-      else focusComposer((value) => nextFocus(value));
+      else focusComposer((value) => value + 1);
     },
     onCloseTabs: (tabs, entries) => dismissContent(tabs, entries, "main"),
   });
   const { readingOnly } = useComposerWrites(session, channel.id, false);
   const composes = composesIn(channel, readingOnly);
+  // Opening the DM itself, as from its row, starts in its conversation ready
+  // to type. History, a thread or detail address, an open that keeps focus
+  // where it is, or a pinned Bestie keeps its own place.
+  const opensConversation =
+    !!navigation &&
+    !navigation.traversal &&
+    (navigation.focus ?? navigator.snapshot().attempt.focus) !== "preserve" &&
+    !addressed;
+  // Opening it again while it shows, even over a thread or panel tab, returns
+  // to the conversation. Its tabs and drafts stay.
+  const seenAttempt = useRef(navigator.snapshot().attempt.id);
+  useLayoutEffect(() => {
+    const { attempt } = navigator.snapshot();
+    if (seenAttempt.current === attempt.id) return;
+    seenAttempt.current = attempt.id;
+    if (
+      !opensConversation ||
+      attempt.entry.id !== navigation?.entryId ||
+      !ownsCurrentVisit()
+    )
+      return;
+    // Only an open that left focus where it lands takes it: a dialog, a
+    // later click or an embedded view keeps its own keyboard.
+    const focused = document.activeElement;
+    if (
+      focused &&
+      focused !== document.body &&
+      focused.id !== "main-content" &&
+      focused !== main.current
+    )
+      return;
+    state.selectMain(undefined);
+    focusComposer((value) => value + 1);
+  }, [
+    navigation,
+    navigator,
+    opensConversation,
+    ownsCurrentVisit,
+    state.selectMain,
+  ]);
   const appliedVisit = useRef<string>(undefined);
   useLayoutEffect(() => {
     if (!navigation) return;
@@ -614,54 +640,6 @@ export function BestieConversation({
     window.addEventListener("buzz:close-all-tabs", close);
     return () => window.removeEventListener("buzz:close-all-tabs", close);
   });
-  // Go to Plugins' ⌘D ⌘D puts the cursor in this conversation's composer, only for
-  // the exact open it made and while nothing has moved since the press.
-  const focusRequest = useSyncExternalStore(
-    bestieFocusRequests.subscribe,
-    bestieFocusRequests.snapshot,
-  );
-  const handedOff = useRef<BestieFocusRequest>(undefined);
-  useLayoutEffect(() => {
-    const request = focusRequest;
-    if (!request || handedOff.current === request) return;
-    // Another Bestie surface (the pinned one) leaves the request to its page.
-    // The open's current attempt names the visit, even after it resolved
-    // its address.
-    const opened = navigator.snapshot().attempt;
-    if (
-      sameOpen(opened, request.attempt) &&
-      navigation?.entryId !== opened.entry.id
-    )
-      return;
-    const valid = () => {
-      const workspace = main.current;
-      return (
-        bestieFocusRequests.snapshot() === request &&
-        sameOpen(navigator.snapshot().attempt, request.attempt) &&
-        !request.attempt.signal.aborted &&
-        ownsCurrentVisit() &&
-        request.inScope() &&
-        request.session === session &&
-        request.channelId === channel.id &&
-        !request.cancelled() &&
-        performance.now() < request.expires &&
-        !!workspace?.isConnected &&
-        !workspace.closest('[hidden], [inert], [aria-hidden="true"]') &&
-        !activeModal(document)
-      );
-    };
-    if (!valid()) {
-      bestieFocusRequests.clear(request);
-      return;
-    }
-    handedOff.current = request;
-    state.selectMain(undefined);
-    focusComposer((value) => ({
-      seq: nextFocus(value),
-      valid,
-      done: () => bestieFocusRequests.clear(request),
-    }));
-  });
   // Close All can remove both the focused content and its context menu.
   // Keep surviving controls focused; otherwise return to the main conversation.
   useLayoutEffect(() => {
@@ -837,6 +815,7 @@ export function BestieConversation({
                                   shown={
                                     secondary.selectedMain === "conversation"
                                   }
+                                  autoFocus={opensConversation}
                                   focusRequest={composerFocus}
                                   onSend={setSent}
                                 />

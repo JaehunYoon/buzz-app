@@ -47,10 +47,7 @@ import type { Appearance } from "../../shared/theme/service";
 import { PageSearch, type SearchServices } from "./PageSearch";
 import { FindInPage } from "./FindInPage";
 import { BestieNavigationProvider } from "./BestieNavigation";
-import type {
-  NavigationOpenOptions,
-  OpenResult,
-} from "../../features/navigation/controller";
+import type { NavigationOpenOptions } from "../../features/navigation/controller";
 import { PanelFrame } from "../../features/panels/PanelFrame";
 import { useRelayConnection } from "../../features/relay/react";
 import { macTitleBarDragHandlers } from "./title-bar";
@@ -115,11 +112,8 @@ function AppShellContent({
   navigationAttempt: string;
   onSelect: (
     key: string,
-    options?: Pick<NavigationOpenOptions, "focus" | "onAttempt"> & {
-      section?: string;
-    },
-    // biome-ignore lint/suspicious/noConfusingVoidType: Selectors that ignore the open result stay valid.
-  ) => Promise<OpenResult> | void;
+    options?: Pick<NavigationOpenOptions, "focus"> & { section?: string },
+  ) => void;
   tone: string;
   workspace?: boolean;
   /** Centered modal frame below window chrome. */
@@ -309,9 +303,7 @@ function AppShellContent({
   const pluginKeys = usePluginKeys({
     shortcuts: searchServices?.shortcuts,
     communities,
-    navigation: searchServices?.navigation,
     pages: sidebarPages,
-    onSelect,
     // A hidden sidebar or closed drawer is shown first, as Open New menu does.
     reveal: hasNavigation && sidebar ? revealSidebar : undefined,
   });

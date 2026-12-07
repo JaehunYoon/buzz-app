@@ -5,21 +5,10 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Communities } from "../../features/communities/service";
-import type {
-  NavigationOpenOptions,
-  NavigationSnapshot,
-  OpenAttempt,
-  OpenResult,
-} from "../../features/navigation/controller";
 import type { RegisteredPage } from "../../features/pages/service";
-import type { RelaySession } from "../../features/relay/session";
 import { createShortcutBindings } from "../../features/shortcuts/preferences";
 import { ShortcutsService } from "../../features/shortcuts/service";
-import {
-  BESTIE_PAGE,
-  BestieConversationContext,
-  bestieFocusRequests,
-} from "./bestie-context";
+import { BESTIE_PAGE, BestieConversationContext } from "./bestie-context";
 import { PageNavigation } from "./PageNavigation";
 import {
   PLUGIN_KEYS_HINT,
@@ -57,38 +46,10 @@ const many = (count: number) =>
     page(`example.app${index}/app`, `App ${index + 1}`),
   );
 
-let attempts = 0;
-const attemptFor = (key: string): OpenAttempt => {
-  attempts += 1;
-  return {
-    id: `attempt-${attempts}`,
-    entry: {
-      id: `entry-${attempts}`,
-      target: { version: 1, kind: "page", pluginId: key, pageId: key },
-    } as OpenAttempt["entry"],
-    signal: new AbortController().signal,
-  };
-};
-const deferred = <T,>() => {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
-
-type Open = {
-  key: string;
-  options: Pick<NavigationOpenOptions, "focus" | "onAttempt"> | undefined;
-  attempt: OpenAttempt;
-  settle(result: OpenResult): Promise<void>;
-};
-
 function setup({
   pages = [BESTIE, REMINDERS, WORKFLOWS],
   desktop = true,
   platform = "Linux x86_64",
-  conversation,
   hidden = false,
   collapsed = false,
   extra,
@@ -96,7 +57,6 @@ function setup({
   pages?: readonly RegisteredPage[];
   desktop?: boolean;
   platform?: string;
-  conversation?: { session: RelaySession; channelId: string };
   /** The sidebar starts hidden; ⌘D shows it. */
   hidden?: boolean;
   /** The Plugins card starts collapsed; ⌘D expands it. */
@@ -119,31 +79,8 @@ function setup({
     snapshot: () => ({ ...client }),
     relay: { subscribe: () => () => {}, snapshot: () => relay },
   } as unknown as Communities;
-  let current = attemptFor("start");
-  const navigation = {
-    snapshot: () => ({ attempt: current }) as NavigationSnapshot,
-  };
-  const opens: Open[] = [];
-  const onSelect = vi.fn(
-    (
-      key: string,
-      options?: Pick<NavigationOpenOptions, "focus" | "onAttempt">,
-    ) => {
-      const attempt = attemptFor(key);
-      current = attempt;
-      const result = deferred<OpenResult>();
-      options?.onAttempt?.({ attempt, result: result.promise });
-      opens.push({
-        key,
-        options,
-        attempt,
-        settle: async (settled) => {
-          await act(async () => result.resolve(settled));
-        },
-      });
-      return result.promise;
-    },
-  );
+  // The shell opens the page; the row then puts focus in the main content.
+  const onSelect = vi.fn((_key: string) => {});
   const reveal = vi.fn(() => {
     setShown(true);
     return () => setShown(false);
@@ -157,9 +94,7 @@ function setup({
     const pluginKeys = usePluginKeys({
       shortcuts,
       communities,
-      navigation,
       pages,
-      onSelect,
       reveal,
       desktop,
       platform,
@@ -203,25 +138,18 @@ function setup({
             </nav>
           </div>
         </div>
-        <main id="main-content" tabIndex={-1}>
-          <textarea aria-label="Bestie composer" />
-        </main>
+        <main id="main-content" tabIndex={-1} />
         {extra}
       </>
     );
   }
-  const { unmount } = render(
-    <BestieConversationContext value={conversation}>
-      <Harness />
-    </BestieConversationContext>,
-  );
+  const { unmount } = render(<Harness />);
   const row = (name: string) => screen.getByRole("button", { name });
   const draft = screen.getByRole("textbox", { name: "Draft" });
   return {
     shortcuts,
     bindings,
     client,
-    opens,
     onSelect,
     reveal,
     allPlugins,
@@ -229,10 +157,6 @@ function setup({
     draft,
     unmount,
     main: () => document.getElementById("main-content"),
-    composer: () => screen.getByRole("textbox", { name: "Bestie composer" }),
-    supersede: () => {
-      current = attemptFor("elsewhere");
-    },
   };
 }
 
@@ -293,7 +217,6 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup();
   for (const ctx of contexts.splice(0)) await ctx.fiber.dispose();
-  bestieFocusRequests.clear();
   localStorage.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -351,10 +274,7 @@ it("a digit opens the nth row, matched by its physical key", () => {
   const event = press("#", { code: "Digit2" });
   expect(event.defaultPrevented).toBe(true);
   expect(onSelect).toHaveBeenCalledOnce();
-  expect(onSelect).toHaveBeenCalledWith(REMINDERS.key, {
-    focus: "content",
-    onAttempt: expect.any(Function),
-  });
+  expect(onSelect).toHaveBeenCalledWith(REMINDERS.key);
   expect(numbers()).toEqual([]);
 });
 
@@ -365,14 +285,60 @@ it("Return and a second ⌘D open the focused row once", () => {
   press("ArrowDown");
   press("Enter", { code: "Enter" });
   expect(onSelect).toHaveBeenCalledOnce();
-  expect(onSelect).toHaveBeenCalledWith(REMINDERS.key, expect.anything());
+  expect(onSelect).toHaveBeenCalledWith(REMINDERS.key);
   onSelect.mockClear();
   draft.focus();
   ctrlD();
   act(() => row("Workflows").focus());
   ctrlD();
   expect(onSelect).toHaveBeenCalledOnce();
-  expect(onSelect).toHaveBeenCalledWith(WORKFLOWS.key, expect.anything());
+  expect(onSelect).toHaveBeenCalledWith(WORKFLOWS.key);
+});
+
+it.each([
+  ["⌘D", () => ctrlD()],
+  ["Return", () => press("Enter", { code: "Enter" })],
+  ["Space", () => press(" ", { code: "Space" })],
+  ["its digit", () => press("1")],
+])(
+  "%s opens the row as its click does, once, with focus in the page",
+  (_, open) => {
+    const { draft, onSelect, main } = setup();
+    draft.focus();
+    ctrlD();
+    open();
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(onSelect).toHaveBeenCalledWith(BESTIE_PAGE);
+    expect(main()).toHaveFocus();
+    expect(numbers()).toEqual([]);
+  },
+);
+
+it("the first key or blur right after ⌘D already belongs to the keys", () => {
+  const { draft, onSelect, main } = setup();
+  draft.focus();
+  // Both arrive before React commits the press.
+  act(() => {
+    ctrlD();
+    press("Enter", { code: "Enter" });
+  });
+  expect(onSelect).toHaveBeenCalledOnce();
+  expect(main()).toHaveFocus();
+
+  draft.focus();
+  act(() => {
+    ctrlD();
+    press("Escape", { code: "Escape" });
+  });
+  expect(draft).toHaveFocus();
+
+  act(() => {
+    ctrlD();
+    window.dispatchEvent(new Event("blur"));
+  });
+  expect(numbers()).toEqual([]);
+  // The rows' own keys are back.
+  expect(press("1").defaultPrevented).toBe(false);
 });
 
 it("a second ⌘D on All plugins does what Return does there", () => {
@@ -388,13 +354,9 @@ it("a second ⌘D on All plugins does what Return does there", () => {
 });
 
 it("outside the keys a row's Return is its own", () => {
-  const { row, onSelect } = setup();
+  const { row } = setup();
   act(() => row("Reminders").focus());
   expect(press("Enter", { code: "Enter" }).defaultPrevented).toBe(false);
-  expect(onSelect).not.toHaveBeenCalledWith(
-    expect.anything(),
-    expect.objectContaining({ focus: "content" }),
-  );
 });
 
 it("Escape returns focus to where it was, or to the main content when that is gone", () => {
@@ -514,12 +476,24 @@ it("keypad digits open the nth row with Num Lock on; with it off the keypad stil
   expect(onSelect).not.toHaveBeenCalled();
   expect(row("Reminders")).toHaveFocus();
   expect(press("3", { code: "Numpad3" }).defaultPrevented).toBe(true);
-  expect(onSelect).toHaveBeenCalledWith(WORKFLOWS.key, expect.anything());
+  expect(onSelect).toHaveBeenCalledWith(WORKFLOWS.key);
 });
 
 it("Tab, a click, focus leaving the list or the window losing focus ends the keys quietly", () => {
   const { row, draft } = setup();
   draft.focus();
+  ctrlD();
+  // Tab and Shift+Tab move on as usual, even to another row.
+  expect(press("Tab", { code: "Tab" }).defaultPrevented).toBe(false);
+  expect(numbers()).toEqual([]);
+  ctrlD();
+  expect(press("Tab", { code: "Tab", shiftKey: true }).defaultPrevented).toBe(
+    false,
+  );
+  expect(numbers()).toEqual([]);
+  expect(press("2").defaultPrevented).toBe(false);
+
+  act(() => draft.focus());
   ctrlD();
   act(() => draft.focus());
   expect(numbers()).toEqual([]);
@@ -541,187 +515,6 @@ it("Tab, a click, focus leaving the list or the window losing focus ends the key
   expect(numbers()).toEqual([]);
 });
 
-it("a page that doesn't take focus gets the main content focused after it opens", async () => {
-  const { draft, opens, main } = setup();
-  draft.focus();
-  ctrlD();
-  press("2");
-  // Pending: the row keeps focus.
-  expect(document.activeElement?.closest("[data-page-key]")).not.toBeNull();
-  await opens[0]?.settle({ status: "opened" });
-  expect(main()).toHaveFocus();
-});
-
-it("a page that focused its own control keeps it", async () => {
-  const { draft, opens, main } = setup();
-  draft.focus();
-  ctrlD();
-  press("2");
-  const own = document.createElement("button");
-  main()?.append(own);
-  act(() => own.focus());
-  await opens[0]?.settle({ status: "opened" });
-  expect(own).toHaveFocus();
-});
-
-it("a slow page still gets the main content once it opens", async () => {
-  vi.useFakeTimers();
-  const { draft, opens, main } = setup();
-  draft.focus();
-  ctrlD();
-  press("2");
-  act(() => vi.advanceTimersByTime(5000));
-  await opens[0]?.settle({ status: "opened" });
-  expect(main()).toHaveFocus();
-});
-
-it("a click during the open cancels the fallback", async () => {
-  const { draft, opens, main } = setup();
-  draft.focus();
-  ctrlD();
-  press("2");
-  act(() => {
-    window.dispatchEvent(new PointerEvent("pointerdown"));
-  });
-  await opens[0]?.settle({ status: "opened" });
-  expect(main()).not.toHaveFocus();
-});
-
-it.each([
-  ["failed", { status: "failed", reason: "unavailable" }, false],
-  ["cancelled", { status: "cancelled" }, false],
-  ["superseded", { status: "opened" }, true],
-] as const)(
-  "a %s open runs no fallback and leaves focus alone",
-  async (_, result, supersede) => {
-    const env = setup();
-    env.draft.focus();
-    ctrlD();
-    press("2");
-    const focused = document.activeElement;
-    if (supersede) env.supersede();
-    await env.opens[0]?.settle(result as OpenResult);
-    expect(focused).toHaveFocus();
-  },
-);
-
-it("with a Bestie DM, Bestie opens preserving focus and posts the composer request for its own attempt", async () => {
-  const session = {} as RelaySession;
-  const env = setup({ conversation: { session, channelId: "dm" } });
-  for (const open of [
-    () => ctrlD(),
-    () => press("Enter", { code: "Enter" }),
-    () => press("1"),
-  ]) {
-    env.onSelect.mockClear();
-    env.draft.focus();
-    ctrlD();
-    open();
-    expect(env.onSelect).toHaveBeenCalledOnce();
-    expect(env.onSelect).toHaveBeenCalledWith(BESTIE_PAGE, {
-      focus: "preserve",
-      onAttempt: expect.any(Function),
-    });
-  }
-  const last = env.opens.at(-1);
-  await last?.settle({ status: "opened" });
-  expect(bestieFocusRequests.snapshot()).toMatchObject({
-    attempt: last?.attempt,
-    session,
-    channelId: "dm",
-  });
-});
-
-it("a composer that takes the handoff keeps focus", async () => {
-  const env = setup({
-    conversation: { session: {} as RelaySession, channelId: "dm" },
-  });
-  env.draft.focus();
-  ctrlD();
-  ctrlD();
-  await env.opens[0]?.settle({ status: "opened" });
-  const request = bestieFocusRequests.snapshot();
-  act(() => env.composer().focus());
-  act(() => bestieFocusRequests.clear(request));
-  expect(env.composer()).toHaveFocus();
-});
-
-it("the shell moving focus from a closing drawer to the main content keeps the Bestie handoff", async () => {
-  const env = setup({
-    conversation: { session: {} as RelaySession, channelId: "dm" },
-  });
-  env.draft.focus();
-  ctrlD();
-  ctrlD();
-  act(() => env.main()?.focus());
-  await env.opens[0]?.settle({ status: "opened" });
-  const request = bestieFocusRequests.snapshot();
-  expect(request?.cancelled()).toBe(false);
-  act(() => env.composer().focus());
-  act(() => bestieFocusRequests.clear(request));
-  expect(env.composer()).toHaveFocus();
-});
-
-it("a Bestie handoff that ends without the composer focuses the main content", async () => {
-  const env = setup({
-    conversation: { session: {} as RelaySession, channelId: "dm" },
-  });
-  env.draft.focus();
-  ctrlD();
-  ctrlD();
-  await env.opens[0]?.settle({ status: "opened" });
-  expect(env.row("Bestie")).toHaveFocus();
-  // Bestie dropped the request: its editor wasn't mounted, or a check failed.
-  act(() => bestieFocusRequests.clear());
-  expect(env.main()).toHaveFocus();
-});
-
-it("a Bestie handoff that expires still puts focus in the main content", async () => {
-  vi.useFakeTimers();
-  const env = setup({
-    conversation: { session: {} as RelaySession, channelId: "dm" },
-  });
-  env.draft.focus();
-  ctrlD();
-  ctrlD();
-  await env.opens[0]?.settle({ status: "opened" });
-  expect(bestieFocusRequests.snapshot()).toBeDefined();
-  await act(async () => vi.advanceTimersByTime(5000));
-  expect(bestieFocusRequests.snapshot()).toBeUndefined();
-  expect(env.main()).toHaveFocus();
-});
-
-it("a click after a Bestie press cancels the composer and the fallback", async () => {
-  const env = setup({
-    conversation: { session: {} as RelaySession, channelId: "dm" },
-  });
-  env.draft.focus();
-  ctrlD();
-  ctrlD();
-  await env.opens[0]?.settle({ status: "opened" });
-  const request = bestieFocusRequests.snapshot();
-  act(() => {
-    window.dispatchEvent(new PointerEvent("pointerdown"));
-  });
-  expect(request?.cancelled()).toBe(true);
-  act(() => bestieFocusRequests.clear(request));
-  expect(env.main()).not.toHaveFocus();
-});
-
-it("without a Bestie DM, Bestie opens like any page and the main content takes focus", async () => {
-  const { draft, opens, onSelect, main } = setup();
-  draft.focus();
-  ctrlD();
-  ctrlD();
-  expect(onSelect).toHaveBeenCalledWith(BESTIE_PAGE, {
-    focus: "content",
-    onAttempt: expect.any(Function),
-  });
-  await opens[0]?.settle({ status: "opened" });
-  expect(bestieFocusRequests.snapshot()).toBeUndefined();
-  expect(main()).toHaveFocus();
-});
-
 const frames = async (count: number) => {
   for (let index = 0; index < count; index += 1)
     await act(
@@ -737,6 +530,20 @@ it("a hidden sidebar is shown, its Bestie row focused, and Escape hides it again
   await frames(2);
   expect(row("Bestie")).toHaveFocus();
   expect(numbers()).toHaveLength(3);
+  press("Escape", { code: "Escape" });
+  expect(screen.getByTestId("sidebar")).not.toBeVisible();
+  expect(draft).toHaveFocus();
+});
+
+it("a second ⌘D while a hidden sidebar shows joins the first: Escape hides it and goes back", async () => {
+  const { row, draft, reveal, onSelect } = setup({ hidden: true });
+  draft.focus();
+  ctrlD();
+  ctrlD();
+  await frames(2);
+  expect(reveal).toHaveBeenCalledOnce();
+  expect(row("Bestie")).toHaveFocus();
+  expect(onSelect).not.toHaveBeenCalled();
   press("Escape", { code: "Escape" });
   expect(screen.getByTestId("sidebar")).not.toBeVisible();
   expect(draft).toHaveFocus();
@@ -893,146 +700,24 @@ it("off Apple, a terminal keeps Ctrl+D", () => {
   expect(field).toHaveFocus();
 });
 
-/**
- * Window and document listeners added since the call and not removed, and any
- * removed again after they were already gone.
- */
-const watchListeners = () => {
-  const live = new Set<string>();
-  const added = new Set<string>();
-  const again: string[] = [];
-  const ids = new Map<unknown, number>();
-  const id = (listener: unknown) => {
-    if (!ids.has(listener)) ids.set(listener, ids.size);
-    return ids.get(listener);
-  };
-  const capture = (options: unknown) =>
-    typeof options === "boolean"
-      ? options
-      : !!(options as { capture?: boolean })?.capture;
-  for (const target of [window, document]) {
-    const name = target === window ? "window" : "document";
-    const add = target.addEventListener.bind(target);
-    const remove = target.removeEventListener.bind(target);
-    vi.spyOn(target, "addEventListener").mockImplementation(
-      (type, listener, options) => {
-        const key = `${name} ${type} ${id(listener)} ${capture(options)}`;
-        live.add(key);
-        added.add(key);
-        add(type, listener, options);
-      },
-    );
-    vi.spyOn(target, "removeEventListener").mockImplementation(
-      (type, listener, options) => {
-        const key = `${name} ${type} ${id(listener)} ${capture(options)}`;
-        if (added.has(key) && !live.has(key)) again.push(key);
-        live.delete(key);
-        remove(type, listener, options);
-      },
-    );
-  }
-  return Object.assign(() => [...live], { again: () => [...again] });
-};
-
-/** Lookups in the document from here on. */
-const watchLookups = () => {
-  const lookups = [
-    vi.spyOn(document, "querySelector"),
-    vi.spyOn(document, "querySelectorAll"),
-    vi.spyOn(document, "getElementById"),
-  ];
-  return () => lookups.reduce((count, spy) => count + spy.mock.calls.length, 0);
-};
-
-it("a press waiting on its open lets go when the shell unmounts, and focus stays where the new view leaves it", async () => {
-  vi.useFakeTimers();
-  const env = setup();
+it("a press still showing the list lets go when the shell unmounts: the next view keeps its keys", async () => {
+  const env = setup({ hidden: true, collapsed: true });
   env.draft.focus();
   ctrlD();
-  const leaked = watchListeners();
-  press("2");
-  expect(leaked()).not.toEqual([]);
   env.unmount();
-  expect(leaked()).toEqual([]);
-  // The new view puts focus nowhere in particular.
-  render(<main id="main-content" tabIndex={-1} />);
-  const lookups = watchLookups();
-  await env.opens[0]?.settle({ status: "opened" });
-  await act(async () => vi.advanceTimersByTime(5000));
-  expect(document.body).toHaveFocus();
-  expect(lookups()).toBe(0);
-});
-
-it("a press waiting for a collapsed card lets go when the shell unmounts and shows nothing after", async () => {
-  const env = setup({ collapsed: true });
-  env.draft.focus();
-  const leaked = watchListeners();
-  ctrlD();
-  expect(leaked()).not.toEqual([]);
-  env.unmount();
-  expect(leaked()).toEqual([]);
-  const lookups = watchLookups();
+  // The next view has a Plugins list of its own and leaves focus alone.
+  render(
+    <nav aria-label="Pages" className="shell-pages">
+      <button
+        type="button"
+        className="navigation-item"
+        data-page-key={BESTIE_PAGE}
+      >
+        Bestie
+      </button>
+    </nav>,
+  );
   await frames(4);
-  expect(lookups()).toBe(0);
-  expect(env.reveal).not.toHaveBeenCalled();
-  expect(env.onSelect).not.toHaveBeenCalled();
-});
-
-it("a Bestie request already posted goes with the shell, with its timer and abort listener", async () => {
-  vi.useFakeTimers();
-  const env = setup({
-    conversation: { session: {} as RelaySession, channelId: "dm" },
-  });
-  env.draft.focus();
-  ctrlD();
-  // Timers the press and its request don't own.
-  const before = vi.getTimerCount();
-  ctrlD();
-  const open = env.opens.at(-1);
-  const removed = vi.spyOn(
-    open?.attempt.signal as AbortSignal,
-    "removeEventListener",
-  );
-  await open?.settle({ status: "opened" });
-  expect(bestieFocusRequests.snapshot()?.attempt).toBe(open?.attempt);
-  env.unmount();
-  expect(bestieFocusRequests.snapshot()).toBeUndefined();
-  expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
-  expect(vi.getTimerCount()).toBe(before);
-});
-
-it("an open that settles without an attempt lets go of its press when the press runs out", async () => {
-  vi.useFakeTimers();
-  const env = setup();
-  env.draft.focus();
-  ctrlD();
-  env.onSelect.mockImplementationOnce(() =>
-    Promise.resolve({ status: "cancelled" } as const),
-  );
-  const leaked = watchListeners();
-  press("2");
-  expect(env.onSelect).toHaveBeenCalledOnce();
-  await act(async () => vi.advanceTimersByTime(5000));
-  expect(leaked()).toEqual([]);
-  env.unmount();
-  // Nothing was left to retire: no listener is removed a second time.
-  expect(leaked.again()).toEqual([]);
-});
-
-it("a press that ran out before the shell unmounted leaves the document alone when its open settles", async () => {
-  vi.useFakeTimers();
-  const env = setup();
-  env.draft.focus();
-  ctrlD();
-  const leaked = watchListeners();
-  press("2");
-  await act(async () => vi.advanceTimersByTime(5000));
-  expect(leaked()).toEqual([]);
-  env.unmount();
-  render(<main id="main-content" tabIndex={-1} />);
-  const lookups = watchLookups();
-  await env.opens[0]?.settle({ status: "opened" });
-  expect(lookups()).toBe(0);
-  expect(leaked.again()).toEqual([]);
   expect(document.body).toHaveFocus();
+  expect(press("Escape", { code: "Escape" }).defaultPrevented).toBe(false);
 });
