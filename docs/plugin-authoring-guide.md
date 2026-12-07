@@ -130,6 +130,17 @@ if (typeof ctx.notifications?.dockBadge === "function") {
 
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
+On supported desktop hosts, `ctx.agents.createPublicPostReader?.(id)` gives a
+plugin an operation descriptor and a reader. Register that descriptor as an
+agent tool's `operation`, then pass the tool call's proof and exact arguments to
+`reader.read(proof, args)`. The arguments are `{ relay, channel }`, a secure
+relay origin and an exact channel UUID. The host asks the owner to allow the
+read once and lets them revoke it while it runs. The same agent must already
+be connected to both communities on this desktop. The reader returns
+`{ link, createdAt }` with a community-qualified Buzz link and Unix seconds,
+or `null` for a public channel with no posts. Any unavailable or refused
+destination fails the call.
+
 In a Solo region, check `ctx.soloNavigation.independentWorkspaces === true`
 before registering a source without `composeWorkspaces: true` when you want
 native `ui.Workspace` controls and `openWorkspace` selection routing while

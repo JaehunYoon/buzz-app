@@ -204,6 +204,7 @@ export type AgentsNative = {
   ): Promise<RelayEvent>;
   /** Reads the membership's community as the agent: one to eight filters. */
   query(member: Membership, filters: readonly object[]): Promise<RelayEvent[]>;
+  latestPublicPost?(member: Membership, channel: string): Promise<unknown>;
   artifactSummaries?(
     member: Membership,
     filter: ArtifactSummaryFilter,
@@ -340,6 +341,8 @@ export const nativeAgents = (): AgentsNative | undefined =>
             await invoke("app_agent_query", { pubkey, relay, filters }),
             verifyAgentRead,
           ),
+        latestPublicPost: ({ pubkey, relay }, channel) =>
+          invoke("app_agent_latest_public_post", { pubkey, relay, channel }),
         artifactSummaries: async ({ pubkey, relay }, filter) =>
           parseArtifactSummaries(
             await invoke("app_agent_query", {

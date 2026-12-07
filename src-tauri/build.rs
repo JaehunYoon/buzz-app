@@ -296,6 +296,7 @@ fn main() {
             "app_agent_publish",
             "app_agent_publish_profile",
             "app_agent_query",
+            "app_agent_latest_public_post",
             "app_agent_search_profiles",
             "app_agent_upload",
             "app_agent_media",
