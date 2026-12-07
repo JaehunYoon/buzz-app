@@ -195,6 +195,18 @@ it.each([
   );
 });
 
+it("shows no error for valid settings on Windows", () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  try {
+    mount();
+    for (const name of ["Command", "Workspace"])
+      expect(screen.getByRole("textbox", { name })).not.toBeInvalid();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
 it("keeps a failed confirmation in the dialog, where it can be retried", async () => {
   const { saves } = mount(undefined, start, 1);
   await userEvent.click(

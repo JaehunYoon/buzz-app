@@ -72,7 +72,7 @@ const rowLabel = ({ name }: Row, index: number) =>
 /** The launch fields whose problems wait until the owner leaves them. */
 type Part = "command" | "args" | "env" | "workspace";
 /** A launch with nothing wrong, to check one field at a time against. */
-const SOUND = { command: "harness", args: [], env: {}, workspace: "/" };
+const SOUND = { command: "harness", args: [], env: {}, workspace: "~/" };
 /** `value`'s problems in its `part` alone. */
 const problemsIn = (value: Config, part: Part) =>
   problems({ ...value, ...SOUND, [part]: value[part] });
