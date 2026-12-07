@@ -22,7 +22,13 @@ const channel = "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d";
 const NOW = 10_000;
 
 /** An agent's attention over one in-memory record, as the service builds it. */
-function agent(options: { classifier?: boolean; enabled?: boolean } = {}) {
+function agent(
+  options: {
+    classifier?: boolean;
+    enabled?: boolean;
+    spend?: AgentAttention["spend"];
+  } = {},
+) {
   let record: AgentRecord = {
     pubkey: "a".repeat(64),
     attention: {},
@@ -40,6 +46,7 @@ function agent(options: { classifier?: boolean; enabled?: boolean } = {}) {
       record = await checkedWrite(record, slug, value, write, now());
       return show(record, slug, now());
     },
+    ...(options.spend && { spend: options.spend }),
   };
   let id = 0;
   // The attention tools need nothing else of the client.
@@ -576,6 +583,60 @@ describe("the attention tools", () => {
     expect(await ids({ status: "disabled" })).toEqual(["quiet"]);
     expect(await ids({ type: "timer" })).toEqual([]);
     expect(await ids({ search: "Ask" })).toEqual(["asks"]);
+  });
+
+  it("reports each watch's last week, and an Interest's watches together", async () => {
+    const { call } = agent({
+      spend: async () => ({
+        since: 1,
+        watches: {
+          "watch/asks": { wakes: 40, cost_usd: 1.5, cost_turns: 3 },
+          "watch/daily": { wakes: 2, cost_usd: 0.25, cost_turns: 2 },
+          "watch/elsewhere": { wakes: 7 },
+        },
+        note: "Some cost is unknown.",
+      }),
+    });
+    for (const id of ["triage", "other"])
+      await call("interest_set", {
+        id,
+        instructions: "T.",
+        expected_state: ABSENT,
+      });
+    await call("watch_add", { ...asks, expected_state: ABSENT });
+    await call("watch_add", { ...asks, id: "quiet", expected_state: ABSENT });
+    await call("watch_add", {
+      id: "daily",
+      interest: "triage",
+      type: "timer",
+      prompt: "Check.",
+      interval_secs: 3600,
+      expected_state: ABSENT,
+    });
+    await call("watch_add", {
+      ...asks,
+      id: "elsewhere",
+      interest: "other",
+      expected_state: ABSENT,
+    });
+    expect(await call("watch_show", { id: "asks" })).toMatchObject({
+      last_7_days: { wakes: 40, cost_usd: 1.5, cost_turns: 3 },
+      last_7_days_note: "Some cost is unknown.",
+    });
+    const list = await call("watch_list", { interest: "triage" });
+    expect(
+      list.watches.map((w: { id: string; last_7_days: unknown }) => [
+        w.id,
+        w.last_7_days,
+      ]),
+    ).toEqual([
+      ["asks", { wakes: 40, cost_usd: 1.5, cost_turns: 3 }],
+      ["daily", { wakes: 2, cost_usd: 0.25, cost_turns: 2 }],
+      ["quiet", { wakes: 0 }],
+    ]);
+    expect(await call("interest_show", { id: "triage" })).toMatchObject({
+      last_7_days: { wakes: 42, cost_usd: 1.75, cost_turns: 5 },
+    });
   });
 
   it("refuses every call once the owner turns attention off", async () => {

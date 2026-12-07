@@ -31,6 +31,12 @@ import {
 import type { JsonValue } from "../navigation/targets";
 import { removeSessionPrompts } from "./session-prompts";
 import { removeStandaloneSessions } from "./standalone-sessions";
+import {
+  type AttentionSpend,
+  attentionSpend,
+  attentionWakes,
+  removeAttentionWakes,
+} from "./attention-spend";
 import { appClient, readFile } from "../../buzz-mcp/app-client";
 import { respond } from "../../buzz-mcp/rpc";
 import { respondExternal } from "../../buzz-mcp/external";
@@ -952,6 +958,10 @@ export type AgentAttention = Readonly<{
     /** Rechecked when the queued mutation is applied, including after token calculation. */
     check?: () => void,
   ): Promise<Shown>;
+  /** What each watch spent over the last week on this device: its wakes, and
+   * the cost of those it ran on its own when Usage kept which watch ran
+   * them. Rejects only when the run ends. */
+  spend?(): Promise<AttentionSpend>;
 }>;
 export type { ClassifierOutcome } from "./classifier";
 export type {
@@ -3269,6 +3279,16 @@ export class AgentsService extends Service implements Agents {
         return true;
       },
       agent: (key) => this.agent(key),
+      spend: (key, signal) => {
+        const agent = this.agent(key);
+        return attentionSpend(
+          this.storage,
+          key,
+          agent,
+          agent && this.types().find((type) => type.key === agent.type),
+          signal,
+        );
+      },
       savedAttention: (key) => this.records[key]?.attention ?? EMPTY,
       member: (agent, event) => this.member(agent, event),
       reads: (agent, event) => this.reads(agent, event),
@@ -3981,6 +4001,7 @@ export class AgentsService extends Service implements Agents {
       remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
       woke: (key, object, events) => {
         const at = Math.floor(Date.now() / 1000);
+        void attentionWakes(this.storage, key).add(object.slug);
         this.history(
           key,
           object,
@@ -9363,6 +9384,7 @@ export class AgentsService extends Service implements Agents {
         await removeRecord(this.storage, key);
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
+      await removeAttentionWakes(this.storage, key);
     }
     const { [key]: _, ...others } = this.records;
     this.records = next ? { ...others, [key]: next } : others;

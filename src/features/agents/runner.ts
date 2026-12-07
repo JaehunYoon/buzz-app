@@ -36,6 +36,7 @@ import type {
   TurnPlace,
   Agents,
 } from "./service";
+import type { AttentionSpend } from "./attention-spend";
 import type { RoutedPick, TurnPick } from "./model-routes";
 import type {
   LocalAgentActivity,
@@ -860,6 +861,8 @@ export type RunnerHost = {
     object: AttentionObject,
     events?: readonly RelayEvent[],
   ): void;
+  /** What each of the agent's watches spent over the last week. */
+  spend?(key: AgentKey, signal: AbortSignal): Promise<AttentionSpend>;
   /** A run of the agent ended, with everything it handed to `workingUntil`. */
   finished(key: AgentKey): void;
   /** A harness's title for the conversation a mention started; may name a Solo chat. */
@@ -4880,6 +4883,13 @@ export class AgentRunners {
         interests: (search?: string) => interestIds(record(), search),
         watches: (filter: WatchFilter = {}) =>
           watchSummaries(record(), filter, seconds()),
+        ...(this.host.spend && {
+          spend: () =>
+            (this.host.spend as NonNullable<RunnerHost["spend"]>)(
+              key,
+              lifetime,
+            ),
+        }),
         write: async (
           slug: string,
           value: AttentionValue | null,

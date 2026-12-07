@@ -15,11 +15,18 @@ import type {
   ShownObject,
   WriteOptions,
 } from "../features/agents/attention-objects";
+import type {
+  AttentionSpend,
+  WatchSpend,
+} from "../features/agents/attention-spend";
 import type { AgentAttention } from "../features/agents/service";
 import { WEEKDAYS } from "../features/agents/calendar";
 import { type BuzzToolName, TOOL_TITLES } from "./tool-titles";
 import type { Tool } from "./tools";
 
+/** What `last_7_days` means, for each tool that reports it. */
+const SPEND =
+  "last_7_days, from local midnight six days ago: wakes is how many times the watch woke you on this device. cost_usd is the estimated cost of the cost_turns of them it ran on its own, without a delivery channel; a delivered wake's cost is in its conversation's and is not counted. A note says why cost is missing.";
 const str = { type: "string" } as const;
 const int = { type: "integer" } as const;
 const bool = { type: "boolean" } as const;
@@ -186,7 +193,12 @@ export const ATTENTION_TOOLS: readonly Tool[] = [
     },
     ["id", "instructions", "expected_state"],
   ),
-  tool("interest_show", "One Interest and its expected_state.", { id }, ["id"]),
+  tool(
+    "interest_show",
+    `One Interest and its expected_state, and its watches' last_7_days together. ${SPEND}`,
+    { id },
+    ["id"],
+  ),
   tool("interest_list", "Interest ids.", { search: str }),
   tool(
     "interest_remove",
@@ -285,19 +297,30 @@ ${WRITES}`,
   ),
   tool(
     "watch_show",
-    "One watch and its expected_state; for a timer, its used occurrences, next_due and status. An addressed watch also reports held or blocked delivery when destination membership is unconfirmed or absent.",
+    `One watch and its expected_state; for a timer, its used occurrences, next_due and status. An addressed watch also reports held or blocked delivery when destination membership is unconfirmed or absent. ${SPEND}`,
     { id, interest: scope },
     ["id"],
   ),
-  tool("watch_list", "Watch summaries. status spent finds spent timers.", {
-    interest: str,
-    type: { type: "string", enum: ["event", "timer", "source"] },
-    status: {
-      type: "string",
-      enum: ["enabled", "disabled", "armed", "inactive", "spent", "completed"],
+  tool(
+    "watch_list",
+    `Watch summaries, each with its last_7_days. status spent finds spent timers. ${SPEND}`,
+    {
+      interest: str,
+      type: { type: "string", enum: ["event", "timer", "source"] },
+      status: {
+        type: "string",
+        enum: [
+          "enabled",
+          "disabled",
+          "armed",
+          "inactive",
+          "spent",
+          "completed",
+        ],
+      },
+      search: { ...str, description: "Case-sensitive, in ids and names." },
     },
-    search: { ...str, description: "Case-sensitive, in ids and names." },
-  }),
+  ),
 ];
 
 type Args = Readonly<Record<string, unknown>>;
@@ -348,6 +371,8 @@ async function run(
       ...note(object),
     };
   };
+  /** The last week's spend, when this agent's attention reports it. */
+  const spent = () => attention.spend?.();
   const scoped = text(args.interest);
   const watch = (key: string) => `watch/${required(args, key)}`;
   const options = () => ({
@@ -395,8 +420,19 @@ async function run(
         { expected: required(args, "expected_state") },
       );
     }
-    case "interest_show":
-      return attention.show(`interest/${required(args, "id")}`);
+    case "interest_show": {
+      const interest = required(args, "id");
+      const result = await attention.show(`interest/${interest}`);
+      const spend = result.object && (await spent());
+      if (!spend) return result;
+      return {
+        ...result,
+        last_7_days: together(
+          attention.watches({ interest }).map(({ id }) => spendOf(spend, id)),
+        ),
+        ...noted(spend),
+      };
+    }
     case "interest_list":
       return { interests: attention.interests(text(args.search)) };
     case "interest_remove":
@@ -511,34 +547,77 @@ async function run(
     }
     case "watch_remove":
       return attention.write(watch("id"), null, options());
-    case "watch_show":
-      return shown(attention.show(watch("id"), scoped));
+    case "watch_show": {
+      const result = await shown(attention.show(watch("id"), scoped));
+      const spend = result.object && (await spent());
+      return spend
+        ? {
+            ...result,
+            last_7_days: spendOf(spend, String(args.id)),
+            ...noted(spend),
+          }
+        : result;
+    }
     case "watch_list": {
       const search = text(args.search);
+      const list = attention
+        .watches({
+          ...(scoped ? { interest: scoped } : {}),
+          ...(args.type === "event" ||
+          args.type === "timer" ||
+          args.type === "source"
+            ? { type: args.type }
+            : {}),
+          ...(typeof args.status === "string"
+            ? { status: args.status as never }
+            : {}),
+          ...(search ? { search } : {}),
+        })
+        .map((summary) =>
+          summary.classified && classifier === "unavailable"
+            ? { ...summary, classifier: "unavailable" }
+            : summary,
+        );
+      const spend = list.length ? await spent() : undefined;
       return {
-        watches: attention
-          .watches({
-            ...(scoped ? { interest: scoped } : {}),
-            ...(args.type === "event" ||
-            args.type === "timer" ||
-            args.type === "source"
-              ? { type: args.type }
-              : {}),
-            ...(typeof args.status === "string"
-              ? { status: args.status as never }
-              : {}),
-            ...(search ? { search } : {}),
-          })
-          .map((summary) =>
-            summary.classified && classifier === "unavailable"
-              ? { ...summary, classifier: "unavailable" }
-              : summary,
-          ),
+        watches: spend
+          ? list.map((summary) => ({
+              ...summary,
+              last_7_days: spendOf(spend, summary.id),
+            }))
+          : list,
+        ...(spend ? noted(spend) : {}),
       };
     }
     default:
       throw new Error(`No tool ${name}`);
   }
+}
+
+/** Watch `id`'s spend: no wakes when it has none recorded. */
+const spendOf = (spend: AttentionSpend, id: string): WatchSpend =>
+  spend.watches[`watch/${id}`] ?? { wakes: 0 };
+const noted = (spend: AttentionSpend) =>
+  spend.note ? { last_7_days_note: spend.note } : {};
+const cents = (usd: number) => Math.round(usd * 100) / 100;
+/** Several watches' spend added up, as an Interest's. */
+function together(spends: readonly WatchSpend[]): WatchSpend {
+  let wakes = 0;
+  let usd: number | undefined;
+  let turns: number | undefined;
+  let partial = false;
+  for (const spend of spends) {
+    wakes += spend.wakes;
+    if (spend.cost_usd !== undefined) usd = (usd ?? 0) + spend.cost_usd;
+    if (spend.cost_turns !== undefined) turns = (turns ?? 0) + spend.cost_turns;
+    partial ||= spend.cost_partial === true;
+  }
+  return {
+    wakes,
+    ...(usd !== undefined ? { cost_usd: cents(usd) } : {}),
+    ...(turns !== undefined ? { cost_turns: turns } : {}),
+    ...(partial ? { cost_partial: true as const } : {}),
+  };
 }
 
 /** The stored value of a shown watch: without the fields a show adds. */
