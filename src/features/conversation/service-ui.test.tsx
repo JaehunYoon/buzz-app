@@ -315,7 +315,10 @@ it("seeks a plugin video with or without a request number", () => {
   expect(position()).toBe(12);
   expect(play).toHaveBeenCalledTimes(3);
 
-  const toggle = screen.getByRole("button", { name: "Video" });
+  const toggle = screen.getByRole("button", {
+    name: "Hide video",
+    exact: true,
+  });
   fireEvent.click(toggle);
   fireEvent.click(toggle);
   expect(position()).toBe(0);
@@ -325,7 +328,9 @@ it("seeks a plugin video with or without a request number", () => {
 it("keeps a plugin video hidden on remount until a new seek request", () => {
   const { message, play, position } = pluginVideo("plugin-hidden-seek");
   const view = render(message(12, 1));
-  fireEvent.click(screen.getByRole("button", { name: "Video" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Hide video", exact: true }),
+  );
   view.rerender(null);
   view.rerender(message(12, 2));
   expect(screen.getByRole("button", { name: "Video" })).toHaveAttribute(

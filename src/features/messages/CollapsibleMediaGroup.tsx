@@ -2,6 +2,8 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -38,6 +40,9 @@ export function CollapsibleMediaGroup({
   children: (allowSeek: boolean) => ReactNode;
 }) {
   const id = useId();
+  const group = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const disclosure = useRef<HTMLDivElement>(null);
   const subscribe = useCallback(
     (notify: () => void) => subscribeCollapsedMedia(scope, notify),
     [scope],
@@ -52,17 +57,66 @@ export function CollapsibleMediaGroup({
     if (openOnSeek) setMediaCollapsed(scope, groupKey, false);
     else if (mediaCollapsed(scope, groupKey)) seek.retiredGroups.add(groupKey);
   }, [scope, groupKey, seek, openOnSeek]);
+  useLayoutEffect(() => {
+    const container = group.current;
+    const images = list.current;
+    const overlay = disclosure.current;
+    if (collapsed || !container || !images || !overlay) return;
+    if (typeof ResizeObserver === "undefined") return;
+
+    // The first item can be smaller than an end-aligned group, and decoding
+    // can resize it after the row has been laid out.
+    let media: Element | null = null;
+    const place = () => {
+      const first = images.firstElementChild;
+      if (media !== first) {
+        if (media) resize.unobserve(media);
+        if (first) resize.observe(first);
+        media = first;
+      }
+      if (!media) return;
+      const frame = container.getBoundingClientRect();
+      const preview = media.getBoundingClientRect();
+      const rtl = getComputedStyle(container).direction === "rtl";
+      const start = rtl
+        ? frame.right - preview.right
+        : preview.left - frame.left;
+      const geometry = {
+        "--disclosure-media-start": `${start}px`,
+        "--disclosure-media-top": `${preview.top - frame.top}px`,
+        "--disclosure-media-width": `${preview.width}px`,
+      };
+      for (const [key, value] of Object.entries(geometry)) {
+        if (overlay.style.getPropertyValue(key) !== value)
+          overlay.style.setProperty(key, value);
+      }
+    };
+    const resize = new ResizeObserver(place);
+    const replacePreview = new MutationObserver(place);
+    resize.observe(container);
+    replacePreview.observe(images, { childList: true });
+    place();
+    return () => {
+      resize.disconnect();
+      replacePreview.disconnect();
+    };
+  }, [collapsed]);
   const groupLabel = label === "Image" ? "1 image" : label;
   const Caret = collapsed ? CaretRightIcon : CaretDownIcon;
   return (
-    <div className={styles.mediaGroup}>
-      <div className={styles.mediaDisclosure} data-copy-text="">
+    <div
+      ref={group}
+      className={styles.mediaGroup}
+      data-collapsed={collapsed || undefined}
+    >
+      <div
+        ref={disclosure}
+        className={styles.mediaDisclosure}
+        data-copy-text=""
+      >
         <Button
-          variant="ghost"
-          shape={collapsed ? "capsule" : "icon"}
-          size={collapsed ? "inline" : "sm"}
-          title={`${collapsed ? "Show" : "Hide"} ${label.toLowerCase()}`}
-          aria-label={label}
+          variant={collapsed ? "ghost" : "inverted"}
+          size="inline"
           data-highlight-expanded="false"
           aria-expanded={!collapsed}
           aria-controls={id}
@@ -72,11 +126,14 @@ export function CollapsibleMediaGroup({
           }}
         >
           <Caret size={14} aria-hidden="true" />
-          {collapsed && <span className="truncate">{label}</span>}
+          <span className="truncate">
+            {collapsed ? label : `Hide ${label.toLowerCase()}`}
+          </span>
         </Button>
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: Groups related media rather than form fields. */}
       <div
+        ref={list}
         id={id}
         role="group"
         aria-label={groupLabel}

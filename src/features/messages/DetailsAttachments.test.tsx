@@ -154,13 +154,18 @@ it("opens and plays a hidden row's video in the details reader without reopening
   );
   const view = render(tree(false));
   const timeline = screen.getByRole("region", { name: "Timeline" });
-  const toggle = within(timeline).getByRole("button", { name: "Video" });
+  const toggle = within(timeline).getByRole("button", {
+    name: "Hide video",
+    exact: true,
+  });
   fireEvent.click(toggle);
   expect(timeline.querySelector("video")).toBeNull();
 
   view.rerender(tree(true));
   const reader = screen.getByRole("region", { name: "Reader" });
-  expect(within(reader).queryByRole("button", { name: "Video" })).toBeNull();
+  expect(
+    within(reader).queryByRole("button", { name: /^(Hide video|Video)$/ }),
+  ).toBeNull();
   const player = reader.querySelector("video");
   if (!player) throw new Error("Missing reader video");
   fireEvent.click(within(reader).getByRole("button", { name: "Play video" }));

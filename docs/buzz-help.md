@@ -217,8 +217,9 @@ if that desktop app is up and running.
   draft** or **Load saved draft**.
   A new direct message keeps a draft for each set of recipients, listed in
   **Drafts & sent** until you send it. **New DM** starts an empty one.
-- **Message media.** Select the caret above images or videos to hide the group.
-  Select its label to show it again.
+- **Message media.** Point at a message or Tab to the control on its media. Select
+  **Hide** to collapse the group, and select the label to show it again. On a
+  touchscreen, the control is always visible.
 - **File downloads.** In the desktop app, a file card
   that downloads when chosen saves to Downloads once and then opens that copy;
   right-click it to **Show in Finder** (or **Show in folder**) or **Download

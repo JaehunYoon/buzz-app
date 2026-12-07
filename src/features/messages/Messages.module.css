@@ -757,6 +757,7 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
   margin-top: var(--space-2);
 }
 .mediaGroup {
+  position: relative;
   min-width: 0;
 }
 .mediaList {
@@ -771,6 +772,54 @@ html[data-keyboard-navigation] .authorLink:focus-visible {
   width: fit-content;
   max-width: 100%;
   user-select: none;
+}
+.mediaGroup:not([data-collapsed]) > .mediaDisclosure {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  inset-inline-start: calc(var(--disclosure-media-start, 0px) + var(--space-1));
+  inset-block-start: calc(var(--disclosure-media-top, 0px) + var(--space-1));
+  /* Keep the caret and its padding at any preview size. The full label is
+     still the button's accessible name when the rendered text elides. */
+  min-inline-size: var(--space-6);
+  max-inline-size: max(
+    var(--space-6),
+    calc(var(--disclosure-media-width, 100%) - 2 * var(--space-1))
+  );
+}
+.mediaDisclosure > button {
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .mediaGroup:not([data-collapsed])
+    > .mediaDisclosure
+    > button:not(:focus-visible) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* Reuse the floating action bar's pointer state. Rows without a toolbar
+     still support hover over their own painted content. */
+  :is(
+      [data-actions-hovered],
+      .message:not(
+        [data-actions-hover-tracked],
+        [data-actions-hover-tracked] *
+      ):is(
+        :has(
+          :is(
+              [data-message-action-anchor],
+              [data-message-attachments] > *
+            ):hover
+        ),
+        :where(html[data-message-density="compact"]) :hover
+      ):not(:has(:is([data-message-reactions], [data-media-timecode]):hover))
+    )
+    .mediaGroup:not([data-collapsed])
+    > .mediaDisclosure
+    > button {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .imageList {
   display: flex;
@@ -3439,7 +3488,8 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .messageAttachments .attachmentImage {
   margin-block: 0;
 }
-.messageAttachments > * {
+.messageAttachments > *,
+.mediaList > * {
   max-width: 100%;
   margin-block: 0;
 }
@@ -3676,19 +3726,14 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .message[data-viewer-message]
   > .messageBody
   > .messageContent
-  .messageAttachments:not([data-forwarded-attachments])
+  .messageAttachments
   > .mediaGroup
   > .mediaList {
   align-items: flex-end;
 }
 
-.message[data-viewer-message]
-  > .messageBody
-  > .messageContent
-  .messageAttachments:not([data-forwarded-attachments])
-  > .mediaGroup
-  > .mediaDisclosure {
-  margin-inline-start: auto;
+.messageAttachments[data-forwarded-attachments] > .mediaGroup[data-collapsed] {
+  align-self: flex-start;
 }
 
 .text pre {

@@ -207,6 +207,8 @@ export function useFloatingActionBar(
           ":is([data-media-timecode], [data-message-reactions]):hover",
         )) ||
       bar.matches(":hover");
+    row.setAttribute("data-actions-hover-tracked", "");
+    row.toggleAttribute("data-actions-hovered", hovered);
     // Read modality with focus on every update: pointer focus must not pin the
     // bar when hover leaves, including after keyboard-to-pointer transitions.
     const keyboardFocus = () =>
@@ -244,6 +246,7 @@ export function useFloatingActionBar(
         retain: hoverTarget,
         changed: (next) => {
           hovered = next;
+          row.toggleAttribute("data-actions-hovered", next);
           update();
         },
       },
@@ -277,6 +280,8 @@ export function useFloatingActionBar(
       stopHover();
       observer.disconnect();
       row.removeAttribute("data-actions-revealed");
+      row.removeAttribute("data-actions-hovered");
+      row.removeAttribute("data-actions-hover-tracked");
     };
   }, [floating, compact, open, rowRef, barRef]);
 

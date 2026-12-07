@@ -703,7 +703,9 @@ it("plays a fresh inline timecode when a thread reopens at its first request num
   fireEvent.loadedMetadata(video);
   expect(video.currentTime).toBe(0);
   expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
-  await user.click(screen.getByRole("button", { name: "Video" }));
+  await user.click(
+    screen.getByRole("button", { name: "Hide video", exact: true }),
+  );
   reopenThread();
   expect(await screen.findByRole("button", { name: "Video" })).toHaveAttribute(
     "aria-expanded",

@@ -1518,7 +1518,7 @@ it("copies a selection across media without its disclosure label", () => {
     media: (url) =>
       url === gif ? url : `/api/relay/media?url=${encodeURIComponent(url)}`,
   });
-  const copy = () => {
+  const copy = (format: Parameters<typeof serializeSelection>[1] = "text") => {
     const selection = document.getSelection();
     if (!selection) throw new Error("jsdom selection missing");
     const range = document.createRange();
@@ -1526,12 +1526,18 @@ it("copies a selection across media without its disclosure label", () => {
     range.setEndAfter(screen.getByText("1 KB"));
     selection.removeAllRanges();
     selection.addRange(range);
-    return serializeSelection(selection, "text");
+    return serializeSelection(selection, format);
   };
   try {
     expect(copy()).toBe(`Root\n${gif}\nnotes.txt`);
-    fireEvent.click(screen.getByRole("button", { name: "Image" }));
+    expect(copy("markdown")).not.toContain("Hide image");
+    expect(copy("html")).not.toContain("Hide image");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Hide image", exact: true }),
+    );
     expect(copy()).toBe("Root\nnotes.txt");
+    expect(copy("markdown")).not.toContain("Image");
+    expect(copy("html")).not.toContain("Image");
   } finally {
     view.unmount();
   }
@@ -2900,9 +2906,15 @@ it.each([1, 2, 3, 4, 5, 6, 10])(
     } else {
       expect(document.querySelector('[aria-label^="View all"]')).toBeNull();
     }
-    const text = new DOMParser().parseFromString(html, "text/html").body
-      .textContent;
-    expect(text).not.toContain(`${count} ${count === 1 ? "image" : "images"}`);
+    const label = count === 1 ? "Hide image" : `Hide ${count} images`;
+    const disclosures = [...document.querySelectorAll("button")].filter(
+      (button) => button.textContent === label,
+    );
+    expect(disclosures).toHaveLength(1);
+    disclosures[0]?.remove();
+    expect(document.body.textContent).not.toContain(
+      `${count} ${count === 1 ? "image" : "images"}`,
+    );
   },
 );
 
@@ -3014,10 +3026,19 @@ it("preserves interleaved file order and counts unavailable images but not unsaf
   );
   expect(html).toContain('role="group" aria-label="2 images"');
   expect(html).toContain('role="group" aria-label="1 image"');
-  const text = new DOMParser().parseFromString(html, "text/html").body
-    .textContent;
-  expect(text).not.toContain("2 images");
-  expect(text).not.toContain("1 image");
+  const document = new DOMParser().parseFromString(html, "text/html");
+  const disclosures = [...document.querySelectorAll("button")].filter(
+    (button) =>
+      button.textContent === "Hide 2 images" ||
+      button.textContent === "Hide image",
+  );
+  expect(disclosures.map((button) => button.textContent)).toEqual([
+    "Hide 2 images",
+    "Hide image",
+  ]);
+  for (const button of disclosures) button.remove();
+  expect(document.body.textContent).not.toContain("2 images");
+  expect(document.body.textContent).not.toContain("1 image");
   expect(html).toContain("Image unavailable");
   expect(html).not.toContain("javascript:");
   expect(html.indexOf('href="https://image.test/first.png"')).toBeLessThan(
@@ -6643,27 +6664,31 @@ it("keeps a media disclosure focused and restores its state when the row returns
     day: false,
     retry: undefined,
   };
-  const toggle = () => screen.getByRole("button", { name: "Image" });
+  const toggle = (name: string) =>
+    screen.getByRole("button", { name, exact: true });
   const image = () =>
     screen.queryByRole("link", { name: "Open image attachment" });
   try {
     const view = renderDom(<MessageRow {...props} />);
     const user = userEvent.setup();
-    toggle().focus();
+    toggle("Hide image").focus();
     await user.keyboard("{Enter}");
-    expect(toggle()).toHaveFocus();
-    expect(toggle()).toHaveTextContent("Image");
-    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+    expect(toggle("Image")).toHaveFocus();
+    expect(toggle("Image")).toHaveTextContent("Image");
+    expect(toggle("Image")).toHaveAttribute("aria-expanded", "false");
     expect(
-      document.getElementById(toggle().getAttribute("aria-controls") ?? ""),
+      document.getElementById(
+        toggle("Image").getAttribute("aria-controls") ?? "",
+      ),
     ).toBeEmptyDOMElement();
     expect(image()).toBeNull();
     view.unmount();
     renderDom(<MessageRow {...props} />);
-    expect(toggle()).toHaveAttribute("aria-expanded", "false");
-    toggle().focus();
+    expect(toggle("Image")).toHaveAttribute("aria-expanded", "false");
+    toggle("Image").focus();
     await user.keyboard(" ");
-    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    expect(toggle("Hide image")).toHaveAttribute("aria-expanded", "true");
+    expect(toggle("Hide image")).toHaveFocus();
     expect(image()).toBeVisible();
   } finally {
     cleanup();
@@ -6686,19 +6711,20 @@ it("a timecode opens only its video group and saves that choice", () => {
     day: false,
     retry: undefined,
   };
-  const toggle = (name: string) => screen.getByRole("button", { name });
+  const toggle = (name: string) =>
+    screen.getByRole("button", { name, exact: true });
   const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   try {
     const view = renderDom(<MessageRow {...props} />);
-    fireEvent.click(toggle("Image"));
-    fireEvent.click(toggle("Video"));
+    fireEvent.click(toggle("Hide image"));
+    fireEvent.click(toggle("Hide video"));
     view.rerender(
       <MessageRow
         {...props}
         mediaSeek={createMediaSeek(props.scope, props.row, 5, 1)}
       />,
     );
-    expect(toggle("Video")).toHaveAttribute("aria-expanded", "true");
+    expect(toggle("Hide video")).toHaveAttribute("aria-expanded", "true");
     expect(toggle("Image")).toHaveAttribute("aria-expanded", "false");
     const video = () => {
       const element = view.container.querySelector("video");
@@ -6709,7 +6735,7 @@ it("a timecode opens only its video group and saves that choice", () => {
     expect(video().currentTime).toBe(5);
     expect(play).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(toggle("Video"));
+    fireEvent.click(toggle("Hide video"));
     fireEvent.click(toggle("Video"));
     fireEvent.loadedMetadata(video());
     expect(video().paused).toBe(true);
@@ -6726,7 +6752,7 @@ it("a timecode opens only its video group and saves that choice", () => {
     expect(play).toHaveBeenCalledTimes(2);
     view.unmount();
     renderDom(<MessageRow {...props} />);
-    expect(toggle("Video")).toHaveAttribute("aria-expanded", "true");
+    expect(toggle("Hide video")).toHaveAttribute("aria-expanded", "true");
   } finally {
     play.mockRestore();
     cleanup();
@@ -6760,14 +6786,15 @@ it.each(["enclosing message", "row"] as const)(
       />
     );
     const first = seek(1);
-    const toggle = () => screen.getByRole("button", { name: "Video" });
+    const toggle = (name: string) =>
+      screen.getByRole("button", { name, exact: true });
     const fold = () =>
       fireEvent.click(screen.getByRole("button", { name: "Agent: Root" }));
     const foldAndUnmount = async () => {
       fold();
       await waitFor(() =>
         expect(
-          view.container.querySelector('button[aria-label="Video"]'),
+          screen.queryByRole("button", { name: /^(Hide video|Video)$/ }),
         ).toBeNull(),
       );
     };
@@ -6785,7 +6812,7 @@ it.each(["enclosing message", "row"] as const)(
     try {
       if (remount === "enclosing message") fold();
       playAtTimecode(1);
-      fireEvent.click(toggle());
+      fireEvent.click(toggle("Hide video"));
       if (remount === "enclosing message") {
         await foldAndUnmount();
         fold();
@@ -6793,13 +6820,13 @@ it.each(["enclosing message", "row"] as const)(
         view.rerender(null);
         view.rerender(first);
       }
-      expect(toggle()).toHaveAttribute("aria-expanded", "false");
+      expect(toggle("Video")).toHaveAttribute("aria-expanded", "false");
       expect(view.container.querySelector("video")).toBeNull();
       expect(play).toHaveBeenCalledTimes(1);
       view.rerender(seek(2));
       playAtTimecode(2);
       if (remount === "enclosing message") {
-        fireEvent.click(toggle());
+        fireEvent.click(toggle("Hide video"));
         await foldAndUnmount();
         view.rerender(seek(3));
         fold();
@@ -6867,7 +6894,10 @@ it.each(["unsupported URL", "renderer claim"] as const)(
     const view = renderDom(<MessageRow {...props} />);
     try {
       if (claimed) expect(screen.getByText("Plugin video card")).toBeVisible();
-      const toggle = screen.getByRole("button", { name: "Video" });
+      const toggle = screen.getByRole("button", {
+        name: "Hide video",
+        exact: true,
+      });
       fireEvent.click(toggle);
       expect(toggle).toHaveAttribute("aria-expanded", "false");
       expect(view.container.querySelector("video")).toBeNull();
@@ -6909,7 +6939,10 @@ it("seeks each shown video once and ignores old seeks when a group reopens", () 
   const view = renderDom(<MessageRow {...props} />);
   const players = () => [...view.container.querySelectorAll("video")];
   try {
-    const [first, , third] = screen.getAllByRole("button", { name: "Video" });
+    const [first, , third] = screen.getAllByRole("button", {
+      name: "Hide video",
+      exact: true,
+    });
     if (!first || !third) throw new Error("Expected three video disclosures");
     view.rerender(
       <MessageRow
