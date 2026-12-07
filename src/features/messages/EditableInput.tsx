@@ -2985,10 +2985,15 @@ export function EditableInput({
             // Without formatting, this app's own copies paste as their plain text.
             const clipboardHtml =
               event.clipboardData?.getData("text/html") ?? "";
-            const html =
-              markdownAsTyped() && clipboardHtml.includes("data-buzz-copy")
-                ? ""
-                : clipboardHtml;
+            const flattened =
+              markdownAsTyped() && clipboardHtml.includes("data-buzz-copy");
+            const html = flattened ? "" : clipboardHtml;
+            // A flattened timeline copy is visible text; its HTML still marks
+            // handles in code or quotes, which must not become recipients.
+            const mentionHtml =
+              flattened && clipboardHtml.includes('data-buzz-copy="timeline"')
+                ? clipboardHtml
+                : html;
             if (
               current.current.preservePlainTextLineBreaks &&
               !html &&
@@ -3144,8 +3149,8 @@ export function EditableInput({
               promoteRecipients(
                 start,
                 inserted,
-                !copy && html
-                  ? { html, plain: hasPlain ? plain : value }
+                !copy && mentionHtml
+                  ? { html: mentionHtml, plain: hasPlain ? plain : value }
                   : undefined,
               );
               return true;

@@ -5371,3 +5371,27 @@ describe("quoting timeline content", () => {
     expect(h.markdown()).toBe("keep");
   });
 });
+
+it("keeps handles a flattened timeline copy held in code or a quote literal", async () => {
+  try {
+    act(() => setMarkdownAsTypedPreference(true));
+    const h = mount("", { onPastedMentions: vi.fn() });
+    paste(h.input, "@alice", timelineHtml("<code>@alice</code>"));
+    expect(h.draft().pending).toBeUndefined();
+    paste(h.input, " @alice", timelineHtml(" <strong>@alice</strong>"));
+    expect(h.draft().pending).toHaveLength(1);
+    // A composer copy pastes Markdown source, where backticks already protect.
+    act(() => setMarkdownAsTypedPreference(false));
+    const source = mount();
+    await source.user.keyboard("`x` @bob");
+    act(() => source.input.setSelectionRange(0, source.input.value.length));
+    const copied = clipboard(source.input, "copy");
+    act(() => setMarkdownAsTypedPreference(true));
+    const target = mount("", { onPastedMentions: vi.fn() });
+    paste(target.input, copied.text ?? "", copied.html);
+    expect(target.draft().pending).toMatchObject([{ name: "bob" }]);
+  } finally {
+    act(() => setMarkdownAsTypedPreference(false));
+    localStorage.removeItem("buzz-message-markdown-as-typed.v1");
+  }
+});
