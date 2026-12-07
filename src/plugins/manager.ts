@@ -35,6 +35,12 @@ export type BundledPlugin = {
   enabledByDefault?: boolean;
 };
 
+/** What a plugin protects, and how to release it before the plugin goes. */
+export type RemovalProtection = {
+  protects(id: string): Promise<string[]>;
+  release(id: string): Promise<void>;
+};
+
 // One configuration observer drives activation, whether or not Settings is mounted.
 export function createPluginManager(
   ctx: Context,
@@ -287,8 +293,19 @@ export function createPluginManager(
       else void pending.then(finish, finish);
     }
   }
-  const change = (action: ManagementAction, id: string) =>
-    update(() => storage.changePlugin(action, id));
+  // Set by agents: what each plugin protects, released before it's deleted.
+  let protection: RemovalProtection | undefined;
+  const change = async (action: ManagementAction, id: string) => {
+    if (action === "remove" && protection && !busy && !closed)
+      try {
+        await protection.release(id);
+      } catch (reason) {
+        error = `Plugin not deleted: ${reason instanceof Error ? reason.message : String(reason)}`;
+        publish();
+        return false;
+      }
+    return update(() => storage.changePlugin(action, id));
+  };
   const requests = createPluginRequests({
     catalog: () =>
       configuration.status === "ready" ? configuration.catalog : undefined,
@@ -322,6 +339,16 @@ export function createPluginManager(
         true,
       ),
     change,
+    /** Names what plugin `id` protects, for its delete confirmation. */
+    protects: async (id: string) => (await protection?.protects(id)) ?? [],
+    /** Releases what a plugin protects before each delete; a failed release
+     * leaves the plugin installed. */
+    protectRemoval(guard: RemovalProtection) {
+      protection = guard;
+      return () => {
+        if (protection === guard) protection = undefined;
+      };
+    },
     requests,
     reload: (id: string) => update(() => storage.reloadPlugin(id), 120_000),
     retryPlugin: (id: string) => {

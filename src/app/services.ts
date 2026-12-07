@@ -212,6 +212,12 @@ export function createServices() {
     settings,
   );
   ctx.effect(() =>
+    plugins.protectRemoval({
+      protects: (id) => agents.protectedBy(id),
+      release: (id) => agents.releaseProtection(id),
+    }),
+  );
+  ctx.effect(() =>
     localAgents.bind({
       snapshot: agents.local,
       subscribe: agents.subscribe,

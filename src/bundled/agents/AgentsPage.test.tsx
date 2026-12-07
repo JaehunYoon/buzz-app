@@ -543,6 +543,8 @@ function setup(
     execution: async () => undefined,
     harness: {} as Agents["harness"],
     subscribeSteps: () => () => {},
+    protectedBy: async () => [],
+    releaseProtection: async () => {},
     isReady: () => true,
     whenReady: async () => {},
     switchable: () => false,

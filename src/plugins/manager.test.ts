@@ -242,6 +242,38 @@ it("bounds startup reads, permits recovery, and ignores the late read", async ()
   await vi.advanceTimersByTimeAsync(0);
   expect(plugins.snapshot().configuration).toEqual(ready());
 });
+it("deletes a plugin only once what it protects has been released", async () => {
+  const { plugins, installation } = harness();
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(plugins.protects("example")).resolves.toEqual([]);
+  const release = vi.fn(async (_id: string): Promise<void> => {
+    throw new Error("Quit the other copy of Buzz");
+  });
+  const stop = plugins.protectRemoval({
+    protects: async () => ["Worker"],
+    release,
+  });
+  await expect(plugins.protects("example")).resolves.toEqual(["Worker"]);
+  await expect(plugins.change("remove", "example")).resolves.toBe(false);
+  expect(release).toHaveBeenCalledWith("example");
+  expect(plugins.snapshot().error).toBe(
+    "Plugin not deleted: Quit the other copy of Buzz",
+  );
+  expect(installation.changePlugin).not.toHaveBeenCalled();
+  // Other changes never release.
+  await plugins.change("disable", "example");
+  expect(release).toHaveBeenCalledTimes(1);
+  release.mockResolvedValueOnce(undefined);
+  await expect(plugins.change("remove", "example")).resolves.toBe(true);
+  expect(installation.changePlugin).toHaveBeenLastCalledWith(
+    "remove",
+    "example",
+  );
+  stop();
+  await plugins.change("remove", "example");
+  expect(release).toHaveBeenCalledTimes(2);
+});
+
 it("prevents overlapping edits and exposes their failure without dropping configuration", async () => {
   const change = vi.fn(async () => {
     throw new Error("Write failed");
