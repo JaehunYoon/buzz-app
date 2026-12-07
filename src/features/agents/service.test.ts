@@ -753,6 +753,114 @@ describe("the disabled Attention runner prototype", () => {
     ).toBe(true);
   });
 
+  it("uses normal message permissions for a standalone timer with explicit destinations", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const deniedChannel = "private";
+    const completedHistories: number[] = [];
+    const calls = [
+      { id: "read", name: "read", arguments: { channel } },
+      {
+        id: "send",
+        name: "send",
+        arguments: { channel, text: "Standalone report", audience: "everyone" },
+      },
+      {
+        id: "denied-read",
+        name: "read",
+        arguments: { channel: deniedChannel },
+      },
+      {
+        id: "denied-send",
+        name: "send",
+        arguments: {
+          channel: deniedChannel,
+          text: "Denied report",
+          audience: "everyone",
+        },
+      },
+    ];
+    const f = await setup({
+      attentionPrototypeRoute:
+        () =>
+        async ({ tools, instructions, history }) => {
+          completedHistories.push(history.length);
+          expect(tools.map(({ name }) => name).sort()).toEqual([
+            "read",
+            "send",
+          ]);
+          expect(instructions).toContain(`Read and report in ${channel}.`);
+          if (history.length === calls.length) {
+            expect(history.map(({ result }) => result.ok)).toEqual([
+              true,
+              true,
+              false,
+              false,
+            ]);
+            for (const { result } of history.slice(2))
+              expect(result).toMatchObject({ error: "Private channel denied" });
+          }
+          return calls[history.length];
+        },
+    });
+    const publish = f.native.publish.getMockImplementation();
+    if (!publish) throw new Error("Missing custody publication fixture");
+    f.native.publish.mockImplementation(async (member, event) => {
+      expect(member.pubkey).toBe(bot);
+      if (
+        event.tags?.some(
+          ([key, value]) => key === "h" && value === deniedChannel,
+        )
+      )
+        throw new Error("Private channel denied");
+      return publish(member, event);
+    });
+    f.native.query.mockImplementation(async (member, filters) => {
+      expect(member.pubkey).toBe(bot);
+      if (
+        filters.some(
+          (filter) =>
+            "#h" in filter &&
+            Array.isArray(filter["#h"]) &&
+            filter["#h"].includes(deniedChannel),
+        )
+      )
+        throw new Error("Private channel denied");
+      return [];
+    });
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    const { channel: _destination, ...timer } = prototypeTimer(1000);
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "interest/default": prototypeInterest,
+        "watch/timer": { ...timer, prompt: `Read and report in ${channel}.` },
+      },
+    });
+    expect(f.service.find(bot)?.attention["watch/timer"]).toBeDefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attention["watch/timer"]).toBeUndefined(),
+    );
+    expect(completedHistories).toEqual([0, 1, 2, 3, 4]);
+    const publications = await Promise.allSettled(
+      f.native.publish.mock.results.map(({ value }) => value),
+    );
+    expect(
+      publications.flatMap((result) =>
+        result.status === "fulfilled" && result.value.kind === 9
+          ? [result.value]
+          : [],
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        pubkey: bot,
+        content: "Standalone report",
+        tags: expect.arrayContaining([["h", channel]]),
+      }),
+    ]);
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
   it("invalidates a pending send after editing and restoring a saved Interest", async () => {
     vi.useFakeTimers({ now: 1_000_000 });
     const entered = runnerGate();
