@@ -3060,7 +3060,7 @@ export function serve({
     /** A one-off turn in a conversation of its own, with no default
      * destination for its tools. Nothing watches it: it has no other
      * requests, and no Activity. */
-    async once({ agent, gatewayTurn, ...turn }) {
+    async once({ agent, gatewayTurn, refresh, ...turn }) {
       let opened;
       let conversation;
       let bound;
@@ -3080,8 +3080,18 @@ export function serve({
         throw new PreflightRefusal(error);
       }
       opened.conversations.add(conversation.id);
+      const prompt = refresh
+        ? () => call("prompt", { agent, request: turn.request })
+        : undefined;
       try {
-        return await submit(opened, conversation, turn, false);
+        const submitted = await submit(
+          opened,
+          conversation,
+          turn,
+          false,
+          prompt,
+        );
+        if (submitted) return submitted;
       } catch (error) {
         if (bound)
           await unbind(opened, conversation.id, turn.request).catch(
@@ -3089,6 +3099,8 @@ export function serve({
           );
         throw error;
       }
+      if (bound) await unbind(opened, conversation.id, turn.request, true);
+      return false;
     },
     /** The requests of runs Pi has not finished, with where each one's tools
      * default to when the agent has a place for its conversation; a one-off

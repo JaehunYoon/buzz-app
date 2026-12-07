@@ -3489,6 +3489,46 @@ it("leaves no receipt for a standalone community turn Pi withdrew", async () => 
 });
 
 it.each([false, true])(
+  "submits a standalone timer only while it is current after Pi setup (%s)",
+  async (cancelled) => {
+    let current = true;
+    const submitted: string[] = [];
+    const f = setup({
+      once: async (params, process) => {
+        current = !cancelled;
+        const refreshed = params.refresh
+          ? ((
+              await process.tool(
+                { agent: self, request: params.request },
+                "prompt",
+              )
+            ).result as { text: string } | undefined)
+          : { text: String(params.text) };
+        if (!refreshed) return false;
+        submitted.push(refreshed.text);
+        return { submission: 1, conversation: CONVERSATION };
+      },
+      wait: () => ({ status: "done", answer: 1, text: "Done" }),
+    });
+    const received = vi.fn();
+    await f.runtime.runOnce({
+      delivery: {
+        agent: f.agent,
+        config: DEFAULT_CONFIG,
+        current: () => current,
+        dispatching: async () => true,
+        received,
+      },
+      key: "timer/check",
+      signal: new AbortController().signal,
+      prompt: async () => "Check",
+    } as unknown as StandaloneTurn);
+    expect(submitted).toEqual(cancelled ? [] : ["Check"]);
+    expect(received).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+  },
+);
+
+it.each([false, true])(
   "records an addressed Pi preflight refusal only before any uncertain submission (%s)",
   async (lostResponse) => {
     let attempts = 0;

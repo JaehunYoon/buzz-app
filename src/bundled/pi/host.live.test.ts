@@ -542,6 +542,14 @@ out.place = await pi.rpc("place", { agent, key: "chan/root" });
 // A turn Pi could not start leaves what the conversation was shown.
 out.unstarted = await pi.rpc("deliver", { ...turn("F", "eighth"), at: 200, model: "nope" }).catch((error) => error.message);
 out.unstartedPlace = await pi.rpc("place", { agent, key: "chan/root" });
+const beforeCancelledOnce = faux.state.callCount;
+faux.setResponses([fauxAssistantMessage("Unexpected reminder")]);
+const cancelledOnce = await pi.rpc("once", {
+  ...turn("CANCELLED_ONCE", "do not submit"),
+  refresh: true,
+});
+if (cancelledOnce) await pi.rpc("wait", { agent, submission: cancelledOnce.submission });
+out.cancelledOnce = { result: cancelledOnce, calls: faux.state.callCount - beforeCancelledOnce };
 const beforeRefusal = faux.state.callCount;
 out.standaloneRefusal = await pi.rpc("once", { ...turn("NO_MODEL", "do not submit"), model: "nope" }).catch((error) => ({ code: error.code, message: error.message }));
 out.standaloneRefusal.calls = faux.state.callCount - beforeRefusal;
@@ -1247,6 +1255,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.place).toEqual({ seen: 100 });
     expect(out.unstarted).toMatch(/Pi has no model nope/);
     expect(out.unstartedPlace).toEqual({ seen: 100 });
+    expect(out.cancelledOnce).toEqual({ result: false, calls: 0 });
     expect(out.standaloneRefusal).toEqual({
       code: "preflight",
       message: "Pi has no model nope from faux",

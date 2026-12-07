@@ -1296,8 +1296,9 @@ export class PiRuntime {
       signal.throwIfAborted();
       entry.handle = agent;
       entry.team = team ?? "";
-      const text = await prompt();
-      if (text === undefined) return { ok: true };
+      const refresh = !community && !!delivery.dispatching;
+      const text = refresh ? undefined : await prompt();
+      if (!refresh && text === undefined) return { ok: true };
       const turn = await this.turnOf(
         entry,
         agent.key,
@@ -1321,6 +1322,22 @@ export class PiRuntime {
             release = resolve;
           }),
         });
+      else if (refresh)
+        entry.receipts.set(request, {
+          key,
+          scope: key,
+          prompt: async () => {
+            if (signal.aborted || delivery.current?.() === false) return;
+            const text = await prompt();
+            if (
+              text === undefined ||
+              signal.aborted ||
+              delivery.current?.() === false
+            )
+              return;
+            return { text, steer: text };
+          },
+        });
       const submitted = await this.pi.request<Delivered | false>(
         community ? "deliver" : "once",
         {
@@ -1331,6 +1348,7 @@ export class PiRuntime {
                 .join("\n\n")
             : text,
           request,
+          ...(refresh ? { refresh: true } : {}),
           ...(this.seam
             ? { gatewayTurn: this.seam.turnContext(delivery) }
             : {}),
@@ -1396,7 +1414,7 @@ export class PiRuntime {
       release?.();
       if (request) {
         entry.standalone.delete(request);
-        if (community) this.forget(entry, request);
+        if (entry.receipts.has(request)) this.forget(entry, request);
       }
     }
   }
