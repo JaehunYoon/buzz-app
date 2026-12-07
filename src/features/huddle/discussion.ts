@@ -114,9 +114,15 @@ export function createHuddleDiscussion(
       const metadata = channel();
       if (!routeMatches(metadata)) destination = conversationFor(metadata);
       verifiedParent = metadata?.parentChannelId;
-      resolved = true;
       if (destination && destination.channelId !== parent)
         throw new Error("Invalid Huddle conversation");
+      if (destination && !session.channels.get?.(parent)) {
+        await session.channels.resolve?.([parent], {
+          signal: controller.signal,
+        });
+        if (disposed || attempt !== loading) return;
+      }
+      resolved = true;
       if (!available()) {
         resolved = false;
         throw new Error("Huddle identity unavailable");
@@ -178,8 +184,8 @@ export function createHuddleDiscussion(
       (!destination ||
         (!!parentChannel &&
           !parentChannel.cached &&
-          !!session.viewer &&
-          !!parentChannel.members?.includes(session.viewer))) &&
+          !parentChannel.pending &&
+          !!session.viewer)) &&
       ((c.huddle === true && c.parentChannelId === parent) ||
         (legacyVerified &&
           c.parentChannelId === undefined &&
@@ -196,8 +202,6 @@ export function createHuddleDiscussion(
       !c.archived &&
       !c.readOnly &&
       !c.cached &&
-      (!destination ||
-        (!!session.viewer && !!c.members?.includes(session.viewer))) &&
       (!thread || thread.snapshot().status === "ready")
     );
   };
@@ -273,7 +277,7 @@ export function createHuddleDiscussion(
         writable: writable(),
         sending,
         sent,
-        hasMore: resolved && window.hasMore && rows.length < 200,
+        hasMore: accessible && window.hasMore && rows.length < 200,
         rows: (accessible ? rows : []).slice(-200).map((r) => {
           const profile = profiles.get(r.authorId);
           const pictureUrl = avatarSource(profile?.picture);

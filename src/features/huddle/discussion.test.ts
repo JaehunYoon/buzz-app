@@ -109,8 +109,14 @@ function harness(room = "room", delivery: "failed" | "unknown" = "failed") {
     read,
     ensure,
     discussion,
-    setParent: () => {
-      parentMetadata = { id: parent, name: "Parent", members: [viewer] };
+    setParent: (access?: Partial<ChannelSummary>) => {
+      parentMetadata = {
+        id: parent,
+        name: "Parent",
+        members: [viewer],
+        ...access,
+      };
+      for (const fn of listListeners) fn();
     },
     thread: vi.spyOn(session, "thread"),
     reply,
@@ -325,6 +331,32 @@ it.each([false, true])(
     }
   },
 );
+
+it("reads Huddle chat with channel preview access and posts only after joining", async () => {
+  const h = harness();
+  h.setParent({ visibility: "public", members: [], readOnly: true });
+  h.metadata({
+    id: "room",
+    name: "Huddle",
+    huddle: true,
+    parentChannelId: "parent",
+    huddleTranscript: { channelId: "parent" },
+  });
+  try {
+    await vi.waitFor(() => expect(h.discussion.available()).toBe(true));
+    expect(h.ensure).toHaveBeenCalledWith("parent");
+    expect(h.discussion.writable()).toBe(false);
+    await h.discussion.send("A preview is read-only");
+    expect(h.send).not.toHaveBeenCalled();
+
+    h.setParent();
+    expect(h.discussion.writable()).toBe(true);
+    await h.discussion.send("Now I can post");
+    expect(h.send).toHaveBeenCalledExactlyOnceWith("parent", "Now I can post");
+  } finally {
+    h.dispose();
+  }
+});
 
 it("opens an unmarked legacy room using signed relay activity and keeps archive/access restrictions", async () => {
   const h = harness(legacyRoom);
