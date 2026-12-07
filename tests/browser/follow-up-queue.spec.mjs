@@ -882,6 +882,10 @@ test("an interrupted Outbox write is recovered on its row, edited, and sent once
   await expect(row).toContainText("Saved before restart. Send when ready.");
   await expect(recover).toHaveCount(0);
   await expect(row.getByRole("alert")).toHaveCount(0);
+  // Focus moves from the removed Recover button to the row's Edit.
+  await expect(
+    row.getByRole("button", { name: "Edit queued message" }),
+  ).toBeFocused();
   const [recovered] = await savedRows(reopened);
   expect(recovered.sending).toBeUndefined();
   expect(recovered.attachments).toEqual([

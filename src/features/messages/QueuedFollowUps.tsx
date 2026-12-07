@@ -51,6 +51,21 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
       }
     | undefined
   >(undefined);
+  // A recovered row keeps its place but loses its Recover button; focus
+  // moves to its Edit button instead of falling to the page.
+  const recovered = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const id = recovered.current;
+    const entry = entries.find((item) => item.id === id);
+    if (!id || entry?.interrupted) return;
+    recovered.current = undefined;
+    if (!entry || document.activeElement !== document.body) return;
+    section.current
+      ?.querySelector<HTMLButtonElement>(
+        `li[data-queue-entry="${CSS.escape(id)}"] button[data-queue-action="edit"]:not(:disabled)`,
+      )
+      ?.focus();
+  }, [entries]);
   useLayoutEffect(() => {
     if (
       !focused.current ||
@@ -82,7 +97,7 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
       )}
       <ol className={styles.list}>
         {entries.map((entry) => (
-          <li key={entry.id} className={styles.row}>
+          <li key={entry.id} className={styles.row} data-queue-entry={entry.id}>
             <div className={styles.content}>
               <QueuePreview
                 text={
@@ -159,7 +174,13 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                     <ArrowCounterClockwiseIcon size={12} strokeWidth={2.5} />
                   }
                   // A failure is shown on the row, which stays interrupted.
-                  onClick={() => void queue.recover(entry.id).catch(() => {})}
+                  onClick={() => {
+                    recovered.current = entry.id;
+                    void queue.recover(entry.id).catch(() => {
+                      if (recovered.current === entry.id)
+                        recovered.current = undefined;
+                    });
+                  }}
                 />
               )}
               <IconButton

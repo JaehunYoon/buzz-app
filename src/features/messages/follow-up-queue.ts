@@ -89,6 +89,11 @@ function createQueue(session: RelaySession) {
           // Keep the message object captured by the original publish guards.
           existing.text = saved.text;
           if (existing.message) existing.message.text = saved.text;
+          // Another window recovered it.
+          if (existing.interrupted && !saved.sending) {
+            existing.interrupted = false;
+            existing.restored = true;
+          }
           return existing;
         }
         return {
@@ -507,10 +512,14 @@ function createQueue(session: RelaySession) {
           entries = entries.filter((item) => item !== entry);
           return;
         }
-        if (storage.isSending(entry.id))
+        if (storage.isSending(entry.id)) {
+          // Under the row lock with no Outbox receipt, no window is still
+          // sending it: its send was interrupted, so offer Recover.
+          entry.interrupted = true;
           throw new Error(
-            "This message may already be sending in another window. Reload to recover its delivery. If it was interrupted before sending, check the conversation, then recover it.",
+            "Sending was interrupted. Check the conversation, then recover it.",
           );
+        }
       }
       // This window owns the lock, but has not started an Outbox handoff.
       // Remove may cancel its own validation; other windows still need the lock.
@@ -1146,9 +1155,8 @@ function createQueue(session: RelaySession) {
           edits.has(id)
         )
           throw unavailable();
-        let locked = false;
-        await storage.tryLock(id, async () => {
-          locked = true;
+        // Waits for a window that holds the row, then checks it again.
+        await storage.lock(id, async () => {
           if (!entries.includes(entry) || publishing.has(id) || edits.has(id))
             throw unavailable();
           const saved = storage.load().find((row) => row.id === id);
@@ -1175,10 +1183,6 @@ function createQueue(session: RelaySession) {
           // clearing its sending mark makes it an ordinary held message.
           if (saved.sending) storage.sending(id, false);
         });
-        if (!locked)
-          throw new Error(
-            "This message may be sending in another window. Reload to see its delivery.",
-          );
         entry.interrupted = false;
         entry.restored = true;
         delete entry.error;

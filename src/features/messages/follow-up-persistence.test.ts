@@ -568,10 +568,12 @@ it("retains an interrupted handoff with no receipt for explicit inspection, neve
   const restarted = fixture();
   restarted.queue.sendNow(id);
   await vi.waitFor(() =>
-    expect(restarted.queue.snapshot()[0]?.error).toContain(
-      "check the conversation",
+    expect(restarted.queue.snapshot()[0]?.error).toBe(
+      "Sending was interrupted. Check the conversation, then recover it.",
     ),
   );
+  // The refusal offers Recover in this window too.
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
   expect(restarted.send).not.toHaveBeenCalled();
   expect(restarted.queue.snapshot()[0]?.text).toBe(message.text);
   restarted.queue.remove(id);
@@ -663,18 +665,35 @@ it("keeps an interrupted row, with its error, when its mark cannot be cleared", 
   expect(restarted.send).not.toHaveBeenCalled();
 });
 
-it("refuses to recover while another window holds the row", async () => {
+it("waits for another window holding the row, then recovers it", async () => {
   const { restarted, id } = await interruptedRow();
   let release = () => {};
   const held = navigator.locks.request(
     `buzz-follow-up:${scope}:${id}`,
     () => new Promise<void>((resolve) => (release = resolve)),
   );
-  await expect(restarted.queue.recover(id)).rejects.toThrow("another window");
-  release();
-  await held;
+  const recovered = restarted.queue.recover(id);
+  await new Promise((settled) => setTimeout(settled));
   expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
   expect(followUpStorage(scope).isSending(id)).toBe(true);
+  release();
+  await held;
+  await recovered;
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("shows another window's recovery without a reload", async () => {
+  const { restarted, id } = await interruptedRow();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  followUpStorage(scope).sending(id, false);
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy(),
+  );
+  expect(restarted.queue.snapshot()[0]?.restored).toBe(true);
+  expect(restarted.send).not.toHaveBeenCalled();
 });
 
 it("finishes a recover that another window already made", async () => {
