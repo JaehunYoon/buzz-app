@@ -137,9 +137,9 @@ choice of version. A plugin installed from a folder or bundled with Buzz is neve
 replaced.
 
 A pinned version whose manifest sets a `minBuzzVersion` newer than the running Buzz is
-not installed. An installed copy stays at its current version, and an automatic entry is
-tried again on the next run. Pin such a version only once the people it reaches can have
-that Buzz.
+not installed. An installed copy stays at its current version. Buzz remembers the pin and
+doesn't fetch it again for an automatic entry until Buzz itself changes version. Pin such a
+version only once the people it reaches can have that Buzz.
 
 ### Signed policies
 

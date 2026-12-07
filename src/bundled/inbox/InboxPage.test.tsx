@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { PageTabs } from "../channels/PageTabs";
+import { createConversationFocus } from "../channels/conversation-focus";
 import { InboxBadge } from "./InboxBadge";
 import { InboxPage } from "./InboxPage";
 import { InboxPreview } from "./InboxPreview";
@@ -55,6 +56,19 @@ import {
 } from "../../../browser-host/read-state.mjs";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
+// The page itself is the visit in view: nothing covers it.
+const activityEntry = {
+  entry: {
+    id: "visit",
+    target: {
+      version: 1,
+      kind: "page",
+      pluginId: "buzz.inbox",
+      pageId: "inbox",
+    },
+  },
+  attempt: {},
+};
 composerDOMFixture();
 beforeEach(() => localStorage.clear());
 stubAvatarBrowserApis();
@@ -1378,9 +1392,14 @@ function fixture(
     clearCache: owner.clearCache,
   };
   const open = vi.fn<Navigation["open"]>(async () => ({ status: "opened" }));
+  const focus = createConversationFocus();
   const host = {
     relay,
-    navigation: { open },
+    navigation: {
+      open,
+      snapshot: () => activityEntry,
+      subscribe: () => () => {},
+    },
     panels: {
       subscribe: () => () => {},
       snapshot: () => emptyPanels,
@@ -1389,6 +1408,7 @@ function fixture(
   } as unknown as ConversationHostServices;
   return {
     owner,
+    focus: focus.service,
     session: observedSession,
     relay,
     retrySync,
@@ -1551,7 +1571,9 @@ function fixture(
     view: (
       <StrictMode>
         <InboxPage
-          tabs={(props) => <PageTabs {...props} host={host} />}
+          tabs={(props) => (
+            <PageTabs {...props} host={host} focus={focus.publish} />
+          )}
           relay={relay}
           navigator={{ open } as unknown as Navigation}
         />
@@ -5807,4 +5829,80 @@ it("moves solo emoji into a shared row and back after a live removal", async () 
   expect(screen.getAllByRole("button", { name: /reacted with/ })).toHaveLength(
     1,
   );
+});
+
+/** Activity's visit, ended by `leave`. */
+function liveVisit() {
+  const controller = new AbortController();
+  return {
+    navigation: { ...visit(), signal: controller.signal } as PageNavigation,
+    leave: () => act(() => controller.abort()),
+  };
+}
+const openRow = (text: string) => {
+  const row = rows().find((item) => item.textContent?.includes(text));
+  if (!row) throw Error(`Missing ${text} row`);
+  fireEvent.click(within(row).getByRole("button", { name: /^Open / }));
+};
+
+it("tells plugins which Activity tab is in view, from the row selection until the tab closes or the visit ends", async () => {
+  const h = fixture({ withDm: true });
+  const { navigation, leave } = liveVisit();
+  render(viewAt(h, navigation));
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  // Nothing but the list is in view yet.
+  expect(h.focus.snapshot()).toBeUndefined();
+  const thread = (threadId: string) => ({
+    scope: h.scope,
+    channelId: "room",
+    threadId,
+    pane: "side",
+  });
+  // The row stays the focused control, yet its thread is what is in view.
+  openRow("A thread update");
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual(thread(h.root?.id as string)),
+  );
+  // Another thread of the channel replaces it.
+  openRow("Please review");
+  await waitFor(() => expect(h.focus.snapshot()).toEqual(thread(h.mention.id)));
+  fireEvent.click(screen.getByRole("button", { name: "Open Alice in DM" }));
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual({
+      scope: h.scope,
+      channelId: "dm-room",
+      pane: "side",
+    }),
+  );
+  // Closing the tab in view leaves nothing in view.
+  fireEvent.click(screen.getByRole("button", { name: "Close Alice tab" }));
+  await waitFor(() => expect(h.focus.snapshot()).toBeUndefined());
+  openRow("A thread update");
+  await waitFor(() => expect(h.focus.snapshot()).toBeDefined());
+  // Leaving Activity takes its tab out of view, though it stays open.
+  leave();
+  expect(h.focus.snapshot()).toBeUndefined();
+});
+
+it("tells plugins a DM thread opened from Activity is in view", async () => {
+  const h = fixture();
+  const root = message(h.viewer, "dm-room", "Our DM topic", 23);
+  const reply = message(h.alice, "dm-room", "A DM thread reply", 24, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const dm = seedDm(h, [root, reply]);
+  const { navigation } = liveVisit();
+  const view = render(viewAt(h, navigation));
+  await waitFor(() => expect(dm.row()?.threadOnly).toBe(true));
+  dm.open();
+  await waitFor(() =>
+    expect(h.focus.snapshot()).toEqual({
+      scope: h.scope,
+      channelId: "dm-room",
+      threadId: root.id,
+      pane: "side",
+    }),
+  );
+  view.unmount();
+  expect(h.focus.snapshot()).toBeUndefined();
 });

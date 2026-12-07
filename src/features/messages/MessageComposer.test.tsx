@@ -85,7 +85,9 @@ import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import { AgentsContext } from "../agents/react";
 import type { Agents, Models } from "../agents/service";
+import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import { FixedDirectMessage } from "./mention-admission";
 import { ThreadPanel } from "./ThreadPanel";
 import {
   ClaimMainDraft,
@@ -409,6 +411,8 @@ function mount(
     unread: undefined,
     viewer,
     messages,
+    // No DM additions unless a test grants them.
+    directMessages: {},
     typing: { snapshot: () => typing, subscribe: () => () => {} },
     profiles: {
       verifiedAuthority: () => undefined,
@@ -550,6 +554,7 @@ function mount(
   };
   bindChoices();
   let presented = true;
+  let fixed: string | undefined;
   // A page workspace that holds replies, once a test sets it.
   let held: boolean | undefined;
   // Whether the reader has shown this composer is the target's.
@@ -574,52 +579,54 @@ function mount(
     );
   const tree = () => (
     <AgentsContext.Provider value={agents}>
-      <ConversationPresentation value={presented}>
-        <div hidden={!presented} inert={!presented}>
-          {task ? (
-            <ThreadPanel
-              session={{
-                ...props.session,
-                unread: {
-                  subscribe: () => () => {},
-                  snapshot: () => undefined,
-                  attention: () => ({ unread: false }),
-                  threadReadThrough: () => 0,
-                } as unknown as RelaySession["unread"],
-                thread: () => {
-                  const snapshot = {
-                    status: "ready" as const,
-                    root: { ...task, id: props.threadRootId ?? task.id },
-                    replies: [],
-                    canLoadMore: false,
-                    limited: false,
-                  };
-                  return {
-                    snapshot: () => snapshot,
+      <FixedDirectMessage value={fixed}>
+        <ConversationPresentation value={presented}>
+          <div hidden={!presented} inert={!presented}>
+            {task ? (
+              <ThreadPanel
+                session={{
+                  ...props.session,
+                  unread: {
                     subscribe: () => () => {},
-                    refresh: async () => {},
-                    loadMore: async () => {},
-                    dispose: () => {},
-                  } as unknown as ReturnType<RelaySession["thread"]>;
-                },
-              }}
-              scope={props.scope}
-              channelId={props.channelId}
-              channelName={props.channelName}
-              messageId={props.threadRootId ?? task.id}
-              subthreadId={props.threadRootId ?? task.id}
-              extensions={props.extensions}
-              onOpenLink={() => false}
-              active
-            />
-          ) : (
-            <>
-              {holding(<MessageComposer {...props} />)}
-              <ComposerCommit />
-            </>
-          )}
-        </div>
-      </ConversationPresentation>
+                    snapshot: () => undefined,
+                    attention: () => ({ unread: false }),
+                    threadReadThrough: () => 0,
+                  } as unknown as RelaySession["unread"],
+                  thread: () => {
+                    const snapshot = {
+                      status: "ready" as const,
+                      root: { ...task, id: props.threadRootId ?? task.id },
+                      replies: [],
+                      canLoadMore: false,
+                      limited: false,
+                    };
+                    return {
+                      snapshot: () => snapshot,
+                      subscribe: () => () => {},
+                      refresh: async () => {},
+                      loadMore: async () => {},
+                      dispose: () => {},
+                    } as unknown as ReturnType<RelaySession["thread"]>;
+                  },
+                }}
+                scope={props.scope}
+                channelId={props.channelId}
+                channelName={props.channelName}
+                messageId={props.threadRootId ?? task.id}
+                subthreadId={props.threadRootId ?? task.id}
+                extensions={props.extensions}
+                onOpenLink={() => false}
+                active
+              />
+            ) : (
+              <>
+                {holding(<MessageComposer {...props} />)}
+                <ComposerCommit />
+              </>
+            )}
+          </div>
+        </ConversationPresentation>
+      </FixedDirectMessage>
     </AgentsContext.Provider>
   );
   const view = render(tree(), {
@@ -633,6 +640,11 @@ function mount(
     messages,
     present(active: boolean) {
       presented = active;
+      view.rerender(tree());
+    },
+    /** Show the DM `id` as Bestie does, with its members fixed. */
+    fixDirectMessage(id: string) {
+      fixed = id;
       view.rerender(tree());
     },
     /** Holds or releases replies, moving the target in the same render. */
@@ -12391,6 +12403,311 @@ it("sends someone outside a DM as a reference without asking", async () => {
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([second.pubkey]);
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
   expect(add).not.toHaveBeenCalled();
+});
+
+function mountGrowableDm(
+  members: string[],
+  directMessages: object,
+  agentsInPlace = true,
+  control?: LocalAgents,
+) {
+  const h = mount(
+    control ? { scope: `https://relay.example.test:${"d".repeat(64)}` } : {},
+    control,
+  );
+  const memberAdd = vi.fn();
+  const list = {
+    status: "ready",
+    channels: [{ id: "channel", channelType: "dm", members }],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add: memberAdd },
+    outbox: { ...h.session.outbox, supports: () => true },
+    directMessages: { available: true, agentsInPlace, ...directMessages },
+  });
+  return { ...h, memberAdd };
+}
+
+const dmStrip = () =>
+  screen.getByRole("group", { name: "Agents outside this DM" });
+
+it("gives an agent tagged in a DM a switch, never a person, and adds the agent once before sending", async () => {
+  const add = vi.fn(async () => "channel");
+  const person = { pubkey: "c".repeat(64), name: "Sam" };
+  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [person.pubkey, { name: "Sam" }],
+    ]),
+  );
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertMention(person);
+    h.commands().insertMention(first);
+  });
+  // The agent's row decides; the person is only named, in the notice.
+  expect(dmStrip()).toHaveTextContent(
+    "Honey isn't in this DM and won't be notified.",
+  );
+  expect(within(dmStrip()).getAllByRole("switch")).toHaveLength(1);
+  const notice = screen.getByRole("status", { name: "People outside this DM" });
+  expect(notice).toHaveTextContent("Sam isn't in this DM");
+  expect(notice).not.toHaveTextContent("Honey");
+  expect(
+    within(h.input()).getAllByRole("img", {
+      name: /^Agent Honey, .*won't be notified$/,
+    }),
+  ).toHaveLength(2);
+  await h.user.click(addSwitch("Honey"));
+  expect(dmStrip()).toHaveTextContent(
+    "Honey will be added to this DM when you send. It will see the DM's full history.",
+  );
+  expect(
+    within(h.input()).queryAllByRole("img", {
+      name: /^Agent Honey, .*won't be notified$/,
+    }),
+  ).toHaveLength(0);
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  // The DM's own add, agents only and once, then the message notifies it.
+  expect(add).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    [first.pubkey],
+    "agents",
+    expect.any(AbortSignal),
+  );
+  expect(h.memberAdd).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe("@Honey @Sam @Honey ");
+  expect(new Set(h.messages.send.mock.calls[0]?.[2])).toEqual(
+    new Set([first.pubkey]),
+  );
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([person.pubkey]);
+});
+
+it("Enter twice sends an agent tagged in a DM as a reference and adds no one", async () => {
+  const add = vi.fn(async () => "channel");
+  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  act(() => h.commands().insertMention(first));
+  h.input().focus();
+  await h.user.keyboard("{Enter}{Enter}");
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("holds a DM's switches while its add runs, so a second Enter neither adds nor sends again", async () => {
+  const added = deferred<string>();
+  const add = vi.fn(() => added.promise);
+  const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  act(() => h.commands().insertMention(first));
+  await h.user.click(addSwitch("Honey"));
+  h.input().focus();
+  await h.user.keyboard("{Enter}");
+  await waitFor(() => expect(add).toHaveBeenCalledOnce());
+  expect(addSwitch("Honey")).toHaveAttribute("aria-disabled", "true");
+  await h.user.keyboard("{Enter}");
+  expect(add).toHaveBeenCalledOnce();
+  await act(async () => added.resolve("channel"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+});
+
+it.each([
+  [
+    "finds a tagged agent is a person",
+    () => Promise.reject(new Error(ONLY_AGENTS_JOIN)),
+  ],
+  ["moves the add to another DM", () => Promise.resolve("elsewhere")],
+] as const)(
+  "keeps the draft and the switch on when the relay %s, and Send retries",
+  async (_, refuse) => {
+    const add = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(refuse)
+      .mockResolvedValue("channel");
+    const h = mountGrowableDm(["d".repeat(64), second.pubkey], { add });
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    act(() => h.commands().insertMention(first));
+    await h.user.click(addSwitch("Honey"));
+    fireEvent.submit(screen.getByRole("form"));
+    // A DM's add changes everyone or no one.
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't add Honey: Only agents can be added to a DM by mentioning them. Your draft is kept.",
+    );
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(h.input()).toHaveValue("@Honey ");
+    expect(addSwitch("Honey")).toBeChecked();
+    fireEvent.submit(screen.getByRole("form"));
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+  },
+);
+
+it("gives the viewer's own agent a switch in a DM, since its add has no Undo", async () => {
+  const control = localAgentsFixture([
+    { ...localAgent, pubkey: first.pubkey, owner: "d".repeat(64) },
+  ]);
+  const add = vi.fn(async () => "channel");
+  const h = mountGrowableDm(
+    ["d".repeat(64), second.pubkey],
+    { add },
+    true,
+    control,
+  );
+  Object.assign(h.session, { memberAdministration: {} });
+  pick(h, first);
+  expect(addSwitch(first.name)).not.toBeChecked();
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a relay that doesn't add agents in place", "unsupported"],
+  ["the relay's moderation DM", "moderation"],
+  ["Bestie's one-to-one chat", "bestie"],
+] as const)(
+  "says an agent tagged in %s can't be added, and adds none",
+  async (_, kind) => {
+    const relay = "e".repeat(64);
+    const add = vi.fn(async () => "channel");
+    const h = mountGrowableDm(
+      ["d".repeat(64), kind === "moderation" ? relay : second.pubkey],
+      { add },
+      kind !== "unsupported",
+    );
+    if (kind === "moderation") Object.assign(h.session, { relayAuthor: relay });
+    if (kind === "bestie") h.fixDirectMessage("channel");
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    act(() => h.commands().insertMention(first));
+    expect(dmStrip()).toHaveTextContent(
+      "Honey isn't in this DM and won't be notified. You can't add members here.",
+    );
+    expect(within(dmStrip()).queryByRole("switch")).toBeNull();
+    fireEvent.submit(screen.getByRole("form"));
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(add).not.toHaveBeenCalled();
+    expect(h.memberAdd).not.toHaveBeenCalled();
+    expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+  },
+);
+
+/** A DM with the owner's agent Honey in another community; `ensure` is its
+ * signing in here, which the DM's add must wait for. */
+function bringIntoDirectMessage(ensure: (pubkey: string) => Promise<void>) {
+  const calls: string[] = [];
+  const join = vi.fn(async () => {
+    calls.push("join");
+    return { agent: {} as never, notes: [] };
+  });
+  const snapshot = { agents: [] };
+  const types: never[] = [];
+  const agents = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    find: () => undefined,
+    types: () => types,
+    joinable: () => [
+      {
+        key: first.pubkey,
+        pubkey: first.pubkey,
+        name: "Honey",
+        relay: "wss://oss.example.com",
+      },
+    ],
+    join,
+    ensure: vi.fn((pubkey: string) => {
+      calls.push("ensure");
+      return ensure(pubkey);
+    }),
+  } as unknown as Agents;
+  const h = mount({}, undefined, undefined, agents);
+  const add = vi.fn(async () => {
+    calls.push("add");
+    return "channel";
+  });
+  const list = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "dm",
+        members: ["d".repeat(64), second.pubkey],
+      },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    scope: `https://relay.example.test:${"d".repeat(64)}`,
+    channels: { list: () => list, subscribeList: () => () => {} },
+    directMessages: { available: true, agentsInPlace: true, add },
+  });
+  h.messages.send.mockImplementation(() => {
+    calls.push("send");
+    return "channel-id";
+  });
+  return { h, calls, join, add, ensure: agents.ensure };
+}
+
+it("brings the owner's agent from another community into a DM, then adds it there", async () => {
+  const signedIn = deferred<void>();
+  const { h, calls, join, add, ensure } = bringIntoDirectMessage(
+    () => signedIn.promise,
+  );
+  act(() => h.commands().insertMention(first));
+  fireEvent.submit(screen.getByRole("form"));
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "Bring Honey into relay.example.test?",
+  );
+  expect(screen.getByRole("dialog")).not.toHaveTextContent("will not be added");
+  // Said before anything joins: bringing it also lets it read this DM.
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "It also joins this DM and can read its earlier messages.",
+  );
+  expect(join).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Bring it here" }));
+  // The relay takes it into the DM only once it has signed in here.
+  await waitFor(() => expect(ensure).toHaveBeenCalledWith(first.pubkey));
+  expect(calls).toEqual(["join", "ensure"]);
+  expect(add).not.toHaveBeenCalled();
+  signedIn.resolve();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(calls).toEqual(["join", "ensure", "add", "send"]);
+  expect(add).toHaveBeenCalledWith(
+    "channel",
+    [first.pubkey],
+    "agents",
+    expect.any(AbortSignal),
+  );
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
+});
+
+it("keeps a brought agent that could not sign in, and Retry adds it without joining again", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  let attempts = 0;
+  const { h, calls, join, add } = bringIntoDirectMessage(async () => {
+    if (++attempts === 1) throw new Error("offline");
+  });
+  act(() => h.commands().insertMention(first));
+  fireEvent.submit(screen.getByRole("form"));
+  fireEvent.click(await screen.findByRole("button", { name: "Bring it here" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't reach Honey in relay.example.test. Retry. Your draft is kept. Honey is now in relay.example.test.",
+  );
+  expect(add).not.toHaveBeenCalled();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Bring it here" }));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(join).toHaveBeenCalledOnce();
+  expect(calls).toEqual(["join", "ensure", "ensure", "add", "send"]);
 });
 
 it("does not ask about outside recipients in a Solo chat media-comment composer", async () => {

@@ -9,6 +9,7 @@ import {
 } from "react";
 import { behindActiveOverlay, observeOverlays } from "../overlayLayer";
 import { hoverOpenTiming } from "./hoverIntent";
+import { anchor, node, oneOf, pluginProps, str } from "../plugin-props";
 
 export type PreviewCardProps = {
   /** The one interactive element that anchors and reveals this preview. */
@@ -343,3 +344,11 @@ export function PreviewCard({
     </BasePreviewCard.Root>
   );
 }
+
+export const plugin = pluginProps<PreviewCardProps>()({
+  trigger: anchor,
+  children: node,
+  side: oneOf("top", "right", "bottom", "left").or("bottom"),
+  align: oneOf("start", "center", "end").or("start"),
+  "aria-label": str,
+});

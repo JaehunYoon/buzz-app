@@ -82,6 +82,9 @@ const admission = new URLSearchParams(location.search).has(
 );
 // With nonmember-admission: make "General" a DM, which can never add members.
 const dm = new URLSearchParams(location.search).has("dm");
+// With dm: the relay adds agents to the DM in place, and "Scout" is an agent
+// who isn't in it.
+const dmAgents = dm && new URLSearchParams(location.search).has("dm-agents");
 // With nonmember-admission: "General" is private, the viewer can add members,
 // and the relay applies each addition. The viewer owns the agent "Scout".
 const adding = admission && new URLSearchParams(location.search).has("add");
@@ -144,6 +147,31 @@ const owner = createRelaySession(
   {
     viewer: viewer.pubkey,
     relayAuthor: relay.pubkey,
+    ...(dmAgents
+      ? {
+          directMessageAgents: true as const,
+          async openDirectMessage(pubkeys: readonly string[]) {
+            publications.push(
+              finalizeEvent(
+                {
+                  kind: 41011,
+                  content: "",
+                  created_at: time,
+                  tags: [
+                    ["h", "c"],
+                    ["history", "agents"],
+                    ...pubkeys.map((key) => ["p", key]),
+                  ],
+                },
+                viewer.secret,
+              ),
+            );
+            members = [...members, ...pubkeys];
+            time++;
+            return "c";
+          },
+        }
+      : {}),
     media: (url) =>
       url.startsWith("https://avatars.test/") ? new URL(url).pathname : url,
     ...(new URLSearchParams(location.search).has("attachments")
@@ -252,6 +280,9 @@ const owner = createRelaySession(
           }),
           secondProfile(),
           ...(admission ? [profile(outsider, { name: "Outside Person" })] : []),
+          ...(dmAgents
+            ? [profile(ownAgent, { name: "Scout", is_agent: true })]
+            : []),
           ...(adding
             ? [
                 profile(outsiderTwo, { name: "Outside Two" }),

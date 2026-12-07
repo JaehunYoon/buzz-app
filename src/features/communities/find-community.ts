@@ -1,3 +1,4 @@
+import { isTransientFailure } from "../relay/errors";
 import { nativeRelayRequest, relaySelf } from "../relay/native";
 import { communityIcon } from "./community-icon";
 import { joinPolicy, type JoinPolicy } from "./join-policy";
@@ -14,7 +15,11 @@ export type FoundCommunity = {
   policy: JoinPolicy | null;
 };
 
-export type FindFailure = "unreachable" | "not-buzz" | "no-community";
+export type FindFailure =
+  | "unreachable"
+  | "not-buzz"
+  | "no-community"
+  | "unexpected";
 
 /**
  * `failure` picks the user-facing copy. `detail` says which read went wrong,
@@ -75,8 +80,12 @@ export async function findCommunity(
   const get = (path: string) =>
     request(url, path, signal).catch((error: unknown) => {
       if (signal.aborted) throw error;
+      // Native rejects with its transport text; fetch with a network
+      // TypeError. Anything else failed here, before the relay was asked.
       throw new FindCommunityError(
-        "unreachable",
+        typeof error === "string" || isTransientFailure(error)
+          ? "unreachable"
+          : "unexpected",
         `GET ${path} did not complete: ${describe(error)}`,
         error,
       );

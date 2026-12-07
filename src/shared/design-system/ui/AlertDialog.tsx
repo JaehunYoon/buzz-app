@@ -4,6 +4,7 @@ import { IconButton } from "./IconButton";
 import { DialogError } from "./Dialog";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { useState, type ComponentProps, type ReactNode } from "react";
+import { bool, derive, fn, node, pluginProps } from "../plugin-props";
 
 /** Confirmations keep alert-dialog semantics and focus behavior owned by Base UI. */
 export function AlertDialog({
@@ -108,3 +109,17 @@ export function AlertDialog({
     </BaseAlertDialog.Root>
   );
 }
+
+/** Plugins mount it while their `open` is true; the adapter checks that. */
+export const plugin = pluginProps<ComponentProps<typeof AlertDialog>>()({
+  title: node,
+  description: node,
+  actions: node,
+  children: node,
+  pending: bool.or(false),
+  // Escape and Close report the dialog closing.
+  onClose: derive(["onOpenChange"], (props) => {
+    const onOpenChange = fn(props.onOpenChange);
+    return () => void onOpenChange?.(false);
+  }),
+});

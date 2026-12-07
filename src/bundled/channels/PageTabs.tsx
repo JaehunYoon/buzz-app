@@ -45,6 +45,10 @@ import {
   type ConversationTab,
 } from "./useChannelTabState";
 import { useConversationTabs } from "./useConversationTabs";
+import {
+  useConversationFocus,
+  type FocusPublisher,
+} from "./useConversationFocus";
 import { openFromTab } from "../../features/panels/opening-pane";
 import { ConversationTab as ConversationReader } from "./ConversationTab";
 import { panelOpening } from "../../features/panels/service";
@@ -63,6 +67,8 @@ const previews = new WeakMap<RelaySession, Map<string, string>>();
 type HostProps = {
   host: ConversationHostServices;
   extensions?: ConversationExtensions | undefined;
+  /** Tells other plugins which tab is in view; see `conversationFocus`. */
+  focus?: FocusPublisher | undefined;
 };
 
 export function ConversationWorkspace(
@@ -94,6 +100,8 @@ export function PageTabs({
   host,
   extensions,
   visits,
+  navigation,
+  focus,
   workspace,
 }: PageTabsProps &
   HostProps & {
@@ -157,6 +165,29 @@ export function PageTabs({
       return <Icon size="1rem" />;
     },
   });
+  const viewer = session.viewer;
+  // The page's own content is no conversation; its selected side tab, or a
+  // conversation moved beside it, is what the owner is looking at.
+  useConversationFocus(
+    focus,
+    navigation,
+    host.navigation,
+    viewer && scope.endsWith(`:${viewer}`)
+      ? { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) }
+      : undefined,
+    undefined,
+    {
+      ...tabState,
+      selected: secondary.selectedTab,
+      mainSelected: secondary.selectedMain,
+    },
+    {
+      available: (tab) =>
+        tab.kind === "thread"
+          ? secondary.canOpenThread(tab.channelId)
+          : secondary.canOpenConversation(tab.channelId),
+    },
+  );
   const enteredDetail = useRef<
     | {
         session: RelaySession;

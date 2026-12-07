@@ -1,7 +1,8 @@
 import { Context } from "@deepseek-ai/cordis";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { HostService, type Host } from "./service";
+import { bundledFileWrites, HostService, type Host } from "./service";
+import { bundledOwner } from "../../plugins/provenance";
 import { runtimePerformance } from "../developer/runtime-performance";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -2009,4 +2010,28 @@ it("validates postBytes inputs, desktop ownership, and disposal before/after IPC
   await fiber.dispose();
   finish(byteFrame());
   await expect(pending).rejects.toThrow("inactive");
+});
+
+it("gives a plugin's own host its file writes, and nothing else any", async () => {
+  const root = new Context();
+  new HostService(root);
+  let host!: Host;
+  await root
+    .extend({
+      pluginOwner: bundledOwner({ id: "buzz.codex", revision: "bundled" }),
+    })
+    .plugin({
+      inject: ["host"],
+      apply: (ctx: Context) => {
+        host = ctx.host;
+      },
+    });
+  vi.mocked(invoke).mockResolvedValue(undefined);
+  await bundledFileWrites(host)?.removeFile("/a");
+  expect(invoke).toHaveBeenCalledWith("plugin_host_remove_file", {
+    id: "buzz.codex",
+    revision: "bundled",
+    path: "/a",
+  });
+  expect(bundledFileWrites({ ...host })).toBeUndefined();
 });

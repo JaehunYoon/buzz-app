@@ -183,6 +183,9 @@ export type AgentRecord = Readonly<{
   /** Terminal source runs, matched to the exact registration. */
   sourceRuns?: Readonly<Record<string, string>>;
   attentionHistory?: Readonly<Record<string, AttentionHistory>>;
+  /** Where its attention is stored: absent for this record, "relay" for its
+   * attention channel, whose set `attention` and `skipped` then mirror. */
+  attentionStorage?: "relay";
 }>;
 type Stored = { version: 1; agents: Record<string, AgentRecord> };
 
@@ -319,6 +322,14 @@ function readRecord(
       object?.slug === slug
         ? validateObject(slug, object.value)
         : "Stored under another slug";
+    // As a relay reader rules (Interests sort first): a skipped Interest
+    // could be paused, so its watches do not run either.
+    const parent =
+      !problem && object.value.type !== "interest"
+        ? `interest/${object.value.interest_id}`
+        : undefined;
+    if (parent && skipped[parent])
+      problem = `Its Interest ${parent} is skipped`;
     if (!problem) {
       const kind = group(object.value);
       if (++counts[kind] > OBJECT_LIMIT)
@@ -399,6 +410,9 @@ function readRecord(
       : {}),
     timers,
     ...(record.attentionEnabled === true ? { attentionEnabled: true } : {}),
+    ...(record.attentionStorage === "relay"
+      ? { attentionStorage: "relay" as const }
+      : {}),
   };
 }
 

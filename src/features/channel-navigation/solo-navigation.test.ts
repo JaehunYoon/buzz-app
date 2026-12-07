@@ -529,6 +529,17 @@ it("matches disabled plugins by exact id without misclassifying an uninstalled p
   expect([...snapshot.managed]).toEqual(["owned", "shared", "prefix"]);
 });
 
+it("gives plugins only the plugin manager's snapshot and subscribe", () => {
+  const h = fixture();
+  const service = h.root.extend({
+    pluginOwner: { id: "example", revision: "one" },
+  }).soloNavigation as unknown as Record<string, unknown>;
+  const plugins = service.plugins as Record<string, unknown>;
+  expect(Object.keys(plugins).sort()).toEqual(["snapshot", "subscribe"]);
+  expect(plugins.installImport).toBeUndefined();
+  expect(plugins.change).toBeUndefined();
+});
+
 it("keeps disabled chats ordinary through loading, re-enable, and reconnect", async () => {
   const h = fixture();
   const active = {

@@ -29,6 +29,7 @@ import { readModelSettings } from "../../features/agents/model-settings";
 import { explainTurn, GooseSetup, REVIEW_REFUSED } from "./setup";
 import { createTabs } from "./tabs";
 import { GooseHistory } from "./transcript";
+import { usageCache } from "../../features/agents/session-usage";
 import { readUsage } from "./usage";
 
 export const TYPE_ID = "goose";
@@ -275,6 +276,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
               since,
               signal,
               [...new Set(runtime.folders(agent.key).values())],
+              usageCache(agent),
             ),
           ),
         ),
