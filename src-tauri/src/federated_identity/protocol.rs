@@ -86,6 +86,9 @@ pub(crate) struct Failure {
     pub(crate) clock_offset: Option<i64>,
     /// The last answer before giving up, by retries or the deadline, was a 429.
     pub(crate) rate_limited: bool,
+    /// The refusal was a 400 `invalid_request`. Its code stays `adapter-refused`;
+    /// a bound restore reads it as an issuer that no longer understands `DPoP`.
+    pub(crate) invalid_request: bool,
 }
 impl From<&'static str> for Failure {
     fn from(code: &'static str) -> Self {
@@ -94,6 +97,7 @@ impl From<&'static str> for Failure {
             session_denied: false,
             clock_offset: None,
             rate_limited: false,
+            invalid_request: false,
         }
     }
 }
@@ -232,6 +236,8 @@ where
                             .or_else(|| value.get("code").and_then(|v| v.as_str()));
                         let session_denied = status.as_u16() == 401
                             && matches!(code, Some("session_required" | "session_expired"));
+                        let invalid_request =
+                            status.as_u16() == 400 && code == Some("invalid_request");
                         let code = match code {
                             Some("binding_mismatch") => "binding-mismatch",
                             Some("authorization_denied") => "authorization-denied",
@@ -251,6 +257,7 @@ where
                             session_denied,
                             clock_offset,
                             rate_limited: false,
+                            invalid_request,
                         });
                     }
                 }

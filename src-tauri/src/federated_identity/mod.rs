@@ -204,6 +204,11 @@ impl SessionAuthorization {
         }
     }
 }
+/// A check of a bound session the issuer refused for its proof, or with a 400
+/// from one that no longer understands `Authorization: DPoP`.
+fn refuses_bound_session(failure: &Failure) -> bool {
+    failure.code == "invalid-dpop-proof" || failure.invalid_request
+}
 fn sensitive_header(value: &str) -> Result<reqwest::header::HeaderValue, &'static str> {
     let mut value =
         reqwest::header::HeaderValue::from_str(value).map_err(|_| "invalid-credential")?;
@@ -1295,7 +1300,12 @@ impl FederatedIdentity {
                 gone = cleanup.is_none();
                 return Ok(None);
             }
-            let checked = self.verify(&session.record, session.key.clone()).await;
+            let mut checked = self.verify(&session.record, session.key.clone()).await;
+            if session.key.is_some() && checked.as_ref().is_err_and(refuses_bound_session) {
+                // Every attempt signs a new proof; one repeat tells a passing
+                // refusal from a persistent one.
+                checked = self.verify(&session.record, session.key.clone()).await;
+            }
             match checked {
                 Ok(email) => {
                     record = serde_json::from_slice(&session.raw)
@@ -1315,6 +1325,16 @@ impl FederatedIdentity {
                         .inspect_err(|_| gone = true)?;
                     gone = cleanup.is_none();
                     Err(failure)
+                }
+                // The issuer keeps refusing this device's proof, or no longer
+                // understands `Authorization: DPoP`. Neither passes without a
+                // new sign-in, unless the clock is the cause.
+                Err(failure)
+                    if session.key.is_some()
+                        && refuses_bound_session(&failure)
+                        && failure.clock_offset.is_none() =>
+                {
+                    Err(Failure::from("dpop-refused"))
                 }
                 Err(failure) => Err(failure),
             }
@@ -1361,7 +1381,7 @@ impl FederatedIdentity {
                 state.snapshot.status = if failure.session_denied
                     || matches!(
                         failure.code,
-                        "device-key-unavailable" | "credential-mode-changed"
+                        "device-key-unavailable" | "credential-mode-changed" | "dpop-refused"
                     ) {
                     Status::ReauthenticationRequired
                 } else {
@@ -1372,7 +1392,7 @@ impl FederatedIdentity {
                 state.restored = failure.session_denied
                     || matches!(
                         failure.code,
-                        "device-key-unavailable" | "credential-mode-changed"
+                        "device-key-unavailable" | "credential-mode-changed" | "dpop-refused"
                     );
             }
         }

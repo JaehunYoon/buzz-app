@@ -2300,6 +2300,47 @@ async fn switching_key_modes_keeps_one_slot_and_sign_out_prevents_rollback_resto
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn restore_asks_for_sign_in_when_the_issuer_keeps_refusing_the_bound_proof() {
+    let expires = "2099-01-01T00:00:00Z";
+    let bad_proof = (401, serde_json::json!({"error":"invalid_dpop_proof"}));
+    let bad_request = (400, serde_json::json!({"error":"invalid_request"}));
+    let ok = (200, serde_json::json!({"expires_at":expires}));
+    // A refusal that passes on the signed-again retry restores the session.
+    for (replies, signed_in) in [
+        (vec![bad_proof.clone(), ok], true),
+        (vec![bad_proof.clone(), bad_proof], false),
+        (vec![bad_request.clone(), bad_request], false),
+    ] {
+        let (base, seen) = adapter_with_status(replies).await;
+        let memory = Arc::new(Memory::default());
+        let owner = bound_host(memory.clone(), base);
+        let key = dpop::DeviceKey::create(config::DpopMode::Software).unwrap();
+        key.retain();
+        let mut stored: Record = serde_json::from_slice(&record().raw).unwrap();
+        stored.version = 2;
+        stored.device_key = Some(key.handle().to_owned());
+        stored.dpop_mode = Some(config::DpopMode::Software);
+        stored.fingerprint = owner.0.fingerprint.clone();
+        stored.expires_at = expires.into();
+        *memory.raw.lock().unwrap() = Some(Zeroizing::new(serde_json::to_vec(&stored).unwrap()));
+        let snapshot = owner.restore().await;
+        assert_eq!(seen.await.unwrap().len(), 2);
+        if signed_in {
+            assert!(matches!(snapshot.status, Status::SignedIn));
+        } else {
+            assert!(matches!(snapshot.status, Status::ReauthenticationRequired));
+            assert_eq!(snapshot.failure, Some("dpop-refused"));
+            assert!(owner.state().restored);
+            assert!(owner.authorization().is_none());
+            // As for a missing key, the new sign-in replaces and retires the record.
+            assert!(memory.raw.lock().unwrap().is_some());
+        }
+        key.retire().unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn disabling_dpop_retires_the_stored_bound_credential_and_its_key() {
     let expires = "2099-01-01T00:00:00Z";
     let (base, server) = adapter(vec![
