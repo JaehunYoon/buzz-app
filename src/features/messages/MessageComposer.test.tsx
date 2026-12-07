@@ -18938,6 +18938,10 @@ function mountDirectoryMention(
         void query;
       }),
   );
+  const add = vi.fn(async (channelId: string, pubkey: string) => {
+    const channel = list.channels.find((item) => item.id === channelId);
+    if (channel?.members) channel.members = [...channel.members, pubkey];
+  });
   h.retarget({
     session: {
       ...h.session,
@@ -18947,7 +18951,7 @@ function mountDirectoryMention(
         ensureList: () => {},
       },
       directMessages: { people },
-      memberAdditions: { add: vi.fn() },
+      memberAdditions: { add },
       ...options.session,
     } as unknown as RelaySession,
   });
@@ -18960,6 +18964,7 @@ function mountDirectoryMention(
   return {
     ...h,
     people,
+    add,
     /** Answer every read made so far with `page`. */
     release: (page: Page) =>
       act(async () => {
@@ -19076,6 +19081,7 @@ it.each([
     const h = mountDirectoryMention({
       agents: elsewhereAgent({ pubkey: "e".repeat(64), name: "Goose" }),
       channel: { channelType: "stream" },
+      session: { viewer: first.pubkey },
     });
     h.setLibrary([goose]);
     // A member's name still unknown keeps the chooser from deciding Space.
@@ -19095,15 +19101,19 @@ it.each([
     await waitFor(() => expect(h.input()).toHaveValue("@Goose "));
     expect(h.chip("goose")).toBeNull();
     expect(h.recipients()).toHaveLength(1);
+    // jsdom's chooser events are untrusted: the selected agent stays a
+    // reference until the sender opts in with the draft switch.
+    expect(addSwitch("Goose")).not.toBeChecked();
+    await h.user.click(addSwitch("Goose"));
+    expect(addSwitch("Goose")).toBeChecked();
+    expect(h.add).not.toHaveBeenCalled();
     h.submit();
-    // Not "Bring Goose into": the agent here is the recipient.
-    expect(await screen.findByRole("dialog")).toHaveTextContent(
-      "Goose is not in this channel.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-    await act(async () => {});
-    expect(h.messages.send).toHaveBeenCalledOnce();
-    expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([goose.pubkey]);
+    // The agent here is added, without the elsewhere bring dialog.
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(h.add.mock.calls).toEqual([["channel", goose.pubkey]]);
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([goose.pubkey]);
+    expect(h.messages.send.mock.calls[0]?.[5] ?? []).toEqual([]);
   },
 );
 
@@ -19216,6 +19226,7 @@ it.each([
     const h = mountDirectoryMention({
       agents: elsewhereAgent({ pubkey: "e".repeat(64), name: "Jitter" }),
       channel: { channelType: "stream" },
+      session: { viewer: first.pubkey },
     });
     h.setLibrary([], "loading");
     h.setProfiles(
@@ -19253,14 +19264,19 @@ it.each([
     await waitFor(() => expect(h.input()).toHaveValue("@Jitter "));
     expect(h.chip("jitter")).toBeNull();
     expect(h.recipients()).toHaveLength(1);
+    // jsdom's chooser events are untrusted: the selected agent stays a
+    // reference until the sender opts in with the draft switch.
+    expect(addSwitch("Jitter")).not.toBeChecked();
+    await h.user.click(addSwitch("Jitter"));
+    expect(addSwitch("Jitter")).toBeChecked();
+    expect(h.add).not.toHaveBeenCalled();
     h.submit();
-    expect(await screen.findByRole("dialog")).toHaveTextContent(
-      "Jitter is not in this channel.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-    await act(async () => {});
-    expect(h.messages.send).toHaveBeenCalledOnce();
-    expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([jitter.pubkey]);
+    // The agent here is added, without the elsewhere bring dialog.
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(h.add.mock.calls).toEqual([["channel", jitter.pubkey]]);
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([jitter.pubkey]);
+    expect(h.messages.send.mock.calls[0]?.[5] ?? []).toEqual([]);
   },
 );
 
@@ -19450,6 +19466,7 @@ it.each([
     const h = mountDirectoryMention({
       agents: elsewhereAgent({ pubkey: "e".repeat(64), name: "Jitter" }),
       channel: { channelType: "stream" },
+      session: { viewer: first.pubkey },
     });
     h.setLibrary([], "error", "Could not read agent inventory.");
     // A member's name still unknown keeps the chooser from deciding Space.
@@ -19503,15 +19520,19 @@ it.each([
     await waitFor(() => expect(h.input()).toHaveValue("@jitter @Jitter "));
     expect(h.chip("jitter")).toBeNull();
     expect(h.recipients()).toHaveLength(1);
+    // jsdom's chooser events are untrusted: the selected agent stays a
+    // reference until the sender opts in with the draft switch.
+    expect(addSwitch("Jitter")).not.toBeChecked();
+    await h.user.click(addSwitch("Jitter"));
+    expect(addSwitch("Jitter")).toBeChecked();
+    expect(h.add).not.toHaveBeenCalled();
     h.submit();
-    // Not "Bring Jitter into": the agent here is the recipient.
-    expect(await screen.findByRole("dialog")).toHaveTextContent(
-      "Jitter is not in this channel.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Send anyway" }));
-    await act(async () => {});
-    expect(h.messages.send).toHaveBeenCalledOnce();
-    expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([jitter.pubkey]);
+    // The agent here is added, without the elsewhere bring dialog.
+    await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(h.add.mock.calls).toEqual([["channel", jitter.pubkey]]);
+    expect(h.messages.send.mock.calls[0]?.[2]).toEqual([jitter.pubkey]);
+    expect(h.messages.send.mock.calls[0]?.[5] ?? []).toEqual([]);
   },
 );
 
