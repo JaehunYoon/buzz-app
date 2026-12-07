@@ -322,6 +322,76 @@ async fn merge(git: &Git, url: &str, id: &str, submitted: &str, manifest: &[u8])
     Ok(json!({ "commit": merged }))
 }
 
+/// Whether `event` is one this module's flow signs: a submission (1618) with
+/// the manifest shown to the owner, or a decision on one (1631 merged, 1632
+/// declined or withdrawn). The relay decides who may do which.
+pub(crate) fn valid_event(event: &crate::identity::EventTemplate) -> bool {
+    let key = |value: &str| value.len() == 64 && hash(value) && value == value.to_lowercase();
+    let store = |value: &str| {
+        value
+            .strip_prefix("30617:")
+            .and_then(|rest| rest.strip_suffix(":plugin-store"))
+            .is_some_and(key)
+    };
+    let one = |name: &str, valid: &dyn Fn(&[String]) -> bool| {
+        let mut found = event.tags.iter().filter(|tag| tag[0] == name);
+        found.next().is_some_and(|tag| valid(&tag[1..])) && found.next().is_none()
+    };
+    let known = |names: &[&str]| {
+        event
+            .tags
+            .iter()
+            .all(|tag| !tag.is_empty() && names.contains(&tag[0].as_str()))
+    };
+    let people = event
+        .tags
+        .iter()
+        .filter(|tag| tag[0] == "p")
+        .all(|tag| matches!(&tag[1..], [who] if key(who)));
+    match event.kind {
+        1618 => {
+            known(&["a", "p", "subject", "c", "clone", "branch-name"])
+                && people
+                && one("a", &|rest| matches!(rest, [at] if store(at)))
+                && one(
+                    "subject",
+                    &|rest| matches!(rest, [text] if text.len() <= 200),
+                )
+                && one("c", &|rest| matches!(rest, [commit] if hash(commit)))
+                && one(
+                    "clone",
+                    &|rest| matches!(rest, [url] if url.len() <= 2048 && url.starts_with("https://")),
+                )
+                && one("branch-name", &|rest| {
+                    matches!(rest, [branch] if branch
+                        .strip_prefix("submissions/")
+                        .and_then(|rest| rest.split_once('/'))
+                        .is_some_and(|(id, commit)| folder(id) && commit.len() == 12 && commit.bytes().all(|b| b.is_ascii_hexdigit())))
+                })
+        }
+        1631 | 1632 => {
+            event.content.is_empty()
+                && known(if event.kind == 1631 {
+                    &["e", "p", "a", "merge-commit"]
+                } else {
+                    &["e", "p", "a"]
+                })
+                && people
+                && one("a", &|rest| matches!(rest, [at] if store(at)))
+                && one(
+                    "e",
+                    &|rest| matches!(rest, [id, relay, marker] if key(id) && relay.is_empty() && marker == "root"),
+                )
+                && (event.kind == 1632
+                    || one(
+                        "merge-commit",
+                        &|rest| matches!(rest, [commit] if hash(commit)),
+                    ))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +478,59 @@ mod tests {
             ("manifest.json", manifest(id).into_bytes()),
             ("plugin.js", code.as_bytes().to_vec()),
         ]
+    }
+
+    #[test]
+    fn only_store_submissions_and_decisions_are_signed() {
+        let event = |kind, tags: Vec<Vec<&str>>, content: &str| crate::identity::EventTemplate {
+            created_at: 1,
+            kind,
+            tags: tags
+                .iter()
+                .map(|tag| tag.iter().map(|part| part.to_string()).collect())
+                .collect(),
+            content: content.into(),
+        };
+        let key = "ab".repeat(32);
+        let at = format!("30617:{key}:plugin-store");
+        let other = format!("30617:{key}:example");
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let submission = || {
+            vec![
+                vec!["a", at.as_str()],
+                vec!["p", key.as_str()],
+                vec!["subject", "Add Example to the store"],
+                vec!["c", commit],
+                vec!["clone", "https://relay.example/git/owner/plugin-store"],
+                vec!["branch-name", "submissions/example.one/0123456789ab"],
+            ]
+        };
+        let decision = || {
+            vec![
+                vec!["e", key.as_str(), "", "root"],
+                vec!["p", key.as_str()],
+                vec!["a", at.as_str()],
+            ]
+        };
+        assert!(valid_event(&event(1618, submission(), "{}")));
+        assert!(valid_event(&event(1632, decision(), "")));
+        let mut merged = decision();
+        merged.push(vec!["merge-commit", commit]);
+        assert!(valid_event(&event(1631, merged, "")));
+
+        // Another repository, a branch outside submissions, a stray tag, a decision with text.
+        let mut wrong = submission();
+        wrong[0] = vec!["a", other.as_str()];
+        assert!(!valid_event(&event(1618, wrong, "{}")));
+        let mut wrong = submission();
+        wrong[5] = vec!["branch-name", "main"];
+        assert!(!valid_event(&event(1618, wrong, "{}")));
+        let mut wrong = submission();
+        wrong.push(vec!["h", "example"]);
+        assert!(!valid_event(&event(1618, wrong, "{}")));
+        assert!(!valid_event(&event(1632, decision(), "text")));
+        assert!(!valid_event(&event(1631, decision(), "")));
+        assert!(!valid_event(&event(9, submission(), "{}")));
     }
 
     #[test]

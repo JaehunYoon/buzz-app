@@ -476,6 +476,10 @@ fn validate_event(community: &str, event: &EventTemplate) -> Result<()> {
         if !valid_member_command(event) {
             return Err("Invalid member change".into());
         }
+    } else if matches!(event.kind, 1618 | 1631 | 1632) {
+        if !plugin_store::valid_event(event) {
+            return Err("Invalid plugin store event".into());
+        }
     } else if !matches!(
         event.kind,
         0 | 7 | 9 | 1984 | 9000 | 9001 | 20001 | 30030 | 30177 | 30315 | 40003 | 42000 | 45010
