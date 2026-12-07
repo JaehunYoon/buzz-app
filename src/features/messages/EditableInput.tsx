@@ -60,6 +60,7 @@ import {
   resourceBlockingMarks,
 } from "./composer-document";
 import { scanMarkdown } from "../relay/message-content";
+import { pastedMentionRanges } from "./pasted-mentions";
 import type {
   AnnotationObservation,
   ComposerResource,
@@ -128,6 +129,7 @@ import {
   buzzCopyDocument,
   externalLinkMarkdown,
   composerClipboard,
+  hasProtectedClipboardMentions,
   identityLink,
   pastedFiles,
 } from "./composer-clipboard";
@@ -413,6 +415,8 @@ export type EditableInputProps = Omit<
   /** Vet a pasted identity link as a notification recipient: the recipient under
    * its current name, or null to keep the display-only chip. */
   acceptRecipient?(pubkey: string): MentionRecipient | null;
+  /** Register resolvers for plain handles held in the paste's own undo step. */
+  onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
 };
@@ -485,6 +489,7 @@ export function EditableInput({
   onPasteTooLong,
   onSemanticPaste,
   acceptRecipient,
+  onPastedMentions,
   onAnnotationMenu,
   ...events
 }: EditableInputProps & {
@@ -515,6 +520,7 @@ export function EditableInput({
     onSemanticPaste,
     acceptRecipient,
     onAnnotationMenu,
+    onPastedMentions,
     disabled,
     placeholder,
     autocorrect,
@@ -537,6 +543,7 @@ export function EditableInput({
     onSemanticPaste,
     acceptRecipient,
     onAnnotationMenu,
+    onPastedMentions,
     disabled,
     placeholder,
     autocorrect,
@@ -631,6 +638,26 @@ export function EditableInput({
       current.current.markdownMode,
     );
     let editor: EditorView;
+    // Retained by the pending token/history, including mixed inline marks.
+    const pastedMentionFragments = new WeakMap<object, Fragment>();
+    const literalMention = (token: EditorNode): EditorNode | Fragment => {
+      const literal = pastedMentionFragments.get(token.attrs.pending);
+      if (!literal) return composerSchema.text(token.attrs.source, token.marks);
+      const originalMarks = literal.firstChild?.marks ?? [];
+      const added = token.marks.filter((mark) => !mark.isInSet(originalMarks));
+      const removed = originalMarks.filter(
+        (mark) => !mark.isInSet(token.marks),
+      );
+      return Fragment.fromArray(
+        literal.content.map((node) => {
+          let marks = node.marks;
+          for (const mark of removed) marks = mark.type.removeFromSet(marks);
+          for (const mark of added) marks = mark.addToSet(marks);
+          return node.mark(marks);
+        }),
+      );
+    };
+    const maxPendingPastedHandles = 128;
     let separateHistory = false;
     // Mod+Shift+V (and Apple's ⌥⇧⌘V) pastes plain text verbatim. The native
     // command fires the paste event; the held chord, or the desktop menu's
@@ -922,11 +949,7 @@ export function EditableInput({
             continue;
           const from = tr.mapping.map(token.from),
             to = tr.mapping.map(token.to);
-          tr.replaceWith(
-            from,
-            to,
-            composerSchema.text(token.node.attrs.source, token.node.marks),
-          );
+          tr.replaceWith(from, to, literalMention(token.node));
         }
         // Adjacent edits (a leading `!`, surrounding backticks) can change what
         // a resource sends. Demote it to that text, in the same history event.
@@ -1488,6 +1511,8 @@ export function EditableInput({
     const applySettle = (id: string, recipient: MentionRecipient | null) => {
       const token = pendingToken(id);
       if (!token) return false;
+      // Capacity can change between identity resolution and an IME replay.
+      if (projection().draft.recipients.length >= 32) recipient = null;
       const convert = (person: MentionRecipient | null) =>
         editor.state.tr
           .replaceWith(
@@ -1499,7 +1524,7 @@ export function EditableInput({
                   null,
                   token.node.marks,
                 )
-              : composerSchema.text(token.node.attrs.source, token.node.marks),
+              : literalMention(token.node),
           )
           .setMeta("composer-normalized", true)
           .setMeta("addToHistory", false);
@@ -1977,10 +2002,28 @@ export function EditableInput({
     };
     /** Pasted identity links become recipients when the host accepts them; the
      * rest stay display chips. One transaction, so undo removes the paste whole. */
-    const promoteRecipients = (start: number, end: number) => {
+    const promoteRecipients = (
+      start: number,
+      end: number,
+      externalClipboard?: { html: string; plain: string },
+    ) => {
       const accept = current.current.acceptRecipient;
-      if (!accept) return;
-      const { tokens, draft } = projection();
+      const pasted = current.current.onPastedMentions;
+      if (!accept && !pasted) return;
+      const source = projection();
+      const { tokens, draft } = source;
+      const standaloneHandles = pasted
+        ? pastedMentionRanges(editor.state.doc, start, end)
+        : [];
+      const handles =
+        externalClipboard &&
+        hasProtectedClipboardMentions(
+          externalClipboard.html,
+          externalClipboard.plain,
+          standaloneHandles.map(({ name }) => name),
+        )
+          ? []
+          : standaloneHandles;
       const tr = editor.state.tr;
       let from = -1;
       let last = -1;
@@ -2005,7 +2048,7 @@ export function EditableInput({
           )
         )
           continue;
-        const recipient = accept(identity.pubkey);
+        const recipient = accept?.(identity.pubkey);
         if (!recipient) continue;
         tr.replaceWith(
           token.from,
@@ -2020,17 +2063,47 @@ export function EditableInput({
         if (last < 0) last = token.to;
         count++;
       }
-      if (from < 0) return;
-      // Redo puts the caret at the end of the event's last step, so promote
-      // in one step that reaches the caret, as a plain paste's step does.
-      const to = Math.max(last, editor.state.selection.to);
-      editor.dispatch(
-        editor.state.tr.replace(
+      const chips: PendingChip[] = [];
+      // Leave pathological pastes as prose without allocating a chip and timer
+      // per occurrence. Ordinary pastes still fill capacity after resolution.
+      const candidates =
+        handles.length <= maxPendingPastedHandles && count < 32 ? handles : [];
+      for (const handle of candidates.reverse()) {
+        const from = tr.mapping.map(source.position(handle.start));
+        const to = tr.mapping.map(source.position(handle.end, -1));
+        const pending = { id: `pending-${++pendingChips}`, name: handle.name };
+        const literal = tr.doc.slice(from, to).content;
+        pastedMentionFragments.set(pending, literal);
+        tr.replaceWith(
           from,
           to,
-          tr.doc.slice(from, tr.mapping.map(to)),
-        ),
-      );
+          composerSchema.nodes.token.create(
+            { source: `@${handle.name}`, pending, editAsText: false },
+            null,
+            literal.firstChild?.marks,
+          ),
+        );
+        chips.push(pending);
+      }
+      // Resolve in paste order; only resolved recipients consume the cap.
+      if (chips.length) pasted?.(chips.reverse());
+      if (tr.docChanged) {
+        for (const handle of candidates) {
+          const position = source.position(handle.start);
+          from = from < 0 ? position : Math.min(from, position);
+          last = Math.max(last, source.position(handle.end, -1));
+        }
+        // Redo puts the caret at the end of the event's last step, so promote
+        // in one step that reaches the caret, as a plain paste's step does.
+        const to = Math.max(last, editor.state.selection.to);
+        editor.dispatch(
+          editor.state.tr.replace(
+            from,
+            to,
+            tr.doc.slice(from, tr.mapping.map(to)),
+          ),
+        );
+      }
     };
     const historyCommand = (forward: boolean) => {
       if (!editable() || composing.current || editor.composing) return;
@@ -3062,7 +3135,13 @@ export function EditableInput({
                   ),
                 );
               }
-              promoteRecipients(start, inserted);
+              promoteRecipients(
+                start,
+                inserted,
+                !copy && html
+                  ? { html, plain: hasPlain ? plain : value }
+                  : undefined,
+              );
               return true;
             };
             const silentTooLong = current.current.onPasteTooLong

@@ -358,10 +358,12 @@
   .shell-background:has(> .shell-backdrop) .shell-workspace {
     @apply glass-primary;
   }
-  /* Sidebar cards scroll up through the sheet's top gap to its real edge. */
+  /* Give the sidebar its own scroll area from edge to edge of the sheet.
+     The workspace's bottom padding still lifts the conversation and composer. */
   .shell-workspace [data-sidebar-cards] {
     --sidebar-scroll-overhang: var(--space-panel-gap);
-    margin-block-start: calc(-1 * var(--space-panel-gap));
+    --sidebar-bottom-overhang: var(--space-panel-gap);
+    margin-block-start: calc(-1 * var(--sidebar-scroll-overhang));
   }
   /* Sidebar cards on the sheet repaint `--surface-panel`, so their own fills,
      title actions and nested controls take the card's fill too. */
@@ -528,6 +530,16 @@
       /* The open drawer covers the conversation with the window's tint. */
       background-color: var(--bg-app);
       box-shadow: var(--shadow-panel);
+    }
+    /* The drawer's backdrop covers the bottom gap along with its cards. */
+    .shell-workspace
+      .shell-navigation[data-expanded="true"]:has([data-sidebar-cards]) {
+      inset-block-end: calc(-1 * var(--space-panel-gap));
+    }
+    .shell-workspace
+      .shell-navigation[data-expanded="true"]
+      [data-sidebar-cards] {
+      --sidebar-bottom-overhang: 0px;
     }
     .shell-navigation .shell-sidebar,
     .shell-navigation .shell-sidebar-default {

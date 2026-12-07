@@ -282,6 +282,7 @@ export function InboxView({ tabs: Tabs, ...props }: InboxViewProps) {
       scope={props.session.scope}
       label="Activity"
       icon={<BellIcon size="1rem" />}
+      navigation={props.navigation}
       // Opening reveals a conversation; reading is earned as it is seen.
       visits={false}
     >

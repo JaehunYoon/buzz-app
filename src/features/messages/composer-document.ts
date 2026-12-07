@@ -199,7 +199,12 @@ export const composerSchema = new Schema<
   },
   marks: {
     recipient: {
-      attrs: { pubkey: {}, name: {}, explicit: { default: null } },
+      attrs: {
+        pubkey: {},
+        name: {},
+        explicit: { default: null },
+        agent: { default: null },
+      },
       inclusive: false,
       toDOM: () => ["span", { spellcheck: "false" }, 0],
     },
@@ -555,7 +560,8 @@ function project(doc: EditorNode) {
       if (
         previous?.end === start &&
         previous.pubkey === identity.attrs.pubkey &&
-        !!previous.explicit === (identity.attrs.explicit === true)
+        !!previous.explicit === (identity.attrs.explicit === true) &&
+        !!previous.agent === (identity.attrs.agent === true)
       )
         recipients[recipients.length - 1] = { ...previous, end: text.length };
       else
@@ -563,6 +569,7 @@ function project(doc: EditorNode) {
           pubkey: identity.attrs.pubkey,
           name: identity.attrs.name,
           ...(identity.attrs.explicit === true ? { explicit: true } : {}),
+          ...(identity.attrs.agent === true ? { agent: true } : {}),
           start,
           end: text.length,
         });

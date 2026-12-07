@@ -1,6 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
   "rebaseWhen": "conflicted",
   "postUpdateOptions": ["pnpmDedupe"],
   "ignorePaths": [
@@ -136,6 +138,12 @@
       "matchPackageNames": ["@biomejs/biome"],
       "groupName": "biome",
       "groupSlug": "biome"
+    },
+    {
+      "description": "CI checks that the Playwright browser image matches @playwright/test, so the image moves in the Playwright monorepo PR.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["mcr.microsoft.com/playwright"],
+      "groupName": "playwright monorepo"
     },
     {
       "description": "Update packageManager together with the Hermit pnpm pin in bin/.",

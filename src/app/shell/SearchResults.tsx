@@ -176,6 +176,7 @@ import {
   verifiedLabel,
 } from "../../features/profiles/name-preference";
 import {
+  dmIdentity,
   dmNamedParticipants,
   sortParticipantNames,
 } from "../../features/identity-names/participant-order";
@@ -1468,15 +1469,17 @@ export function SearchResults({
   const typedWords = needle.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
   const conversationRanks = new Map<string, MatchRank | undefined>();
   /** How a conversation's name matches, or for a group DM, its members'
-   * names: a looser match (`MatchRank.words`) than any match on its name.
+   * names: a looser match (`MatchRank.words`) than any word match on its
+   * name.
    * Ranked once per conversation per render. */
   const conversationRank = (channel: ChannelSummary) => {
     if (conversationRanks.has(channel.id))
       return conversationRanks.get(channel.id);
     let rank = rankName(names.get(channel.id) ?? channel.name);
     const aliases = memberNames.get(channel.id);
+    // Letters merely in order on the name are looser than words on members'.
     if (
-      rank === undefined &&
+      (rank === undefined || rank > MatchRank.words) &&
       aliases &&
       typedWords.length &&
       typedWords.every((word) =>
@@ -1518,9 +1521,21 @@ export function SearchResults({
     rank: MatchRank | undefined,
     key: string,
     archived?: boolean,
-  ) =>
-    searchOrder(usage, picked, { key, rank: rank ?? MatchRank.words + 1 }) +
-    (archived ? 0.5 : 0);
+  ) => {
+    const order = searchOrder(usage, picked, {
+      key,
+      rank: rank ?? MatchRank.inOrder + 1,
+    });
+    // Usage lifts letters merely in order at most halfway to a word match,
+    // such as a group DM found by its members' names, keeping their usage
+    // order; an exact name or the viewer's own choice for this text (below 0)
+    // still leads.
+    const capped =
+      rank === MatchRank.inOrder && order >= 0
+        ? MatchRank.inOrder - (MatchRank.inOrder - order) / 2
+        : order;
+    return capped + (archived ? 0.5 : 0);
+  };
   const rankOf = (label: string, key: string, archived?: boolean) =>
     orderOf(rankName(label), key, archived);
   /** Whether a search order is an exact name, live (-2) or archived (-1.5). */
@@ -1753,16 +1768,17 @@ export function SearchResults({
       ? `Last message ${relativeTimestamp(channel.lastActivityAt)}`
       : "Direct message";
   };
-  // A DM shows who it is with, as person rows do: their avatar for one
-  // person (squircle for an agent), the people icon for a group.
+  // A DM shows who it is with, as person rows do and as its name does: their
+  // avatar for one (squircle for an agent), the people icon for more.
   const dmFace = (
     channel: ChannelSummary,
   ): Pick<SearchDestination, "icon" | "avatar"> => {
-    const others = channel.participants ?? [];
-    if (channel.channelType !== "dm" || !others.length)
-      return { icon: channelIcon(channel) };
-    if (others.length > 1) return { icon: UsersIcon };
-    const pubkey = others[0] ?? "";
+    const identity =
+      channel.channelType === "dm" &&
+      dmIdentity(channel.participants ?? [], profiles);
+    if (!identity) return { icon: channelIcon(channel) };
+    if (!("face" in identity)) return { icon: UsersIcon };
+    const pubkey = identity.face;
     const profile = profiles.get(pubkey);
     const agent =
       !!profile?.isAgent ||

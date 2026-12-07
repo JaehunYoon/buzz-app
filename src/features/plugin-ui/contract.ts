@@ -92,9 +92,13 @@ export type PluginDialogProps = Readonly<{
   preventClose?: boolean | undefined;
 }>;
 
-export type PluginMenuItem = Readonly<{
+export type PluginMenuAction = Readonly<{
+  /** Absent on a plain action, which every host with `Menu` supports. */
+  kind?: "action" | undefined;
   /** Unique within the menu. Typeahead matches it. */
   label: string;
+  /** A second line under the label. */
+  description?: string | undefined;
   /** Called with no arguments. The menu closes, so it can open a `Dialog`. */
   onSelect: () => void;
   /** Default `default`. `destructive` is for an item that deletes or discards. */
@@ -102,9 +106,72 @@ export type PluginMenuItem = Readonly<{
   disabled?: boolean | undefined;
 }>;
 
+/** An independent on/off choice with a check mark. The menu stays open. */
+export type PluginMenuCheckbox = Readonly<{
+  kind: "checkbox";
+  label: string;
+  description?: string | undefined;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  disabled?: boolean | undefined;
+}>;
+
+/** One choice from `options`, checked by `value`. The menu stays open. */
+export type PluginMenuRadioGroup = Readonly<{
+  kind: "radio";
+  /** A heading that names the choices. Without it, give the group an `aria-label`. */
+  label?: string | undefined;
+  "aria-label"?: string | undefined;
+  value: string;
+  onValueChange: (value: string) => void;
+  options: readonly Readonly<{
+    /** Unique within the group. */
+    value: string;
+    label: string;
+    description?: string | undefined;
+    disabled?: boolean | undefined;
+  }>[];
+}>;
+
+/** Related items under a heading, which is not an item and cannot be picked. */
+export type PluginMenuGroup = Readonly<{
+  kind: "group";
+  label: string;
+  items: readonly PluginMenuItem[];
+}>;
+
+/** A row that opens `items` beside it, by pointer or the arrow keys. */
+export type PluginMenuSubmenu = Readonly<{
+  kind: "submenu";
+  label: string;
+  items: readonly PluginMenuItem[];
+  disabled?: boolean | undefined;
+}>;
+
+/** A line between groups of items. */
+export type PluginMenuSeparator = Readonly<{ kind: "separator" }>;
+
+/** Short supporting text, such as what a choice applies to. Not an item. */
+export type PluginMenuNote = Readonly<{ kind: "note"; text: string }>;
+
+/**
+ * A plain action, or on hosts with `ui.menuItemKinds === true`, one of the
+ * other kinds. Older hosts drop items without a `label` and show the rest as
+ * plain actions, so check the flag before passing a `kind`.
+ */
+export type PluginMenuItem =
+  | PluginMenuAction
+  | PluginMenuCheckbox
+  | PluginMenuRadioGroup
+  | PluginMenuGroup
+  | PluginMenuSubmenu
+  | PluginMenuSeparator
+  | PluginMenuNote;
+
 /**
  * An action menu on its own trigger. The host owns the popup above clipping
- * containers, highlight, arrow keys, typeahead, Escape and focus return.
+ * containers, highlight, arrow keys, typeahead, submenu placement, Escape and
+ * focus return.
  */
 export type PluginMenuProps = Readonly<
   {
@@ -129,6 +196,11 @@ export type PluginUi = Readonly<{
   Dialog: (props: PluginDialogProps) => ReactElement;
   /** Absent on hosts from before it was added; fall back when it is missing. */
   Menu?: ((props: PluginMenuProps) => ReactElement) | undefined;
+  /**
+   * `true` when `Menu` takes items with a `kind`: checkboxes, radio groups,
+   * groups, submenus, separators and notes, and a `description` on items.
+   */
+  menuItemKinds?: true | undefined;
 }>;
 
 declare module "@deepseek-ai/cordis" {

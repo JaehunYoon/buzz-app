@@ -211,8 +211,9 @@ test("an open details message offers Show less when a narrower pane wraps its te
   app,
 }) => {
   await open(page, app);
-  // Past the depth limit: one line of text, which wraps at a narrow width.
-  const own = post(app, `${">".repeat(101)} ${"wrap ".repeat(30)}x`);
+  // Past the depth limit: one line of text, which wraps at a narrow width. It
+  // stays clear of the brief at full width with any profile picture size.
+  const own = post(app, `${">".repeat(101)} ${"wrap ".repeat(24)}x`);
   const text = row(page, own).getByText(/^>+ wrap/);
   await expect(text).toBeVisible();
   const lines = () =>

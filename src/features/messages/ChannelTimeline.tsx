@@ -3,6 +3,7 @@ import type { DetailsState } from "./DetailsMessage";
 import { AgentConnectionSetup } from "../agents/AgentConnectionSetup";
 import { detailsSheetOverlap, useComposerScope } from "./composer-overlay";
 import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
+import { useLatestMessageName } from "../conversation/typing-presentation";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { relayedRuns } from "./activity-groups";
@@ -846,7 +847,7 @@ function Timeline({
   const [expandedActivity, setExpandedActivity] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  // Holders are counted per row: a report notice and an image viewer can hold
+  // Holders are counted per row: playing media and an image viewer can hold
   // the same row, and releasing one must not drop the other's pin.
   const [pinnedIds, setPinnedIds] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
@@ -887,12 +888,6 @@ function Timeline({
     const request = presentation.replyRequests.get(id);
     return request ? rowById(request) : undefined;
   };
-  const liveAgents = useLiveConversationAgents(
-    queries,
-    channelId,
-    undefined,
-    false,
-  );
   // Back/Forward to a link's visit returns to where the reader left it instead
   // of replaying the link, unless that place can no longer be shown.
   const [lostPlace, setLostPlace] = useState<AbortSignal>();
@@ -908,6 +903,15 @@ function Timeline({
       : undefined);
   const rows = chronologicalRows;
   const lastPublicMessage = publicMessageNeighbor(rows, rows.length, -1);
+  // The composer's working status follows the same latest message as the cue.
+  useLatestMessageName(queries, channelId, undefined, lastPublicMessage?.id);
+  const liveAgents = useLiveConversationAgents(
+    queries,
+    channelId,
+    undefined,
+    false,
+    lastPublicMessage?.id,
+  );
   const intent = useRef(0);
   // Keep expansion pending with scroll restoration until the saved row arrives.
   // Any newer reader intent cancels both, even before the next history update.
@@ -2744,7 +2748,7 @@ function Timeline({
           // to preserve; shifting then can freeze its initial empty range.
           shift={prepend && !!handle.current?.viewportSize}
           bufferSize={1600}
-          // Reflow must not evict the focused control or a row's open report.
+          // Reflow must not evict the focused control or a pinned row.
           keepMounted={keptIndices}
           onResize={() => {
             scheduleFill();
@@ -2993,6 +2997,7 @@ function Timeline({
           inFlow
           session={queries}
           channelId={channelId}
+          latestMessageId={lastPublicMessage?.id}
           previousAuthor={
             lastPublicMessage && !lastPublicMessage.membership
               ? lastPublicMessage.authorId

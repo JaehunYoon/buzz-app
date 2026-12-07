@@ -95,6 +95,7 @@ function mount(
     onPasteTooLong?: () => void;
     links?: boolean;
     acceptRecipient?: EditableInputProps["acceptRecipient"];
+    onPastedMentions?: EditableInputProps["onPastedMentions"];
     onEditLink?: EditableInputProps["onEditLink"];
   } = {},
 ) {
@@ -126,6 +127,7 @@ function mount(
             ...(options.links ? linkDecorations(current.text) : []),
           ].sort((a, b) => a.start - b.start)
         }
+        onPastedMentions={options.onPastedMentions}
         {...(options.acceptRecipient
           ? { acceptRecipient: options.acceptRecipient }
           : {})}
@@ -3888,6 +3890,45 @@ it.each([
   const target = mount();
   paste(target.input, copied.text ?? "", copied.html);
   expect(target.markdown()).toBe(h.markdown());
+});
+
+it("restores the formatted pasted fragment when a pending handle stays literal", () => {
+  let id = "";
+  const h = mount("", {
+    onPastedMentions: (chips) => {
+      id = chips[0]?.id ?? "";
+    },
+  });
+  paste(
+    h.input,
+    "Hi @unknown",
+    copyHtml("Hi <strong>@unk<em>nown</em></strong>"),
+  );
+  expect(h.draft().pending).toHaveLength(1);
+  act(() => h.input.settlePendingMention(id, null));
+  expect(h.draft().pending).toBeUndefined();
+  expect(h.input).toHaveValue("Hi @unknown");
+  expect(h.input.querySelector("strong")).toHaveTextContent("@unknown");
+  expect(h.input.querySelector("em")).toHaveTextContent("nown");
+  act(() => h.input.undo(false));
+  expect(h.input).toHaveValue("");
+  act(() => h.input.undo(true));
+  expect(h.input.querySelector("strong")).toHaveTextContent("@unknown");
+  expect(h.input.querySelector("em")).toHaveTextContent("nown");
+});
+
+it("keeps formatting added to a pasted handle when an adjacent edit returns it to text", async () => {
+  const h = mount("", { onPastedMentions: vi.fn() });
+  paste(h.input, "Ask @unknown");
+  expect(h.draft().pending).toHaveLength(1);
+  act(() => {
+    h.input.setSelectionRange(4, h.input.value.length);
+    h.input.toggleFormat("spoiler");
+    h.input.setSelectionRange(h.input.value.length, h.input.value.length);
+  });
+  await h.user.keyboard("s");
+  expect(h.draft().pending).toBeUndefined();
+  expect(h.input.querySelector("[data-spoiler]")).toHaveTextContent("@unknown");
 });
 
 it("uses plain text when pasting rich content into an existing code block", async () => {

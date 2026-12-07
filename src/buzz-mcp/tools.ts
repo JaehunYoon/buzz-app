@@ -1,4 +1,7 @@
-import { readSubthread } from "../features/relay/subthread";
+import {
+  readSubthread,
+  verifiedSubthreadReplyAnchors,
+} from "../features/relay/subthread";
 import { messageAuthor } from "../features/relay/fold";
 import { contextTags } from "../features/relay/context-size";
 // The Buzz tools: what an agent does in Buzz, in the wire formats the `buzz`
@@ -59,7 +62,10 @@ import {
   RELAY_SCAN_PAGE as PAGE,
   scanRelayEvents,
 } from "../features/relay/scan-events";
-import { channelLabelTags } from "../features/relay/channel-labels";
+import {
+  channelIdentity,
+  channelLabelTags,
+} from "../features/relay/channel-labels";
 import { SOLO_LABEL, SOLO_NAMED_LABEL } from "../features/solo/labels";
 import type { RelayEvent } from "../features/relay/events";
 import {
@@ -2234,6 +2240,14 @@ async function post(
         : []),
     ],
   };
+  // The runner can reuse this ancestry result without another relay read.
+  if (
+    root &&
+    root === tools.context.root &&
+    tools.context.sourceRoot &&
+    channel === tools.context.channel
+  )
+    verifiedSubthreadReplyAnchors.set(template, root);
   const event = await (files.managedAttachments.length
     ? tools.client.publish(template, {
         managedAttachments: files.managedAttachments,
@@ -3833,6 +3847,7 @@ async function lifecycle(
   const { client } = tools;
   const channel = target(tools, args);
   const { kind, content, tags } = lifecycleTemplate(action, channel);
+  if (action === "leave") await refuseOwnConfigChannel(tools, channel);
   await client.publish({ kind, content, tags });
   const shown = async () => {
     if (action === "join" || action === "leave")
@@ -3874,6 +3889,7 @@ async function changeMembers(
     throw new Error("For yourself, use channel_join or channel_leave.");
   if (pubkeys.length > 50)
     throw new Error("Change at most 50 members at a time.");
+  await refuseOwnConfigChannel(tools, channel);
   const { lines, changed } = await tools.change(
     channel,
     change === "add" ? pubkeys : [],
@@ -3882,6 +3898,27 @@ async function changeMembers(
   );
   if (!changed) throw new Error(lines.join("\n"));
   return lines.join("\n");
+}
+
+/** NIP-AP "Config channels": the agent never changes the roster of its own
+ * config or attention channel, or leaves it; only its owner does. The relay
+ * lets a member add keys and leave, so the tools refuse. (It already refuses
+ * a member's archive or delete.) Labels prove nothing, so a channel that only
+ * looks like one is refused too. */
+async function refuseOwnConfigChannel(tools: Tools, channel: string) {
+  const metadata = await tools.metadata(channel);
+  if (!metadata) return;
+  const { type, labels } = channelIdentity(metadata as RelayEvent);
+  if (
+    type === "system" &&
+    labels.includes(tools.client.pubkey) &&
+    labels.some(
+      (label) => label === "agent-config" || label === "agent-attention",
+    )
+  )
+    throw new Error(
+      "This is your own config or Attention channel. Only your owner manages it.",
+    );
 }
 
 /** The `channel` argument, or the current channel only when it is left out. */

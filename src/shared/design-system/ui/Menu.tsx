@@ -289,6 +289,15 @@ export function MenuSeparator() {
   return <BaseMenu.Separator className="buzz-menu-separator" />;
 }
 
+/** One of a menu's sibling groups of items. A divider is drawn between
+ * sections that render something, so a section whose items are all absent
+ * leaves no leading, trailing or doubled divider. */
+export function MenuSection({ children }: { children?: ReactNode }) {
+  return (
+    <BaseMenu.Group className="buzz-menu-section">{children}</BaseMenu.Group>
+  );
+}
+
 export function MenuIcon({ children }: { children: ReactNode }) {
   return (
     <span className="buzz-menu-icon" aria-hidden="true">

@@ -745,10 +745,22 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
       if (typeof text !== "string" || typeof target !== "string")
         return undefined;
       const clickable = interactive && !!canOpenLink?.(target);
+      const key = profileKey(target);
       return (
         <ProfileMention
           text={text}
           target={target}
+          reference={
+            // A forwarded copy's names are all display labels: not this case.
+            // Nor is a thread reply's channel copy, which keeps every name as
+            // a reference so it notifies nobody twice.
+            signed &&
+            !row.mentionLabels &&
+            !row.sentFromThread &&
+            !!key &&
+            !row.mentions.includes(key) &&
+            !!row.mentionReferences?.includes(key)
+          }
           profiles={profiles}
           agents={directory.agents}
           viewer={session?.viewer}

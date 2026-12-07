@@ -33,7 +33,7 @@ test("generated author package exposes shared messages, captured-read Undo, host
       join(dir, "consumer.ts"),
       `
 import { createElement } from "react";
-import type { Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostSavedBytes, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, Seen, Notices, NotificationDockBadge } from "@buzz/author";
+import type { Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, Seen, Notices, NotificationDockBadge } from "@buzz/author";
 export const manifest: PluginManifest = {
   id: "example.plugin", name: "Example", apiVersion: 1,
   host: {
@@ -106,6 +106,16 @@ export function apply(ctx: Context) {
     if (ui.Menu)
       void createElement(ui.Menu, { "aria-label": "More", align: "end",
         items: [{ label: "Dismiss", tone: "destructive", onSelect: () => {} }] });
+    if (ui.Menu && ui.menuItemKinds === true)
+      void createElement(ui.Menu, { "aria-label": "View", items: [
+        { kind: "submenu", label: "Order", items: [{ kind: "radio", label: "Order", value: "plan",
+          onValueChange: (value: string) => void value, options: [{ value: "plan", label: "Plan order" }] }] },
+        { kind: "separator" },
+        { kind: "checkbox", label: "Show second line", checked: true, onCheckedChange: (checked: boolean) => void checked },
+        { kind: "note", text: "Applies to every task." },
+        // @ts-expect-error A checkbox reports its changes; it has no onSelect.
+        { kind: "checkbox", label: "Compact", checked: false, onSelect: () => {} },
+      ] });
   }
   const dockBadge: NotificationDockBadge = {
     id: "attention",
@@ -215,6 +225,15 @@ export function apply(ctx: Context) {
   });
   // @ts-expect-error Byte GET has no caller headers.
   host.requestBytes?.({ ...bytes, headers: {} });
+  const postBytes: HostBytePostRequest = {
+    url: "https://api.example.com/ingest",
+    headers: { "Content-Type": "application/x-protobuf" },
+    timeoutMs: 10_000,
+  };
+  void host.postBytes?.(new Uint8Array([1, 2, 3]), postBytes).then((response: HostBytePostResponse) => {
+    const body: Uint8Array = response.body;
+    void [response.status, response.headers, body];
+  });
   // @ts-expect-error Release policy must be a boolean, not a callback.
   host.saveBytes?.(new Uint8Array([1]), { sha256: "0".repeat(64), releaseAfterSend: () => true });
   // @ts-expect-error Managed save has no caller account.

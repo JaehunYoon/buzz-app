@@ -31,6 +31,11 @@ export const BASE_UI_PARTS = {
     docs: "checkbox",
     module: "@base-ui/react/checkbox",
   },
+  checkboxGroup: {
+    name: "Checkbox Group",
+    docs: "checkbox-group",
+    module: "@base-ui/react/checkbox-group",
+  },
   avatar: { name: "Avatar", docs: "avatar", module: "@base-ui/react/avatar" },
   button: { name: "Button", docs: "button", module: "@base-ui/react/button" },
   contextMenu: {
@@ -276,13 +281,13 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
   {
     slug: "checkbox",
     name: "Checkbox",
-    purpose: "Choose an independent option.",
+    purpose: "Choose independent options, individually or in a labelled group.",
     behavior: "Base UI owns form and keyboard semantics.",
-    variants: ["default", "size: sm | md", "disabled", "invalid"],
+    variants: ["default", "card", "size: sm | md", "disabled", "invalid"],
     status: "proposed",
     collection: "components",
     source: "shared/design-system/ui/Checkbox.tsx",
-    baseUi: [BASE_UI_PARTS.checkbox],
+    baseUi: [BASE_UI_PARTS.checkbox, BASE_UI_PARTS.checkboxGroup],
     composes: [],
   },
 
@@ -419,20 +424,6 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: ["panel-header"],
   },
   {
-    slug: "theme-picker",
-    name: "ThemePicker",
-    purpose:
-      "Choose System, Light, or Dark using miniature interface previews with the selected message color.",
-    behavior: "Shared radio keyboard navigation and accessible choice labels.",
-    variants: ["default"],
-    status: "proposed",
-    collection: "components",
-    owner: "Buzz Settings",
-    source: "shared/design-system/ui/ThemePicker.tsx",
-    baseUi: [],
-    composes: ["field", "radio-group"],
-  },
-  {
     slug: "badge",
     name: "Badge",
     purpose:
@@ -550,6 +541,21 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "slider",
+    name: "Slider",
+    purpose:
+      "Choose one of a few ordered steps, such as sizes, by dragging or with the arrow keys. The current step's name shows beside the track.",
+    behavior:
+      "Base UI owns dragging and keyboard behavior; the step name is announced as the value.",
+    variants: ["steps", "disabled", "named by a visible title or a label"],
+    status: "proposed",
+    collection: "components",
+    owner: "desktop-new Design system",
+    source: "shared/design-system/ui/Slider.tsx",
+    baseUi: [BASE_UI_PARTS.slider],
+    composes: [],
+  },
+  {
     slug: "button",
     name: "Button",
     purpose:
@@ -656,6 +662,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "small",
       "default",
       "large",
+      "xlarge",
       "fill",
       "circle",
       "squircle",

@@ -1,4 +1,5 @@
 // Installed fixture code only; app composition, manager, contributions and UI remain production.
+import { newChatFixture } from "./new-chat-fixture";
 import { soloRegionFixture } from "./solo-region-fixture";
 import { companionPlugins } from "./companion-fixture";
 import { trailingBrief, trailingCard } from "./trailing-fixture";
@@ -242,6 +243,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     },
   },
   soloRegionFixture,
+  newChatFixture,
   {
     manifest: {
       id: "fixture.notices",

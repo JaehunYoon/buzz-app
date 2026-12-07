@@ -264,15 +264,18 @@ export const apply: PluginModule["apply"] = (ctx) => {
     },
     ...(desktop && {
       usage: async (agent, { since, signal }) =>
-        runtime.withWakes(
+        runtime.withLauncherSessionIds(
           agent.key,
-          await readUsage(
-            history,
+          await runtime.withWakes(
             agent.key,
-            config(agent.config).workspace,
-            since,
-            signal,
-            [...new Set(runtime.folders(agent.key).values())],
+            await readUsage(
+              history,
+              agent.key,
+              config(agent.config).workspace,
+              since,
+              signal,
+              [...new Set(runtime.folders(agent.key).values())],
+            ),
           ),
         ),
     }),

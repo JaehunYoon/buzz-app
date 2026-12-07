@@ -169,7 +169,6 @@ export function DocDocument({
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const [historySelection, setHistorySelection] = useState<{
     revision: string;
-    offset: number;
   }>();
   const shareTrigger = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -847,14 +846,13 @@ export function DocDocument({
                   <DocHistoryMenu
                     doc={doc}
                     workspace={workspace}
-                    onSelect={(revision, offset) => {
-                      setHistorySelection({ revision, offset });
+                    onSelect={(revision) => {
+                      setHistorySelection({ revision });
                       setLocalDialog("history");
                       presentation.current.onViewChange?.({
                         edit: editing,
                         dialog: "history",
                         revision,
-                        offset,
                       });
                     }}
                   />

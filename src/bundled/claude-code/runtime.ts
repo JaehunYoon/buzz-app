@@ -135,6 +135,7 @@ import {
   inferenceBundle,
   isBuzzUuid,
   isHex64,
+  parseBinding,
   type SessionEvent,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
@@ -152,7 +153,10 @@ import {
 } from "./transcript";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
-import { withWakes } from "../../features/agents/session-usage";
+import {
+  withLauncherSessionIds,
+  withWakes,
+} from "../../features/agents/session-usage";
 
 /** The effort levels Claude lists, which a session can switch to between
  * turns. Claude runs `max` as `xhigh` in a stream-json session, so it is not
@@ -239,10 +243,10 @@ type Entry = {
   /** Its `core` memory as its latest turn read it; a change restarts idle
    * sessions, which resume with their history. */
   memory?: string | null | undefined;
-  /** The latest admitted delivery's handle, used by its running tools. */
+  /** The latest delivery's handle for tools without a routed turn. */
   handle?: AgentHandle;
-  /** Where each conversation's tools default to: its latest turn's thread. */
-  contexts: Map<string, Context>;
+  /** Where tools default to, with the active invocation's work handle. */
+  contexts: Map<string, { context: Context; handle: AgentHandle }>;
   /** Records confirmed final publication by the admitted community wake. */
   wakePublished?: () => void;
   /** The folders each conversation's process may use: its Solo chat's
@@ -1083,6 +1087,17 @@ export class ClaudeRuntime {
       standaloneSessions(this.storage, "claude-code", agent).list(),
     );
   }
+  /** `sessions` with each one's saved gateway launcher session id, when
+   * present. */
+  withLauncherSessionIds(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    const ids = new Map<string, string>();
+    for (const [, saved] of this.savedSessions(agent).list()) {
+      const binding = parseBinding(saved.gateway);
+      if (binding && !ids.has(saved.id))
+        ids.set(saved.id, binding.client_session_id);
+    }
+    return withLauncherSessionIds(sessions, ids);
+  }
   /** What each of the agent's sessions started with. */
   private prompts(agent: AgentKey) {
     return sessionPrompts(this.storage, "claude-code", agent);
@@ -1672,7 +1687,9 @@ export class ClaudeRuntime {
           delivered: () => acceptProject?.(),
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
-            entry.contexts.set(key, context);
+            // A background continuation can use the tools after the prompt
+            // settles. Keep its publishing handle with the live conversation.
+            entry.contexts.set(key, { context, handle: agent });
             accepted?.();
           },
           ...(superseded ? { superseded } : {}),
@@ -1694,7 +1711,7 @@ export class ClaudeRuntime {
             if (result.undelivered)
               agent.restoreNotes?.(channel, notes, noteRoot);
           },
-          () => undefined,
+          () => {},
         );
       },
     );
@@ -1894,7 +1911,6 @@ export class ClaudeRuntime {
               entry.handle = agent;
               entry.team = team ?? "";
               entry.directories.delete(COMMUNITY_SESSION);
-              entry.contexts.set(COMMUNITY_SESSION, {});
               let stopping: Promise<void> | undefined;
               const stop = () => {
                 stopping = entry.sessions
@@ -1917,6 +1933,11 @@ export class ClaudeRuntime {
                   0,
                   {
                     current: () => !signal.aborted && delivery.current(),
+                    accepted: () =>
+                      entry.contexts.set(COMMUNITY_SESSION, {
+                        context: {},
+                        handle: agent,
+                      }),
                     delivered: () =>
                       entry.project.resolve(undefined, NO_PROJECT),
                     ...this.turnAttribution(
@@ -2329,7 +2350,10 @@ export class ClaudeRuntime {
     const tools =
       (cwd: string): ToolServer =>
       async (conversation, message, signal, check, contextTokens) => {
-        const handle = entry.handle;
+        const toolContext = conversation
+          ? entry.contexts.get(conversation)
+          : undefined;
+        const handle = toolContext?.handle ?? entry.handle;
         const client = () =>
           handle &&
           appClient(handle, {
@@ -2371,8 +2395,7 @@ export class ClaudeRuntime {
             signal,
             callSignal: signal,
           });
-        const context =
-          (conversation && entry.contexts.get(conversation)) || {};
+        const context = toolContext?.context ?? {};
         const published =
           conversation === COMMUNITY_SESSION ? entry.wakePublished : undefined;
         const reply = await respond(
@@ -2464,6 +2487,9 @@ export class ClaudeRuntime {
           });
       },
       onChange: () => this.notify(),
+      onClose: (key) => {
+        entry.contexts.delete(key);
+      },
       fingerprint: (key) =>
         JSON.stringify([
           key ? (entry.directories.get(key) ?? []) : [],

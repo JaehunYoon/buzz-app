@@ -9,6 +9,8 @@ export const DOC_KIND = 45010;
 export const DOC_TYPE = "buzz.doc";
 export const DOC_LABEL = "buzz.docs";
 export const DOC_PAGE = 100;
+// Full revisions are larger than metadata rows. Bound response size separately.
+export const DOC_BODY_PAGE = 10;
 export const MAX_DOC_BYTES = 32_768;
 export const UUID =
   /^(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -324,6 +326,7 @@ export async function readDocHistorySummaries(
   address: DocAddress,
   cursor: string | undefined,
   signal: AbortSignal,
+  limit = DOC_PAGE,
 ) {
   docAddress(address);
   const rows = await read(
@@ -335,7 +338,7 @@ export async function readDocHistorySummaries(
         "#h": [address.channel],
         "#d": [address.id],
         "#type": [DOC_TYPE],
-        limit: DOC_PAGE,
+        limit,
       },
       ...(cursor === undefined ? {} : { cursor }),
     },
@@ -350,7 +353,7 @@ export async function readDocHistorySummaries(
     )
   )
     throw new Error("History contains an unsupported revision.");
-  const nextCursor = rows.length === DOC_PAGE ? rows.at(-1)?.cursor : undefined;
+  const nextCursor = rows.length === limit ? rows.at(-1)?.cursor : undefined;
   return {
     revisions: rows.map(docCardFromSummary),
     more: nextCursor !== undefined,
@@ -420,7 +423,7 @@ export async function readDocHistory(
         artifact: "history",
         "#h": [address.channel],
         "#d": [address.id],
-        limit: DOC_PAGE,
+        limit: DOC_BODY_PAGE,
         offset,
       },
     ],
@@ -435,7 +438,7 @@ export async function readDocHistory(
     throw new Error("History contains an unsupported revision.");
   return {
     revisions: docs as Doc[],
-    more: events.length === DOC_PAGE && offset < 10_000,
-    limited: events.length === DOC_PAGE && offset === 10_000,
+    more: events.length === DOC_BODY_PAGE && offset < 10_000,
+    limited: events.length === DOC_BODY_PAGE && offset === 10_000,
   };
 }
