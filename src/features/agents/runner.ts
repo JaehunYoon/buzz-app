@@ -1423,7 +1423,12 @@ export class AgentRunners {
           },
         }),
       async transcript(speaker, text) {
-        if (seat.signal.aborted || !text.trim()) return;
+        if (
+          seat.signal.aborted ||
+          !text.trim() ||
+          seat.mayPublishTranscript?.() === false
+        )
+          return;
         const name = speaker === "owner" ? ownerName : agent.name;
         await handle.publish(
           {
@@ -1433,7 +1438,11 @@ export class AgentRunners {
               ["h", seat.transcriptChannel ?? seat.conversation.channelId],
             ],
           },
-          () => seat.signal.throwIfAborted(),
+          () => {
+            seat.signal.throwIfAborted();
+            if (seat.mayPublishTranscript?.() === false)
+              throw new Error("The Huddle transcript destination changed.");
+          },
         );
       },
     });

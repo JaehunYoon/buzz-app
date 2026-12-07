@@ -1281,7 +1281,7 @@ export type AgentVoiceSeat<Config = unknown> = Readonly<
 export type AgentVoicePipe = Omit<
   AgentVoiceSeat,
   "config" | "revisions" | "synced" | "team" | "transcript" | "beginWork"
->;
+> & { mayPublishTranscript?(): boolean };
 type HostedAgentType = Omit<AgentType, "voice"> & {
   voice?(seat: AgentVoicePipe): Promise<AgentVoiceConnection>;
 };

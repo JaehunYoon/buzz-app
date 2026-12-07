@@ -39,7 +39,7 @@ export function createHuddleVoices(
     if (agent.type !== "buzz.codex/codex" || huddles.voiceAgent?.())
       return false;
     const parent = session.channels.get?.(destination.channelId);
-    // The relay authorizes the room's audience against the originating channel.
+    // The relay checks the originating channel when a peer joins audio.
     return !!parent && !parent.pending && !parent.cached && !parent.archived;
   }
   function open(
@@ -142,6 +142,12 @@ export function createHuddleVoices(
             : { channelId: room },
           ...(inOrigin && {
             transcriptChannel: room,
+            // The room has its own saved-chat audience, including future
+            // members. Keep private parent context out of that history.
+            mayPublishTranscript: () =>
+              originAvailable() &&
+              callSession.channels.get?.(destination.channelId)?.visibility ===
+                "public",
             resumeOnClose: () => {
               const current = huddles.snapshot();
               return (

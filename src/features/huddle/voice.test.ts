@@ -648,4 +648,5 @@ it("keeps the originating Codex session when the relay admits a participant outs
     participants: ["owner", "guest"],
   });
   expect(seat.signal.aborted).toBe(false);
+  expect(seat.mayPublishTranscript?.()).toBe(false);
 });
