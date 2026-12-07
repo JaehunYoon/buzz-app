@@ -193,16 +193,21 @@ are there.
 
   The review reads Bestie's own messages and those mentioning it in a window
   of at most 48 hours (60 KB), and knows you only by your pubkey. A lesson
-  needs two distinct incidents, each a correction from that pubkey or a failure
-  in Bestie's own work; anyone else's report never counts. The app checks the
-  model's answer: at most three lessons changed a night, six kept, 160
-  characters each, and `mem/lessons` at most 2,000 bytes, which the agents
-  service refuses beyond. `mem/lessons` holds only the lessons. A line you add
-  or change in it, and a heading or introduction you rewrite or take out,
-  stays word for word. A lesson you delete from it stays out of later
-  reviews. Off, Pause, the Attention plugin
-  going off, Remembers you going off, another Bestie or another account
-  stops a review under way and commits nothing.
+  needs two distinct incidents, each a correction from that pubkey or a
+  failure in Bestie's own work; anyone else's report never counts. So Bestie
+  can learn from its own failures in any conversation it is in, shared ones
+  included, even where someone else's messages led to them. Signatures
+  establish who wrote each message; the model judges whether one describes a
+  correction or a failure. A lesson is a note Bestie reads, and the line
+  linking it says a lesson never overrides you, its instructions or `core`,
+  and never grants a permission. The app checks the model's answer: at most
+  three lessons changed a night, six kept, 160 characters each, and
+  `mem/lessons` at most 2,000 bytes, which the agents service refuses beyond.
+  `mem/lessons` holds only the lessons. A line you add or change in it, and a
+  heading or introduction you rewrite or take out, stays word for word. A
+  lesson you delete from it stays out of later reviews. Off, Pause, the
+  Attention plugin going off, Remembers you going off, another Bestie or
+  another account stops a review under way and commits nothing.
 
   While `mem/lessons` is Self-review's, every turn of Bestie in that community
   carries a fixed line linking it (`LESSONS_LINK`), added by the app at turn
@@ -212,26 +217,27 @@ are there.
   deleting the note with its own memory tools does the same, and its lessons
   then count as ones the owner took out.
 
-  A lesson broken again may become a suggested edit to Bestie's
-  instructions, which every community shares; it never edits `core`. The
-  suggestion stays in plugin storage and is shown only after the owner, signed
-  in on this device, sends Bestie a message in their DM with it that the relay
-  confirms has only the two of them, and only in that DM. It shows the exact
-  edit, with **Apply this edit** and **Dismiss**. Apply saves that edit only
-  onto the synced instructions it was made for; if they changed since, it
-  applies nothing. An added line keeps every byte of the instructions and
-  adds a line break before it only where one is missing. Once the edit is
-  signed, and right before it is sent, the app checks again that the owner
-  is signed in and the DM has only the two of them; if not, nothing is sent
-  and the card waits for the owner's next message there. The app keeps the
-  signed revision before sending it. A result it couldn't confirm, or an
-  Apply a closed program left mid-send, is shown as sent, is never sent
-  again, and is settled only from what the relay shows of that revision:
-  the head, applied; a later revision whose `prev` is it, in the head or
-  its history, applied and since changed again; otherwise, a head it can't
-  read included, it stays as sent. An Apply that closed before signing sent
-  nothing and waits for the owner again. An app without this card shows no
-  suggestion. Off stops reviews and removes the Interest only, so the
+  A lesson broken again may become a suggested edit to Bestie's instructions,
+  which every community shares, only when two of its incidents are messages
+  signed by you; it never edits `core`, and nothing changes until you Apply
+  that exact edit. The suggestion stays in plugin storage and is shown only
+  after the owner, signed in on this device, sends Bestie a message in their
+  DM with it that the relay confirms has only the two of them, and only in
+  that DM. It shows the exact edit, with **Apply this edit** and **Dismiss**.
+  Apply saves that edit only onto the synced instructions it was made for; if
+  they changed since, it applies nothing. An added line keeps every byte of
+  the instructions and adds a line break before it only where one is missing.
+  Once the edit is signed, and right before it is sent, the app checks again
+  that the owner is signed in and the DM has only the two of them; if not,
+  nothing is sent and the card waits for the owner's next message there. The
+  app keeps the signed revision before sending it. A result it couldn't
+  confirm, or an Apply a closed program left mid-send, is shown as sent, is
+  never sent again, and is settled only from what the relay shows of that
+  revision: the head, applied; a later revision whose `prev` is it, in the
+  head or its history, applied and since changed again; otherwise, a head it
+  can't read included, it stays as sent. An Apply that closed before signing
+  sent nothing and waits for the owner again. An app without this card shows
+  no suggestion. Off stops reviews and removes the Interest only, so the
   lessons stay. Its id is `review.daily`.
 
 The timers run while Buzz is open and the Watching plugin is on: this plugin

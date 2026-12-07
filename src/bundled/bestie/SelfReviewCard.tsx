@@ -44,7 +44,7 @@ export function SelfReviewCard({
   return (
     <section
       aria-label="Suggested rule from Self-review"
-      className="mx-3 mb-2 grid gap-2 rounded-md border border-[var(--buzz-border)] p-3 text-sm"
+      className="mx-3 mb-2 grid gap-2 rounded-md border border-[var(--buzz-border)] p-3 text-body-sm"
     >
       <p className="font-medium">Suggested rule from Self-review</p>
       <p>{proposal.lesson}</p>
