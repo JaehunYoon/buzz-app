@@ -2810,6 +2810,49 @@ it("rejects a queued row whose chat is retired before its save takes the lock", 
   expect(followUpStorage(scope).load()).toEqual([]);
 });
 
+it.each([
+  ["a Stop with no saved pause", "stop"],
+  ["a Stop over a newer build's saved pause", "stop-over-saved"],
+  ["a Resume of a newer build's saved pause", "resume-over-saved"],
+  ["the queue emptying under a saved pause", "empty"],
+] as const)(
+  "leaves the pause record alone for %s once its relay session is disposed while it waits for the chat lock",
+  async (_name, intent) => {
+    const storage = followUpStorage(scope);
+    const pauseKey = `buzz-view.v1:${JSON.stringify([scope, "follow-up-pause:chat"])}`;
+    let id = "saved";
+    if (intent === "stop-over-saved" || intent === "resume-over-saved") {
+      storage.save({ ...dmMessage, id, createdAt: 1 });
+      writeSavedPause(scope, "chat");
+    }
+    const h = fixture(scope, [], false, true);
+    await h.owner.ready;
+    if (intent === "stop" || intent === "empty") {
+      id = h.enqueue({ ...dmMessage, text: "Waiting" });
+      await admitted();
+    }
+    if (intent === "empty") await h.queue.pause("chat");
+    const before = localStorage.getItem(pauseKey);
+    const gate = deferredVoid();
+    const busy = storage.lockChat("chat", () => gate.promise);
+    const waiting =
+      intent === "stop" || intent === "stop-over-saved"
+        ? h.queue.pause("chat")
+        : intent === "resume-over-saved"
+          ? h.queue.resume("chat")
+          : undefined;
+    if (intent === "empty") h.queue.remove(id);
+    // The person leaves the community while the write waits: its data is
+    // purged, and the pause must not be written back into it.
+    h.dispose();
+    gate.resolve();
+    await busy;
+    await waiting;
+    await releasesSettled(scope);
+    expect(localStorage.getItem(pauseKey)).toBe(before);
+  },
+);
+
 it("saves nothing for a row whose relay session is disposed before its save takes the lock", async () => {
   const h = fixture(scope, [], false, true);
   await h.owner.ready;

@@ -1323,7 +1323,9 @@ function createQueue(session: RelaySession) {
     read: FollowUpPauseState,
     next: FollowUpPauseState,
   ) {
-    if (!storage) return;
+    // A disposed session's community was left and its data purged: a write
+    // that waited for the lock would bring the record back.
+    if (!storage || disposed) return;
     if (!followUpRelease.durableIntents && pauseUnsaved(read)) return;
     storage.savePauseState(channelId, next);
   }
@@ -1343,6 +1345,7 @@ function createQueue(session: RelaySession) {
     const resume = stop ? undefined : resumes.get(channelId);
     return storage
       .lockChat(channelId, async () => {
+        if (disposed) return;
         const state = storage.pauseState(channelId);
         if (!stop) {
           // A Stop pressed here after this Resume replaced it.
@@ -1557,7 +1560,7 @@ function createQueue(session: RelaySession) {
     void storage
       .lockChat(channelId, async () => {
         // A Stop that found rows, or a Resume, settles it instead.
-        if (!holding() || savedRows(channelId)) return;
+        if (disposed || !holding() || savedRows(channelId)) return;
         // A new generation: a row queued into the old pause that this
         // check missed re-pauses the chat when it takes its `seq`.
         const state = storage.pauseState(channelId);
